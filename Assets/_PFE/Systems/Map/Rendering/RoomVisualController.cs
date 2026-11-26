@@ -215,6 +215,24 @@ namespace PFE.Systems.Map.Rendering
         private PFE.Systems.Particles.Rendering.ParticleRenderer particleRenderer;
 
         /// <summary>
+        /// The room height <see cref="particleRenderer"/> was last attached with, or <c>-1</c> when it
+        /// has never been attached. <see cref="EnsureParticleRenderer"/> re-attaches whenever the current
+        /// room's height differs from this.
+        ///
+        /// <para><b>Why a cache rather than "attach once".</b> This renderer outlives the room it is
+        /// created for: <c>MapBridge</c>'s constructor hands the particle world down before any
+        /// <see cref="RoomInstance"/> exists, so the first attach happens with
+        /// <c>WorldConstants.ROOM_HEIGHT</c> — 25 — and <see cref="ClearVisuals"/> deliberately keeps the
+        /// renderer alive across rooms. With no re-attach, every particle in any room that is not 25
+        /// tiles tall is mirrored about the wrong mid-height. That is 2 x (height - 25) x 0.4 units of
+        /// vertical displacement: invisible in the authored campaign, 2.8 units in the default
+        /// RandomRooms canvas (32), and <b>30 units — most of the room — at 200x100</b>, where an
+        /// explosion's flash and sparks land far below the wall it just hit. Reported as "explosion far
+        /// away from impact point" in large random rooms.</para>
+        /// </summary>
+        private int particleRendererRoomHeightTiles = -1;
+
+        /// <summary>
         /// Whether fog of war / darkness overlay is disabled (revealed).
         /// </summary>
         public bool FogOfWarDisabled
@@ -490,24 +508,34 @@ namespace PFE.Systems.Map.Rendering
         }
 
         /// <summary>
-        /// Creates the particle view under the room root if it is missing.
+        /// Creates the particle view under the room root if it is missing, and keeps its <b>room
+        /// height</b> in step with the room currently shown.
         ///
-        /// <para>Called from <see cref="SetParticleWorld"/> and again every frame from
-        /// <see cref="UpdateVisuals"/>. The per-frame call is deliberate: <see cref="ClearVisuals"/> may
-        /// tear the child down on a room rebuild, and a renderer that is never re-created presents as
-        /// "particles worked, then stopped after the first room transition" — the kind of failure that
-        /// costs an afternoon. The guard is a single null test.</para>
+        /// <para>Called from <see cref="SetParticleWorld"/>, from <see cref="Initialize"/> and again
+        /// every frame from <see cref="UpdateVisuals"/>. The per-frame call is deliberate: <see
+        /// cref="ClearVisuals"/> may tear the child down on a room rebuild, and a renderer that is never
+        /// re-created presents as "particles worked, then stopped after the first room transition" — the
+        /// kind of failure that costs an afternoon. The creation guard is a single null test.</para>
+        ///
+        /// <para><b>The height is re-read on every call, not just at creation.</b> It used to be an
+        /// early return when the renderer existed, which froze the mirror at whatever room (or the 25-tile
+        /// default) was current the first time <see cref="SetParticleWorld"/> ran — i.e. before any room
+        /// existed. See <see cref="particleRendererRoomHeightTiles"/> for the arithmetic and the symptom.
+        /// </para>
         /// </summary>
         private void EnsureParticleRenderer()
         {
             if (particleWorld == null || particleCatalog == null) return;
-            if (particleRenderer != null) return;
 
-            var rendererObject = new GameObject("__ParticleRenderer");
-            rendererObject.transform.SetParent(transform, false);
+            if (particleRenderer == null)
+            {
+                var rendererObject = new GameObject("__ParticleRenderer");
+                rendererObject.transform.SetParent(transform, false);
 
-            particleRenderer = rendererObject.AddComponent<PFE.Systems.Particles.Rendering.ParticleRenderer>();
-            particleRenderer.Initialize(particleWorld, particleCatalog);
+                particleRenderer = rendererObject.AddComponent<PFE.Systems.Particles.Rendering.ParticleRenderer>();
+                particleRenderer.Initialize(particleWorld, particleCatalog);
+                particleRendererRoomHeightTiles = -1;
+            }
 
             // The room root IS this controller's transform, and it is the space `ParticleState.X/Y`
             // (room-local pixels) are expressed in. Attaching anywhere else displaces every particle by a
@@ -516,9 +544,13 @@ namespace PFE.Systems.Map.Rendering
             // The height goes with it because `ParticleState.Y` is AS3's downward axis and the port's is
             // upward: the renderer mirrors about the room height, so it must be the ROOM's height and not
             // the 25-tile default. `roomInstance` is the same object the tile grid and doors are built
-            // from, so all three agree.
+            // from, so all three agree — but only once a room has been assigned, which is why this is
+            // re-checked rather than written once at creation.
             int roomHeightTiles = roomInstance != null ? roomInstance.height : WorldConstants.ROOM_HEIGHT;
+            if (roomHeightTiles == particleRendererRoomHeightTiles) return;
+
             particleRenderer.AttachTo(transform, roomHeightTiles);
+            particleRendererRoomHeightTiles = roomHeightTiles;
         }
 
         /// <summary>
@@ -782,6 +814,13 @@ namespace PFE.Systems.Map.Rendering
             {
                 Debug.Log($"[RoomVisualController] Room positioned at world: {worldPos}");
             }
+
+            // Now that `roomInstance` is this room and the root sits at its origin, re-point the
+            // particle view at this room's height. Done here rather than left to the next
+            // UpdateVisuals so a room whose population emits (a scripted `shine()`, a spawn puff) is
+            // drawn with the right mirror on the very frame it is built. Idempotent — it re-attaches
+            // only when the height actually changed.
+            EnsureParticleRenderer();
 
             isInitialized = true;
             if (debugSettings != null && debugSettings.LogRoomRenderingLifecycle)
@@ -1416,6 +1455,7 @@ namespace PFE.Systems.Map.Rendering
             particleRenderer?.Detach();
             if (particleRenderer != null) Destroy(particleRenderer.gameObject);
             particleRenderer = null;
+            particleRendererRoomHeightTiles = -1;
 
             if (roomInstance != null) roomInstance.Decals = null;
             roomBackdropRenderer?.DestroyVisuals();
