@@ -10,6 +10,14 @@ namespace PFE.Mods.RandomRooms.Core
         public CityInfo city;
         public string partition = "rules";
         public uint? seed;
+
+        /// <summary>
+        /// Force the suite-lattice planner on or off. Null (the default) means "decide from the
+        /// canvas": a canvas at or above <see cref="RRCompoundPlan.MinAreaScale"/> is built as a
+        /// compound of reference-sized suites, anything smaller keeps the single-canvas path (so the
+        /// authored 48x25 output is untouched).
+        /// </summary>
+        public bool? compound;
     }
 
     public class LadderFixture
@@ -145,6 +153,7 @@ namespace PFE.Mods.RandomRooms.Core
         public string sceneForm;
         public List<PoolInfo> pools = new();
         public PartitionInfo partitionInfo;
+        public CompoundInfo compoundInfo;
         public List<PartitionRegion> masses = new();
         public List<MergeInfo> merges = new();
         public bool modern;
@@ -241,6 +250,7 @@ namespace PFE.Mods.RandomRooms.Core
             reserved.Clear();
             links.Clear();
             partitionInfo = null;
+            compoundInfo = null;
             masses.Clear();
             merges.Clear();
             caches.Clear();
@@ -262,10 +272,22 @@ namespace PFE.Mods.RandomRooms.Core
 
             if (context != null && context.partition == "rules")
             {
-                var partition = new RRPartitionPlan(rnd);
-                volumes = partition.Build(theme, sceneForm, ports, modern, W, H);
-                partitionInfo = partition.info;
-                masses = partition.masses;
+                bool useCompound = context.compound ?? RRCompoundPlan.IsUseful(W, H);
+                if (useCompound)
+                {
+                    var compoundPlan = new RRCompoundPlan(rnd);
+                    volumes = compoundPlan.Build(theme, sceneForm, ports, modern, W, H);
+                    partitionInfo = compoundPlan.info;
+                    masses = compoundPlan.masses;
+                    compoundInfo = compoundPlan.compound;
+                }
+                else
+                {
+                    var partition = new RRPartitionPlan(rnd);
+                    volumes = partition.Build(theme, sceneForm, ports, modern, W, H);
+                    partitionInfo = partition.info;
+                    masses = partition.masses;
+                }
             }
             else
             {

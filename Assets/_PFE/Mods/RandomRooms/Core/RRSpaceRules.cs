@@ -260,10 +260,16 @@ namespace PFE.Mods.RandomRooms.Core
 
             if (areaScale > 1.0)
             {
+                // Width and height ceilings grow with the SQUARE ROOT of the area, not linearly with
+                // it: a 200x100 canvas is 18x the reference area but only 4.3x in each dimension, and
+                // scaling a 25-tile-wide ceiling by 18 let one demand claim a 90x98 rectangle. The
+                // per-room cap is also bounded so a mid-size canvas cannot grow a hall nobody can cross.
+                // (Canvases past MinAreaScale go through RRCompoundPlan, which does not stretch at all.)
+                double dimScale = Math.Min(2.0, Math.Sqrt(areaScale));
                 foreach (var item in rooms)
                 {
-                    item.maxW = Math.Max(item.minW, (int)Math.Round(item.maxW * areaScale));
-                    item.maxH = Math.Max(item.minH, (int)Math.Round(item.maxH * areaScale));
+                    item.maxW = Math.Max(item.minW, (int)Math.Round(item.maxW * dimScale));
+                    item.maxH = Math.Max(item.minH, (int)Math.Round(item.maxH * dimScale));
                     if (item.maxArea.HasValue)
                     {
                         item.maxArea = Math.Max(item.minW * item.minH, (int)Math.Round(item.maxArea.Value * areaScale));

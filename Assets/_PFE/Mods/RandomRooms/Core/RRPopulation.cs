@@ -193,6 +193,52 @@ namespace PFE.Mods.RandomRooms.Core
             return a;
         }
 
+        /// <summary>
+        /// Candidate positions inside a set of rectangles only.
+        ///
+        /// <para><b>Why this exists.</b> <see cref="Positions"/> scans the whole canvas on every call.
+        /// At 48x25 that is 1 200 cells and nobody notices. A 200x100 canvas is 20 000 cells, and the
+        /// content director asks for positions per zone per content kind — with ~150 zones that is tens
+        /// of millions of footprint tests, which is seconds of stall for a room whose every zone is a
+        /// small rectangle. Restricting the scan to the zone's own regions keeps the cost proportional
+        /// to the area actually being populated.</para>
+        ///
+        /// <para>Regions belong to exactly one zone, so no cell is produced twice.</para>
+        /// </summary>
+        public List<CandidatePosition> PositionsIn(IReadOnlyList<PartitionRegion> regions, string id, string mount,
+            string kind, bool randomize = true)
+        {
+            var a = new List<CandidatePosition>();
+            if (regions == null || regions.Count == 0) return a;
+            int w = SIZES[id][0];
+
+            for (int r = 0; r < regions.Count; r++)
+            {
+                PartitionRegion region = regions[r];
+                int y0 = Math.Max(2, region.top);
+                int y1 = Math.Min(p.H - 2, region.floor);
+                int x0 = Math.Max(3, region.x0);
+                int x1 = Math.Min(p.W - 4, region.x1 - w + 1);
+
+                for (int y = y0; y <= y1; y++)
+                {
+                    for (int x = x0; x <= x1; x++)
+                    {
+                        if (!Fit(id, x, y, mount, kind)) continue;
+                        a.Add(new CandidatePosition
+                        {
+                            x = x,
+                            y = y,
+                            floorY = mount == "fixture" ? y + 1 : y
+                        });
+                    }
+                }
+            }
+
+            if (randomize) Shuffle(a);
+            return a;
+        }
+
         public PopulationObject Put(string id, CandidatePosition pos, string kind, string mount = "floor", Dictionary<string, string> attrs = null)
         {
             var o = new PopulationObject

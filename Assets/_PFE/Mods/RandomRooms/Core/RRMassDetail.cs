@@ -89,11 +89,18 @@ namespace PFE.Mods.RandomRooms.Core
 
             int changed = 0;
             int removed = 0;
-            int target = N(1, p.theme == "sewer" ? 3 : 2);
+            // One or two caches is right for one authored room. A compound canvas holds a whole
+            // building, so the count grows with the square root of the area and is capped: every cache
+            // candidate costs two full traversal audits, and a 200x100 canvas is 18x the cells.
+            double areaScale = (double)(p.W * p.H) / (48.0 * 25.0);
+            int baseTarget = N(1, p.theme == "sewer" ? 3 : 2);
+            int target = Math.Max(baseTarget, Math.Min(8, (int)Math.Ceiling(baseTarget * Math.Sqrt(areaScale))));
 
+            int tried = 0;
             foreach (var c in candidates)
             {
                 if (changed >= target) break;
+                if (++tried > 24) break;
 
                 bool ok = true;
                 for (int y = c.top; y <= c.floor; y++)

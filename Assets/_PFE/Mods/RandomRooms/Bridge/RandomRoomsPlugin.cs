@@ -95,6 +95,32 @@ namespace PFE.Mods.RandomRooms.Unity
                     DefaultValue = RandomRoomsLandProvider.DefaultRoomHeight.ToString(),
                     MinValue = RandomRoomsLandProvider.MinRoomHeight,
                     MaxValue = RandomRoomsLandProvider.MaxRoomHeight
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RandomRoomsLandProvider.SettingBlockWidth,
+                    DisplayName = "Block width (tiles)",
+                    Description = "Width of the single room the 'rr_block' land builds. Unlike Room " +
+                                  "width this is not rolled: the block is one continuous building, so " +
+                                  "its canvas is fixed per seed. 200 is the measured default (~1.0 s, " +
+                                  "~145 rooms of 100 tiles). Below 72x40 the canvas is too small to " +
+                                  "tile into suites and rooms become ordinary partitions.",
+                    Type = ModSettingType.Int,
+                    DefaultValue = RandomRoomsLandProvider.DefaultBlockWidth.ToString(),
+                    MinValue = RandomRoomsLandProvider.MinRoomWidth,
+                    MaxValue = RandomRoomsLandProvider.MaxRoomWidth
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RandomRoomsLandProvider.SettingBlockHeight,
+                    DisplayName = "Block height (tiles)",
+                    Description = "Height of the single room the 'rr_block' land builds. 100 with a " +
+                                  "200 width gives a 4x4 suite lattice: ~145 rooms, median 100 tiles, " +
+                                  "the same room size the authored 48x25 mod builds.",
+                    Type = ModSettingType.Int,
+                    DefaultValue = RandomRoomsLandProvider.DefaultBlockHeight.ToString(),
+                    MinValue = RandomRoomsLandProvider.MinRoomHeight,
+                    MaxValue = RandomRoomsLandProvider.MaxRoomHeight
                 }
             };
         }

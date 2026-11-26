@@ -87,6 +87,10 @@ namespace PFE.Mods.RandomRooms.Core
         private int W = 48;
         private int H = 25;
 
+        /// <summary>Ceiling for one storey band. Whole canvas: <c>H - 4</c> (the authored rule); a
+        /// suite: its own height minus 4, so a suite cannot grow a band taller than itself.</summary>
+        private int bandCap = 21;
+
         public RRPartitionPlan(Func<double> random)
         {
             rnd = random;
@@ -127,16 +131,76 @@ namespace PFE.Mods.RandomRooms.Core
             W = width > 0 ? Math.Max(RRSynth.MIN_GRID_W, width) : 48;
             H = height > 0 ? Math.Max(RRSynth.MIN_GRID_H, height) : 25;
 
+            double areaScale = (double)((W - 2) * (H - 2)) / (46.0 * 23.0);
+            var outList = BuildCore(Rect(1, 1, W - 2, H - 2), theme, form, boundary, modern, areaScale,
+                allowStaggered: true, out PartitionInfo built);
+            info = built;
+            return outList;
+        }
+
+        /// <summary>
+        /// Partition an arbitrary rectangle instead of the whole canvas — one suite of a compound
+        /// plan. The demand set is the REFERENCE one (<c>areaScale = 1</c>): the point of a suite is
+        /// that it is the size of the authored 48x25 interior, so the original room budget applies
+        /// unchanged and rooms stay the size the mod builds them.
+        ///
+        /// <para>Staggered is not offered here: its five boxes are expressed in whole-canvas design
+        /// coordinates (<c>Sx/Sy</c>), which would place them outside a suite.</para>
+        ///
+        /// <para><paramref name="forceLayout"/> skips the layout roll and runs that layout directly.
+        /// A suite is 2 rows shorter than the authored canvas, which is enough for <c>wings</c> to
+        /// exhaust its 36 trials (each half must then stack four bands in 23 rows). Rather than drop
+        /// the whole suite to a plain grid, the caller retries with a layout that does fit.</para>
+        /// </summary>
+        public List<PartitionRegion> BuildIn(PartitionRegion box, string theme, string form, int[] boundary,
+            bool modern, int canvasW, int canvasH, out PartitionInfo built, string forceLayout = null)
+        {
+            W = canvasW;
+            H = canvasH;
+            var outList = BuildCore(box, theme, form, boundary, modern, 1.0, allowStaggered: false,
+                out built, forceLayout);
+            info = built;
+            return outList;
+        }
+
+        private List<PartitionRegion> BuildCore(PartitionRegion whole, string theme, string form, int[] boundary,
+            bool modern, double areaScale, bool allowStaggered, out PartitionInfo built,
+            string forceLayout = null)
+        {
             ports = boundary;
             visits = 0;
             masses = new List<PartitionRegion>();
-            double areaScale = (double)((W - 2) * (H - 2)) / (46.0 * 23.0);
             program = new RRSpaceRules(rnd).Create(theme, form, modern, areaScale);
 
-            PartitionRegion whole = Rect(1, 1, W - 2, H - 2);
+            // The tall-band ceiling is a fraction of the volume being partitioned, not of the canvas.
+            // On the full-canvas path this is exactly the old `H - 4`.
+            bool wholeCanvas = whole.top == 1 && whole.floor == H - 2;
+            bandCap = wholeCanvas ? H - 4 : Math.Max(4, whole.Height - 4);
+
+            // A suite must not become one room. The authored demand set lets a "wide" hall claim
+            // 46x21 — 91% of the 48x25 interior — which is a deliberate showpiece when it happens in
+            // one room of eight. In a suite it would happen in one suite of sixteen and the whole
+            // canvas would be halls again, so a suite-local ceiling keeps the largest room to a share
+            // of its suite. minW/minH win when they are already larger, or the demand could never be
+            // placed and the whole suite would fall back to a grid.
+            if (!wholeCanvas && program.rooms != null)
+            {
+                int capW = Math.Max(6, (int)Math.Round(whole.Width * 0.55));
+                int capH = Math.Max(4, (int)Math.Round(whole.Height * 0.60));
+                foreach (var demand in program.rooms)
+                {
+                    if (demand.maxW > capW) demand.maxW = Math.Max(demand.minW, capW);
+                    if (demand.maxH > capH) demand.maxH = Math.Max(demand.minH, capH);
+                }
+            }
+
             string layout = rnd() < program.levels ? "storeys" :
-                (rnd() < 0.28 && form != "cistern" && form != "street_links" && form != "rooftops" ? "staggered" : "sliced");
+                (rnd() < 0.28 && allowStaggered && form != "cistern" && form != "street_links" && form != "rooftops" ? "staggered" : "sliced");
             if (modern && rnd() < 0.48 && form != "street_links" && form != "rooftops") layout = "wings";
+
+            // The roll above always runs, even when the caller forces a layout, so the random stream
+            // (and therefore everything after it) is the same as an unforced call.
+            if (forceLayout != null) layout = forceLayout;
 
             List<PartitionRegion> outList = layout == "wings" ? Wings(whole, program.rooms) :
                 (layout == "storeys" ? Storeys(whole, program.rooms) :
@@ -154,7 +218,7 @@ namespace PFE.Mods.RandomRooms.Core
             outList = usable;
             ValidatePorts(outList);
 
-            info = new PartitionInfo
+            built = new PartitionInfo
             {
                 main = program.main,
                 variant = program.variant,
@@ -331,7 +395,7 @@ namespace PFE.Mods.RandomRooms.Core
                         if (b != tallBand && hs[b] < preferred) shorter.Add(b);
                     }
                     int bIdx = shorter.Count > 0 ? shorter[N(0, shorter.Count - 1)] : N(0, count - 1);
-                    if (hs[bIdx] >= (bIdx == tallBand ? H - 4 : (program.theme == "mane" ? 7 : 6))) continue;
+                    if (hs[bIdx] >= (bIdx == tallBand ? bandCap : (program.theme == "mane" ? 7 : 6))) continue;
                     hs[bIdx]++;
                     remaining--;
                 }

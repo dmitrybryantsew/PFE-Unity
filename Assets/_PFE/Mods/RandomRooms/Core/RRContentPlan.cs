@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 namespace PFE.Mods.RandomRooms.Core
@@ -69,6 +69,30 @@ namespace PFE.Mods.RandomRooms.Core
         private int ambient = 0;
         private bool reinforcement = false;
 
+        /// <summary>
+        /// Per-Location ceilings. The authored room is 48x25, and its ceilings (8 enemies, 4 ambient,
+        /// 3 specials, 3 turrets) are what makes one screen feel populated. A larger canvas holds more
+        /// rooms, so the same absolute number spread over 18x the area reads as an empty building.
+        /// These scale with the AREA, which is what keeps density constant: 200x100 gets ~148 enemies,
+        /// the same ~1 per 130 tiles the authored grid has. Zones keep their own pressure limit, so the
+        /// scaling changes how many rooms may be dangerous, never how dangerous one room may be.
+        /// </summary>
+        private readonly int maxEnemies;
+        private readonly int maxAmbient;
+        private readonly int maxSpecials;
+        private readonly int maxTurrets;
+
+        /// <summary>
+        /// True when this plan's rooms came from the suite lattice (a large canvas). Two authored
+        /// rules assume a room is a whole 48x25 screen and are too strict once a room is one cell of
+        /// a suite: the 4-8 tile trap-pairing window, and "one loot id or nothing". Both are relaxed
+        /// only here, so the authored canvas keeps its exact verified output.
+        /// <para>The test is <c>suites &gt; 1</c>, not "a compound plan ran": a caller may force the
+        /// compound path on a canvas that only fits one suite, and that degenerates to the authored
+        /// single-canvas plan — which must keep the authored rules.</para>
+        /// </summary>
+        private readonly bool compound;
+
         private static readonly Dictionary<string, int[]> BIAS = new()
         {
             { "workshop", new[] { 10, 0 } }, { "warehouse", new[] { 4, 18 } }, { "service", new[] { -8, 2 } },
@@ -83,9 +107,17 @@ namespace PFE.Mods.RandomRooms.Core
             pop = population;
             seed = rng;
             context = options;
+            compound = plan.compoundInfo != null && plan.compoundInfo.suites > 1;
 
             peaceful = pop.mood == "arrival" || pop.mood == "showroom";
             if (!peaceful) pop.mood = "planned";
+
+            double areaScale = (double)(p.W * p.H) / (48.0 * 25.0);
+            if (areaScale < 1.0) areaScale = 1.0;
+            maxEnemies = ScaleCap(8, areaScale);
+            maxAmbient = ScaleCap(4, areaScale);
+            maxSpecials = ScaleCap(3, areaScale);
+            maxTurrets = ScaleCap(3, areaScale);
 
             tactics = new RRTactics(p);
             var baseRng = seed.Fork("baseline");
@@ -167,6 +199,17 @@ namespace PFE.Mods.RandomRooms.Core
             return Math.Max(0, Math.Min(100, (int)Math.Round(v)));
         }
 
+        /// <summary>
+        /// Grow an authored per-room ceiling with the canvas area. Rounding up matters: a 1.1x canvas
+        /// must not lose a turret to rounding, or a slightly larger room would be emptier than the
+        /// authored one.
+        /// </summary>
+        private static int ScaleCap(int authored, double areaScale)
+        {
+            int scaled = (int)Math.Ceiling(authored * areaScale - 1e-9);
+            return scaled > authored ? scaled : authored;
+        }
+
         private RRSeed Rng(string label, DVZone z = null)
         {
             return seed.Fork(label + (z != null ? ":" + z.id : ""));
@@ -187,11 +230,11 @@ namespace PFE.Mods.RandomRooms.Core
             var outList = new List<CandidatePosition>();
             var r = Rng(label, z);
 
-            foreach (var a in pop.Positions(id, mount, kind, null, false))
+            foreach (var a in pop.PositionsIn(z.regions, id, mount, kind, false))
             {
                 if (Belongs(z, a.x, a.y))
                 {
-                    const int W = 48;
+                    int W = p.W;
                     if (mount == "floor" && !(tactics.stand[a.y * W + a.x] || (a.x > 0 && tactics.stand[a.y * W + a.x - 1]))) continue;
 
                     if (mount == "fixture")
@@ -262,7 +305,7 @@ namespace PFE.Mods.RandomRooms.Core
             {
                 point.floorY = a.floorY;
                 point.operatorNode = a.operatorNode;
-                const int W = 48;
+                int W = p.W;
                 p.Reserve(a.operatorNode % W, a.operatorNode / W - 1, a.operatorNode % W + 1, a.operatorNode / W);
             }
 
@@ -325,7 +368,7 @@ namespace PFE.Mods.RandomRooms.Core
             foreach (var z in zones)
             {
                 var r = Rng("turrets", z);
-                if (turrets.Count >= 3 || z.limit < 2 || r.Next() >= 0.02 + 0.5 * z.d / 100.0) continue;
+                if (turrets.Count >= maxTurrets || z.limit < 2 || r.Next() >= 0.02 + 0.5 * z.d / 100.0) continue;
 
                 string[] mounts = r.Next() < 0.6 ? new[] { "ceiling", "floor" } : new[] { "floor", "ceiling" };
 
@@ -425,7 +468,7 @@ namespace PFE.Mods.RandomRooms.Core
             List<(int slot, string state)> bestAccess = null;
             int bestFrom = -1;
 
-            const int W = 48;
+            int W = p.W;
             foreach (var z in zones)
             {
                 foreach (var a in Choices(z, "term1", "floor", "terminal", "terminal-position"))
@@ -493,9 +536,9 @@ namespace PFE.Mods.RandomRooms.Core
 
         private bool OperatorFloor(int node)
         {
-            const int W = 48;
+            int W = p.W;
             int x = node % W, y = node / W;
-            if (x < 1 || x > 45 || !p.Support(x, y) || !p.Support(x + 1, y)) return false;
+            if (x < 1 || x > W - 3 || !p.Support(x, y) || !p.Support(x + 1, y)) return false;
 
             for (int yy = y - 1; yy <= y; yy++)
             {
@@ -520,7 +563,7 @@ namespace PFE.Mods.RandomRooms.Core
                 type = pop.ecology.type
             };
 
-            for (int i = 0; i < count && enemies < 8; i++)
+            for (int i = 0; i < count && enemies < maxEnemies; i++)
             {
                 string id = eco.Large();
                 if (id.Contains("turret")) id = "robot";
@@ -530,7 +573,7 @@ namespace PFE.Mods.RandomRooms.Core
 
         private void Wildlife(DVZone z)
         {
-            if (ambient >= 4 || Rng("ambient-chance", z).Next() >= 0.3) return;
+            if (ambient >= maxAmbient || Rng("ambient-chance", z).Next() >= 0.3) return;
             var r = Rng("ambient-model", z);
             var eco = new RREcology(p.theme, pop.ecology.difficulty, 0, () => r.Next())
             {
@@ -562,7 +605,7 @@ namespace PFE.Mods.RandomRooms.Core
 
         private void Special(DVZone z)
         {
-            if (specials >= 3 || !pop.ecology.Armed()) return;
+            if (specials >= maxSpecials || !pop.ecology.Armed()) return;
             var r = Rng("special", z);
             double chance = 0.06 + 0.60 * Math.Pow(1.0 - z.d / 100.0, 0.8) * Math.Pow(z.v / 100.0, 1.2);
             if (r.Next() >= chance || z.pressure + 1.5 > z.limit) return;
@@ -592,6 +635,50 @@ namespace PFE.Mods.RandomRooms.Core
             }
         }
 
+        /// <summary>
+        /// Wire a trigger to a gun inside one zone. The authored window (4-8 tiles apart) is a design
+        /// rule for a 48x25 room; a suite room is 10-25 tiles wide, so the same window can be
+        /// unsatisfiable and the room ends up with no trap at all. Widen in steps rather than give up:
+        /// the pairing only needs line of sight and a reachable distance, and 4-8 is the preference,
+        /// not a requirement.
+        /// </summary>
+        private bool PairTrap(DVZone z, string id, string weapon, RRSeed r)
+        {
+            int[] windows = compound ? new[] { 8, 12, 16 } : new[] { 8 };
+            for (int w = 0; w < windows.Length; w++)
+            {
+                int maxGap = windows[w];
+                int maxRise = compound && w > 0 ? 2 : 1;
+                string mount = weapon == "damgren" ? "ceiling" : "floor";
+                // The fork label carries the pass number only on the compound path, so the authored
+                // canvas draws the same candidate order it always did.
+                string suffix = compound ? w.ToString() : "";
+                var triggers = Choices(z, id, "floor", "trigger", "trigger" + suffix);
+                var guns = Choices(z, weapon, mount, "damager", "circuit" + suffix);
+
+                foreach (var a in triggers)
+                {
+                    foreach (var b in guns)
+                    {
+                        int gap = Math.Abs(a.x - b.x);
+                        // 4 is the authored minimum (a gun one tile from its plate is a free kill);
+                        // a suite room can be only 10 wide, so it drops to 3 there.
+                        if (gap < (compound ? 3 : 4) || gap > maxGap) continue;
+                        if (weapon == "damshot" && Math.Abs(a.y - b.y) > maxRise) continue;
+                        if (!tactics.Line(a.x + 0.5, a.y + 0.5, b.x + 0.5, b.y + 0.5)) continue;
+
+                        string group = "rrc_" + seed.seed + "_" + z.id;
+                        var gunAttrs = new Dictionary<string, string> { { "allid", group }, { "turn", b.x < a.x ? "1" : "-1" } };
+                        if (Put(z, weapon, b, "damager", mount, 1, gunAttrs, "paired-trap") == null) continue;
+                        var trigAttrs = new Dictionary<string, string> { { "allid", group }, { "res", "" } };
+                        Put(z, id, a, "trigger", "floor", 0, trigAttrs, "paired-trap");
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         private void Hazards(DVZone z)
         {
             var r = Rng("hazards", z);
@@ -606,27 +693,18 @@ namespace PFE.Mods.RandomRooms.Core
 
             if (id == "trplate" || id == "trridge" || id == "trlaser")
             {
-                var triggers = Choices(z, id, "floor", "trigger", "trigger");
                 string weapon = r.Next() < 0.5 ? "damshot" : "damgren";
-                string mount = weapon == "damgren" ? "ceiling" : "floor";
-                var guns = Choices(z, weapon, mount, "damager", "circuit");
+                if (PairTrap(z, id, weapon, r)) return;
+                if (!compound) return;
 
-                foreach (var a in triggers)
-                {
-                    foreach (var b in guns)
-                    {
-                        if (Math.Abs(a.x - b.x) >= 4 && Math.Abs(a.x - b.x) <= 8 && (weapon != "damshot" || Math.Abs(a.y - b.y) <= 1) &&
-                            tactics.Line(a.x + 0.5, a.y + 0.5, b.x + 0.5, b.y + 0.5))
-                        {
-                            string group = "rrc_" + seed.seed + "_" + z.id;
-                            var gunAttrs = new Dictionary<string, string> { { "allid", group }, { "turn", b.x < a.x ? "1" : "-1" } };
-                            if (Put(z, weapon, b, "damager", mount, 1, gunAttrs, "paired-trap") == null) continue;
-                            var trigAttrs = new Dictionary<string, string> { { "allid", group }, { "res", "" } };
-                            Put(z, id, a, "trigger", "floor", 0, trigAttrs, "paired-trap");
-                            return;
-                        }
-                    }
-                }
+                // No wired pair fits this suite room. A lone trigger is dead weight and a lone gun is
+                // a free kill, so fall back to the native mechanical trap: the room still gets a
+                // hazard, just not a wired one. Without this the authored 4-8 tile window silently
+                // costs a small room its only hazard, which is why a suite canvas used to come out
+                // with a quarter of the authored trap density.
+                var plain = new Dictionary<string, string> { { "res", "noise" } };
+                Add(z, "trcans", "hazard", "floor", 1, plain, "hazard", "native-ecology-trap");
+                return;
             }
             else
             {
@@ -634,6 +712,23 @@ namespace PFE.Mods.RandomRooms.Core
                     (id == "trcans" ? new Dictionary<string, string> { { "res", "noise" } } : null);
                 Add(z, id, "hazard", "floor", 1, attrs, "hazard", "native-ecology-trap");
             }
+        }
+
+        /// <summary>
+        /// Place the first id in <paramref name="ids"/> that fits, starting at a random offset so the
+        /// distribution is unchanged. A room that is nearly full still takes the narrow item instead
+        /// of losing the whole placement: object footprints differ (a chest is 2 wide, an instrument
+        /// case is 1), so "no room for a chest" is not "no room for loot".
+        /// </summary>
+        private PopulationObject TryAny(DVZone z, string[] ids, RRSeed r, string kind, string reason)
+        {
+            int start = r.NextInt(ids.Length);
+            for (int i = 0; i < ids.Length; i++)
+            {
+                var o = Add(z, ids[(start + i) % ids.Length], kind, "floor", 0, null, kind, reason);
+                if (o != null) return o;
+            }
+            return null;
         }
 
         private void Rewards(DVZone z)
@@ -645,15 +740,29 @@ namespace PFE.Mods.RandomRooms.Core
             else if (z.role == "control") ids = new[] { "instr2", "case", "chest" };
             else ids = p.theme == "sewer" ? new[] { "chest", "instr1", "case" } : new[] { "chest", "ammobox", "instr2", "explbox" };
 
-            if (r.Next() < 0.65) Add(z, ids[r.NextInt(ids.Length)], "loot", "floor", 0, null, "loot", "ordinary-supplies");
+            if (r.Next() < 0.65)
+            {
+                if (compound) TryAny(z, ids, r, "loot", "ordinary-supplies");
+                else Add(z, ids[r.NextInt(ids.Length)], "loot", "floor", 0, null, "loot", "ordinary-supplies");
+            }
 
             if (r.Next() < 0.04 + 0.8 * z.v / 100.0)
             {
                 ids = p.theme == "sewer" ? new[] { "safe", "chest", "instr2" } : new[] { "safe", "wallsafe", "weapcase", "weapbox" };
-                string id = ids[r.NextInt(ids.Length)];
-                var box = Add(z, id, "reward", "floor", 0, null, "prize", "high-value-opportunity");
+                int start = r.NextInt(ids.Length);
+                var box = Add(z, ids[start], "reward", "floor", 0, null, "prize", "high-value-opportunity");
 
-                if (box != null && id == "wallsafe" && p.theme != "sewer" && r.Next() < 0.35)
+                if (box == null && compound)
+                {
+                    // The first pick was too wide for what is left of the room. A 1-wide chest is a
+                    // better prize than no prize, so try the rest of the list before dropping it.
+                    for (int i = 1; i < ids.Length && box == null; i++)
+                    {
+                        box = Add(z, ids[(start + i) % ids.Length], "reward", "floor", 0, null, "prize", "high-value-opportunity");
+                    }
+                }
+
+                if (box != null && box.id == "wallsafe" && p.theme != "sewer" && r.Next() < 0.35)
                 {
                     box.attrs["hack"] = "1";
                     Add(z, "term2", "terminal", "floor", 0, null, "lock-terminal", "optional-cache-control");

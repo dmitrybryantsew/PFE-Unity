@@ -461,7 +461,13 @@ namespace PFE.Mods.RandomRooms.Core
             {
                 if (r.role == "shaft") continue;
                 int width = r.x1 - r.x0 + 1;
-                int groups = width > 26 ? 3 : (width > 11 ? 2 : 1);
+                // One kit per ~15 tiles of frontage, floor 3 for anything past the authored 26-tile
+                // threshold (which is where the authored rule stops counting) and a ceiling of 8 so a
+                // 200-tile-wide hall does not ask for fourteen kits it cannot place. At the authored
+                // widths this reproduces the old 1 / 2 / 3 exactly.
+                int groups = width > 26
+                    ? Math.Min(8, Math.Max(3, (int)Math.Round(width / 15.0)))
+                    : (width > 11 ? 2 : 1);
                 if (plan.modern && width > 11) groups = Math.Max(1, groups + (rnd() < 0.4 ? -1 : 0));
 
                 int placedGroups = 0;

@@ -7,14 +7,28 @@ using UnityEngine;
 namespace PFE.Mods.RandomRooms.Unity
 {
     /// <summary>
-    /// Procedural land provider for 'random_rooms' (5x5, dynamically growing) and 'rr_showroom'
-    /// (4x3 archetype showcase). Pure-ModAPI implementation: returns room blueprints and never
-    /// touches host map/runtime internals — the host's ProceduralLandBuilder materialises them.
+    /// Procedural land provider for 'random_rooms' (5x5, dynamically growing), 'rr_showroom'
+    /// (4x3 archetype showcase) and 'rr_block' (one large building-sized room). Pure-ModAPI
+    /// implementation: returns room blueprints and never touches host map/runtime internals — the
+    /// host's ProceduralLandBuilder materialises them.
     /// </summary>
     public sealed class RandomRoomsLandProvider : IProceduralLandProvider
     {
         public const string LandId = "random_rooms";
         public const string ShowroomLandId = "rr_showroom";
+
+        /// <summary>
+        /// A single canvas the size of a building, not a screen: the whole land is ONE room, so the
+        /// player walks a continuous interior of ~150 in-game-sized rooms instead of a grid of
+        /// separate 48x25 cells joined by doors. See <see cref="RRCompoundPlan"/> for how the canvas
+        /// is cut into suites so room count grows while room size stays authored.
+        /// </summary>
+        public const string BlockLandId = "rr_block";
+
+        public const string SettingBlockWidth = "block_width";
+        public const string SettingBlockHeight = "block_height";
+        public const int DefaultBlockWidth = 200;
+        public const int DefaultBlockHeight = 100;
 
         public const string SettingLandWidth = "land_width";
         public const string SettingLandHeight = "land_height";
@@ -88,6 +102,18 @@ namespace PFE.Mods.RandomRooms.Unity
                 InitialBoundsMax = new Vector3Int(4, 3, 1),
                 Tip = "rnd",
                 Stage = 1
+            },
+            new ProceduralLandDescriptor
+            {
+                LandId = BlockLandId,
+                DisplayName = "Random Rooms Block",
+                SupportsSeed = true,
+                Biomes = (string[])RRSynth.BIOMES.Clone(),
+                DefaultBiome = "plant",
+                InitialBoundsMin = Vector3Int.zero,
+                InitialBoundsMax = new Vector3Int(1, 1, 1),
+                Tip = "rnd",
+                Stage = 1
             }
         };
 
@@ -126,7 +152,8 @@ namespace PFE.Mods.RandomRooms.Unity
         public bool HandlesLand(string landId)
         {
             return string.Equals(landId, LandId, StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(landId, ShowroomLandId, StringComparison.OrdinalIgnoreCase);
+                   string.Equals(landId, ShowroomLandId, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(landId, BlockLandId, StringComparison.OrdinalIgnoreCase);
         }
 
         public IReadOnlyList<ProceduralLandDescriptor> GetDescriptors() => Descriptors;
@@ -179,7 +206,30 @@ namespace PFE.Mods.RandomRooms.Unity
 
             // The endless dungeon's starting grid comes from the mod settings (Mods tab);
             // the showroom stays a fixed exhibit.
-            if (landId == LandId)
+            if (landId == BlockLandId)
+            {
+                // One room, sized like a building. The block land exists precisely so the compound
+                // planner gets a canvas it can tile into suites, so the canvas is not rolled from the
+                // random range — it is a fixed setting, default 200x100.
+                _currentRoomWidth = ClampSetting(_settings, SettingBlockWidth, DefaultBlockWidth,
+                    MinRoomWidth, MaxRoomWidth);
+                _currentRoomHeight = ClampSetting(_settings, SettingBlockHeight, DefaultBlockHeight,
+                    MinRoomHeight, MaxRoomHeight);
+
+                // 48x25 would make the "block" indistinguishable from one authored room, and the
+                // compound path is not used below 2.4x the authored area, so the promise of the land
+                // ("more rooms than a regular random room") would silently break. Say so once.
+                if (!RRCompoundPlan.IsUseful(_currentRoomWidth, _currentRoomHeight))
+                {
+                    Debug.LogWarning(
+                        $"[RandomRooms] Block canvas {_currentRoomWidth}x{_currentRoomHeight} is too " +
+                        $"small for a suite plan (needs >= 72x40); rooms will be ordinary " +
+                        $"{RRSynth.GRID_W}x{RRSynth.GRID_H}-style partitions.");
+                }
+
+                LogHeavyCanvas(1, _currentRoomWidth, _currentRoomHeight);
+            }
+            else if (landId == LandId)
             {
                 int width = Mathf.Clamp(
                     _settings != null ? _settings.GetInt(SettingLandWidth, DefaultLandWidth) : DefaultLandWidth,
@@ -190,22 +240,7 @@ namespace PFE.Mods.RandomRooms.Unity
                 maxBounds = new Vector3Int(minBounds.x + width, minBounds.y + height, 1);
 
                 ResolveRoomSize(out _currentRoomWidth, out _currentRoomHeight);
-
-                int roomTiles = _currentRoomWidth * _currentRoomHeight;
-                if (roomTiles >= HeavyCanvasTiles)
-                {
-                    // Measured curve, fitted: cost is ~area^1.46 (36 ms at 80x48, 5.7 s at 500x250).
-                    double perRoomMs = 36.0 * Math.Pow(roomTiles / (80.0 * 48.0), 1.46);
-                    int roomCount = width * height;
-                    long totalTiles = (long)roomTiles * roomCount;
-                    Debug.LogWarning(
-                        $"[RandomRooms] Heavy canvas {_currentRoomWidth}x{_currentRoomHeight} " +
-                        $"({roomTiles:N0} tiles/room): {roomCount} rooms at ~{perRoomMs / 1000.0:0.0} s each, " +
-                        $"so roughly {perRoomMs * roomCount / 1000.0:0} s of generation. TileData is a " +
-                        $"class, so {totalTiles:N0} tiles is ~{totalTiles * 80 / (1024.0 * 1024.0):0} MB " +
-                        "of live objects — keep the land small (2x2-3x3) at this size. This is a " +
-                        "deliberate stress setting; lower Room width/height for normal play.");
-                }
+                LogHeavyCanvas(width * height, _currentRoomWidth, _currentRoomHeight);
             }
 
             var result = new ProceduralLandBuildResult
@@ -243,6 +278,28 @@ namespace PFE.Mods.RandomRooms.Unity
                       $"{_currentRoomWidth}x{_currentRoomHeight} tiles (seed {_currentSeed}, biome {_currentBiome}).");
 
             return result;
+        }
+
+        /// <summary>
+        /// Warn before a build that will visibly stall. The fitted curve below is the pre-compound
+        /// cost; the suite planner measures ~1.0 s for a whole 200x100 canvas, which is well under
+        /// this threshold, so the warning still means "seconds per room", not "seconds per land".
+        /// </summary>
+        private static void LogHeavyCanvas(int roomCount, int roomWidth, int roomHeight)
+        {
+            int roomTiles = roomWidth * roomHeight;
+            if (roomTiles < HeavyCanvasTiles) return;
+
+            // Measured curve, fitted: cost is ~area^1.46 (36 ms at 80x48, 5.7 s at 500x250).
+            double perRoomMs = 36.0 * Math.Pow(roomTiles / (80.0 * 48.0), 1.46);
+            long totalTiles = (long)roomTiles * roomCount;
+            Debug.LogWarning(
+                $"[RandomRooms] Heavy canvas {roomWidth}x{roomHeight} " +
+                $"({roomTiles:N0} tiles/room): {roomCount} rooms at ~{perRoomMs / 1000.0:0.0} s each, " +
+                $"so roughly {perRoomMs * roomCount / 1000.0:0} s of generation. TileData is a " +
+                $"class, so {totalTiles:N0} tiles is ~{totalTiles * 80 / (1024.0 * 1024.0):0} MB " +
+                "of live objects — keep the land small (2x2-3x3) at this size. This is a " +
+                "deliberate stress setting; lower Room width/height for normal play.");
         }
 
         private void BuildRooms(
