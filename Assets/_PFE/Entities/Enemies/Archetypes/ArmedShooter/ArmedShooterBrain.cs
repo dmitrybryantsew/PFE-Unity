@@ -15,13 +15,23 @@ namespace PFE.Entities.Enemies.Archetypes
     /// <summary>
     /// ArmedShooter enemy brain — a high-fidelity port of AS3 <c>fe/unit/UnitRaider.as</c> and its subclasses
     /// (UnitSlaver, UnitZebra, UnitRanger, UnitEncl, UnitMerc, UnitNecros).
+    ///
+    /// <para><b>Thread K's split: the brain is the family ladder; two collaborators own the rest.</b>
+    /// The fused 2,280-line brain carried three concerns. What remains here is the per-unit half:
+    /// lifecycle, the class-constants tuning (<see cref="ApplyDefinitionTuning"/>), the family state
+    /// machine (<c>_familyState</c> 0..8 and its <c>TickIdle</c>/<c>TickPatrol</c>/<c>TickAlert</c>/
+    /// <c>TickCombatChase</c> bodies), the freeze-gated cadence decrements, the <c>overLook</c> cone
+    /// latch and the animation resolver. The weapon engagement (AS3 <c>attack()</c>, the aim, the
+    /// secondary countdown) lives in <see cref="ArmedShooterWeaponModule"/>; the locomotion (flight,
+    /// jump, drop-through, the chase's ground reactions) lives in
+    /// <see cref="ArmedShooterLocomotionModule"/>. Both command the unit through
+    /// <see cref="IArmedShooterModuleHost"/>, the same composition seam <c>ITrapKindModule</c> gave
+    /// the trap family and <c>IFlyerKindModule</c> the flyer family — by collaborator rather than by
+    /// kind, because every armed shooter runs the same two concerns.</para>
     /// </summary>
-    public class ArmedShooterBrain : EnemyBrain
+    public class ArmedShooterBrain : EnemyBrain, IArmedShooterModuleHost
     {
         // ── Constants & Configuration from Oracle ─────────────────────────────
-
-        /// <summary>AS3 UnitRaider.optDistAtt default window (200 px).</summary>
-        protected const float OptDistAttackPixels = 200f;
 
         /// <summary>Default delay before acting on first sight (UnitRaider.tupizna = 40).</summary>
         protected int _tupizna = 40;
@@ -100,28 +110,6 @@ namespace PFE.Entities.Enemies.Archetypes
         [SerializeField] protected bool _isFlyer;
 
         /// <summary>
-        /// AS3 <c>Unit.isFly</c> (<c>Unit.as:284</c>) for this brain — the runtime flight state, as
-        /// opposed to <see cref="_isFlyer"/>'s capability.
-        ///
-        /// <para><b>Two writers, both from <c>UnitRaider.control()</c>:</b>
-        /// <c>:938</c> (<c>if(flyer &amp;&amp; celDY &lt; -80) isFly = true</c> — the target is well
-        /// above) and <c>:955-971</c> (six airborne ticks), and one clearer, <c>:1313-1331</c> (twenty
-        /// ticks of floor contact). The port's <c>TargetDeltaY</c> is the negation of the oracle's
-        /// <c>celDY</c> because the port's Y grows upward, so the oracle's <c>&lt; -80</c> is
-        /// <c>&gt; 80</c> here — the same flip <c>UpdateDropThrough</c> already relies on.</para>
-        /// </summary>
-        protected bool _isFly;
-
-        /// <summary>AS3 <c>t_fall</c> (<c>UnitRaider.as:955-966</c>) — consecutive airborne ticks.</summary>
-        protected int _tFall;
-
-        /// <summary>AS3 <c>t_landing</c> (<c>UnitRaider.as:1313-1327</c>) — consecutive grounded ticks.</summary>
-        protected int _tLanding;
-
-        /// <summary>AS3 <c>t_float</c> (<c>UnitRaider.as:974-980</c>) — the hover bob's phase.</summary>
-        protected float _tFloat;
-
-        /// <summary>
         /// AS3 <c>stalkDist</c> — the radius inside which a flying unit stops approaching and hovers
         /// (<c>UnitRaider.as:1291-1299</c>, <c>rasst2 &lt; stalkDist * stalkDist</c>).
         ///
@@ -134,39 +122,15 @@ namespace PFE.Entities.Enemies.Archetypes
         protected float _stalkDistance = 500f;
 
         /// <summary>
-        /// <c>UnitRaider.as:974-980</c> — <c>t_float += 0.0512</c> per frame, then
-        /// <c>floatX = sin(t_float)</c>, <c>floatY = cos(t_float) * 2</c>. The constant is the oracle's,
-        /// not a tuning knob.
-        /// </summary>
-        protected const float FloatPhaseStep = 0.0512f;
-
-        /// <summary>How long a flying unit must stay in floor contact before it lands (<c>:1313-1327</c>).</summary>
-        protected const int LandingTicks = 20;
-
-        /// <summary>
-        /// <c>UnitRaider.as:1293-1294</c> — <c>dx *= 0.85; dy *= 0.85;</c>, the hover's per-frame damping.
-        /// The oracle <b>bleeds</b> a hovering flyer's velocity; it does not stop it. Stopping it is
-        /// what made a griffin look pinned in place instead of coasting to a halt inside its stand-off
-        /// radius.
-        /// </summary>
-        protected const float HoverDamping = 0.85f;
-
-        /// <summary>Airborne ticks before <c>isFly</c> arms (<c>UnitRaider.as:955-966</c>, <c>t_fall &gt; 6</c>).</summary>
-        protected const int FlyAfterFallTicks = 6;
-
-        /// <summary>The target's height above the unit that arms flight outright (<c>:938</c>, 80 px).</summary>
-        protected const float FlyOnTargetAbovePixels = 80f;
-
-        /// <summary>
-        /// Whether this unit is airborne <i>under its own power</i> right now — the brain's answer to AS3
-        /// <c>isFly</c>.
+        /// Whether this unit is airborne <i>under its own power</i> right now — forwarded from the
+        /// locomotion module's <c>isFly</c>.
         ///
         /// <para><b>Read by <see cref="ArmedShooterController.IsFlying"/>, which is what turns gravity
         /// off.</b> That link is the whole reason the flag has to be public: <c>UnitFlyPhysics</c> and
         /// <c>TilePhysicsController</c>'s flyer branch were ported and correct, and unreachable, because
         /// no enemy controller ever answered <c>true</c>.</para>
         /// </summary>
-        public bool IsFlying => _isFly;
+        public bool IsFlying => _locomotion != null && _locomotion.IsFlying;
 
         /// <summary>Whether this unit is a flyer at all (AS3 <c>flyer</c>), for diagnostics.</summary>
         public bool IsFlyer => _isFlyer;
@@ -209,13 +173,6 @@ namespace PFE.Entities.Enemies.Archetypes
         protected int _aiNapr;
 
         /// <summary>
-        /// AS3 <c>aiTTurn</c> (<c>Unit.as:352</c>, declared <c>10</c>) — how many more blocked ticks the
-        /// unit will try to <i>jump</i> before it commits to going around. Only the wall reaction reads
-        /// it; every refusal costs <see cref="ArmedShooterStateMath.WallTurnPenalty"/>.
-        /// </summary>
-        protected int _aiTTurn = ArmedShooterStateMath.WallTurnInitialTicks;
-
-        /// <summary>
         /// Family internal state (0..8 in UnitRaider.as:624-1453):
         /// 0: Idle, 1: Patrol, 2: Alert, 3: CombatChase, 4: Hold/strafe,
         /// 5: Spotted deciding, 6: Grenade/mine approach, 7: Dash wind-up, 8: Charge
@@ -247,6 +204,12 @@ namespace PFE.Entities.Enemies.Archetypes
         protected float _walkSpeed = 2f;
         protected float _runSpeed = 4f;
 
+        // The two collaborators — resolved by SyncModules, never accessed without going through it
+        // first. The weapon module owns AS3 attack(); the locomotion module owns flight/jump/ground
+        // reactions. See the class remarks for the split.
+        IArmedShooterWeaponModule _weapon;
+        IArmedShooterLocomotionModule _locomotion;
+
         public int AttackerType { get => _attackerType; set => _attackerType = value; }
         public int FamilyState => _familyState;
 
@@ -257,43 +220,6 @@ namespace PFE.Entities.Enemies.Archetypes
         /// something that is not an ArmedShooter.
         /// </summary>
         protected ArmedShooterController ShooterController => _controller as ArmedShooterController;
-
-        /// <summary>
-        /// Whether the oracle called <c>currentWeapon.attack()</c> on this tick — AS3's "the trigger is
-        /// held right now".
-        ///
-        /// <para><b>Why a per-tick latch rather than a persistent flag.</b> AS3 calls
-        /// <c>currentWeapon.attack()</c> from <c>UnitRaider.attack()</c>, which the state machine runs
-        /// every frame (<c>UnitRaider.as:1483-1553</c>). The weapon's own <c>t_attack</c> is what paces
-        /// the rounds; the caller only decides whether the trigger is down <i>this</i> frame. So the latch
-        /// is cleared at the top of every tick and re-armed by <see cref="ExecuteAttackAction"/>, which is
-        /// exactly one frame of "held".</para>
-        /// </summary>
-        protected bool _weaponTriggerHeld;
-
-        /// <summary>
-        /// AS3 <c>t_gren</c> (<c>UnitMerc.as:17</c>, <c>UnitEncl.as:13</c>, <c>UnitRanger.as:14</c>) —
-        /// the countdown before the family's secondary weapon is thrown. <c>-1</c> means "not seeded
-        /// yet"; the oracle seeds it in the constructor with <c>round(random * span + 50)</c>, which the
-        /// first tick does here because the span is the family's and the brain only learns it from the
-        /// controller.
-        /// </summary>
-        /// <remarks>
-        /// An <c>int</c>, not a <c>float</c>: the oracle declares <c>int</c> and decrements with
-        /// <c>--</c>, and the countdown is a tick count, not a duration. The re-arm range is a
-        /// <i>different</i> pair of bounds from the initial one on the ranger — see
-        /// <c>ArmedShooterController.SecondaryRearmMinTicks</c>.
-        /// </remarks>
-        protected int _secondaryTimer = -1;
-
-        /// <summary>
-        /// The secondary weapon that fires this tick, or <c>-1</c>.
-        ///
-        /// <para>A latch rather than a direct call for the same reason as
-        /// <see cref="_weaponTriggerHeld"/>: <c>EnemyWeaponMount</c> holds its trigger until told
-        /// otherwise, and <see cref="ReleaseSecondaryTrigger"/> is what tells it.</para>
-        /// </summary>
-        protected int _secondaryFiring = -1;
 
         protected override bool StopsToAttack => false;
 
@@ -366,8 +292,25 @@ namespace PFE.Entities.Enemies.Archetypes
             ApplyDefinitionTuning();
         }
 
+        /// <summary>
+        /// Resolves the two collaborators — eager in <see cref="ApplyDefinitionTuning"/> (so
+        /// <see cref="IsFlying"/> is answerable from <c>Awake</c> on), lazy at the top of
+        /// <see cref="SimTick"/> (a brain that somehow ticks before tuning still gets its modules) —
+        /// the same eager-plus-lazy shape the flyer brain's <c>SyncModule</c> has. Idempotent: two
+        /// null checks, and the factory is the only construction site.
+        /// </summary>
+        void SyncModules()
+        {
+            if (_weapon == null) _weapon = ArmedShooterModules.CreateWeapon(this);
+            if (_locomotion == null) _locomotion = ArmedShooterModules.CreateLocomotion(this);
+        }
+
         protected virtual void ApplyDefinitionTuning()
         {
+            // The collaborators exist from the first tuning call on, so a controller that asks
+            // IsFlying before the first tick gets the module's answer (false), not a null.
+            SyncModules();
+
             if (_controller == null || _controller.Definition == null)
             {
                 return;
@@ -524,21 +467,21 @@ namespace PFE.Entities.Enemies.Archetypes
 
         public override void SimTick(int tickIndex)
         {
-            // Release last tick's trigger before the state machine runs. AS3's `attack()` is called once
-            // per frame and decides from scratch whether `currentWeapon.attack()` happens, so a frame in
-            // which no branch fires is a frame with the trigger up.
+            SyncModules();
+
+            // Release last tick's triggers before the state machine runs. AS3's `attack()` is called
+            // once per frame and decides from scratch whether `currentWeapon.attack()` happens, so a
+            // frame in which no branch fires is a frame with the trigger up.
             //
             // This has to PUSH the release, not merely clear a local flag. `EnemyWeaponMount` latches
             // `_firing` until told otherwise, and `base.SimTick` ends with `TickWeaponMounts` — so a unit
             // that stops attacking (target lost, state drops to Alert/Patrol) would otherwise leave the
-            // trigger held forever and keep shooting while it walks away. `ExecuteAttackAction` re-arms
-            // this within the same tick, before the mount is advanced.
+            // trigger held forever and keep shooting while it walks away. The attack arms re-hold within
+            // the same tick, before the mount is advanced.
             //
             // It stays OUTSIDE the freeze guard below on purpose: a frozen shooter must stop firing, and
             // this is the line that says so.
-            _weaponTriggerHeld = false;
-            SetWeaponTrigger(false);
-            ReleaseSecondaryTrigger();
+            _weapon.ReleaseTriggers();
 
             // ── AS3's freeze gate, and where it sits relative to these decrements ──────────────────
             //
@@ -623,15 +566,15 @@ namespace PFE.Entities.Enemies.Archetypes
             // machine's own movement, so this tick's steering reads a flight state decided this tick.
             // `IsFlying` reaches the motor's gravity pass on the following step — which is the oracle's
             // own ordering, since `forces()` runs before `control()`.
-            UpdateFlight();
+            _locomotion.TickFlight();
 
             // `currentWeapon.rot` is rewritten from `celX`/`celY` on every frame of `control()`
             // (`:663-667`), including the frames the trigger is up. Publishing it here — after the
             // sensors and the state machine have run, so the goal is this tick's — is what makes the
             // gun track a moving player instead of snapping to the facing between shots.
-            UpdateAim();
+            _weapon.TickAim();
 
-            if (_isFly)
+            if (_locomotion.IsFlying)
             {
                 // A flying unit has no platform to drop through and no jump to make. The release is
                 // asserted rather than merely skipped: `SetDropThroughPlatforms` is a level, so not
@@ -640,105 +583,9 @@ namespace PFE.Entities.Enemies.Archetypes
             }
             else
             {
-                UpdateDropThrough();
-                UpdateJump(tickIndex);
+                _locomotion.TickDropThrough();
+                _locomotion.TickJump(tickIndex);
             }
-        }
-
-        /// <summary>
-        /// Hold or release the rolled weapon's trigger, and keep its aim on the target.
-        /// </summary>
-        /// <remarks>
-        /// <para><b>Aim is in Unity world units and must not be scaled.</b> The value feeds
-        /// <c>WeaponHoldPointMath.Inputs.AimX</c> and <c>RangedWeaponController</c>'s rotation, both of
-        /// which speak world units — the alicorn's <c>UpdateWeaponFire</c> documents the 45°-off bug a
-        /// <c>* 100f</c> here produces. The <c>TargetDeltaX/Y</c> family really is in pixels; those are
-        /// for the AI's range tests and never for the weapon.</para>
-        ///
-        /// <para><b>Re-read every firing tick</b>, not latched at the decision, so a shot follows a
-        /// moving player — which is what the oracle does, since <c>attack()</c> resolves its direction
-        /// from the unit's current target each frame.</para>
-        /// </remarks>
-        protected virtual void SetWeaponTrigger(bool firing)
-        {
-            ArmedShooterController ctrl = ShooterController;
-            if (ctrl == null) return;
-
-            EnemyWeaponMount mount = ctrl.WeaponMount;
-            if (mount == null) return;
-
-            if (firing && _blackboard.TargetUnit != null)
-            {
-                // `setCel`'s point, not the target's origin. AS3's `celY` is `param1.Y - param1.scY/2`
-                // (`Unit.as:4708`), i.e. mid-body, plus a quarter-width bias along the target's facing
-                // (`:4707`); a unit's transform sits on its feet, so aiming at `transform.position`
-                // points the barrel half a body too low — visible as a gun that fires into the floor
-                // when the shooter is a griffin hovering at head height.
-                mount.SetAimTarget(EnemySensors.GetUnitAimWorld(_blackboard.TargetUnit));
-            }
-
-            mount.SetFiring(firing);
-        }
-
-        /// <summary>
-        /// Point the held weapon at the unit's goal on <b>every</b> tick — AS3 <c>UnitRaider.control()</c>
-        /// <c>:663-667</c>.
-        /// </summary>
-        /// <remarks>
-        /// <para><b>The oracle writes <c>currentWeapon.rot</c> every frame, not only on a firing
-        /// frame.</b> <c>if(currentWeapon &amp;&amp; currentWeapon.drot &gt; 0) currentWeapon.rot =
-        /// Math.atan2(celY - currentWeapon.Y, Math.abs(celX - currentWeapon.X) * storona)</c>, from the
-        /// same <c>celX</c>/<c>celY</c> the movement uses. The port published an aim only from
-        /// <see cref="SetWeaponTrigger"/>, i.e. on the ticks the trigger was held — so between shots the
-        /// gun snapped back to <c>EnemyWeaponMount</c>'s facing-only fallback and never followed the
-        /// player, which is the reported "its weapon does not turn".</para>
-        ///
-        /// <para><b>Cheap and idempotent.</b> <c>SetAimTarget</c> is two field writes; the mount reads
-        /// the value once per tick and the presenter once per frame.</para>
-        /// </remarks>
-        protected virtual void UpdateAim()
-        {
-            if (_controller == null || !_controller.IsAlive) return;
-
-            ArmedShooterController ctrl = ShooterController;
-            if (ctrl == null) return;
-
-            EnemyWeaponMount mount = ctrl.WeaponMount;
-            if (mount == null) return;
-
-            mount.SetAimTarget(ResolveAimWorldPoint());
-        }
-
-        /// <summary>
-        /// The world point the held weapon should point at — the port's <c>celX</c>/<c>celY</c>, in
-        /// <b>world units</b> (the unit the mount, the presenter and the ranged controller all speak).
-        /// </summary>
-        /// <remarks>
-        /// <para><b>Three cases, all the oracle's.</b> A live target gets <c>setCel(unit)</c>'s point —
-        /// half a body up and a quarter body along the target's facing (<c>Unit.as:4707-4708</c>) — and
-        /// that is <b>not</b> the same as the centre <see cref="EnemySensors.GetUnitCenterPixels"/>
-        /// returns: the lead is part of the aim. A remembered point (a sound, or the last sighting)
-        /// gets that point as-is, because the oracle's <c>setCel(null, x, y)</c> stores raw numbers.
-        /// With no goal at all the weapon points at the ahead-point <c>control()</c> maintains for an
-        /// idle unit: <c>celY = Y - scY; celX = X + scX * storona * 2;</c> (<c>:682-683</c>), i.e. two
-        /// body widths forward at head height — <see cref="EnemyAimMath.AheadCel"/>.</para>
-        /// </remarks>
-        protected Vector2 ResolveAimWorldPoint()
-        {
-            if (_blackboard.TargetUnit != null)
-            {
-                return EnemySensors.GetUnitAimWorld(_blackboard.TargetUnit);
-            }
-
-            if (TryResolveCelPixels(out Vector2 goalPx, out _))
-            {
-                return goalPx * TileQueryConstants.PixelToUnit;
-            }
-
-            return EnemyAimMath.AheadCel(
-                (Vector2)_controller.transform.position * 100f,
-                _controller.SpriteSizePixels,
-                _controller.FacingDirection) * TileQueryConstants.PixelToUnit;
         }
 
         /// <summary>
@@ -746,468 +593,23 @@ namespace PFE.Entities.Enemies.Archetypes
         /// advance them.
         /// </summary>
         /// <remarks>
-        /// <para><b>Why this override exists.</b> <see cref="UpdateSecondaryWeapon"/> used to run after
+        /// <para><b>Why this override exists.</b> The secondary countdown used to run after
         /// <c>base.SimTick</c>, which ends in <c>TickWeapons</c>. The sequence was therefore: release the
         /// secondary at the top of tick N, advance every mount with the trigger up, set the trigger at
         /// the tail of tick N — and then release it again at the top of tick N+1 <i>before</i> any mount
         /// could consume it. The trigger was never true while a mount ticked, so <c>mercgr</c>,
         /// <c>robomlau</c> and <c>robogas</c> never fired at all. Nothing threw and nothing logged.</para>
         ///
-        /// <para><b>Why here and not before <c>base.SimTick</c>.</b> <see cref="UpdateSecondaryWeapon"/>
-        /// reads <c>_familyState</c>, which the state machine inside <c>base.SimTick</c> decides. Sitting
+        /// <para><b>Why here and not before <c>base.SimTick</c>.</b> The countdown reads
+        /// <c>_familyState</c>, which the state machine inside <c>base.SimTick</c> decides. Sitting
         /// on the <c>TickWeapons</c> seam keeps that read <i>this</i> tick's — the same tick the mount
         /// consumes — which is the oracle's ordering: <c>attack()</c> runs from the state machine's combat
         /// arms and the weapon's own step follows in the same frame.</para>
         /// </remarks>
         protected override void TickWeapons()
         {
-            UpdateSecondaryWeapon();
+            _weapon.TickSecondary();
             base.TickWeapons();
-        }
-
-        /// <summary>
-        /// AS3's secondary weapon countdown — <c>UnitMerc.attack()</c>'s <c>t_gren</c> tail
-        /// (<c>UnitMerc.as:88-95</c>, identical in <c>UnitEncl.as:103-114</c>) and
-        /// <c>UnitRanger.attack()</c>'s (<c>UnitRanger.as:69-81</c>).
-        /// </summary>
-        /// <remarks>
-        /// <para><b>Three differences between the two families, all in the oracle's text:</b></para>
-        /// <list type="bullet">
-        /// <item><description><b>Merc / encl</b> — one weapon (<c>mercgr</c>), re-armed to
-        /// <c>round(random*150+50)</c>, and it only throws when there is a target <i>and</i> a 50 % roll
-        /// passes: <c>if(Boolean(celUnit) &amp;&amp; isrnd()) this.thWeapon.attack();</c>.</description></item>
-        /// <item><description><b>Ranger</b> — two weapons, re-armed to <c>round(random*90+50)</c>, and it
-        /// always throws one: <c>robomlau</c> with a target, <c>robogas</c> without.</description></item>
-        /// <item><description><b>The timer re-arms whether or not the throw happened.</b> The re-arm is
-        /// outside the <c>if</c> in both classes, so a mercenary that failed its roll waits a full period
-        /// rather than retrying next frame. Moving it inside the guard would make the rocket fire on the
-        /// first frame a target appeared, every time.</description></item>
-        /// </list>
-        ///
-        /// <para><b>Gated on the combat states.</b> AS3 sets <c>aiAttack = 1</c> for states 3, 4, 6 and 8
-        /// and calls <c>attack()</c> only then (<c>:1442-1452</c>); <c>attack()</c> is not called while
-        /// patrolling, so a griffin does not lob rockets at nothing.</para>
-        /// </remarks>
-        protected virtual void UpdateSecondaryWeapon()
-        {
-            ArmedShooterController ctrl = ShooterController;
-            if (ctrl == null) return;
-            if (ctrl.SecondaryWeaponIds.Count == 0) return;
-
-            // `UnitRaider.control()` returns at `:684` when `World.w.enemyAct <= 0`, and `attack()` is
-            // called from the tail of `control()` — so a frozen shooter's `t_gren` does not advance and
-            // cannot throw. This runs on the `TickWeapons` seam, which is outside `SimTick`'s own freeze
-            // block (the base returns from `SimTick` only), so the guard has to be repeated here.
-            if (EnemyActivity.IsFrozen) return;
-
-            if (_familyState != 3 && _familyState != 4 && _familyState != 6 && _familyState != 8)
-            {
-                return;
-            }
-
-            if (_secondaryTimer < 0)
-            {
-                _secondaryTimer = UnityEngine.Random.Range(
-                    ctrl.SecondaryPeriodMinTicks, ctrl.SecondaryPeriodMaxTicks + 1);
-            }
-
-            if (--_secondaryTimer > 0) return;
-
-            bool hasTarget = _blackboard.TargetUnit != null;
-
-            bool mayFire = !ctrl.SecondaryFiresOnlyWithTarget
-                || (hasTarget && UnityEngine.Random.value < 0.5f);
-
-            if (mayFire)
-            {
-                // Ranger: `if(celUnit) dopWeapon1.attack(); else dopWeapon2.attack();`
-                int index = hasTarget || ctrl.SecondaryWeaponIds.Count < 2 ? 0 : 1;
-
-                EnemyWeaponMount mount = ctrl.GetSecondaryMount(index);
-                if (mount != null)
-                {
-                    // The same `celX`/`celY` the primary reads — AS3 maintains ONE aim point per unit
-                    // and both `currentWeapon` and `thWeapon` read it (`WThrow.shoot()` uses
-                    // `owner.celX`/`celY`, `Unit.as:4707-4708`). Aiming the rocket at
-                    // `transform.position` pointed it at the target's feet, i.e. half a body low, and
-                    // left the ranger's no-target `robogas` throw with a stale point instead of the
-                    // oracle's ahead-of-the-body idle aim.
-                    mount.SetAimTarget(ResolveAimWorldPoint());
-                    mount.SetFiring(true);
-                    _secondaryFiring = index;
-                }
-            }
-
-            // Outside the `mayFire` guard, exactly as in the oracle — and on the RE-ARM range, which
-            // is not the initial one for the ranger (`UnitRanger.as:80` = `random*90+50`).
-            _secondaryTimer = UnityEngine.Random.Range(
-                ctrl.SecondaryRearmMinTicks, ctrl.SecondaryRearmMaxTicks + 1);
-        }
-
-        /// <summary>
-        /// Release last tick's secondary trigger. Called at the top of every tick, beside
-        /// <see cref="SetWeaponTrigger"/>'s release.
-        /// </summary>
-        protected virtual void ReleaseSecondaryTrigger()
-        {
-            if (_secondaryFiring < 0) return;
-
-            ShooterController?.GetSecondaryMount(_secondaryFiring)?.SetFiring(false);
-            _secondaryFiring = -1;
-        }
-
-        protected virtual void UpdateDropThrough()
-        {
-            if (_controller == null) return;
-            if (_familyState == 2 || _familyState == 3 || _familyState == 4)
-            {
-                bool targetBelow = _blackboard.HasLastKnownTargetPosition && _blackboard.TargetDeltaY > 80f;
-                bool nearFloor = _tileQuery != null && UnitDropThroughMath.IsNearRoomFloor(transform.position.y * 100f, _tileQuery.OriginPixel.y);
-                SetDropThroughPlatforms(targetBelow && !nearFloor);
-            }
-            else
-            {
-                SetDropThroughPlatforms(false);
-            }
-        }
-
-        /// <summary>
-        /// AS3 <c>UnitRaider.control()</c>'s jump request (<c>:1179-1182</c>) — <c>aiVNapr &lt; 0 &amp;&amp;
-        /// this.aiJump &lt;= 0 &amp;&amp; aiTCh % 2 == 1 &amp;&amp; this.checkJump()</c>.
-        /// </summary>
-        /// <remarks>
-        /// <para><b>This method never fired, and the proof is arithmetic.</b> The old body had two gates
-        /// that cannot both hold:</para>
-        /// <list type="bullet">
-        /// <item><description><c>_blackboard.TargetDeltaY &lt; -40f</c> — and <c>TargetDeltaY</c> is
-        /// <i>target centre minus this unit's eye</i> (<c>EnemySensors.cs:713</c>), where the eye is the
-        /// body's centre (<c>GetEyePositionPixels</c>). For two 70 px bodies that reduces to
-        /// <i>feet − feet</i>, so the test means <b>"the target is 40 px BELOW me"</b>.</description></item>
-        /// <item><description><c>UnitJumpMath.ShouldJump(feet + 30, LastKnownTargetPosition.y)</c> — and
-        /// the stored position is the target's <b>feet</b> (<c>EnemySensors.cs:710</c>), so this means
-        /// <b>"the target's feet are 70 px ABOVE mine"</b>.</description></item>
-        /// </list>
-        /// <para>A body that must be simultaneously 40 px below and 70 px above is dead code, which is why
-        /// no raider has ever jumped in this port — and why a 40 px lip, which the motor's 10 px step-up
-        /// cannot take, left them pushing at the geometry.</para>
-        ///
-        /// <para><b>The oracle's four terms, restored one for one:</b></para>
-        /// <list type="number">
-        /// <item><b>the state</b> — <c>aiState == 2 || 3 || 6 || 8</c>. The port has no state 6 (its
-        /// grenade arm is not a movement state), so 2, 3 and 8.</item>
-        /// <item><b>the cooldown</b> — <c>aiJump &lt;= 0</c>, armed by every <c>jump()</c> call.</item>
-        /// <item><b>the parity gate</b> — <c>aiTCh % 2 == 1</c>. Read from <c>_aiTCh</c> rather than from
-        /// the tick index, because this brain <i>has</i> the oracle's counter: it is decremented every
-        /// tick exactly as <c>:692-695</c> does and re-armed every 100..199 ticks by the chase re-roll, so
-        /// its parity is the oracle's.</item>
-        /// <item><b>the target overhead</b> — <c>aiVNapr &lt; 0</c>, i.e. <c>celDY &lt; -40</c>, i.e.
-        /// <see cref="UnitJumpMath.ShouldJump"/> on the two quantities the oracle compares: the
-        /// <b>target's centre</b> against this unit's <b>top</b>. Both are recovered from the blackboard's
-        /// own centre-to-centre delta, which is what <c>ZombieBrain.UpdateJump</c> already does — no
-        /// second position definition, and no dependence on the feet-stored last-known position.</item>
-        /// <item><b>grounded + headroom</b> — <c>jump()</c>'s <c>if(stay)</c> and
-        /// <c>checkJump()</c>'s four probes, the same <see cref="EnemyBrain.HasJumpHeadroom"/> the zombie
-        /// uses.</item>
-        /// </list>
-        /// </remarks>
-        protected virtual void UpdateJump(int tickIndex)
-        {
-            if (_controller == null || !_controller.IsGrounded) return;
-            if (_jumpCooldownTicks > 0) return;
-
-            if (_familyState != 2 && _familyState != 3 && _familyState != 8) return;
-
-            // AS3 `aiTCh % 2 == 1` — every other tick.
-            if (_aiTCh % 2 != 1) return;
-
-            // `aiVNapr < 0`: the target's centre is more than 40 px above this unit's top.
-            if (!IsTargetAbove()) return;
-
-            if (_controller.Stats == null || _controller.Stats.JumpForce <= 0f) return;
-            if (!HasJumpHeadroom()) return;
-
-            JumpScaled(1f);
-        }
-
-        /// <summary>
-        /// <c>aiVNapr &lt; 0</c> (<c>:930-932</c>) — is the target above this unit's top by more than
-        /// 40 px?
-        ///
-        /// <para><b>Why the centre and not the feet.</b> AS3 compares <c>celY</c> (the target's centre,
-        /// <c>setCel</c>: <c>param1.Y - param1.scY/2</c>) against <c>Y1 = Y - scY</c> (this unit's top).
-        /// The blackboard carries the same difference in centre-to-centre form, so both ends are
-        /// recovered from it rather than from a stored feet position — the two agree by construction with
-        /// <c>ZombieBrain.UpdateJump</c>, which reads the identical pair.</para>
-        /// </summary>
-        protected bool IsTargetAbove()
-        {
-            if (!_blackboard.HasLastKnownTargetPosition) return false;
-
-            Vector2 eyePx = GetEyePositionPixels();
-            float halfHeightPx = UnitHeightPixels * 0.5f;
-            float unitTopPx = eyePx.y + halfHeightPx;
-            float targetCentrePx = eyePx.y + _blackboard.TargetDeltaY;
-
-            return UnitJumpMath.ShouldJump(unitTopPx, targetCentrePx);
-        }
-
-        /// <summary><c>aiVNapr == 1</c> — the target's centre is more than 40 px <b>below</b> this unit's
-        /// top. The mirror of <see cref="IsTargetAbove"/>, on the same measurement.</summary>
-        protected bool IsTargetBelow()
-        {
-            if (!_blackboard.HasLastKnownTargetPosition) return false;
-
-            Vector2 eyePx = GetEyePositionPixels();
-            float unitTopPx = eyePx.y + UnitHeightPixels * 0.5f;
-            float targetCentrePx = eyePx.y + _blackboard.TargetDeltaY;
-
-            return ArmedShooterStateMath.IsTargetBelow(
-                unitTopPx, targetCentrePx, UnitJumpMath.TargetAboveJumpPixels);
-        }
-
-        /// <summary><c>celDY &gt; 100</c> — the target is far enough below that a jump would carry this
-        /// unit away from it. Read by the wall reaction (<c>:1392</c>).</summary>
-        protected bool IsTargetWellBelow()
-        {
-            if (!_blackboard.HasLastKnownTargetPosition) return false;
-
-            Vector2 eyePx = GetEyePositionPixels();
-            float unitTopPx = eyePx.y + UnitHeightPixels * 0.5f;
-            float targetCentrePx = eyePx.y + _blackboard.TargetDeltaY;
-
-            return ArmedShooterStateMath.IsTargetBelow(
-                unitTopPx, targetCentrePx, ArmedShooterStateMath.WallJumpTargetBelowPixels);
-        }
-
-        /// <summary>This unit's body height in pixels, for the two <c>celDY</c> comparisons.</summary>
-        protected float UnitHeightPixels => (_controller != null && _controller.Stats != null)
-            ? _controller.Stats.Height * 100f
-            : 70f;
-
-        /// <summary>
-        /// AS3 <c>UnitRaider.jump(param1)</c> (<c>:574-601</c>) — an impulse of <c>jumpdy * magnitude</c>
-        /// plus the forward shove, and the cooldown the call itself arms.
-        /// </summary>
-        /// <remarks>
-        /// <para><b>The cooldown belongs to <c>jump()</c>, not to its callers.</b>
-        /// <c>aiJump = Math.floor(30 + Math.random() * 50)</c> is the first line of the oracle's function,
-        /// before the <c>if(stay)</c> that applies the impulse — so <i>every</i> jump site arms it, and a
-        /// ledge hop therefore suppresses the next overhead jump. Arming it at one call site (as the port
-        /// did) would leave the other three sites free to re-jump every tick.</para>
-        ///
-        /// <para><b>The shove is real and it is what makes a raider look lively.</b>
-        /// <c>if(aiNapr == -1) dx *= 0.8; else dx += storona * accel * 2;</c> — a jump carries the unit
-        /// two acceleration units in its facing direction. <c>AddForce</c> is the port's <c>dx +=</c>
-        /// (both are px/frame against the motor's <c>dx</c>), and the <c>* 0.8</c> damping on the
-        /// leftward case is <b>not</b> modelled: the seam offers a desired speed, not a velocity, so there
-        /// is nothing to scale. Recorded rather than faked, because the asymmetry is the oracle's own
-        /// (it is a `if`/`else`, not a mirror) and reproducing half of it would be worse than reproducing
-        /// none.</para>
-        /// </remarks>
-        protected virtual void JumpScaled(float magnitude)
-        {
-            // `this.aiJump = Math.floor(30 + Math.random() * 50);` — the oracle's FIRST line, before the
-            // `if(stay)` that applies the impulse. So a jump attempted in mid-air still costs the
-            // cooldown, and arming it after the grounded test would let a falling raider re-arm every
-            // tick and land with a full cooldown instead of a spent one.
-            //
-            // An int draw: the float overload is inclusive of its upper bound and can produce 80, one
-            // tick longer than the oracle can ever give.
-            _jumpCooldownTicks = UnitJumpMath.CooldownTicks(
-                UnityEngine.Random.Range(0, UnitJumpMath.CooldownRollRange));
-
-            float jumpForce = (_controller != null && _controller.Stats != null)
-                ? _controller.Stats.JumpForce
-                : 0f;
-
-            // `Unit.as:1890`'s `jumpdy <= 0` refusal — `bigrobot` carries 0, so "cannot jump" is a real
-            // data property and not a missing value.
-            if (jumpForce <= 0f) return;
-
-            // `jump()`'s `if(stay)`. Every caller checks grounded too, but this is the gate the oracle
-            // puts inside the function and it is the only one that cannot be forgotten by a new caller.
-            if (_controller == null || !_controller.IsGrounded) return;
-
-            JumpVertical(jumpForce * magnitude);
-
-            if (_motor != null)
-            {
-                float accel = _controller.Stats != null ? _controller.Stats.Acceleration : 0f;
-                if (accel > 0f)
-                {
-                    int facing = _controller.FacingDirection >= 0 ? 1 : -1;
-                    _motor.AddForce(new Vector2(facing * accel * 2f, 0f));
-                }
-            }
-        }
-
-        /// <summary>
-        /// The flyer half of <c>UnitRaider.control()</c> — <c>:938</c> (arm on a target well above),
-        /// <c>:955-971</c> (arm after six airborne ticks), <c>:974-980</c> (the bob) and
-        /// <c>:1288-1334</c> (steer, hover, land).
-        ///
-        /// <para><b>What was missing, and why it looked ported.</b> Every piece downstream of this method
-        /// already existed: <c>UnitFlyPhysics.ApplyBrake</c> is a literal transcription of the
-        /// <c>isFly</c> arm of <c>forces()</c>, <c>TilePhysicsController.ApplyGravity</c> calls it
-        /// instead of applying gravity, and the merc family's <c>fly</c> clip (row 1, 14 frames,
-        /// looping) is imported into all five assets. What was absent was the <i>state</i>: nothing ever
-        /// set <c>flyer</c>, nothing ever set <c>isFly</c>, and <c>EnemyController</c> inherited
-        /// <c>IsFlying =&gt; false</c> from <c>UnitController</c>, so the motor's flyer branch could not
-        /// be taken by any enemy in the game. A griffin therefore walked, jumped and fell like a raider
-        /// while holding a griffin's sprite.</para>
-        ///
-        /// <para><b>The steering is the oracle's shape, not its arithmetic.</b> AS3 accumulates into
-        /// <c>dx</c>/<c>dy</c> and lets <c>forces()</c> damp the result; the port's brain seam is a
-        /// <i>desired speed</i> (<see cref="MoveHorizontal"/>) and a <i>desired velocity</i>
-        /// (<see cref="SetVerticalSpeed"/>), because the motor owns the velocity's storage. So the
-        /// current velocity is read back, the thrust vector is computed the same way — normalised,
-        /// capped at <c>accel</c>, scaled down by <c>dist²/10000</c> inside 100 px — and the two are
-        /// added, exactly as <c>dx += spd.x</c> does. The 0.85 hover damping is applied to the same
-        /// read-back velocity rather than replaced by a hard stop.</para>
-        ///
-        /// <para><b>Both halves of the bob are applied, and the goal is recomputed every tick.</b> The
-        /// previous version dropped <c>floatX</c> (a horizontal bob "fighting the motor's
-        /// <c>MoveTowards</c>") and steered on <c>EnemyBlackboard.TargetDeltaX/Y</c>. Those deltas are
-        /// written <b>only on a sighting commit</b> (<c>EnemySensors.cs:699-700</c>), so they are frozen
-        /// the moment line of sight breaks and are <b>zero</b> for a unit that was only ever alerted by
-        /// sound — which is a griffin that thrusts at nothing and just bobs up and down in place. The
-        /// oracle rewrites <c>celX</c>/<c>celY</c> every frame through <c>setCel</c>; see
-        /// <see cref="TryResolveCelPixels"/>.</para>
-        /// </summary>
-        protected virtual void UpdateFlight()
-        {
-            if (!_isFlyer || _controller == null || !_controller.IsAlive)
-            {
-                _isFly = false;
-                return;
-            }
-
-            // ── Acquisition ─────────────────────────────────────────────────────────────────────────
-            // `if(this.flyer && celDY < -80) isFly = true;` (:938). The port's Y grows upward, so the
-            // oracle's negative delta is a positive one here.
-            if (_blackboard.HasLastKnownTargetPosition
-                && _blackboard.TargetDeltaY > FlyOnTargetAbovePixels)
-            {
-                _isFly = true;
-            }
-
-            // `if(flyer) { if(stay) t_fall = 0; else { ++t_fall; if(t_fall > 6) isFly = true; } }`
-            // (:955-971). `stay` is the oracle's grounded flag.
-            //
-            // ── The landing rule needs a PUSH into the floor, not mere contact ───────────────────
-            // `:1313-1331` counts frames in which `turnY < 0`, and `turnY` is written by `run()` when a
-            // DOWNWARD move is blocked by the floor. A flyer that merely rests on the floor with
-            // `dy == 0` never sets it and therefore never lands. The port's `IsGrounded` is a proximity
-            // probe ("is there a tile 2 px under the feet"), which a resting flyer satisfies every
-            // tick — so the old test dismounted a griffin the instant it touched down, and a
-            // dismounted mercenary is a `sniper` with `moving == false`, i.e. one that stands still for
-            // the rest of the fight. A strictly downward velocity is the port's closest equivalent of
-            // `turnY < 0`: the unit is driving itself into the floor.
-            if (_controller.IsGrounded)
-            {
-                _tFall = 0;
-
-                bool pressingDown = _controller.VelocityPixelsPerFrame.y < 0f;
-                if (_isFly && pressingDown)
-                {
-                    if (++_tLanding > LandingTicks)
-                    {
-                        _isFly = false;
-                        _tLanding = 0;
-                    }
-                }
-                else
-                {
-                    // Consecutive contact only: a griffin that touches down, lifts off the floor on
-                    // the next bob tick and touches down again has not been pressing into it for
-                    // twenty frames.
-                    _tLanding = 0;
-                }
-            }
-            else
-            {
-                _tLanding = 0;
-                if (++_tFall > FlyAfterFallTicks) _isFly = true;
-            }
-
-            if (!_isFly) return;
-
-            // ── The bob, `:974-980` ─────────────────────────────────────────────────────────────────
-            _tFloat += FloatPhaseStep;
-            float floatX = Mathf.Sin(_tFloat);
-            float floatY = Mathf.Cos(_tFloat) * 2f;
-
-            // ── The goal, AS3 `celX`/`celY` ─────────────────────────────────────────────────────────
-            bool hasGoal = TryResolveCelPixels(out Vector2 goalPx, out bool goalIsLiveTarget);
-
-            Vector2 selfCenterPx = EnemySensors.GetUnitCenterPixels(_controller);
-            Vector2 delta = hasGoal ? goalPx - selfCenterPx : Vector2.zero;
-
-            // `aiNapr`/`tstor` follow `celDX` in `control()`, and the whole body sprite — the weapon's
-            // parent — mirrors on `storona`. Without this a griffin that lost its target never turned,
-            // so its gun stayed on the side it was born facing.
-            if (hasGoal && Mathf.Abs(delta.x) > 5f)
-            {
-                ApplyFacing(delta.x > 0f ? 1 : -1);
-            }
-
-            // The oracle accumulates into `dx`/`dy` and lets `forces()` damp the result; the port's
-            // seam is a desired velocity, so the current one is read back and the thrust added to it.
-            // That is what keeps the 0.7 speed cap and the `brake` deadzone in `ApplyFlightBrake`
-            // meaningful: they are what stop an accumulating thrust from growing for ever.
-            Vector2 velocity = _controller.VelocityPixelsPerFrame;
-
-            // `if(Boolean(celUnit) && rasst2 < this.stalkDist * this.stalkDist)` (:1291-1299) — close
-            // enough to a target it can actually SEE: hold station. `celUnit` is a live committed
-            // target, not "has ever seen one" — a griffin hunting a last-known position must keep
-            // flying to it, which is the whole reason the two cases are separate in the oracle.
-            if (goalIsLiveTarget && delta.sqrMagnitude < _stalkDistance * _stalkDistance)
-            {
-                // `dx *= 0.85; dx += floatX; dy += floatY;`
-                //
-                // The horizontal half coasts to rest and then sways on the spot. It is written this
-                // way rather than as one `dx * 0.85 + floatX` because the measured velocity already
-                // contains last tick's `floatX`, and feeding the bob back through a 0.85 filter
-                // integrates it: `v = 0.85 v + 1` settles at 6.7 px/frame, a griffin sliding sideways
-                // across the room. The oracle is safe from that only because `brake = 1` absorbs a
-                // bob of 0.5 (`UnitFlyPhysics` documents the pairing for `UnitNPC`); `UnitRaider`'s
-                // bob is 2, four times the value the deadzone was sized for.
-                float hoverX = velocity.x * HoverDamping;
-                if (Mathf.Abs(hoverX) < 1f)
-                {
-                    hoverX = floatX;
-                }
-
-                MoveHorizontal(hoverX);
-                SetVerticalSpeed(floatY);
-                return;
-            }
-
-            // `else { spd.x = celX - X; spd.y = celY - (Y - scY/2); norma(spd, min(accel,
-            // accel * dist² / 10000)); dx += spd.x + floatX; dy += spd.y + floatY; }` (:1300-1325).
-            float accel = _controller.Definition != null && _controller.Definition.acceleration > 0f
-                ? _controller.Definition.acceleration
-                : 2f;
-
-            float distSq = delta.sqrMagnitude;
-            float thrust = Mathf.Min(accel, accel * distSq / 10000f);
-
-            Vector2 step;
-            if (distSq > 0.0001f)
-            {
-                step = delta * (thrust / Mathf.Sqrt(distSq));
-            }
-            else
-            {
-                step = Vector2.zero;
-            }
-
-            // Horizontal accumulates (momentum toward the goal, capped by the flyer brake); vertical
-            // is commanded outright. The vertical bob is deliberately NOT fed back into the command —
-            // same integration argument as the hover above, and on this axis it would be a slow climb
-            // to the ceiling rather than a sway.
-            MoveHorizontal(velocity.x + step.x);
-            SetVerticalSpeed(step.y + floatY);
         }
 
         /// <summary>
@@ -1228,6 +630,10 @@ namespace PFE.Entities.Enemies.Archetypes
         /// centre, so a flyer heading for a remembered position aims half a body low. It is not
         /// corrected here because the same field drives the walkers' jump height
         /// (<c>UnitJumpMath.ShouldJump</c>) and the F3 overlay, where the feet are the right point.</para>
+        ///
+        /// <para><b>On the brain, not in a module, because both modules steer by it.</b> The
+        /// locomotion module thrusts toward this point and the weapon module points the barrel at it;
+        /// it is blackboard interpretation, the same per-unit concern as the ladder itself.</para>
         /// </remarks>
         /// <param name="goalPx">The goal, in world pixels.</param>
         /// <param name="isLiveTarget">
@@ -1588,9 +994,9 @@ namespace PFE.Entities.Enemies.Archetypes
             {
                 // A flyer takes neither the ledge hop nor the wall reaction: there is no ledge to fall
                 // off, and a wall is something it flies over.
-                if (!_isFly)
+                if (!_locomotion.IsFlying)
                 {
-                    moveDir = HandleChaseObstacles(moveDir);
+                    moveDir = _locomotion.HandleChaseObstacles(moveDir);
                 }
 
                 MoveHorizontal(moveDir * speed);
@@ -1679,7 +1085,7 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <c>dx = -2 * runSpeed</c> outright, so the unit leaves at twice run speed <i>immediately</i>
         /// and spends the next frames being pulled back by state 3's <c>dx += accel</c>. A target speed
         /// held for one tick would only decelerate the unit and the hop would have no retreat in it at
-        /// all — see <see cref="SetHorizontalVelocity"/>, which is how the assignment is expressed
+        /// all — the locomotion module's <c>SetHorizontalVelocity</c> is how the assignment is expressed
         /// through a seam that only offers a target speed.</para>
         /// </remarks>
         protected virtual void TickHoldState(float dx, float distSq)
@@ -1696,509 +1102,39 @@ namespace PFE.Entities.Enemies.Archetypes
             if (ArmedShooterStateMath.ShouldBackHop(UnityEngine.Random.value))
             {
                 // `dx = runSpeed * (celDX > 0 ? -1 : 1) * 2` — an ASSIGNMENT, not an acceleration, and
-                // that difference is the whole flinch. See `SetHorizontalVelocity`.
-                SetHorizontalVelocity(
+                // that difference is the whole flinch. See the locomotion module's
+                // `SetHorizontalVelocity`.
+                _locomotion.SetHorizontalVelocity(
                     (dx > 0f ? -1f : 1f) * _runSpeed * ArmedShooterStateMath.BackHopSpeedMultiplier);
 
-                JumpScaled(ArmedShooterStateMath.BackHopMagnitude);
+                _locomotion.JumpScaled(ArmedShooterStateMath.BackHopMagnitude);
             }
 
             _familyState = ArmedShooterStateMath.Chase;
         }
 
         /// <summary>
-        /// AS3's <c>dx = …</c> — <b>assign</b> the horizontal velocity — expressed through a seam that
-        /// only offers an acceleration-limited target speed.
+        /// The range test is the weapon module's — it is a function of <c>attackerType</c> and the
+        /// held weapon's own numbers, which is exactly the module's half of the split. The brain
+        /// keeps the override so the state machine's call sites do not move.
         /// </summary>
-        /// <remarks>
-        /// <para><b>Why the plain seam is not enough.</b> <see cref="EnemyBrain.MoveHorizontal"/> sets the
-        /// motor's <i>desired</i> speed and the motor walks <c>dx</c> toward it at its own acceleration,
-        /// so a target of −2·runSpeed held for a single tick moves <c>dx</c> by one acceleration step and
-        /// never reverses it. The oracle's state-4 flinch <i>assigns</i> <c>dx</c>, so the unit leaves at
-        /// −2·runSpeed instantly and then spends several frames being pulled back by <c>dx += accel</c> —
-        /// which is what reads as a hop backwards rather than as a stutter. Doing it with a target speed
-        /// produces a vertical jump with no visible retreat, i.e. the animation without the behaviour.</para>
-        ///
-        /// <para><b>How it is expressed.</b> <c>AddForce</c> is the seam's <c>dx +=</c>, so adding
-        /// <c>v − dx</c> <i>is</i> <c>dx = v</c> — exact, and it leaves the subsequent decay to the
-        /// motor's own <c>MoveTowards</c> on the next ticks, which is the same shape as the oracle's
-        /// per-frame <c>dx += accel</c>. The desired speed is set too, so a motor-less brain (the
-        /// <c>UnitController</c> path) still gets the intent.</para>
-        /// </remarks>
-        private void SetHorizontalVelocity(float speedPixelsPerFrame)
-        {
-            if (_motor == null)
-            {
-                MoveHorizontal(speedPixelsPerFrame);
-                return;
-            }
-
-            _motor.AddForce(new Vector2(speedPixelsPerFrame - _motor.State.Velocity.x, 0f));
-            _motor.SetDesiredHorizontalSpeed(speedPixelsPerFrame);
-        }
-
-        /// <summary>
-        /// The chase's two ground reactions — the ledge half-hop (<c>:1372-1375</c>) and the
-        /// <c>turnX</c> wall turn-or-jump (<c>:1379-1414</c>).
-        /// </summary>
-        /// <returns>
-        /// The direction to move this tick. Usually <paramref name="moveDir"/>; flipped when the wall
-        /// reaction decides to turn away.
-        /// </returns>
-        /// <remarks>
-        /// <para><b>Where <c>turnX</c> comes from, since the port has no physics latch.</b> AS3's
-        /// collision pass sets <c>turnX = -sign(dx)</c> when a horizontal move is blocked
-        /// (<c>Unit.as:2070</c>, <c>:2080</c>) and the state body consumes it on the next frame. The
-        /// motor's <c>WallLeft</c>/<c>WallRight</c> are that same fact, kept per step
-        /// (<c>TilePhysicsController.MoveSingleStep</c>) — so the brain reads the flag the physics pass
-        /// just set instead of a latch, which is the same information one frame earlier.</para>
-        ///
-        /// <para><b>The two branches of the wall reaction are not symmetric.</b>
-        /// <c>if(celDX * aiNapr &lt; 0)</c> — the wall is <i>behind</i> the target, so turning away from
-        /// it also turns away from the target — is taken immediately and refreshes the patience timer.
-        /// The other branch, where the wall is <i>between</i> the unit and its target, tries to jump:
-        /// 10 % of frames, a ceiling, a target far below, or no headroom each refuse, and a refusal
-        /// costs ten ticks of the timer. Two refusals force the turn. So a blocked raider hops about
-        /// once and then commits to going around, rather than bouncing in place.</para>
-        ///
-        /// <para><b>Both are gated on the unit being grounded, and neither runs for a flyer</b> — the
-        /// caller has already excluded <c>_isFly</c>, and AS3's <c>stay</c> tests sit inside the
-        /// non-flying branch of the movement ladder.</para>
-        /// </remarks>
-        protected virtual int HandleChaseObstacles(int moveDir)
-        {
-            if (_controller == null || _tileQuery == null || _tileQuery.Room == null) return moveDir;
-            if (!_controller.IsGrounded) return moveDir;
-
-            // ── `if(stay && isrnd(0.5) && aiVNapr <= 0 && (shX1 > 0.5 && aiNapr < 0 || shX2 > 0.5 &&
-            // aiNapr > 0)) _loc2_ = 0.5;` — the chase's only ledge reaction.
-            bool atEdge = UnitOverhangMath.IsAtEdgeToward(
-                moveDir,
-                _controller.OverhangLeft,
-                _controller.OverhangRight,
-                UnitOverhangMath.ChaseEdgeThreshold);
-
-            if (ArmedShooterStateMath.ShouldHopAtLip(
-                    grounded: true,
-                    roll: UnityEngine.Random.value,
-                    targetBelow: IsTargetBelow(),
-                    atEdgeTowardDirection: atEdge))
-            {
-                JumpScaled(ArmedShooterStateMath.ChaseLipHopMagnitude);
-            }
-
-            if (_motor == null) return moveDir;
-
-            // `turnX` — the direction that turns away from the wall.
-            bool wallAhead = moveDir < 0 ? _motor.State.WallLeft : _motor.State.WallRight;
-            if (!wallAhead) return moveDir;
-
-            int turnX = moveDir < 0 ? 1 : -1;
-
-            // `if(celDX * aiNapr < 0) { aiNapr = this.tstor = turnX; aiTTurn = floor(rand*20) + 5; }`
-            if (_blackboard.TargetDeltaX * moveDir < 0f)
-            {
-                _aiNapr = turnX;
-                ApplyFacing(turnX);
-                _aiTTurn = ArmedShooterStateMath.WallTurnTicks(
-                    UnityEngine.Random.Range(0, ArmedShooterStateMath.WallTurnRollRange));
-                return turnX;
-            }
-
-            // `--aiTTurn; if(refused) aiTTurn -= 10; else _loc2_ = 1;`
-            _aiTTurn--;
-
-            if (ArmedShooterStateMath.ShouldJumpAtWall(
-                    hitCeiling: _motor.State.HitCeiling,
-                    targetWellBelow: IsTargetWellBelow(),
-                    hasHeadroom: HasJumpHeadroom(),
-                    roll: UnityEngine.Random.value))
-            {
-                JumpScaled(1f);
-            }
-            else
-            {
-                _aiTTurn -= ArmedShooterStateMath.WallTurnPenalty;
-            }
-
-            // `if(aiTTurn < 0 && stay) { aiNapr = this.tstor = turnX; aiTTurn = …; }`
-            if (ArmedShooterStateMath.ShouldTurnAtWall(_aiTTurn, _controller.IsGrounded))
-            {
-                _aiTTurn = ArmedShooterStateMath.WallTurnTicks(
-                    UnityEngine.Random.Range(0, ArmedShooterStateMath.WallTurnRollRange));
-                _aiNapr = turnX;
-                ApplyFacing(turnX);
-                return turnX;
-            }
-
-            return moveDir;
-        }
-
         protected override bool IsTargetInAttackRange()
         {
-            if (_blackboard.TargetUnit == null) return false;
-            float dist = _blackboard.TargetDistance;
-
-            if (_attackerType == 1)
-            {
-                // AS3 `UnitRaider.attack()`'s melee-weapon gate (`:1496-1499`):
-                // `Math.abs(celDX) < 120 && Math.abs(celDY) < currentWeapon.rapid * 8`.
-                //
-                // The vertical term is the WEAPON's own swing duration times 8 px, not a constant —
-                // which is the whole reason a knife (rapid 12 → 96 px) reaches higher and lower than a
-                // slow club (rapid 24 → 192 px). The port used a flat 60 px for both. 60 is kept as the
-                // fallback for a unit whose mount could not be built (a bare test spawn), so the range
-                // test never depends on weapon services existing.
-                float rapid = ShooterController != null && ShooterController.WeaponMount != null
-                              && ShooterController.WeaponMount.Definition != null
-                    ? ShooterController.WeaponMount.Definition.rapid
-                    : 0f;
-                float yLimit = rapid > 0f ? rapid * 8f : 60f;
-
-                return Mathf.Abs(_blackboard.TargetDeltaX) <= 120f
-                    && Mathf.Abs(_blackboard.TargetDeltaY) <= yLimit;
-            }
-
-            if (_attackerType == 0 || _attackerType == 3)
-            {
-                return dist <= OptDistAttackPixels && Mathf.Abs(_blackboard.TargetDeltaY) <= 80f;
-            }
-
-            // Ranged. AS3 engages on `aiSpok >= maxSpok + 8 && dist² < aiDist²` (`:756`) — the awareness
-            // budget, not a sighting — plus the `isLaz == 0` groundedness gate on the firing branch. The
-            // port's `HasLineOfSight` here is stricter than the oracle's and is recorded rather than
-            // changed: the ranged branch already requires a target to aim at, and loosening the range
-            // test without the `aiAttackOch` work below would fire at nothing.
-            return dist <= _aiDist && _blackboard.HasLineOfSight;
+            SyncModules();
+            return _weapon.IsTargetInAttackRange();
         }
 
         /// <summary>
-        /// AS3 <c>UnitRaider.attack()</c> (<c>UnitRaider.as:1483-1553</c>), branch for branch.
+        /// AS3 <c>UnitRaider.attack()</c> (<c>UnitRaider.as:1483-1553</c>) — forwarded to the weapon
+        /// module, which owns every attack branch. The brain keeps the override so the state
+        /// machine's call sites do not move.
         /// </summary>
-        /// <remarks>
-        /// <para><b>Every branch here calls <c>currentWeapon.attack()</c>, and the port's equivalent is
-        /// <see cref="SetWeaponTrigger"/></b> — holding the mount's trigger for this tick and aiming it.
-        /// The weapon controller's own <c>t_attack</c> paces the individual rounds, exactly as in the
-        /// oracle, so nothing here decides when a bullet leaves.</para>
-        ///
-        /// <para><b>What this replaced.</b> The old body called <c>TryContactAttack</c> for attackerType 1
-        /// (so a spear-armed <c>raider2</c> body-slammed instead of swinging) and, for 2 and 3, fabricated
-        /// the damage outright with <c>PendingDamage.Direct</c> — no projectile, no flare, no report, and a
-        /// damage number invented from <c>UnitDefinition.damage</c>. The <c>Direct</c> calls survive only
-        /// as the fallback for a unit with no mount.</para>
-        /// </remarks>
         protected override void ExecuteAttackAction()
         {
-            if (_controller == null || !_controller.IsAlive) return;
-            if (_blackboard.TargetUnit == null) return;
-
-            // AS3 tests `shok <= 0` inside each branch; hoisting it is equivalent for every branch that
-            // exists here, because all four require a live target anyway.
-            if (StaggerMath.BlocksAttack(_blackboard.ShockTimerTicks))
-            {
-                return;
-            }
-
-            // `if((attackerType == 0 || aiState == 8) && celUnit && shok <= 0)` — the contact arm, which
-            // also owns the state-8 charge: a charging unit damages with its body whatever it is holding.
-            if (_attackerType == 0 || _familyState == 8)
-            {
-                // `attKorp(celUnit, Math.abs(dx) > 8 ? 1 : 0.5)` — a body moving faster than 8 px/frame
-                // hits for full scale, a standing one for half. `dx` is the unit's own per-frame x
-                // velocity, which is what the motor's State.Velocity carries.
-                float speed = Mathf.Abs(_motor != null ? _motor.State.Velocity.x : 0f);
-                bool connected = _controller.TryContactAttack(
-                    _blackboard.TargetUnit, speed > 8f ? 1f : 0.5f);
-
-                // `if(attKorp(...)) { if(aiState == 8) aiTCh = 5; }` (`:1486-1493`) — a landed charge hit
-                // cuts the remaining charge short. Without it the zebra keeps ploughing through the
-                // player for the whole 35 ticks however many times it connects, instead of bouncing off
-                // and re-deciding, which is the difference between a charge and a wall.
-                if (connected && _familyState == ArmedShooterStateMath.Charge)
-                {
-                    _aiTCh = ArmedShooterStateMath.ChargeHitTicks;
-                }
-
-                return;
-            }
-
-            switch (_attackerType)
-            {
-                case 1: AttackWithMeleeWeapon(); break;
-                case 2: AttackWithRangedWeapon(); break;
-                case 3: AttackWithThrownWeapon(); break;
-            }
+            SyncModules();
+            _weapon.ExecuteAttack();
         }
 
-        /// <summary>
-        /// AS3's <c>attackerType == 1</c> arm (<c>:1496-1506</c>) — swing the held <c>tip == 1</c> weapon,
-        /// then take the independent point-blank body hit.
-        /// </summary>
-        /// <remarks>
-        /// <code>
-        /// if(Math.abs(celDX) &lt; 120 &amp;&amp; Math.abs(celDY) &lt; currentWeapon.rapid * 8 &amp;&amp; shok &lt;= 0 &amp;&amp; isrnd(0.3))
-        ///    currentWeapon.attack();
-        /// if(isrnd(0.1))
-        ///    attKorp(celUnit, 0.5);
-        /// </code>
-        ///
-        /// <para><b>The 0.3 is a per-frame trigger probability, not a fire rate.</b> The oracle calls
-        /// <c>attack()</c> every frame and lets a 30 % roll decide whether the trigger is down; the
-        /// weapon's own <c>rapid_act</c> is what paces the swings. So this must be a per-tick roll — a
-        /// one-shot decision would swing once per approach.</para>
-        /// </remarks>
-        protected virtual void AttackWithMeleeWeapon()
-        {
-            // A unit whose mount could not be built (a bare test spawn, or a missing WeaponDefinition)
-            // keeps the old body hit rather than becoming harmless. Gated on range so it is not a
-            // per-tick damage aura.
-            if (ShooterController == null || ShooterController.WeaponMount == null)
-            {
-                if (IsTargetInAttackRange())
-                {
-                    _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
-                }
-                return;
-            }
-
-            if (IsTargetInAttackRange() && UnityEngine.Random.value < 0.3f)
-            {
-                _weaponTriggerHeld = true;
-                SetWeaponTrigger(true);
-            }
-
-            // The body hit rides alongside the swing and is not gated on the swing's roll or on range.
-            if (UnityEngine.Random.value < 0.1f)
-            {
-                _controller.TryContactAttack(_blackboard.TargetUnit, 0.5f);
-            }
-        }
-
-        /// <summary>
-        /// AS3's <c>attackerType == 2</c> arm (<c>:1507-1541</c>) — fire the held weapon on an
-        /// <c>aiAttackOch</c> duty cycle.
-        /// </summary>
-        /// <remarks>
-        /// <code>
-        /// if(!this.sniper) mazil = aiState == 4 ? 5 : 16;
-        /// if(this.aiAttackOch == 0 &amp;&amp; shok &lt;= 0 &amp;&amp; (celUnit != null &amp;&amp; isrnd(0.1) || celUnit == null &amp;&amp; isrnd(0.03)))
-        ///    currentWeapon.attack();
-        /// if(this.aiAttackOch &gt; 0 &amp;&amp; (!this.sniper || celUnit)) {
-        ///    if(this.aiAttackT &lt;= 0) this.aiAttackT = Math.round((Math.random() * 0.4 + 0.8) * this.aiAttackOch);
-        ///    if(this.aiAttackT &gt; this.aiAttackOch * 0.25) currentWeapon.attack();
-        ///    --this.aiAttackT;
-        /// }
-        /// if(dist² &lt; 100² &amp;&amp; isrnd(0.1)) attKorp(celUnit, 0.5);
-        /// </code>
-        ///
-        /// <para><b>The <c>aiAttackT &gt; och * 0.25</c> test is a duty cycle, and it is what the port
-        /// was missing.</b> <c>aiAttackT</c> is re-armed to 0.8–1.2 × <c>aiAttackOch</c> and then counts
-        /// down, so the trigger is held for the top ~75 % of each window and released for the bottom
-        /// quarter. The port fired a single fabricated hit at the window's start instead, which is both
-        /// the wrong shape and the wrong delivery.</para>
-        ///
-        /// <para><b><c>mazil</c> is not modelled — and the guard makes a sniper the one case the port
-        /// already gets right.</b> The oracle raises the shooter's inaccuracy to 16 px (5 while holding
-        /// position, 25 while levitating), but only <c>if(!this.sniper)</c>: <c>Unit.mazil</c> is declared
-        /// <c>0</c> (<c>Unit.as:318</c>) and a sniper never overwrites it. That value reaches the weapon
-        /// through <c>Pers.mazilAdd</c>, and an NPC has no stat source in this port — so the spread is
-        /// the weapon's own for everyone, which is <b>correct for the 17 units whose row authors
-        /// <c>&lt;un sniper='1'/&gt;</c> and under-jittered for every other shooter</b>. Recorded in
-        /// <c>ThrownWeaponController.Mazil</c> and in the worklog; it needs an NPC stat source, not a
-        /// hard-coded literal here.</para>
-        ///
-        /// <para><b>The other <c>sniper</c> reader is satisfied structurally, not skipped.</b>
-        /// <c>if(this.aiAttackOch &gt; 0 &amp;&amp; (!this.sniper || celUnit))</c> (<c>:1525</c>) means a
-        /// sniper only holds its burst cadence with a target in view. Every caller of this method has
-        /// already required <c>_blackboard.TargetUnit != null</c> (see <c>TickCombatChase</c>'s guard), so
-        /// the <c>celUnit</c> term is true by construction and the test reduces to the plain
-        /// <c>_aiAttackOch &gt; 0</c> already written below.</para>
-        ///
-        /// <para><b>What changed for <c>sniper</c> is upstream, not here.</b>
-        /// <c>UnitDataImporter.ParseUnitExtras</c> now writes
-        /// <see cref="PFE.Data.Definitions.UnitDefinition.isSniper"/> from
-        /// <c>&lt;un sniper='1'/&gt;</c>, so <c>_isSniper</c> above stops being permanently
-        /// <c>false</c>. It is still <b>not read</b>: the oracle's only other consumer is the
-        /// <c>mazil</c> line this paragraph is about, and <c>mazil</c> needs an NPC stat source. The flag
-        /// is therefore carried, correct and unconsumed, with its consumer named — rather than left
-        /// looking like a flag nothing ever set.</para>
-        /// </remarks>
-        protected virtual void AttackWithRangedWeapon()
-        {
-            if (ShooterController == null || ShooterController.WeaponMount == null)
-            {
-                // No mount to fire through. Keep the old direct report, on the window cadence, so a unit
-                // whose weapon could not be equipped is not completely harmless — and so this is visibly
-                // the fallback rather than a second damage path that could double-hit.
-                if (_aiAttackT <= 0)
-                {
-                    _aiAttackT = Mathf.RoundToInt(
-                        (UnityEngine.Random.value * 0.4f + 0.8f) * _aiAttackOch);
-                    FireRangedAttack();
-                }
-                return;
-            }
-
-            if (_aiAttackOch > 0)
-            {
-                if (_aiAttackT <= 0)
-                {
-                    // AS3's formula, verbatim. The port used to substitute a flat 40 for a sniper; the
-                    // oracle has no such special case — its only sniper test is `(!this.sniper || celUnit)`,
-                    // which is already satisfied here because a target is required to get this far.
-                    _aiAttackT = Mathf.RoundToInt(
-                        (UnityEngine.Random.value * 0.4f + 0.8f) * _aiAttackOch);
-                }
-
-                if (_aiAttackT > _aiAttackOch * 0.25f)
-                {
-                    _weaponTriggerHeld = true;
-                    SetWeaponTrigger(true);
-                }
-            }
-            else if (UnityEngine.Random.value < 0.1f)
-            {
-                // `aiAttackOch == 0` — the constant-free branch, a 10 % per-frame trigger.
-                _weaponTriggerHeld = true;
-                SetWeaponTrigger(true);
-            }
-
-            if (_blackboard.TargetDistance <= 100f && UnityEngine.Random.value < 0.1f)
-            {
-                _controller.TryContactAttack(_blackboard.TargetUnit, 0.5f);
-            }
-        }
-
-        /// <summary>
-        /// AS3's <c>attackerType == 3</c> arm (<c>:1542-1552</c>) — throw, then take the point-blank body
-        /// hit.
-        /// </summary>
-        /// <remarks>
-        /// <code>
-        /// if(Boolean(celUnit) &amp;&amp; isrnd(0.02)) {
-        ///    currentWeapon.attack();
-        ///    if(currentWeapon is WThrow &amp;&amp; (currentWeapon as WThrow).kolAmmo &lt;= 0) this.attackerType = 0;
-        /// }
-        /// if(dist² &lt; 100² &amp;&amp; isrnd(0.1)) attKorp(celUnit, Math.abs(dx) &gt; 8 ? 1 : 0.5);
-        /// </code>
-        ///
-        /// <para><b>The reclassification is ported, and it is why <c>RemainingThrows</c> exists.</b> An NPC
-        /// thrower carries four rounds (<c>WThrow.kolAmmo</c>); once they are gone AS3 demotes it to a
-        /// contact attacker, so it charges instead of standing at range holding nothing. Note the oracle
-        /// checks the counter immediately after <c>attack()</c>, in the same frame — <c>getAmmo()</c> has
-        /// already decremented it by then, so a throw that spends the last round flips the branch on the
-        /// spot.</para>
-        /// </remarks>
-        protected virtual void AttackWithThrownWeapon()
-        {
-            float speed = Mathf.Abs(_motor != null ? _motor.State.Velocity.x : 0f);
-
-            if (ShooterController == null || ShooterController.WeaponMount == null)
-            {
-                // No mount: the old direct report, on the port's own 60–100 tick cadence (there is no
-                // oracle cadence to copy for a throw that has no weapon object to throw).
-                if (_aiAttackT <= 0)
-                {
-                    _aiAttackT = UnityEngine.Random.Range(60, 100);
-                    FireThrownAttack();
-                }
-                return;
-            }
-
-            if (UnityEngine.Random.value < 0.02f)
-            {
-                _weaponTriggerHeld = true;
-                SetWeaponTrigger(true);
-
-                if (ShooterController.RemainingThrows == 0)
-                {
-                    _attackerType = 0;
-                }
-            }
-
-            if (_blackboard.TargetDistance <= 100f && UnityEngine.Random.value < 0.1f)
-            {
-                _controller.TryContactAttack(_blackboard.TargetUnit, speed > 8f ? 1f : 0.5f);
-            }
-        }
-
-        /// <summary>
-        /// Fallback ranged report for a unit whose weapon mount could not be built — a bare test spawn, or
-        /// an id with no <see cref="WeaponDefinition"/>.
-        /// </summary>
-        /// <remarks>
-        /// <b>This is no longer the attack.</b> The real path is the rolled weapon's mount, fired through
-        /// <see cref="SetWeaponTrigger"/> — a projectile with its own visual, flare and report. This
-        /// fabricated <c>PendingDamage.Direct</c> used to BE the ranged attack for every ArmedShooter,
-        /// which is why "shooting enemies do not have a weapon" was literally true: nothing was drawn or
-        /// played, only a damage number applied. Kept only so a unit whose weapon failed to equip is not
-        /// harmless, and gated on the weapon window's cadence so it cannot become a per-tick damage aura.
-        /// </remarks>
-        protected virtual void FireRangedAttack()
-        {
-            if (_blackboard.TargetUnit == null || _controller == null) return;
-
-            // No noise here. A real shot is announced by ProjectileSpawner.AnnounceShot from the
-            // weapon's own `<snd noise>` (AS3 `Weapon.as:1581`); this path exists only for a unit
-            // whose mount failed to build, and it spawns no projectile, so there is no weapon to
-            // take a radius from. `MakeNoise(250, true)` was invented.
-            // See docs/EnemyImplementationGuides/AUDIT_noise_sources_2026-10-19.md.
-
-            // Directly report simulated ranged combat or contact impact
-            // `MeleeDamage`, not `Definition.damage`: a starred enemy's `dam` is multiplied per instance
-            // (Unit.as:1650-1669) and the definition is shared by every unit of this id.
-            float baseDamage = _controller.MeleeDamage;
-            DamageType dType = _controller.Definition != null ? _controller.Definition.damageType : DamageType.PhysicalBullet;
-
-            Vector2 origin = (Vector2)transform.position * 100f;
-            Vector2 targetPos = (Vector2)_blackboard.TargetUnit.transform.position * 100f;
-
-            var pending = PendingDamage.Direct(
-                DamageContext.Contact(baseDamage, dType),
-                _blackboard.TargetUnit,
-                targetPos);
-
-            if (_controller.DamageSystem != null)
-            {
-                _controller.DamageSystem.Report(pending);
-            }
-            else
-            {
-                _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
-            }
-        }
-
-        /// <summary>
-        /// Fallback thrown report for a unit whose weapon mount could not be built. See
-        /// <see cref="FireRangedAttack"/> — same status, same reason.
-        /// </summary>
-        protected virtual void FireThrownAttack()
-        {
-            if (_blackboard.TargetUnit == null || _controller == null) return;
-            // No noise — same reason as FireRangedAttack: this is the no-mount fallback, and the
-            // thrown weapon's own `<snd noise>` is what the oracle charges when it actually lands.
-
-            float baseDamage = _controller.Definition != null ? _controller.MeleeDamage * 1.5f : 15f;
-            Vector2 targetPos = (Vector2)_blackboard.TargetUnit.transform.position * 100f;
-
-            var pending = PendingDamage.Direct(
-                DamageContext.Contact(baseDamage, DamageType.Explosive),
-                _blackboard.TargetUnit,
-                targetPos);
-
-            if (_controller.DamageSystem != null)
-            {
-                _controller.DamageSystem.Report(pending);
-            }
-            else
-            {
-                _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
-            }
-        }
-
-        /// <summary>
-        /// Animation state resolution matching AS3 UnitRaider.animate() branch order (UnitRaider.as:399-484).
-        /// </summary>
         /// <summary>
         /// A port of <c>UnitRaider.animate()</c> (<c>UnitRaider.as:400-484</c>) — the family brain for
         /// <c>raider</c>, <c>slaver</c>, <c>zebra</c>, <c>ranger</c>, <c>encl</c>, <c>merc</c> and
@@ -2265,7 +1201,7 @@ namespace PFE.Entities.Enemies.Archetypes
             // `else if(isFly || aiPlav || levit) "fly";` — the clip the merc/encl sheets actually
             // author (`<blit id='fly' y='1' len='14' rep='1'/>`). Returning `derg` here, as this arm
             // used to, would have been the raider's answer for a griffin.
-            if (_isFlyer && _isFly)
+            if (_isFlyer && IsFlying)
             {
                 return "fly";
             }
@@ -2276,5 +1212,67 @@ namespace PFE.Entities.Enemies.Archetypes
             // free fall actually plays.
             return "jump";
         }
+
+        // ── IArmedShooterModuleHost — the explicit surface the two modules command ─────────────────
+        //
+        // Explicit, so the contract stays the ONLY thing the modules can reach: a future module
+        // member cannot quietly lean on a brain helper that is not on the interface, and the
+        // fixtures' FakeHost implements exactly this list.
+
+        UnitController IArmedShooterModuleHost.Controller => _controller;
+        ArmedShooterController IArmedShooterModuleHost.Shooter => ShooterController;
+        EnemyBlackboard IArmedShooterModuleHost.Blackboard => _blackboard;
+        PFE.Systems.Physics.IMovementMotor IArmedShooterModuleHost.Motor => _motor;
+        ITileQueryService IArmedShooterModuleHost.TileQuery => _tileQuery;
+        bool IArmedShooterModuleHost.IsFrozen => EnemyActivity.IsFrozen;
+
+        int IArmedShooterModuleHost.FamilyState => _familyState;
+
+        int IArmedShooterModuleHost.StateTimer
+        {
+            get => _aiTCh;
+            set => _aiTCh = value;
+        }
+
+        int IArmedShooterModuleHost.MoveDirection
+        {
+            get => _aiNapr;
+            set => _aiNapr = value;
+        }
+
+        int IArmedShooterModuleHost.JumpCooldownTicks
+        {
+            get => _jumpCooldownTicks;
+            set => _jumpCooldownTicks = value;
+        }
+
+        int IArmedShooterModuleHost.BurstTimer
+        {
+            get => _aiAttackT;
+            set => _aiAttackT = value;
+        }
+
+        int IArmedShooterModuleHost.BurstCadence => _aiAttackOch;
+
+        int IArmedShooterModuleHost.AttackerType
+        {
+            get => _attackerType;
+            set => _attackerType = value;
+        }
+
+        float IArmedShooterModuleHost.AiDist => _aiDist;
+        float IArmedShooterModuleHost.StalkDistance => _stalkDistance;
+        bool IArmedShooterModuleHost.IsFlyer => _isFlyer;
+
+        void IArmedShooterModuleHost.MoveHorizontal(float speedPixelsPerFrame) => MoveHorizontal(speedPixelsPerFrame);
+        void IArmedShooterModuleHost.ApplyFacing(int direction) => ApplyFacing(direction);
+        void IArmedShooterModuleHost.SetVerticalSpeed(float speedPixelsPerFrame) => SetVerticalSpeed(speedPixelsPerFrame);
+        void IArmedShooterModuleHost.SetDropThroughPlatforms(bool shouldDrop) => SetDropThroughPlatforms(shouldDrop);
+        bool IArmedShooterModuleHost.HasJumpHeadroom() => HasJumpHeadroom();
+        void IArmedShooterModuleHost.JumpVertical(float upwardForcePixelsPerFrame) => JumpVertical(upwardForcePixelsPerFrame);
+        Vector2 IArmedShooterModuleHost.GetEyePositionPixels() => GetEyePositionPixels();
+
+        bool IArmedShooterModuleHost.TryResolveCelPixels(out Vector2 goalPx, out bool isLiveTarget)
+            => TryResolveCelPixels(out goalPx, out isLiveTarget);
     }
 }

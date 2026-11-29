@@ -7,7 +7,6 @@ using PFE.Systems.Campaign;
 using PFE.Systems.Combat;
 using PFE.Systems.Particles;
 using PFE.Systems.Weapons;
-using PFE.Systems.Weapons.Controllers;
 using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
 using UnityEngine;
@@ -27,83 +26,44 @@ namespace PFE.Entities.Enemies.Archetypes
 
     /// <summary>
     /// Brain for stationary emplacements, traps, turrets and triggers.
-    /// A high-fidelity implementation of AS3 UnitTurret, UnitTrap, UnitTrigger, UnitDamager, UnitMWall, UnitTransmitter, UnitDestr.
-    /// Never walks, patrols, or chases.
+    /// The <b>composition root</b> for the six trap-family modules (thread K's uber-brain split):
+    /// AS3 ships <c>UnitTurret</c>, <c>UnitTrap</c>, <c>UnitTrigger</c>, <c>UnitDamager</c>,
+    /// <c>UnitMWall</c> and <c>UnitTransmitter</c> as separate classes, and the port used to fuse
+    /// them behind one <c>switch (_kind)</c> in this file. Each family now lives in its own
+    /// <see cref="ITrapKindModule"/> — same behavior, same docs, its own state and test surface —
+    /// and this brain keeps only what the oracle shares across all emplacements: lifecycle,
+    /// the freeze/disabled gates, the ten-tick perception cadence, the shared fire cooldown, and
+    /// the weapon-advance tail. The unit surface the modules command is
+    /// <see cref="ITrapModuleHost"/>, implemented explicitly at the bottom of this file.
     /// </summary>
-    public class TrapBrain : EnemyBrain
+    public class TrapBrain : EnemyBrain, ITrapModuleHost
     {
         [SerializeField] protected TrapKind _kind = TrapKind.Turret;
         [SerializeField] protected bool _isArmed = true;
         [SerializeField] protected float _range = 400f;
         [SerializeField] protected float _damage = 35f;
 
-        /// <summary>
-        /// AS3 <c>UnitDamager.tipDamager</c> — 1 shooter, 2 grenade thrower, 3 satchel charge. Read off
-        /// the definition (<c>&lt;un tip&gt;</c>) by <see cref="ApplyDefinitionTuning"/>; 1 until then,
-        /// which is the oracle's own declaration default.
-        /// </summary>
-        [SerializeField] protected int _damagerTip = DamagerTrapRules.DefaultTip;
+        // The damager's tip/status, the turret's ladder/sweep/hidden state and the per-kind tick
+        // bodies moved into the ITrapKindModule family files (thread K). Shared scalars stay here
+        // because more than one family reads them: the latch (bear trap + trigger), the range and
+        // damage figures (damager, transmitter, turret contact), the fire cooldown (damager +
+        // mount-less turret fallback) and the wall's decay accumulator (kept on the host for parity
+        // with the fused field; it belongs to the wall family semantically).
 
-        /// <summary>
-        /// AS3 <c>UnitDamager.status</c> — <c>0</c> dormant (invisible, waiting for a script),
-        /// <c>1</c> woken and shooting. <b>Not</b> <see cref="IsArmed"/>: a bear trap's latch and a
-        /// damager's wake state are different machines, and overloading one flag is how the two would
-        /// drift apart.
-        ///
-        /// <para><b>Why a damager must start at 0.</b> <c>UnitDamager.control()</c> attacks only inside
-        /// <c>if(this.status == 1)</c> (<c>:390</c>), and <c>activate()</c> is the only writer of 1 — so
-        /// a charge that no script has woken does <i>nothing</i>. The port ran its damager from
-        /// <c>IsArmed</c>, which defaults true, so every <c>damshot</c>/<c>damgren</c>/<c>damexpl1</c>
-        /// in the game was an invisible unit shooting the player from spawn.</para>
-        /// </summary>
-        [SerializeField] protected int _damagerStatus;
+        [SerializeField] protected bool _disabled;
 
         protected int _fireCooldownTicks;
         protected float _wallDecayAccumulator;
 
-        // ── Barrel watch sweep — UnitTurret.putLoc/control ───────────────────────────────────────────
-        //
-        // The oracle's aiState 1 is a *watch*: `control()` walks `aRot` one entry every `period`
-        // ticks (`:615-621`) and writes the entry to `currentWeapon.forceRot`, while
-        // `Weapon.actions()` eases the barrel toward it at `drot` (`Weapon.as:1087-1145`). The port
-        // published no force angle at all and its controller snapped the barrel straight to the aim,
-        // so a turret's barrel was a rigid pointer with no sweep and no drift — the "it does not
-        // rotate and watch the way it did" report.
-        //
-        // Three pieces of state, one per oracle field: the table (`aRot`), the index (`nRot`) and the
-        // countdown (`aiTCh`). Built once, from the placement, because the oracle builds them in
-        // `putLoc` before the unit ever ticks.
-        protected float[] _sweepTable;
-        protected int _sweepIndex;
-        protected int _turretTip = -1;
-
-        /// <summary>
-        /// The mount's live <c>aiState</c> / <c>aiTCh</c> / <c>aiSpok</c> — <c>UnitTurret</c>'s whole
-        /// state, as the pure ladder in <see cref="TurretAIStateMath"/>.
-        ///
-        /// <para><b>Why a struct and not three fields.</b> The ladder is one machine: a transition reads
-        /// all three and writes all three, and splitting them across fields is how the port ended up
-        /// with a boolean where the oracle has five states. Keeping it as one value also means the
-        /// offline fixtures drive the <i>same</i> object the brain does.</para>
-        /// </summary>
-        protected TurretAIStateMath.Step _ai = TurretAIStateMath.Step.Initial(false);
-
-        /// <summary>
-        /// The mount's <c>hidden</c> field — <c>UnitTurret.as:78-85</c>: 0 open, 1 shutter
-        /// (<c>hturret</c>), 2 inert (<c>hturret2</c>). A hidden mount is the only one that ever sits
-        /// in <c>aiState 0</c>.
-        /// </summary>
-        protected int _hidden;
-
-        /// <summary>The watch period in ticks — <see cref="TurretSweepMath.PeriodTicks"/>.</summary>
-        protected int _periodTicks = 120;
-
-        /// <summary>Whether the sensors ran a look this tick — the oracle's <c>aiTCh % 10 == 1</c>
-        /// gate. Set by <see cref="UpdateSenses"/> and consumed by <see cref="TickTurret"/>, because
-        /// the ladder's state promotions live <i>inside</i> that block.</summary>
+        /// <summary>Whether the sensors ran a look this tick — set by <see cref="UpdateSenses"/>'s
+        /// cadence gate, read by the turret module's ladder promotions through the host.</summary>
         protected bool _lookedThisTick;
 
-        public TrapKind Kind { get => _kind; set => _kind = value; }
+        /// <summary>The active family module, resolved from <see cref="Kind"/> by
+        /// <see cref="SyncModule"/>.</summary>
+        private ITrapKindModule _module;
+
+        public TrapKind Kind { get => _kind; set { _kind = value; SyncModule(); } }
         public bool IsArmed { get => _isArmed; set => _isArmed = value; }
 
         /// <summary>
@@ -130,14 +90,16 @@ namespace PFE.Entities.Enemies.Archetypes
                 _disabled = value;
                 if (!value) return;
 
+                SyncModule();
                 if (_blackboard != null)
                 {
                     _blackboard.TargetUnit = null;
                 }
 
-                // AS3 `hack(0)` (`UnitTurret.as:385-393`): `sleep = true; aiState = 0;`. The lamp goes
-                // dark with it, which is the only in-world signal that a terminal did something.
-                _ai = TurretAIStateMath.Step.Initial(hidden: true);
+                // AS3 `hack(0)` (`UnitTurret.as:385-393`): `sleep = true; aiState = 0;` — the module
+                // half (the ladder's dark-lamp reset; the lamp going dark is the only in-world signal
+                // that a terminal did something).
+                _module.OnDisabled();
 
                 SetState(EnemyAIState.Idle);
             }
@@ -146,11 +108,22 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>
         /// The state lamp's frame index — <c>vis.osn.light.gotoAndStop(aiState + 1)</c>
         /// (<c>UnitTurret.as:310-313</c>). See <see cref="EnemyBrain.LampStateIndex"/> for why this
-        /// cannot be the generic brain state.
+        /// cannot be the generic brain state. The turret module supplies its ladder state; every
+        /// other family's lamp is the generic brain state.
         /// </summary>
-        public override int LampStateIndex => _kind == TrapKind.Turret ? _ai.State : base.LampStateIndex;
-
-        [SerializeField] protected bool _disabled;
+        public override int LampStateIndex
+        {
+            get
+            {
+                // Eager, not null-guarded: a bare turret brain's lamp must read its ladder's initial
+                // state — the same TurretAIStateMath.Step.Initial the fused field carried — and the
+                // default kind IS Turret.
+                SyncModule();
+                return _module.TryGetLampStateIndex(out int lampStateIndex)
+                    ? lampStateIndex
+                    : base.LampStateIndex;
+            }
+        }
 
         protected override bool StopsToAttack => false;
 
@@ -184,17 +157,17 @@ namespace PFE.Entities.Enemies.Archetypes
             ApplyDefinitionTuning();
         }
 
+        /// <summary>
+        /// Resolve the family from the definition id — the fused switch's dispatch key. The family
+        /// modules themselves never re-derive it; the oracle's families are classes, and the placed
+        /// unit's id is the only carrier the port has.
+        /// </summary>
         protected virtual void ApplyDefinitionTuning()
         {
             if (_controller == null || _controller.Definition == null) return;
             UnitDefinition def = _controller.Definition;
 
             if (def.damage > 0) _damage = def.damage;
-
-            // AS3 `UnitDamager.getXmlParam()` (`:107-110`) — the `<un tip>` dispatch. Written on every
-            // tuning pass, not only on the first, because `ApplyDefinitionTuning` also runs from
-            // `OnDefinitionAssigned` before the placement exists.
-            _damagerTip = def.damagerTip;
 
             string id = def.id != null ? def.id.ToLowerInvariant() : "";
             if (id.Contains("turret")) _kind = TrapKind.Turret;
@@ -204,198 +177,39 @@ namespace PFE.Entities.Enemies.Archetypes
             else if (id.Contains("wall") || id.Contains("mwall")) _kind = TrapKind.MagicWall;
             else if (id.Contains("transm")) _kind = TrapKind.Transmitter;
             else if (id.Contains("destr")) _kind = TrapKind.Destructible;
+
+            SyncModule();
+            _module.ApplyDefinitionTuning(def);
         }
 
         /// <summary>
-        /// AS3 <c>UnitTurret.putLoc</c>'s aim setup (`UnitTurret.as:179-269</c>), applied from the
-        /// placement the way the oracle reads the placed <c>&lt;obj&gt;</c> node: the mount tip's
-        /// <c>aRot</c> table, narrowed by the node's <c>@vis</c>.
-        ///
-        /// <para><b>Only tips 2 and 5 honour <c>@vis</c>.</b> <c>UnitTurret.as:136-139</c> stores the
-        /// attribute for every tip, but the <c>angle</c> cases live inside the
-        /// <c>turrettip == 2 || turrettip == 5</c> branch (`:201-231</c>). The shipped rooms author
-        /// <c>vis</c> on 2 <c>landturret</c> and 3 <c>cturret</c> placements too — values the oracle
-        /// ignores — and honouring them here would aim those turrets differently from the game.</para>
-        ///
-        /// <para><b>An absent <c>@vis</c> is not "face right".</b> The tip-2 table is
-        /// <c>[45,135,-135,-45]</c> and <c>nRot</c> is a random index into it (`:252</c>), so the
-        /// initial aim is random — which is exactly the coin flip
-        /// <see cref="UnitController.ResolveFacing"/> already resolved at population time for the
-        /// facing. Leaving it alone is the faithful arm, and the cone alone is not touched either:
-        /// without an aim the AS3 unit still sweeps all four directions in turn, and the port's
-        /// hemisphere is the aggregate of any two of them.</para>
+        /// (Re)build the family module when the resolved kind changes — eagerly from
+        /// <see cref="ApplyDefinitionTuning"/> and the <see cref="Kind"/> setter (controllers pin
+        /// their family in <c>Awake</c>), lazily at the top of <see cref="SimTick"/> as defence
+        /// against any other writer. Per-kind state lives on the module, so a kind swap builds a
+        /// fresh module exactly as the fused code's switch used to read the freshly-written kind.
+        /// </summary>
+        private void SyncModule()
+        {
+            if (_module != null && _module.Kind == _kind)
+            {
+                return;
+            }
+
+            _module = TrapKindModules.Create(_kind, this);
+        }
+
+        /// <summary>
+        /// Called once with this unit's <see cref="UnitInstance"/> after the controller has applied
+        /// the placement's own fields — the per-family half (the turret's sweep table and aim, the
+        /// charge's initial visibility) dispatches to the module; the shared sensor/alarm-script
+        /// half stays on the base.
         /// </summary>
         public override void OnPlacementApplied(UnitInstance placement)
         {
             base.OnPlacementApplied(placement);
-
-            // ── A satchel charge is drawn, a hidden shooter is not ────────────────────────────────
-            //
-            // AS3 spawns every damager with `setVis(false)` (`UnitDamager.as:96`) and reveals it from
-            // `control()` when the PLAYER's trap vision notices it —
-            // `if(aiN % 10 == 0 && !isVis) { isVis = World.w.gg.lookInvis(this); … }` (`:395-399`), i.e.
-            // `look(param1, false, pers.visiTrap)`. That perception half is not ported: there is no
-            // `visiTrap` and no `lookInvis` in the port at all.
-            //
-            // So a charge has to be drawn from the start or it is invisible forever, which is the
-            // reported "no visible bombs" — `rooms_begin/room_1_4` places three and the player could not
-            // see one of them. A hidden SHOOTER (tips 1/2) stays hidden until a script wakes it, because
-            // that is what its invisibility is for; it simply never becomes visible to a perceptive
-            // player the way the oracle's would. Named, not hidden.
-            if (_kind == TrapKind.Damager && DamagerTrapRules.IsBomb(_damagerTip) && _controller != null)
-            {
-                _controller.SetVisible(true);
-            }
-
-            if (_kind != TrapKind.Turret || placement == null) return;
-
-            int tip = TurretMountMath.TipOfDefinitionId(
-                _controller != null && _controller.Definition != null ? _controller.Definition.id : null);
-
-            // ── UnitTurret.putLoc's aRot table (UnitTurret.as:186-253) ─────────────────────────────
-            //
-            // Built here, once, because that is where the oracle builds it: `putLoc` runs from
-            // `setPos` when the room is still inactive, before any `control()` call. The tip is
-            // captured too — `fixRot`, `period` and `watchDrot` are all functions of it.
-            BuildSweepTable(tip, placement);
-
-            // `UnitTurret.as:144-147` — the placement's `@hidden` overrides the constructor's value, and
-            // `:78-85` is where the constructor's came from (`cid='hidden'` / `'hidden2'` on the
-            // `hturret` / `hturret2` object rows, which is all `param1` ever carries).
-            _hidden = ResolveHidden(
-                _controller != null && _controller.Definition != null ? _controller.Definition.id : null,
-                placement);
-
-            // `:255-261` — `aiState = 1`, or `0` for a hidden mount, and `nRot` already rolled.
-            _ai = TurretAIStateMath.Step.Initial(_hidden > 0);
-
-            if (tip != 2 && tip != 5) return;
-
-            string vis = placement.GetAttribute("vis", null);
-            EnemySensors.VisionCone? cone = TurretMountMath.ConeForVis(vis);
-            if (cone == null)
-            {
-                // UnitTurret.as:216-231 has four cases and no else. An unrecognised value is reported
-                // rather than silently treated as "no angle", because the oracle would leave the aim at
-                // the table default and an authored typo would look identical.
-                Debug.LogWarning(
-                    $"[TrapBrain] '{name}': placement vis='{vis}' is not one of "
-                    + "up/down/left/right (UnitTurret.as:216-231); the mount keeps its aRot default.",
-                    this);
-                return;
-            }
-
-            SetAim(cone.Value, TurretMountMath.FacingForVis(vis, _controller.FacingDirection));
-        }
-
-        /// <summary>
-        /// The mount's <c>hidden</c> field — <c>UnitTurret.as:78-85</c> (from the object row's
-        /// <c>cid</c>) with <c>:144-147</c>'s placement override applied.
-        ///
-        /// <para><b>The port has no <c>cid</c> channel, so the two shipped carriers are matched by
-        /// id.</b> <c>AllData.as:4968-4969</c> declares exactly two: <c>hturret</c> (<c>cid='hidden'</c>)
-        /// and <c>hturret2</c> (<c>cid='hidden2'</c>), and 54 room placements use them. Both keep
-        /// <c>turrettip = 0</c> — a hidden mount is a floor mount with a shutter, not a seventh kind —
-        /// which is why this is a separate field rather than another tip.</para>
-        /// </summary>
-        protected static int ResolveHidden(string definitionId, UnitInstance placement)
-        {
-            string authored = placement != null ? placement.GetAttribute("hidden", null) : null;
-            if (!string.IsNullOrEmpty(authored) && int.TryParse(authored, out int value))
-            {
-                return value;
-            }
-
-            string id = definitionId != null ? definitionId.ToLowerInvariant() : string.Empty;
-            if (id == "hturret2") return 2;
-            if (id == "hturret") return 1;
-            return 0;
-        }
-
-        /// <summary>
-        /// Build this mount's <c>aRot</c> table — <c>UnitTurret.putLoc</c>, <c>UnitTurret.as:186-253</c>.
-        ///
-        /// <para><b>Reads the placement's <c>@vis</c> only for tips 2 and 5</b>, exactly as the oracle
-        /// does: <c>:136-139</c> stores the attribute for every tip but the four <c>angle</c> cases live
-        /// inside the <c>turrettip == 2 || turrettip == 5</c> branch. The shipped rooms author
-        /// <c>vis</c> on some <c>landturret</c>/<c>cturret</c> placements too, and those values are dead
-        /// in the original.</para>
-        ///
-        /// <para><b>Mirroring.</b> <c>:205-210</c> flips a <c>left</c>/<c>right</c> <c>@vis</c> when the
-        /// room is mirrored. The port's rooms are pre-mirrored at import, so the attribute already reads
-        /// the way the oracle ends up with it and no flip is applied here.</para>
-        ///
-        /// <para><b>The initial index is random</b> (<c>:248</c>,
-        /// <c>nRot = floor(random * aRot.length)</c>) and the initial angle is that entry
-        /// (<c>:249</c>). Random rather than 0 is load-bearing for the wall mount, whose four-entry
-        /// table would otherwise always start pointing the same diagonal.</para>
-        /// </summary>
-        protected void BuildSweepTable(int tip, UnitInstance placement)
-        {
-            _turretTip = tip;
-
-            // `vis` narrows the table only for the wall/ceiling mounts — see the summary above.
-            string vis = (tip == 2 || tip == 5) && placement != null
-                ? placement.GetAttribute("vis", null)
-                : null;
-
-            int facing = _controller != null ? _controller.FacingDirection : 1;
-            _sweepTable = TurretSweepMath.SweepTable(tip, vis, facing);
-            _sweepIndex = TurretSweepMath.InitialIndex(_sweepTable.Length, UnityEngine.Random.value);
-            _periodTicks = TurretSweepMath.PeriodTicks(tip);
-
-            // ── `vKonus = Math.PI / 2` for the wall/ceiling mounts (UnitTurret.as:204, :248) ─────────
-            //
-            // Only tips 2 and 5 have a real cone, and `look()` reads `vKonus == 0` to decide whether to
-            // apply the below-the-eye range penalty (`Unit.as:4589`). Without this a ceiling mount
-            // halves its own range for every target under it — i.e. for the floor it was installed to
-            // cover. Set here rather than in the `tip == 2 || tip == 5` block below because that block
-            // returns early on an unrecognised `@vis` and the cone flag is independent of the aim.
-            _sensors.HasElevationCone = tip == 2 || tip == 5;
-        }
-
-        /// <summary>
-        /// Hand the equipped weapon its sweep and elevation limit — the <c>currentWeapon</c> half of
-        /// <c>putLoc</c>.
-        ///
-        /// <para><b>Why it is not done in <see cref="BuildSweepTable"/>.</b> The table is built from the
-        /// placement, but the weapon mount is created by <c>TryEquipTurretWeapon</c>, which can run
-        /// <i>before</i> the placement (from <c>Initialize</c>) or <i>after</i> it (from
-        /// <c>OnWeaponServicesReady</c>). So the two are set from whichever side arrives second, which
-        /// is what this idempotent method is for.</para>
-        /// </summary>
-        public void ApplySweepToWeapon(EnemyWeaponMount mount)
-        {
-            if (mount == null || _sweepTable == null || _sweepTable.Length == 0) return;
-            if (!(mount.Controller is RangedWeaponController ranged)) return;
-
-            int facing = _controller != null ? _controller.FacingDirection : 1;
-            ranged.FixRot = TurretSweepMath.FixRot(_turretTip, facing);
-
-            // The starting angle: AS3 `:249` writes rot = forceRot = aRot[nRot] before the first tick,
-            // so the barrel does not sweep in from 0.
-            ranged.ForceRot = _sweepTable[_sweepIndex];
-            ranged.Drot     = TurretSweepMath.WatchDrot(_turretTip);
-        }
-
-        /// <summary>
-        /// Point this unit's sensors at one of the four half-planes, and turn the unit to match when
-        /// the half has a horizontal side.
-        ///
-        /// <para><b>Both copies are written.</b> <c>ApplyFacing</c> only reaches the controller; the
-        /// blackboard's <c>FacingDirection</c> is what the sensors read and it is written once, in
-        /// <c>AttachController</c>/<c>Initialize</c> — before this runs. Writing only the controller
-        /// would leave the sensor reading the pre-placement side, which is the same "written but never
-        /// read at the right time" shape this project keeps finding.</para>
-        /// </summary>
-        protected void SetAim(EnemySensors.VisionCone cone, int facing)
-        {
-            _sensors.Cone = cone;
-            if (cone == EnemySensors.VisionCone.Horizontal)
-            {
-                _blackboard.FacingDirection = facing;
-                ApplyFacing(facing);
-            }
+            SyncModule();
+            _module.OnPlacementApplied(placement);
         }
 
         public override void SimTick(int tickIndex)
@@ -448,41 +262,21 @@ namespace PFE.Entities.Enemies.Archetypes
                 return;
             }
 
-            // ── Perception, BEFORE the family switch ──────────────────────────────────────────────
+            // ── Perception, BEFORE the family dispatch ──────────────────────────────────────────────
             //
             // AS3's traps are not exempt from the base perception entry: `UnitTurret.control()` runs
             // the shared `findCel()` on the same tick as its own branch (`UnitTurret.as:648</c>), and
             // `UnitTrap`/`UnitTrigger`/`UnitDamager`/`UnitMWall` are all ordinary `Unit`s that call
-            // `super.control()`. This override used to jump straight to its own switch, so
+            // `super.control()`. This used to jump straight to its own switch, so
             // `EnemySensors.Evaluate` — the ONLY writer of `EnemyBlackboard.TargetUnit` in the whole
             // project — never ran for ANY trap-family unit, and every
-            // `if (_blackboard.TargetUnit == null) return;` below was unconditionally true. That is
-            // the reported "turrets never target the player and never attack": not per unit, per family.
+            // `if (_blackboard.TargetUnit == null) return;` in the family bodies was unconditionally
+            // true. That is the reported "turrets never target the player and never attack": not per
+            // unit, per family.
             UpdatePerception(tickIndex);
 
-            switch (_kind)
-            {
-                case TrapKind.MagicWall:
-                    TickMagicWall();
-                    break;
-                case TrapKind.Transmitter:
-                    TickTransmitter(tickIndex);
-                    break;
-                case TrapKind.BearTrap:
-                    TickBearTrap(tickIndex);
-                    break;
-                case TrapKind.Turret:
-                    TickTurret(tickIndex);
-                    break;
-                case TrapKind.Trigger:
-                    TickTrigger(tickIndex);
-                    break;
-                case TrapKind.Damager:
-                    TickDamager(tickIndex);
-                    break;
-                case TrapKind.Destructible:
-                    break;
-            }
+            SyncModule();
+            _module.Tick(tickIndex);
 
             // Advance whatever the controller equipped, last, so the aim this tick published is the
             // one the weapon consumes — the same order the base ends its own tick with.
@@ -529,295 +323,85 @@ namespace PFE.Entities.Enemies.Archetypes
             base.UpdateSenses(tickIndex);
         }
 
-        protected virtual void TickMagicWall()
-        {
-            // UnitMWall.as: hp -= 0.2 per tick; exterminate at 0
-            _wallDecayAccumulator += 0.2f;
-            if (_wallDecayAccumulator >= 1f)
-            {
-                int dmg = (int)_wallDecayAccumulator;
-                _wallDecayAccumulator -= dmg;
-                var pending = PendingDamage.Direct(
-                    DamageContext.Contact(dmg, DamageType.PhysicalMelee),
-                    _controller,
-                    transform.position);
-                if (_controller.DamageSystem != null)
-                {
-                    _controller.DamageSystem.Report(pending);
-                }
-            }
-        }
-
-        protected virtual void TickTransmitter(int tickIndex)
-        {
-            // UnitTransmitter.as: damage every 30 ticks within radius
-            if (tickIndex % 30 == 1 && _blackboard.TargetUnit != null)
-            {
-                float dist = _blackboard.TargetDistance;
-                if (dist <= 400f) // distdam 400
-                {
-                    float factor = 1f - (dist / 400f);
-                    float dmg = Mathf.Max(1f, _damage * factor);
-                    var pending = PendingDamage.Direct(
-                        DamageContext.Contact(dmg, DamageType.Acid),
-                        _blackboard.TargetUnit,
-                        transform.position);
-                    _controller.DamageSystem?.Report(pending);
-                }
-            }
-        }
-
-        protected virtual void TickBearTrap(int tickIndex)
-        {
-            if (!_isArmed) return;
-
-            // UnitTrap.as: proximity overlap -> damage(35, D_INSIDE) once
-            if (_blackboard.TargetUnit != null && _blackboard.TargetDistance <= 30f)
-            {
-                _isArmed = false; // Sprung
-                var pending = PendingDamage.Direct(
-                    DamageContext.Contact(35f, DamageType.PhysicalMelee),
-                    _blackboard.TargetUnit,
-                    transform.position);
-                _controller.DamageSystem?.Report(pending);
-            }
-        }
-
         /// <summary>
-        /// AS3 <c>UnitTurret.control()</c> — <c>UnitTurret.as:562-745</c>.
-        ///
-        /// <para><b>The weapon is a real Weapon, not a damage call.</b> The oracle's constructor is
-        /// <c>currentWeapon = new Weapon(this, "turret" + this.tr)</c> (`UnitTurret.as:126-127</c>)
-        /// with <c>auto = true</c> (`:130</c>), and the tick's only attack is
-        /// <c>currentWeapon.attack()</c> when the mount is in <c>aiState 3</c> (`:737-740</c>).
-        /// The port's equivalent is the mount the controller equipped: aim it at the target and hold
-        /// the trigger while the ladder says "attacking", and the mount's own cadence decides the
-        /// shots.</para>
-        ///
-        /// <para><b>The five-state ladder replaced a boolean, and the boolean was the bug.</b> The
-        /// port had "committed / not committed" and fired on commit, so a mount went from silent to
-        /// shooting in one tick — no orange warning stage, no red stage distinct from the first shot,
-        /// and no <c>vision = 0.35</c> when dormant. See <see cref="TurretAIStateMath"/> for the ladder
-        /// and the lamp frame each state lights.</para>
-        ///
-        /// <para><b>The invented 400 px engagement radius is gone.</b> <c>_range</c> used to gate both
-        /// the aim and the trigger, with no counterpart in the oracle: <c>aiState == 3</c> fires, and
-        /// what put the mount in 3 was <c>findCel()</c> — the sensor's own range, cone and tile ray.
-        /// A second, shorter radius on top of that meant a turret that had already acquired you kept
-        /// sweeping its barrel and holding fire until you were inside 10 tiles, which is most of why
-        /// it read as blind.</para>
-        ///
-        /// <para><b>The trigger is released before the target test, not in an else.</b> AS3's
-        /// <c>attack()</c> is one call per frame that decides from scratch, so a frame in which no
-        /// branch fires is a frame with the trigger up. <c>EnemyWeaponMount</c> latches
-        /// <c>_firing</c> until told otherwise, and <c>TickWeaponMounts</c> runs at the end of this
-        /// tick — a turret that loses its target would keep shooting at where it was.</para>
+        /// Hand the equipped weapon its sweep and elevation limit — the <c>currentWeapon</c> half of
+        /// <c>putLoc</c>, called by the controller whichever side arrives second (the placement or
+        /// the mount). Forwards to the family module; every family but the turret ignores it.
         /// </summary>
-        protected virtual void TickTurret(int tickIndex)
+        public void ApplySweepToWeapon(EnemyWeaponMount mount)
         {
-            EnemyWeaponMount mount = _controller is TurretController turretController
-                ? turretController.TurretWeaponMount
-                : null;
-
-            if (mount != null)
-            {
-                mount.SetFiring(false);
-            }
-
-            UnitController target = _blackboard.TargetUnit;
-
-            // `findCel()`'s answer as the oracle stores it: `celUnit != null`. NOT a distance test —
-            // `setCel` is what committed it, and the sensor already applied the range, the cone and the
-            // tile ray when it did.
-            bool hasTarget = target != null && _blackboard.HasLineOfSight;
-
-            // ── The ladder ───────────────────────────────────────────────────────────────────────────
-            //
-            // One call covers both of `control()`'s blocks in the oracle's order: the cadence chain
-            // (`:576-629`, every tick) and the perception block (`:638-674`, on `aiTCh % 10 == 1`).
-            _ai = TurretAIStateMath.Advance(
-                _ai, hasTarget, _hidden, _periodTicks, UnityEngine.Random.value, _lookedThisTick);
-
-            if (_ai.AdvanceSweep && _sweepTable != null && _sweepTable.Length > 0)
-            {
-                _sweepIndex = TurretSweepMath.NextIndex(_sweepIndex, _sweepTable.Length);
-            }
-
-            if (_ai.RangAlarm)
-            {
-                // `budilo(750)` — UnitTurret.as:586. The room's alarm is what makes one turret spotting
-                // you bring the neighbours.
-                Budilo(750f);
-            }
-
-            // ── What the state does to perception ────────────────────────────────────────────────────
-            //
-            // `UnitTurret.as:692-735` writes `vision` and `overLook` per state. `overLook` is `look()`'s
-            // `param2`, i.e. "ignore my cone" — true while dormant and true for every state from 2 up, so
-            // a mount that has engaged you tracks you through 360°.
-            _sensors.VisionPower = TurretAIStateMath.VisionScale(_ai.State, _hidden);
-            _sensors.Omnidirectional = TurretAIStateMath.Omnidirectional(_ai.State);
-
-            // ── The barrel ───────────────────────────────────────────────────────────────────────────
-            //
-            // `Weapon.actions()` reads `findCel` and `drot` (Weapon.as:1087-1092): with `findCel` clear
-            // it takes `rot2 = forceRot`; with it set it aims at `celX/celY`. Publishing both from one
-            // place keeps the drawn barrel and the fired round on the same angle — the controller
-            // consumes them, and the presenter draws the controller's `State.Rot`.
-            RangedWeaponController ranged = mount != null ? mount.Controller as RangedWeaponController : null;
-            bool aimsAtTarget = TurretAIStateMath.AimsAtTarget(_ai.State) && hasTarget;
-
-            if (ranged != null && _sweepTable != null && _sweepTable.Length > 0)
-            {
-                ranged.Drot = TurretAIStateMath.Drot(_ai.State, _turretTip);
-
-                if (aimsAtTarget)
-                {
-                    // `findCel = true` — the barrel aims at `celX/celY`, so the sweep value is unused.
-                    ranged.ForceRot = null;
-                }
-                else
-                {
-                    // `findCel = false` — the barrel eases toward `forceRot`. A dormant mount parks it
-                    // straight down (`:227`, `:599`); a watching one walks the table.
-                    ranged.ForceRot = _ai.State == TurretAIStateMath.Dormant
-                        ? TurretSweepMath.HiddenParkedRot
-                        : _sweepTable[_sweepIndex];
-                }
-            }
-
-            if (target == null) return;
-
-            if (aimsAtTarget)
-            {
-                // Face target (AS3 `storona = celDX > 0 ? 1 : -1`, UnitTurret.as:720). Both copies are
-                // written — see SetAim.
-                //
-                // **Except the arm mount**, which sets `noTurn = true` in putLoc (`:245`) and therefore
-                // never runs that line: `:718-720` is `if(!this.noTurn) storona = …`. The arm turret is
-                // bolted to a wall bracket and can only traverse ±30° from the bracket's side, so
-                // turning its body to face the player would let it shoot through the wall it is
-                // mounted on — and would also invalidate the `fixRot` 2/3 elevation limit, which is
-                // chosen from the facing it is no longer allowed to change.
-                bool noTurn = _turretTip == 3;
-                if (!noTurn)
-                {
-                    float dx = _blackboard.TargetDeltaX;
-                    if (dx > 5f)
-                    {
-                        _blackboard.FacingDirection = 1;
-                        ApplyFacing(1);
-                    }
-                    else if (dx < -5f)
-                    {
-                        _blackboard.FacingDirection = -1;
-                        ApplyFacing(-1);
-                    }
-                }
-
-                if (mount != null)
-                {
-                    // ── The target's MID-BODY, not its origin ────────────────────────────────────────
-                    //
-                    // AS3 `Unit.setCel` (:4707-4708) is `celX = X + scX/4 * storona`,
-                    // `celY = Y - scY/2` — a quarter body along the target's facing and half a body
-                    // up. A ported unit's transform sits on its FEET (the room anchor is the AS3
-                    // `Y`), so aiming at `transform.position` points the barrel half a body too low.
-                    //
-                    // That is the reported "turrets really struggle to fire its projectiles at the
-                    // player, something must be eating them": the round is fired from the barrel on a
-                    // line to the player's feet, so on flat ground it clips the floor a metre short,
-                    // and against a wall turret it buries itself in the wall's own ledge. Nothing was
-                    // eating the projectile — it was aimed at the ground.
-                    //
-                    // `UnitTurret` has no `cel` of its own: it calls `setCel(World.w.gg)` (:531), so
-                    // the turret takes the full point INCLUDING the quarter-width lead.
-                    mount.SetAimTarget(EnemySensors.GetUnitAimWorld(target));
-
-                    // `if(World.w.enemyAct >= 3 && aiState == 3) currentWeapon.attack()` — `:737-740`.
-                    // A spotted mount (state 2) tracks but holds fire; that is the orange stage.
-                    mount.SetFiring(TurretAIStateMath.Fires(_ai.State));
-                }
-                else if (TurretAIStateMath.Fires(_ai.State) && _fireCooldownTicks <= 0)
-                {
-                    // No mount: a bare test spawn, or one whose weapon services never arrived. AS3's
-                    // `currentWeapon.attack()` still happens, so the damage still lands — the direct
-                    // hit is the fallback, not the mechanism.
-                    ExecuteAttackAction();
-                    _fireCooldownTicks = 30; // ~1 attack per second cadence
-                }
-            }
-
-            // `attKorp(celUnit, 1)` — UnitTurret.as:741-744, the point-blank contact hit, which is
-            // independent of the weapon and fires on every tick a target is in contact range.
-            if (_damage > 0 && _blackboard.TargetDistance <= 50f)
-            {
-                _controller.TryContactAttack(target, 1f);
-            }
-        }
-
-        protected virtual void TickTrigger(int tickIndex)
-        {
-            if (!_isArmed) return;
-
-            if (_blackboard.TargetUnit != null && _blackboard.TargetDistance <= 50f)
-            {
-                _isArmed = false; // One-shot latch
-                Budilo(1200f);
-            }
-        }
-
-        protected virtual void TickDamager(int tickIndex)
-        {
-            // AS3 `UnitDamager.control()` (`:390`) attacks only inside `if(this.status == 1)`. `status`
-            // is written by `activate()` and by nothing else, so a charge no script has woken does
-            // nothing at all. The port gated on `IsArmed`, which defaults TRUE, so every damager in the
-            // game was an invisible unit that shot the player from the moment the room loaded.
-            if (!DamagerTrapRules.Attacks(_damagerStatus)) return;
-
-            if (_fireCooldownTicks <= 0 && _blackboard.TargetUnit != null && _blackboard.TargetDistance <= _range)
-            {
-                ExecuteAttackAction();
-                _fireCooldownTicks = 45;
-            }
+            SyncModule();
+            _module.ApplySweepToWeapon(mount);
         }
 
         /// <summary>
-        /// AS3 <c>UnitDamager.command("dam")</c> → <c>activate()</c> (<c>UnitDamager.as:354-372</c>) —
-        /// what a room script's <c>&lt;s act="dam" targ="…"/&gt;</c> reaches.
-        ///
-        /// <para><b>Three arms, and only one of them is a weapon.</b> Tip 3 explodes and removes itself;
-        /// tips 1 and 2 wake, become visible and start using the weapon <c>setWeapon()</c> built. The
-        /// <c>sost &gt; 1</c> half of the oracle's guard is <see cref="UnitController.IsAlive"/> here —
-        /// the port models the terminal state, not the ladder.</para>
+        /// AS3 <c>UnitDamager.command("dam")</c> → <c>activate()</c> — the public seam a room script's
+        /// <c>&lt;s act="dam" targ="…"/&gt;</c> reaches (via the controller's <c>Command</c> override).
+        /// The activation decision lives in <see cref="DamagerTrapModule"/>; the blast it triggers
+        /// stays here as <see cref="DetonateBomb"/> because it is Unity-bound.
         /// </summary>
         /// <returns><c>true</c> when the command was understood, even if the charge was already spent.</returns>
         public bool ActivateDamager()
         {
             if (_kind != TrapKind.Damager || _controller == null) return false;
 
-            // AS3 returns silently rather than reporting a miss, so "already awake" is still an
-            // understood command — returning false here would make the script runner log a bogus
-            // "no object or unit matches" warning.
-            if (!_controller.IsAlive || !DamagerTrapRules.CanActivate(_damagerStatus)) return true;
-
-            if (DamagerTrapRules.IsBomb(_damagerTip))
-            {
-                DetonateBomb();
-                return true;
-            }
-
-            _damagerStatus = 1;
-            _controller.SetVisible(true);
-            return true;
+            SyncModule();
+            return _module.TryActivate();
         }
 
-        /// <summary>The live damager state — 0 dormant, 1 awake. Exposed for the lints; nothing writes it
-        /// outside <see cref="ActivateDamager"/>.</summary>
-        public int DamagerStatus => _damagerStatus;
+        /// <summary>The live damager state — 0 dormant, 1 awake. Forwarded from the damager module;
+        /// 0 for every other family.</summary>
+        public int DamagerStatus => (_module as DamagerTrapModule)?.Status ?? 0;
 
-        /// <summary>The resolved <c>&lt;un tip&gt;</c> — 1 shooter, 2 thrower, 3 charge.</summary>
-        public int DamagerTip => _damagerTip;
+        /// <summary>The resolved <c>&lt;un tip&gt;</c> — 1 shooter, 2 thrower, 3 charge. Forwarded from
+        /// the damager module.</summary>
+        public int DamagerTip => (_module as DamagerTrapModule)?.Tip ?? DamagerTrapRules.DefaultTip;
+
+        /// <summary>
+        /// <c>UnitTurret.alarma()</c> (<c>UnitTurret.as:343-362</c>) — a mount that is shot at or hears a
+        /// neighbour jumps <b>straight to <c>aiState 3</c></b> with a full awareness budget, skipping the
+        /// 30..39-tick spotted delay. The base-class alarm (which runs first) promotes
+        /// <c>Idle</c>/<c>Patrol</c> to <c>Alert</c>, which for a turret only ever moved the generic
+        /// enum and left the ladder — and therefore the lamp — where it was; the family's half is the
+        /// module hook below.
+        /// </summary>
+        public override void OnDamaged(float amount, Vector2 damageSourcePx)
+        {
+            base.OnDamaged(amount, damageSourcePx);
+
+            SyncModule();
+            _module.OnDamaged();
+        }
+
+        protected override bool IsTargetInAttackRange()
+        {
+            if (_blackboard.TargetUnit == null) return false;
+
+            SyncModule();
+            return _module.IsTargetInAttackRange();
+        }
+
+        protected override void ExecuteAttackAction()
+        {
+            if (_controller == null || !_controller.IsAlive || _blackboard.TargetUnit == null) return;
+
+            // Ranged direct attack or contact attack — the fallback the damager and the mount-less
+            // turret use; a mounted turret fires through its weapon instead.
+            Vector2 targetPos = (Vector2)_blackboard.TargetUnit.transform.position * 100f;
+            var pending = PendingDamage.Direct(
+                DamageContext.Contact(_damage > 0 ? _damage : 15f, DamageType.PhysicalBullet),
+                _blackboard.TargetUnit,
+                targetPos);
+
+            if (_controller.DamageSystem != null)
+            {
+                _controller.DamageSystem.Report(pending);
+            }
+            else
+            {
+                _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
+            }
+        }
 
         /// <summary>
         /// The tip-3 arm — AS3 <c>activate()</c> → <c>iExpl()</c> → <c>disarm()</c>.
@@ -831,6 +415,11 @@ namespace PFE.Entities.Enemies.Archetypes
         ///
         /// <para><b>Order: tiles, then bodies, then the visual.</b> That is <c>explRun</c>
         /// (<c>Bullet.as:705-720</c>) and it is the same order a mine and a thrown grenade use here.</para>
+        ///
+        /// <para><b>Why it stays on the brain.</b> The blast is Unity-bound — tile sweep through
+        /// <see cref="ITileQueryService"/>, body sweep through <c>Physics2D.OverlapCircleAll</c>,
+        /// particle and sound emission — so it is an effect the module decides about
+        /// (<see cref="ITrapModuleHost.DetonateSatchelCharge"/>) but does not own.</para>
         /// </summary>
         protected virtual void DetonateBomb()
         {
@@ -930,60 +519,77 @@ namespace PFE.Entities.Enemies.Archetypes
             }
         }
 
-        protected override bool IsTargetInAttackRange()
-        {
-            if (_blackboard.TargetUnit == null) return false;
-
-            // A turret's reach IS its sight: the oracle has no second radius, so `aiState 3` fires
-            // wherever `findCel()` committed. `_range` stays the answer for the damager, which has its
-            // own `distdam` in the oracle and is not this rule.
-            if (_kind == TrapKind.Turret) return true;
-
-            return _blackboard.TargetDistance <= _range;
-        }
-
-        /// <summary>
-        /// <c>UnitTurret.alarma()</c> (<c>UnitTurret.as:343-362</c>) — a mount that is shot at or hears a
-        /// neighbour jumps <b>straight to <c>aiState 3</c></b> with a full awareness budget, skipping the
-        /// 30..39-tick spotted delay. The base class promotes <c>Idle</c>/<c>Patrol</c> to
-        /// <c>Alert</c>, which for a turret only ever moved the generic enum and left the ladder — and
-        /// therefore the lamp — where it was.
-        /// </summary>
-        public override void OnDamaged(float amount, Vector2 damageSourcePx)
-        {
-            base.OnDamaged(amount, damageSourcePx);
-
-            if (_kind == TrapKind.Turret && !_disabled && _controller != null && _controller.IsAlive)
-            {
-                _ai = TurretAIStateMath.Alarm(_ai);
-            }
-        }
-
-        protected override void ExecuteAttackAction()
-        {
-            if (_controller == null || !_controller.IsAlive || _blackboard.TargetUnit == null) return;
-
-            // Ranged direct attack or contact attack
-            Vector2 targetPos = (Vector2)_blackboard.TargetUnit.transform.position * 100f;
-            var pending = PendingDamage.Direct(
-                DamageContext.Contact(_damage > 0 ? _damage : 15f, DamageType.PhysicalBullet),
-                _blackboard.TargetUnit,
-                targetPos);
-
-            if (_controller.DamageSystem != null)
-            {
-                _controller.DamageSystem.Report(pending);
-            }
-            else
-            {
-                _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
-            }
-        }
-
         protected override string ResolveAnimState()
         {
             // Flash vector MovieClips / no blit rows (guide 18 §7)
             return null;
         }
+
+        // ── ITrapModuleHost ────────────────────────────────────────────────────────────────────────────
+        //
+        // The explicit surface the family modules command. Each member is a forwarder onto the
+        // protected brain/unit machinery the fused methods used to reach directly — no member
+        // re-derives anything, so the module view and the brain view cannot drift apart.
+
+        UnitController ITrapModuleHost.Controller => _controller;
+        EnemyBlackboard ITrapModuleHost.Blackboard => _blackboard;
+        EnemySensors ITrapModuleHost.Sensors => _sensors;
+
+        EnemyWeaponMount ITrapModuleHost.TurretMount =>
+            _controller is TurretController turretController ? turretController.TurretWeaponMount : null;
+
+        int ITrapModuleHost.FacingDirection =>
+            _controller != null ? _controller.FacingDirection : _blackboard.FacingDirection;
+
+        Vector3 ITrapModuleHost.Position => transform.position;
+        string ITrapModuleHost.UnitName => name;
+        bool ITrapModuleHost.LookedThisTick => _lookedThisTick;
+        bool ITrapModuleHost.Disabled => _disabled;
+        float ITrapModuleHost.Range => _range;
+        float ITrapModuleHost.Damage => _damage;
+
+        bool ITrapModuleHost.Armed
+        {
+            get => _isArmed;
+            set => _isArmed = value;
+        }
+
+        float ITrapModuleHost.WallDecay
+        {
+            get => _wallDecayAccumulator;
+            set => _wallDecayAccumulator = value;
+        }
+
+        int ITrapModuleHost.FireCooldown
+        {
+            get => _fireCooldownTicks;
+            set => _fireCooldownTicks = value;
+        }
+
+        void ITrapModuleHost.ApplyFacing(int direction) => ApplyFacing(direction);
+        void ITrapModuleHost.StopMovement() => StopMovement();
+        void ITrapModuleHost.Budilo(float radius) => Budilo(radius);
+        void ITrapModuleHost.ExecuteAttackAction() => ExecuteAttackAction();
+        void ITrapModuleHost.DetonateSatchelCharge() => DetonateBomb();
+
+        void ITrapModuleHost.SetVisible(bool visible)
+        {
+            if (_controller != null)
+            {
+                _controller.SetVisible(visible);
+            }
+        }
+
+        void ITrapModuleHost.ReportDamage(PendingDamage pending)
+        {
+            _controller?.DamageSystem?.Report(pending);
+        }
+
+        void ITrapModuleHost.TryContactAttack(UnitController target, float damageScale)
+        {
+            _controller?.TryContactAttack(target, damageScale);
+        }
+
+        void ITrapModuleHost.Warn(string message) => Debug.LogWarning(message, this);
     }
 }

@@ -88,31 +88,35 @@ namespace PFE.Tests.Editor.Entities.Enemies
         /// <summary>
         /// Link 2 — <b>the gate</b>. AS3 attacks only inside <c>if(this.status == 1)</c>
         /// (<c>UnitDamager.as:407</c>). The port gated on <c>_isArmed</c>, which defaults <b>true</b>, so
-        /// every charge and every hidden shooter fired from spawn.
+        /// every charge and every hidden shooter fired from spawn. Thread K moved the damager's tick
+        /// into <c>DamagerTrapModule</c>; the gate must live there now.
         /// </summary>
         [Test]
         public void TheDamagerTickGatesOnTheOraclesStatusNotOnIsArmed()
         {
-            string source = ReadCode(BrainPath);
+            string source = ReadCode("Entities/Enemies/Archetypes/Trap/DamagerTrapModule.cs");
 
-            string body = SourceLint.MethodBody(source, "protected virtual void TickDamager(int tickIndex)");
+            string body = SourceLint.MethodBody(source, "public override void Tick(int tickIndex)");
             Assert.That(body, Does.Contain("DamagerTrapRules.Attacks(_damagerStatus)"),
-                "TickDamager no longer consults the damager status — a dormant charge would attack");
+                "the damager tick no longer consults the damager status — a dormant charge would attack");
             Assert.That(body, Does.Not.Contain("_isArmed"),
-                "TickDamager is gating on IsArmed again; that flag is a bear trap's latch, defaults " +
-                "true, and made every damager shoot the player from the moment the room loaded.");
+                "the damager tick is gating on the armed latch again; that flag is a bear trap's " +
+                "latch, defaults true, and made every damager shoot the player from the moment the " +
+                "room loaded.");
         }
 
         /// <summary>
         /// Link 3 — <b>the tip</b>. Without this write a charge is a shooter: no explosion, a weapon it
-        /// does not own, and (before link 2) an invisible attacker.
+        /// does not own, and (before link 2) an invisible attacker. The read lives in the damager
+        /// module since thread K.
         /// </summary>
         [Test]
         public void TheBrainReadsTheImportedDamagerTip()
         {
-            string source = ReadCode(BrainPath);
+            string source = ReadCode("Entities/Enemies/Archetypes/Trap/DamagerTrapModule.cs");
 
-            string body = SourceLint.MethodBody(source, "protected virtual void ApplyDefinitionTuning()");
+            string body = SourceLint.MethodBody(
+                source, "public override void ApplyDefinitionTuning(UnitDefinition def)");
             Assert.That(body, Does.Contain("_damagerTip = def.damagerTip"),
                 "ApplyDefinitionTuning no longer copies <un tip>; every damager would fall back to " +
                 "shooter and the charge would never explode.");
@@ -121,18 +125,30 @@ namespace PFE.Tests.Editor.Entities.Enemies
         /// <summary>
         /// Link 4 — <b>the explosion</b>. A tip-3 activation must reach the blast, and the blast must go
         /// through the resolver rather than straight to <c>TakeDamage</c> (which skips vulnerability,
-        /// armour and skin — the documented <c>Projectile.Detonate</c> defect, not one to copy).
+        /// armour and skin — the documented <c>Projectile.Detonate</c> defect, not one to copy). Thread
+        /// K split the two halves: the module decides WHEN (its bomb arm routes through the host), the
+        /// brain still owns the Unity-bound blast.
         /// </summary>
         [Test]
         public void TheChargeBlastReportsThroughTheDamageResolver()
         {
-            string source = ReadCode(BrainPath);
+            // The decision half — the module's bomb arm must reach the blast through the host seam.
+            string moduleSource = ReadCode("Entities/Enemies/Archetypes/Trap/DamagerTrapModule.cs");
+            string activate = SourceLint.MethodBody(moduleSource, "public override bool TryActivate()");
+            Assert.That(activate, Does.Contain("DetonateSatchelCharge"),
+                "the damager module's bomb arm no longer routes to the blast — pressing the " +
+                "detonator in rooms_begin/room_1_4 would do nothing again");
 
-            string activate = SourceLint.MethodBody(source, "public bool ActivateDamager()");
-            Assert.That(activate, Does.Contain("DetonateBomb"),
-                "ActivateDamager no longer routes the bomb arm to DetonateBomb");
+            // The public entry still exists and forwards — a script's `dam` verb resolves against
+            // the controller, which calls here.
+            string brainSource = ReadCode(BrainPath);
+            string entry = SourceLint.MethodBody(brainSource, "public bool ActivateDamager()");
+            Assert.That(entry, Does.Contain("_module.TryActivate()"),
+                "ActivateDamager no longer forwards to the damager module; the `dam` verb is a " +
+                "dead end again");
 
-            string blast = SourceLint.MethodBody(source, "protected virtual void DetonateBomb()");
+            // The blast half — unchanged, still on the brain.
+            string blast = SourceLint.MethodBody(brainSource, "protected virtual void DetonateBomb()");
             Assert.That(blast, Does.Contain("PendingDamage.Explosion"),
                 "the charge's blast bypasses PendingDamage.Explosion — that path is what applies the " +
                 "falloff, the spread and the vulnerability table.");

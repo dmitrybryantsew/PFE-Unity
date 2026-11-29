@@ -88,6 +88,12 @@ namespace PFE.Tests.Editor.Core
         /// <see cref="UnityEngine.Random"/> calls, each with its F-08 classification. 40 files at the
         /// 2026-11-04 readiness pass; <c>BossEnclBrain.cs</c> (the enclosure boss's brain, same draw
         /// class as the other boss brains) is the 41st, added when the boss landed.
+        /// <c>BloatFlyerModule.cs</c> and <c>BatFlyerModule.cs</c> are the 42nd/43rd — thread K's
+        /// flyer split moved the fused <c>FlyerBrain</c> control bodies (and their oracle draws)
+        /// into the per-family modules; the draws stayed Authoritative on the move.
+        /// <c>ArmedShooterWeaponModule.cs</c> and <c>ArmedShooterLocomotionModule.cs</c> are the
+        /// 44th/45th — thread K's armed-shooter split, same shape: the fused brain's attack and
+        /// locomotion bodies moved into the two collaborators, draws Authoritative on the move.
         /// The set AND the count are asserted. Adding a draw fails the lint; removing one fails it
         /// too (delete the entry). Classification rationale follows readiness §6.8: enemy brains and
         /// UnitController/PlayerController gameplay draws are Authoritative; audio/animation/UI/
@@ -105,12 +111,16 @@ namespace PFE.Tests.Editor.Core
             { "Entities/Enemies/Archetypes/Aquatic/AquaticBrain.cs", RngClass.Authoritative },
             { "Entities/Enemies/Archetypes/ArmedShooter/ArmedShooterBrain.cs", RngClass.Authoritative },
             { "Entities/Enemies/Archetypes/ArmedShooter/ArmedShooterController.cs", RngClass.Authoritative },
+            { "Entities/Enemies/Archetypes/ArmedShooter/ArmedShooterWeaponModule.cs", RngClass.Authoritative },
+            { "Entities/Enemies/Archetypes/ArmedShooter/ArmedShooterLocomotionModule.cs", RngClass.Authoritative },
             { "Entities/Enemies/Archetypes/Beast/BeastBrain.cs", RngClass.Authoritative },
             { "Entities/Enemies/Archetypes/Climber/ClimberBrain.cs", RngClass.Authoritative },
             { "Entities/Enemies/Archetypes/Flyer/FlyerBrain.cs", RngClass.Authoritative },
+            { "Entities/Enemies/Archetypes/Flyer/BloatFlyerModule.cs", RngClass.Authoritative },
+            { "Entities/Enemies/Archetypes/Flyer/BatFlyerModule.cs", RngClass.Authoritative },
             { "Entities/Enemies/Archetypes/Robot/RobotBrain.cs", RngClass.Authoritative },
             { "Entities/Enemies/Archetypes/Robot/RobotController.cs", RngClass.Authoritative },
-            { "Entities/Enemies/Archetypes/Trap/TrapBrain.cs", RngClass.Authoritative },
+            { "Entities/Enemies/Archetypes/Trap/TurretTrapModule.cs", RngClass.Authoritative },
             { "Entities/Enemies/Archetypes/Trap/TrapController.cs", RngClass.Authoritative },
             { "Entities/Enemies/Bosses/BossAlicornBrain.cs", RngClass.Authoritative },
             { "Entities/Enemies/Bosses/BossEnclBrain.cs", RngClass.Authoritative },
@@ -226,7 +236,7 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void ClassifiedInventory_HasExpectedCount()
         {
-            Assert.That(ClassifiedRngFiles.Count, Is.EqualTo(41),
+            Assert.That(ClassifiedRngFiles.Count, Is.EqualTo(43),
                 "Readiness §6.8 source-verified 40 non-test files with live RNG calls on 2026-11-04; " +
                 "BossEnclBrain.cs (the enclosure boss brain) is the 41st, classified Authoritative like " +
                 "the other boss brains. The inventory count drifted — re-run discovery and re-classify.");

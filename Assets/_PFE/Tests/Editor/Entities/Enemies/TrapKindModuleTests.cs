@@ -1,0 +1,338 @@
+using System.Collections.Generic;
+using NUnit.Framework;
+using PFE.Data.Definitions;
+using PFE.Entities.Enemies;
+using PFE.Entities.Enemies.Archetypes;
+using PFE.Entities.Units;
+using PFE.Systems.Combat;
+using PFE.Systems.Weapons;
+using UnityEngine;
+
+namespace PFE.Tests.Editor.Entities.Enemies
+{
+    /// <summary>
+    /// Drives the trap-family modules (thread K's split of the fused <c>TrapBrain</c> switch)
+    /// through a fake <see cref="ITrapModuleHost"/> — no GameObject, no sim loop. The point of the
+    /// split was that a family is a decision module with a bounded contract; these fixtures hold
+    /// that contract: the bear trap springs once, the trigger raises its 1200 alarm once, the
+    /// transmitter pulses only on its 30-tick cadence, the damager stays dormant until a script
+    /// wakes it, and the wall's fractional decay lands on whole hit points.
+    /// </summary>
+    [TestFixture]
+    public sealed class TrapKindModuleTests
+    {
+        // Definitions and GameObjects both end here; DestroyImmediate takes any UnityEngine.Object,
+        // and a CreateInstance'd ScriptableObject leaks like a GameObject if it is not destroyed.
+        private readonly List<Object> _created = new List<Object>();
+
+        [TearDown]
+        public void TearDown()
+        {
+            foreach (Object created in _created)
+            {
+                if (created != null) Object.DestroyImmediate(created);
+            }
+
+            _created.Clear();
+        }
+
+        // ── Factory ──────────────────────────────────────────────────────────────
+
+        [Test]
+        public void Factory_MapsEveryKind()
+        {
+            var host = new FakeHost();
+
+            Assert.IsInstanceOf<TurretTrapModule>(TrapKindModules.Create(TrapKind.Turret, host));
+            Assert.IsInstanceOf<BearTrapModule>(TrapKindModules.Create(TrapKind.BearTrap, host));
+            Assert.IsInstanceOf<TriggerTrapModule>(TrapKindModules.Create(TrapKind.Trigger, host));
+            Assert.IsInstanceOf<DamagerTrapModule>(TrapKindModules.Create(TrapKind.Damager, host));
+            Assert.IsInstanceOf<MagicWallModule>(TrapKindModules.Create(TrapKind.MagicWall, host));
+            Assert.IsInstanceOf<TransmitterTrapModule>(TrapKindModules.Create(TrapKind.Transmitter, host));
+            Assert.IsInstanceOf<DestructibleTrapModule>(TrapKindModules.Create(TrapKind.Destructible, host));
+        }
+
+        [Test]
+        public void Factory_UnknownKind_FallsBackToInertDestructible()
+        {
+            // The fused switch's empty default arm: a bad kind string is a content bug that reads
+            // as "inert prop", which is a safe failure — not an exception out of the tick.
+            Assert.IsInstanceOf<DestructibleTrapModule>(
+                TrapKindModules.Create((TrapKind)99, new FakeHost()));
+        }
+
+        [Test]
+        public void Modules_ExposeTheirKind()
+        {
+            var host = new FakeHost();
+            Assert.AreEqual(TrapKind.BearTrap, new BearTrapModule(host).Kind);
+            Assert.AreEqual(TrapKind.Trigger, new TriggerTrapModule(host).Kind);
+            Assert.AreEqual(TrapKind.Transmitter, new TransmitterTrapModule(host).Kind);
+            Assert.AreEqual(TrapKind.MagicWall, new MagicWallModule(host).Kind);
+            Assert.AreEqual(TrapKind.Damager, new DamagerTrapModule(host).Kind);
+            Assert.AreEqual(TrapKind.Turret, new TurretTrapModule(host).Kind);
+        }
+
+        // ── Bear trap ────────────────────────────────────────────────────────────
+
+        [Test]
+        public void BearTrap_SpringsOnce_AndReportsOneHit()
+        {
+            var host = new FakeHost();
+            var module = new BearTrapModule(host);
+            host.Blackboard.TargetUnit = BareTarget();
+            host.Blackboard.TargetDistance = 30f;
+
+            module.Tick(0);
+
+            Assert.IsFalse(host.Armed, "the latch must drop when the trap springs");
+            Assert.AreEqual(1, host.Reported.Count);
+
+            module.Tick(1);
+            Assert.AreEqual(1, host.Reported.Count, "a sprung trap does not hit twice");
+        }
+
+        [Test]
+        public void BearTrap_OutOfRange_StaysArmed()
+        {
+            var host = new FakeHost();
+            var module = new BearTrapModule(host);
+            host.Blackboard.TargetUnit = BareTarget();
+            host.Blackboard.TargetDistance = 31f;
+
+            module.Tick(0);
+
+            Assert.IsTrue(host.Armed);
+            Assert.AreEqual(0, host.Reported.Count);
+        }
+
+        // ── Trigger ──────────────────────────────────────────────────────────────
+
+        [Test]
+        public void Trigger_RaisesItsAlarmOnce()
+        {
+            var host = new FakeHost();
+            var module = new TriggerTrapModule(host);
+            host.Blackboard.TargetUnit = BareTarget();
+            host.Blackboard.TargetDistance = 50f;
+
+            module.Tick(0);
+
+            Assert.IsFalse(host.Armed);
+            Assert.AreEqual(1, host.Alarms.Count);
+            Assert.AreEqual(1200f, host.Alarms[0]);
+
+            module.Tick(1);
+            Assert.AreEqual(1, host.Alarms.Count, "a spent plate stays silent");
+        }
+
+        // ── Transmitter ────────────────────────────────────────────────────────────
+
+        [Test]
+        public void Transmitter_PulsesOnlyOnItsCadence()
+        {
+            var host = new FakeHost();
+            var module = new TransmitterTrapModule(host);
+            host.Blackboard.TargetUnit = BareTarget();
+            host.Blackboard.TargetDistance = 400f;
+            host.Damage = 40f;
+
+            module.Tick(1);
+            Assert.AreEqual(1, host.Reported.Count);
+
+            for (int tick = 2; tick <= 30; tick++) module.Tick(tick);
+            Assert.AreEqual(1, host.Reported.Count, "no pulse off the 30-tick cadence");
+
+            module.Tick(31);
+            Assert.AreEqual(2, host.Reported.Count);
+        }
+
+        [Test]
+        public void Transmitter_OutOfDistdam_NeverPulses()
+        {
+            var host = new FakeHost();
+            var module = new TransmitterTrapModule(host);
+            host.Blackboard.TargetUnit = BareTarget();
+            host.Blackboard.TargetDistance = 401f;
+
+            module.Tick(1);
+            Assert.AreEqual(0, host.Reported.Count);
+        }
+
+        // ── Magic wall ─────────────────────────────────────────────────────────────
+
+        [Test]
+        public void MagicWall_AccumulatesFractionalDecay_IntoWholeHits()
+        {
+            var host = new FakeHost();
+            var module = new MagicWallModule(host);
+
+            for (int tick = 1; tick <= 4; tick++) module.Tick(tick);
+            Assert.AreEqual(0, host.Reported.Count, "0.8 hp of decay is not a whole hit yet");
+
+            module.Tick(5);
+            Assert.AreEqual(1, host.Reported.Count, "0.2 × 5 = 1.0 — the first whole hit lands here");
+        }
+
+        // ── Damager ────────────────────────────────────────────────────────────────
+
+        [Test]
+        public void Damager_Dormant_NeverAttacks()
+        {
+            var host = new FakeHost();
+            var module = new DamagerTrapModule(host);
+            host.Blackboard.TargetUnit = BareTarget();
+            host.Blackboard.TargetDistance = 10f;
+
+            for (int tick = 0; tick < 5; tick++) module.Tick(tick);
+
+            Assert.AreEqual(0, host.AttackActions, "status 0 attacks nothing (UnitDamager.as:390)");
+            Assert.AreEqual(0, host.FireCooldown, "and never starts its cadence");
+        }
+
+        [Test]
+        public void Damager_WokenShooter_AttacksOnItsCadence()
+        {
+            var host = new FakeHost { Controller = BareTarget() };
+            var module = new DamagerTrapModule(host);
+            host.Blackboard.TargetUnit = BareTarget();
+            host.Blackboard.TargetDistance = 10f;
+
+            Assert.IsTrue(module.TryActivate());
+            Assert.AreEqual(1, module.Status, "the script's `dam` arm wakes the shooter");
+            Assert.IsTrue(host.BecameVisible);
+
+            module.Tick(0);
+            Assert.AreEqual(1, host.AttackActions);
+            Assert.AreEqual(45, host.FireCooldown);
+
+            module.Tick(1);
+            Assert.AreEqual(1, host.AttackActions, "the 45-tick cooldown gates the second shot");
+        }
+
+        [Test]
+        public void Damager_AlreadySpent_ActivationStillUnderstood()
+        {
+            var host = new FakeHost { Controller = BareTarget() };
+            var module = new DamagerTrapModule(host);
+
+            Assert.IsTrue(module.TryActivate());
+            Assert.IsTrue(module.TryActivate(),
+                "AS3's activate() returns silently on a spent damager — `true` keeps the script " +
+                "runner from logging a bogus 'no object matches' warning");
+        }
+
+        [Test]
+        public void Damager_NoController_ActivationIsInertButUnderstood()
+        {
+            var host = new FakeHost(); // Controller stays null
+            var module = new DamagerTrapModule(host);
+
+            Assert.IsTrue(module.TryActivate());
+            Assert.AreEqual(0, module.Status, "nothing wakes without a live unit");
+            Assert.IsFalse(host.BecameVisible);
+        }
+
+        [Test]
+        public void Damager_BombTip_DetonatesInsteadOfWaking()
+        {
+            var host = new FakeHost { Controller = BareTarget() };
+            var module = new DamagerTrapModule(host);
+            // UnitDefinition is a ScriptableObject — CreateInstance, not new.
+            UnitDefinition def = ScriptableObject.CreateInstance<UnitDefinition>();
+            _created.Add(def);
+
+            def.damagerTip = 3;
+            module.ApplyDefinitionTuning(def);
+
+            Assert.AreEqual(3, module.Tip, "the module reads the imported <un tip>");
+
+            Assert.IsTrue(module.TryActivate());
+            Assert.IsTrue(host.Detonated, "tip 3 explodes and removes itself");
+            Assert.AreEqual(0, module.Status, "a bomb has no wake state");
+            Assert.IsFalse(host.BecameVisible);
+        }
+
+        // ── Turret basics (the ladder itself has dedicated fixtures upstream) ───────
+
+        [Test]
+        public void Turret_ReachIsItsSight()
+        {
+            var host = new FakeHost();
+            var module = new TurretTrapModule(host);
+            host.Blackboard.TargetDistance = 99999f;
+
+            Assert.IsTrue(module.IsTargetInAttackRange(),
+                "the oracle has no second radius — findCel() committed, aiState 3 fires");
+        }
+
+        [Test]
+        public void Turret_LampIsItsLadderState_AndHackingDarkensIt()
+        {
+            var module = new TurretTrapModule(new FakeHost());
+
+            Assert.IsTrue(module.TryGetLampStateIndex(out int openLamp));
+            Assert.AreEqual(TurretAIStateMath.Step.Initial(false).State, openLamp);
+
+            module.OnDisabled();
+            Assert.IsTrue(module.TryGetLampStateIndex(out int darkLamp));
+            Assert.AreEqual(TurretAIStateMath.Step.Initial(true).State, darkLamp,
+                "hack(0) parks the mount's ladder at the hidden initial state (UnitTurret.as:385-393)");
+        }
+
+        // ── Fixtures ─────────────────────────────────────────────────────────────────
+
+        private UnitController BareTarget()
+        {
+            // Initialized the way the spawner initializes a unit: the AddComponent itself is bare,
+            // but a controller without stats reads IsAlive as FALSE (UnitStats is null), and the
+            // damager's activate gate would refuse to wake for a dead unit.
+            var go = new GameObject("module_target");
+            _created.Add(go);
+            UnitController controller = go.AddComponent<UnitController>();
+            UnitDefinition def = ScriptableObject.CreateInstance<UnitDefinition>();
+            _created.Add(def);
+            controller.Initialize(def, new UnitStats(100f, 0f));
+            return controller;
+        }
+
+        /// <summary>The recording host — every effect a module can have lands in a list or flag, so
+        /// the assertions above read behavior, not implementation.</summary>
+        private sealed class FakeHost : ITrapModuleHost
+        {
+            public UnitController Controller { get; set; }
+            public EnemyBlackboard Blackboard { get; } = new EnemyBlackboard();
+            public EnemySensors Sensors { get; } = new EnemySensors();
+            public EnemyWeaponMount TurretMount => null;
+            public int FacingDirection { get; set; } = 1;
+            public Vector3 Position { get; set; } = Vector3.zero;
+            public string UnitName => "fake";
+            public bool LookedThisTick { get; set; }
+            public bool Disabled { get; set; }
+            public float Range { get; set; } = 400f;
+            public float Damage { get; set; } = 35f;
+            public bool Armed { get; set; } = true;
+            public float WallDecay { get; set; }
+            public int FireCooldown { get; set; }
+
+            public readonly List<PendingDamage> Reported = new List<PendingDamage>();
+            public readonly List<float> Alarms = new List<float>();
+            public readonly List<int> Facings = new List<int>();
+            public int AttackActions { get; private set; }
+            public int ContactAttacks { get; private set; }
+            public bool Detonated { get; private set; }
+            public bool BecameVisible { get; private set; }
+
+            public void ApplyFacing(int direction) => Facings.Add(direction);
+            public void StopMovement() { }
+            public void Budilo(float radius) => Alarms.Add(radius);
+            public void SetVisible(bool visible) { if (visible) BecameVisible = true; }
+            public void TickWeapons() { }
+            public void ReportDamage(PendingDamage pending) => Reported.Add(pending);
+            public void ExecuteAttackAction() => AttackActions++;
+            public void TryContactAttack(UnitController target, float damageScale) => ContactAttacks++;
+            public void DetonateSatchelCharge() => Detonated = true;
+            public void Warn(string message) { }
+        }
+    }
+}

@@ -158,12 +158,12 @@ namespace PFE.Tests.Editor.Combat
                   "protected virtual void UpdateWeaponFire()",
                   "EnemyWeaponMount",
                   "alilight / alipsy — the reported miss")]
-        [TestCase("Entities/Enemies/Archetypes/ArmedShooter/ArmedShooterBrain.cs",
-                  "protected virtual void SetWeaponTrigger(bool firing)",
+        [TestCase("Entities/Enemies/Archetypes/ArmedShooter/ArmedShooterWeaponModule.cs",
+                  "void SetWeaponTrigger(bool firing)",
                   "WeaponMount",
                   "raiders, mercs, encl, ranger")]
-        [TestCase("Entities/Enemies/Archetypes/ArmedShooter/ArmedShooterBrain.cs",
-                  "protected Vector2 ResolveAimWorldPoint()",
+        [TestCase("Entities/Enemies/Archetypes/ArmedShooter/ArmedShooterWeaponModule.cs",
+                  "Vector2 ResolveAimWorldPoint()",
                   "TileQueryConstants",
                   "the per-tick barrel tracking, which must agree with the trigger")]
         [TestCase("Entities/Enemies/Archetypes/Robot/RobotBrain.cs",
@@ -174,8 +174,8 @@ namespace PFE.Tests.Editor.Combat
                   "protected virtual void SetSecondaryTrigger(bool firing)",
                   "SecondaryMount",
                   "dopWeapon — the same cel as the primary")]
-        [TestCase("Entities/Enemies/Archetypes/Trap/TrapBrain.cs",
-                  "protected virtual void TickTurret(int tickIndex)",
+        [TestCase("Entities/Enemies/Archetypes/Trap/TurretTrapModule.cs",
+                  "public override void Tick(int tickIndex)",
                   "TurretAIStateMath",
                   "turrets (UnitTurret.as:531 setCel(loc.gg))")]
         [TestCase("Entities/Enemies/Archetypes/ZombieBrain.cs",

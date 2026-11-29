@@ -1,5 +1,3 @@
-using System;
-using System.Collections.Generic;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
@@ -44,10 +42,25 @@ namespace PFE.Entities.Enemies.Archetypes
     /// 0..6, emitter 1/2. It is <b>not</b> <see cref="EnemyAIState"/>, and the bat's 4/5/6 mean
     /// pursue/stall/dive — not the zombie's pre/buried/dig. <c>_currentState</c> is written from it once
     /// per tick, for the F3 panel and for the damage/alarm rules that read it.</para>
+    ///
+    /// <para><b>Thread K — the per-kind control() bodies live behind
+    /// <see cref="IFlyerKindModule"/>.</b> The fused <c>BloatControl</c>/<c>BatControl</c>/
+    /// <c>EmitterControl</c> switch moved into the family module files, the same seam
+    /// <c>ITrapKindModule</c> gave the trap family; this class keeps the lifecycle, the cadence
+    /// decrement, the gates, the shared steering ladder and flight step, the port-state mapping, the
+    /// Unity-bound spawn effects (<c>EmitOne</c>/<c>EmitOnDeath</c>/<c>SpawnDeathChildren</c>) and the
+    /// animation resolver. Per-kind state that is genuinely one family's (<c>aiSpok</c>, <c>emit_t</c>,
+    /// <c>kolChild</c>) moved with the bodies.</para>
     /// </summary>
-    public class FlyerBrain : EnemyBrain
+    public class FlyerBrain : EnemyBrain, IFlyerModuleHost
     {
         [SerializeField] protected FlyerKind _kind = FlyerKind.Bloat;
+
+        // The per-kind control() bodies and their private state (the bat's aiSpok, the nest's emit_t
+        // and kolChild list) moved into the IFlyerKindModule family files (thread K). The shared
+        // steering ladder stays here because more than one family reads it: aiTCh/aiState/aiDx/aiDy/
+        // aiRasst are the one field set the bloat and the bat both steer by, exactly as the oracle
+        // shares them between the two control() bodies.
 
         /// <summary>
         /// AS3 <c>aiTCh</c> — the cadence that re-rolls the state. Decremented once per tick, and the
@@ -55,9 +68,6 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <c>if(aiTCh &gt; 0) --aiTCh; else { … }</c> does.
         /// </summary>
         protected int _aiTCh;
-
-        /// <summary>AS3 <c>aiSpok</c> — the bat's awareness budget (<c>maxSpok</c> 30).</summary>
-        protected int _aiSpok;
 
         /// <summary>AS3 <c>aiState</c>. See the class remarks for what each value means per kind.</summary>
         protected int _familyState;
@@ -71,9 +81,6 @@ namespace PFE.Entities.Enemies.Archetypes
 
         /// <summary>AS3 <c>aiRasst</c> — the distance at the last decision, in pixels.</summary>
         protected float _aiRasst;
-
-        /// <summary>AS3 <c>emit_t</c> — the nest's emit countdown (<c>UnitBloatEmitter.as:10</c>).</summary>
-        protected int _emitTimer;
 
         /// <summary>AS3 <c>maxSpeed</c> — the definition's walk speed, jittered once at construction.</summary>
         protected float _maxSpeed = 5f;
@@ -102,15 +109,19 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         bool _speedJittered;
 
-        /// <summary>
-        /// The nest's live children — AS3 <c>kolChild</c>, which is incremented by <c>emit(true)</c>
-        /// (<c>UnitBloatEmitter.as:82</c>) and decremented by the child's own death
-        /// (<c>Unit.as:4384-4387</c>). Pruned by liveness rather than by a callback, because the port has
-        /// no per-child hook and a dead <c>UnitController</c> is the same information.
-        /// </summary>
-        readonly List<UnitController> _children = new List<UnitController>();
+        // The active family module — resolved from _kind by SyncModule, the same composition seam the
+        // trap family uses. Never accessed without going through SyncModule first.
+        IFlyerKindModule _module;
 
-        public FlyerKind Kind { get => _kind; set => _kind = value; }
+        public FlyerKind Kind
+        {
+            get => _kind;
+            set
+            {
+                _kind = value;
+                SyncModule();
+            }
+        }
 
         /// <summary>AS3 <c>aiState</c>, exposed for the F3 panel and for fixtures.</summary>
         public int FamilyState => _familyState;
@@ -150,6 +161,7 @@ namespace PFE.Entities.Enemies.Archetypes
             // The kind the deleted leaf controllers used to stamp in their Awake — resolved from the
             // unit id the spawner composed, like every other class fact. See UnitArchetypeRules.
             _kind = UnitArchetypeRules.FlyerKindFor(def.id);
+            SyncModule();
 
             _maxSpeed = def.moveSpeed > 0f ? def.moveSpeed : 5f;
             _accel = def.Acceleration > 0f ? def.Acceleration : 2f;
@@ -178,6 +190,22 @@ namespace PFE.Entities.Enemies.Archetypes
             _speedJittered = true;
         }
 
+        /// <summary>
+        /// Resolves <see cref="_module"/> from <see cref="_kind"/> — eager in the <see cref="Kind"/>
+        /// setter and <see cref="ApplyDefinitionTuning"/> (a kind write without a module is the stale
+        /// module the trap family's SyncModule guarded against), lazy at the top of the SimTick
+        /// dispatch. Idempotent: a module whose kind already matches is kept.
+        /// </summary>
+        void SyncModule()
+        {
+            if (_module != null && _module.Kind == _kind)
+            {
+                return;
+            }
+
+            _module = FlyerKindModules.Create(_kind, this);
+        }
+
         public override void SimTick(int tickIndex)
         {
             // AS3's cadence decrement sits after the freeze gate in every `control()` in the family
@@ -196,24 +224,8 @@ namespace PFE.Entities.Enemies.Archetypes
                 return;
             }
 
-            switch (_kind)
-            {
-                case FlyerKind.Bloat:
-                    BloatControl(tickIndex);
-                    break;
-                case FlyerKind.Bat:
-                    BatControl(tickIndex);
-                    break;
-                case FlyerKind.Emitter:
-                    EmitterControl(tickIndex);
-                    break;
-                default:
-                    // Phoenix: a tamed prop. `UnitPhoenix.control()` only watches for its own fall
-                    // (`UnitPhoenix.as:145-161`), which is blocked on the taming system — see the family
-                    // guide's §11. Standing still is the honest failure.
-                    StopMovement();
-                    break;
-            }
+            SyncModule();
+            _module.Tick(tickIndex);
 
             _currentState = MapToPortState(_familyState);
         }
@@ -253,344 +265,10 @@ namespace PFE.Entities.Enemies.Archetypes
             }
         }
 
-        // ── Bloat: UnitBloat.control() (UnitBloat.as:201-312) ────────────────────────────────────
-
-        protected virtual void BloatControl(int tickIndex)
-        {
-            if (_aiTCh <= 0)
-            {
-                BloatDecide();
-            }
-
-            _speedCap = FlyerControlMath.BloatMaxSpeed(_familyState, _maxSpeed, _runSpeed);
-
-            // `dx += this.aiDx * accel + Math.random() * 2 - 1;` and the same for dy (`:276-277`). The
-            // jitter is ±1 px/frame against a thrust of `accel * 0.7` = 1.4, which is why a bloat wobbles
-            // rather than tracking a line — it is the oracle's own noise, not a decoration.
-            float jitterX = UnityEngine.Random.value * 2f - 1f;
-            float jitterY = UnityEngine.Random.value * 2f - 1f;
-            Fly(_aiDx * _accel + jitterX, -(_aiDy * _accel) + jitterY);
-
-            if (!EnemyActivity.IsActive || _blackboard.TargetUnit == null)
-            {
-                return;
-            }
-
-            // `if(aiState == 1 && currentWeapon) if(isrnd(shootCh)) currentWeapon.attack();` (`:299-305`).
-            // The port's bloat rows import no weapon (`weapons: []` on every `bloat*` asset), so this
-            // falls back to the direct acid spit that stood here before. Recorded as a data gap, not as
-            // the oracle's behaviour: AS3 fires a real projectile from `bloat1`/`ship`/`pinkbloat`.
-            if (_familyState == FlyerControlMath.BloatStalk
-                && FlyerControlMath.IsRnd(UnityEngine.Random.value, FlyerControlMath.BloatShootChance))
-            {
-                Spit();
-            }
-
-            // `var _loc1_ = attKorp(celUnit);` (`:306`) — contact damage, every tick, self-gated on the
-            // AABB overlap and the target's i-frames.
-            _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
-        }
-
         /// <summary>
-        /// The bloat's <c>aiTCh</c> expiry — <c>UnitBloat.as:220-252</c>.
-        /// </summary>
-        protected virtual void BloatDecide()
-        {
-            int timerRoll = UnityEngine.Random.Range(0, FlyerControlMath.BloatReRollRollRange);
-
-            if (_blackboard.TargetUnit != null)
-            {
-                // `this.aiRasst = Math.sqrt(celDX * celDX + celDY * celDY);` (`:225`). The deltas are the
-                // port's `TargetDeltaX/Y`, which are measured eye-to-centre rather than
-                // centre-to-centre — a bias of about half a body height, recorded rather than fixed.
-                float celDx = _blackboard.TargetDeltaX;
-                float celDy = -_blackboard.TargetDeltaY; // AS3's Y grows down
-                _aiRasst = Mathf.Sqrt(celDx * celDx + celDy * celDy);
-
-                // `isrnd(attCh)` is short-circuited behind the range test in the oracle, so the draw only
-                // happens inside the range. Drawing it unconditionally would shift the stream.
-                bool committed = false;
-                if (_aiRasst < FlyerControlMath.BloatAttackRangePixels)
-                {
-                    committed = FlyerControlMath.IsRnd(
-                        UnityEngine.Random.value, FlyerControlMath.BloatCommitChance);
-                }
-
-                ApplyStep(FlyerControlMath.BloatDecideWithTarget(
-                    _aiRasst, celDx, celDy, committed, timerRoll));
-                return;
-            }
-
-            // `if(isrnd(0.1)) { aiDx = isrnd() ? 0.7 : -0.7; aiDy = isrnd() ? 0.7 : -0.7; }` (`:243-247`).
-            // Both sign rolls are drawn only inside the 10 % arm.
-            bool redraw = FlyerControlMath.IsRnd(
-                UnityEngine.Random.value, FlyerControlMath.BloatDriftRedrawChance);
-            float rollX = 0f;
-            float rollY = 0f;
-            if (redraw)
-            {
-                rollX = UnityEngine.Random.value;
-                rollY = UnityEngine.Random.value;
-            }
-
-            ApplyStep(FlyerControlMath.BloatDecideIdle(
-                redraw, rollX, rollY, _aiDx, _aiDy, timerRoll));
-        }
-
-        /// <summary>
-        /// The bloat's ranged attack. See <see cref="BloatControl"/> for why this is a direct hit rather
-        /// than the oracle's projectile.
-        /// </summary>
-        void Spit()
-        {
-            if (_blackboard.TargetUnit == null || _controller == null) return;
-
-            float baseDamage = _controller.MeleeDamage;
-            Vector2 targetPos = (Vector2)_blackboard.TargetUnit.transform.position * 100f;
-
-            var pending = PendingDamage.Direct(
-                DamageContext.Contact(baseDamage, DamageType.Acid),
-                _blackboard.TargetUnit,
-                targetPos);
-
-            if (_controller.DamageSystem != null)
-            {
-                _controller.DamageSystem.Report(pending);
-            }
-            else
-            {
-                _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
-            }
-        }
-
-        // ── Bat: UnitBat.control() (UnitBat.as:116-291) ──────────────────────────────────────────
-
-        protected virtual void BatControl(int tickIndex)
-        {
-            UpdateBatAwareness(tickIndex);
-
-            if (_aiTCh <= 0)
-            {
-                BatDecide();
-            }
-
-            float? cap = FlyerControlMath.BatMaxSpeed(_familyState, _maxSpeed, _runSpeed);
-            if (cap.HasValue)
-            {
-                _speedCap = cap.Value;
-            }
-
-            if (FlyerControlMath.BatThrusts(_familyState))
-            {
-                // `dx += this.aiDx * accel + Math.random() * 2 - 1;` (`:259-260`), and `* 3` in the dive
-                // (`:270-271`).
-                float factor = FlyerControlMath.BatThrustFactor(_familyState);
-                float jitterX = UnityEngine.Random.value * 2f - 1f;
-                float jitterY = UnityEngine.Random.value * 2f - 1f;
-                Fly(_aiDx * _accel * factor + jitterX, -(_aiDy * _accel * factor) + jitterY);
-            }
-            else
-            {
-                // States 0 and 5 add no thrust; the flight brake is what stops the unit. Calling Fly with
-                // a zero thrust keeps the cap, the brake and the command in one place — the oracle's
-                // `forces()` runs either way.
-                Fly(0f, 0f);
-            }
-
-            ExecuteBatAttacks();
-        }
-
-        /// <summary>
-        /// The <c>findCel()</c> block of <c>UnitBat.as:188-221</c>, on its own 3 Hz cadence.
-        /// </summary>
-        /// <remarks>
-        /// <para><b>Why the promotion lives here and not in the ladder.</b> A bat that spots the player is
-        /// promoted to 4 (or 3 at full health) <i>immediately</i>, not when its <c>aiTCh</c> next expires
-        /// — the expiry cycle is 100..199 ticks, so a ladder-only port would leave a bat hovering in state
-        /// 2 for up to six seconds after it had already acquired the player. That is the difference
-        /// between a bat that dives and a bat that drifts.</para>
-        ///
-        /// <para><b>Cadence.</b> The oracle gates on <c>aiTCh % 10 == 1</c>; this uses
-        /// <c>tickIndex % 10 == 0</c>, the port's own phase (recorded in the family guide §5). The rate is
-        /// the same 3 Hz.</para>
-        /// </remarks>
-        protected virtual void UpdateBatAwareness(int tickIndex)
-        {
-            if (tickIndex % 10 != 0)
-            {
-                return;
-            }
-
-            bool wounded = _controller != null && _controller.CurrentHealth < _controller.MaxHealth;
-
-            if (_blackboard.TargetUnit != null)
-            {
-                // `aiSpok = maxSpok + 10;` (`:192`).
-                _aiSpok = FlyerControlMath.BatAwarenessOnSight;
-
-                // `if(aiState < 5) aiState = hp < maxhp ? 4 : 3;` (`:193-196`).
-                if (_familyState < FlyerControlMath.BatStall)
-                {
-                    _familyState = wounded ? FlyerControlMath.BatPursue : FlyerControlMath.BatChase;
-                }
-            }
-            else if (_aiSpok > 0)
-            {
-                _aiSpok--;
-            }
-
-            // `this.aiRasst = Math.sqrt(aiDx * aiDx + aiDy * aiDy);` and the direction re-derivation, for
-            // aiState 2..5 (`:202-220`). One expression for both: the vector to the target.
-            if (FlyerControlMath.BatSteersAtTarget(_familyState) && _blackboard.TargetUnit != null)
-            {
-                float celDx = _blackboard.TargetDeltaX;
-                float celDy = -_blackboard.TargetDeltaY;
-                float length = Mathf.Sqrt(celDx * celDx + celDy * celDy);
-
-                if (length > 0.0001f)
-                {
-                    _aiDx = celDx / length;
-                    _aiDy = celDy / length;
-                    _aiRasst = length;
-                }
-
-                if (_aiDx > 0f) ApplyFacing(1);
-                else if (_aiDx < 0f) ApplyFacing(-1);
-            }
-        }
-
-        /// <summary>
-        /// The bat's <c>aiTCh</c> expiry — <c>UnitBat.as:130-187</c>, arm for arm, drawing exactly what
-        /// each arm draws.
-        /// </summary>
-        protected virtual void BatDecide()
-        {
-            // `else if(aiState == 6) { aiState = 4; aiTCh = random*100+100; }`
-            if (_familyState == FlyerControlMath.BatDive)
-            {
-                ApplyStep(FlyerControlMath.BatArms.DiveRecover(
-                    UnityEngine.Random.Range(0, FlyerControlMath.BatReRollRollRange)));
-                return;
-            }
-
-            // `else if(aiState == 5) { aiState = 6; aiTCh = 20; }` — no draw.
-            if (_familyState == FlyerControlMath.BatStall)
-            {
-                ApplyStep(FlyerControlMath.BatArms.StallBecomeDive());
-                return;
-            }
-
-            // `else if(aiSpok == 0)` — it has lost track of everything.
-            if (_aiSpok <= 0)
-            {
-                float wanderRoll = _familyState > FlyerControlMath.BatWander
-                    ? UnityEngine.Random.value
-                    : 0f;
-                ApplyStep(FlyerControlMath.BatArms.AwarenessLost(_familyState, wanderRoll));
-                return;
-            }
-
-            // `else if(aiSpok >= maxSpok)`
-            if (_aiSpok >= FlyerControlMath.BatMaxAwareness)
-            {
-                if (_aiRasst < FlyerControlMath.BatStallRangePixels)
-                {
-                    // `if(!isPlav && isrnd()) { … 5 … } else { … 4 … }` — one draw, in the coin.
-                    ApplyStep(FlyerControlMath.BatArms.AwareClose(
-                        UnityEngine.Random.value < 0.5f,
-                        UnityEngine.Random.Range(0, FlyerControlMath.BatReRollRollRange)));
-                    return;
-                }
-
-                bool wounded = _controller != null && _controller.CurrentHealth < _controller.MaxHealth;
-                ApplyStep(FlyerControlMath.BatArms.AwareFar(
-                    wounded, UnityEngine.Random.Range(0, FlyerControlMath.BatReRollRollRange)));
-                return;
-            }
-
-            // `else { aiState = 2; }` — aware but not committed: go and look.
-            ApplyStep(FlyerControlMath.BatArms.Uncommitted(
-                UnityEngine.Random.Range(0, FlyerControlMath.BatReRollRollRange)));
-        }
-
-        /// <summary>
-        /// <c>UnitBat.as:273-290</c> — contact damage in states 3, 4 and 6, and the dive's bleed.
-        /// </summary>
-        /// <remarks>
-        /// <para><b>The bleed is not applied, and this is a named gap rather than an omission.</b> The
-        /// oracle's state-6 hit does <c>celUnit.cut += dam / 3</c> (<c>:287</c>), and <c>cut</c> ticks down
-        /// into <c>damage(sqrt(cut), D_BLEED)</c> every 30 frames (<c>Unit.as:3160-3173</c>). The port has
-        /// no <c>cut</c> field on <c>UnitController</c> and no bleed tick, so there is nothing to add to;
-        /// inventing a one-shot bleed would be a different rule with the same name. The 2× damage <i>is</i>
-        /// applied.</para>
-        /// </remarks>
-        protected virtual void ExecuteBatAttacks()
-        {
-            if (!EnemyActivity.IsActive) return;
-
-            UnitController target = _blackboard.TargetUnit;
-            if (target == null) return;
-
-            bool staggered = _blackboard.ShockTimerTicks > 0;
-
-            if (_familyState == FlyerControlMath.BatChase && !staggered)
-            {
-                // `if(aiState == 3 && shok <= 0 && isrnd(0.1)) attKorp(celUnit);` — a healthy bat only
-                // lands a contact every tenth tick or so; the state-4 bat lands one every tick.
-                if (FlyerControlMath.IsRnd(UnityEngine.Random.value, FlyerControlMath.BatChaseContactChance))
-                {
-                    _controller.TryContactAttack(target, 1f);
-                }
-
-                return;
-            }
-
-            if (_familyState == FlyerControlMath.BatPursue && !staggered)
-            {
-                _controller.TryContactAttack(target, 1f);
-                return;
-            }
-
-            if (_familyState == FlyerControlMath.BatDive)
-            {
-                // `if(attKorp(celUnit,2) && !celUnit.invulner)` — note the dive is NOT gated on `shok`.
-                _controller.TryContactAttack(target, 2f);
-            }
-        }
-
-        // ── Emitter: UnitBloatEmitter.control() (UnitBloatEmitter.as:111-146) ────────────────────
-
-        protected virtual void EmitterControl(int tickIndex)
-        {
-            // `if(aiTCh > 0) --aiTCh; if(enemyAct > 1 && aiTCh == 0) { aiTCh = 10; aiState = findCel() ? 2 : 1; }`
-            if (_aiTCh == 0 && EnemyActivity.RunsCadence)
-            {
-                _aiTCh = FlyerControlMath.EmitterProbeTicks;
-                _familyState = _blackboard.TargetUnit != null ? 2 : 1;
-            }
-
-            PruneChildren();
-
-            if (_emitTimer > 0)
-            {
-                _emitTimer--;
-            }
-            else if (FlyerControlMath.EmitterShouldEmit(_emitTimer, _familyState, _children.Count))
-            {
-                // `this.emit(true); this.emit_t = 100;` — the emit is NOT gated on `enemyAct`; only the
-                // probe above is. A frozen nest never reaches here anyway (SimTick returns early).
-                EmitOne(registerChild: true);
-                _emitTimer = FlyerControlMath.EmitterEmitTicks;
-            }
-
-            if (EnemyActivity.IsActive && _blackboard.TargetUnit != null)
-            {
-                _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
-            }
-        }
-
-        /// <summary>
-        /// <c>UnitBloatEmitter.emit()</c> (<c>:63-85</c>) — one child at the nest's own position.
+        /// <c>UnitBloatEmitter.emit()</c> (<c>:63-85</c>) — one child at the nest's own position. The
+        /// Unity-bound spawn stays on the brain (<c>FlyerSpawner.Spawn</c>, the difficulty variant roll);
+        /// the emitter module owns the countdown and the <c>kolChild</c> registration.
         /// </summary>
         /// <remarks>
         /// <c>emitId</c> is <c>"bloat"</c> for this family (<c>eant</c>'s ant nest is out of scope), and
@@ -598,7 +276,7 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <c>randomCid("bloat")</c>. That roll is transcribed in
         /// <see cref="FlyerControlMath.BloatVariantRoll"/>.
         /// </remarks>
-        protected UnitController EmitOne(bool registerChild)
+        UnitController EmitOne()
         {
             if (_controller == null) return null;
 
@@ -616,40 +294,23 @@ namespace PFE.Entities.Enemies.Archetypes
                 }
             }
 
-            UnitController child = FlyerSpawner.Spawn(room, unitId, _controller.transform.position);
-            if (child != null && registerChild)
-            {
-                _children.Add(child);
-            }
-
-            return child;
+            return FlyerSpawner.Spawn(room, unitId, _controller.transform.position);
         }
 
-        void PruneChildren()
-        {
-            for (int i = _children.Count - 1; i >= 0; i--)
-            {
-                UnitController child = _children[i];
-                if (child == null || !child.IsAlive)
-                {
-                    _children.RemoveAt(i);
-                }
-            }
-        }
-
-        /// <summary>Live children — AS3 <c>kolChild</c>. Exposed for the F3 panel and for fixtures.</summary>
-        public int ChildCount => _children.Count;
+        /// <summary>Live children — AS3 <c>kolChild</c>. Exposed for the F3 panel and for fixtures; the
+        /// list itself lives on the emitter module.</summary>
+        public int ChildCount => _module?.ChildCount ?? 0;
 
         /// <summary>
-        /// <c>dropLoot()</c> for the nest (<c>UnitBloatEmitter.as:100-109</c>) — five children, none of
-        /// which counts toward <c>kolChild</c> (the oracle's <c>emit()</c> is called with its default
+        /// <c>dropLoot()</c> for the nest (<c>UnitBloatEmitter.as:100-109</c>) — five children, none
+        /// of which counts toward <c>kolChild</c> (the oracle's <c>emit()</c> is called with its default
         /// <c>param1 = false</c>).
         /// </summary>
         public void EmitOnDeath()
         {
             for (int i = 0; i < FlyerControlMath.EmitterDeathEmits; i++)
             {
-                EmitOne(registerChild: false);
+                EmitOne();
             }
         }
 
@@ -675,7 +336,33 @@ namespace PFE.Entities.Enemies.Archetypes
 
             for (int i = 0; i < emitCount; i++)
             {
-                EmitOne(registerChild: false);
+                EmitOne();
+            }
+        }
+
+        /// <summary>
+        /// The bloat's ranged attack. See <see cref="BloatFlyerModule"/> for why this is a direct hit
+        /// rather than the oracle's projectile.
+        /// </summary>
+        void Spit()
+        {
+            if (_blackboard.TargetUnit == null || _controller == null) return;
+
+            float baseDamage = _controller.MeleeDamage;
+            Vector2 targetPos = (Vector2)_blackboard.TargetUnit.transform.position * 100f;
+
+            var pending = PendingDamage.Direct(
+                DamageContext.Contact(baseDamage, DamageType.Acid),
+                _blackboard.TargetUnit,
+                targetPos);
+
+            if (_controller.DamageSystem != null)
+            {
+                _controller.DamageSystem.Report(pending);
+            }
+            else
+            {
+                _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
             }
         }
 
@@ -684,7 +371,8 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>
         /// Add one frame of thrust to this unit's live velocity and command the result — AS3's
         /// <c>dx += …</c> in <c>control()</c>, with <c>forces()</c>'s cap and deadzone applied first, in the
-        /// order the oracle applies them.
+        /// order the oracle applies them. Stays on the brain because the bloat and the bat command the
+        /// same live velocity and speed cap.
         /// </summary>
         /// <param name="thrustX">The horizontal thrust, already in AS3's units (px/frame).</param>
         /// <param name="thrustY">
@@ -783,37 +471,21 @@ namespace PFE.Entities.Enemies.Archetypes
         // ── The abstract attack contract ────────────────────────────────────────────────────────
         //
         // `StopsToAttack` is false, so `TryEnterAttackState` never enters the port's Attack state and never
-        // calls ExecuteAttackAction — the oracle's attacks are driven by the state ladder above, which is
-        // where the contact/fire gates actually live (a bat's contact chance depends on its aiState, and
-        // no single "in range" test can express that).
+        // calls ExecuteAttackAction — the oracle's attacks are driven by the family module's ladder,
+        // which is where the contact/fire gates actually live (a bat's contact chance depends on its
+        // aiState, and no single "in range" test can express that).
 
         protected override bool IsTargetInAttackRange()
         {
-            if (_blackboard.TargetUnit == null) return false;
-
-            if (_kind == FlyerKind.Bat)
-            {
-                return _aiRasst < FlyerControlMath.BatStallRangePixels;
-            }
-
-            return _aiRasst < FlyerControlMath.BloatAttackRangePixels;
+            return _module?.IsTargetInAttackRange() ?? false;
         }
 
         protected override void ExecuteAttackAction()
         {
             // Unreachable while `StopsToAttack` is false — see the block comment above. Kept as the
-            // abstract contract's implementation and pointed at the same two methods the ladder uses, so a
-            // future change to `StopsToAttack` cannot silently produce a second, different attack rule.
-            if (_kind == FlyerKind.Bat)
-            {
-                ExecuteBatAttacks();
-                return;
-            }
-
-            if (_kind == FlyerKind.Bloat && _blackboard.TargetUnit != null)
-            {
-                _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
-            }
+            // abstract contract's implementation, forwarded to the family module so it stays pointed at
+            // the same rule the ladder uses.
+            _module?.ExecuteAttackAction();
         }
 
         // ── Animation ───────────────────────────────────────────────────────────────────────────
@@ -858,5 +530,77 @@ namespace PFE.Entities.Enemies.Archetypes
             // `stay` (`UnitPhoenix.as:60-69`, aiState 0). Emitter: `vis.stop()` in its constructor.
             return "stay";
         }
+
+        // ── IFlyerModuleHost — the explicit surface the family modules command ───────────────────
+        //
+        // Each member is a forwarder onto the protected brain/unit machinery the fused methods used to
+        // reach directly — no member re-derives anything, so the module view and the brain view cannot
+        // drift apart.
+
+        UnitController IFlyerModuleHost.Controller => _controller;
+        EnemyBlackboard IFlyerModuleHost.Blackboard => _blackboard;
+
+        bool IFlyerModuleHost.IsFrozen => EnemyActivity.IsFrozen;
+        bool IFlyerModuleHost.IsActive => EnemyActivity.IsActive;
+        bool IFlyerModuleHost.RunsCadence => EnemyActivity.RunsCadence;
+
+        bool IFlyerModuleHost.IsWounded =>
+            _controller != null && _controller.CurrentHealth < _controller.MaxHealth;
+
+        int IFlyerModuleHost.FamilyState
+        {
+            get => _familyState;
+            set => _familyState = value;
+        }
+
+        int IFlyerModuleHost.DecisionTimer
+        {
+            get => _aiTCh;
+            set => _aiTCh = value;
+        }
+
+        float IFlyerModuleHost.SteerX
+        {
+            get => _aiDx;
+            set => _aiDx = value;
+        }
+
+        float IFlyerModuleHost.SteerY
+        {
+            get => _aiDy;
+            set => _aiDy = value;
+        }
+
+        float IFlyerModuleHost.LastDecisionDistance
+        {
+            get => _aiRasst;
+            set => _aiRasst = value;
+        }
+
+        float IFlyerModuleHost.MaxSpeed => _maxSpeed;
+        float IFlyerModuleHost.RunSpeed => _runSpeed;
+        float IFlyerModuleHost.Accel => _accel;
+
+        float IFlyerModuleHost.SpeedCap
+        {
+            get => _speedCap;
+            set => _speedCap = value;
+        }
+
+        void IFlyerModuleHost.ApplyStep(in FlyerStep step) => ApplyStep(step);
+        void IFlyerModuleHost.Fly(float thrustX, float thrustY) => Fly(thrustX, thrustY);
+        void IFlyerModuleHost.ApplyFacing(int direction) => ApplyFacing(direction);
+        void IFlyerModuleHost.StopMovement() => StopMovement();
+
+        void IFlyerModuleHost.TryContactAttack(UnitController target, float damageScale)
+        {
+            if (_controller != null)
+            {
+                _controller.TryContactAttack(target, damageScale);
+            }
+        }
+
+        void IFlyerModuleHost.Spit() => Spit();
+        UnitController IFlyerModuleHost.EmitChild() => EmitOne();
     }
 }
