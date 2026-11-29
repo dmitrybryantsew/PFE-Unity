@@ -1504,7 +1504,8 @@ namespace PFE.Systems.Map.Rendering
             sb.Append("\n<b>selected</b> ").Append(selected.name);
             if (!inView) sb.Append("  <color=#ffd24d>(off screen)</color>");
 
-            sb.Append("\n  state       ").Append(EnemyAISelection.DescribeState(brain.CurrentState));
+            sb.Append("\n  state       ").Append(EnemyAISelection.DescribeAlertLevel(brain.AlertLevel))
+              .Append(' ').Append(EnemyAISelection.DescribeState(brain.CurrentState));
             sb.Append($"   facing {board.FacingDirection:+#;-#;0}  grounded={board.IsGrounded}");
 
             // The ledge sense, as three numbers rather than as a verdict.
@@ -1864,6 +1865,7 @@ namespace PFE.Systems.Map.Rendering
 
             var sb = new StringBuilder();
             sb.Append($"[{index + 1}/{count}] {enemy.name}");
+            sb.Append($"  {EnemyAISelection.DescribeAlertLevel(brain.AlertLevel)}");
             sb.Append($"  {EnemyAISelection.DescribeState(brain.CurrentState)}");
             sb.Append($"  hp {Mathf.CeilToInt(enemy.CurrentHealth)}/{Mathf.CeilToInt(enemy.MaxHealth)}");
             sb.Append($"  facing {board.FacingDirection}");

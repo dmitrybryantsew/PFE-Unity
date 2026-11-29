@@ -81,6 +81,14 @@ namespace PFE.Entities.Enemies
         public EnemySensors Sensors => _sensors;
 
         /// <summary>
+        /// The coarse external alert status, derived from <see cref="CurrentState"/> by the single
+        /// mapping in <see cref="EnemyAlertLevelMath"/>. Virtual so a family whose real engagement
+        /// signal lives in its own ladder (the turret's <c>TurretAIStateMath</c>) can override with
+        /// that instead of the generic state mirror.
+        /// </summary>
+        public virtual EnemyAlertLevel AlertLevel => EnemyAlertLevelMath.FromState(_currentState);
+
+        /// <summary>
         /// The <b>AS3 <c>aiState</c></b> this brain's unit is in, as a raw integer — the value a state
         /// lamp indexes its frames with. Defaults to <see cref="CurrentState"/>'s value, which is the
         /// identity for every archetype whose enum <i>is</i> AS3's numbering.

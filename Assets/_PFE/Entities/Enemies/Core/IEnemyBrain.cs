@@ -11,6 +11,12 @@ namespace PFE.Entities.Enemies
         /// <summary>Current active behavioral state.</summary>
         EnemyAIState CurrentState { get; }
 
+        /// <summary>
+        /// The coarse external alert status — the four-value floor for every non-AI reader. See
+        /// <see cref="EnemyAlertLevel"/> for why this exists next to <see cref="CurrentState"/>.
+        /// </summary>
+        EnemyAlertLevel AlertLevel { get; }
+
         /// <summary>Situational data container.</summary>
         EnemyBlackboard Blackboard { get; }
 

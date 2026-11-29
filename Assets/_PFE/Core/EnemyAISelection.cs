@@ -141,5 +141,23 @@ namespace PFE.Core
                     return $"{(int)state} (UNLABELLED — a new EnemyAIState with no label here)";
             }
         }
+
+        /// <summary>
+        /// A colored short tag for <see cref="EnemyAlertLevel"/> — the one-line readout for markers
+        /// and panels that only need "is this unit a threat". The colors are the overlay's existing
+        /// severity palette (amber selection, red danger); grey is "no opinion".
+        /// </summary>
+        public static string DescribeAlertLevel(EnemyAlertLevel level)
+        {
+            switch (level)
+            {
+                case EnemyAlertLevel.Calm:          return "<color=#9aa0a6>CALM</color>";
+                case EnemyAlertLevel.Investigating: return "<color=#ffd24d>SEARCH</color>";
+                case EnemyAlertLevel.Engaged:       return "<color=#ff5f5f>ENGAGED</color>";
+                case EnemyAlertLevel.Dead:          return "<color=#7a7a7a>DEAD</color>";
+                default:
+                    return $"<color=#7a7a7a>{(int)level} (UNLABELLED)</color>";
+            }
+        }
     }
 }
