@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using PFE.Core;
 using PFE.Data.Definitions;
@@ -65,6 +66,28 @@ namespace PFE.Systems.Map.Rendering
                 destroyOn: destroyOn,
                 roomActive: roomActive);
 
+            // ── The mark comes FIRST, before any outcome is discarded ────────────────────────────
+            //
+            // AS3 stamps a mark on three of `hitTile`'s five branches, and the two that used to be
+            // skipped here are the *common* ones:
+            //
+            //   `Location.as:2517`  desoff room above 500 hp → `dyrka(…, blocked = true)`   VisualOnly
+            //   `Location.as:2561`  the tile bit             → `dyrka(…, blocked = false)`  Damaged
+            //   `Location.as:2569`  `udar` refused the hit   → `dyrka(…, blocked = true)`   Refused
+            //
+            // `TileHitRules` puts that verdict in `TileHitDecision.DrawDecal` for all three. This
+            // method used to return on `Refused` and `VisualOnly` *before* consulting it, so the two
+            // branches that draw a "blocked" mark never drew anything — and they are what almost every
+            // shot is: a wall's `thre` is 100 for concrete and 1200 for metal (`tile_forms.json`), so a
+            // weapon that cannot breach it lands in `Refused`, stops on the wall, and left it
+            // **pristine**. Reported as "no decals from bullets, guns, plasma, melee" while damage,
+            // sound and the impact animation all behaved. The refusal log is still emitted below; only
+            // the visible half moved ahead of the early return.
+            if (decision.DrawDecal)
+            {
+                StampDecal(tile, room, decals, decision, impactPointWorldUnits);
+            }
+
             if (decision.Outcome == TileHitOutcome.Ignored ||
                 decision.Outcome == TileHitOutcome.Refused ||
                 decision.Outcome == TileHitOutcome.VisualOnly)
@@ -75,11 +98,6 @@ namespace PFE.Systems.Map.Rendering
                 }
 
                 return false;
-            }
-
-            if (decision.DrawDecal)
-            {
-                StampDecal(tile, room, decals, decision, impactPointWorldUnits);
             }
 
             if (!decision.ShouldDie) return true;
@@ -116,7 +134,11 @@ namespace PFE.Systems.Map.Rendering
         private static void StampDeathDecal(
             in TileData tile, RoomInstance room, TileDecalLayer decals, in TileHitDecision decision)
         {
-            if (decals == null) return;
+            if (decals == null)
+            {
+                ReportNoLayer(room);
+                return;
+            }
 
             TileDecalResult decal = TileDecalRules.ResolveDestroy(
                 decision.DecalType,
@@ -140,7 +162,11 @@ namespace PFE.Systems.Map.Rendering
             in TileHitDecision decision,
             Vector2 impactPointWorldUnits)
         {
-            if (decals == null) return;
+            if (decals == null)
+            {
+                ReportNoLayer(room);
+                return;
+            }
 
             Rect solid = tile.GetBounds();
             float halfW = solid.width  * 0.5f * TileQueryConstants.PixelToUnit;
@@ -209,6 +235,33 @@ namespace PFE.Systems.Map.Rendering
             Debug.Log($"[TileDamage] tile ({coord.x}, {coord.y}) REFUSED {destroyAmount:0} damage: " +
                       $"{TileDestruction.Describe(outcome, tile, destroyAmount)}. " +
                       "AS3 Tile.udar drops anything under `thre` outright — no chip damage.");
+        }
+
+        /// <summary>
+        /// Rooms whose missing decal layer has already been named. One line per room, not one per shot.
+        /// </summary>
+        private static readonly HashSet<string> NoLayerReported = new HashSet<string>();
+
+        /// <summary>
+        /// A hit reached a room that has no decal layer. Said out loud once per room, because the
+        /// alternative is what this feature has already cost twice: damage that works, a wall that
+        /// breaks, and a picture that never changes — with nothing in the console to say why.
+        ///
+        /// <para><b>Null is legal</b> — it is the oracle's <c>if(this.active)</c> for a room nobody is
+        /// drawing (a test, the headless harness, a host-simulated room). What is <i>not</i> legal is
+        /// null in the room the player is standing in, and that is indistinguishable from the legal
+        /// case without this line.</para>
+        /// </summary>
+        private static void ReportNoLayer(RoomInstance room)
+        {
+            string key = room != null ? room.id : "<null room>";
+            if (!NoLayerReported.Add(key)) return;
+
+            Debug.LogWarning(
+                $"[TileDamage] room '{key}' has no decal layer (RoomInstance.Decals is null): hits are " +
+                "applied, tiles break, and no mark is drawn. RoomVisualController.EnsureDecalLayer " +
+                "publishes it on every Initialize — a room that reports this is being drawn by " +
+                "nothing, or was built before that publish existed.");
         }
 
         // The world position the per-tile GameObject used to supply: the centre of the tile's solid

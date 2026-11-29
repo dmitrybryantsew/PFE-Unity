@@ -1576,25 +1576,33 @@ namespace PFE.Systems.Map.Rendering
         }
 
         /// <summary>
-        /// Creates the room's decal layer if it does not exist yet.
+        /// Creates the room's decal layer if it does not exist yet, and <b>publishes it to the room
+        /// being built</b>.
         ///
         /// <para><b>Idempotent, because <c>Initialize</c> is not called once.</b> A land transition
         /// re-enters it on the same controller, and <see cref="ClearVisuals"/> is allowed to have taken
         /// the layer down in between — so the field is the source of truth and the child lookup is only
         /// the fallback, exactly like <see cref="EnsureNamedChild"/>.</para>
+        ///
+        /// <para><b>The publish must happen on every call, not only when the object is created.</b>
+        /// There is <b>one</b> controller for the whole session (<c>RoomTransitionManager</c> holds a
+        /// single serialized <c>RoomVisualController</c> and calls <c>Initialize</c> on it for every
+        /// room), so the layer object is created exactly once — for the boot room — and every later
+        /// room reuses it. Publishing inside the create-only branch therefore left
+        /// <see cref="RoomInstance.Decals"/> null on every room after the first, and
+        /// <see cref="TileDamageApplicator"/> treats null as the oracle's <c>if(this.active)</c> guard:
+        /// walls still took damage and still broke, and <b>no hit ever left a mark</b>. That is
+        /// invisible in a fixture (which passes a layer in) and obvious in play.</para>
         /// </summary>
         private void EnsureDecalLayer()
         {
-            if (tileDecalLayer != null)
+            if (tileDecalLayer == null)
             {
-                tileDecalLayer.transform.localPosition = Vector3.zero;
-                return;
-            }
-
-            Transform existing = transform.Find(DecalLayerName);
-            if (existing != null)
-            {
-                tileDecalLayer = existing.GetComponent<TileDecalLayer>();
+                Transform existing = transform.Find(DecalLayerName);
+                if (existing != null)
+                {
+                    tileDecalLayer = existing.GetComponent<TileDecalLayer>();
+                }
             }
 
             if (tileDecalLayer == null)
@@ -1610,6 +1618,8 @@ namespace PFE.Systems.Map.Rendering
 
             // Publish the layer to the data side so a hit arriving without this picture path (the
             // headless harness) stamps nothing instead of throwing — the room is the shared object.
+            // Unconditional: `roomInstance` is THIS room on every entry, and the layer now draws for
+            // it. See the remarks above for what the guarded version cost.
             if (roomInstance != null) roomInstance.Decals = tileDecalLayer;
         }
 
@@ -1944,6 +1954,13 @@ namespace PFE.Systems.Map.Rendering
             // at `Grafon.as:418` — so a decal's lifetime is the room view's, not the tile's. The layer
             // object survives (EnsureDecalLayer re-finds it); only its stamped marks go.
             tileDecalLayer?.Clear();
+
+            // ...and the room that just left the screen must stop claiming the layer, because the very
+            // next `Initialize` hands the same object to a different room. Without this, a hit landing
+            // in the old room while it is no longer drawn (a sim room still ticking, a mirrored peer's
+            // enemy shooting a wall) would stamp its mark into the NEW room's picture. `roomInstance`
+            // is still the OLD room here — Initialize reassigns it after this call.
+            if (roomInstance != null) roomInstance.Decals = null;
 
             roomBackdropRenderer = null;
             roomObjectVisualManager = null;
