@@ -42,7 +42,7 @@ namespace PFE.Entities.Units
     /// - grav for gravity
     /// </summary>
     [RequireComponent(typeof(Rigidbody2D))]
-    public class UnitController : MonoBehaviour, IDamageable, PFE.Core.ISimTickable, IEffectReceiver, IBloodSpraySource, IEffectVisualSink
+    public class UnitController : MonoBehaviour, IDamageable, PFE.Core.ISimTickable, IEffectReceiver, IBloodSpraySource, IEffectVisualSink, PFE.Sim.Units.ICorpseDissolveEffects
     {
         [Header("Configuration")]
         [SerializeField]
@@ -6134,44 +6134,36 @@ namespace PFE.Entities.Units
         /// one integer here instead of three independent counters that could drift apart — which is how a
         /// body ends up fully eroded while still tinted, or glowing after it is gone.</para>
         /// </remarks>
+        /// <summary>
+        /// Advance this unit's corpse dissolve by one step — AS3's <c>burn.step(); if(burn.vse)
+        /// exterminate();</c> block (<c>Unit.as:1836-1843</c>). The decision half lives in
+        /// <see cref="PFE.Sim.Units.CorpseDissolvePass"/> (pure, offline-testable, Unity-free); this
+        /// method is the driver: it borrows the corpse record, supplies the clock rate and the emit
+        /// draw, and performs the effects through the <see cref="PFE.Sim.Units.ICorpseDissolveEffects"/>
+        /// members implemented below.
+        ///
+        /// <para><b>The call position is the contract.</b> Both the motor-less step and the motor's
+        /// step call this exactly where the fused method sat — after <c>TickEffects</c>, before the
+        /// noise/move blocks — so a burn that completes inside <c>TickEffects</c> still begins
+        /// dissolving and advances its first frame in the same step. A system at a different SimLoop
+        /// bucket would see the fresh dissolve one tick late and shift every frame count.</para>
+        /// </summary>
         public void TickCorpse()
         {
-            if (CorpseData.State != CorpseState.Dissolving)
-            {
-                return;
-            }
-
+            ref UnitCorpseData data = ref CorpseData;
             float scale = _simClock != null ? _simClock.StepScale : 1f;
-            CorpseData.DissolveFrames += scale;
-
-            // `burnN` is seeded at 1 by the Desintegr constructor (`Desintegr.as:109`) and `step()` runs
-            // before the frame is drawn, so the frame index is the number of steps taken, floored and
-            // never below 1. A 60 Hz build taking two half-steps must not advance two frames.
-            int frame = Mathf.FloorToInt(CorpseData.DissolveFrames);
-            if (frame < 1)
-            {
-                frame = 1;
-            }
-
-            ApplyDissolveFrame(frame);
-
-            // The oracle emits on EVERY erosion frame, gated on the body's mass (`Desintegr.as:122-128`).
-            // The port used to thin this to one emit in four, which was an invented divergence: the
-            // oracle's own cap (100 live particles, `Emitter.as` `maxParts`) already bounds the cost, and
-            // `ParticleWorld` refuses past it the same way.
-            if (DesintegrRules.EmitsParticles(frame) &&
-                DesintegrRules.ShouldEmit(Mass, UnityEngine.Random.value))
-            {
-                EmitCorpseDissolveParticles();
-            }
-
-            if (CorpseData.DissolveFrames >= CorpseDamageMath.DissolveFrames)
-            {
-                // No burst: the oracle's dissolve path ends in a bare `exterminate()` — the particles
-                // were the effect, and `expl()` only ever runs on the non-burning arm.
-                ExterminateCorpse(bloodBurst: false);
-            }
+            PFE.Sim.Units.CorpseDissolvePass.Tick(ref data, this, scale, UnityEngine.Random.value);
         }
+
+        // ── ICorpseDissolveEffects — the explicit surface the dissolve pass commands ─────────────
+        //
+        // Each member is a forwarder onto the private effect machinery the fused TickCorpse used to
+        // call directly — no member re-derives anything, so the pass view and the unit view cannot
+        // drift apart. Mass is satisfied implicitly by the public property.
+
+        void ICorpseDissolveEffects.ApplyDissolveFrame(int frame) => ApplyDissolveFrame(frame);
+        void ICorpseDissolveEffects.EmitDissolveParticles() => EmitCorpseDissolveParticles();
+        void ICorpseDissolveEffects.ExterminateCorpse(bool bloodBurst) => ExterminateCorpse(bloodBurst);
 
         /// <summary>
         /// Push one frame of the dissolve onto the body's renderer — the tint, the erosion threshold and

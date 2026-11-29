@@ -221,19 +221,29 @@ namespace PFE.Tests.Editor.Combat
             // alpha, so a body "dissolved" by standing still for 40 frames and then blinking out — the
             // reported "they just simply disappear". The oracle's step is three effects read off one
             // frame number (`Desintegr.as:112-135`).
+            //
+            // Thread J Phase 4 moved that body into CorpseDissolvePass, so this lint now pins the
+            // composition: TickCorpse must DRIVE the pass (a countdown-only body fails the dispatch
+            // pin), and the pass must still carry all three effects — which CorpseDissolvePassTests
+            // and CorpseDissolvePassWiringLintTests guard separately.
             string body = SourceLint.MethodBody(
                 SourceLint.ReadStripped("Entities/Units/UnitController.cs"),
                 "public void TickCorpse()");
 
-            Assert.That(body, Does.Contain("CorpseData.DissolveFrames"),
-                "positive control: this is TickCorpse's body");
+            Assert.That(body, Does.Contain("CorpseDissolvePass.Tick"),
+                "positive control: this is TickCorpse's body, and it must drive the dissolve pass");
 
-            Assert.That(body, Does.Contain("ApplyDissolveFrame"),
+            string pass = SourceLint.ReadStripped("Sim/Units/CorpseDissolvePass.cs");
+
+            Assert.That(pass, Does.Contain("ApplyDissolveFrame"),
                 "the tint, the erosion and the glow have to be pushed every frame, or the body just " +
                 "waits 40 frames and vanishes");
 
-            Assert.That(body, Does.Contain("EmitsParticles"),
+            Assert.That(pass, Does.Contain("EmitsParticles"),
                 "the particle gate is the oracle's (Desintegr.as:119-128), not a fixed interval");
+
+            Assert.That(pass, Does.Contain("ExterminateCorpse"),
+                "the removal has to ride the same frame count, or the body outlives its effect");
         }
 
         [Test]
@@ -251,7 +261,11 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(source, Does.Contain("ExterminateCorpse(bloodBurst: true)"),
                 "the non-burning arms must burst");
 
-            Assert.That(source, Does.Contain("ExterminateCorpse(bloodBurst: false)"),
+            // Thread J Phase 4: the dissolve's bare removal moved into CorpseDissolvePass with the
+            // rest of the dissolve body; the invariant is unchanged — the bare call must exist
+            // somewhere the dissolve path reaches, and only the non-burning arms burst.
+            string pass = SourceLint.ReadStripped("Sim/Units/CorpseDissolvePass.cs");
+            Assert.That(pass, Does.Contain("ExterminateCorpse(bloodBurst: false)"),
                 "and the completed dissolve must not — its particles were the effect");
         }
 
@@ -262,11 +276,16 @@ namespace PFE.Tests.Editor.Combat
             // `_visualRenderer` was null for its whole life. `SetVisible` still worked (it reaches the
             // animator by search) but every renderer-driven effect — the dissolve's fade, and now its
             // material — wrote to nothing, and the failure was silent.
+            //
+            // The positive control used to be `ApplySprite(renderer` — the sprite application moved
+            // into UnitView.Configure with the thread-J pooled-view split — so the control is the
+            // definition resolution that opens Spawn. The invariant this lint exists for is
+            // unchanged: the renderer HANDOVER is still here in Spawn, still before the npc branch.
             string spawn = SourceLint.MethodBody(
                 SourceLint.ReadStripped("Systems/Map/Rendering/RoomUnitSpawner.cs"),
                 "GameObject Spawn(UnitInstance unit)");
 
-            Assert.That(spawn, Does.Contain("ApplySprite(renderer"),
+            Assert.That(spawn, Does.Contain("TryGetUnit(unit.unitId"),
                 "positive control: this is Spawn's body");
 
             int handover = spawn.IndexOf("controller.SetVisualRenderer(renderer)");
