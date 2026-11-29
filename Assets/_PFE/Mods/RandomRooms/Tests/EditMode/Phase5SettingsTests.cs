@@ -43,7 +43,7 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
             IReadOnlyList<ModSettingDescriptor> schema = plugin.GetSettingsSchema();
 
             Assert.That(schema, Is.Not.Null);
-            Assert.That(schema.Count, Is.EqualTo(6));
+            Assert.That(schema.Count, Is.EqualTo(9));
             Assert.That(schema[0].Key, Is.EqualTo(RandomRoomsLandProvider.SettingLandWidth));
             Assert.That(schema[0].Type, Is.EqualTo(ModSettingType.Int));
             Assert.That(schema[0].MinValue, Is.EqualTo(RandomRoomsLandProvider.MinLandDimension));
@@ -74,6 +74,162 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
             Assert.That(schema[5].MinValue, Is.EqualTo(RandomRoomsLandProvider.MinRoomHeight));
             Assert.That(schema[5].MaxValue, Is.EqualTo(RandomRoomsLandProvider.MaxRoomHeight));
             Assert.That(schema[5].DefaultValue, Is.EqualTo(RandomRoomsLandProvider.DefaultRoomHeight.ToString()));
+
+            // The arrival-room rule and the profile room's canvas.
+            Assert.That(schema[6].Key, Is.EqualTo(RandomRoomsLandProvider.SettingPeacefulArrival));
+            Assert.That(schema[6].Type, Is.EqualTo(ModSettingType.Bool));
+            Assert.That(schema[6].DefaultValue, Is.EqualTo("true"), "RandomRooms' own rule is the default");
+
+            Assert.That(schema[7].Key, Is.EqualTo(RandomRoomsLandProvider.SettingProfileWidth));
+            Assert.That(schema[7].Type, Is.EqualTo(ModSettingType.Int));
+            Assert.That(schema[7].DefaultValue, Is.EqualTo(RandomRoomsLandProvider.DefaultProfileWidth.ToString()));
+            Assert.That(schema[7].MinValue, Is.EqualTo(RandomRoomsLandProvider.MinRoomWidth));
+            Assert.That(schema[7].MaxValue, Is.EqualTo(RandomRoomsLandProvider.MaxRoomWidth));
+
+            Assert.That(schema[8].Key, Is.EqualTo(RandomRoomsLandProvider.SettingProfileHeight));
+            Assert.That(schema[8].DefaultValue, Is.EqualTo(RandomRoomsLandProvider.DefaultProfileHeight.ToString()));
+        }
+
+        // ── Arrival room + profile room ─────────────────────────────────────────────────────────
+        //
+        // WHY THESE EXIST. `safe` was passed for every land's (0,0) cell, and RandomRooms turns a
+        // safe room into its "arrival" mood, which `RRContentPlan` builds with `peaceful = true` —
+        // every danger pass skipped. In a 5x5 land that is the intended arrival room. In a land that
+        // is a SINGLE cell it emptied the entire land: the 200x100 block shipped with 0 enemies and
+        // 97 once the flag is dropped (same seed, same canvas). These tests pin both halves.
+
+        /// <summary>The `kind` the content director recorded for a spawn, e.g. "enemy".</summary>
+        private static string ContentKind(ProceduralObjectSpawn spawn)
+        {
+            const string needle = "rrContent=\"";
+            string p = spawn?.Parameters;
+            if (string.IsNullOrEmpty(p)) return string.Empty;
+            int at = p.IndexOf(needle, System.StringComparison.Ordinal);
+            if (at < 0) return string.Empty;
+            int start = at + needle.Length;
+            int end = p.IndexOf('"', start);
+            return end < 0 ? string.Empty : p.Substring(start, end - start);
+        }
+
+        private static int DangerContent(ProceduralRoomBlueprint blueprint)
+        {
+            int n = 0;
+            for (int i = 0; i < blueprint.Objects.Count; i++)
+            {
+                string kind = ContentKind(blueprint.Objects[i]);
+                if (kind == "enemy" || kind == "security" || kind == "hazard" || kind == "special" ||
+                    kind == "ambient" || kind == "reinforcement")
+                {
+                    n++;
+                }
+            }
+            return n;
+        }
+
+        private static int UnitTypedObjects(ProceduralRoomBlueprint blueprint)
+        {
+            int n = 0;
+            for (int i = 0; i < blueprint.Objects.Count; i++)
+            {
+                if (blueprint.Objects[i].Type == "unit") n++;
+            }
+            return n;
+        }
+
+        /// <summary>
+        /// A small, fast land: 2x2 rooms at a fixed 64x32 canvas. Room contents are seed- and
+        /// <i>serial</i>-derived, not land-size derived (<see cref="RRMapPlan.Ports"/> is
+        /// coordinate-based and the serial order is x-major), so a 2x2 land builds byte-identical
+        /// rooms to a 5x5 one — it just builds four of them instead of twenty-five.
+        /// </summary>
+        private static StubSettings FixedCanvas(string width = "64", string height = "32")
+        {
+            return new StubSettings
+            {
+                Values =
+                {
+                    [RandomRoomsLandProvider.SettingLandWidth] = "2",
+                    [RandomRoomsLandProvider.SettingLandHeight] = "2",
+                    [RandomRoomsLandProvider.SettingRoomSizeMode] = RandomRoomsLandProvider.RoomSizeModeFixed,
+                    [RandomRoomsLandProvider.SettingRoomWidth] = width,
+                    [RandomRoomsLandProvider.SettingRoomHeight] = height
+                }
+            };
+        }
+
+        [Test]
+        public void SingleRoomLand_IsNeverPeaceful()
+        {
+            // rr_block is ONE cell: the arrival room is the whole land, so a peaceful arrival would
+            // leave nothing to fight anywhere in it.
+            var provider = new RandomRoomsLandProvider();
+            ProceduralLandBuildResult result = provider.BuildInitialLand(
+                new ProceduralLandLaunchRequest { LandId = RandomRoomsLandProvider.BlockLandId, Biome = "plant", Seed = 1337u });
+
+            Assert.That(result.Rooms.Count, Is.EqualTo(1));
+            ProceduralRoomBlueprint only = result.Rooms[0];
+            Assert.That(DangerContent(only), Is.GreaterThan(0),
+                "A single-room land must be populated: `safe` is meaningless when there is no other room");
+            Assert.That(UnitTypedObjects(only), Is.GreaterThan(0),
+                "…and at least some of that danger must be typed as a unit for the host to spawn it");
+        }
+
+        [Test]
+        public void ProfileLand_BuildsOnePopulatedRoomAtProfileCanvas()
+        {
+            var settings = new StubSettings
+            {
+                Values =
+                {
+                    [RandomRoomsLandProvider.SettingProfileWidth] = "120",
+                    [RandomRoomsLandProvider.SettingProfileHeight] = "60"
+                }
+            };
+            var provider = new RandomRoomsLandProvider(settings);
+            ProceduralLandBuildResult result = provider.BuildInitialLand(
+                new ProceduralLandLaunchRequest { LandId = RandomRoomsLandProvider.ProfileLandId, Biome = "plant" });
+
+            Assert.That(result.Rooms.Count, Is.EqualTo(1), "The profile land is exactly one room");
+            Assert.That(result.Rooms[0].Width, Is.EqualTo(120));
+            Assert.That(result.Rooms[0].Height, Is.EqualTo(60));
+            Assert.That(DangerContent(result.Rooms[0]), Is.GreaterThan(0),
+                "A perf capture of an empty room measures the wrong thing");
+
+            // Seeded from the fixed default, so two captures describe the same room.
+            Assert.That(provider.CurrentSeed, Is.EqualTo(RandomRoomsLandProvider.DefaultProfileSeed));
+        }
+
+        [Test]
+        public void ArrivalRoom_IsPeacefulByDefault()
+        {
+            var provider = new RandomRoomsLandProvider(FixedCanvas());
+            ProceduralLandBuildResult result = provider.BuildInitialLand(Request("random_rooms"));
+
+            ProceduralRoomBlueprint arrival = result.Rooms.Find(bp => bp.Position == new Vector3Int(0, 0, 0));
+            Assert.That(arrival, Is.Not.Null);
+            Assert.That(DangerContent(arrival), Is.EqualTo(0),
+                "RandomRooms builds the room you arrive in peaceful (RRContentPlan.peaceful)");
+
+            // Control: the same land's second room is NOT held to that rule.
+            ProceduralRoomBlueprint next = result.Rooms.Find(bp => bp.Position == new Vector3Int(1, 0, 0));
+            Assert.That(next, Is.Not.Null);
+            Assert.That(DangerContent(next), Is.GreaterThan(0),
+                "If this is 0 too, the fix over-reached and emptied the land");
+        }
+
+        [Test]
+        public void PeacefulArrival_CanBeDisabled()
+        {
+            var settings = FixedCanvas();
+            settings.Values[RandomRoomsLandProvider.SettingPeacefulArrival] = "false";
+
+            var provider = new RandomRoomsLandProvider(settings);
+            ProceduralLandBuildResult result = provider.BuildInitialLand(Request("random_rooms"));
+
+            ProceduralRoomBlueprint arrival = result.Rooms.Find(bp => bp.Position == new Vector3Int(0, 0, 0));
+            Assert.That(arrival, Is.Not.Null);
+            Assert.That(DangerContent(arrival), Is.GreaterThan(0),
+                "With the setting off the first room is populated like any other");
         }
 
         [Test]

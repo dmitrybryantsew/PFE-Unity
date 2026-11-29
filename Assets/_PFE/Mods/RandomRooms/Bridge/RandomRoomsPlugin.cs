@@ -18,7 +18,7 @@ namespace PFE.Mods.RandomRooms.Unity
         {
             modId = "pfe.mods.randomrooms",
             displayName = "RandomRooms",
-            version = "13.2.0",
+            version = "13.3.0",
             author = "RandomRooms Contributors / PFE Port",
             description = "Pure C# procedural dungeon generator ported from RandomRooms v13.2",
             loadOrder = 100
@@ -119,6 +119,43 @@ namespace PFE.Mods.RandomRooms.Unity
                                   "the same room size the authored 48x25 mod builds.",
                     Type = ModSettingType.Int,
                     DefaultValue = RandomRoomsLandProvider.DefaultBlockHeight.ToString(),
+                    MinValue = RandomRoomsLandProvider.MinRoomHeight,
+                    MaxValue = RandomRoomsLandProvider.MaxRoomHeight
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RandomRoomsLandProvider.SettingPeacefulArrival,
+                    DisplayName = "Peaceful arrival room",
+                    Description = "On (RandomRooms' own rule): the room you arrive in holds no enemies, " +
+                                  "no turrets and no hazards — the fight starts one door later. A land " +
+                                  "that is a single room is never peaceful either way, because then the " +
+                                  "arrival room would be the whole map. Off: every room is populated, " +
+                                  "including the first.",
+                    Type = ModSettingType.Bool,
+                    DefaultValue = "true"
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RandomRoomsLandProvider.SettingProfileWidth,
+                    DisplayName = "Profile room width (tiles)",
+                    Description = "Canvas of the single room the 'rr_profile' land builds for perf " +
+                                  "measurement (default 200x100, the canvas that was reported laggy). " +
+                                  "The room is always populated and always seeded (1337 unless a seed " +
+                                  "is typed in the F2 Land tab), so two captures are comparable.",
+                    Type = ModSettingType.Int,
+                    DefaultValue = RandomRoomsLandProvider.DefaultProfileWidth.ToString(),
+                    MinValue = RandomRoomsLandProvider.MinRoomWidth,
+                    MaxValue = RandomRoomsLandProvider.MaxRoomWidth
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RandomRoomsLandProvider.SettingProfileHeight,
+                    DisplayName = "Profile room height (tiles)",
+                    Description = "Height of the 'rr_profile' measurement room. 200x100 is the default " +
+                                  "and the measured stress case: ~1.5 s to generate, ~100 units and " +
+                                  "~560 objects in one room.",
+                    Type = ModSettingType.Int,
+                    DefaultValue = RandomRoomsLandProvider.DefaultProfileHeight.ToString(),
                     MinValue = RandomRoomsLandProvider.MinRoomHeight,
                     MaxValue = RandomRoomsLandProvider.MaxRoomHeight
                 }

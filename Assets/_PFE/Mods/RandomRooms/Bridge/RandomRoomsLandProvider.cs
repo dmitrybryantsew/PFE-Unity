@@ -8,9 +8,9 @@ namespace PFE.Mods.RandomRooms.Unity
 {
     /// <summary>
     /// Procedural land provider for 'random_rooms' (5x5, dynamically growing), 'rr_showroom'
-    /// (4x3 archetype showcase) and 'rr_block' (one large building-sized room). Pure-ModAPI
-    /// implementation: returns room blueprints and never touches host map/runtime internals — the
-    /// host's ProceduralLandBuilder materialises them.
+    /// (4x3 archetype showcase), 'rr_block' (one large building-sized room) and 'rr_profile' (one
+    /// room built for perf measurement). Pure-ModAPI implementation: returns room blueprints and
+    /// never touches host map/runtime internals — the host's ProceduralLandBuilder materialises them.
     /// </summary>
     public sealed class RandomRoomsLandProvider : IProceduralLandProvider
     {
@@ -25,10 +25,40 @@ namespace PFE.Mods.RandomRooms.Unity
         /// </summary>
         public const string BlockLandId = "rr_block";
 
+        /// <summary>
+        /// A measurement land: ONE room at a fixed canvas, always populated with the real content
+        /// (enemies included), always the same seed unless one is given. It exists so a perf capture
+        /// has a reproducible subject — see <c>prof reset</c> / <c>prof dump</c> in the console.
+        /// Deliberately separate from <see cref="BlockLandId"/>: the block is a play land whose canvas
+        /// the player tunes, and a capture whose subject changes between runs measures nothing.
+        /// </summary>
+        public const string ProfileLandId = "rr_profile";
+
         public const string SettingBlockWidth = "block_width";
         public const string SettingBlockHeight = "block_height";
         public const int DefaultBlockWidth = 200;
         public const int DefaultBlockHeight = 100;
+
+        public const string SettingProfileWidth = "profile_width";
+        public const string SettingProfileHeight = "profile_height";
+        public const int DefaultProfileWidth = 200;
+        public const int DefaultProfileHeight = 100;
+
+        /// <summary>
+        /// The seed the profile land builds when the launch request carries none. Fixed, because two
+        /// captures taken at different seeds are not comparable: room contents (and therefore the unit
+        /// and prop counts that the per-tick cost is proportional to) are seed-derived.
+        /// </summary>
+        public const uint DefaultProfileSeed = 1337u;
+
+        /// <summary>
+        /// Whether a multi-room land's arrival room is built peaceful (no enemies, no hazards).
+        /// Default ON, which is RandomRooms v13's own rule: <c>RRContentPlan</c> sets
+        /// <c>peaceful = mood == "arrival"</c> and skips every danger pass when it is set. Turn it
+        /// OFF to have enemies in the first room as well — useful when the thing being tested is
+        /// combat rather than arrival.
+        /// </summary>
+        public const string SettingPeacefulArrival = "peaceful_arrival";
 
         public const string SettingLandWidth = "land_width";
         public const string SettingLandHeight = "land_height";
@@ -114,6 +144,18 @@ namespace PFE.Mods.RandomRooms.Unity
                 InitialBoundsMax = new Vector3Int(1, 1, 1),
                 Tip = "rnd",
                 Stage = 1
+            },
+            new ProceduralLandDescriptor
+            {
+                LandId = ProfileLandId,
+                DisplayName = "Random Rooms Profile",
+                SupportsSeed = true,
+                Biomes = (string[])RRSynth.BIOMES.Clone(),
+                DefaultBiome = "plant",
+                InitialBoundsMin = Vector3Int.zero,
+                InitialBoundsMax = new Vector3Int(1, 1, 1),
+                Tip = "rnd",
+                Stage = 1
             }
         };
 
@@ -153,7 +195,8 @@ namespace PFE.Mods.RandomRooms.Unity
         {
             return string.Equals(landId, LandId, StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(landId, ShowroomLandId, StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(landId, BlockLandId, StringComparison.OrdinalIgnoreCase);
+                   string.Equals(landId, BlockLandId, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(landId, ProfileLandId, StringComparison.OrdinalIgnoreCase);
         }
 
         public IReadOnlyList<ProceduralLandDescriptor> GetDescriptors() => Descriptors;
@@ -193,6 +236,13 @@ namespace PFE.Mods.RandomRooms.Unity
             _currentSeed = request != null && request.Seed.HasValue
                 ? request.Seed.Value
                 : (uint)new System.Random().Next(1, int.MaxValue);
+            // The profile land is a measurement subject: an unseeded run would build different
+            // contents each time and no two captures could be compared.
+            if (string.Equals(landId, ProfileLandId, StringComparison.OrdinalIgnoreCase) &&
+                (request == null || !request.Seed.HasValue))
+            {
+                _currentSeed = DefaultProfileSeed;
+            }
             // xorshift32 degenerates at 0; the AS3 original mapped a zero seed to 1337.
             if (_currentSeed == 0) _currentSeed = 1337u;
             _currentBiome = request != null && !string.IsNullOrEmpty(request.Biome) ? request.Biome : "plant";
@@ -226,6 +276,18 @@ namespace PFE.Mods.RandomRooms.Unity
                         $"small for a suite plan (needs >= 72x40); rooms will be ordinary " +
                         $"{RRSynth.GRID_W}x{RRSynth.GRID_H}-style partitions.");
                 }
+
+                LogHeavyCanvas(1, _currentRoomWidth, _currentRoomHeight);
+            }
+            else if (landId == ProfileLandId)
+            {
+                // One room, one canvas, chosen for measurement rather than play. Defaults to the
+                // canvas that is actually slow (200x100: ~1.5 s to generate, ~100 units and ~560
+                // objects in one room), so "is it still slow?" has a stable answer.
+                _currentRoomWidth = ClampSetting(_settings, SettingProfileWidth, DefaultProfileWidth,
+                    MinRoomWidth, MaxRoomWidth);
+                _currentRoomHeight = ClampSetting(_settings, SettingProfileHeight, DefaultProfileHeight,
+                    MinRoomHeight, MaxRoomHeight);
 
                 LogHeavyCanvas(1, _currentRoomWidth, _currentRoomHeight);
             }
@@ -308,6 +370,8 @@ namespace PFE.Mods.RandomRooms.Unity
             Vector3Int maxBounds,
             string landId)
         {
+            bool arrivalIsSafe = ArrivalRoomIsSafe(landId, minBounds, maxBounds);
+
             for (int x = minBounds.x; x < maxBounds.x; x++)
             {
                 for (int y = minBounds.y; y < maxBounds.y; y++)
@@ -338,10 +402,36 @@ namespace PFE.Mods.RandomRooms.Unity
                         name = $"rr_room_{x}_{y}";
                     }
 
-                    SynthesizedRoom synthRoom = Synthesize(name, archetype, pos, safe: x == 0 && y == 0);
+                    bool safe = arrivalIsSafe && x == minBounds.x && y == minBounds.y;
+                    SynthesizedRoom synthRoom = Synthesize(name, archetype, pos, safe: safe);
                     result.Rooms.Add(RandomRoomsBlueprintBuilder.ToBlueprint(synthRoom, pos));
                 }
             }
+        }
+
+        /// <summary>
+        /// Is this land's (0,0) cell an arrival room that should be built peaceful?
+        ///
+        /// <para><b>Why a one-room land is never safe.</b> The flag exists for the room you arrive in,
+        /// and RandomRooms v13 honours it: <c>RRContentPlan</c> sets <c>peaceful = mood == "arrival"</c>
+        /// and then skips <i>every</i> danger pass, so an arrival room holds no enemies, no turrets and
+        /// no hazards. In a multi-room land that is exactly right — you walk in and the fight starts one
+        /// door later. In a land that is a single cell it is not: the arrival room <i>is</i> the whole
+        /// land, so the flag silently emptied the entire map. Measured on the 200x100 block: 0 enemies
+        /// with the flag, 97 (62 units + 35 turrets) without it, same seed and canvas.</para>
+        ///
+        /// <para>The profile land is excluded for the same reason from the other direction: it exists to
+        /// measure a <i>populated</i> room, so it must never be the empty one.</para>
+        /// </summary>
+        private bool ArrivalRoomIsSafe(string landId, Vector3Int minBounds, Vector3Int maxBounds)
+        {
+            long roomCount = (long)(maxBounds.x - minBounds.x) * (maxBounds.y - minBounds.y);
+            if (roomCount <= 1) return false;
+
+            if (string.Equals(landId, ProfileLandId, StringComparison.OrdinalIgnoreCase)) return false;
+
+            // Default ON = RandomRooms v13's behaviour. See SettingPeacefulArrival.
+            return _settings == null || _settings.GetBool(SettingPeacefulArrival, true);
         }
 
         public ProceduralLandExpansionResult TryExpandLand(

@@ -53,6 +53,19 @@ namespace PFE.Mods.RandomRooms.Unity
                     return StageAndTravel(RandomRoomsLandProvider.ShowroomLandId, biome, seed, context);
                 }
 
+                case "profile":
+                {
+                    // One room at the profile canvas (Mods tab, default 200x100), always populated,
+                    // fixed seed unless one is given — so a `prof reset` / `prof dump` pair measures
+                    // the same subject every time.
+                    string biome = tokens.Length > 2 ? tokens[2] : "plant";
+                    uint seed = tokens.Length > 3 && uint.TryParse(tokens[3], out uint s)
+                        ? s
+                        : RandomRoomsLandProvider.DefaultProfileSeed;
+                    return StageAndTravel(RandomRoomsLandProvider.ProfileLandId, biome, seed, context) +
+                           "\n  Then: 'prof reset', stand still a few seconds, 'prof dump profile'.";
+                }
+
                 case "next":
                 {
                     if (context == null) return "Error: no active game context.";
@@ -112,6 +125,7 @@ namespace PFE.Mods.RandomRooms.Unity
             return "RandomRooms Console Commands:\n" +
                    "  rr enter <biome> [seed]    - Generate and enter the procedural land (biomes: plant, stable, sewer, mane)\n" +
                    "  rr showroom <biome> [seed] - Generate and enter 4x3 archetype showroom\n" +
+                   "  rr profile [biome] [seed]  - Enter the perf-measurement room (one room, profile canvas, populated)\n" +
                    "  rr next                    - Teleport to exit room\n" +
                    "  rr status                  - Show current dungeon, map status and room canvas\n" +
                    "  rr debug                   - Inspect current active room";
