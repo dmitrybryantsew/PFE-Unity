@@ -1201,6 +1201,16 @@ namespace PFE.Entities.Units
         /// </summary>
         public virtual void Initialize(UnitDefinition stats, UnitStats unitStats)
         {
+            // A second Initialize carrying the SAME stats object is a re-entry on a pooled/re-placed
+            // unit and must not apply the level on top of its own output; one carrying a NEW object is
+            // a fresh construction and must. `_baseMaxHp` is the pre-level ceiling in both cases, which
+            // is what makes the level pass a recompute rather than an accumulation.
+            if (!ReferenceEquals(_unitStats, unitStats))
+            {
+                _baseMaxHp = unitStats != null ? unitStats.MaxHp.Value : 0f;
+                _levelApplied = false;
+            }
+
             _stats = stats;
             _unitStats = unitStats;
 
@@ -1212,8 +1222,71 @@ namespace PFE.Entities.Units
             SeedEvasionFromDefinition();
             SeedArmourFromDefinition();
 
+            // AS3 `Location.createObj`'s `setLevel(enemyLevel)` call — after the constructor's health
+            // and armour (`Unit.as:1128-1165`) and before `setHero` (`Location.as:1203-1204`). The
+            // port's `setHero` is ApplyPlacement, which RoomUnitSpawner runs after this method returns,
+            // so the hero's ×2.5 lands on an already-levelled body exactly as the oracle's does.
+            ApplySpawnLevel();
+
             // The stats object now exists, so the effect payloads have somewhere to route their damage.
             AttachEffectDamageSink();
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.setLevel(level)</c> (<c>Unit.as:1598-1622</c>) — the per-room difficulty bonus
+        /// that every spawned enemy carries, applied once at construction.
+        ///
+        /// <para><b>What it scales, and what it deliberately does not.</b> Health, natural skin,
+        /// crit chance, observation and body damage are applied here; the armour pool and its rating
+        /// are applied by <see cref="SeedArmourFromDefinition"/>, because they are part of the pool's
+        /// construction and must see the pre-level HP; the weapon damage is stamped by
+        /// <c>EnemyController.EquipWeapon</c>, because mounts are built by the archetype after this
+        /// class's <c>Initialize</c> returns.</para>
+        ///
+        /// <para><b>Three oracle statements have no port destination and are therefore not invented
+        /// here:</b> <c>radDamage *= 1 + 0.1·L</c> (the port's <c>UnitDefinition.radiationDamage</c>
+        /// has no runtime reader), <c>damWall *= 1 + 0.04·L</c> (same — <c>wallDamage</c> is read
+        /// nowhere), and <c>weaponSkill *= 1 + 0.035·L</c> (the port's weapon skill is an integer tier,
+        /// which a 3.5 %-per-level float cannot represent). Each is named rather than silently
+        /// dropped; see <see cref="UnitLevelRules"/> for the literals.</para>
+        ///
+        /// <para><b>Virtual for exactly one class today:</b> <see cref="TrainingDummyController"/>
+        /// overrides <c>UnitTrain.setLevel</c> to a no-op (<c>UnitTrain.as:78-80</c>) because a dummy
+        /// must never scale. Every other family — including all six bosses, whose AS3 overrides call
+        /// <c>super.setLevel</c> first — inherits this.</para>
+        /// </summary>
+        protected virtual void ApplySpawnLevel()
+        {
+            if (_levelApplied)
+            {
+                return;
+            }
+
+            _levelApplied = true;
+            UnitLevel = _spawnLevel;
+
+            if (_stats == null || _unitStats == null || _spawnLevel <= 0)
+            {
+                return;
+            }
+
+            float hp = _baseMaxHp * UnitLevelRules.HpScale(_spawnLevel);
+            _unitStats.MaxHp.Value = hp;
+            _unitStats.CurrentHp.Value = hp;
+
+            // `skin *= 1 + level * 0.05` — an absolute re-seed, not a multiply of what
+            // SeedArmourFromDefinition just wrote, so a re-entry cannot compound it.
+            _unitStats.skinResistance = _stats.skinThickness * UnitLevelRules.SkinScale(_spawnLevel);
+
+            // `critCh = level * 0.01` — an ASSIGNMENT in the oracle, which overwrites any authored
+            // crit. Nothing else writes this field on an NPC.
+            _unitStats.critChanceBonus = UnitLevelRules.CritFlat(_spawnLevel);
+
+            _levelObservationBonus = UnitLevelRules.ObservationBonus(_spawnLevel);
+
+            // `dam *= 1 + level * 0.07` — routed through the same per-instance factor setHero and the
+            // necromancer's summons use, so the three compose instead of overwriting each other.
+            ScaleMeleeDamage(UnitLevelRules.DamageScale(_spawnLevel));
         }
 
         /// <summary>
@@ -1308,9 +1381,17 @@ namespace PFE.Entities.Units
             ArmourState pool = UnitArmourMath.Build(
                 armour: _stats.armor,
                 magicArmour: _stats.magicArmor,
-                authoredArmourHp: _stats.armorHealth,
+                // `node.@armorhp * this.hpmult` (:1160) — the authored arm is multiplied by the
+                // placement's hpmult, which the spawner has already applied to MaxHp but cannot apply
+                // here because this field is the definition's raw row value.
+                authoredArmourHp: Mathf.RoundToInt(_stats.armorHealth * _spawnHealthMultiplier),
                 hpAfterDifficulty: _unitStats.MaxHp.Value,
-                quality: _stats.armourQuality);
+                quality: _stats.armourQuality,
+                // `armor_hp *= 1 + level * 0.1` and `armor *= 1 + level * 0.05` (:1609-1612). Applied
+                // at construction because the pool is a projection: scaling it afterwards would mean
+                // rebuilding it, and the fallback arm must still read the PRE-level HP.
+                capacityScale: UnitLevelRules.ArmourHpScale(_spawnLevel),
+                ratingScale: UnitLevelRules.ArmourScale(_spawnLevel));
 
             // Nothing authored, or no capacity to wear — leave the projection at None rather than
             // publishing a zeroed one. `SetArmour` recomputes the vulnerability table, and an unarmoured
@@ -2112,10 +2193,14 @@ namespace PFE.Entities.Units
         /// how fast this unit builds suspicion of a target; it is <b>not</b> a sight range.
         ///
         /// <para>The tier-4 hero branch adds a flat <c>+8</c> (<c>Unit.as:1666</c>), which is why this
-        /// sums an instance bonus rather than returning the row value.</para>
+        /// sums an instance bonus rather than returning the row value; the level pass adds
+        /// <c>min(level * 0.6, 15)</c> (<c>:1613</c>) through a second bonus, so a starred unit in a
+        /// deep room carries both.</para>
         /// </summary>
         public float ObservationPower =>
-            (_stats != null ? _stats.observationRange : 0f) + _eliteObservationBonus;
+            (_stats != null ? _stats.observationRange : 0f)
+            + _eliteObservationBonus
+            + _levelObservationBonus;
 
         /// <summary>Whether this unit is mechanical — AS3 <c>opt.robot</c>, the alarm-propagation exception.</summary>
         public bool IsMechanical => _stats != null && _stats.isMechanical;
@@ -5526,17 +5611,90 @@ namespace PFE.Entities.Units
         public virtual bool IsAlive => _unitStats?.IsAlive ?? false;
 
         /// <summary>
-        /// The unit's difficulty-bonus level — AS3 <c>Unit.level</c>, shown in the S.A.T.S. hover panel
-        /// as <c>level + 1</c> (<c>Sats.as:505</c>).
+        /// The level this unit was spawned at — AS3 <c>Unit.level</c> after
+        /// <c>Location.createObj</c>'s <c>setLevel(enemyLevel)</c> (<c>Unit.as:1600</c>), shown in the
+        /// S.A.T.S. hover panel as <c>level + 1</c> (<c>Sats.as:505</c>).
         ///
-        /// <para><b>Always 0 today, and that is a recorded gap, not a default.</b> The writer is
-        /// <c>Unit.setLevel</c> (<c>Unit.as:1598-1626</c>), the difficulty-bonus pass that scales a
-        /// spawned unit's HP/damage/Xp by the land's <c>dif</c> — and that whole pass is unported. So
-        /// every unit reads level 0 and the panel shows "1" for everything. When <c>setLevel</c> lands,
-        /// this field is where its result lives.</para>
+        /// <para><b>Written once, by <see cref="ApplySpawnLevel"/>, from
+        /// <see cref="_spawnLevel"/>.</b> The spawner hands the level over before
+        /// <c>Initialize</c> (see <see cref="SetSpawnLevel"/>) so the body and the weapon mounts are
+        /// built with it, and <c>ApplySpawnLevel</c> is the only writer. A unit spawned without a room —
+        /// a test fixture, the player, an NPC — stays at 0, which is the identity for every scale in
+        /// <see cref="UnitLevelRules"/>.</para>
         /// </summary>
         [Authoritative(Note = "AS3 Unit.level difficulty bonus; host-owned Sim truth (F-02)")]
-        public int UnitLevel { get; set; } = 0;
+        public int UnitLevel { get; private set; }
+
+        /// <summary>
+        /// The level the spawner resolved for this unit, or 0 when it never set one.
+        ///
+        /// <para>Held between <see cref="SetSpawnLevel"/> and <see cref="ApplySpawnLevel"/> because the
+        /// oracle's order is constructor → <c>setLevel</c> → <c>setHero</c>, and the port's constructor
+        /// is <see cref="Initialize"/> while the hero block is <see cref="ApplyPlacement"/>. The level
+        /// has to be readable <i>during</i> construction — the armour pool and the weapon mounts are
+        /// built there — which is why it is pushed in rather than passed to one method.</para>
+        /// </summary>
+        [Authoritative(Note = "Pending AS3 setLevel argument; host-owned Sim truth (F-02)")]
+        private int _spawnLevel;
+
+        /// <summary>
+        /// AS3's per-placement <c>hpmult</c> (<c>Unit.as:623-630</c>, applied at <c>:1128</c>) — a
+        /// multiplier on the unit's authored health, authored on the <c>&lt;obj&gt;</c> placement rather
+        /// than on the unit row.
+        ///
+        /// <para>Held here because it also multiplies an authored <c>@armorhp</c>
+        /// (<c>:1160</c>: <c>node.@armorhp * this.hpmult</c>), which is read by
+        /// <see cref="SeedArmourFromDefinition"/> during construction. The spawner has already applied
+        /// it to <c>MaxHp</c> — that half needs no state — so this field exists only for the armour
+        /// arm.</para>
+        /// </summary>
+        [Authoritative(Note = "AS3 Unit.hpmult from the placement; host-owned Sim truth (F-02)")]
+        private float _spawnHealthMultiplier = 1f;
+
+        /// <summary>
+        /// AS3 <c>min(level * 0.6, 15)</c> (<c>Unit.as:1613</c>) — the level term on
+        /// <see cref="ObservationPower"/>, kept apart from the hero's <c>+8</c> so the two compose and
+        /// neither has to know about the other.
+        /// </summary>
+        [Authoritative(Note = "AS3 observ += min(level*0.6,15); host-owned Sim truth (F-02)")]
+        private float _levelObservationBonus;
+
+        /// <summary>Guards <see cref="ApplySpawnLevel"/> against a second application — the same shape
+        /// as <c>_heroApplied</c>, and load-bearing for the same reason: <c>Initialize</c> is re-entered
+        /// on a pooled/re-placed unit and the scales are multiplicative.</summary>
+        [Authoritative(Note = "Once-only setLevel guard; host-owned Sim truth (F-02)")]
+        private bool _levelApplied;
+
+        /// <summary>
+        /// The unit's maximum HP <b>before</b> the level pass — AS3 <c>this.hp</c> as the constructor
+        /// leaves it (authored × <c>hpmult</c>, then the difficulty cut). Captured in
+        /// <see cref="Initialize"/> so the level multiplier is applied to the base rather than to its own
+        /// previous output.
+        /// </summary>
+        [Authoritative(Note = "Pre-setLevel max HP; host-owned Sim truth (F-02)")]
+        private float _baseMaxHp;
+
+        /// <summary>
+        /// Hand the spawner's resolved level to a unit that is about to be constructed — AS3
+        /// <c>Location.createObj</c>'s <c>_loc14_</c>, computed by
+        /// <see cref="PFE.Systems.Combat.UnitLevelRules.LevelFor"/>.
+        ///
+        /// <para><b>Call before <see cref="Initialize"/>.</b> Two construction steps read it: the armour
+        /// pool (<c>capacityScale</c>/<c>ratingScale</c>) and the weapon mounts' damage stamp
+        /// (<c>EnemyController.EquipWeapon</c>). A call afterwards would leave both at the un-levelled
+        /// value while the body scaled — a unit whose health grew but whose armour and weapon did
+        /// not.</para>
+        /// </summary>
+        /// <param name="level">AS3 <c>setLevel</c>'s argument; 0 is the identity.</param>
+        /// <param name="healthMultiplier">
+        /// AS3 <c>hpmult</c> from the placement, or 1. The spawner applies it to <c>MaxHp</c> itself;
+        /// this copy is for an authored <c>@armorhp</c>.
+        /// </param>
+        public void SetSpawnLevel(int level, float healthMultiplier = 1f)
+        {
+            _spawnLevel = level > 0 ? level : 0;
+            _spawnHealthMultiplier = healthMultiplier > 0f ? healthMultiplier : 1f;
+        }
 
         /// <summary>
         /// Whether S.A.T.S. may place this unit in its target set — the port's composition of the four

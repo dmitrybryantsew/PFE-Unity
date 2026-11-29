@@ -92,23 +92,40 @@ namespace PFE.Systems.Combat
         /// <param name="authoredArmourHp">AS3 <c>@armorhp</c>, or 0.</param>
         /// <param name="hpAfterDifficulty">Post-difficulty max HP, used only by the fallback arm.</param>
         /// <param name="quality">AS3 <c>@aqual</c> — the probability the rating applies, 0..1.</param>
+        /// <param name="capacityScale">
+        /// The unit-level growth of the pool — AS3 <c>armor_hp *= 1 + level * 0.1</c>
+        /// (<c>Unit.as:1612</c>). Applied to whichever arm produced the capacity, <b>after</b> it, so the
+        /// authored/fallback asymmetry above is preserved. <c>1</c> for a level-0 spawn.
+        ///
+        /// <para><b>Why a separate factor from <paramref name="ratingScale"/>.</b> The oracle grows the
+        /// pool by 10 % per level and the rating by 5 % (<c>:1609-1612</c>); folding the pool into the
+        /// already-levelled HP would apply 11 % instead and overstate a deep unit's protection.</para>
+        /// </param>
+        /// <param name="ratingScale">
+        /// The unit-level growth of <paramref name="armour"/> and <paramref name="magicArmour"/> —
+        /// AS3 <c>armor *= 1 + level * 0.05</c>. Kept here rather than applied by the caller because the
+        /// ratings only exist as part of this projection; scaling them afterwards would mean rebuilding
+        /// the whole <see cref="ArmourState"/>.
+        /// </param>
         public static ArmourState Build(
             int armour,
             int magicArmour,
             int authoredArmourHp,
             float hpAfterDifficulty,
-            float quality)
+            float quality,
+            float capacityScale = 1f,
+            float ratingScale = 1f)
         {
             if (!HasPool(armour, magicArmour))
                 return ArmourState.None;
 
-            float capacity = PoolCapacity(authoredArmourHp, hpAfterDifficulty);
+            float capacity = PoolCapacity(authoredArmourHp, hpAfterDifficulty) * capacityScale;
 
             return ArmourState.FromUnitPool(
                 integrity: capacity,
                 maxIntegrity: capacity,
-                physicalRating: armour,
-                energyRating: magicArmour,
+                physicalRating: armour * ratingScale,
+                energyRating: magicArmour * ratingScale,
                 reliability: quality);
         }
     }

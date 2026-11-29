@@ -298,6 +298,40 @@ namespace PFE.Entities.Enemies
         }
 
         /// <summary>
+        /// AS3 <c>setLevel</c>'s weapon half (<c>Unit.as:1614-1621</c>), for a weapon that is about to
+        /// be mounted:
+        ///
+        /// <code>
+        /// if(currentWeapon &amp;&amp; currentWeapon.tip == 0) currentWeapon.damage *= 1 + level * 0.07;
+        /// else                                              weaponSkill     *= 1 + level * 0.035;
+        /// </code>
+        ///
+        /// <para><b>The <c>tip == 0</c> gate is load-bearing.</b> <c>WeaponType.Internal</c> is AS3's
+        /// base <c>Weapon</c> class — the punch, the alicorn's light blades, the zombie spitter — and
+        /// those take the damage factor. Guns, melee, thrown and magic take the <i>skill</i> factor
+        /// instead, which the port cannot express: its weapon skill is an integer tier
+        /// (<see cref="PFE.Sim.Combat.IWeaponStats.weaponSkillLevel"/>), and a 3.5 %-per-level float has
+        /// nowhere to land. Scaling every mount uniformly would make deep-room gunfire hit harder than
+        /// the oracle's, so this returns <c>1</c> for every non-<c>Internal</c> row and the divergence is
+        /// named here rather than hidden in a multiplier.</para>
+        ///
+        /// <para><b>Read from <see cref="UnitController.UnitLevel"/> rather than a stored factor.</b>
+        /// The level is pushed in by <c>SetSpawnLevel</c> <i>before</i> <c>Initialize</c>, so the
+        /// archetype's own <c>Initialize</c> equips its weapons with the right number on the first try;
+        /// a re-roll later (the raider family re-equips from <c>ApplyPlacement</c>) also lands here and
+        /// gets the same answer, which is what makes the factor idempotent without a latch.</para>
+        /// </summary>
+        protected virtual float LevelWeaponDamageScale(WeaponDefinition def)
+        {
+            if (def == null || def.weaponType != WeaponType.Internal)
+            {
+                return 1f;
+            }
+
+            return UnitLevelRules.WeaponDamageScale(UnitLevel);
+        }
+
+        /// <summary>
         /// AS3 <c>UnitBossNecr.spawn()</c>'s damage scaling (<c>:669-674</c>) — a summon fights at
         /// <c>summonAtkMult</c> of its row's strength: <c>_loc4_.dam *= this.summonAtkMult</c> and
         /// <c>currentWeapon.damage/damageExpl *= this.summonAtkMult</c>.
@@ -491,12 +525,13 @@ namespace PFE.Entities.Enemies
 
             mount.Initialize(def, Faction, _projectileFactory, _resolver, _soundService, _debugSettings, _rng);
 
-            // A starred enemy's weapon hits harder, and every mount this unit ever builds has to know
-            // it — including one built by a re-roll long after the tier was applied. See
-            // _eliteWeaponDamageMultiplier for why the factor is held rather than applied once.
-            if (!Mathf.Approximately(_eliteWeaponDamageMultiplier, 1f) && mount.Controller != null)
+            // Two per-instance factors stamp every mount this unit ever builds — the starred enemy's
+            // and the room level's — including one built by a re-roll long after both were known. See
+            // _eliteWeaponDamageMultiplier for why the factors are held rather than applied once.
+            float damageScale = _eliteWeaponDamageMultiplier * LevelWeaponDamageScale(def);
+            if (!Mathf.Approximately(damageScale, 1f) && mount.Controller != null)
             {
-                mount.Controller.State.DamageScale *= _eliteWeaponDamageMultiplier;
+                mount.Controller.State.DamageScale *= damageScale;
             }
 
             _weaponMounts[weaponId] = mount;

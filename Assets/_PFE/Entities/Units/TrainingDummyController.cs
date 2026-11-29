@@ -122,6 +122,21 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
+        /// AS3 <c>UnitTrain.setLevel()</c> is a deliberate no-op (<c>UnitTrain.as:78-80</c>) — a dummy
+        /// never scales with the room, which is what keeps the Camp's test ground comparable at any
+        /// depth. The base pass writes health, skin, crit, observation and body damage, so overriding it
+        /// to nothing <i>is</i> the port; the dummy's per-tick <c>hp = maxhp</c> then restores to the
+        /// definition's 500 either way.
+        ///
+        /// <para>Deliberately empty rather than "apply then undo": undoing would leave
+        /// <see cref="UnitController.UnitLevel"/> non-zero, and S.A.T.S. would print a level the oracle
+        /// never gives a dummy.</para>
+        /// </summary>
+        protected override void ApplySpawnLevel()
+        {
+        }
+
+        /// <summary>
         /// AS3 <c>control()</c> (<c>UnitTrain.as:54-57</c>) — <c>hp = maxhp</c>, every tick.
         ///
         /// <para><b>Overrides <see cref="UnitController.StepUnit"/>, not a driver.</b> AS3's

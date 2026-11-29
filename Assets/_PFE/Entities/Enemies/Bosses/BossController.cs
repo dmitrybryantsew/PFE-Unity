@@ -657,9 +657,11 @@ namespace PFE.Entities.Enemies.Bosses
         /// <c>hp = maxhp = hp * _loc3_; dam *= _loc3_; if(currentWeapon) currentWeapon.damage *= _loc3_;</c>
         /// (<c>:126-131</c>).
         ///
-        /// <para><b>Not free, and it was missing.</b> The spawner has already applied AS3's <i>base</i>
-        /// <c>Unit.setLevel</c> HP rule — <c>DifficultyRules.EnemyHpMultiplier</c>, which is <c>1</c> at
-        /// every difficulty above 1 and only shrinks a unit on easy. So the boss's own 1.2 / 1.5 is the
+        /// <para><b>Not free, and it was missing.</b> The spawner has already applied the
+        /// <i>constructor's</i> difficulty cut — <c>DifficultyRules.EnemyHpMultiplier</c>, which is
+        /// <c>1</c> at every difficulty above 1 and only shrinks a unit on easy — and
+        /// <see cref="PFE.Entities.Units.UnitController.ApplySpawnLevel"/> has applied the room's
+        /// level, which is a different factor (<c>Unit.as:1605</c>). So the boss's own 1.2 / 1.5 is the
         /// only scaling it gets on Hard and Very Hard, and without this the fight is identical on all
         /// four difficulties. The alicorn's <c>ApplyDifficultyScaling</c> is the precedent, including the
         /// reason the melee and weapon halves must scale the <i>instance</i>.</para>
@@ -1002,11 +1004,23 @@ namespace PFE.Entities.Enemies.Bosses
         }
 
         /// <summary>
-        /// AS3 <c>setLevel(param1)</c>'s level argument. The port has no NPC level system, so this is
-        /// <c>0</c> — the value that makes <see cref="BossAlicornRules.BladeLevelScale"/> the identity,
-        /// exactly as <c>BossAlicornRules.BladeLevelScale</c>'s own remarks predict.
+        /// AS3 <c>setLevel(param1)</c>'s level argument, for the two places that need it as a value:
+        /// <see cref="WeaponDamageScale"/>'s blade arm and the shield capacity. It is
+        /// <see cref="PFE.Entities.Units.UnitController.UnitLevel"/>, which <c>RoomUnitSpawner</c>
+        /// pushes in <i>before</i> <c>Initialize</c> — so <c>EquipBossWeapons</c>, which runs from both
+        /// <c>Initialize</c> and <c>OnWeaponServicesReady</c>, reads the real number on its first pass
+        /// rather than the identity.
         /// </summary>
-        const int NpcLevel = 0;
+        int NpcLevel => UnitLevel;
+
+        /// <summary>
+        /// Bosses own their weapon-level scaling per slot — see <see cref="WeaponDamageScale"/>, whose
+        /// two-of-four asymmetry is the oracle's (<c>UnitBossAlicorn.as:141-164</c>). The generic
+        /// <c>tip == 0</c> rule in <see cref="PFE.Entities.Enemies.EnemyController"/> would scale every
+        /// base-class weapon uniformly, which is harder than the oracle on hard and would double-apply
+        /// the blade's factor. Answered here, once, for every boss.
+        /// </summary>
+        protected override float LevelWeaponDamageScale(WeaponDefinition def) => 1f;
 
         /// <summary>
         /// <c>setLevel()</c>'s body half — <c>hp = maxhp = hp * _loc3_; dam *= _loc3_;</c>
@@ -1254,19 +1268,23 @@ namespace PFE.Entities.Enemies.Bosses
         /// <c>setLevel()</c> (<c>:113-149</c>) plus the constructor's constants (<c>:71-103</c>).
         /// </summary>
         /// <remarks>
-        /// <para><b>Two HP scalings compose, and only one of them is the boss's.</b>
+        /// <para><b>Three HP scalings compose, and two of them are not the boss's.</b>
         /// <c>RoomUnitSpawner</c> has already multiplied <c>maxHp</c> by
-        /// <c>DifficultyRules.EnemyHpMultiplier</c> — AS3's <c>Unit.setLevel</c>
-        /// (<c>Unit.as:1130-1141</c>) — before handing the <see cref="UnitStats"/> over.
-        /// <c>UnitBossUltra.setLevel</c> then multiplies <i>that</i> by 1.2 on Hard and 1.5 on Very Hard
-        /// (<c>:116-128</c>), which is the boss's own buff. Applying both here is what makes the two
-        /// files agree.</para>
+        /// <c>DifficultyRules.EnemyHpMultiplier</c> — the <i>constructor's</i> difficulty cut
+        /// (<c>Unit.as:1130-1141</c>) — before handing the <see cref="UnitStats"/> over;
+        /// <see cref="PFE.Entities.Units.UnitController.ApplySpawnLevel"/> has applied the room's level
+        /// (<c>Unit.as:1605</c>); and <c>UnitBossUltra.setLevel</c> then multiplies <i>that</i> by 1.2 on
+        /// Hard and 1.5 on Very Hard (<c>:116-128</c>), which is the boss's own buff. Applying all three
+        /// is what makes the two files agree.</para>
         ///
-        /// <para><b>The body has no level term, and that is the oracle's omission rather than a
-        /// bug.</b> <c>UnitBossUltra.setLevel</c> overrides the base method and never calls it, so
-        /// only the <i>shield</i> and the <i>weapon damage</i> scale with the room's
-        /// <c>enemyLevel</c> — a level-10 room gives the sentinel the same 3600-point body it always had
-        /// and a shield 2.2× thicker. Reproduced, not corrected.</para>
+        /// <para><b>The body <i>does</i> take the level term.</b> This comment used to claim the
+        /// opposite on the strength of "the override never calls the base method" — but
+        /// <c>UnitBossUltra.as:115</c> opens with <c>super.setLevel(param1)</c>, so the sentinel's body
+        /// grows by the same 11 % per level as every other unit and its shield then grows by a further
+        /// 12 % (<c>shitMaxHp *= (1 + level * 0.12) * _loc3_</c>). The port reproduces the body term by
+        /// inheriting <c>ApplySpawnLevel</c>, and the shield term through
+        /// <see cref="BossUltraRules.ShieldMaxHp"/> below — a level-10 room gives a body 2.1× and a
+        /// shield 2.2× the level-0 numbers.</para>
         ///
         /// <para><b>The pool starts at zero.</b> AS3 declares <c>shithp = 0</c> (<c>Unit.as:134</c>) and
         /// the constructor never assigns it; the first shield arrives through <c>castShit()</c> on the

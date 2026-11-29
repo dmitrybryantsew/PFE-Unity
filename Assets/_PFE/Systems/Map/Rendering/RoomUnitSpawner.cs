@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Data.Definitions.Campaign;
@@ -1508,9 +1509,39 @@ namespace PFE.Systems.Map.Rendering
             // Without this the whole weapon stack was player-only: an enemy's `alilight` produced no
             // projectile, no muzzle flare and no report, and no enemy in the project made any sound at
             // all. Both were silent failures — the data was imported and catalogued the whole time.
+            // AS3's per-placement `hpmult` (`Unit.as:623-630`, applied at `:1128`) — the authored
+            // health multiplier on this `<obj>` row, e.g. the two `hpmult="20"` sniper rangers in
+            // `RoomsSerial2.as:6234`. Computed once here because two consumers need the same number:
+            // the ceiling below and the armour pool's authored arm inside `Initialize`.
+            float healthMultiplier = ResolveHealthMultiplier(unit);
+
             if (controller is EnemyController enemyController)
             {
                 EnsureCombatServices();
+
+                // ── AS3 `Location.createObj`'s `setLevel(enemyLevel)` (Location.as:1191-1203) ──────
+                //
+                // BEFORE SetWeaponServices and Initialize, because two construction steps read it:
+                // `EquipWeapon` stamps the `tip == 0` damage factor on each mount it builds, and
+                // `SeedArmourFromDefinition` scales the pool and its rating. Handing it over after
+                // Initialize would leave both at the un-levelled value while the body grew.
+                //
+                // The level is `RoomDifficulty.enemyLevel` — the same number SetLocationDifficulty
+                // hands over for the weapon roll — jittered for an ordinary spawn. The jitter is
+                // derived from the entity's stable id rather than from a random draw: AS3 uses Flash's
+                // unseeded Math.random(), which two machines cannot agree on, and consuming the room's
+                // seeded spawn stream would shift every pinned draw count in the layout fixtures.
+                if (_room != null && _room.difficulty != null)
+                {
+                    int spawnLevel = UnitLevelRules.LevelFor(
+                        _room.difficulty.enemyLevel,
+                        isBoss: controller is BossController,
+                        jitterAllowed: true,
+                        entityHash: EntityId.ComputeFnv1a64(unit.entityId));
+
+                    enemyController.SetSpawnLevel(spawnLevel, healthMultiplier);
+                }
+
                 enemyController.SetWeaponServices(
                     _projectileFactory, _resolver, _soundService, _debugSettings, _rng);
 
@@ -1591,6 +1622,11 @@ namespace PFE.Systems.Map.Rendering
                 {
                     maxHp *= DifficultyRules.EnemyHpMultiplier(globalDif);
                 }
+
+                // `this.hp = this.maxhp = node.@hp * this.hpmult` (Unit.as:1128). After the difficulty
+                // cut, because AS3 reads the authored value into `hp` and *then* cuts it — the order is
+                // a product either way, but keeping the oracle's order makes the two lines comparable.
+                maxHp *= healthMultiplier;
             }
 
             UnitStats stats = definition != null ? new UnitStats(maxHp, 100f) : null;
@@ -1732,6 +1768,51 @@ namespace PFE.Systems.Map.Rendering
             }
 
             return _tileQuery;
+        }
+
+        /// <summary>
+        /// AS3 <c>this.hpmult</c> — the placement's authored health multiplier
+        /// (<c>Unit.as:623-630</c>):
+        ///
+        /// <code>
+        /// if(param3.@hpmult.length())      this.hpmult = param3.@hpmult;
+        /// else if(param3.@multhp.length()) this.hpmult = param3.@multhp;
+        /// </code>
+        ///
+        /// <para><b>Two attribute names, one field, and <c>hpmult</c> wins.</b> The placement attributes
+        /// arrive as an untyped key/value list (<see cref="UnitInstance.attributes"/>), so neither name
+        /// needed an importer change — but a reader that knows only one silently drops the other.</para>
+        ///
+        /// <para><b>Parsed with the invariant culture.</b> The room assets are authored with
+        /// <c>.</c> decimals; a culture-sensitive parse would read <c>"1.5"</c> as 15 on a
+        /// comma-decimal machine, which is the kind of bug that only shows up on someone else's
+        /// PC.</para>
+        ///
+        /// <para>A missing, unparseable or non-positive value answers <c>1</c> — AS3's field default,
+        /// and the only value that cannot turn a unit into a corpse at spawn.</para>
+        /// </summary>
+        static float ResolveHealthMultiplier(UnitInstance unit)
+        {
+            if (unit == null)
+            {
+                return 1f;
+            }
+
+            string raw = unit.GetAttribute("hpmult");
+            if (string.IsNullOrEmpty(raw))
+            {
+                raw = unit.GetAttribute("multhp");
+            }
+
+            if (string.IsNullOrEmpty(raw))
+            {
+                return 1f;
+            }
+
+            return float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out float value)
+                   && value > 0f
+                ? value
+                : 1f;
         }
 
         /// <summary>
