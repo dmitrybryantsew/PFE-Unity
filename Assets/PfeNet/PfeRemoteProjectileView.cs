@@ -1,4 +1,4 @@
-using PFE.Data.Definitions;
+﻿using PFE.Data.Definitions;
 using PFE.Sim.State;
 using PFE.Systems.Combat;
 using PFE.Systems.Map;
@@ -212,7 +212,7 @@ namespace PFE.Net
             {
                 PfeRemoteInterpolationRules.Sample(
                     _prevPx, _prevPy, _targetPx, _targetPy,
-                    _interpElapsed, PfeRemoteInterpolationRules.DefaultWindowSeconds,
+                    _interpElapsed, PfeRemoteInterpolationRules.WindowSeconds,
                     out _prevPx, out _prevPy);
             }
             else
@@ -238,7 +238,7 @@ namespace PFE.Net
             _interpElapsed += dt;
             PfeRemoteInterpolationRules.Sample(
                 _prevPx, _prevPy, _targetPx, _targetPy,
-                _interpElapsed, PfeRemoteInterpolationRules.DefaultWindowSeconds,
+                _interpElapsed, PfeRemoteInterpolationRules.WindowSeconds,
                 out float px, out float py);
             transform.position = WorldCoordinates.PixelToUnity(new Vector2(px, py));
         }

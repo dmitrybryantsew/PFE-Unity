@@ -59,15 +59,34 @@ namespace PFE.Character.Animation
         };
 
         /// <summary>The wire id for <paramref name="stateName"/>, or <see cref="Unknown"/> when the
-        /// name is not in the compiled-in vocabulary.</summary>
+        /// name is not in the compiled-in vocabulary.
+        ///
+        /// <para><b>Why a dictionary and not the linear scan this used to be.</b> This is called once
+        /// per live unit per tick by the replication capture path — the player's rig reads it from its
+        /// avatar view source, and every NPC reads it from its own animator. A linear scan over 24
+        /// strings at a hundred units and 30 Hz is 72 000 string comparisons a second for an answer
+        /// that never changes. The table is fixed at compile time, so the index is built once.</para>
+        /// </summary>
         public static byte ToId(string stateName)
         {
             if (string.IsNullOrEmpty(stateName)) return Unknown;
+            byte id;
+            return ByName.TryGetValue(stateName, out id) ? id : Unknown;
+        }
+
+        private static readonly System.Collections.Generic.Dictionary<string, byte> ByName = BuildIndex();
+
+        private static System.Collections.Generic.Dictionary<string, byte> BuildIndex()
+        {
+            var index = new System.Collections.Generic.Dictionary<string, byte>(Names.Length, StringComparer.Ordinal);
             for (int i = 0; i < Names.Length; i++)
             {
-                if (string.Equals(Names[i], stateName, StringComparison.Ordinal)) return (byte)i;
+                // First wins: a duplicated name would otherwise silently remap every producer to the
+                // later id. The round-trip test is what catches a duplicate; this keeps the lookup
+                // total in the meantime.
+                if (!index.ContainsKey(Names[i])) index.Add(Names[i], (byte)i);
             }
-            return Unknown;
+            return index;
         }
 
         /// <summary>The state name for <paramref name="id"/>, or null for <see cref="Unknown"/> or an

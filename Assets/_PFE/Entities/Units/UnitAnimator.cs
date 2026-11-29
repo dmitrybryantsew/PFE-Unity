@@ -144,6 +144,16 @@ namespace PFE.Entities.Units
         public int CurrentCellIndex => CellIndexFor(_state, _frame);
 
         /// <summary>
+        /// The frame cursor inside the current state's clip, truncated to a whole frame. Exposed for
+        /// the replication seam: a unit that replicates its animation needs the frame as well as the
+        /// state name, and <see cref="CurrentCellIndex"/> is the packed sheet cell — a different
+        /// number that happens to coincide only on a single-row sheet. The cursor itself is a float
+        /// (it carries the sub-frame progress the clip's own step advances), so this is a read-only
+        /// truncation rather than the raw field.
+        /// </summary>
+        public int CurrentFrame => (int)_frame;
+
+        /// <summary>
         /// The renderer this animator draws the body on.
         ///
         /// <para>Read by a unit part that is drawn <i>beside</i> the body rather than on it and has to

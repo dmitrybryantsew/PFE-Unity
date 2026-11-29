@@ -213,6 +213,29 @@ namespace PFE.Entities.Units
                 // exactly what the capturing machine sees.
                 sim.FacingDirection = transform.localScale.x < 0f ? -1 : 1;
             }
+            else
+            {
+                // A unit whose rig owner handed it no view source still has an animator — every NPC
+                // does — and its animation state is the one avatar fact a mirrored enemy needs. Without
+                // this fallback PoseId stays Unknown for every NPC, and a client's mirrored enemies
+                // slide across the room in whatever pose they happened to be frozen in.
+                //
+                // Only the pose is taken here, not the facing. The facing above is read from the root
+                // scale because a RIG owner maintains it; a motor-less unit maintains it from its own
+                // record (ApplyFacingToTransform), so stamping it back from the scale would be a
+                // round trip through the same field and could freeze a unit whose body does not use
+                // the root scale for facing at all.
+                if (_animatorForVisibility == null)
+                {
+                    _animatorForVisibility = GetComponentInChildren<UnitAnimator>(true);
+                }
+                if (_animatorForVisibility != null)
+                {
+                    sim.PoseId = PFE.Character.Animation.RemoteAnimStateIds.ToId(_animatorForVisibility.StateName);
+                    sim.PoseFrame = (ushort)Mathf.Clamp(
+                        _animatorForVisibility.CurrentFrame, 0, ushort.MaxValue);
+                }
+            }
 
             UnitWorld world = StealthWorld;
             if (world != null)
@@ -282,6 +305,122 @@ namespace PFE.Entities.Units
             {
                 sim.DefinitionId = DefinitionId;
             }
+        }
+
+        // ── Client mirror: host-authoritative NPCs ────────────────────────────────────────────
+        //
+        // A client generates the same world from the same seed, so it spawns the same NPCs with the
+        // same deterministic entity ids — and therefore also gets an EnemyBrain per NPC. Left alone
+        // that brain runs a second, independent AI: both machines start from one state and then
+        // disagree about positions, health, deaths and every loot roll that follows from them. The
+        // mirror is the client's half of the fix: stop stepping this unit, and write the host's
+        // record into it instead.
+
+        /// <summary>
+        /// Whether this unit's step and transform are driven by replicated host state rather than by
+        /// its own physics/AI. False on the host, on a single-player game, and on a unit whose id has
+        /// not been stamped yet.
+        /// </summary>
+        [LocalOnly(Note = "A client-side execution mode; never replicated")]
+        public bool IsReplicatedMirror => _replicatedMirror;
+
+        [LocalOnly(Note = "A client-side execution mode; never replicated")]
+        private bool _replicatedMirror;
+
+        /// <summary>
+        /// Turn this unit into a mirror of the host's copy. Idempotent: the network layer calls it
+        /// every time it sees a record for this hash, because the id stamp can land after the first
+        /// snapshot and the transition must happen exactly once.
+        ///
+        /// <para><b>What this changes, and what it deliberately does not.</b> The step and the
+        /// transform become host-owned (see <see cref="SimTick"/> and <see cref="FixedUpdate"/>),
+        /// and <see cref="IsAuthoritativeForDeath"/> turns false so a mirrored death cannot award XP,
+        /// drop loot or run an authored death script — the host already did all three, and doing them
+        /// again on the client is exactly the double-loot class this project has already been bitten
+        /// by. Everything else about the unit stays intact: its collider still exists (the player can
+        /// still shoot it, and the host will agree), its animator still draws, and its record still
+        /// feeds the projector, so a client that later becomes a host is not left with holes.</para>
+        /// </summary>
+        public void EnableReplicatedMirror()
+        {
+            _replicatedMirror = true;
+        }
+
+        /// <summary>
+        /// Write one authoritative record into this unit — the client's half of unit replication.
+        ///
+        /// <para><b>Why the record alone is not enough.</b> <see cref="ApplyUnitState"/> deliberately
+        /// does not write the transform (its own remarks say the projection "lands with Phase 2"),
+        /// because on a host the step path is what owns the transform and a record write must not
+        /// fight it. A mirror has no step path, so the transform has to be written here or the unit
+        /// stands still while its record says it is running. The conversion is the exact inverse of
+        /// <see cref="SyncUnitRecordForProjection"/>: <c>localPosition = PixelToUnity(Px, Py)</c>,
+        /// which is correct because <c>RoomUnitSpawner</c> parents every unit to its room root.</para>
+        ///
+        /// <para><b>Why the animator is driven by state id and not by frame.</b> The pose id is the
+        /// agreed vocabulary (<c>RemoteAnimStateIds</c>) and the frame index is a per-clip cursor the
+        /// host and the client advance on their own clocks. Replaying the host's frame would fight
+        /// the client's own <c>AdvanceFrame</c>; setting the state and letting the local clock run is
+        /// what makes a mirrored enemy walk instead of slide.</para>
+        ///
+        /// <para><b>Why health is written through <c>UnitStats</c> and not only into the record.</b>
+        /// Every damage read on this machine — <c>IsAlive</c>, <c>CanBeHit</c>, the health bar, the
+        /// corpse transition — goes through <c>UnitStats</c>. A record that said "dead" while
+        /// <c>UnitStats</c> still said 100 HP would leave a mirrored enemy that the client's own
+        /// projectiles pass straight through.</para>
+        /// </summary>
+        public void ApplyMirroredState(in SimUnitState state)
+        {
+            HostWriteGuard.CheckRestore();
+
+            ApplyUnitState(state);
+
+            transform.localPosition = WorldCoordinates.PixelToUnity(new Vector2(state.Px, state.Py));
+
+            if (state.FacingDirection != 0)
+            {
+                float sign = state.FacingDirection < 0 ? -1f : 1f;
+                Vector3 scale = transform.localScale;
+                if ((scale.x < 0f ? -1f : 1f) != sign)
+                {
+                    transform.localScale = new Vector3(Mathf.Abs(scale.x) * sign, scale.y, scale.z);
+                }
+            }
+
+            // Cached on the same field ApplyVisualVisibility uses, so a mirrored unit that is also
+            // hidden by an NPC script does not pay a second GetComponentInChildren per snapshot.
+            if (_animatorForVisibility == null)
+            {
+                _animatorForVisibility = GetComponentInChildren<UnitAnimator>(true);
+            }
+            if (_animatorForVisibility != null)
+            {
+                string stateName = PFE.Character.Animation.RemoteAnimStateIds.ToName(state.PoseId);
+                if (!string.IsNullOrEmpty(stateName)) _animatorForVisibility.SetState(stateName);
+            }
+
+            ApplyMirroredVitals(state);
+        }
+
+        /// <summary>
+        /// Mirror only the host's health numbers into this unit. Split out of
+        /// <see cref="ApplyMirroredState"/> because the two callers need different halves: a mirrored
+        /// NPC takes the whole record, while the LOCAL player takes only the vitals — its position is
+        /// predicted and corrected (<c>SimPlayerReconcileRules</c>), not overwritten, and its animator
+        /// belongs to its own rig.
+        ///
+        /// <para><b>Why health is written through <c>UnitStats</c> rather than into the record.</b>
+        /// Every damage read on this machine — <c>IsAlive</c>, <c>CanBeHit</c>, the health bar, the
+        /// corpse transition — goes through <c>UnitStats</c>. A record that said "dead" while
+        /// <c>UnitStats</c> still said 100 HP would leave a unit the local projectiles pass straight
+        /// through.</para>
+        /// </summary>
+        public void ApplyMirroredVitals(in SimUnitState state)
+        {
+            if (_unitStats == null || !state.HasRuntimeHealth) return;
+
+            if (_unitStats.MaxHp.Value != state.MaxHealth) _unitStats.MaxHp.Value = state.MaxHealth;
+            if (_unitStats.CurrentHp.Value != state.Health) _unitStats.CurrentHp.Value = state.Health;
         }
 
         [Authoritative(Note = "Motor-less unit velocity; host-owned Sim truth (F-02)")]
@@ -1934,8 +2073,9 @@ namespace PFE.Entities.Units
         {
             // A unit with a motor is owned by the motor; a sim-driven unit is owned by SimLoop. Both
             // predicates are the ones the sim path reads, so the two drivers cannot disagree about who
-            // owns the step.
-            if (_hasTilePhysics || SimDriven)
+            // owns the step. A MIRRORED unit is owned by neither: its host-authored record already
+            // says where it is, and a second integrator would only fight it.
+            if (_hasTilePhysics || SimDriven || _replicatedMirror)
             {
                 return;
             }
@@ -1968,6 +2108,15 @@ namespace PFE.Entities.Units
         public void SimTick(int tickIndex)
         {
             if (_hasTilePhysics)
+            {
+                return;
+            }
+
+            // A mirrored unit's whole step is the snapshot: position, health, pose and death all
+            // arrive from the host. Running gravity, friction and the contact countdown here would
+            // integrate a second copy of a body the host already integrated, and the two would part
+            // company within a second. See ApplyMirroredState.
+            if (_replicatedMirror)
             {
                 return;
             }
@@ -4398,6 +4547,15 @@ namespace PFE.Entities.Units
         public virtual void TakeDamage(float damage)
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
+
+            // A mirrored unit's health is host truth. Applying local damage here would drop its HP on
+            // this machine only, and the next snapshot would put it back — a health bar that flickers
+            // and a target that dies and un-dies. The host owns the damage; the snapshot carries the
+            // result. This is the per-unit half of "a client never originates authoritative state",
+            // and it is per-unit rather than per-process because the local PLAYER is not a mirror and
+            // still predicts its own damage.
+            if (_replicatedMirror) return;
+
             if (_unitStats == null)
             {
                 Debug.LogWarning($"[{GetType().Name}] TakeDamage called but no UnitStats assigned!");
@@ -4433,6 +4591,12 @@ namespace PFE.Entities.Units
         public virtual bool ApplyDamage(in DamageOutcome outcome)
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
+
+            // See TakeDamage: a mirrored unit's health is host truth, so a local hit is not applied.
+            // The bool answer is "did this break the armour", and nothing broke because nothing was
+            // applied — returning true would tell the shooter it stripped a plate it never touched.
+            if (_replicatedMirror) return false;
+
             if (_unitStats == null)
             {
                 Debug.LogWarning($"[{GetType().Name}] ApplyDamage called but no UnitStats assigned!");
@@ -5748,7 +5912,7 @@ namespace PFE.Entities.Units
         /// changes single-player behaviour for no benefit, and where the split falls is still an open
         /// design decision.</para>
         /// </summary>
-        protected virtual bool IsAuthoritativeForDeath => true;
+        protected virtual bool IsAuthoritativeForDeath => !_replicatedMirror;
 
         /// <summary>
         /// The single funnel for "this unit has died". Every death path goes through here, so the

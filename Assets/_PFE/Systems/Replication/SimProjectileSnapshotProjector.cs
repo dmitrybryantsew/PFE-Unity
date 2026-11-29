@@ -252,8 +252,43 @@ namespace PFE.Systems.Replication
         private int _lastLootedObjectCount;
         private int _lastUnaddressableLootedObjectCount;
         private int _lastDoorStateCount;
+        private int _lastRemovedUnitCount;
         private long _projectionCount;
         private uint _transientSequence;
+
+        /// <summary>
+        /// Per-room record of the unit hashes this projector emitted last tick, so the next tick can
+        /// name the ones that vanished in <c>SimRoomDelta.RemovedEntityHashes</c>.
+        ///
+        /// <para><b>Why the projector and not the host.</b> The despawn set is a property of the
+        /// <i>projection</i>, not of a peer: which units exist is the same answer for every peer, and
+        /// only the interest filter differs. Computing it here means one diff per room per tick
+        /// instead of one per peer per tick, and it means a peer joining later cannot skew it.</para>
+        ///
+        /// <para><b>Why per room and not one global set.</b> The removal has to be delivered inside
+        /// the room delta the client attributes it to, and the room delta is the unit of interest
+        /// filtering: a removal emitted in a room the peer is not interested in would never arrive.
+        /// </para>
+        /// </summary>
+        private readonly Dictionary<ulong, RoomUnitHashes> _previousUnitHashes =
+            new Dictionary<ulong, RoomUnitHashes>();
+
+        /// <summary>Every unit hash in this projection, across all rooms. A unit that moved from one
+        /// room to another is absent from the first room's current set but present here, which is what
+        /// stops a doorway from being reported as a despawn.</summary>
+        private readonly HashSet<ulong> _worldUnitHashes = new HashSet<ulong>();
+
+        /// <summary>Reused scratch for one room's removal list. Its contents are copied out only when
+        /// non-empty, so a quiet tick allocates nothing.</summary>
+        private readonly List<ulong> _removedScratch = new List<ulong>(8);
+
+        /// <summary>A reusable, hash-ascending copy of one room's unit hashes from the previous
+        /// projection. The buffer is grown, never shrunk, so steady state never reallocates.</summary>
+        private sealed class RoomUnitHashes
+        {
+            public ulong[] Hashes = Array.Empty<ulong>();
+            public int Count;
+        }
 
         /// <summary>After every other system, so the snapshot is the tick's settled state.</summary>
         public int TickOrder => SimTickOrder.ViewAligned;
@@ -328,6 +363,15 @@ namespace PFE.Systems.Replication
         /// silently: a unit that leaves the snapshot disappears on the client with no error.
         /// </summary>
         public int UnattributedUnitCount => _lastUnattributedUnitCount;
+
+        /// <summary>
+        /// How many unit hashes the last projection named in
+        /// <c>SimRoomDelta.RemovedEntityHashes</c> across all rooms. Non-zero means a unit left the
+        /// world this tick and every interested peer was told to drop it now rather than waiting out
+        /// <c>SimUnitMirrorRules.AbsentSnapshotsBeforeHide</c>. A despawn that shows here but not in
+        /// the client's <c>units removed=</c> readback names the interest filter as the broken link.
+        /// </summary>
+        public int RemovedUnitCount => _lastRemovedUnitCount;
 
         /// <summary>
         /// How many projected entities carried <see cref="ContentInternTable.Uninterned"/> as their
@@ -439,6 +483,21 @@ namespace PFE.Systems.Replication
             CollectProjectiles();
             CollectUnits(_unitWorld);
 
+            // The despawn diff needs one fact the room loop cannot see: whether a hash that left room
+            // A turned up in room B. Collecting the world's hashes once per projection makes a
+            // doorway walk a move rather than a despawn-plus-spawn, which would blink the avatar.
+            _worldUnitHashes.Clear();
+            for (int u = 0; u < _unitScratch.Count; u++)
+            {
+                ulong hash = _unitScratch[u].State.EntityHash;
+                if (hash != 0UL) _worldUnitHashes.Add(hash);
+            }
+
+            // A room-set change bumps the world revision and re-baselines every peer, so the previous
+            // hashes describe a lifetime the client is about to discard. Dropping them here can only
+            // suppress a removal, never invent one — the absence rule remains the backstop.
+            if (roomSetChanged) _previousUnitHashes.Clear();
+
             int projectedProjectiles = 0;
             int projectedUnits = 0;
             int projectedPlayers = 0;
@@ -449,6 +508,7 @@ namespace PFE.Systems.Replication
             _lastUnidentifiedDroppedItemCount = 0;
             _lastUnaddressableLootedObjectCount = 0;
             _lastSkippedNoIdProjectileCount = 0;
+            _lastRemovedUnitCount = 0;
 
             // Write the projection into the idle frame buffer; the previously published frame stays
             // intact for any reader one tick behind (double buffering), and the current one is
@@ -539,6 +599,35 @@ namespace PFE.Systems.Replication
                     projectedUnits += written;
                 }
 
+                // ── The despawn set ───────────────────────────────────────────────────────────
+                // A hash this room carried in the previous projection that the world no longer
+                // carries AT ALL. "At all" is the load-bearing part: a unit that walked through a
+                // door is absent from this room's current set but present in another room's, and
+                // naming it here would hide it on the client for the snapshot that also re-places
+                // it — a one-frame blink on every doorway. The world set answers that question in
+                // one lookup per previous hash, which is O(room population) and allocates nothing.
+                _removedScratch.Clear();
+                if (_previousUnitHashes.TryGetValue(roomKey, out RoomUnitHashes previous)
+                    && previous.Count > 0)
+                {
+                    for (int p = 0; p < previous.Count; p++)
+                    {
+                        ulong removedHash = previous.Hashes[p];
+                        if (removedHash == 0UL || _worldUnitHashes.Contains(removedHash)) continue;
+                        _removedScratch.Add(removedHash);
+                    }
+                }
+
+                // Copied out only when non-empty. A despawn is rare by construction — it needs a unit
+                // to leave the world — so the steady-state cost of this field is the two-byte length
+                // prefix the serializer already writes for an empty array.
+                ulong[] removedHashes = _removedScratch.Count == 0
+                    ? Array.Empty<ulong>()
+                    : _removedScratch.ToArray();
+                _lastRemovedUnitCount += removedHashes.Length;
+
+                RememberUnitHashes(roomKey, units, unitCount);
+
                 SimDroppedItem[] droppedItems = ProjectDroppedItems(room, frame.DroppedItems[i]);
                 frame.DroppedItems[i] = droppedItems;
                 SimObjectState[] lootedObjects = ProjectLootedObjects(room, frame.LootedObjects[i]);
@@ -554,7 +643,7 @@ namespace PFE.Systems.Replication
                     Motors = Array.Empty<SimMotorState>(),
                     Projectiles = projectiles,
                     DroppedItems = droppedItems,
-                    RemovedEntityHashes = Array.Empty<ulong>(),
+                    RemovedEntityHashes = removedHashes,
                     LootedObjects = lootedObjects,
                     DoorStates = doorStates,
                 };
@@ -591,6 +680,30 @@ namespace PFE.Systems.Replication
             };
 
             _projectionCount++;
+        }
+
+        /// <summary>
+        /// Record one room's unit hashes so the next projection can name the ones that vanished.
+        /// The buffer is grown and reused: a room's population is stable tick to tick, so this is a
+        /// write loop over an array that already exists, not an allocation.
+        /// </summary>
+        private void RememberUnitHashes(ulong roomKey, SimUnitState[] units, int count)
+        {
+            if (!_previousUnitHashes.TryGetValue(roomKey, out RoomUnitHashes slot))
+            {
+                slot = new RoomUnitHashes();
+                _previousUnitHashes.Add(roomKey, slot);
+            }
+
+            if (slot.Hashes.Length < count)
+            {
+                // Exact size on the first overflow, then double, so a room that grows by one unit
+                // does not reallocate on the next tick.
+                slot.Hashes = new ulong[Math.Max(count, slot.Hashes.Length * 2)];
+            }
+
+            for (int i = 0; i < count; i++) slot.Hashes[i] = units[i].EntityHash;
+            slot.Count = count;
         }
 
         /// <summary>

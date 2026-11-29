@@ -26,6 +26,40 @@ namespace PFE.Net
         /// visible latency beyond what the network already imposed.</summary>
         public const float DefaultWindowSeconds = 1f / 30f;
 
+        /// <summary>
+        /// The easing window every display view uses, in seconds. Defaults to one 30 Hz tick;
+        /// <see cref="Configure"/> widens it when the session's snapshot cadence is slower than that,
+        /// because a window shorter than the interval between samples makes the body arrive at each
+        /// sample early and then stand still — which reads as a 15 Hz stutter on a 144 Hz display,
+        /// i.e. the exact artefact the interpolation exists to remove.
+        ///
+        /// <para><b>Why a pushed static and not a constructor argument.</b> The views are built by
+        /// <c>PfeRemoteBody.TryCreate</c> and <c>PfeRemoteProjectileView</c> from data the session
+        /// owns; threading a cadence through both would add a parameter to every call site for a
+        /// value that is constant for the whole session and set once at bootstrap. The same
+        /// pushed-seam pattern <c>SimLoop.UnitWorld</c> and <c>SimLoop.Role</c> already use.</para>
+        /// </summary>
+        public static float WindowSeconds { get; private set; } = DefaultWindowSeconds;
+
+        /// <summary>Set the easing window from the session's snapshot cadence. A non-positive or
+        /// absurd value falls back to <see cref="DefaultWindowSeconds"/> rather than freezing every
+        /// remote body at its previous sample.</summary>
+        public static void Configure(float windowSeconds)
+        {
+            if (!(windowSeconds > 0.0001f) || windowSeconds > 1f)
+            {
+                WindowSeconds = DefaultWindowSeconds;
+                return;
+            }
+            WindowSeconds = windowSeconds;
+        }
+
+        /// <summary>Restore the default window. Bootstrap/test hook.</summary>
+        public static void ResetWindow()
+        {
+            WindowSeconds = DefaultWindowSeconds;
+        }
+
         /// <summary>Teleport threshold in squared pixels: 128 px. The comparison is strictly
         /// greater, so exactly 128 px still eases and anything larger snaps.</summary>
         public const float SnapDistancePixelsSq = 128f * 128f;

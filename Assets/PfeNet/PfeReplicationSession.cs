@@ -94,6 +94,7 @@ namespace PFE.Net
         private PfeBaselineViewAssembler _baselineView;
         private PfeInteractSink _interactSink;
         private PfeRemoteProjectileDisplay _projectiles;
+        private PfeUnitMirror _unitMirror;
         private SimReplicationHost _host;
         private SimReplicationClient _client;
         private SimLoop _loop;
@@ -102,6 +103,30 @@ namespace PFE.Net
 
         private readonly List<PfeRemoteBody> _bodies = new List<PfeRemoteBody>(4);
         private readonly Dictionary<byte, PfeRemoteBody> _bodyBySlot = new Dictionary<byte, PfeRemoteBody>();
+
+        // ── Interest management ──────────────────────────────────────────────────────────────
+        // The declared interest is a room GRAPH, not a room list: a peer needs its own room plus the
+        // rooms one step away, not every room in the land. The graph is rebuilt only when the world
+        // changes shape (a land rebuild, a room streaming in), because rebuilding it per query would
+        // be O(rooms × doors) on every doorway.
+        private SimRoomInterestGraph _interestGraph;
+        private LandMap _interestGraphMap;
+        private int _interestGraphRooms;
+        private int _interestGraphDoors;
+        private readonly List<ulong> _interestScratch = new List<ulong>(16);
+        private int _interestBuilds;
+        private int _interestRoomsDeclared;
+        private int _interestRetries;
+
+        // ── Local player reconciliation ──────────────────────────────────────────────────────
+        // The client's own player is simulated locally and simulated again on the host. Without a
+        // correction step those two copies part company permanently; these counters say whether the
+        // correction is running and how hard it is working.
+        private int _reconcileSamples;
+        private int _reconcileSmooth;
+        private int _reconcileSnaps;
+        private int _reconcileIgnored;
+        private float _reconcileErrorPixels;
 
         // Each peer's own room declaration (SimReplicationMessageKind.PeerRoomTransition), kept as
         // the room ID string and re-resolved against the live map at every use: a land rebuild
@@ -293,6 +318,17 @@ namespace PFE.Net
 
             _loop = loop;
             _scope = scope;
+
+            // The display views ease between samples over ONE SNAPSHOT INTERVAL, not over one sim
+            // tick. A window shorter than the cadence makes every remote body reach its sample early
+            // and then stand still for the rest of the interval, which reads as a stutter at exactly
+            // the snapshot rate — the artefact interpolation exists to remove. Derived from the
+            // configured cadence so the two cannot drift apart when it is tuned.
+            PfeRemoteInterpolationRules.Configure(
+                loop.Clock != null
+                    ? loop.Clock.SimDt * Mathf.Max(1, _config.TicksPerSnapshot)
+                    : PfeRemoteInterpolationRules.DefaultWindowSeconds);
+
             // Keep the projector: its last snapshot is the only offline-visible readback that says
             // whether the local PLAYER (as opposed to an NPC) reached the wire this tick.
             _projector = projector;
@@ -305,6 +341,19 @@ namespace PFE.Net
             // emits (rounds, throws, mines). Pure reconcile state — the views themselves are built
             // per record inside OnClientBroadcast, never on the host path.
             _projectiles = new PfeRemoteProjectileDisplay();
+
+            if (!_config.IsHost)
+            {
+                // Enemy replication, client side. The registry is the only O(1) source of "the live
+                // units on this machine" that is not a scene walk, and it is exactly the set the
+                // snapshot projector reads — so the mirror and the producer agree about what a live
+                // unit is. A missing registry leaves the mirror inert rather than throwing: a client
+                // that cannot mirror still has a working world, and the overlay says why.
+                UnitViewRegistry unitViews;
+                if (!scope.Container.TryResolve(out unitViews)) unitViews = null;
+                _unitMirror = new PfeUnitMirror(unitViews);
+                _applier.Units = _unitMirror;
+            }
 
             if (_config.IsHost)
             {
@@ -377,6 +426,12 @@ namespace PFE.Net
             EnsureLocalPlayerNetworkIdentity();
             _projectedLocalPlayers = CountProjectedLocalPlayers();
 
+            // The mirror must never adopt this machine's own player: the host projects a copy of it,
+            // and that copy has exactly the hash the local player owns. Cheap enough to re-derive per
+            // tick (a string hash of "player:N") and it has to follow the join accept, which can land
+            // after the first ticks.
+            if (_unitMirror != null) _unitMirror.LocalPlayerHash = PfeRemoteBodyRules.LocalPlayerHash(_localSlot);
+
             if (_config.IsHost)
             {
                 // A peer can be admitted before the host's world build has produced a room. The bind
@@ -417,10 +472,12 @@ namespace PFE.Net
             if (!_client.IsJoined) return;
 
             ulong localHash = CurrentRoomHash();
-            if (localHash != _declaredLocalHash)
+            if (localHash != _declaredLocalHash
+                || (_interestGraph == null && _interestRetries < InterestRetryLimit))
             {
                 _client.UpdateInterest(BuildInterest(localHash));
                 _declaredLocalHash = localHash;
+                if (_interestGraph == null) _interestRetries++;
             }
 
             // The room I stand in is mine alone on this machine — the host simulates my body and
@@ -428,7 +485,12 @@ namespace PFE.Net
             // change) or the host body stays in the first room and our positions diverge.
             PublishLocalRoomTransition();
 
-            if (_tickCount % _config.TicksPerSnapshot != 0) return;
+            // Commands ride their own cadence, deliberately faster than snapshots. The uplink is a
+            // few bytes of held levels and edges; the downlink is every unit, drop and door in three
+            // rooms. Halving the snapshot rate is the single cheapest bandwidth saving available and
+            // costs nothing perceptually (the client interpolates between samples), but halving the
+            // command rate would double input latency — so the two cadences are separate knobs.
+            if (_tickCount % _config.TicksPerCommand != 0) return;
             var player = SinglePlayerSlotContext.Current.GetPlayer(0);
             if (player != null) _client.SendCommands(player.CommandBuffer, _config.CommandWindow);
         }
@@ -963,6 +1025,99 @@ namespace PFE.Net
             }
         }
 
+        /// <summary>
+        /// Client only: correct the local player against the host's copy of it, and mirror its health.
+        ///
+        /// <para><b>Why this exists.</b> A client drives its own player locally so input has no
+        /// round-trip latency, and the host simulates the same body from the commands it receives.
+        /// Those are two copies of one entity. Without a correction step they drift apart
+        /// permanently, and the other player shoots at the host's copy — so "I was behind the wall on
+        /// my screen" is true on one machine and false on the other. This is the correction step:
+        /// <c>SimPlayerReconcileRules</c> decides how hard, this method applies it.</para>
+        ///
+        /// <para><b>Why the record has to come from the local room.</b> <c>SimUnitState.Px/Py</c> are
+        /// positions in the space the projector read them from, and a record from another room is a
+        /// different coordinate frame. Applying one would move the player to a plausible-looking but
+        /// wrong place, which is worse than not correcting at all.</para>
+        ///
+        /// <para><b>Why health is mirrored and position is not.</b> Health has no client prediction
+        /// worth keeping: the host owns every damage event, and a client that predicted its own death
+        /// would either die early or survive a killing blow. Position is the opposite — the whole
+        /// point of local prediction is that the local answer is the responsive one, so it is
+        /// corrected with an error budget rather than replaced.</para>
+        /// </summary>
+        private void ReconcileLocalPlayer(in SimSnapshot snapshot)
+        {
+            if (_config == null || _config.IsHost || _client == null || !_client.IsJoined) return;
+            if (snapshot.Rooms == null || snapshot.Rooms.Length == 0) return;
+
+            PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+            if (player == null) return;
+
+            ulong playerHash = PfeRemoteBodyRules.LocalPlayerHash(_localSlot);
+            ulong localRoomHash = CurrentRoomHash();
+            if (playerHash == 0UL || localRoomHash == 0UL) return;
+
+            SimUnitState record = default;
+            bool found = false;
+            for (int r = 0; r < snapshot.Rooms.Length && !found; r++)
+            {
+                if (snapshot.Rooms[r].RoomHash != localRoomHash) continue;
+                SimUnitState[] units = snapshot.Rooms[r].Units;
+                if (units == null) break;
+
+                for (int u = 0; u < units.Length; u++)
+                {
+                    if (units[u].EntityHash != playerHash) continue;
+                    record = units[u];
+                    found = true;
+                    break;
+                }
+            }
+
+            if (!found) return;
+
+            if (!SimPlayerReconcileRules.CanCorrect(
+                    record.IsDead, record.Generation, player.UnitState.Generation))
+            {
+                return;
+            }
+
+            player.ApplyMirroredVitals(record);
+
+            // The same space the producer reads (UnitController.SyncUnitRecordForProjection:
+            // localPosition -> UnityToPixel), so a round trip through this method is an identity when
+            // the two copies already agree. That property is what makes a wrong correction visible
+            // instead of plausible.
+            Vector2 localPixels = WorldCoordinates.UnityToPixel(player.transform.localPosition);
+            float dt = _loop != null && _loop.Clock != null ? _loop.Clock.SimDt : 1f / 30f;
+            float fraction = SimPlayerReconcileRules.FractionFor(dt);
+
+            SimReconcileCorrection correction = SimPlayerReconcileRules.Evaluate(
+                localPixels.x, localPixels.y, record.Px, record.Py, fraction);
+
+            _reconcileSamples++;
+            _reconcileErrorPixels = correction.ErrorPixels;
+
+            switch (correction.Action)
+            {
+                case SimReconcileAction.Ignore:
+                    _reconcileIgnored++;
+                    return;
+                case SimReconcileAction.None:
+                    return;
+                case SimReconcileAction.Snap:
+                    _reconcileSnaps++;
+                    break;
+                default:
+                    _reconcileSmooth++;
+                    break;
+            }
+
+            player.transform.localPosition =
+                WorldCoordinates.PixelToUnity(new Vector2(correction.Px, correction.Py));
+        }
+
         /// <summary>Destroy exactly the body owned by a peer that stopped, and drop it from BOTH
         /// indexes. A body left in <c>_bodies</c> keeps receiving <c>Drive</c>/<c>ApplyState</c>
         /// calls; a body left in <c>_bodyBySlot</c> blocks any later rejoin with that slot from
@@ -1291,6 +1446,12 @@ namespace PFE.Net
                 BuildBody(PfeRemoteBodyRules.HostSlot, simulated: false);
                 ApplyBodyStates(snapshot);
 
+                // The local player is a predicted body, not a mirrored one: its position stays its
+                // own and is corrected toward host truth, and its health is host truth outright.
+                // Runs inside this scope because it is snapshot-driven state, even though it writes
+                // no guarded surface today.
+                ReconcileLocalPlayer(snapshot);
+
                 // Rounds, thrown objects and mines ride the same room deltas. The room gate inside
                 // is the same hash comparison the body pass uses: positions are host pixels, only
                 // meaningful in the room the record arrived in.
@@ -1350,6 +1511,11 @@ namespace PFE.Net
             // A stopped client has no host to replicate from: every display body would stand still
             // forever. Clearing both indexes lets the next accepted snapshot rebuild it lazily.
             RemoveAllBodies();
+
+            // Enemy mirrors outlive a connection only as frozen statues. Handing the units back to
+            // their own brains makes the world live again for a single player who kept playing after
+            // the host went away, and it is the only state a later rejoin can rebuild from cleanly.
+            if (_unitMirror != null) _unitMirror.Reset();
 
             // The next host we connect to must receive our room again: it never saw the declaration.
             _declaredTransitionRoomId = null;
@@ -1593,23 +1759,175 @@ namespace PFE.Net
                 _projector.ProjectedUnitCount);
         }
 
-        /// <summary>Coarse interest for this build: every room the map knows about is declared, plus
-        /// the local room as the primary. Room-scoped interest management is a pure Sim feature that
-        /// already works; narrowing the declared set is a view-layer tuning decision, not a protocol
-        /// change. A zero local hash means "between rooms" and is legal.</summary>
+        /// <summary>How many graph steps count as "adjacent". One: a peer needs the room it is in and
+        /// the rooms it can step into. Two would pull in every room the player could reach in two
+        /// doorways, which is most of a land and defeats the point.</summary>
+        private const int InterestHops = 1;
+
+        /// <summary>How many ticks the client keeps retrying a graph-backed interest declaration
+        /// before it settles for what it has. 300 ticks is ten seconds at 30 Hz — far longer than the
+        /// world build takes, and short enough that a genuinely roomless scene stops re-sending.</summary>
+        private const int InterestRetryLimit = 300;
+
+        /// <summary>
+        /// The set of rooms this peer needs, as a graph expansion from the room it stands in.
+        ///
+        /// <para><b>Why this is not "every room in the land".</b> That is what it used to be, and it
+        /// meant the per-peer interest filter never filtered anything: every snapshot carried a delta
+        /// for every active room, including all of their units, projectiles, drops and door states.
+        /// The cost is not the filter, it is the bandwidth — a 30-unit room is roughly 4.4 KB of
+        /// records per snapshot, and a land with three active rooms therefore cost about 13 KB per
+        /// snapshot per peer, i.e. 200 KB/s at 15 Hz. Narrowing the declared set to the rooms a peer
+        /// can actually see is the single largest bandwidth win available without touching the wire
+        /// format.</para>
+        ///
+        /// <para><b>Why a zero local hash still declares nothing.</b> Zero means "between rooms" — a
+        /// state the protocol treats as legal. Declaring the whole land for it would undo the
+        /// narrowing exactly when the player is in a doorway; declaring nothing is also wrong,
+        /// because the peer would receive no deltas at all. So the caller keeps its previous
+        /// declaration until the player lands in a room, which is what
+        /// <see cref="PublishLocalRoomTransition"/> and the interest update already do.</para>
+        /// </summary>
         private SimPeerInterest BuildInterest(ulong localHash)
         {
-            var adjacent = new List<ulong>();
-            LandMap map = CurrentMap();
-            if (map != null)
+            SimRoomInterestGraph graph = InterestGraph();
+            _interestScratch.Clear();
+
+            if (graph == null || localHash == 0UL)
             {
-                foreach (RoomInstance room in map.GetAllRooms())
+                return new SimPeerInterest(localHash, null);
+            }
+
+            int declared = graph.ExpandInto(localHash, InterestHops, _interestScratch);
+            if (declared == 0)
+            {
+                // The local room is not in the graph: a prob room (registered outside the land map),
+                // or a room the land lookup has not produced yet. Falling back to the local room
+                // alone keeps the one room the player is actually standing in; declaring nothing
+                // would freeze the peer's whole world.
+                _interestScratch.Add(localHash);
+                declared = 1;
+            }
+
+            _interestRoomsDeclared = declared;
+            return new SimPeerInterest(localHash, _interestScratch);
+        }
+
+        /// <summary>
+        /// The room-adjacency graph for the live land, cached against the map's identity and shape.
+        ///
+        /// <para><b>Where the edges come from.</b> Two sources, deliberately. Authored doors are the
+        /// real connectivity (<c>DoorInstance.targetRoomPosition</c> names the room the door leads
+        /// to), and they are added in BOTH directions because a door is authored on one side of a
+        /// pair. Land-grid neighbours are added on top: a room can also be entered through a land
+        /// edge or a Z-layer transition, neither of which authors a door, and a peer that arrives
+        /// that way must already be receiving the room's deltas or its first frames there are
+        /// empty.</para>
+        ///
+        /// <para><b>Why the cache key is (map, rooms, doors).</b> The same dirty-check the world
+        /// applier uses: a room streaming in changes the room count, a door being carved changes the
+        /// door count, and a land rebuild changes the map instance. Nothing else can change the
+        /// graph, so the steady-state cost is three comparisons.</para>
+        /// </summary>
+        private SimRoomInterestGraph InterestGraph()
+        {
+            LandMap map = CurrentMap();
+            if (map == null) return null;
+
+            int roomCount = 0;
+            int doorCount = 0;
+            foreach (RoomInstance room in map.GetAllRooms())
+            {
+                if (room == null || string.IsNullOrEmpty(room.id)) continue;
+                roomCount++;
+                doorCount += room.doors != null ? room.doors.Count : 0;
+            }
+
+            if (roomCount == 0) return null;
+
+            if (_interestGraph != null
+                && ReferenceEquals(map, _interestGraphMap)
+                && roomCount == _interestGraphRooms
+                && doorCount == _interestGraphDoors)
+            {
+                return _interestGraph;
+            }
+
+            var rooms = new List<RoomInstance>(roomCount);
+            var indexByLandPosition = new Dictionary<Vector3Int, int>(roomCount);
+            foreach (RoomInstance room in map.GetAllRooms())
+            {
+                if (room == null || string.IsNullOrEmpty(room.id)) continue;
+                int index = rooms.Count;
+                rooms.Add(room);
+                // First wins. Two rooms claiming one land position is a broken land, which the world
+                // contract reports; this table must stay total regardless.
+                if (!indexByLandPosition.ContainsKey(room.landPosition))
                 {
-                    if (room == null || string.IsNullOrEmpty(room.id)) continue;
-                    adjacent.Add(SimSnapshotProjectionRules.RoomKey(room.id));
+                    indexByLandPosition.Add(room.landPosition, index);
                 }
             }
-            return new SimPeerInterest(localHash, adjacent);
+
+            var hashes = new ulong[rooms.Count];
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                hashes[i] = SimSnapshotProjectionRules.RoomKey(rooms[i].id);
+            }
+
+            var edgeFrom = new List<int>(doorCount * 2 + rooms.Count * 4);
+            var edgeTo = new List<int>(doorCount * 2 + rooms.Count * 4);
+
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                List<DoorInstance> doors = rooms[i].doors;
+                if (doors != null)
+                {
+                    for (int d = 0; d < doors.Count; d++)
+                    {
+                        DoorInstance door = doors[d];
+                        if (door == null) continue;
+                        int target;
+                        if (!indexByLandPosition.TryGetValue(door.targetRoomPosition, out target)) continue;
+                        AddEdge(edgeFrom, edgeTo, i, target);
+                    }
+                }
+
+                Vector3Int position = rooms[i].landPosition;
+                AddGridEdge(indexByLandPosition, edgeFrom, edgeTo, i, position.x + 1, position.y, position.z);
+                AddGridEdge(indexByLandPosition, edgeFrom, edgeTo, i, position.x - 1, position.y, position.z);
+                AddGridEdge(indexByLandPosition, edgeFrom, edgeTo, i, position.x, position.y + 1, position.z);
+                AddGridEdge(indexByLandPosition, edgeFrom, edgeTo, i, position.x, position.y - 1, position.z);
+            }
+
+            _interestGraph = SimRoomInterestGraph.Build(
+                hashes, edgeFrom.ToArray(), edgeTo.ToArray());
+            _interestGraphMap = map;
+            _interestGraphRooms = roomCount;
+            _interestGraphDoors = doorCount;
+            _interestBuilds++;
+
+            return _interestGraph;
+        }
+
+        /// <summary>Add both directions of one doorway. A door is authored on one side of a pair, so
+        /// a one-way edge would let a peer see into the room it is about to enter but not the room it
+        /// just left — which is exactly the frame the transition lands on.</summary>
+        private static void AddEdge(List<int> from, List<int> to, int a, int b)
+        {
+            if (a == b) return;
+            from.Add(a);
+            to.Add(b);
+            from.Add(b);
+            to.Add(a);
+        }
+
+        private static void AddGridEdge(
+            Dictionary<Vector3Int, int> indexByLandPosition,
+            List<int> from, List<int> to, int source, int x, int y, int z)
+        {
+            int target;
+            if (!indexByLandPosition.TryGetValue(new Vector3Int(x, y, z), out target)) return;
+            AddEdge(from, to, source, target);
         }
 
         private static bool Contains(uint[] values, uint value)
@@ -1625,6 +1943,7 @@ namespace PFE.Net
         {
             if (_loop != null) _loop.Unregister(this);
             RemoveAllBodies();
+            if (_unitMirror != null) _unitMirror.Reset();
             SimInteractCommandLatch.Reset();
             // A client session that dies (return to title, process exit) leaves the process in the
             // single-player default; the next game's GameLifetimeScope re-pushes Host at build, and
@@ -1655,7 +1974,7 @@ namespace PFE.Net
             // Summary rows + three world-contract rows + three projection rows + two transition
             // rows + one projectile row + one row per live body. A fixed box would clip the last
             // body exactly when there are several peers.
-            float height = 286f + 54f + 54f + 60f + 36f + 18f + 36f + 18f + _bodies.Count * 18f;
+            float height = 286f + 54f + 54f + 60f + 36f + 18f + 36f + 18f + 54f + _bodies.Count * 18f;
             GUI.Box(new Rect(8f, 8f, 460f, height), GUIContent.none);
             GUILayout.BeginArea(new Rect(18f, 14f, 440f, height - 14f));
             GUILayout.Label("<b>PFE replication</b>  ·  protocol v" +
@@ -1677,7 +1996,8 @@ namespace PFE.Net
                 "  rebinds=" + _roomRebinds + "  bootAct=" + _bootRoomActivations);
             GUILayout.Label("projUnits=" + (_projector != null ? _projector.ProjectedUnitCount : 0) +
                 "  projPlayers=" + (_projector != null ? _projector.ProjectedPlayerUnitCount : 0) +
-                "  localProj=" + _projectedLocalPlayers + "  roomSkip=" + _skippedForeignRooms);
+                "  localProj=" + _projectedLocalPlayers + "  roomSkip=" + _skippedForeignRooms +
+                "  projRemoved=" + (_projector != null ? _projector.RemovedUnitCount : 0));
             // Zero in every projection counter is not a diagnosis. These six readbacks separate
             // "producer never ticked", "producer cached a null streaming manager", "no active room",
             // "no unit carried an id" and "units could not be attributed to a room".
@@ -1755,6 +2075,35 @@ namespace PFE.Net
                 GUILayout.Label("doorStates applied=" + _applier.AppliedDoorStates +
                     "  noPresenter=" + _applier.SkippedDoorNoPresenter +
                     "  unknownObject=" + _applier.SkippedUnknownObject);
+                // The enemy-replication readbacks. `mirroring` climbing to the room's population is
+                // the whole feature working; `noUnit` staying high means the host reports hashes this
+                // machine never spawned (a world or content divergence, not packet loss); `stale` and
+                // `deadReg` are the guards turning away out-of-order records and are expected to move
+                // under lossy delivery. `rebuilds` climbing in a quiet room means units are churning.
+                if (_unitMirror != null)
+                {
+                    GUILayout.Label("units applied=" + _unitMirror.Applied +
+                        "  mirroring=" + _unitMirror.MirroringCount +
+                        "  noUnit=" + _unitMirror.SkippedNoUnit +
+                        "  stale=" + _unitMirror.SkippedStale +
+                        "  deadReg=" + _unitMirror.SkippedDeadRegression +
+                        "  self=" + _unitMirror.SkippedLocalPlayer +
+                        "  hidden=" + _unitMirror.Hidden +
+                        "  removed=" + _unitMirror.Removed +
+                        "  remUnknown=" + _unitMirror.RemovedUnknown +
+                        "  rebuilds=" + _unitMirror.IndexRebuilds);
+                }
+                // The local-player correction. `samples` must climb every snapshot the player is in
+                // the room the host put it in; `snaps` should be ~0 in steady play and 1 per room
+                // transition; `err` is the distance the correction is working on.
+                GUILayout.Label("reconcile samples=" + _reconcileSamples +
+                    "  smooth=" + _reconcileSmooth +
+                    "  snaps=" + _reconcileSnaps +
+                    "  ignored=" + _reconcileIgnored +
+                    "  err=" + _reconcileErrorPixels.ToString("F1") + "px");
+                GUILayout.Label("interest rooms=" + _interestRoomsDeclared +
+                    "  builds=" + _interestBuilds +
+                    "  retries=" + _interestRetries);
                 GUILayout.Label("rejects env=" + _client.RejectedEnvelopeCount +
                     "  snap=" + _client.RejectedSnapshotCount +
                     "  join=" + _client.LastJoinRejectReason);

@@ -272,6 +272,12 @@ namespace PFE.Entities.Enemies
         /// </summary>
         private void RegisterSimDrive()
         {
+            // A mirrored brain is unregistered by design — see SetReplicatedMirror. Checking the flag
+            // here as well is what closes the one real race: the network layer can reach a unit
+            // between the spawner's AddComponent and its Initialize, so the flag may already be set
+            // by the time this registers.
+            if (_replicatedMirror) return;
+
             UnitDriveLanes drives = _simLoop.UnitDrives;
             if (drives != null)
             {
@@ -296,6 +302,41 @@ namespace PFE.Entities.Enemies
                 _simLoop.Unregister(this);
             }
         }
+
+        /// <summary>
+        /// True when this brain is not the authority for its unit: a client's copy of a host-spawned
+        /// NPC. See <see cref="SetReplicatedMirror"/>.
+        /// </summary>
+        [PFE.Core.LocalOnly(Note = "A client-side execution mode; never replicated")]
+        private bool _replicatedMirror;
+
+        /// <summary>
+        /// Stop (or resume) being the authority for this unit's behaviour.
+        ///
+        /// <para><b>Why this unregisters instead of early-returning.</b> Nine brain subclasses
+        /// override <see cref="SimTick"/>, and a subclass that overrides without calling
+        /// <c>base</c> would sail straight past a flag check inside the base method. The drive lane
+        /// is the one seam every brain — base or override — must pass through to be called at all, so
+        /// leaving it is a gate that cannot be bypassed. The base method still returns early as a
+        /// second line of defence and as documentation for anyone reading a subclass.</para>
+        ///
+        /// <para><b>Why resuming is possible.</b> A peer that leaves a session, or a process that
+        /// later becomes the host of its own game, must get its brains back. The flag is the only
+        /// state this holds, so the transition is symmetric and idempotent.</para>
+        /// </summary>
+        public void SetReplicatedMirror(bool mirrored)
+        {
+            if (_replicatedMirror == mirrored) return;
+            _replicatedMirror = mirrored;
+
+            if (_simLoop == null) return;
+            if (mirrored) UnregisterSimDrive();
+            else RegisterSimDrive();
+        }
+
+        /// <summary>Whether this brain is currently mirroring host state. See
+        /// <see cref="SetReplicatedMirror"/>.</summary>
+        public bool IsReplicatedMirror => _replicatedMirror;
 
         /// <summary>
         /// Called by <see cref="EnemyController"/> as soon as its <see cref="PFE.Data.Definitions.UnitDefinition"/>
@@ -749,6 +790,33 @@ namespace PFE.Entities.Enemies
                 // sequence is three separate rows — `die`, then `death` while airborne, then `fall` once
                 // the body lands. Returning without a draw freezes the corpse on whatever walking frame
                 // it died on, which is the visible half of "the zombie has no animation".
+                UpdateAnimation();
+                return;
+            }
+
+            // ── Client mirror: this brain is not the authority for its unit ───────────────────────
+            //
+            // A client spawns the same NPCs the host does (same seed, same deterministic ids) and so
+            // gets the same brains. Without this gate each brain runs a second, independent AI from a
+            // shared starting point, and every fact the AI writes — position, target, attack cadence,
+            // death — diverges from the host's within a second. The client's copy is a mirror: its
+            // transform, health and pose are written from the snapshot, so the decision half must not
+            // run.
+            //
+            // The shape deliberately matches the `EnemyActivity.IsFrozen` branch below — the DRAWING
+            // half still runs, because the animator's frame cursor is local (the host replicates the
+            // state id, not the frame) and a mirror that stopped animating would look like a freeze.
+            // UpdatePerception is skipped with the rest of the decision half: a mirrored unit must
+            // not acquire a target it can never act on, or its alarm/sharing calls would fire a
+            // second time on the client. TickWeapons is skipped too — the host owns the trigger, and
+            // a client that also fired would duplicate every shot.
+            //
+            // This return is the SECOND line of defence. The first is SetReplicatedMirror, which
+            // unregisters the brain from the drive lane, so a subclass that overrides SimTick
+            // without calling base never runs at all. A guard that a subclass can bypass by
+            // overriding is not a guard; the lane registration is the one that cannot be.
+            if (_replicatedMirror)
+            {
                 UpdateAnimation();
                 return;
             }

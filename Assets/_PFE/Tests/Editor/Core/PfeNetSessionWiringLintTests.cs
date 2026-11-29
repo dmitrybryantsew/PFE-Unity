@@ -45,6 +45,7 @@ namespace PFE.Tests.Editor.Core
         private const string ProjectileRulesFile = "PfeRemoteProjectileRules.cs";
         private const string ProjectileViewFile = "PfeRemoteProjectileView.cs";
         private const string ProjectileDisplayFile = "PfeRemoteProjectileDisplay.cs";
+        private const string MirrorFile = "PfeUnitMirror.cs";
 
         private const string CoreBridgeFile = "PfeNetLaunchData.cs";
         private const string MenuManagerFile = "MainMenuManager.cs";
@@ -58,6 +59,7 @@ namespace PFE.Tests.Editor.Core
             WorldBroadcastFile,
             WeaponCatalogFile, WeaponViewFile,
             ProjectileRulesFile, ProjectileViewFile, ProjectileDisplayFile,
+            MirrorFile,
         };
 
         private static string Root => SourceLint.ProjectRoot();
@@ -1279,8 +1281,10 @@ namespace PFE.Tests.Editor.Core
             AssertContains(gui,
                 "\"  projSkippedNoRoom=\" + (_projector != null ? _projector.UnattributedProjectileCount : 0)",
                 "skippedNoRoom>0 names the attribution seam: a round no active room claimed.");
-            AssertContains(gui, "286f + 54f + 54f + 60f + 36f + 18f + 36f + 18f",
-                "One more row needs its own height term or the last body row is clipped off.");
+            AssertContains(gui, "286f + 54f + 54f + 60f + 36f + 18f + 36f + 18f + 54f",
+                "One more row needs its own height term or the last body row is clipped off. The " +
+                "trailing + 54f is the three Phase-8 rows (units / reconcile / interest); pinning " +
+                "only the prefix let a dropped row height pass.");
         }
 
         // ── Play-test #7 bug 3: the client's room transition evicted the host's room ───────
@@ -1600,6 +1604,218 @@ namespace PFE.Tests.Editor.Core
             AssertContains(gui, "\"  noDef=\" + _projectiles.UnresolvedDefinitions",
                 "noDef>0 is the content-set divergence readback: the wire named a weapon this " +
                 "build does not have.");
+        }
+
+        // ── Phase 8: enemy replication, client reconciliation, interest narrowing ──────────
+        //
+        // Everything in this block is a WIRING fact, not an implementation detail: each one, if
+        // missing, leaves a fully compiled feature that does nothing at runtime. The offline wall
+        // cannot load PfeUnitMirror (it needs UnitController and RoomInstance), so a stripped-source
+        // lint is the only guard that can fail before a two-process play-test.
+
+        private static string UnitControllerFile =>
+            Path.Combine(Root, "Assets", "_PFE", "Entities", "Units", "UnitController.cs");
+
+        private static string EnemyBrainFile =>
+            Path.Combine(Root, "Assets", "_PFE", "Entities", "Enemies", "Core", "EnemyBrain.cs");
+
+        [Test]
+        public void EnemyMirrorIsConstructedOnlyForClientsAndHandedToTheApplier()
+        {
+            string session = ReadAdapter(SessionFile);
+            AssertContains(session, "_unitMirror = new PfeUnitMirror(unitViews);",
+                "The mirror must exist, built from the same UnitViewRegistry the projector reads: " +
+                "that is what makes the producer and the consumer agree on what a live unit is.");
+            AssertContains(session, "_applier.Units = _unitMirror;",
+                "Without this one assignment the applier has a null sink, ApplyUnits returns " +
+                "immediately, and every enemy record is decoded and thrown away exactly as before " +
+                "— a 0-error build with the whole feature dead.");
+
+            // Host-only: a host must NOT mirror. If it did, the host would overwrite its own
+            // authoritative simulation with its own projection and stop being authoritative.
+            string init = SourceLint.MethodBody(session,
+                "private void EnsureInitialized()");
+            int clientGuard = init.IndexOf("if (!_config.IsHost)", StringComparison.Ordinal);
+            int construction = init.IndexOf("_unitMirror = new PfeUnitMirror", StringComparison.Ordinal);
+            Assert.That(clientGuard, Is.GreaterThanOrEqualTo(0), "The client-only guard is missing.");
+            Assert.That(construction, Is.GreaterThan(clientGuard),
+                "The mirror must be constructed inside the `!IsHost` branch, never for a host.");
+        }
+
+        [Test]
+        public void TheApplierFeedsTheUnitSinkBeforeTheTileJournal()
+        {
+            string applier = ReadAdapter(ApplierFile);
+            AssertContains(applier, "sink.ApplyRoomUnits(rooms[r]);",
+                "One sink call per room present on the wire is the whole contract.");
+            AssertContains(applier, "sink.EndSnapshot();",
+                "The end-of-snapshot pass is where a unit the host stopped reporting is retired; " +
+                "without it a despawned enemy is never noticed.");
+
+            string apply = SourceLint.MethodBody(applier, "public void Apply(in SimSnapshot snapshot)");
+            int units = apply.IndexOf("ApplyUnits(snapshot.Rooms);", StringComparison.Ordinal);
+            int journal = apply.IndexOf("SimTileMutation[] journal = snapshot.TileMutations;",
+                StringComparison.Ordinal);
+            Assert.That(units, Is.GreaterThanOrEqualTo(0), "The unit pass has no caller.");
+            Assert.That(journal, Is.GreaterThan(units),
+                "Units are applied against the geometry the host already saw, before this " +
+                "snapshot's own tile mutations land — the reverse order places a unit against " +
+                "walls that do not exist yet on this machine.");
+
+            // The `Units` seam must be a settable property, not a constructor parameter: the
+            // session builds the applier before it resolves the registry.
+            AssertContains(applier, "public ISimUnitStateSink Units { get; set; }",
+                "A constructor-only seam cannot be wired from the session's init order.");
+        }
+
+        [Test]
+        public void MirrorModeStopsSimulationOnTheUnitAndOnTheBrain()
+        {
+            string unit = ReadSource(UnitControllerFile);
+            string brain = ReadSource(EnemyBrainFile);
+
+            AssertContains(unit, "_hasTilePhysics || SimDriven || _replicatedMirror",
+                "FixedUpdate must not integrate a mirrored body: a second integrator would fight " +
+                "the host's record and the two part company within a second.");
+            AssertContains(SourceLint.MethodBody(unit, "private void FixedUpdate()"),
+                "if (_hasTilePhysics || SimDriven || _replicatedMirror)",
+                "Pin the gate inside the method, not just somewhere in the file.");
+            AssertContains(SourceLint.MethodBody(unit, "public void SimTick(int tickIndex)"),
+                "if (_replicatedMirror)",
+                "The sim-clock step must be gated too; FixedUpdate alone leaves SimLoop driving it.");
+            AssertContains(unit, "if (_replicatedMirror) return;",
+                "TakeDamage must refuse locally: a mirrored unit that also takes local damage " +
+                "flickers its health bar every frame the client's own hit test disagrees.");
+            AssertContains(unit, "if (_replicatedMirror) return false;",
+                "ApplyDamage must refuse and report 'not applied' — returning true would let the " +
+                "caller believe a hit landed on a body the host owns.");
+            AssertContains(unit, "IsAuthoritativeForDeath => !_replicatedMirror;",
+                "A mirrored death must not run the authoritative death path on the client: that " +
+                "path awards XP, drops loot and runs the death script, so a client that ran it " +
+                "would drop a second copy of every kill's loot.");
+
+            AssertContains(brain, "if (_replicatedMirror) return;",
+                "RegisterSimDrive must refuse a mirrored brain. The lane unregistration is the " +
+                "gate a SimTick override cannot bypass; this check closes the spawn race where the " +
+                "flag is set between AddComponent and Initialize.");
+            AssertContains(SourceLint.MethodBody(brain, "public virtual void SimTick(int tickIndex)"),
+                "if (_replicatedMirror)",
+                "Second line of defence: a subclass that overrides SimTick without calling base " +
+                "still cannot tick, but the base must stay honest for the ones that do.");
+            AssertContains(brain, "public void SetReplicatedMirror(bool mirrored)",
+                "The mirror has no way to enter mirror mode without this entry point.");
+        }
+
+        [Test]
+        public void TheMirrorExcludesTheLocalPlayerAndConsumesTheDespawnSet()
+        {
+            string mirror = ReadAdapter(MirrorFile);
+            AssertContains(mirror, "public ulong LocalPlayerHash { get; set; }",
+                "The host projects a copy of the client's own player, so the mirror needs the " +
+                "exclusion as data.");
+            AssertContains(mirror, "if (hash == localPlayer)",
+                "The record filter must skip the local player's own hash.");
+            AssertContains(mirror, "if (pair.Key == LocalPlayerHash) continue;",
+                "The absence pass must skip it too: its record is never added to `_seen`, so " +
+                "without this line the player is hidden after the absence threshold.");
+            AssertContains(mirror, "if (unit.EntityId.Hash == LocalPlayerHash) continue;",
+                "The index rebuild must skip it as well — it is the third resolver of the same " +
+                "question and the only one that can resurrect the entry.");
+
+            AssertContains(mirror, "ApplyRemovals(room);",
+                "The explicit despawn set must be consumed, or a destroyed enemy stays on screen " +
+                "for the whole absence window.");
+            int removals = mirror.IndexOf("ApplyRemovals(room);", StringComparison.Ordinal);
+            int records = mirror.IndexOf("SimUnitState[] units = room.Units;", StringComparison.Ordinal);
+            Assert.That(records, Is.GreaterThan(removals),
+                "Removals run first: a unit named as removed and also carried as a record is a " +
+                "producer bug, and letting the record win is the safer answer.");
+
+            string session = ReadAdapter(SessionFile);
+            AssertContains(session, "_unitMirror.LocalPlayerHash = PfeRemoteBodyRules.LocalPlayerHash(_localSlot);",
+                "The exclusion is per-tick, not once: the peer's slot is not known until the join " +
+                "accept lands, and a stale zero excludes nothing.");
+            AssertContains(session, "ReconcileLocalPlayer(snapshot);",
+                "The local player is corrected, not mirrored; without this call the client's body " +
+                "drifts from host truth forever and the other player shoots at a ghost.");
+            AssertContains(session, "_unitMirror.Reset();",
+                "Teardown must return every mirrored unit to simulation, or a process that later " +
+                "hosts its own game inherits frozen NPCs.");
+        }
+
+        [Test]
+        public void ProjectorEmitsTheDespawnSetFromTheWorldWideHashSet()
+        {
+            string projector = ReadProjector();
+            AssertContains(projector, "RemovedEntityHashes = removedHashes,",
+                "The field was encoded on the wire and never populated; without this the despawn " +
+                "half of the spawn/despawn pair does not exist.");
+            AssertContains(projector, "_worldUnitHashes.Clear();",
+                "The per-tick world set is what stops a doorway walk from being reported as a " +
+                "despawn-plus-spawn: a unit that changed room is absent from the old room's set " +
+                "but present here.");
+            AssertContains(projector, "if (removedHash == 0UL || _worldUnitHashes.Contains(removedHash)) continue;",
+                "Pin the exclusion expression: dropping the world-set check blinks every avatar " +
+                "that walks through a door.");
+            AssertContains(projector, "if (roomSetChanged) _previousUnitHashes.Clear();",
+                "A room-set change re-baselines every peer, so the previous hashes describe a " +
+                "lifetime the client is about to discard.");
+        }
+
+        [Test]
+        public void OverlayReportsTheMirrorReconcileAndInterestReadbacks()
+        {
+            string raw = SourceLint.StripCommentsKeepStrings(
+                File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
+            string gui = SourceLint.MethodBody(raw, "private void OnGUI()");
+
+            AssertContains(gui, "\"units applied=\" + _unitMirror.Applied",
+                "mirroring climbing to the room's population is the feature working; without this " +
+                "row a silent mirror is indistinguishable from no mirror.");
+            AssertContains(gui, "\"  noUnit=\" + _unitMirror.SkippedNoUnit",
+                "noUnit>0 means the host reports hashes this machine never spawned — a world or " +
+                "content divergence, not packet loss.");
+            AssertContains(gui, "\"  removed=\" + _unitMirror.Removed",
+                "The immediate-despawn counter must be visible next to the absence counter, or a " +
+                "broken producer reads as 'nothing despawned'.");
+            AssertContains(gui, "\"  remUnknown=\" + _unitMirror.RemovedUnknown",
+                "remUnknown>0 names the world mismatch from the other direction.");
+            AssertContains(gui, "\"reconcile samples=\" + _reconcileSamples",
+                "samples must climb every snapshot the player is in the host's room; a flat zero " +
+                "means the correction never ran.");
+            AssertContains(gui, "\"  snaps=\" + _reconcileSnaps",
+                "snaps should be ~0 in steady play and 1 per room transition; a climbing count is " +
+                "a real teleport, not a tuning choice.");
+            AssertContains(gui, "\"interest rooms=\" + _interestRoomsDeclared",
+                "The declared interest set size is the only readback that proves the narrowing " +
+                "happened; without it 'bandwidth is unchanged' is unfalsifiable.");
+            AssertContains(gui, "\"  builds=\" + _interestBuilds",
+                "builds climbing in a quiet room means the graph is being rebuilt per tick.");
+            AssertContains(gui, "\"  projRemoved=\" + (_projector != null ? _projector.RemovedUnitCount : 0)",
+                "The producer's despawn count must sit next to the client's, so a despawn that " +
+                "never left the host is distinguishable from one that never arrived.");
+        }
+
+        [Test]
+        public void SnapshotCadenceDrivesTheInterpolationWindow()
+        {
+            string session = ReadAdapter(SessionFile);
+            AssertContains(session, "PfeRemoteInterpolationRules.Configure(",
+                "The easing window must be derived from the configured snapshot cadence. A window " +
+                "shorter than the cadence makes every remote body reach its sample early and then " +
+                "stand still for the rest of the interval — a stutter at exactly the wire rate.");
+
+            string init = SourceLint.MethodBody(session,
+                "private void EnsureInitialized()");
+            AssertContains(init, "loop.Clock.SimDt * Mathf.Max(1, _config.TicksPerSnapshot)",
+                "Pin the expression, not the identifier: a bare `Configure(...)` with a constant " +
+                "would satisfy an identifier pin and reintroduce the stutter.");
+
+            string rules = ReadAdapter(InterpolationRulesFile);
+            AssertContains(rules, "public static void Configure(float windowSeconds)",
+                "The setter must exist and be static — the views read the static window.");
+            AssertContains(rules, "public static float WindowSeconds { get; private set; }",
+                "A settable property would let a view change the window mid-session.");
         }
     }
 }

@@ -30,7 +30,23 @@ namespace PFE.Net
         public ulong ClientNonce = 0UL;
         public int CommandWindow = 8;
         public int ChunkSize = 1024;
-        public int TicksPerSnapshot = 1;
+
+        /// <summary>
+        /// How many simulation ticks one snapshot covers. Two (15 Hz at the 30 Hz clock) is the
+        /// default: the downlink is the expensive direction — every unit, drop and door state in
+        /// every room a peer can see — and the client interpolates between samples, so the second
+        /// sample buys nothing a viewer can see. One remains legal for a debugging session that wants
+        /// the wire to carry every tick.
+        /// </summary>
+        public int TicksPerSnapshot = 2;
+
+        /// <summary>
+        /// How many simulation ticks one command batch covers. Deliberately separate from
+        /// <see cref="TicksPerSnapshot"/> and deliberately one: the uplink is a handful of bytes of
+        /// held levels and edges, and input latency is the one thing a peer feels directly. Coupling
+        /// the two would make every bandwidth saving a responsiveness regression.
+        /// </summary>
+        public int TicksPerCommand = 1;
 
         public bool IsHost => Role == PfeNetRole.Host;
     }
@@ -54,10 +70,12 @@ namespace PFE.Net
         public const string WindowArg = "-pfe-net-window";
         public const string ChunkArg = "-pfe-net-chunk";
         public const string CadenceArg = "-pfe-net-tick-every";
+        public const string CommandCadenceArg = "-pfe-net-command-every";
 
         private static readonly string[] Known = new string[]
         {
             HostArg, ClientArg, AddressArg, PortArg, NonceArg, WindowArg, ChunkArg, CadenceArg,
+            CommandCadenceArg,
         };
 
         private static readonly string[] Flags = new string[] { HostArg, ClientArg };
@@ -117,6 +135,12 @@ namespace PFE.Net
                     int cadence;
                     if (!TryInt(value, out cadence) || cadence < 1 || cadence > 30) return false;
                     config.TicksPerSnapshot = cadence;
+                }
+                else if (arg == CommandCadenceArg)
+                {
+                    int cadence;
+                    if (!TryInt(value, out cadence) || cadence < 1 || cadence > 30) return false;
+                    config.TicksPerCommand = cadence;
                 }
                 else
                 {

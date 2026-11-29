@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using PFE.Sim.Replication;
 using PFE.Sim.State;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map;
@@ -141,6 +142,13 @@ namespace PFE.Net
         /// every peer in the room.</summary>
         public int AppliedDoorStates { get; private set; }
 
+        /// <summary>
+        /// The consumer of the unit half of each room delta — the enemy mirror on a client, or null
+        /// on a machine that does not mirror units (the host, a fixture). Optional so the applier
+        /// keeps its Phase-4 shape for callers that only care about geometry.
+        /// </summary>
+        public ISimUnitStateSink Units { get; set; }
+
         /// <summary>How many door-state records named an object with no live door presenter (visuals
         /// not built here). Counted, never guessed — the next room rebuild picks the state up from
         /// the record, exactly like the looted flag.</summary>
@@ -253,6 +261,7 @@ namespace PFE.Net
             ApplyDroppedItems(snapshot.Rooms);
             ApplyLootedObjects(snapshot.Rooms);
             ApplyDoorStates(snapshot.Rooms);
+            ApplyUnits(snapshot.Rooms);
 
             SimTileMutation[] journal = snapshot.TileMutations;
             if (journal == null || journal.Length == 0) return;
@@ -597,6 +606,37 @@ namespace PFE.Net
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Hand every room's authoritative unit set to the unit sink, then let it reconcile what the
+        /// snapshot did not report.
+        ///
+        /// <para><b>Why the sink is called per room and reconciled once.</b> A room delta's
+        /// <c>Units</c> array is a full replace for that room, so each call is independent and
+        /// idempotent. Absence, on the other hand, is a fact about the snapshot as a whole — a unit
+        /// missing from a room the snapshot <i>did</i> carry — and cannot be decided inside a per-room
+        /// call without the sink guessing at the other rooms. Hence
+        /// <see cref="ISimUnitStateSink.EndSnapshot"/>.</para>
+        ///
+        /// <para><b>Why this runs before the tile journal.</b> A unit standing on a tile that this
+        /// snapshot also destroys must be placed against the geometry the host saw. Applying the
+        /// journal first would let a unit land inside a wall for one frame, and the collider push-out
+        /// that followed would read as a teleport.</para>
+        /// </summary>
+        private void ApplyUnits(SimRoomDelta[] rooms)
+        {
+            ISimUnitStateSink sink = Units;
+            if (sink == null) return;
+
+            if (rooms != null)
+            {
+                for (int r = 0; r < rooms.Length; r++) sink.ApplyRoomUnits(rooms[r]);
+            }
+
+            // Called even with no rooms: that is how the sink learns "this snapshot told me nothing",
+            // which it must not confuse with "every room is empty".
+            sink.EndSnapshot();
         }
     }
 }
