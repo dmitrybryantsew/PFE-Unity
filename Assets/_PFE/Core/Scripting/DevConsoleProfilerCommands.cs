@@ -1,11 +1,13 @@
+using System.Collections.Generic;
 using System.Text;
 
 namespace PFE.Core.Scripting
 {
     /// <summary>
     /// Debug commands exposed to the Lua console as the global <c>prof</c> table:
-    /// <c>prof:Dump("camp")</c>, <c>prof:Reset()</c>, <c>prof:Status()</c>. The console verbs
-    /// <c>prof</c> / <c>profile</c> are sugar over the same methods.
+    /// <c>prof:Dump("camp")</c>, <c>prof:Reset()</c>, <c>prof:Status()</c>,
+    /// <c>prof:Tickables()</c>. The console verbs <c>prof</c> / <c>profile</c> are sugar over the
+    /// same methods.
     ///
     /// <para><b>Why this exists.</b> <see cref="PFE.Core.Profiling.PfeProfiler"/> already collects
     /// regions, but the only thing that ever dumped it was
@@ -139,6 +141,125 @@ namespace PFE.Core.Scripting
         }
 
         /// <summary>
+        /// The per-tickable breakdown: which registered <c>ISimTickable</c> type is eating the tick.
+        ///
+        /// <para><b>Why the region table is not enough.</b> <c>sim.tick</c> is ONE region wrapping the
+        /// dispatch loop over every tickable, so its SELF time is "inside one of ~90 of them" and
+        /// cannot say which. A room holding ~100 enemy <c>UnitController</c>s is exactly the case where
+        /// that residual is the whole answer — the regions in the prop layer are proportional to
+        /// props x units, but the per-unit cost is inside a tickable whose name the region table never
+        /// prints. <see cref="PFE.Core.Profiling.TickableCostTable"/> already measures this by type
+        /// name; this verb is what makes it reachable from the console (until now only the
+        /// <c>col on clock</c> overlay and the frame-series recorder read it).</para>
+        ///
+        /// <para><b>Totals are cumulative since the table was enabled, and this verb resets after
+        /// printing</b> so two consecutive calls describe two windows rather than one growing one.
+        /// The first call usually only turns the table on — the Stopwatches cannot recover the past —
+        /// so it says so instead of printing an empty table that reads as "the tick is free".</para>
+        /// </summary>
+        public string Tickables()
+        {
+            if (_simLoop == null)
+            {
+                return "[prof] SimLoop not resolved yet — no tickables to report.";
+            }
+
+            PFE.Core.Profiling.TickableCostTable table = _simLoop.TickableCosts;
+            bool wasOff = !table.Enabled;
+            if (wasOff)
+            {
+                table.Enabled = true;
+            }
+
+            if (table.Calls == 0)
+            {
+                return "[prof] No tickable samples yet. " +
+                       (wasOff ? "The table was OFF and is now ON — " : string.Empty) +
+                       "Let the game run a second, then run 'prof tickables' again.";
+            }
+
+            var sb = new StringBuilder("[prof] tickables by cost (cumulative since last reset)");
+            sb.Append($"  calls={table.Calls}");
+            sb.Append($" total={table.TotalMs:0.0} ms");
+            sb.Append($" lastTick={_simLoop.LastTickMs:0.00} ms");
+            sb.Append($" lastFrame={_simLoop.LastFrameTickMs:0.00} ms");
+            if (table.InvalidatedSinceReset)
+            {
+                sb.Append("  !! tickables registered mid-window — totals cover only the settled tail");
+            }
+
+            List<PFE.Core.Profiling.TickableCostTable.Entry> rows = table.Snapshot();
+            sb.AppendLine();
+            sb.AppendLine("  type                                 inst   calls   total ms   avg ms   max ms");
+
+            int shown = 0;
+            double perTickMs = 0.0;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                // Every row's avg is per DISPATCH, so summing the avgs is the per-tick total whatever
+                // the call counts are — which matters because they differ (see the note below).
+                perTickMs += rows[i].AverageMs;
+            }
+
+            for (int i = 0; i < rows.Count && shown < 15; i++)
+            {
+                PFE.Core.Profiling.TickableCostTable.Entry e = rows[i];
+                sb.Append("  ").Append(e.Name.PadRight(36))
+                  .Append(e.Instances.ToString().PadLeft(5))
+                  .Append(e.Calls.ToString().PadLeft(8))
+                  .Append(e.TotalMs.ToString("0.0").PadLeft(11))
+                  .Append(e.AverageMs.ToString("0.000").PadLeft(9))
+                  .Append(e.MaxMs.ToString("0.000").PadLeft(9))
+                  .AppendLine();
+                shown++;
+            }
+
+            if (rows.Count > shown)
+            {
+                sb.AppendLine($"  … {rows.Count - shown} more type(s)");
+            }
+
+            // The verdict, because the table does not answer "is this a problem" on its own: the
+            // numbers are per dispatch and the reader has to know that the sim runs at a fixed rate
+            // to judge them. One line, so a screenshot is self-explanatory.
+            double budgetMs = 1000.0 / System.Math.Max(1, _simLoop.Clock.TicksPerSecond);
+            double share = 100.0 * perTickMs / budgetMs;
+            sb.Append($"  per tick {perTickMs:0.00} ms of a {budgetMs:0.0} ms budget ({share:0}%)");
+            if (share >= 100.0)
+            {
+                sb.Append("  <- OVER BUDGET: ticks are being dropped at this rate");
+            }
+            else if (share >= 70.0)
+            {
+                sb.Append("  <- most of the tick is sim; the top row is the one to open");
+            }
+
+            sb.AppendLine();
+            sb.Append("  avg ms is ONE instance per tick: '27 units are slow' and 'one unit is slow' " +
+                      "print the same total but differ here.");
+
+            // Unequal call counts are not noise: only the ViewAligned bucket dispatches while the
+            // interface is open, so a row with more calls than another was ticking during the pause.
+            // Saying so turns a puzzling table into a statement about the sample.
+            int maxCalls = 0;
+            int minCalls = int.MaxValue;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (rows[i].Calls > maxCalls) maxCalls = rows[i].Calls;
+                if (rows[i].Calls < minCalls) minCalls = rows[i].Calls;
+            }
+            if (rows.Count > 1 && maxCalls != minCalls)
+            {
+                sb.AppendLine();
+                sb.Append($"  note: calls range {minCalls}..{maxCalls} — only ViewAligned tickables run " +
+                          "while the interface is open, so the sample covers both paused and unpaused ticks.");
+            }
+
+            table.Reset();
+            return sb.ToString();
+        }
+
+        /// <summary>
         /// The readout that says whether the simulation clock is saturated. <c>ticksThisFrame</c>
         /// equal to <c>SimClock.MaxCatchupTicks</c> (5) on a slow frame means the frame time is
         /// 5 x (cost of one tick) — i.e. the cost is inside a tick, and <c>sim.tick.*</c> in the
@@ -153,7 +274,8 @@ namespace PFE.Core.Scripting
             AppendSimCounts(sb);
             AppendPropCounts(sb);
 
-            sb.Append("  |  'prof reset' at the room's door, stand a few seconds, 'prof dump camp'");
+            sb.Append("  |  'prof reset' at the room's door, stand a few seconds, 'prof dump camp'; " +
+                      "'prof tickables' ranks the ISimTickable types inside sim.tick");
             return sb.ToString();
         }
 
@@ -225,14 +347,30 @@ namespace PFE.Core.Scripting
         void AppendPropCounts(StringBuilder sb)
         {
             PFE.Systems.Map.RoomInstance room = _landMap != null ? _landMap.currentRoom : null;
-            PFE.Systems.Map.RoomObjectPhysicsLayer layer =
-                room != null ? room.ExistingObjectPhysicsLayer : null;
 
+            // Not "0": no room and an empty room are different answers, and printing a zero for
+            // both is how a missing room reads as a fast one.
+            if (room == null)
+            {
+                sb.Append(" props=<no room>");
+                return;
+            }
+
+            // The room's canvas and unit count, beside the prop counts and for the same reason:
+            // every region in the prop layer costs (units x shelf candidates x substeps), so a
+            // capture taken in a 200x100 mod room holding ~100 units is not comparable to one taken
+            // in an authored 48x25 room holding 6 — and without these two numbers a dump cannot say
+            // which it was. `unit.*` regions are per unit per step, so units is the other half.
+            sb.Append($" room={room.width}x{room.height}");
+            sb.Append($" units={(room.units != null ? room.units.Count : 0)}");
+
+            // Read through ExistingObjectPhysicsLayer, not ObjectPhysicsLayer: the latter allocates
+            // on first touch, and a status readout must not create the thing it is measuring. A room
+            // that has no layer yet therefore reports its size and units but no prop counts.
+            PFE.Systems.Map.RoomObjectPhysicsLayer layer = room.ExistingObjectPhysicsLayer;
             if (layer == null)
             {
-                // Not "0": no room and an empty room are different answers, and printing a zero for
-                // both is how a missing room reads as a fast one.
-                sb.Append(" props=<no room>");
+                sb.Append(" props=<no layer>");
                 return;
             }
 

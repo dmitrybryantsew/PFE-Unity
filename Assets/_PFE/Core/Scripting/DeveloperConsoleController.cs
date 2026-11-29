@@ -22,6 +22,10 @@ namespace PFE.Core.Scripting
         private string _inputBuffer = string.Empty;
         private Vector2 _scrollPos;
 
+        // Command recall. The walk itself lives in CommandRecallCursor (no Unity, fixture-pinned);
+        // this view only feeds it keys and the buffer.
+        private readonly CommandRecallCursor _recall = new CommandRecallCursor();
+
         // Tracks the history length so the log can follow new output (see OnGUI).
         private int _lastHistoryCount = -1;
 
@@ -118,6 +122,10 @@ namespace PFE.Core.Scripting
                 if (_service != null)
                 {
                     _service.IsOpen = !_service.IsOpen;
+
+                    // Opening or closing ends any half-finished walk: the recalled text stays in the
+                    // buffer, but the cursor must not resume from the middle of the list later.
+                    _recall.Reset();
                 }
             }
         }
@@ -320,34 +328,89 @@ namespace PFE.Core.Scripting
             GUILayout.Space(RowGap);
             GUILayout.BeginHorizontal();
             GUILayout.Label(">", GUILayout.Width(15));
+
+            // Arrow-key recall is handled BEFORE the text field is drawn, and the event is consumed.
+            // The field would otherwise take Up/Down for caret movement, so the recalled line would
+            // arrive with the caret parked where the old one ended — and the key would never reach
+            // the walk. Consuming it is what makes Up mean "recall" instead of "move the cursor".
+            HandleRecallKeys();
+
             GUI.SetNextControlName("ConsoleInputField");
-            _inputBuffer = GUILayout.TextField(_inputBuffer);
+            string typed = GUILayout.TextField(_inputBuffer);
+            if (_recall.WasEdited(typed))
+            {
+                // The user edited a recalled line. Leave the walk but keep the edit: the next Up then
+                // starts again from the newest command rather than from a line that no longer exists.
+                _recall.Reset();
+            }
+            _inputBuffer = typed;
 
             Event e = Event.current;
             if (e.isKey && e.keyCode == KeyCode.Return && GUI.GetNameOfFocusedControl() == "ConsoleInputField")
             {
-                if (!string.IsNullOrWhiteSpace(_inputBuffer))
-                {
-                    SyncDependencies();
-                    _service.ExecuteInput(_inputBuffer);
-                    _inputBuffer = string.Empty;
-                }
+                SubmitInput();
             }
 
             if (GUILayout.Button("Submit", GUILayout.Width(70)))
             {
-                if (!string.IsNullOrWhiteSpace(_inputBuffer))
-                {
-                    SyncDependencies();
-                    _service.ExecuteInput(_inputBuffer);
-                    _inputBuffer = string.Empty;
-                }
+                SubmitInput();
             }
 
             GUILayout.EndHorizontal();
             GUILayout.EndArea();
 
             GUI.FocusControl("ConsoleInputField");
+        }
+
+        // ── Command recall ───────────────────────────────────────────────────
+        //
+        // The list lives on the SERVICE, not here: this MonoBehaviour can be destroyed and rebuilt
+        // (a duplicate is destroyed in Awake, and the runtime instance is created lazily), while the
+        // service outlives it. Recall that vanished when the view flickered would be worse than none.
+
+        /// <summary>
+        /// Up/Down walk <see cref="DeveloperConsoleService.CommandHistory"/>, gated on the input field
+        /// actually having focus so the keys are not stolen from the game while the console is open.
+        /// </summary>
+        private void HandleRecallKeys()
+        {
+            Event e = Event.current;
+            if (e == null || e.type != EventType.KeyDown) return;
+            if (GUI.GetNameOfFocusedControl() != "ConsoleInputField") return;
+
+            if (e.keyCode == KeyCode.UpArrow)
+            {
+                string recalled = _recall.Older(HistoryOfService(), _inputBuffer);
+                if (recalled != null) _inputBuffer = recalled;
+                e.Use();
+            }
+            else if (e.keyCode == KeyCode.DownArrow)
+            {
+                string recalled = _recall.Newer(HistoryOfService());
+                if (recalled != null) _inputBuffer = recalled;
+                e.Use();
+            }
+        }
+
+        private System.Collections.Generic.IReadOnlyList<string> HistoryOfService()
+        {
+            return _service != null ? _service.CommandHistory : null;
+        }
+
+        /// <summary>
+        /// Run whatever is in the buffer, if anything, and leave recall mode. Both the Return key and
+        /// the Submit button go through here so they cannot drift — they used to duplicate this block.
+        /// </summary>
+        private void SubmitInput()
+        {
+            if (string.IsNullOrWhiteSpace(_inputBuffer)) return;
+
+            string line = _inputBuffer;
+            _inputBuffer = string.Empty;
+            _recall.Reset();
+
+            SyncDependencies();
+            _service.ExecuteInput(line);
         }
 
         // ── Quick-action grid ────────────────────────────────────────────────

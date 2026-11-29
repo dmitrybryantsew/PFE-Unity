@@ -230,5 +230,173 @@ namespace PFE.Tests.Scripting
             _engine.ExecuteString("return pfe.toggle_fog()");
             Assert.That(_fogDisabled, Is.True);
         }
+
+        // ── Command recall (the Up/Down list) ────────────────────────────────────
+        //
+        // The view half of recall is IMGUI (arrow keys in DeveloperConsoleController) and cannot be
+        // reached from a fixture; the DATA half can, and it is where the two non-obvious rules live:
+        // consecutive duplicates collapse, and the list is capped. `CommandHistory` had no reader at
+        // all before recall, so nothing would have noticed it growing for the life of the process.
+
+        [Test]
+        public void CommandHistory_RecordsEachSubmittedLineInOrder()
+        {
+            _console.ExecuteInput("help");
+            _console.ExecuteInput("fog off");
+
+            Assert.That(_console.CommandHistory, Is.EqualTo(new[] { "help", "fog off" }));
+        }
+
+        [Test]
+        public void CommandHistory_IsNotTheLog()
+        {
+            _console.ExecuteInput("return 2 + 2");
+
+            // The log interleaves the echo and the reply; recall must hold only what was typed.
+            Assert.That(_console.History.Count, Is.GreaterThan(_console.CommandHistory.Count));
+            Assert.That(_console.CommandHistory, Is.EqualTo(new[] { "return 2 + 2" }));
+        }
+
+        [Test]
+        public void CommandHistory_CollapsesConsecutiveDuplicates()
+        {
+            _console.ExecuteInput("help");
+            _console.ExecuteInput("help");
+            _console.ExecuteInput("fog");
+            _console.ExecuteInput("help");
+
+            Assert.That(_console.CommandHistory, Is.EqualTo(new[] { "help", "fog", "help" }),
+                "Up must reach the command BEFORE a repeated one in a single press — that is the " +
+                "whole reason the duplicate is dropped");
+        }
+
+        [Test]
+        public void CommandHistory_KeepsOnlyTheLastHundredLines()
+        {
+            // 100 is MaxHistory, shared with the log. Pinned deliberately: raising one cap for the
+            // log silently raises the other, and this is the assertion that says so.
+            for (int i = 0; i < 130; i++)
+            {
+                _console.ExecuteInput($"return {i}");
+            }
+
+            Assert.That(_console.CommandHistory.Count, Is.EqualTo(100));
+            Assert.That(_console.CommandHistory[0], Is.EqualTo("return 30"),
+                "the oldest lines are trimmed from the front, so recall walks the most recent 100");
+            Assert.That(_console.CommandHistory[99], Is.EqualTo("return 129"));
+        }
+
+        [Test]
+        public void ClearHistory_ClearsTheLogButKeepsRecall()
+        {
+            _console.ExecuteInput("help");
+            _console.ExecuteInput("clear");
+
+            Assert.That(_console.History, Is.Empty, "'clear' is 'wipe the screen'");
+            Assert.That(_console.CommandHistory, Is.EqualTo(new[] { "help", "clear" }),
+                "a shell that forgot its recall on `cls` would make Up do nothing right after the " +
+                "moment the last command is most wanted");
+        }
+    }
+
+    /// <summary>
+    /// The Up/Down walk itself. Split from the console fixture because it needs no service, no Lua
+    /// engine and no scene — which is the point: the four rules that are easy to get wrong (draft
+    /// stash, draft restore, stop-don't-wrap, leave-on-edit) are all reachable from here.
+    /// </summary>
+    [TestFixture]
+    public sealed class CommandRecallCursorTests
+    {
+        private static readonly string[] History = { "first", "second", "third" };
+
+        [Test]
+        public void Older_ReturnsTheNewestCommandFirst()
+        {
+            var cursor = new CommandRecallCursor();
+
+            Assert.That(cursor.Older(History, "draft"), Is.EqualTo("third"));
+            Assert.That(cursor.Older(History, "third"), Is.EqualTo("second"));
+            Assert.That(cursor.Older(History, "second"), Is.EqualTo("first"));
+            Assert.That(cursor.IsWalking, Is.True);
+        }
+
+        [Test]
+        public void Older_StashesTheDraftAndNewerRestoresIt()
+        {
+            var cursor = new CommandRecallCursor();
+
+            // One Up lands on the NEWEST entry, so a Down from there is already "back to the draft".
+            // Walk two steps in first, or this asserts nothing about walking down the list.
+            cursor.Older(History, "prof du");
+            Assert.That(cursor.Older(History, "third"), Is.EqualTo("second"));
+
+            Assert.That(cursor.Newer(History), Is.EqualTo("third"));
+
+            // Past the newest is the draft, not a repeat of the newest — otherwise Down, Down
+            // silently re-submits the last command.
+            Assert.That(cursor.Newer(History), Is.EqualTo("prof du"));
+            Assert.That(cursor.IsWalking, Is.False, "walking past the newest ends the walk");
+        }
+
+        [Test]
+        public void Older_AtTheOldestEntryStopsInsteadOfWrapping()
+        {
+            var cursor = new CommandRecallCursor();
+            cursor.Older(History, "");
+            cursor.Older(History, "");
+            Assert.That(cursor.Older(History, ""), Is.EqualTo("first"));
+
+            Assert.That(cursor.Older(History, ""), Is.Null,
+                "a wrap here is indistinguishable from 'Up skipped the whole list'");
+            Assert.That(cursor.Older(History, ""), Is.Null, "and it keeps stopping");
+        }
+
+        [Test]
+        public void Newer_WithoutWalkingDoesNothing()
+        {
+            var cursor = new CommandRecallCursor();
+
+            Assert.That(cursor.Newer(History), Is.Null,
+                "Down in a fresh buffer must not recall anything");
+            Assert.That(cursor.IsWalking, Is.False);
+        }
+
+        [Test]
+        public void Older_WithEmptyHistoryDoesNothing()
+        {
+            var cursor = new CommandRecallCursor();
+
+            Assert.That(cursor.Older(new string[0], "draft"), Is.Null);
+            Assert.That(cursor.Older(null, "draft"), Is.Null);
+            Assert.That(cursor.IsWalking, Is.False);
+        }
+
+        [Test]
+        public void WasEdited_TellsTheUsersTypingFromTheRecallItself()
+        {
+            var cursor = new CommandRecallCursor();
+            string recalled = cursor.Older(History, "");
+
+            // The text field handing back exactly what recall put in is not an edit.
+            Assert.That(cursor.WasEdited(recalled), Is.False);
+
+            // One character added is.
+            Assert.That(cursor.WasEdited(recalled + "x"), Is.True);
+        }
+
+        [Test]
+        public void Reset_EndsTheWalkAndForgetsTheDraft()
+        {
+            var cursor = new CommandRecallCursor();
+            cursor.Older(History, "draft");
+            cursor.Reset();
+
+            Assert.That(cursor.IsWalking, Is.False);
+            Assert.That(cursor.Older(History, "new draft"), Is.EqualTo("third"),
+                "a fresh walk stashes the CURRENT buffer, not the stale draft");
+
+            Assert.That(cursor.Newer(History), Is.EqualTo("new draft"),
+                "and Down restores that buffer, not the one from before the reset");
+        }
     }
 }

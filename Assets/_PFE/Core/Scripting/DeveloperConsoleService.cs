@@ -52,6 +52,17 @@ namespace PFE.Core.Scripting
         }
 
         public IReadOnlyList<string> History => _history;
+
+        /// <summary>
+        /// The lines to walk with Up/Down in the console. Not the log: <c>History</c> carries command
+        /// echoes and replies interleaved, which is useless for recall.
+        ///
+        /// <para><b>Consecutive duplicates collapse, and the list is capped.</b> The only reader is
+        /// arrow-key recall, and a session in which <c>prof dump</c> is run five times in a row must
+        /// not need five presses to reach the command before it. The cap is the same
+        /// <see cref="MaxHistory"/> as the log: before this, the list grew for the life of the process
+        /// because nothing read it and nothing trimmed it.</para>
+        /// </summary>
         public IReadOnlyList<string> CommandHistory => _commandHistory;
 
         public DeveloperConsoleService(ILuaEngine luaEngine = null, LandMap landMap = null)
@@ -62,7 +73,7 @@ namespace PFE.Core.Scripting
 
             AppendLog("=== PFE Developer Console ===");
             AppendLog("Type 'help' for commands, or run any Lua code (e.g. 'return 2+2', 'pfe.reveal_map()').");
-            AppendLog("Press ~ or F1 to toggle console.");
+            AppendLog("Press ~ or F1 to toggle console. Up/Down walk the command history.");
         }
 
         public void SetDependencies(
@@ -167,7 +178,7 @@ namespace PFE.Core.Scripting
 
             string trimmed = input.Trim();
             AppendLog($"> {trimmed}");
-            _commandHistory.Add(trimmed);
+            RecordCommand(trimmed);
 
             string lower = trimmed.ToLowerInvariant();
 
@@ -181,6 +192,7 @@ namespace PFE.Core.Scripting
                               "  fog on          - Enable room fog of war\n" +
                               "  clear / cls     - Clear console log\n" +
                               "  help / ?        - Show this help\n" +
+                              "  Up / Down       - Walk the command history (Up then Enter repeats the last command)\n" +
                               "  -- player --\n" +
                               "  editor          - Open LittlePip Character/Loadout Editor (F2)\n" +
                               "  heal <n>        - Heal the player by n\n" +
@@ -221,6 +233,8 @@ namespace PFE.Core.Scripting
                               "  prof            - Status: enabled, region count, ticksThisFrame/max\n" +
                               "  prof reset      - Drop all regions. Run at the door of the room you are measuring\n" +
                               "  prof dump [tag] - Write the region report to the console and to a file\n" +
+                              "  prof tickables  - Rank the ISimTickable types inside sim.tick (the region table\n" +
+                              "                    cannot: sim.tick's self time is 'inside one of ~90 of them')\n" +
                               "  prof on / off   - Turn region collection on/off\n" +
                               "  -- rpg (is the modifier engine actually running?) --\n" +
                               "  rpg             - Engine health + a verdict naming the broken link if any\n" +
@@ -712,11 +726,15 @@ namespace PFE.Core.Scripting
                 case "info":
                     return _profilerCommands.Status();
 
+                case "tickables":
+                case "ticks":
+                    return _profilerCommands.Tickables();
+
                 default:
                     // A parse failure is an error, not a fallback: silently treating `prof dmp` as
                     // status would report "enabled, 0 regions" and read as a healthy measurement run.
                     return $"Unknown profiler subject '{parts[1]}'. Use: prof | prof dump [tag] | " +
-                           "prof reset | prof on | prof off";
+                           "prof reset | prof on | prof off | prof tickables";
             }
         }
 
@@ -1255,7 +1273,35 @@ namespace PFE.Core.Scripting
 
         public void ClearHistory()
         {
+            // The log only. `clear` is "wipe the screen", not "forget what I typed": a shell that
+            // dropped its recall list on `cls` would make Up do nothing right after the moment you
+            // most want the last command back.
             _history.Clear();
+        }
+
+        /// <summary>
+        /// Remember one submitted line for Up/Down recall.
+        ///
+        /// <para>Consecutive duplicates are collapsed and the list is trimmed from the front, so
+        /// recall walks the last <see cref="MaxHistory"/> <i>distinct-in-a-row</i> lines. The compare
+        /// is ordinal: the console routes on the lowercased text, but recall must give back exactly
+        /// what was typed, because that is what gets re-executed.</para>
+        /// </summary>
+        private void RecordCommand(string trimmed)
+        {
+            if (string.IsNullOrEmpty(trimmed)) return;
+
+            if (_commandHistory.Count > 0 &&
+                string.Equals(_commandHistory[_commandHistory.Count - 1], trimmed, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _commandHistory.Add(trimmed);
+            if (_commandHistory.Count > MaxHistory)
+            {
+                _commandHistory.RemoveAt(0);
+            }
         }
 
         public void AppendLog(string message)
