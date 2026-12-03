@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using PFE.Core;
+using PFE.Core.Scripting;
 using PFE.Entities.Units;
 using PFE.Entities.Weapons;
 using PFE.Sim.Content;
@@ -246,6 +247,9 @@ namespace PFE.Systems.Replication
         private int _lastUnitCount;
         private int _lastPlayerUnitCount;
         private int _lastUnattributedUnitCount;
+        private ulong _lastUnattributedUnitHash;
+        private int _lastUnattributedUnitSlot;
+        private int _lastUnattributedUnitRoomKey;
         private int _lastUninternedDefinitionCount;
         private int _lastDroppedItemCount;
         private int _lastUnidentifiedDroppedItemCount;
@@ -315,6 +319,22 @@ namespace PFE.Systems.Replication
         public int IdentifiedUnitCount => _unitScratch.Count;
 
         /// <summary>
+        /// How many sim records the shared world held on the last projection. <b>Not a unit count:</b>
+        /// a motored unit holds a controller slot and a motor slot, so this runs at roughly twice the
+        /// number of units and comparing it to <see cref="IdentifiedUnitCount"/> is meaningless —
+        /// <c>worldSlots=16 id=8</c> is the normal state, not "half the units unstamped", and reading
+        /// it as a fault has already sent one review after a stamping bug that did not exist.
+        ///
+        /// <para>The question it can still answer is "is the shared world holding my units at all",
+        /// i.e. <c>worldSlots=0</c> beside <c>live=7</c> — the units' records live in a private
+        /// fallback, so no counter ever saw them (play-test #9: five NPCs absent from the array, not
+        /// skipped by it). The stamping question belongs to
+        /// <see cref="SyncedUnitCount"/>/<see cref="SkippedUnitCount"/>, where <c>live = sync +
+        /// noId</c>.</para>
+        /// </summary>
+        public int WorldSlotCount => _unitWorld != null ? _unitWorld.LiveCount : 0;
+
+        /// <summary>
         /// The producer's reliable tile stream, exposed so Phase 4's ack can reach
         /// <c>SimTileJournal.Acknowledge</c>. A host that only held the snapshot could acknowledge its
         /// own bytes but could never trim this journal, which would then grow for the whole session.
@@ -350,6 +370,17 @@ namespace PFE.Systems.Replication
         public int ProjectedUnitCount => _lastUnitCount;
 
         /// <summary>
+        /// How many live views the last sync pass could stamp, and how many it had to skip because
+        /// they carry no entity id. <c>live=7 id=2</c> on the panel is the projection half of this;
+        /// <c>sync=2 noId=5</c> is the half that names the cause — five units that exist in the scene
+        /// and can never appear on any peer.
+        /// </summary>
+        public int SyncedUnitCount => _recordSync != null ? _recordSync.LastSyncedCount : 0;
+
+        /// <summary>See <see cref="SyncedUnitCount"/>.</summary>
+        public int SkippedUnitCount => _recordSync != null ? _recordSync.LastSkippedCount : 0;
+
+        /// <summary>
         /// How many of the projected units are player-driven (<c>ControllerSlot &gt;= 0</c>). The
         /// readback for the one projection path that is <b>not</b> verified offline: the player's
         /// transform is not parented to a room root, so its projected position space is the first thing
@@ -363,6 +394,58 @@ namespace PFE.Systems.Replication
         /// silently: a unit that leaves the snapshot disappears on the client with no error.
         /// </summary>
         public int UnattributedUnitCount => _lastUnattributedUnitCount;
+
+        /// <summary>The identity of the first unit the last projection could not attribute, or 0 when
+        /// every unit found a room. A count alone cannot answer "is the missing one the peer body?",
+        /// and that question is the whole of "the host never syncs my player back to me": a unit with
+        /// an id but no room key is dropped from the snapshot, so the peer never receives its own
+        /// record, so its reconciliation has nothing to sample and the two copies drift with no
+        /// correction anywhere. The hash and slot name which unit it is.</summary>
+        public ulong UnattributedUnitHash => _lastUnattributedUnitHash;
+
+        /// <summary>The <c>ControllerSlot</c> of that unit — <b>-1 for a non-player</b>, so this field
+        /// alone says whether the missing unit is a player body.</summary>
+        public int UnattributedUnitSlot => _lastUnattributedUnitSlot;
+
+        /// <summary>The room key that unit carried (0 = it had no room at all).</summary>
+        public int UnattributedUnitRoomKey => _lastUnattributedUnitRoomKey;
+
+        /// <summary>
+        /// Finds the first scratch unit whose room key matched no active room this tick and records
+        /// its identity. Runs only when the count is non-zero, so a healthy projection pays one
+        /// integer test.
+        /// </summary>
+        private void DescribeFirstUnattributedUnit()
+        {
+            _lastUnattributedUnitHash = 0UL;
+            _lastUnattributedUnitSlot = 0;
+            _lastUnattributedUnitRoomKey = 0;
+
+            if (_lastUnattributedUnitCount <= 0) return;
+
+            for (int u = 0; u < _unitScratch.Count; u++)
+            {
+                ProjectedUnit candidate = _unitScratch[u];
+                bool matched = false;
+
+                for (int i = 0; i < _rooms.Count; i++)
+                {
+                    if (_rooms[i] == null) continue;
+                    if (candidate.RoomKey != SimSnapshotProjectionRules.RoomKey(_rooms[i].id)) continue;
+                    matched = true;
+                    break;
+                }
+
+                if (matched) continue;
+
+                _lastUnattributedUnitHash = candidate.State.EntityHash;
+                _lastUnattributedUnitSlot = candidate.State.ControllerSlot;
+                _lastUnattributedUnitRoomKey = candidate.RoomKey == 0UL
+                    ? 0
+                    : candidate.RoomKey.GetHashCode();
+                return;
+            }
+        }
 
         /// <summary>
         /// How many unit hashes the last projection named in
@@ -490,7 +573,13 @@ namespace PFE.Systems.Replication
             for (int u = 0; u < _unitScratch.Count; u++)
             {
                 ulong hash = _unitScratch[u].State.EntityHash;
-                if (hash != 0UL) _worldUnitHashes.Add(hash);
+                if (hash == 0UL) continue;
+                _worldUnitHashes.Add(hash);
+
+                // The host's half of the forensics comparison: these are the ids it puts on the
+                // wire. NoteProjectedUnit ignores a non-host, so a client that ran a projector
+                // cannot poison its own `local` set and make the identity diff look healthy.
+                NetForensics.NoteProjectedUnit(hash);
             }
 
             // A room-set change bumps the world revision and re-baselines every peer, so the previous
@@ -658,6 +747,7 @@ namespace PFE.Systems.Replication
             _lastUnitCount = projectedUnits;
             _lastPlayerUnitCount = projectedPlayers;
             _lastUnattributedUnitCount = _unitScratch.Count - projectedUnits;
+            DescribeFirstUnattributedUnit();
             _lastUninternedDefinitionCount = uninterned;
             _lastDroppedItemCount = projectedDroppedItems;
             _lastLootedObjectCount = projectedLootedObjects;

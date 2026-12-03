@@ -173,11 +173,61 @@ namespace PFE.Systems.Physics
             }
         }
 
+        /// <summary>
+        /// True when a client's mirror owns this motor's unit: the host's record says where the body
+        /// is and which way it faces, so this motor must not integrate a second copy of either.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why the unit's own mirror flag was not enough.</b> <c>UnitController</c> already
+        /// stands its step down for a mirror — <c>FixedUpdate</c> and <c>SimTick</c> both return
+        /// early — but both of those return <i>before</i> the flag is even read when the unit has a
+        /// motor, because a motored unit is owned by the motor and not by the unit's step. So the
+        /// mirror flag reached the unit, the unit deferred to the motor, and the motor knew nothing
+        /// about it. The motor is a THIRD driver, beside the unit's step and the brain's AI, and it
+        /// was the only one still running on a client.</para>
+        ///
+        /// <para><b>What it costs when it runs.</b> Step 8 writes
+        /// <c>scale.x = Mathf.Abs(scale.x) * facingDirection</c> on every step with no gate at all,
+        /// so it rewrites the facing that <c>ApplyMirroredState</c> just set from the snapshot. The
+        /// host says left, the motor says right, the next snapshot says left: the sprite flips twice
+        /// per snapshot interval and the reported symptom is "client NPCs flicker left and right
+        /// repeatedly". It also calls <c>SyncUnityPosition</c>, which writes the position the mirror
+        /// just wrote.</para>
+        ///
+        /// <para><b>Why unregister as well as gate.</b> Exactly the shape <c>EnemyBrain</c> uses:
+        /// leaving the drive lane is the one seam every driver must pass through to be called at
+        /// all, and the check inside <see cref="StepMotor"/> is the second line of defence that
+        /// survives a re-enable. <c>OnEnable</c> re-registers across a pooling or room-streaming
+        /// cycle, so without that second check a mirrored unit that was hidden and shown again would
+        /// quietly come back to life — the same hole, one hide/show later.</para>
+        /// </remarks>
+        [PFE.Core.LocalOnly(Note = "A client-side execution mode; never replicated")]
+        private bool replicatedMirror;
+
+        /// <summary>Whether a client mirror owns this motor. See <see cref="SetReplicatedMirror"/>.</summary>
+        public bool IsReplicatedMirror => replicatedMirror;
+
+        /// <summary>
+        /// Stop (or resume) being the authority for this unit's movement and facing. Idempotent and
+        /// symmetric, so the transition can be made from either side any number of times.
+        /// </summary>
+        public void SetReplicatedMirror(bool mirrored)
+        {
+            if (replicatedMirror == mirrored) return;
+            replicatedMirror = mirrored;
+
+            if (!simAttached || simLoop == null) return;
+            if (mirrored) UnregisterSimDrive();
+            else RegisterSimDrive();
+        }
+
         private void OnEnable()
         {
             // Re-register across a disable/enable cycle (pooling, room streaming) so the motor does
-            // not silently stop ticking. Register is idempotent.
-            if (simAttached && simLoop != null)
+            // not silently stop ticking. Register is idempotent. A MIRRORED motor is the exception:
+            // re-registering it would undo SetReplicatedMirror on the next hide/show round trip, and
+            // room streaming hides units routinely.
+            if (simAttached && simLoop != null && !replicatedMirror)
             {
                 RegisterSimDrive();
             }
@@ -1139,6 +1189,13 @@ namespace PFE.Systems.Physics
         /// </summary>
         private void StepMotor()
         {
+            // A mirrored motor's whole step is the snapshot. This is the gate that cannot be
+            // bypassed: both drivers (FixedUpdate and SimTick) come through here, and OnEnable
+            // re-registers a motor that SetReplicatedMirror removed. Leaving it out is the reported
+            // "client NPCs flicker left and right repeatedly" — step 8 below rewrites the facing the
+            // mirror just wrote, twice per snapshot. See SetReplicatedMirror.
+            if (replicatedMirror) return;
+
             // The motor's whole step, both drivers. Its children are motor.moveCollision (the tile
             // collision walk) and unit.propSweep (the prop-impact sweep at the bottom); the self time
             // is the movement maths, water, boundary and ladder bookkeeping.

@@ -1,10 +1,18 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
+using PFE.Core.Scripting;
 using PFE.Entities.Enemies;
 using PFE.Entities.Units;
 using PFE.Sim.Replication;
 using PFE.Sim.State;
 using PFE.Systems.Map;
 using UnityEngine;
+
+// An alias, not `using PFE.Core.Ids;`. UnityEngine ships its own `EntityId`, so importing the
+// namespace makes every bare `EntityId` in this file an ambiguous reference (CS0104). Nothing
+// offline catches that: this file belongs to Assembly-CSharp, which the verify wall neither
+// compiles nor references — `dotnet build Assembly-CSharp.csproj` is the only type-check that sees
+// it. Naming the one type this file needs keeps the ambiguity impossible rather than unlikely.
+using EntityId = PFE.Core.Ids.EntityId;
 
 namespace PFE.Net
 {
@@ -48,7 +56,26 @@ namespace PFE.Net
         private sealed class Entry
         {
             public UnitController Unit;
+
+            /// <summary>The id's own debug string (<c>player:0</c>, <c>room:type:003</c>), so a
+            /// forensics sample says what the hash means instead of only what it is.</summary>
+            public string Label;
             public EnemyBrain Brain;
+
+            /// <summary>
+            /// The unit's motor, cached for the same reason as <see cref="Brain"/>: it is the third
+            /// writer of this unit's transform, and it has to be told to stand down.
+            /// </summary>
+            public PFE.Systems.Physics.TilePhysicsController Motor;
+
+            /// <summary>
+            /// The facing sign this mirror wrote on the previous accepted record, or 0 before the
+            /// first one. Compared against the sign found at the next apply: a difference means
+            /// something else wrote the root scale in between. See
+            /// <see cref="FacingContested"/>.
+            /// </summary>
+            public int LastFacing;
+
             public int AbsentSnapshots;
             public bool Hidden;
             public bool Mirroring;
@@ -73,6 +100,12 @@ namespace PFE.Net
         /// <summary>Marks entries seen by the current rebuild so the prune can tell a unit that left
         /// the world from one that is merely hidden.</summary>
         private int _rebuildStamp;
+
+        /// <summary>The <c>NetForensics.Generation</c> whose key set this mirror has already handed
+        /// over, or -1. The local key set only changes at a rebuild, so it is noted in bulk once per
+        /// generation instead of per unit per snapshot — and re-noted when the recorder is cleared,
+        /// which is what stops a dump taken after "start recording" from claiming <c>local=0</c>.</summary>
+        private int _notedGeneration = -1;
 
         public PfeUnitMirror(UnitViewRegistry views)
         {
@@ -100,8 +133,57 @@ namespace PFE.Net
         /// the host projects its copy of the local player, and that copy must not be mirrored.</summary>
         public int SkippedLocalPlayer { get; private set; }
 
-        /// <summary>Units hidden because the host stopped reporting them.</summary>
+        /// <summary>
+        /// Records naming a <b>peer's</b> player. Expected to be non-zero on every client: the host
+        /// projects its own player, and that record belongs to the per-peer body channel
+        /// (<c>PfeRemoteBody.ApplyState</c>, which filters on the body's own hash), not to the unit
+        /// mirror.
+        ///
+        /// <para><b>Why this is its own counter and not a <c>noUnit</c>.</b> The play-test dump read
+        /// <c>noUnit=1872</c> in 65 seconds — one host player record per snapshot, counted as a unit this
+        /// machine had never built. That number is the single loudest thing on the panel and it says
+        /// "the two machines have separate instances", which was false: the record was being consumed
+        /// correctly by the body channel the whole time. A healthy session must not print it.</para>
+        /// </summary>
+        public int SkippedRemotePlayer { get; private set; }
+
+        /// <summary>
+        /// How many times a unit was hidden — <b>cumulative</b>, one per unit per hide, so it never
+        /// goes down. Beside <see cref="MirroringCount"/> it means "units that came and went", which is
+        /// what room churn looks like; it does NOT mean "units invisible right now".
+        /// </summary>
         public int Hidden { get; private set; }
+
+        /// <summary>
+        /// How many mirrored units are hidden <b>at this instant</b>.
+        ///
+        /// <para><b>Why this is not <see cref="Hidden"/>, and why the distinction is load-bearing.</b>
+        /// `hides` only ever climbs, so a client that streamed through three rooms ends the session
+        /// with a large number while showing everything it should. A report reading that as a current
+        /// count concludes "the client has hidden the enemies" and goes hunting a stuck visibility
+        /// flag — which is exactly the wrong diagnosis that a play-test already produced. The count
+        /// that answers "why can I not see the enemies" is the live one, and it has to be a separate
+        /// number because the two answer different questions.</para>
+        ///
+        /// <para>Walked rather than maintained: two sites set <c>entry.Hidden</c> and two clear it,
+        /// and a maintained counter that misses one clear is a number that drifts from the truth with
+        /// nothing to notice it. The index holds one entry per unit in view (tens, not thousands) and
+        /// the walk allocates nothing, so the cost is invisible next to the IMGUI pass that reads
+        /// it.</para>
+        /// </summary>
+        public int HiddenNow
+        {
+            get
+            {
+                int hidden = 0;
+                foreach (KeyValuePair<ulong, Entry> pair in _byHash)
+                {
+                    if (pair.Value.Hidden) hidden++;
+                }
+
+                return hidden;
+            }
+        }
 
         /// <summary>Units hidden because the host named them in <c>RemovedEntityHashes</c> — the
         /// immediate despawn path, as opposed to the absence threshold.</summary>
@@ -118,6 +200,25 @@ namespace PFE.Net
         /// <summary>Units currently in mirror mode.</summary>
         public int MirroringCount { get; private set; }
 
+        /// <summary>
+        /// Motors this mirror has stopped. A mirrored unit's motor is a third driver beside the
+        /// unit's own step and its brain, and it was the only one still running on a client: step 8
+        /// rewrites <c>localScale.x</c> on every step with no gate, so it undid the facing the
+        /// snapshot had just set and the sprite flipped twice per snapshot interval. Zero here with
+        /// <see cref="MirroringCount"/> above zero means the motor never stood down.
+        /// </summary>
+        public int MotorStopped { get; private set; }
+
+        /// <summary>
+        /// Applies where the facing found on arrival was not the facing this mirror wrote last time.
+        /// <b>This is the counter that separates the two diagnoses the symptom cannot.</b> A non-zero
+        /// value means something on THIS machine rewrote the root scale between two snapshots — a
+        /// local writer, not the wire — and the host's records are the innocent party. A zero value
+        /// with a visibly flipping sprite means the host itself is oscillating the facing, which is a
+        /// producer fault instead. Both look identical on screen, which is why the number exists.
+        /// </summary>
+        public int FacingContested { get; private set; }
+
         /// <summary>How many times the hash index was rebuilt. A number that keeps climbing in a
         /// quiet room means units are churning (a room streaming in and out), not that the mirror is
         /// broken.</summary>
@@ -125,6 +226,18 @@ namespace PFE.Net
 
         /// <summary>Number of units in the index.</summary>
         public int KnownUnitCount => _byHash.Count;
+
+        /// <summary>
+        /// Whether this mirror was handed the live-view registry. FALSE is a hard fault, not a quiet
+        /// one: <see cref="RebuildIndex"/> has nothing to walk, so every host record is unresolvable
+        /// and no NPC can ever be mirrored. The overlay prints <c>views=-1</c> for it, which is a
+        /// different diagnosis from <c>noUnit</c> climbing with a healthy registry (that one is an
+        /// identity or world mismatch).
+        /// </summary>
+        public bool HasViewRegistry => _views != null;
+
+        /// <summary>How many live units the registry holds, or -1 when there is no registry at all.</summary>
+        public int ViewCount => _views != null ? _views.Count : -1;
 
         /// <summary>
         /// The hash of THIS machine's own player. The host simulates a copy of it and projects that
@@ -174,7 +287,23 @@ namespace PFE.Net
                     continue;
                 }
 
+                // A peer's player is not a unit to mirror. `PfeRemoteBody.ApplyState` owns every
+                // `player:N` record and filters on its own body hash, so this machine has no unit view
+                // for one by design — and counting that absence as `noUnit` printed 1872 "unmatched
+                // units" in 65 seconds for a session whose body channel was working perfectly.
+                if (EntityId.PlayerSlotOf(hash) >= 0)
+                {
+                    SkippedRemotePlayer++;
+                    continue;
+                }
+
                 _seen.Add(hash);
+
+                // First sighting of this host hash on this machine, for the forensics dump. Cheap
+                // (one dictionary probe) and a no-op unless recording is on; the point is that the
+                // dump can print the host's key space and this machine's side by side, which is the
+                // only way "the two machines have separate instances" becomes a measurable claim.
+                bool firstSighting = NetForensics.NoteHostUnit(hash, room.RoomHash);
 
                 Entry entry;
                 if (!_byHash.TryGetValue(hash, out entry))
@@ -190,8 +319,26 @@ namespace PFE.Net
                     if (!_byHash.TryGetValue(hash, out entry))
                     {
                         SkippedNoUnit++;
+
+                        // Once per distinct hash, never once per record: a hundred NPCs at 15 Hz
+                        // would otherwise fill the event ring in three seconds and evict the very
+                        // events the dump is for.
+                        if (firstSighting)
+                        {
+                            NetForensics.Mark(NetForensicsLink.UnmatchedUnit, Time.unscaledTime,
+                                hash, room.RoomHash);
+                        }
                         continue;
                     }
+                }
+
+                // The other half of the same pair: a host hash that DID resolve. `shared` in the
+                // dump is the intersection of the two sets; this counter is how many host hashes
+                // ever got past the lookup, which differs from it once a key set is truncated.
+                if (firstSighting)
+                {
+                    NetForensics.Mark(NetForensicsLink.HostUnitSeen, Time.unscaledTime,
+                        hash, room.RoomHash);
                 }
 
                 Apply(entry, state);
@@ -262,6 +409,8 @@ namespace PFE.Net
         /// <summary>Reconcile what the snapshot did not report. See <see cref="ISimUnitStateSink"/>.</summary>
         public void EndSnapshot()
         {
+            NoteLocalKeys();
+
             // A snapshot with no rooms says nothing about any room's contents — it is the shape a
             // world that has not finished building produces. Treating it as "every room is empty"
             // would hide the entire scene on the first frames after a join.
@@ -282,6 +431,19 @@ namespace PFE.Net
                         entry.AbsentSnapshots = 0;
                         continue;
                     }
+
+                    // Only a unit this mirror has ACTUALLY mirrored can be retired by absence.
+                    //
+                    // A unit the host has never named is not "gone" — it is "not mine to retire".
+                    // Two very different faults look like that: an identity mismatch (a unit whose
+                    // id was minted per-machine, so the host's hash names a body this client never
+                    // built) and a world divergence (the client generated something the host did
+                    // not). Hiding on absence turns either into an NPC that silently vanished —
+                    // the "the client has no NPCs" report — while every counter still looks like a
+                    // quiet room. Leaving it running its own AI is visibly wrong and countable
+                    // (`noUnit` climbing with `hidden` flat), which is the failure a play-test can
+                    // actually act on.
+                    if (!entry.Mirroring) continue;
 
                     // Only a room the host actually reported can say its unit set is complete.
                     ulong roomHash = RoomHashOf(entry);
@@ -319,6 +481,7 @@ namespace PFE.Net
                     entry.Hidden = false;
                 }
                 if (entry.Brain != null) entry.Brain.SetReplicatedMirror(false);
+                if (entry.Motor != null) entry.Motor.SetReplicatedMirror(false);
             }
 
             _byHash.Clear();
@@ -361,7 +524,26 @@ namespace PFE.Net
                 entry.Mirroring = true;
                 unit.EnableReplicatedMirror();
                 if (entry.Brain != null) entry.Brain.SetReplicatedMirror(true);
+
+                // The motor too, and it is not optional. `UnitController` stands its own step down
+                // for a mirror, but both of its drivers return before reading that flag when the
+                // unit has a motor — a motored unit is owned by the motor. Without this the client
+                // kept integrating the body it was being told the position of, and step 8 kept
+                // rewriting the facing. See TilePhysicsController.SetReplicatedMirror.
+                if (entry.Motor == null) entry.Motor = unit.GetComponent<PFE.Systems.Physics.TilePhysicsController>();
+                if (entry.Motor != null)
+                {
+                    entry.Motor.SetReplicatedMirror(true);
+                    MotorStopped++;
+                }
+
                 MirroringCount++;
+
+                // The link that says the mirror actually took over this unit. `mirroring` on the
+                // panel counts the same thing; recording it here puts it on the timeline beside the
+                // unmatched events, which is what distinguishes "never resolved" from "resolved,
+                // then reverted".
+                NetForensics.Mark(NetForensicsLink.UnitMirrored, Time.unscaledTime, state.EntityHash);
             }
 
             if (entry.Hidden)
@@ -369,6 +551,18 @@ namespace PFE.Net
                 unit.gameObject.SetActive(true);
                 entry.Hidden = false;
                 Shown++;
+            }
+
+            // Who else is writing the facing? Asked BEFORE the write, because the answer is what the
+            // previous snapshot left behind. `ApplyMirroredState` writes the root scale's sign, which
+            // is the facing every body shape maintains, so a sign that is not the one this mirror
+            // wrote last time was written by somebody else on this machine. Counted rather than
+            // logged: a log line per unit per snapshot would be the loudest thing in the session.
+            if (state.FacingDirection != 0)
+            {
+                int observed = unit.transform.localScale.x < 0f ? -1 : 1;
+                if (entry.LastFacing != 0 && observed != entry.LastFacing) FacingContested++;
+                entry.LastFacing = state.FacingDirection < 0 ? -1 : 1;
             }
 
             unit.ApplyMirroredState(state);
@@ -407,6 +601,16 @@ namespace PFE.Net
                         _byHash[hash] = entry;
                     }
 
+                    // The local key space, straight from the index's own source. Recorded here
+                    // rather than at spawn because this is the only place that sees exactly the
+                    // units a host record could resolve against — a unit without an id is not in
+                    // this index, and "local=0" in the dump then says so outright.
+                    NetForensics.NoteLocalUnit(hash, unit.EntityId.ToString());
+
+                    // Kept so the once-per-generation bulk note can carry the same readable id
+                    // without re-deriving it from the controller on a path that runs once per
+                    // snapshot. One string reference per indexed unit.
+                    entry.Label = unit.EntityId.ToString();
                     entry.Unit = unit;
                     if (entry.Brain == null) entry.Brain = unit.GetComponent<EnemyBrain>();
                     entry.Stamp = _rebuildStamp;
@@ -429,8 +633,28 @@ namespace PFE.Net
             for (int i = 0; i < dead.Count; i++) _byHash.Remove(dead[i]);
         }
 
-        private ulong RoomHashOf(Entry entry)
+        /// <summary>
+        /// Hand the whole local key set to the forensics recorder once per recorder generation.
+        ///
+        /// <para>Not per unit per snapshot: the set only changes at a rebuild, and a rebuild already
+        /// notes the units it indexes. This exists for the other direction — recording switched on
+        /// <i>after</i> the index was built, where the per-rebuild note has already happened and will
+        /// not happen again until a miss forces one. Without it the dump prints <c>local=0</c> for a
+        /// machine that holds every id, which is the exact opposite of the truth.</para>
+        /// </summary>
+        private void NoteLocalKeys()
         {
+            if (!NetForensics.Enabled) return;
+            if (_notedGeneration == NetForensics.Generation) return;
+
+            _notedGeneration = NetForensics.Generation;
+            foreach (KeyValuePair<ulong, Entry> pair in _byHash)
+            {
+                NetForensics.NoteLocalUnit(pair.Key, pair.Value.Label);
+            }
+        }
+
+        private ulong RoomHashOf(Entry entry)        {
             RoomInstance room = entry.Unit != null ? entry.Unit.Room : null;
             if (ReferenceEquals(room, entry.CachedRoom)) return entry.CachedRoomHash;
 

@@ -144,6 +144,13 @@ namespace PFE.Systems.Map.Rendering
                 _visuals.SetCombatServices(objectResolver);
             }
 
+            // The unit records' STORAGE is unconditional; only the fixed-step DRIVE below is gated.
+            // The projector reads records out of the world's slot array, so a unit that never learns
+            // the loop is absent from that array and is projected by nobody — silently, because it was
+            // never skipped. Play-test #9 shipped that: the host reported live=7 sync=7 noId=0 (every
+            // NPC identified and stamped) beside projUnits=1, and the client saw no enemies at all.
+            _visuals.BindSimWorld(simLoop);
+
             // P1: hand the fixed-step simulation down the SAME chain, so a motor-less NPC steps on
             // SimLoop's capped clock instead of Unity's uncapped FixedUpdate. Gated on EITHER unit flag,
             // exactly as before: `UnitMotor` needs the clock too, and a motor re-homed without the clock
@@ -224,6 +231,26 @@ namespace PFE.Systems.Map.Rendering
             }
 
             string backdropId = land != null ? land.backdropId : null;
+
+            // A land that names no `fon` still draws — `LandFonMath.ResolveFonId` substitutes
+            // `fonDefault` — and `fonDefault` is a 276x276 texture whose every pixel is (0,0,0). So the
+            // failure mode of "this land has no backdrop" is not a missing layer but an opaque BLACK
+            // one, which is invisible in any land whose room backwall covers it (bunker, core, sewer,
+            // stable: 10 of the 33 authored lands name no fon and are all indoor) and unmistakable in a
+            // land that has `sky` rooms, because a `sky` room draws no backwall precisely so this plane
+            // shows through (Grafon.as:730-733). Reported here rather than in the renderer because this
+            // is the one place that knows the land, and the answer a caller needs — "which land, and
+            // why" — is not available further down.
+            if (string.IsNullOrEmpty(backdropId))
+            {
+                Debug.LogWarning(
+                    $"[MapBridge] Land '{(land != null ? land.landId : "<unresolved>")}' names no fon " +
+                    "backdrop, so the backdrop plane is drawing `fonDefault` — a solid black texture. " +
+                    "Rooms with a room backwall cover it and look fine; rooms whose backwall is \"sky\" " +
+                    "will be pure black. Indoor lands are meant to reach this. A MOD land reaches it by " +
+                    "having no authored `random_<biome>` row to take its look from — see " +
+                    "CampaignCatalog.GetBiomeLand and the lookup in MapBridge's mod branch.");
+            }
 
             if (_landFonRenderer == null)
             {

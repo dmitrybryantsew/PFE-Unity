@@ -39,6 +39,31 @@ namespace PFE.Systems.Map.Rendering
     /// </summary>
     public sealed class RoomUnitSpawner : IUnitCommandHost, IAreaUnitHost
     {
+        /// <summary>Units that failed the identity gate at spawn, and whether the first one has been
+        /// logged. A unit without an id is invisible to every peer for its whole life — the projector
+        /// can only report it as <c>noId</c> climbing — so the failure is counted and named once
+        /// rather than swallowed by the <c>if</c> that guards the stamp.</summary>
+        private int _unstampedUnits;
+        private bool _unstampWarned;
+
+        /// <summary>How many spawned units never received an entity id. The session readback shows
+        /// the same fact as <c>noId</c> on the projection line; this one is the spawner's own count.</summary>
+        public int UnstampedUnitCount => _unstampedUnits;
+
+        /// <summary>
+        /// How many units lost their <b>deterministic</b> room-spawn id to a live holder and were given a
+        /// host-minted runtime id instead (see <see cref="TryRecoverIdentity"/>).
+        ///
+        /// <para>Non-zero is not a healthy number — it means a stable id was taken, so a room re-entry
+        /// that expects the same id for the same map slot will not get it. It is, however, a *far* better
+        /// number than the alternative: the unit is replicated and addressable rather than invisible.
+        /// The counter exists so the trade-off is visible instead of silent.</para>
+        /// </summary>
+        public int RecoveredUnitCount => _recoveredUnits;
+
+        private int _recoveredUnits;
+        private bool _recoveryWarned;
+
         /// <summary>
         /// The AS3 controller class → port type map. Keyed on the <c>cl=</c> attribute of the
         /// <b>definition</b> row, which is what AS3 reads: <c>Unit.as:702</c> reassigns its local
@@ -315,6 +340,21 @@ namespace PFE.Systems.Map.Rendering
         /// </remarks>
         PFE.Core.SimClock _simClock;
         PFE.Core.SimLoop _simLoop;
+
+        /// <summary>
+        /// The loop whose <c>UnitWorld</c> holds every unit's live record — handed over
+        /// <b>unconditionally</b>, unlike <see cref="_simLoop"/>, which is the fixed-step <i>drive</i>
+        /// and stays gated on <c>SimTickUnits || UnitMotor</c>.
+        ///
+        /// <para><b>Why two fields and not one.</b> The snapshot projector reads records out of the
+        /// world's dense slot array, so a unit that does not know the loop cannot be projected at all
+        /// — it keeps its record in a private fallback and is invisible to every peer. On a default
+        /// build both flags are false, so the drive is never attached, and before this field existed
+        /// that also meant "no storage": play-test #9's host reported <c>live=7 sync=7 noId=0</c>
+        /// beside <c>projUnits=1</c>. Binding the world is a storage fact; driving the units is a
+        /// cadence fact. Only the first is unconditional.</para>
+        /// </summary>
+        PFE.Core.SimLoop _recordLoop;
 
         /// <summary>
         /// The resolver that turns an effect id into its template — handed to every unit this spawner
@@ -1077,6 +1117,36 @@ namespace PFE.Systems.Map.Rendering
         }
 
         /// <summary>
+        /// Hand over the loop whose <c>UnitWorld</c> stores every unit's live record — for every unit
+        /// this spawner has built and every one it will build. Unconditional, unlike
+        /// <see cref="AttachSimulation"/>.
+        ///
+        /// <para><b>This is the difference between "seven enemies" and "one enemy on the wire".</b>
+        /// The projector reads the world's slot array; a unit whose record lives in its own fallback
+        /// is not in that array and is therefore not projected, silently. Play-test #9 measured it:
+        /// <c>live=7 sync=7 noId=0</c> with <c>id=2 unattr=1 projUnits=1</c> — the two units the
+        /// bridge attaches unconditionally (the local player, the peer body) were the only ones any
+        /// peer ever saw, and the five NPCs were invisible for the whole session.</para>
+        /// </summary>
+        public void BindSimWorld(PFE.Core.SimLoop simLoop)
+        {
+            _recordLoop = simLoop;
+
+            if (simLoop == null)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<UnitInstance, GameObject> pair in _spawned)
+            {
+                if (pair.Value != null && pair.Value.TryGetComponent(out UnitController controller))
+                {
+                    controller.BindSimWorld(simLoop);
+                }
+            }
+        }
+
+        /// <summary>
         /// Hand the fixed-step simulation to this spawner, including any units it has already built.
         /// </summary>
         /// <remarks>
@@ -1430,6 +1500,15 @@ namespace PFE.Systems.Map.Rendering
             // renderer that is already there. Re-pushing afterwards costs one property write.
             controller.SetVisualRenderer(renderer);
 
+            // ── The record's storage, before its identity ────────────────────────────────────────
+            //
+            // The projector reads unit records out of the shared UnitWorld slot array, and a unit
+            // only lands there if it knows the loop. This must run BEFORE AssignEntityId below:
+            // that call writes the hash into whichever record is live at that instant, so binding
+            // afterwards would leave the world slot at hash 0 while the controller reported a valid
+            // id — the exact "seven units, two on the wire" split play-test #9 measured.
+            controller.BindSimWorld(_recordLoop);
+
             // ── Phase 3.3 (F-05 closure): the record's identity, stamped onto the view ─────────────
             //
             // RefreshAll registers the record on the line after this method returns, so registering
@@ -1441,10 +1520,40 @@ namespace PFE.Systems.Map.Rendering
             // Before `Initialize` on purpose. A subclass that starts simulating inside Initialize would
             // otherwise project EntityHash 0 for its first tick, and the snapshot projector would file
             // it under "anonymous" for exactly the tick a spawn is most likely to be captured.
+            //
+            // Two tiers, not one attempt. The deterministic room-spawn id is preferred because it is
+            // stable across room re-entry; a refusal is then recovered with a host-minted runtime id
+            // rather than left anonymous. Only a recovery that also fails leaves the unit unstamped,
+            // and that path is counted, named and warned about instead of being swallowed.
             if (RuntimeEntityIdContext.TryRegister(unit, unit.entityId)
                 && RuntimeEntityIdContext.TryDescribe(unit, out EntityId unitEntityId, out EntityLifetime unitLifetime))
             {
                 controller.AssignEntityId(unitEntityId, unitLifetime);
+            }
+            else if (TryRecoverIdentity(unit, controller))
+            {
+                // Recovered. The unit is visible to every peer under a host-minted id; the loss of
+                // its deterministic id is counted and named by the recovery itself.
+            }
+            else
+            {
+                // Silence here is expensive. A unit that fails this gate keeps EntityHash 0 for its
+                // whole life: it is never indexed by the mirror, never collected by the projector, and
+                // therefore invisible to every peer — while the panel shows only `noId` climbing and
+                // the session looks like a projector fault. The common cause is a deterministic
+                // room-spawn id already held by a *different* live record: RegisterCore refuses to
+                // replace a holder that is not the same object, so a re-populated room can lose its
+                // whole identity in one pass. Named once, counted always.
+                _unstampedUnits++;
+                if (!_unstampWarned)
+                {
+                    _unstampWarned = true;
+                    Debug.LogWarning("[PFE] room unit '" + unit.unitId + "' (entityId '" + unit.entityId +
+                        "') could not be registered and will be invisible to every peer. collisions=" +
+                        RuntimeEntityIdContext.CollisionCount +
+                        " tracked=" + RuntimeEntityIdContext.TrackedIdCount +
+                        " derived=" + RuntimeEntityIdContext.DerivedIdCount);
+                }
             }
 
             // ── Thread E: the view/elite registries, stamped like the id above ───────────────────
@@ -1848,6 +1957,65 @@ namespace PFE.Systems.Map.Rendering
             }
 
             return typeof(UnitController);
+        }
+
+        /// <summary>
+        /// The recovery half of the identity gate: a unit whose <b>deterministic</b> room-spawn id was
+        /// refused still gets a host-minted runtime id, so it is replicated instead of invisible.
+        ///
+        /// <para><b>Why the refusal must not be the end of the story.</b>
+        /// <c>RuntimeEntityIdService.RegisterCore</c> refuses an id held by a *different* record, and
+        /// the registry holds those records <b>strongly</b> (<c>EntityRegistry._entities</c> is a plain
+        /// <c>Dictionary&lt;ulong, object&gt;</c>), so a refusal is not a transient retry — nothing in the
+        /// spawn path ever re-attempts the gate. Before this method existed the consequence was total:
+        /// one stale holder at spawn time and the unit carried <c>EntityHash</c> 0 for the whole
+        /// session, was never indexed by the mirror, never collected by the projector, and was invisible
+        /// to every peer while the panel showed only <c>noId</c>/<c>id</c> diverging. The observed
+        /// play-test was <c>live=7 id=2</c>: five units lost that way.</para>
+        ///
+        /// <para><b>The trade-off, stated plainly.</b> A deterministic id is stable across room
+        /// re-entry; a runtime id is not, so a peer that re-enters the room sees a new entity rather
+        /// than the same one moved. That is a real loss — but it is strictly smaller than the loss it
+        /// replaces, because an id-less unit cannot be addressed on the wire at all. The host is the
+        /// authority for ids, so minting one here is exactly the host's job; no peer ever predicts it.
+        /// <see cref="RecoveredUnitCount"/> keeps the trade visible rather than silent, and the
+        /// deterministic id that was lost is named in the warning.</para>
+        ///
+        /// <para><b>Bounded by construction.</b> This runs once per spawn, only on the refusal path, and
+        /// mints exactly one id per refused record. The minted id cannot itself collide (the allocator is
+        /// monotonic per run), so a second attempt is never needed and no retry loop exists to get
+        /// wrong.</para>
+        /// </summary>
+        bool TryRecoverIdentity(UnitInstance unit, UnitController controller)
+        {
+            if (unit == null || controller == null)
+            {
+                return false;
+            }
+
+            EntityId minted = RuntimeEntityIdContext.AllocateRuntimeId();
+            if (!RuntimeEntityIdContext.TryRegister(unit, minted)
+                || !RuntimeEntityIdContext.TryDescribe(unit, out EntityId recoveredId, out EntityLifetime recoveredLifetime))
+            {
+                // Only reachable if the freshly minted id is already held, which the monotonic allocator
+                // makes impossible; the caller's else branch then reports the unit as unstamped, so the
+                // failure stays truthful rather than being claimed as a recovery.
+                return false;
+            }
+
+            controller.AssignEntityId(recoveredId, recoveredLifetime);
+            _recoveredUnits++;
+
+            if (!_recoveryWarned)
+            {
+                _recoveryWarned = true;
+                Debug.LogWarning("[PFE] room unit '" + unit.unitId + "' (entityId '" + unit.entityId +
+                    "') lost its deterministic id to a live holder; recovered as '" + minted.DebugString +
+                    "' so it stays visible to peers. collisions=" + RuntimeEntityIdContext.CollisionCount +
+                    " recovered=" + _recoveredUnits + " tracked=" + RuntimeEntityIdContext.TrackedIdCount);
+            }
+
+            return true;
         }
 
         void DestroyUnit(UnitInstance unit)

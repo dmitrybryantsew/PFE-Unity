@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using FishNet.Connection;
 using FishNet.Managing;
@@ -8,6 +8,7 @@ using PFE.Character;
 using PFE.Character.Animation;
 using PFE.Core;
 using PFE.Core.Input;
+using PFE.Core.Scripting;
 using PFE.Data.Definitions.Campaign;
 using PFE.Entities.Player;
 using PFE.Entities.Units;
@@ -171,11 +172,52 @@ namespace PFE.Net
         private int _skippedForeignRooms;
         private int _projectedLocalPlayers;
 
+        // The client's fire-animation routing: a round's LauncherHash is the only evidence a client
+        // has that the host's trigger is down, and these two numbers say whether that evidence
+        // resolved to a gun. `unknown` climbing means rounds are being fired by something this
+        // machine does not draw as a peer — an NPC, or a hash divergence.
+        private int _roundsRoutedToGun;
+        private int _roundsFromUnknownLauncher;
+
         // The container is scene-scoped while this session is DontDestroyOnLoad. A return-to-title
         // followed by a new game destroys the scope but leaves every cached reference alive as a
         // managed object, so the session reports "initialized" while nothing ticks it any more.
         private GameLifetimeScope _scope;
         private int _staleScopeFrames;
+
+        // ── The debug panel ─────────────────────────────────────────────────────────────
+        // The panel is NOT a floating box any more. Its rows are published to
+        // PFE.Core.Scripting.NetReplicationDebugPanel at 4 Hz, and the character debug overlay
+        // renders them as its own "Net" tab — with a button that turns this box back on for anyone
+        // who wants it beside the game. Two reasons the box is no longer the primary surface:
+        // IMGUI runs OnGUI at least twice per frame (Layout then Repaint), so a panel nobody was
+        // reading cost a box, a layout area and ~40 string concatenations per pass; and F2 was
+        // already the character editor's key, so a hotkey here meant arbitrating a key two overlays
+        // wanted. The tab needs no key.
+        private float _overlayNextRebuild;
+        private readonly List<string> _overlayLines = new List<string>(40);
+
+        /// <summary>Whether this session has registered with <c>NetReplicationDebugPanel</c>. Guarded
+        /// on the registration rather than on <c>_initialized</c>, so a session destroyed twice cannot
+        /// drive the publisher count negative and make the tab claim a session with no owner.</summary>
+        private bool _panelRegistered;
+
+        /// <summary>The world verdict last written to the forensics ring, as an int, or -1 before the
+        /// first one. Only a change is recorded: the verdict is retried every few ticks while the
+        /// local world is still building, and one event per retry would evict the rest of the dump.</summary>
+        private int _recordedWorldVerdict = -1;
+
+        /// <summary>How often the panel's text is rebuilt. Reading a counter at 4 Hz is generous;
+        /// at 60 Hz it was the only thing the panel did.</summary>
+        private const float OverlayRebuildSeconds = 0.25f;
+
+        // The first transient record this machine saw, printed once. It is the cheapest possible
+        // answer to "are the client's rounds at the origin because the host sent the origin, or
+        // because the client misplaced them": one line with the wire values and the room.
+        private bool _firstProjectileLogged;
+        private ulong _firstProjectileRoom;
+        private float _firstProjectilePx;
+        private float _firstProjectilePy;
 
         // ── Host world/campaign contract (P2) ───────────────────────────────────────────
         // The client builds a world of its own before the first packet arrives. Until the host names
@@ -207,6 +249,67 @@ namespace PFE.Net
         private string _lastError = "none";
 
         public int TickOrder => SimTickOrder.ViewAligned;
+
+        /// <summary>
+        /// One exception, reduced to what a dump can carry: type, message, and the innermost frame.
+        ///
+        /// <para><b>Why the frame.</b> A counted refusal with only the message is not a diagnosis. The
+        /// last play-test's dump said <c>ArgumentOutOfRangeException: Index was out of range</c> with
+        /// <c>recvFail=1</c> and nothing else — a real bug in a per-snapshot path that nobody could
+        /// locate, because "a list index was out of range" is true of every list in the applier. The
+        /// first stack line names the method, which is the difference between a bug that gets fixed
+        /// and a counter that gets ignored.</para>
+        /// </summary>
+        private static string DescribeException(Exception ex)
+        {
+            string innermost = "unknown frame";
+            string ours = null;
+            string stack = ex.StackTrace;
+
+            if (!string.IsNullOrEmpty(stack))
+            {
+                string[] lines = stack.Split('\n');
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    if (innermost == "unknown frame")
+                    {
+                        innermost = line;
+                    }
+
+                    // The first frame that is NOT framework code. An exception thrown by a BCL
+                    // accessor names the accessor and nothing else — the shipped report read
+                    // `ArgumentOutOfRangeException ... @ at System.Collections.Generic.List`1[T]
+                    // .get_Item`, which says a list index was out of range and not one word about
+                    // which list. The frame that matters is the first one this project wrote, so it
+                    // is carried alongside rather than instead: the innermost frame still tells the
+                    // reader what failed, this one tells them where.
+                    if (ours == null && !IsFrameworkFrame(line))
+                    {
+                        ours = line;
+                    }
+                }
+            }
+
+            string described = ex.GetType().Name + ": " + ex.Message + " @ " + innermost;
+            return ours == null || ours == innermost ? described : described + " | ours: " + ours;
+        }
+
+        /// <summary>True for a stack frame inside the runtime, the BCL or the engine — the frames that
+        /// can name a failure but never the code that caused it.</summary>
+        private static bool IsFrameworkFrame(string frame)
+        {
+            return frame.StartsWith("at System.", StringComparison.Ordinal)
+                || frame.StartsWith("at Microsoft.", StringComparison.Ordinal)
+                || frame.StartsWith("at UnityEngine.", StringComparison.Ordinal)
+                || frame.StartsWith("at Unity.", StringComparison.Ordinal)
+                || frame.StartsWith("at Mono.", StringComparison.Ordinal);
+        }
 
         private void Configure(PfeNetConfig config)
         {
@@ -341,6 +444,11 @@ namespace PFE.Net
             // emits (rounds, throws, mines). Pure reconcile state — the views themselves are built
             // per record inside OnClientBroadcast, never on the host path.
             _projectiles = new PfeRemoteProjectileDisplay();
+            // A round appearing is the only fire signal a client gets: the host's trigger reaches
+            // this machine as `LauncherHash` on the round it produced, never as a command. Routing it
+            // to the body of that hash is what makes the host's gun animate on the client — the
+            // missing half of "animation does not play when firing for each other".
+            _projectiles.RoundSpawned = OnRemoteRoundSpawned;
 
             if (!_config.IsHost)
             {
@@ -404,6 +512,22 @@ namespace PFE.Net
             _localSlot = _config.IsHost ? PfeRemoteBodyRules.HostSlot : (byte)1;
             loop.Register(this);
             _initialized = true;
+
+            // The panel lives on the character overlay's "Net" tab (see NetReplicationDebugPanel).
+            // Registered here and released in OnDestroy, so a session that never initialises is
+            // never counted as a live publisher.
+            PFE.Core.Scripting.NetReplicationDebugPanel.Acquire();
+            _panelRegistered = true;
+
+            // First event in any dump: which side this process is. A report without it is a list of
+            // numbers with no subject — and the same numbers mean opposite things on the two sides.
+            NetForensics.SetRole(_config.IsHost ? NetForensicsRole.Host : NetForensicsRole.Client);
+            NetForensics.Mark(NetForensicsLink.SessionStart, Time.unscaledTime, 0UL, 0UL,
+                _config.IsHost ? 1 : 0,
+                (_config.IsHost ? "HOST port " : "CLIENT " + _config.Address + ":") + _config.Port);
+
+            Debug.Log("[PfeNet] session started (" + (_config.IsHost ? "host" : "client") +
+                "); replication readbacks are on the debug overlay's Net tab (F2 opens the overlay).");
         }
 
         // ── Sim loop ───────────────────────────────────────────────────────────────────────
@@ -450,7 +574,13 @@ namespace PFE.Net
                 // from the tick (not from the join callback) is what lets a zero-room world be retried
                 // until it exists, instead of sending a contract the client can never match.
                 PublishPendingWorldContracts();
-                if (_host != null && _tickCount % _config.TicksPerSnapshot == 0) _host.Tick();
+                if (_host != null && _tickCount % _config.TicksPerSnapshot == 0)
+                {
+                    _host.Tick();
+                    // The producing half of the same one-shot sample: what this host actually put on
+                    // the wire, in the same space the client will draw it.
+                    if (_projector != null) LogFirstProjectile(_projector.Current, "host");
+                }
                 return;
             }
 
@@ -611,12 +741,15 @@ namespace PFE.Net
                 _bodyFailures++;
                 _lastBodyError = "slot " + slot + ": " + error;
                 _lastError = "body slot " + slot + ": " + error;
+                NetForensics.Mark(NetForensicsLink.Note, Time.unscaledTime, 0UL, 0UL, slot,
+                    "body build FAILED slot " + slot + ": " + error);
                 return;
             }
 
             _bodies.Add(body);
             _bodyBySlot[slot] = body;
             _bodiesBuilt++;
+            NetForensics.Mark(NetForensicsLink.BodyBuilt, Time.unscaledTime, body.BodyHash, 0UL, slot);
 
             // The overlay reports the LAST failure, not the current state. Without this, a body that
             // finally builds after a room transition still shows the stale "no current room" error —
@@ -1026,6 +1159,37 @@ namespace PFE.Net
         }
 
         /// <summary>
+        /// A round this machine has never seen just appeared, and <paramref name="launcherHash"/>
+        /// says who fired it. Play that body's weapon fire clip.
+        ///
+        /// <para><b>Why the round and not the record.</b> A client's copy of the host's body is fed
+        /// by snapshots, and <c>SimUnitState</c> carries no trigger: the unit record has a pose, an
+        /// aim and a weapon hash, but nothing that says "the trigger is down this tick". The round
+        /// does — <c>SimProjectileState.LauncherHash</c> is the shooter's own entity hash, the same
+        /// value the body is keyed on — so a newly spawned round is both proof that a gun fired and
+        /// the identity of the gun. Using the reserved flag bit instead would have meant a wire
+        /// change to say something the wire already says.</para>
+        ///
+        /// <para><b>Counted, not assumed.</b> A hash that matches no body is a round fired by
+        /// something this machine does not draw as a peer — an NPC on the host, or a divergence —
+        /// and it must be visible as a number rather than silently swallowed.</para>
+        /// </summary>
+        private void OnRemoteRoundSpawned(ulong launcherHash)
+        {
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                PfeRemoteBody body = _bodies[i];
+                if (body == null || body.EntityHash != launcherHash) continue;
+
+                _roundsRoutedToGun++;
+                if (body.WeaponView != null) body.WeaponView.TriggerFire();
+                return;
+            }
+
+            _roundsFromUnknownLauncher++;
+        }
+
+        /// <summary>
         /// Client only: correct the local player against the host's copy of it, and mirror its health.
         ///
         /// <para><b>Why this exists.</b> A client drives its own player locally so input has no
@@ -1302,6 +1466,19 @@ namespace PFE.Net
         {
             _localContract = CaptureLocalContract();
             _worldVerdict = PfeWorldContractRules.Compare(_hostContract, _localContract, out _worldReason);
+
+            // The first line of any dump: two processes in different worlds explain almost every
+            // other symptom at once, and no counter on the panel says so as plainly as this event.
+            // Only on a CHANGE: this method is retried while the local world is still building, and
+            // one event per retry would fill the ring with the same verdict.
+            int verdict = (int)_worldVerdict;
+            if (verdict != _recordedWorldVerdict)
+            {
+                _recordedWorldVerdict = verdict;
+                NetForensics.Mark(NetForensicsLink.WorldVerdict, Time.unscaledTime, 0UL, 0UL,
+                    verdict, PfeWorldContractRules.Describe(_worldVerdict));
+            }
+
             if (_worldVerdict == PfeWorldVerdict.WorldMismatch)
             {
                 _lastError = "host world mismatch: " + _worldReason + "; host state not applied";
@@ -1343,7 +1520,7 @@ namespace PFE.Net
             catch (Exception ex)
             {
                 _receiveFailures++;
-                _lastError = ex.GetType().Name + ": " + ex.Message;
+                _lastError = DescribeException(ex);
             }
             finally
             {
@@ -1428,8 +1605,13 @@ namespace PFE.Net
                 if (!PfeWorldContractRules.CanApplyHostState(_worldVerdict))
                 {
                     _worldAppliesSkipped++;
+                    // Counter only: this fires every snapshot while the verdict is bad, and the
+                    // event ring is reserved for things that happen once (see NetForensics.Bump).
+                    NetForensics.Bump(NetForensicsLink.SnapshotRefused);
                     return;
                 }
+
+                NetForensics.Bump(NetForensicsLink.SnapshotReceived);
 
                 // Applying host state is a SnapshotApplication write, not client prediction: the guard
                 // tripwires (HostWriteGuard.CheckRestore) and any authority-derived reads have to see
@@ -1456,6 +1638,11 @@ namespace PFE.Net
                 // is the same hash comparison the body pass uses: positions are host pixels, only
                 // meaningful in the room the record arrived in.
                 _projectiles.Apply(snapshot, CurrentRoomHash());
+
+                // One verbatim sample, once per process. "The peer's rounds draw at the origin" has
+                // two completely different causes — a producer that sends the origin, or a consumer
+                // that places the record wrongly — and no counter separates them.
+                LogFirstProjectile(snapshot, "client");
             }
             catch (Exception ex)
             {
@@ -1463,7 +1650,7 @@ namespace PFE.Net
                 // reader. FishNet invokes handlers from its receive loop; an uncaught throw there
                 // aborts the remaining packets on that connection.
                 _receiveFailures++;
-                _lastError = ex.GetType().Name + ": " + ex.Message;
+                _lastError = DescribeException(ex);
             }
         }
 
@@ -1743,6 +1930,45 @@ namespace PFE.Net
         }
 
         /// <summary>
+        /// One line, once per process, naming the first transient record this machine saw — its
+        /// hash, its position and the room delta it travelled in.
+        ///
+        /// <para><b>Why a log and not a counter.</b> "The peer's rounds all draw at the origin" has
+        /// exactly two causes: the producer puts the origin on the wire, or the consumer places a
+        /// correct record wrongly. Every counter on the panel is identical in both cases —
+        /// <c>spawned</c> climbs, <c>skipRec</c> stays 0, <c>live</c> looks sane. One verbatim
+        /// sample from each end distinguishes them on the first shot of the next run.</para>
+        ///
+        /// <para><b>Why the room hash is printed with it.</b> The client only draws a record whose
+        /// delta names its own room, so a sample from a room the client is not standing in is
+        /// expected to be skipped — the pair of numbers says whether that gate is the reason.</para>
+        /// </summary>
+        private void LogFirstProjectile(SimSnapshot snapshot, string side)
+        {
+            if (_firstProjectileLogged || snapshot.Rooms == null) return;
+
+            for (int r = 0; r < snapshot.Rooms.Length; r++)
+            {
+                SimProjectileState[] records = snapshot.Rooms[r].Projectiles;
+                if (records == null || records.Length == 0) continue;
+
+                SimProjectileState first = records[0];
+                _firstProjectileLogged = true;
+                _firstProjectileRoom = snapshot.Rooms[r].RoomHash;
+                _firstProjectilePx = first.Px;
+                _firstProjectilePy = first.Py;
+
+                NetForensics.Mark(NetForensicsLink.ProjectileCaptured, Time.unscaledTime,
+                    first.EntityHash, snapshot.Rooms[r].RoomHash, 0, side);
+
+                Debug.Log("[PfeNet] " + side + " first transient " + first +
+                    " room=0x" + snapshot.Rooms[r].RoomHash.ToString("X16") +
+                    " (record px are world pixels; the display draws at px/100 Unity units)");
+                return;
+            }
+        }
+
+        /// <summary>
         /// Name the FIRST broken link in the projection chain. A panel full of zeroes is unreadable in
         /// a play-test; one word says whether to look at <c>SimTickRegistrar</c>, the streaming
         /// manager's boot timing, the player's entity id, or the room attribution.
@@ -1941,6 +2167,16 @@ namespace PFE.Net
 
         private void OnDestroy()
         {
+            // Deregister from the debug panel. Guarded on the registration rather than on
+            // `_initialized`, so a session that is destroyed twice cannot drive the counter negative
+            // and leave the tab claiming a live session with no owner.
+            if (_panelRegistered)
+            {
+                _panelRegistered = false;
+                PFE.Core.Scripting.NetReplicationDebugPanel.Release();
+                NetForensics.Mark(NetForensicsLink.SessionEnd, Time.unscaledTime);
+            }
+
             if (_loop != null) _loop.Unregister(this);
             RemoveAllBodies();
             if (_unitMirror != null) _unitMirror.Reset();
@@ -1965,219 +2201,371 @@ namespace PFE.Net
             }
         }
 
-        // ── Owner play-test overlay ───────────────────────────────────────────────────────
+        // ── Owner play-test panel ────────────────────────────────────────────────────────
 
+        /// <summary>
+        /// Publish the panel's rows, and draw the floating box only if the debug overlay's Net tab
+        /// has asked for it.
+        ///
+        /// <para><b>Why the rows are rebuilt on a timer rather than per pass.</b> IMGUI runs
+        /// <c>OnGUI</c> at least twice per frame — once for Layout, once for Repaint — and the panel
+        /// is ~40 rows of concatenated counters. Rebuilding that text on every pass allocated a few
+        /// thousand strings a second for a panel nobody reads at 60 Hz, so the text is rebuilt at
+        /// <see cref="OverlayRebuildSeconds"/> and handed to the tab from the cache in between. The
+        /// strings are the only cached state: every value is re-read on each rebuild, so a counter
+        /// that moves still shows up within a quarter second.</para>
+        /// </summary>
         private void OnGUI()
         {
             if (_config == null || _config.Role == PfeNetRole.Off) return;
+
+            float now = Time.unscaledTime;
 
             // Summary rows + three world-contract rows + three projection rows + two transition
             // rows + one projectile row + one row per live body. A fixed box would clip the last
             // body exactly when there are several peers.
             float height = 286f + 54f + 54f + 60f + 36f + 18f + 36f + 18f + 54f + _bodies.Count * 18f;
+
+            if (now >= _overlayNextRebuild)
+            {
+                _overlayNextRebuild = now + OverlayRebuildSeconds;
+                _overlayLines.Clear();
+                _overlayLines.Add("<b>PFE replication</b>  ·  protocol v" +
+                    SimReplicationProtocolRules.CurrentProtocolVersion);
+                _overlayLines.Add(_config.IsHost
+                    ? "HOST  port " + _config.Port + "  ·  start=" + _started
+                    : "CLIENT " + _config.Address + ":" + _config.Port + "  ·  start=" + _started);
+                _overlayLines.Add("initialized=" + _initialized + "  transport=" + _transportStarted +
+                    "  ticks=" + _tickCount + "  deadScope=" + _staleScopeFrames);
+                _overlayLines.Add("source=" + _launchSource + "  menuPending=" +
+                    (PfeNetLaunchData.HasPending ? "yes" : "no"));
+                // Which of the four room lookups is live on THIS machine. "room=none source=none" is
+                // the single line that would have made both failed play-tests diagnosable in one glance.
+                _overlayLines.Add("room=" + _lastRoomId + "  source=" + _lastRoomSource);
+                // The F-12 readbacks: a wire that is green while projUnits=0 or localProj=0 is exactly
+                // the boot-room / identity failure that three play-tests could not localise from the
+                // transport counters alone.
+                _overlayLines.Add("localPlayer=" + _localSlot + "  stamps=" + _identityStamps +
+                    "  rebinds=" + _roomRebinds + "  bootAct=" + _bootRoomActivations);
+                _overlayLines.Add("projUnits=" + (_projector != null ? _projector.ProjectedUnitCount : 0) +
+                    "  projPlayers=" + (_projector != null ? _projector.ProjectedPlayerUnitCount : 0) +
+                    "  localProj=" + _projectedLocalPlayers + "  roomSkip=" + _skippedForeignRooms +
+                    "  projRemoved=" + (_projector != null ? _projector.RemovedUnitCount : 0));
+                // Zero in every projection counter is not a diagnosis. These six readbacks separate
+                // "producer never ticked", "producer cached a null streaming manager", "no active room",
+                // "no unit carried an id" and "units could not be attributed to a room".
+                _overlayLines.Add("projTick=" + (_projector != null ? _projector.ProjectionCount : 0) +
+                    "  rooms=" + (_projector != null ? _projector.ActiveRoomCount : 0) +
+                    "  stream=" + (_projector != null && _projector.HasStreaming ? "yes" : "no") +
+                    "  live=" + (_projector != null ? _projector.LiveUnitViewCount : 0) +
+                    "  sync=" + (_projector != null ? _projector.SyncedUnitCount : 0) +
+                    "  noId=" + (_projector != null ? _projector.SkippedUnitCount : 0) +
+                    // `worldSlots` is the count of SIM RECORDS, not of units: a motored unit holds a
+                    // controller slot AND a motor slot, so the number runs at roughly twice the unit
+                    // count and `worldSlots > id` is the ordinary state — NOT a stamping fault. Read
+                    // as one, it cost a whole review round: `slots=16 id=8` was called "half the units
+                    // unstamped" while `live=7 sync=7 noId=0` on the same line said every live unit had
+                    // been stamped. The sound stamping test is `noId` beside `sync`, because
+                    // `live = sync + noId` — a unit the sync pass could not stamp is counted there and
+                    // nowhere else. `worldSlots` is kept only as context for the other question, "is
+                    // the shared world holding my units at all".
+                    "  worldSlots=" + (_projector != null ? _projector.WorldSlotCount : 0) +
+                    "  id=" + (_projector != null ? _projector.IdentifiedUnitCount : 0) +
+                    "  unattr=" + (_projector != null ? _projector.UnattributedUnitCount : 0) +
+                    // A count cannot answer "is the missing unit the peer body?" — and that question
+                    // decides whether the host ever sends a peer its own record back. Named only when
+                    // non-zero so a healthy projection adds nothing to the line.
+                    (_projector != null && _projector.UnattributedUnitCount > 0
+                        ? "(0x" + _projector.UnattributedUnitHash.ToString("X16") +
+                          " slot=" + _projector.UnattributedUnitSlot +
+                          " room=" + _projector.UnattributedUnitRoomKey + ")"
+                        : "") +
+                    "  fault=" + CurrentProjectionFault());
+
+                // The identity-allocation readbacks. `live=7 id=2` says five units are anonymous; these
+                // four numbers say WHY: `collisions` is an id already held by another record (the
+                // deterministic room-spawn ids collide on a re-populated room, and the second occupant
+                // is refused), `derived` is an id minted at runtime because the placement carried none,
+                // `tracked` is how many records hold an id at all. None of them were on the panel, so a
+                // session where five units silently never got an identity looked like a projector bug.
+                _overlayLines.Add("ids tracked=" + RuntimeEntityIdContext.TrackedIdCount +
+                    "  registered=" + RuntimeEntityIdContext.RegisteredCount +
+                    "  derived=" + RuntimeEntityIdContext.DerivedIdCount +
+                    "  collisions=" + RuntimeEntityIdContext.CollisionCount +
+                    "  recycled=" + RuntimeEntityIdContext.RecycledIdCount);
+                // The projectile readbacks, one row: play-test #7's missing client rounds. captured names
+                // what left the host; skippedNoId names rounds the registry walk dropped as anonymous (a
+                // hash-0 record is malformed on arrival, so one is a round no client can ever draw);
+                // skippedNoRoom names rounds no active room claimed. Without these, "host says shots=3,
+                // client sees nothing" is undiagnosable from the panel.
+                _overlayLines.Add("projCaptured=" + (_projector != null ? _projector.ProjectedProjectileCount : 0) +
+                    "  projSkippedNoId=" + (_projector != null ? _projector.SkippedNoIdProjectileCount : 0) +
+                    "  projSkippedNoRoom=" + (_projector != null ? _projector.UnattributedProjectileCount : 0));
+
+                if (_wire != null)
+                    _overlayLines.Add("wire sent=" + _wire.SentCount + "  undelivered=" + _wire.UndeliveredCount +
+                        "  last=" + (_wire.LastUndeliveredKind ?? "-"));
+
+                if (_config.IsHost && _host != null)
+                {
+                    _overlayLines.Add("peers=" + _host.JoinedPeerCount + "  bound=" + _boundPeers +
+                        "  snapshots=" + _host.SentSnapshotCount +
+                        "  chunks=" + _host.SentBaselineChunkCount);
+                    _overlayLines.Add("acks=" + _host.AppliedAckCount + "  journal=" + _host.JournalCount +
+                        "  refused=" + _host.RejectedEnvelopeCount);
+                    _overlayLines.Add("commands accepted=" + _host.AcceptedCommandBatchCount +
+                        "  refused=" + _host.RejectedCommandBatchCount);
+                    _overlayLines.Add("sink batches=" + _sink.AppliedBatches +
+                        "  commands=" + _sink.AppliedCommands +
+                        "  slots=" + _sink.KnownSlotCount);
+                    // The loot-sync readbacks: a peer press the host declined is visible HERE, with the
+                    // first broken link named, instead of reading as "the client pressed and nothing
+                    // happened".
+                    _overlayLines.Add("interacts applied=" + (_interactSink != null ? _interactSink.AppliedOpens : 0) +
+                        "  refused=" + (_interactSink != null ? _interactSink.RefusedOpens : 0));
+                    // The door-sync readbacks: a peer's door press the host declined is visible HERE, with
+                    // the first broken link named, instead of reading as "the client pressed E and the
+                    // door ignored her".
+                    _overlayLines.Add("doors applied=" + (_interactSink != null ? _interactSink.AppliedDoorToggles : 0) +
+                        "  refused=" + (_interactSink != null ? _interactSink.RefusedDoorToggles : 0));
+                    _overlayLines.Add("interactRefusal: " +
+                        (_interactSink != null ? _interactSink.LastRefusal : "no sink"));
+                }
+                else if (_client != null)
+                {
+                    _overlayLines.Add("joined=" + _client.IsJoined + "  peer=" + _client.PeerId +
+                        "  session=" + _client.SessionId);
+                    _overlayLines.Add("snapshots=" + _client.Receiver.AcceptedSnapshotCount +
+                        "  acks=" + _client.AcksSent + "  chunks=" + _client.BaselineChunksReceived +
+                        "  baselines=" + _client.AssembledBaselineCount);
+                    _overlayLines.Add("command batches=" + _client.CommandBatchesSent +
+                        "  commands=" + _client.CommandsSent +
+                        "  refused=" + _client.RejectedCommandSendCount);
+                    _overlayLines.Add("tiles=" + _applier.AppliedCells +
+                        "  rebuilds=" + _applier.RebuildCount +
+                        "  unknownRoom=" + _applier.SkippedUnknownRoom +
+                        "  rooms=" + _applier.KnownRoomCount +
+                        "  badHash=0x" + _applier.LastUnknownRoomHash.ToString("X16"));
+                    // The loot-sync readbacks: the client's half of "containers drop loot for both".
+                    // spawned stays 0 after a host-opened chest means the drop set never landed here;
+                    // unknownContent > 0 means the two builds carry different item tables.
+                    _overlayLines.Add("drops spawned=" + _applier.SpawnedReplicatedDrops +
+                        "  removed=" + _applier.RemovedReplicatedDrops +
+                        "  updated=" + _applier.UpdatedReplicatedDrops +
+                        "  unknownContent=" + _applier.SkippedUnknownDropContent +
+                        "  badSet=" + _applier.RefusedMalformedDropSets);
+                    // The door-sync readbacks: a host-toggled door must move applied on every peer in the
+                    // room; noPresenter>0 means the state landed on the record but the visuals were not
+                    // built here (a presentation lag the next rebuild clears).
+                    _overlayLines.Add("doorStates applied=" + _applier.AppliedDoorStates +
+                        "  noPresenter=" + _applier.SkippedDoorNoPresenter +
+                        "  unknownObject=" + _applier.SkippedUnknownObject);
+                    // The enemy-replication readbacks. `mirroring` climbing to the room's population is
+                    // the whole feature working; `noUnit` staying high means the host reports hashes this
+                    // machine never spawned (a world or content divergence, not packet loss); `stale` and
+                    // `deadReg` are the guards turning away out-of-order records and are expected to move
+                    // under lossy delivery. `rebuilds` climbing in a quiet room means units are churning.
+                    if (_unitMirror != null)
+                    {
+                        _overlayLines.Add("units applied=" + _unitMirror.Applied +
+                            "  mirroring=" + _unitMirror.MirroringCount +
+                            // Beside `mirroring` because it is the same story and must be read as a
+                            // pair: `mirroring=N motor=N` means every mirrored unit's motor stood
+                            // down, while `motor=0` beside a non-zero `mirroring` is the flicker —
+                            // the motor is still integrating the body the snapshot owns.
+                            "  motor=" + _unitMirror.MotorStopped +
+                            "  noUnit=" + _unitMirror.SkippedNoUnit +
+                            "  stale=" + _unitMirror.SkippedStale +
+                            "  deadReg=" + _unitMirror.SkippedDeadRegression +
+                            "  self=" + _unitMirror.SkippedLocalPlayer +
+                            // A peer's player record is the body channel's, not the mirror's. Printed
+                            // next to `noUnit` so the two can never again be confused: `noUnit` is a
+                            // unit this machine should have had; `peerPlayer` is one it never should.
+                            "  peerPlayer=" + _unitMirror.SkippedRemotePlayer +
+                            // `hides` is CUMULATIVE — one per unit that ever went hidden — so
+                            // `hides=26` beside `mirroring=32` is room churn, not 26 units stuck
+                            // invisible, and reading it as a current count sent a review looking for a
+                            // stuck visibility flag that was never there. `hiddenNow` is the count
+                            // that answers "why can I not see the enemies".
+                            "  hides=" + _unitMirror.Hidden +
+                            "  hiddenNow=" + _unitMirror.HiddenNow +
+                            "  removed=" + _unitMirror.Removed +
+                            // The two diagnoses a flipping sprite cannot tell apart: a non-zero
+                            // `facingContest` is a LOCAL writer undoing the snapshot (a wiring fault),
+                            // a zero one with a visibly flipping sprite is the host oscillating the
+                            // facing (a producer fault). See PfeUnitMirror.FacingContested.
+                            "  facingContest=" + _unitMirror.FacingContested +
+                            "  remUnknown=" + _unitMirror.RemovedUnknown +
+                            "  rebuilds=" + _unitMirror.IndexRebuilds +
+                            // `views=-1` is the mirror having no live-view registry at all — every host
+                            // record is then unresolvable and no NPC can ever be mirrored, which is a
+                            // completely different fault from a hash mismatch (`noUnit` climbing with
+                            // `views` healthy). `known` is the index the mirror actually built.
+                            "  views=" + (_unitMirror.HasViewRegistry ? _unitMirror.ViewCount : -1) +
+                            "  known=" + _unitMirror.KnownUnitCount);
+                    }
+                    // The local-player correction. `samples` must climb every snapshot the player is in
+                    // the room the host put it in; `snaps` should be ~0 in steady play and 1 per room
+                    // transition; `err` is the distance the correction is working on.
+                    _overlayLines.Add("reconcile samples=" + _reconcileSamples +
+                        "  smooth=" + _reconcileSmooth +
+                        "  snaps=" + _reconcileSnaps +
+                        "  ignored=" + _reconcileIgnored +
+                        "  err=" + _reconcileErrorPixels.ToString("F1") + "px");
+                    _overlayLines.Add("interest rooms=" + _interestRoomsDeclared +
+                        "  builds=" + _interestBuilds +
+                        "  retries=" + _interestRetries);
+                    _overlayLines.Add("rejects env=" + _client.RejectedEnvelopeCount +
+                        "  snap=" + _client.RejectedSnapshotCount +
+                        "  join=" + _client.LastJoinRejectReason);
+                }
+
+                // A body that was never built, never driven, or never placed must be visible here.
+                // Wire/host/client counters alone say "nothing wrong" for all three.
+                _overlayLines.Add("bodies built=" + _bodiesBuilt + "  failed=" + _bodyFailures +
+                    "  removed=" + _bodiesRemoved + "  live=" + _bodies.Count +
+                    "  indexed=" + _bodyBySlot.Count);
+                for (int i = 0; i < _bodies.Count; i++)
+                {
+                    PfeRemoteBody body = _bodies[i];
+                    if (body == null) continue;
+                    _overlayLines.Add("  slot " + body.Slot + (body.IsSimulated ? " sim" : " view") +
+                        " cmd=" + body.AppliedCommands + " state=" + body.AppliedStates +
+                        " anim=" + body.AnimStatesApplied +
+                        // `frames` is the animation's own proof of life: `anim` counts poses that
+                        // took, which a single frozen frame also does. Zero here beside a healthy
+                        // `anim` is a still image, and it names the producer as the owner.
+                        " frames=" + body.AnimFrameChanges +
+                        // `samples` is counted on ENTRY to ApplyState, so unlike the three above it is
+                        // meaningful for a simulated body too — those return before their counters are
+                        // reachable and therefore always read 0 on the host. `face` is drawn/recorded
+                        // facing: equal and wrong means the rule is wrong, drawn 1 beside recorded -1
+                        // means the mirror never ran, and `(no unit)` means there is no record to read —
+                        // a VIEW body has none, and printing its absent 0 as a facing was a lie.
+                        " samples=" + body.StateSamples +
+                        " face=" + body.RootFacing + "/" + body.RecordFacing +
+                        (body.HasUnit ? "" : "(no unit)") +
+                        (body.WeaponView != null
+                            ? " wpn=" + body.WeaponView.CurrentHash.ToString("X4") +
+                              " sprites=" + body.WeaponView.SpriteChanges +
+                              // The fire clip. `fire` is clips this gun has been told to play and
+                              // `shoot` is frames of clip still to draw: a trigger held on the other
+                              // machine with `fire=0` here is the signal never arriving, and
+                              // `fire>0` with a motionless gun is the clip not being drawn.
+                              " fire=" + body.WeaponView.FireTriggers +
+                              " shoot=" + body.WeaponView.ShootFramesRemaining
+                            : "") +
+                        (body.IsSimulated
+                            ? " mount=" + (body.IsWeaponArmed ? "armed" : "none") +
+                              " trig=" + (body.WeaponTriggerHeld ? "1" : "0") +
+                              " shots=" + body.WeaponShotsFired +
+                              // The aim pair. `aimCmd` is what the peer's newest command carried,
+                              // `aimUse` is what the mount was pointed with; a `aimUse` pinned at 0
+                              // while `aimCmd` swings is the "my rounds always fly right" fault.
+                              " aimCmd=" + body.LastCommandAimDegrees.ToString("F0") +
+                              " aimUse=" + body.LastMountedAimDegrees.ToString("F0")
+                            : "") +
+                        " stale=" + body.SkippedStaleCommands +
+                        " foreign=" + body.SkippedForeignStates);
+                }
+                _overlayLines.Add("bodyError: " + _lastBodyError);
+
+                // The slice-3 readbacks: a firefight in view must move spawned/updated on the client,
+                // and a round that impacted on the host must move destroyed. stale>0 is expected under
+                // lossy delivery (out-of-order snapshots); live>0 long after the fight ended is a ghost.
+                if (_projectiles != null)
+                {
+                    _overlayLines.Add("projView spawned=" + _projectiles.Spawned +
+                        "  updated=" + _projectiles.Updated +
+                        "  destroyed=" + _projectiles.Destroyed +
+                        // `held` is the control for `destroyed`: a view that missed a snapshot but
+                        // survived the grace budget. If rounds still vanish while `held` stays 0, the
+                        // sweep is not what kills them and the budget is not the fix.
+                        "  held=" + _projectiles.GraceHeld +
+                        "  live=" + _projectiles.LiveCount +
+                        // The client's fire-animation routing, read as a pair with the gun's own
+                        // `fire=` on the body line: `routed` climbing means rounds are resolving to a
+                        // peer body and its gun is being told to fire. `unowned` is a round with no
+                        // launcher (a producer with no damage context); `unknown` is one whose
+                        // launcher names no body here (an NPC, or a hash divergence). Both look like
+                        // "the gun does not animate" on screen and are different faults.
+                        "  routed=" + _roundsRoutedToGun +
+                        "  unowned=" + _projectiles.RoundSpawnedAnonymous +
+                        "  unknown=" + _roundsFromUnknownLauncher +
+                        "  stale=" + _projectiles.RejectedStale +
+                        "  skipRoom=" + _projectiles.SkippedForeignRoom +
+                        "  skipRec=" + _projectiles.SkippedUndisplayable +
+                        "  noDef=" + _projectiles.UnresolvedDefinitions +
+                        // The first transient record this machine accepted, verbatim: the wire pixel
+                        // and the room it arrived in. A round drawn at the origin is either a producer
+                        // sending the origin or a consumer placing it wrong, and this one sample
+                        // separates the two without a debugger. `catalog` is the weapon index the
+                        // projectile art and the peer's gun both resolve through — 0 on a machine that
+                        // should hold a few hundred means the Resources scan ran before the folder was
+                        // available.
+                        "  first=" + (_firstProjectileLogged
+                            ? "(" + _firstProjectilePx.ToString("F0") + "," + _firstProjectilePy.ToString("F0") +
+                              ")@0x" + _firstProjectileRoom.ToString("X4")
+                            : "none") +
+                        "  catalog=" + PfeRemoteWeaponCatalog.Count);
+                }
+
+                // The room-transition readbacks: sent>0 with applied=0 on the host names the broken
+                // link (receive, admission or room lookup) instead of "the peer moved and nothing
+                // followed". refused>0 means the Wave 2B bounds gate turned a declaration away — the
+                // named room was unknown or the arrival position sat outside that room's bounds, which
+                // is a world mismatch or a corrupted packet, not a lost one. transitionError names the
+                // exact reason and the offending coordinates.
+                _overlayLines.Add("roomTx sent=" + _roomTransitionsSent +
+                    "  applied=" + _roomTransitionsApplied +
+                    "  relocated=" + _roomRelocations +
+                    "  refused=" + _roomTransitionRefused +
+                    "  unknownRoom=" + _roomTransitionUnknownRooms);
+                _overlayLines.Add("transitionError: " + _lastTransitionError);
+
+                // The content-id readbacks. Both sides print these, so one dump comparison says which
+                // side's interned tables are wrong instead of leaving it ambiguous: `wpn=0000` on the
+                // host and `noDef` on the client are BOTH explainable by either side's table being
+                // empty, and the counts are the only thing that separates them. `retries` is how often
+                // a table was built before the content load and rejected — a non-zero value beside a
+                // non-zero count is the race that used to poison the session silently.
+                _overlayLines.Add("intern weapons=" + PFE.Core.ContentInternContext.Weapons.Count +
+                    "  units=" + PFE.Core.ContentInternContext.Units.Count +
+                    "  retries=" + PFE.Core.ContentInternContext.EmptyBuilds +
+                    "  loot=" + PFE.Sim.State.SimLootHashContext.Count +
+                    "  lootRetries=" + PFE.Sim.State.SimLootHashContext.EmptyBuilds +
+                    "  catalog=" + PfeRemoteWeaponCatalog.Count);
+
+                // The contract is the only thing that can say "these two processes are in different
+                // worlds". Wire and host counters stay healthy in exactly that case.
+                _overlayLines.Add("world=" + PfeWorldContractRules.Describe(_worldVerdict) +
+                    "  localRooms=" + RoomCount(_localContract) +
+                    "  hostRooms=" + RoomCount(_hostContract));
+                _overlayLines.Add("world contract rx=" + _worldContractsReceived +
+                    "  tx=" + _worldContractsSent + "  bad=" + _worldContractErrors +
+                    "  blocked=" + _worldAppliesSkipped);
+                _overlayLines.Add("worldReason: " + _worldReason);
+
+                _overlayLines.Add("decodeFail=" + _decodeFailures + "  recvFail=" + _receiveFailures +
+                    "  recvRefused=" + _receiveRefusals);
+                _overlayLines.Add("error: " + _lastError);
+                _overlayLines.Add("args: -pfe-net-host | -pfe-net-client [-pfe-net-address A] " +
+                    "[-pfe-net-port P] [-pfe-net-nonce N]");
+
+                // Hand the fresh rows to the debug overlay's Net tab. Copied once per rebuild
+                // (4 Hz), not per OnGUI pass: the tab is an IMGUI surface too, and reading a
+                // shared list from two OnGUI callbacks would need a lock to be safe.
+                PFE.Core.Scripting.NetReplicationDebugPanel.Publish(_overlayLines);
+            }
+
+            // The box is opt-in from the Net tab. Without it, nothing is drawn here at all — the
+            // tab is the surface, and a permanent box in the corner of a play-test is noise that
+            // also hides whatever is under it.
+            if (!PFE.Core.Scripting.NetReplicationDebugPanel.DrawOverlay) return;
+
             GUI.Box(new Rect(8f, 8f, 460f, height), GUIContent.none);
             GUILayout.BeginArea(new Rect(18f, 14f, 440f, height - 14f));
-            GUILayout.Label("<b>PFE replication</b>  ·  protocol v" +
-                SimReplicationProtocolRules.CurrentProtocolVersion);
-            GUILayout.Label(_config.IsHost
-                ? "HOST  port " + _config.Port + "  ·  start=" + _started
-                : "CLIENT " + _config.Address + ":" + _config.Port + "  ·  start=" + _started);
-            GUILayout.Label("initialized=" + _initialized + "  transport=" + _transportStarted +
-                "  ticks=" + _tickCount + "  deadScope=" + _staleScopeFrames);
-            GUILayout.Label("source=" + _launchSource + "  menuPending=" +
-                (PfeNetLaunchData.HasPending ? "yes" : "no"));
-            // Which of the four room lookups is live on THIS machine. "room=none source=none" is
-            // the single line that would have made both failed play-tests diagnosable in one glance.
-            GUILayout.Label("room=" + _lastRoomId + "  source=" + _lastRoomSource);
-            // The F-12 readbacks: a wire that is green while projUnits=0 or localProj=0 is exactly
-            // the boot-room / identity failure that three play-tests could not localise from the
-            // transport counters alone.
-            GUILayout.Label("localPlayer=" + _localSlot + "  stamps=" + _identityStamps +
-                "  rebinds=" + _roomRebinds + "  bootAct=" + _bootRoomActivations);
-            GUILayout.Label("projUnits=" + (_projector != null ? _projector.ProjectedUnitCount : 0) +
-                "  projPlayers=" + (_projector != null ? _projector.ProjectedPlayerUnitCount : 0) +
-                "  localProj=" + _projectedLocalPlayers + "  roomSkip=" + _skippedForeignRooms +
-                "  projRemoved=" + (_projector != null ? _projector.RemovedUnitCount : 0));
-            // Zero in every projection counter is not a diagnosis. These six readbacks separate
-            // "producer never ticked", "producer cached a null streaming manager", "no active room",
-            // "no unit carried an id" and "units could not be attributed to a room".
-            GUILayout.Label("projTick=" + (_projector != null ? _projector.ProjectionCount : 0) +
-                "  rooms=" + (_projector != null ? _projector.ActiveRoomCount : 0) +
-                "  stream=" + (_projector != null && _projector.HasStreaming ? "yes" : "no") +
-                "  live=" + (_projector != null ? _projector.LiveUnitViewCount : 0) +
-                "  id=" + (_projector != null ? _projector.IdentifiedUnitCount : 0) +
-                "  unattr=" + (_projector != null ? _projector.UnattributedUnitCount : 0) +
-                "  fault=" + CurrentProjectionFault());
-            // The projectile readbacks, one row: play-test #7's missing client rounds. captured names
-            // what left the host; skippedNoId names rounds the registry walk dropped as anonymous (a
-            // hash-0 record is malformed on arrival, so one is a round no client can ever draw);
-            // skippedNoRoom names rounds no active room claimed. Without these, "host says shots=3,
-            // client sees nothing" is undiagnosable from the panel.
-            GUILayout.Label("projCaptured=" + (_projector != null ? _projector.ProjectedProjectileCount : 0) +
-                "  projSkippedNoId=" + (_projector != null ? _projector.SkippedNoIdProjectileCount : 0) +
-                "  projSkippedNoRoom=" + (_projector != null ? _projector.UnattributedProjectileCount : 0));
-
-            if (_wire != null)
-                GUILayout.Label("wire sent=" + _wire.SentCount + "  undelivered=" + _wire.UndeliveredCount +
-                    "  last=" + (_wire.LastUndeliveredKind ?? "-"));
-
-            if (_config.IsHost && _host != null)
-            {
-                GUILayout.Label("peers=" + _host.JoinedPeerCount + "  bound=" + _boundPeers +
-                    "  snapshots=" + _host.SentSnapshotCount +
-                    "  chunks=" + _host.SentBaselineChunkCount);
-                GUILayout.Label("acks=" + _host.AppliedAckCount + "  journal=" + _host.JournalCount +
-                    "  refused=" + _host.RejectedEnvelopeCount);
-                GUILayout.Label("commands accepted=" + _host.AcceptedCommandBatchCount +
-                    "  refused=" + _host.RejectedCommandBatchCount);
-                GUILayout.Label("sink batches=" + _sink.AppliedBatches +
-                    "  commands=" + _sink.AppliedCommands +
-                    "  slots=" + _sink.KnownSlotCount);
-                // The loot-sync readbacks: a peer press the host declined is visible HERE, with the
-                // first broken link named, instead of reading as "the client pressed and nothing
-                // happened".
-                GUILayout.Label("interacts applied=" + (_interactSink != null ? _interactSink.AppliedOpens : 0) +
-                    "  refused=" + (_interactSink != null ? _interactSink.RefusedOpens : 0));
-                // The door-sync readbacks: a peer's door press the host declined is visible HERE, with
-                // the first broken link named, instead of reading as "the client pressed E and the
-                // door ignored her".
-                GUILayout.Label("doors applied=" + (_interactSink != null ? _interactSink.AppliedDoorToggles : 0) +
-                    "  refused=" + (_interactSink != null ? _interactSink.RefusedDoorToggles : 0));
-                GUILayout.Label("interactRefusal: " +
-                    (_interactSink != null ? _interactSink.LastRefusal : "no sink"));
-            }
-            else if (_client != null)
-            {
-                GUILayout.Label("joined=" + _client.IsJoined + "  peer=" + _client.PeerId +
-                    "  session=" + _client.SessionId);
-                GUILayout.Label("snapshots=" + _client.Receiver.AcceptedSnapshotCount +
-                    "  acks=" + _client.AcksSent + "  chunks=" + _client.BaselineChunksReceived +
-                    "  baselines=" + _client.AssembledBaselineCount);
-                GUILayout.Label("command batches=" + _client.CommandBatchesSent +
-                    "  commands=" + _client.CommandsSent +
-                    "  refused=" + _client.RejectedCommandSendCount);
-                GUILayout.Label("tiles=" + _applier.AppliedCells +
-                    "  rebuilds=" + _applier.RebuildCount +
-                    "  unknownRoom=" + _applier.SkippedUnknownRoom +
-                    "  rooms=" + _applier.KnownRoomCount +
-                    "  badHash=0x" + _applier.LastUnknownRoomHash.ToString("X16"));
-                // The loot-sync readbacks: the client's half of "containers drop loot for both".
-                // spawned stays 0 after a host-opened chest means the drop set never landed here;
-                // unknownContent > 0 means the two builds carry different item tables.
-                GUILayout.Label("drops spawned=" + _applier.SpawnedReplicatedDrops +
-                    "  removed=" + _applier.RemovedReplicatedDrops +
-                    "  updated=" + _applier.UpdatedReplicatedDrops +
-                    "  unknownContent=" + _applier.SkippedUnknownDropContent +
-                    "  badSet=" + _applier.RefusedMalformedDropSets);
-                // The door-sync readbacks: a host-toggled door must move applied on every peer in the
-                // room; noPresenter>0 means the state landed on the record but the visuals were not
-                // built here (a presentation lag the next rebuild clears).
-                GUILayout.Label("doorStates applied=" + _applier.AppliedDoorStates +
-                    "  noPresenter=" + _applier.SkippedDoorNoPresenter +
-                    "  unknownObject=" + _applier.SkippedUnknownObject);
-                // The enemy-replication readbacks. `mirroring` climbing to the room's population is
-                // the whole feature working; `noUnit` staying high means the host reports hashes this
-                // machine never spawned (a world or content divergence, not packet loss); `stale` and
-                // `deadReg` are the guards turning away out-of-order records and are expected to move
-                // under lossy delivery. `rebuilds` climbing in a quiet room means units are churning.
-                if (_unitMirror != null)
-                {
-                    GUILayout.Label("units applied=" + _unitMirror.Applied +
-                        "  mirroring=" + _unitMirror.MirroringCount +
-                        "  noUnit=" + _unitMirror.SkippedNoUnit +
-                        "  stale=" + _unitMirror.SkippedStale +
-                        "  deadReg=" + _unitMirror.SkippedDeadRegression +
-                        "  self=" + _unitMirror.SkippedLocalPlayer +
-                        "  hidden=" + _unitMirror.Hidden +
-                        "  removed=" + _unitMirror.Removed +
-                        "  remUnknown=" + _unitMirror.RemovedUnknown +
-                        "  rebuilds=" + _unitMirror.IndexRebuilds);
-                }
-                // The local-player correction. `samples` must climb every snapshot the player is in
-                // the room the host put it in; `snaps` should be ~0 in steady play and 1 per room
-                // transition; `err` is the distance the correction is working on.
-                GUILayout.Label("reconcile samples=" + _reconcileSamples +
-                    "  smooth=" + _reconcileSmooth +
-                    "  snaps=" + _reconcileSnaps +
-                    "  ignored=" + _reconcileIgnored +
-                    "  err=" + _reconcileErrorPixels.ToString("F1") + "px");
-                GUILayout.Label("interest rooms=" + _interestRoomsDeclared +
-                    "  builds=" + _interestBuilds +
-                    "  retries=" + _interestRetries);
-                GUILayout.Label("rejects env=" + _client.RejectedEnvelopeCount +
-                    "  snap=" + _client.RejectedSnapshotCount +
-                    "  join=" + _client.LastJoinRejectReason);
-            }
-
-            // A body that was never built, never driven, or never placed must be visible here.
-            // Wire/host/client counters alone say "nothing wrong" for all three.
-            GUILayout.Label("bodies built=" + _bodiesBuilt + "  failed=" + _bodyFailures +
-                "  removed=" + _bodiesRemoved + "  live=" + _bodies.Count +
-                "  indexed=" + _bodyBySlot.Count);
-            for (int i = 0; i < _bodies.Count; i++)
-            {
-                PfeRemoteBody body = _bodies[i];
-                if (body == null) continue;
-                GUILayout.Label("  slot " + body.Slot + (body.IsSimulated ? " sim" : " view") +
-                    " cmd=" + body.AppliedCommands + " state=" + body.AppliedStates +
-                    " anim=" + body.AnimStatesApplied +
-                    (body.WeaponView != null
-                        ? " wpn=" + body.WeaponView.CurrentHash.ToString("X4") +
-                          " sprites=" + body.WeaponView.SpriteChanges
-                        : "") +
-                    (body.IsSimulated
-                        ? " mount=" + (body.IsWeaponArmed ? "armed" : "none") +
-                          " trig=" + (body.WeaponTriggerHeld ? "1" : "0") +
-                          " shots=" + body.WeaponShotsFired
-                        : "") +
-                    " stale=" + body.SkippedStaleCommands +
-                    " foreign=" + body.SkippedForeignStates);
-            }
-            GUILayout.Label("bodyError: " + _lastBodyError);
-
-            // The slice-3 readbacks: a firefight in view must move spawned/updated on the client,
-            // and a round that impacted on the host must move destroyed. stale>0 is expected under
-            // lossy delivery (out-of-order snapshots); live>0 long after the fight ended is a ghost.
-            if (_projectiles != null)
-            {
-                GUILayout.Label("projView spawned=" + _projectiles.Spawned +
-                    "  updated=" + _projectiles.Updated +
-                    "  destroyed=" + _projectiles.Destroyed +
-                    "  live=" + _projectiles.LiveCount +
-                    "  stale=" + _projectiles.RejectedStale +
-                    "  skipRoom=" + _projectiles.SkippedForeignRoom +
-                    "  skipRec=" + _projectiles.SkippedUndisplayable +
-                    "  noDef=" + _projectiles.UnresolvedDefinitions);
-            }
-
-            // The room-transition readbacks: sent>0 with applied=0 on the host names the broken
-            // link (receive, admission or room lookup) instead of "the peer moved and nothing
-            // followed". refused>0 means the Wave 2B bounds gate turned a declaration away — the
-            // named room was unknown or the arrival position sat outside that room's bounds, which
-            // is a world mismatch or a corrupted packet, not a lost one. transitionError names the
-            // exact reason and the offending coordinates.
-            GUILayout.Label("roomTx sent=" + _roomTransitionsSent +
-                "  applied=" + _roomTransitionsApplied +
-                "  relocated=" + _roomRelocations +
-                "  refused=" + _roomTransitionRefused +
-                "  unknownRoom=" + _roomTransitionUnknownRooms);
-            GUILayout.Label("transitionError: " + _lastTransitionError);
-
-            // The contract is the only thing that can say "these two processes are in different
-            // worlds". Wire and host counters stay healthy in exactly that case.
-            GUILayout.Label("world=" + PfeWorldContractRules.Describe(_worldVerdict) +
-                "  localRooms=" + RoomCount(_localContract) +
-                "  hostRooms=" + RoomCount(_hostContract));
-            GUILayout.Label("world contract rx=" + _worldContractsReceived +
-                "  tx=" + _worldContractsSent + "  bad=" + _worldContractErrors +
-                "  blocked=" + _worldAppliesSkipped);
-            GUILayout.Label("worldReason: " + _worldReason);
-
-            GUILayout.Label("decodeFail=" + _decodeFailures + "  recvFail=" + _receiveFailures +
-                "  recvRefused=" + _receiveRefusals);
-            GUILayout.Label("error: " + _lastError);
-            GUILayout.Label("args: -pfe-net-host | -pfe-net-client [-pfe-net-address A] " +
-                "[-pfe-net-port P] [-pfe-net-nonce N]");
+            for (int i = 0; i < _overlayLines.Count; i++) GUILayout.Label(_overlayLines[i]);
             GUILayout.EndArea();
         }
     }

@@ -331,6 +331,24 @@ namespace PFE.Systems.Map.Rendering
         }
 
         /// <summary>
+        /// Hand the room's units the loop whose <c>UnitWorld</c> holds their live records — the
+        /// storage half of <see cref="AttachSimulation"/>, and unconditional where that one is gated
+        /// on <c>SimTickUnits || UnitMotor</c>.
+        /// </summary>
+        /// <remarks>
+        /// <b>Why this cannot ride the drive handover.</b> The snapshot projector reads records out of
+        /// the world's slot array. A unit that never learns the loop keeps its record in a private
+        /// fallback, is absent from that array, and is therefore projected by nobody — with every
+        /// counter reading healthy, because nothing was skipped: it was never there. On a default build
+        /// both unit flags are false, so gating storage on them made every NPC invisible to every peer
+        /// (play-test #9: <c>live=7 sync=7 noId=0</c> beside <c>projUnits=1</c>).
+        /// </remarks>
+        public void BindSimWorld(PFE.Core.SimLoop loop)
+        {
+            roomUnitSpawner?.BindSimWorld(loop);
+        }
+
+        /// <summary>
         /// Give this controller the resolver that turns an effect id into its template, which it
         /// forwards to the room's unit spawner so a spawned NPC can carry status effects.
         /// </summary>

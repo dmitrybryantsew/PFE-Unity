@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
+using PFE.Core.Ids;
+using PFE.Core.Scripting;
 using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.Editor.Core
@@ -92,6 +94,17 @@ namespace PFE.Tests.Editor.Core
 
         private static string ProjectorDir =>
             Path.Combine(Root, "Assets", "_PFE", "Systems", "Replication");
+
+        private const string MotorFile = "TilePhysicsController.cs";
+
+        private static string MotorDir => Path.Combine(Root, "Assets", "_PFE", "Systems", "Physics");
+
+        /// <summary>The motor lives outside Assets/PfeNet, so ReadAdapter cannot reach it. It is the
+        /// third writer of a mirrored unit's transform and the only one that was still running.</summary>
+        private static string ReadMotor()
+        {
+            return ReadSource(Path.Combine(MotorDir, MotorFile));
+        }
 
         /// <summary>The producer lives outside Assets/PfeNet, so ReadAdapter cannot reach it. A
         /// cached-null lookup inside this file is the one defect that leaves every PfeNet counter
@@ -1543,6 +1556,342 @@ namespace PFE.Tests.Editor.Core
                 "not the visbul family.");
         }
 
+        /// <summary>
+        /// Play-test #8: "when the host fires, the client gets bullets somewhere around 0,0" — the
+        /// lower-left void, outside the walls. One of the two ways that happens is a view that is
+        /// <b>visible before it has a position</b>: the renderer used to be switched on by
+        /// <c>Bind</c> while the transform was only written by the next <c>Update</c>, so any view
+        /// whose first sample the ordering gate refused — or whose <c>Update</c> had not run yet —
+        /// sat at the world origin for the whole life of the record, with every counter reading
+        /// normally. Three source facts hold the fix in place, and none of them is observable from a
+        /// behavioural fixture (a <c>MonoBehaviour</c> throws offline before the first assertion).
+        /// </summary>
+        [Test]
+        public void ProjectileViewIsPositionedBeforeItCanDraw()
+        {
+            string view = ReadAdapter(ProjectileViewFile);
+
+            string bind = SourceLint.MethodBody(
+                view, "private void Bind(SpriteRenderer renderer, byte kind, WeaponDefinition weapon)");
+            Assert.That(bind.IndexOf("enabled = true", StringComparison.Ordinal), Is.LessThan(0),
+                "Bind must not switch the renderer on. A sprite that is on screen before the " +
+                "transform is written is a round drawn at the world origin — the play-test #8 " +
+                "symptom, and it survives every counter because nothing is wrong with the record.");
+
+            string create = SourceLint.MethodBody(view, "public static PfeRemoteProjectileView Create(");
+            AssertContains(create, "view.PlaceFromFirstSample(in firstState);",
+                "Creation must adopt the record it was built for, or a new view has no position at " +
+                "all — which is the same origin, reached by a different road.");
+            Assert.That(create.IndexOf("view.PlaceFromFirstSample(in firstState);", StringComparison.Ordinal),
+                Is.LessThan(create.IndexOf("go.SetActive(true);", StringComparison.Ordinal)),
+                "Placement must precede activation, so not one frame of the view's life is drawn at " +
+                "(0,0). Activation and the first Update are not guaranteed to be the same frame.");
+
+            string place = SourceLint.MethodBody(
+                view, "private void PlaceFromFirstSample(in SimProjectileState state)");
+            AssertContains(place, "TickVisual(0f);",
+                "The transform write must be synchronous here: waiting for the first Update is the " +
+                "gap that produced a frame of sprite at the origin.");
+            Assert.That(place.IndexOf("_renderer.enabled = true;", StringComparison.Ordinal),
+                Is.GreaterThan(place.IndexOf("TickVisual(0f);", StringComparison.Ordinal)),
+                "The renderer must be enabled AFTER the transform exists, never before. This is the " +
+                "order the whole fix is: art without a position is a round at the origin.");
+            Assert.That(place.IndexOf("AcceptsSample", StringComparison.Ordinal), Is.LessThan(0),
+                "The first sample is adopted unconditionally. AcceptsSample is a wrap-safe " +
+                "*ordering* gate — it exists so a later sample cannot step a drawn round " +
+                "backwards, and a view that has never drawn anything has no history to protect. " +
+                "Consulting it here is what left the sprite enabled at (0,0).");
+        }
+
+        /// <summary>
+        /// Play-test #8: "the client has no NPCs". <c>EndSnapshot</c> retired a unit by absence even
+        /// when this mirror had never mirrored it, so any identity or world mismatch turned every
+        /// enemy into a silent <c>SetActive(false)</c> while the counters still described a quiet
+        /// room. The guard makes the two faults <i>visible</i> instead: an unmirrored unit keeps
+        /// running its own AI, which a play-test can see and the overlay can count.
+        /// </summary>
+        [Test]
+        public void UnitMirrorRetiresOnlyUnitsItActuallyMirrored()
+        {
+            string mirror = ReadAdapter(MirrorFile);
+            string end = SourceLint.MethodBody(mirror, "public void EndSnapshot()");
+
+            AssertContains(end, "if (!entry.Mirroring) continue;",
+                "Only a unit this mirror has actually mirrored may be retired by absence. Without " +
+                "this, an id mismatch and a world divergence both read as \"the client has no " +
+                "NPCs\" — and neither is countable, because hiding is silent.");
+            Assert.That(end.IndexOf("if (!entry.Mirroring) continue;", StringComparison.Ordinal),
+                Is.LessThan(end.IndexOf("entry.AbsentSnapshots++;", StringComparison.Ordinal)),
+                "The guard must sit BEFORE the absence counter. After it, the counter climbs on a " +
+                "unit that was never mirrored and the hide still fires — the guard would be " +
+                "decoration.");
+        }
+
+        /// <summary>
+        /// The net panel is a <b>tab on the character overlay</b>, not a second overlay with its own
+        /// hotkey. F2 belongs to <c>PlayerDebugEditorOverlay</c> and to nothing else: legacy input
+        /// has no "consume", so two <c>Update</c>s reading <c>KeyCode.F2</c> both see the press and a
+        /// single tap opens two panels. The session publishes its rows to
+        /// <c>NetReplicationDebugPanel</c>; the tab renders them and owns the flag that turns the
+        /// floating box back on.
+        ///
+        /// <para><b>Why the direction is pinned too.</b> The producer is in <c>Assembly-CSharp</c>
+        /// and the consumer in <c>PFE.View</c>, which the producer references — so the overlay
+        /// <i>cannot</i> read the session. A future edit that "simplifies" this into a direct
+        /// reference does not compile, and one that re-adds a hotkey compiles silently and re-opens
+        /// the double-panel defect. Only this fixture can tell those apart.</para>
+        /// </summary>
+        [Test]
+        public void NetPanelIsATabOnTheCharacterOverlayAndNotASecondHotkey()
+        {
+            string session = ReadAdapter(SessionFile);
+            Assert.That(session.IndexOf("KeyCode.F2", StringComparison.Ordinal), Is.LessThan(0),
+                "The net session must not read F2. That key is the character overlay's, and two " +
+                "readers of one press open two panels.");
+
+            string gui = SourceLint.MethodBody(session, "private void OnGUI()");
+            AssertContains(gui, "PFE.Core.Scripting.NetReplicationDebugPanel.Publish(_overlayLines);",
+                "The rebuilt rows must reach the tab, or the tab shows whatever it last saw.");
+            AssertContains(gui, "if (!PFE.Core.Scripting.NetReplicationDebugPanel.DrawOverlay) return;",
+                "The floating box is opt-in from the tab. Drawing it unconditionally is the cost " +
+                "this whole change removed: IMGUI runs OnGUI at least twice per frame.");
+
+            string overlay = ReadSource(Path.Combine(
+                Root, "Assets", "_PFE", "Core", "Scripting", "PlayerDebugEditorOverlay.cs"));
+
+            string update = SourceLint.MethodBody(overlay, "private void Update()");
+            AssertContains(update, "UnityEngine.Input.GetKeyDown(ToggleKey)",
+                "F2 must be unconditional again: the overlay is the only owner of the key.");
+            Assert.That(update.IndexOf("NetReplicationDebugPanel", StringComparison.Ordinal), Is.LessThan(0),
+                "Absent control: no arbitration may creep back into the key handler.");
+
+            AssertContains(overlay, "\"🌐 Net\"",
+                "The tab must be in the strip, or nothing on screen says the readbacks exist.");
+            AssertContains(overlay, "case NetTab:",
+                "A tab index with no case draws an empty panel — the strip would look wired and " +
+                "show nothing.");
+            AssertContains(overlay, "DrawNetTab();",
+                "The case must actually call the tab body.");
+            AssertContains(overlay, "_activeTab != NetTab",
+                "Exempt from the no-player guard: every row is process-wide network state, and " +
+                "\"a client joined but never found its player\" is exactly when it is worth opening.");
+
+            string tab = SourceLint.MethodBody(overlay, "private void DrawNetTab()");
+            AssertContains(tab, "NetReplicationDebugPanel.DrawOverlay = drawOverlay;",
+                "The button is the only thing that may turn the floating box on.");
+            AssertContains(tab, "NetReplicationDebugPanel.Lines",
+                "The tab renders the published rows. Re-reading the session here would give the " +
+                "panel a second source of truth for the same numbers.");
+        }
+
+        /// <summary>
+        /// Play-test #8, the other half of "the host cannot see my gun": a peer's carried weapon
+        /// could latch <b>unarmed for the whole session</b>, because two independent one-shot
+        /// decisions were each taken at the worst possible instant.
+        ///
+        /// <para><b>The catalog latched an empty scan.</b> <c>EnsureLoaded</c> cached the result of
+        /// the first <c>Resources.LoadAll</c> unconditionally, so a scan that ran before the folder
+        /// was available — a session bootstrapped from the main menu, a body built on the first
+        /// snapshot of a scene load — left an empty index for the rest of the process. Every peer
+        /// weapon then resolved to null: the gun was invisible, every projectile was art-less, and
+        /// the only readback that moved was <c>noDef</c> climbing. An empty scan is a <i>timing
+        /// fact</i>, not an answer.</para>
+        ///
+        /// <para><b>The mount armed once per hash.</b> A transient failure at that instant left the
+        /// mount unarmed until the peer changed weapon, and the peer's <c>FireHeld</c> then drove a
+        /// controller that was never built — while every counter on the panel read healthy. The
+        /// retry is deliberately <b>one</b> per weapon: an unarmed definition stays unarmed, and
+        /// <c>Initialize</c> allocates, so retrying per command would leak.</para>
+        ///
+        /// <para>Neither defect is reachable from this harness — both need <c>Resources</c> and a
+        /// live <c>MonoBehaviour</c> — so the <i>shape</i> is pinned here, and the control script
+        /// proves every assertion below can actually fail.</para>
+        /// </summary>
+        [Test]
+        public void RemoteWeaponArmingRetriesInsteadOfLatchingUnarmed()
+        {
+            string catalog = ReadAdapter(WeaponCatalogFile);
+            string ensure = SourceLint.MethodBody(catalog, "private static void EnsureLoaded()");
+
+            AssertContains(ensure, "if (_byHash != null && _scanSucceeded) return;",
+                "The cache must be gated on a SUCCESSFUL scan. `_byHash != null` alone is the latch " +
+                "that made an early, empty scan permanent.");
+
+            int emptyReturn = ensure.IndexOf(
+                "if (loaded == null || loaded.Length == 0) return;", StringComparison.Ordinal);
+            int successMark = ensure.IndexOf("_scanSucceeded = _byHash.Count > 0;", StringComparison.Ordinal);
+
+            Assert.That(emptyReturn, Is.GreaterThanOrEqualTo(0),
+                "An empty scan must return without declaring the index loaded, or the retry this " +
+                "whole fix is about can never happen.");
+            Assert.That(successMark, Is.GreaterThan(emptyReturn),
+                "`_scanSucceeded` must be set from the populated index, AFTER the empty-scan return. " +
+                "Setting it before the scan re-latches the empty result one line lower, and the " +
+                "defect returns with the guard still visibly present.");
+
+            // A null index must never survive to the scan: Count, Resolve and ResolveById index into
+            // it unconditionally, and this runs inside a per-snapshot path.
+            Assert.That(ensure.IndexOf("_byHash = new Dictionary<ulong, WeaponDefinition>();", StringComparison.Ordinal),
+                Is.GreaterThanOrEqualTo(0).And.LessThan(ensure.IndexOf("Resources.LoadAll", StringComparison.Ordinal)),
+                "The dictionaries must exist before the scan runs. Otherwise the first empty scan " +
+                "leaves Count throwing and Resolve returning nothing, which is a worse fault than " +
+                "the one being fixed.");
+
+            string body = ReadAdapter(BodyFile);
+            string drive = SourceLint.MethodBody(body,
+                "private void DriveWeapon(in PlayerCommand command, ulong weaponHash)");
+
+            AssertContains(drive, "else if (weaponHash != 0UL && !_weaponMount.IsArmed && !_mountArmRetried)",
+                "A carried weapon that failed to arm must get exactly one retry, and an unarmed hash " +
+                "(punch, bare hooves) must not be retried at all. Without this branch the mount " +
+                "stays unarmed until the peer changes weapon.");
+
+            Assert.That(Regex.Matches(drive, Regex.Escape("TryArmMount(weaponHash);")).Count, Is.EqualTo(2),
+                "Arming happens on the change path and on the retry path, and nowhere else. A third " +
+                "call site is a third arming rule.");
+
+            Assert.That(Regex.Matches(drive, Regex.Escape("_mountArmRetried = true;")).Count, Is.EqualTo(1),
+                "One retry, one assignment. A second assignment is a second retry, which turns an " +
+                "unarmed definition into an Initialize-per-command allocation leak.");
+
+            Assert.That(Regex.Matches(drive, Regex.Escape("_mountArmRetried = false;")).Count, Is.EqualTo(1),
+                "Changing weapon must spend a fresh retry. Without the reset, a peer who swaps from a " +
+                "weapon that failed to arm to one that would arm is refused the arm that fixes it.");
+
+            Assert.That(drive.IndexOf(".Initialize(", StringComparison.Ordinal), Is.LessThan(0),
+                "Absent control: the mount is armed in TryArmMount only. Two arming sites is two " +
+                "places to forget the retry.");
+        }
+
+        /// <summary>
+        /// The forensics recorder is worth having only if <b>every link of the chain writes to
+        /// it</b>, and a missing writer is completely invisible: the dump still renders, still has a
+        /// key-space section, and still says nothing. That is the worst failure a diagnostic can
+        /// have — it reads as "nothing wrong" — so every call site is pinned here rather than left
+        /// to a code review that a future refactor will not repeat.
+        ///
+        /// <para>The recorders themselves are executed by <c>NetForensicsTests</c>; these lints cover
+        /// the half that cannot be executed offline, because the writers are MonoBehaviours and
+        /// <c>Resources</c> scans.</para>
+        /// </summary>
+        [Test]
+        public void TheForensicsRecorderIsWiredIntoEveryChainItClaimsToWatch()
+        {
+            // ── The identity chain: this is the one that answers "separate instances". ──────────
+            string mirror = ReadAdapter(MirrorFile);
+
+            string rebuild = SourceLint.MethodBody(mirror, "private void RebuildIndex()");
+            AssertContains(rebuild, "NetForensics.NoteLocalUnit(hash, unit.EntityId.ToString());",
+                "The local key space must come from the index's own source. Noted anywhere else, it " +
+                "would describe units a host record can never resolve against.");
+            AssertContains(rebuild, "entry.Label = unit.EntityId.ToString();",
+                "The bulk note runs once per generation and cannot reach the controller, so the " +
+                "readable id has to be kept on the entry. Without it a dump prints two hex numbers " +
+                "and the reader has to re-derive FNV by hand to learn one of them says player:0.");
+
+            string rooms = SourceLint.MethodBody(mirror,
+                "public void ApplyRoomUnits(in SimRoomDelta room)");
+            AssertContains(rooms, "NetForensics.NoteHostUnit(hash, room.RoomHash)",
+                "The host key space must be the hashes actually arriving in the room deltas, with " +
+                "the room they arrived in.");
+            AssertContains(rooms, "NetForensicsLink.UnmatchedUnit",
+                "An unresolvable host record must be recorded, or the dump's 'unmatched' section is " +
+                "always empty and reads as success.");
+
+            string end = SourceLint.MethodBody(mirror, "public void EndSnapshot()");
+            AssertContains(end, "NoteLocalKeys();",
+                "Recording can be switched on AFTER the index was built, and the index is only " +
+                "re-noted on a rebuild. Without this the dump prints local=0 for a machine that " +
+                "holds every id — the exact opposite of the truth.");
+
+            // ── The weapon chain: "the host cannot see my weapon". ──────────────────────────────
+            string body = ReadAdapter(BodyFile);
+
+            string arm = SourceLint.MethodBody(body, "private void TryArmMount(ulong weaponHash)");
+            AssertContains(arm, "NetForensicsLink.BodyArmed",
+                "A successful arm is the positive control: its absence next to a weapon hash is the " +
+                "whole diagnosis.");
+            AssertContains(arm, "NetForensicsLink.BodyArmFailed",
+                "A refused arm must carry its reason code, not merely 'did not arm'.");
+
+            string drive = SourceLint.MethodBody(body,
+                "private void DriveWeapon(in PlayerCommand command, ulong weaponHash)");
+            AssertContains(drive, "NetForensicsLink.BodyWeapon",
+                "The weapon hash the peer is carrying must be on the timeline.");
+            AssertContains(drive, "PfeRemoteWeaponCatalog.Count",
+                "The catalog size must be read AT the arm attempt: 'the scan was empty then' and " +
+                "'the scan is empty now' are different faults, and only a value taken at the " +
+                "instant can tell them apart.");
+
+            // ── The animation chain: "no animation is playing when fire". ───────────────────────
+            string apply = SourceLint.MethodBody(body,
+                "private void ApplyAvatarState(in SimUnitState state)");
+
+            AssertContains(apply, "NetForensicsLink.AnimPoseUnknown",
+                "A pose the host never named must be counted as the HOST's fault, not left to look " +
+                "like a client that ignored it.");
+            AssertContains(apply, "NetForensicsLink.AnimPoseNoRig",
+                "A pose that arrived with no assembler is a body-build fault and needs its own line.");
+            AssertContains(apply, "NetForensicsLink.AnimPoseApplied",
+                "The positive control: without it every other counter is a complaint with no baseline.");
+            AssertContains(apply, "NetForensicsLink.AnimPoseRefused",
+                "SetState returns silently on a missing clip — the one failure that looks exactly " +
+                "like 'no animation is playing' and has no other symptom.");
+
+            // The ordering is the whole fix: SetState leaves CurrentState untouched when the clip
+            // is missing, so a count taken on entry reported a frozen body as animated.
+            int readBack = apply.IndexOf("if (_assembler.CurrentState == animName)",
+                StringComparison.Ordinal);
+            int counted = apply.IndexOf("AnimStatesApplied++", StringComparison.Ordinal);
+            Assert.Greater(readBack, -1,
+                "The read-back is what distinguishes 'the rig took the pose' from 'SetState returned'.");
+            Assert.Greater(counted, readBack,
+                "AnimStatesApplied must be incremented AFTER the read-back, never on entering the " +
+                "branch: counting the attempt is the defect that hid a missing clip.");
+
+            // ── The session: role, verdict, snapshot flow, transients. ──────────────────────────
+            string session = ReadAdapter(SessionFile);
+
+            string init = SourceLint.MethodBody(session, "private void EnsureInitialized()");
+            AssertContains(init, "NetForensicsLink.SessionStart",
+                "A dump without its role is a list of numbers with no subject — and a two-process " +
+                "play-test always has two dumps.");
+
+            string client = SourceLint.MethodBody(session,
+                "private void OnClientBroadcast(PfeReplicationBroadcast message, Channel channel)");
+            AssertContains(client, "NetForensics.Bump(NetForensicsLink.SnapshotReceived)",
+                "Snapshots applied is the client's heartbeat. Bump, not Mark: 15 Hz would evict " +
+                "every diagnostic event in half a minute.");
+
+            string destroy = SourceLint.MethodBody(session, "private void OnDestroy()");
+            AssertContains(destroy, "NetForensicsLink.SessionEnd",
+                "The end of the timeline is what says whether the session ran long enough to matter.");
+
+            // ── The tab: the only place recording may start, and the only dump writer. ──────────
+            string overlay = ReadSource(Path.Combine(
+                Root, "Assets", "_PFE", "Core", "Scripting", "PlayerDebugEditorOverlay.cs"));
+
+            string tab = SourceLint.MethodBody(overlay, "private void DrawNetForensics()");
+            AssertContains(tab, "NetForensics.Enable(",
+                "The toggle is what turns recording on; without it the tool cannot be used at all.");
+            AssertContains(tab, "WriteNetForensicsDump()",
+                "The tab must offer the dump, or the data can only be read while the game runs.");
+
+            string dump = SourceLint.MethodBody(overlay, "private static string WriteNetForensicsDump()");
+            AssertContains(dump, "File.WriteAllText(",
+                "A dump that only logs is not diffable, and comparing the two processes' dumps is " +
+                "the entire point of the tool.");
+            AssertContains(dump, "NetForensics.BuildReport(",
+                "The file must be the recorder's own report, not a second rendering of it.");
+
+            // Absent control: recording may start in exactly one place. A second Enable() would
+            // turn the tool on for a build that is supposed to pay one branch and nothing else.
+            int starts = Regex.Matches(session + body + mirror + overlay, Regex.Escape("NetForensics.Enable(")).Count;
+            Assert.AreEqual(1, starts,
+                "Recording must start from the Net tab and nowhere else. Found " + starts +
+                " call sites.");
+        }
+
         [Test]
         public void ProjectileDisplayReconcilesTheFullSetPerSnapshot()
         {
@@ -1816,6 +2165,1485 @@ namespace PFE.Tests.Editor.Core
                 "The setter must exist and be static — the views read the static window.");
             AssertContains(rules, "public static float WindowSeconds { get; private set; }",
                 "A settable property would let a view change the window mid-session.");
+        }
+
+        // ── The spawn-side identity gate ─────────────────────────────────────────────────────────
+        //
+        // RoomUnitSpawner is a MonoBehaviour, so the wall cannot execute it — every
+        // RoomUnitSpawnerTests fixture dies with SecurityException. Source lints are therefore the
+        // ONLY guard these three facts can have, and each one is a fact a play-test paid for:
+        // `live=7 id=2` meant five units spent the session invisible because a single refusal at
+        // spawn time was treated as final.
+
+        private static string ReadSpawner()
+        {
+            return ReadSource(Path.Combine(Root, "Assets", "_PFE", "Systems", "Map", "Rendering",
+                "RoomUnitSpawner.cs"));
+        }
+
+        [Test]
+        public void AnIdentityRefusalIsRecoveredRatherThanLeftAnonymous()
+        {
+            string source = ReadSpawner();
+
+            int deterministic = source.IndexOf(
+                "if (RuntimeEntityIdContext.TryRegister(unit, unit.entityId)", StringComparison.Ordinal);
+            int recovery = source.IndexOf("else if (TryRecoverIdentity(unit, controller))",
+                StringComparison.Ordinal);
+            int unstamped = source.IndexOf("_unstampedUnits++;", StringComparison.Ordinal);
+
+            Assert.That(deterministic, Is.GreaterThanOrEqualTo(0), "The deterministic attempt is gone.");
+            Assert.That(recovery, Is.GreaterThan(deterministic),
+                "The recovery must be the branch taken when the deterministic id is refused, not a " +
+                "separate path: a refused unit has no id at all and is invisible to every peer.");
+            Assert.That(unstamped, Is.GreaterThan(recovery),
+                "A unit must be counted as unstamped only AFTER the recovery attempt failed. Counting " +
+                "first makes the recovered units indistinguishable from the invisible ones.");
+
+            // Absent control: the recovery must not retry the same refused id. The naive fix is a
+            // second attempt with the same string, which fails for exactly the reason the first did —
+            // the holder is still there.
+            string recoveryBody = source.Substring(recovery,
+                source.IndexOf("void DestroyUnit(UnitInstance unit)", StringComparison.Ordinal) - recovery);
+            AssertAbsent(recoveryBody, "TryRegister(unit, unit.entityId)",
+                "the recovery must mint a new id, not re-ask for the one that was refused");
+        }
+
+        [Test]
+        public void TheRecoveryMintsAnIdBeforeItRegistersAndStampsTheView()
+        {
+            string source = ReadSpawner();
+
+            int method = source.IndexOf("bool TryRecoverIdentity(UnitInstance unit, UnitController controller)",
+                StringComparison.Ordinal);
+            Assert.That(method, Is.GreaterThanOrEqualTo(0), "TryRecoverIdentity is gone.");
+
+            int body = source.IndexOf("void DestroyUnit(UnitInstance unit)", StringComparison.Ordinal);
+            Assert.That(body, Is.GreaterThan(method), "The recovery method has no body to read.");
+
+            string recovery = source.Substring(method, body - method);
+
+            int mint = recovery.IndexOf("AllocateRuntimeId()", StringComparison.Ordinal);
+            int register = recovery.IndexOf("TryRegister(unit, minted)", StringComparison.Ordinal);
+            int stamp = recovery.IndexOf("controller.AssignEntityId(", StringComparison.Ordinal);
+
+            Assert.That(mint, Is.GreaterThanOrEqualTo(0), "The recovery must mint an id, not reuse one.");
+            Assert.That(register, Is.GreaterThan(mint), "The minted id must be registered, not just minted.");
+            Assert.That(stamp, Is.GreaterThan(register),
+                "The view is stamped from what the registry answered; stamping before the registration " +
+                "succeeds hands the controller an id no lookup can resolve.");
+
+            AssertContains(recovery, "_recoveredUnits++",
+                "A silent recovery trades a visible defect for an invisible one.");
+            AssertContains(recovery, "minted.DebugString",
+                "The warning must name the id the unit was actually given.");
+        }
+
+        [Test]
+        public void TheRecoveredCountIsReadableFromOutsideTheSpawner()
+        {
+            string source = ReadSpawner();
+
+            AssertContains(source, "public int RecoveredUnitCount => _recoveredUnits;",
+                "Without a readback the trade-off is invisible: the owner sees a runtime id in the " +
+                "dump and has nothing that says why the deterministic one was lost.");
+            AssertContains(source, "public int UnstampedUnitCount => _unstampedUnits;",
+                "The residual failure count must stay readable too.");
+        }
+
+        // ── A peer's player is not an unmatched unit ──────────────────────────────────────────────
+        //
+        // `noUnit=1872` in 65 seconds was one host player record per snapshot, counted as a unit the
+        // client had never built. That single number is the loudest thing on the panel and it reads as
+        // "the two machines have separate instances" — while the body channel was consuming the record
+        // correctly the whole time.
+
+        [Test]
+        public void TheMirrorRoutesAPeerPlayerRecordToTheBodyChannelInsteadOfCountingItAsMissing()
+        {
+            string mirror = ReadAdapter(MirrorFile);
+
+            int localSkip = mirror.IndexOf("if (hash == localPlayer)", StringComparison.Ordinal);
+            int peerSkip = mirror.IndexOf("if (EntityId.PlayerSlotOf(hash) >= 0)", StringComparison.Ordinal);
+            int lookup = mirror.IndexOf("_byHash.TryGetValue(hash, out entry)", StringComparison.Ordinal);
+
+            Assert.That(localSkip, Is.GreaterThanOrEqualTo(0), "The local-player skip is gone.");
+            Assert.That(peerSkip, Is.GreaterThan(localSkip),
+                "The peer-player skip must follow the local-player skip: the local player is predicted " +
+                "and corrected, a peer's player is mirrored by its body, and neither is a unit.");
+            Assert.That(lookup, Is.GreaterThan(peerSkip),
+                "The skip must happen BEFORE the index lookup, or the miss is counted as `noUnit` — " +
+                "which is exactly the reading that sent the last play-test after a wire fault.");
+
+            AssertContains(mirror, "SkippedRemotePlayer++;",
+                "A silent skip would replace one invisible number with another.");
+            AssertContains(mirror, "public int SkippedRemotePlayer { get; private set; }",
+                "The count must be readable by the panel.");
+        }
+
+        [Test]
+        public void ThePanelShowsThePeerPlayerCountBesideTheMissingUnitCount()
+        {
+            // ReadSource, not ReadAdapter: the needle is a string LITERAL, and ReadAdapter strips
+            // literals (that is what makes it safe to pin code). Using it here would make this fixture
+            // unsatisfiable — a guard that cannot pass is as useless as one that cannot fail.
+            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+
+            AssertContains(session, "\"  peerPlayer=\" + _unitMirror.SkippedRemotePlayer",
+                "`noUnit` without `peerPlayer` next to it is ambiguous: the reader cannot tell a unit " +
+                "this machine should have had from a player record it never should have mirrored.");
+        }
+
+        // ── The unit records' storage is not gated on the drive flags ────────────────────────────
+        //
+        // Play-test #9's host: `live=7 sync=7 noId=0` — every NPC identified and stamped — beside
+        // `id=2 unattr=1 projUnits=1`. Two units in the world, one on the wire, and no counter
+        // reporting a skip, because the other five were never in the array. The projector reads the
+        // world's dense slots, and a unit only lands in a slot when it knows the loop; the loop was
+        // handed over behind `SimTickUnits || UnitMotor`, both of which default to FALSE. So the
+        // storage was gated on a cadence flag, and a default build projected two units of seven.
+        //
+        // These four fixtures pin the split: binding the world is unconditional, it happens before
+        // identity is stamped (or the hash lands in the fallback the world never reads), it does not
+        // turn the drive on, and the teardown gives the slot back.
+
+        [Test]
+        public void TheWorldIsBoundOutsideTheSimDriveGate()
+        {
+            string coordinator = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Systems", "Map",
+                "Rendering", "RoomPresentationCoordinator.cs"));
+
+            AssertContains(coordinator, "_visuals.BindSimWorld(simLoop);",
+                "The coordinator must bind the unit records' storage. Without it every NPC keeps its " +
+                "record in the private fallback, is absent from the world's slot array, and is " +
+                "projected by nobody — with every counter reading healthy.");
+
+            int bind = coordinator.IndexOf("_visuals.BindSimWorld(simLoop);", StringComparison.Ordinal);
+            int gate = coordinator.IndexOf("bool simDriveUnits =", StringComparison.Ordinal);
+            Assert.That(gate, Is.GreaterThan(0), "The drive gate moved; this lint must follow it.");
+            Assert.That(bind, Is.LessThan(gate),
+                "BindSimWorld must be called BEFORE the `simDriveUnits` gate. Inside it, the call " +
+                "inherits the two flags that default to false, which is the exact defect this pins.");
+        }
+
+        [Test]
+        public void AUnitsIdentityIsStampedAfterItsRecordHasAWorldSlot()
+        {
+            string spawner = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Systems", "Map",
+                "Rendering", "RoomUnitSpawner.cs"));
+
+            int bind = spawner.IndexOf("controller.BindSimWorld(_recordLoop);", StringComparison.Ordinal);
+            Assert.That(bind, Is.GreaterThan(0),
+                "Spawn must bind the record's storage before it stamps an id; otherwise AssignEntityId " +
+                "writes the hash into the fallback and the world slot stays 0 forever.");
+
+            int stamp = spawner.IndexOf("controller.AssignEntityId(unitEntityId, unitLifetime);",
+                StringComparison.Ordinal);
+            Assert.That(stamp, Is.GreaterThan(0), "The identity stamp moved; this lint must follow it.");
+            Assert.That(bind, Is.LessThan(stamp),
+                "BindSimWorld must precede AssignEntityId — the hash goes into whichever record is " +
+                "live at that instant, and nothing re-stamps it afterwards.");
+        }
+
+        [Test]
+        public void BindingTheWorldDoesNotTurnTheSimDriveOn()
+        {
+            string unit = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Entities", "Units",
+                "UnitController.cs"));
+
+            string bind = SourceLint.MethodBody(unit, "public void BindSimWorld(PFE.Core.SimLoop loop)");
+            AssertAbsent(bind, "_simAttached",
+                "BindSimWorld must not set _simAttached: that flag is what makes the unit step on " +
+                "SimLoop at 30 Hz instead of Unity's 50 Hz FixedUpdate. A projection fix must not " +
+                "silently change gameplay cadence — that A/B is what SimTickUnits exists to gate.");
+            AssertAbsent(bind, "RegisterSimDrive",
+                "BindSimWorld must not register a drive: the unit would then tick twice.");
+            AssertAbsent(bind, "_simClock",
+                "BindSimWorld binds storage, not the clock. Setting the clock is what makes " +
+                "SimDriven true, which is the cadence change this seam exists to avoid.");
+        }
+
+        [Test]
+        public void ARecordOnlyUnitStillGivesItsWorldSlotBack()
+        {
+            string unit = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Entities", "Units",
+                "UnitController.cs"));
+
+            string destroy = SourceLint.MethodBody(unit, "protected virtual void OnDestroy()");
+            AssertContains(destroy, "ReleaseStealthSlot();",
+                "A unit bound for records only never registers a drive, so the `if (SimDriven) " +
+                "UnregisterSimDrive()` branch never runs for it — and nothing else releases its " +
+                "world slot. Every NPC in every room would leak one for the process lifetime.");
+        }
+
+        // ── The aim the mount is pointed with ───────────────────────────────────────────────────
+        //
+        // "the host's copy of my rounds always flies right": the peer's aim arrives on every
+        // command, and the mount was pointed by the locomotion's snapshot — an echo of that angle
+        // republished on the body's own FixedUpdate, which before its first publish reads 0.
+        // Angle 0 is due east, so every round went right.
+
+        [Test]
+        public void TheMountIsAimedByTheCommandAndNotByItsEcho()
+        {
+            string body = ReadSource(Path.Combine(AdapterDir, BodyFile));
+            string drive = SourceLint.MethodBody(body,
+                "private void DriveWeapon(in PlayerCommand command, ulong weaponHash)");
+
+            AssertContains(drive, "command.AimAngle * Mathf.Deg2Rad",
+                "The weapon mount must be pointed by the angle the command carries: it is the only " +
+                "channel that holds the peer's intent.");
+            AssertAbsent(drive, "CurrentSnapshot.AimAngle",
+                "The mount must not be pointed by the locomotion's snapshot. It is an echo of the " +
+                "command's angle, one FixedUpdate behind, and 0 until the first publish — which " +
+                "aims every round due east, exactly the reported fault.");
+        }
+
+        [Test]
+        public void TheAimPairAndTheFrameCountAreReadable()
+        {
+            // Both are string literals, so ReadSource rather than ReadAdapter.
+            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+
+            AssertContains(session, "\" aimCmd=\"", "Without `aimCmd` the reader cannot tell a peer " +
+                "that never aimed left from a mount that ignored it.");
+            AssertContains(session, "\" aimUse=\"", "Without `aimUse` beside `aimCmd`, an aim that " +
+                "arrived and was then dropped by the mount is invisible.");
+            AssertContains(session, "\" frames=\"",
+                "`anim` counts poses that took, which one frozen frame also does. `frames` is the " +
+                "only readback that says the avatar actually moves.");
+        }
+
+        // ── The identity a late world slot never received ────────────────────────────────────────
+        //
+        // Play-test #10 measured `slots=16` beside `id=2`: the round-5 bind had put every unit's
+        // record into the world array, and not one NPC's slot carried its hash. `AssignEntityId`
+        // writes into whichever record is live at that instant, and a slot acquired afterwards is
+        // never re-stamped — so the per-tick stamp is the only writer that can run after the fact.
+        //
+        // The number that names that fault is `noId`, not `slots`: world slots hold a controller
+        // record AND a motor record per motored unit, so `slots > id` is ordinary and was misread as
+        // a stamping fault for a whole round. `live = sync + noId` is the sound pair.
+
+        [Test]
+        public void TheWorldSlotIdentityIsReAssertedEveryTick()
+        {
+            string unit = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Entities", "Units",
+                "UnitController.cs"));
+
+            string sync = SourceLint.MethodBody(unit, "public void SyncUnitRecordForProjection()");
+
+            AssertContains(sync, "sim.EntityHash = EntityId.Hash;",
+                "The per-tick stamp must write the identity into the LIVE record. Without it a unit " +
+                "whose world slot arrived after AssignEntityId keeps hash 0 for the process " +
+                "lifetime while `HasEntityId` says otherwise — the fault reads as `noId` climbing " +
+                "beside `sync` (live = sync + noId), not as `slots` exceeding `id`.");
+
+            // The guard is pinned as an EXPRESSION, not as the identifier `EntityId.IsValid`: an
+            // inverted or weakened condition keeps the identifier and changes the behaviour, which
+            // is the regression this fixture exists for.
+            AssertContains(sync, "if (EntityId.IsValid)",
+                "The identity write must stay behind `if (EntityId.IsValid)`. An unguarded write " +
+                "would blank the hash of every unit that has not been stamped yet, on every tick.");
+
+            int guard = sync.IndexOf("if (EntityId.IsValid)", StringComparison.Ordinal);
+            int write = sync.IndexOf("sim.EntityHash = EntityId.Hash;", StringComparison.Ordinal);
+            Assert.That(write, Is.GreaterThan(guard),
+                "The guard must precede the write; a write above its own guard is unconditional.");
+        }
+
+        [Test]
+        public void TheDefinitionStampNeverOverwritesWithTheSentinel()
+        {
+            string unit = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Entities", "Units",
+                "UnitController.cs"));
+
+            string sync = SourceLint.MethodBody(unit, "public void SyncUnitRecordForProjection()");
+
+            int guard = sync.IndexOf("ContentInternTable.Uninterned", StringComparison.Ordinal);
+            int write = sync.IndexOf("sim.DefinitionId = DefinitionId;", StringComparison.Ordinal);
+
+            // Expression, not identifier: `!=` inverted to `==` keeps every word of this guard and
+            // inverts the rule, so the comparison itself is what has to be pinned.
+            AssertContains(sync,
+                "if (DefinitionId != PFE.Sim.Content.ContentInternTable.Uninterned)",
+                "Uninterned (0) means \"this view was never told its definition\", not \"the " +
+                "definition is 0\" — the same reading ApplyUnitState already encodes. The per-tick " +
+                "stamp must carry that guard, and it must compare with `!=`, or a client mirror " +
+                "whose ApplyUnitState wrote the host's definition id has it wiped back to 0 on the " +
+                "very next tick.");
+
+            Assert.That(guard, Is.GreaterThan(-1),
+                "The Uninterned guard left the per-tick stamp entirely.");
+            Assert.That(write, Is.GreaterThan(guard),
+                "The definition write must sit inside the Uninterned guard, not above it.");
+        }
+
+        // ── The facing a peer body can only learn from its commands ─────────────────────────────
+        //
+        // "the host draws me facing right while I walk and fire left": snapshots are host → client
+        // only, so the facing the client stamps into its own record never reaches the host. The
+        // command is the sole channel, and the rule that reads it is pure (SimPeerFacingRules).
+
+        [Test]
+        public void ThePeerBodyTurnsOnTheCommandBecauseNoStateChannelCarriesFacing()
+        {
+            string body = ReadSource(Path.Combine(AdapterDir, BodyFile));
+            string drive = SourceLint.MethodBody(body, "public void Drive(in PlayerCommand command)");
+
+            AssertContains(drive, "SimPeerFacingRules.FacingFromIntent(",
+                "The drive path must derive facing from the peer's movement intent. Without it the " +
+                "body keeps the facing it was built with for the process lifetime — the aim arrives " +
+                "on the command and the facing never does, so rounds fly left from a body drawn " +
+                "facing right.");
+            AssertContains(drive, "Unit.SetFacing(facing)",
+                "Deriving the facing without writing it changes nothing: the record and the root " +
+                "scale are two different facts, and only SetFacing writes both.");
+
+            AssertAbsent(drive, "command.AimAngle",
+                "Facing must not be taken from the aim. The peer's own screen follows movement, so " +
+                "an aim-derived facing turns a stationary peer toward the cursor while its own " +
+                "screen stays put — the inverse of the fault being fixed.");
+        }
+
+        [Test]
+        public void TheSampleCountIsTakenBeforeTheSimulatedReturn()
+        {
+            string body = ReadSource(Path.Combine(AdapterDir, BodyFile));
+            string apply = SourceLint.MethodBody(body, "public void ApplyState(in SimUnitState state)");
+
+            int count = apply.IndexOf("StateSamples++;", StringComparison.Ordinal);
+            int early = apply.IndexOf("if (_simulated) return;", StringComparison.Ordinal);
+
+            Assert.That(count, Is.GreaterThan(-1),
+                "`samples` is the only body counter that means anything for a simulated body: the " +
+                "three that follow the early return are unreachable there and always read 0.");
+            Assert.That(early, Is.GreaterThan(-1),
+                "The simulated early return moved; this lint must follow it.");
+            Assert.That(count, Is.LessThan(early),
+                "Counting after the early return puts the sample counter in the same unreachable " +
+                "place as `state`, `anim` and `frames` — three zeros that diagnose nothing.");
+        }
+
+        [Test]
+        public void ThePanelShowsTheFacingAndTheSampleCount()
+        {
+            // Both are string literals, so ReadSource rather than ReadAdapter.
+            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+
+            AssertContains(session, "\" samples=\"",
+                "Without `samples` a host peer body's `state=0` cannot be told apart from a silent " +
+                "channel, because that counter can never move on a simulated body.");
+            AssertContains(session, "\" face=\"",
+                "`face` compares the drawn facing against the recorded one: equal and wrong names " +
+                "the rule, drawn 1 beside recorded -1 names the mirror, and 0 names a body that " +
+                "never got a facing at all.");
+        }
+
+        // ── Three readbacks that were lying, or could not answer ────────────────────────────────
+
+        /// <summary>
+        /// Play-test #11 printed <c>face=-1/0</c> and it read as "the wire carries facing 0". It was
+        /// not: a VIEW body has no <c>UnitController</c>, so <c>RecordFacing</c> had nothing to read
+        /// and returned 0. A zero from an absent source is not a measurement.
+        /// </summary>
+        [Test]
+        public void TheFacingReadbackSaysWhenThereIsNoUnitToRead()
+        {
+            string body = ReadSource(Path.Combine(AdapterDir, BodyFile));
+            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+
+            AssertContains(body, "public bool HasUnit => Unit != null;",
+                "The panel must be able to tell 'facing 0' from 'there is no record to read'.");
+            AssertContains(session, "\"(no unit)\"",
+                "Printing the absent record's 0 without saying so is the exact lie that cost a " +
+                "diagnosis: `face=-1/0` on a view body means nothing about the wire.");
+        }
+
+        /// <summary>
+        /// <c>spawned=797 destroyed=797 live=0</c> while the host was still firing. The sweep treated
+        /// absence from ONE snapshot as death, but the wire writes <c>items?.Length ?? 0</c>, so an
+        /// empty array cannot distinguish "no rounds in flight" from "this room was not attributed
+        /// projectiles this tick".
+        /// </summary>
+        [Test]
+        public void TheProjectileSweepDoesNotKillAViewOnOneAmbiguousSnapshot()
+        {
+            string display = ReadSource(Path.Combine(AdapterDir, "PfeRemoteProjectileDisplay.cs"));
+
+            AssertContains(display, "public const int MissesBeforeDestroy = 3;",
+                "A single ambiguous snapshot must not destroy a round that is still in flight. The " +
+                "budget is what turns 'presence IS liveness' into 'presence is liveness within a " +
+                "grace window', which is the honest reading of a channel that cannot say null.");
+            AssertContains(display, "misses < MissesBeforeDestroy",
+                "The sweep must hold a view until the budget is spent, not destroy on the first miss.");
+            AssertContains(display, "GraceHeld++",
+                "Without a count of held views, a session where rounds still vanish cannot tell the " +
+                "sweep apart from every other cause.");
+        }
+
+        /// <summary>
+        /// <c>unattr=1</c> beside <c>projPlayers=0</c> and <c>reconcile samples=0</c> is a chain, but a
+        /// count cannot confirm it. If the unattributed unit is the peer body, the host never emits a
+        /// record for the client's own player, so the client's reconciliation has nothing to sample and
+        /// the two copies drift with no correction anywhere — the reported "host does not sync client".
+        /// </summary>
+        [Test]
+        public void TheUnattributedUnitNamesItself()
+        {
+            string projector = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Systems", "Replication",
+                "SimProjectileSnapshotProjector.cs"));
+            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+
+            AssertContains(projector, "public ulong UnattributedUnitHash => _lastUnattributedUnitHash;",
+                "A count of unattributed units cannot answer 'is the missing one the peer body?'.");
+            AssertContains(projector, "public int UnattributedUnitSlot => _lastUnattributedUnitSlot;",
+                "The slot is the field that decides it: -1 means the missing unit is not a player.");
+            AssertContains(session, "\" slot=\"",
+                "The identity must reach the panel, or the next dump still cannot answer the question.");
+        }
+
+        // ── The peer body must join the replication view registry ────────────────────────────────
+        //
+        // Play-test #12, host dump:
+        //   `unattr=1(0x215AAEF85A28CA4D slot=-1 room=0)`
+        // That hash is the peer body built by this very method, and `room=0` is the whole fault.
+        // `UnitRecordSyncSystem.SyncAll` stamps a unit's record AND its room key by walking
+        // `UnitViewRegistry.Live` — it does not walk the world. A body built here was never in that
+        // list, so it was never stamped, never projected, and the peer never received a record of
+        // ITSELF: `projPlayers=0` → `reconcile samples=0` → no correction anywhere. That is the
+        // reported "the host does not sync me when we mismatch".
+
+        private static int CountChar(string text, char needle)
+        {
+            int count = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == needle) count++;
+            }
+
+            return count;
+        }
+
+        private static string ReadTryCreate()
+        {
+            return SourceLint.MethodBody(ReadAdapter(BodyFile),
+                "public static PfeRemoteBody TryCreate(in PfeRemoteBodyContext ctx, out string error)");
+        }
+
+        [Test]
+        public void ThePeerBodyJoinsTheReplicationViewRegistry()
+        {
+            string create = ReadTryCreate();
+
+            AssertContains(create, "unit.AttachViewRegistries(unitViews, null);",
+                "A peer body that never joins UnitViewRegistry.Live is never stamped by SyncAll: its " +
+                "slot keeps room key 0, CollectUnits drops it as unattributed, and the peer is never " +
+                "sent a record of itself.");
+            AssertContains(create, "TryResolve(typeof(UnitViewRegistry)",
+                "The registry has to be fetched from the container; AddComponent is never observed by " +
+                "VContainer, so [Inject] never reaches a runtime-built entity.");
+
+            // Deliberately NOT asserted: that the call precedes `go.SetActive(true)`. It is tempting
+            // — the comment above the code talks about the inactive-object contract — but
+            // `AttachViewRegistries` is documented as order-free and idempotent: it registers
+            // retroactively when `isActiveAndEnabled`, and `OnEnable` registers through the attached
+            // instance otherwise. Both orderings produce the same registry, so an ordering assertion
+            // here would be a guard whose mutant is behaviourally identical to the original — the
+            // exact shape of M12, which survived for a whole round because its expected value was the
+            // same on both sides of the boundary. A guard that cannot fail is worse than no guard: it
+            // reports a regression where there is none and hides the ones that are real.
+        }
+
+        /// <summary>
+        /// The generic <c>TryResolve&lt;T&gt;</c> is a namespace-scoped <b>extension</b> in
+        /// <c>VContainer</c>, and this file does not import that namespace — it fully-qualifies
+        /// <c>VContainer.IObjectResolver</c> so the <c>EntityId</c> alias stays unambiguous. The
+        /// generic form therefore does not compile, and the compiler is the real guard; the
+        /// assertions below are the cheap restatement of the same fact, plus the control that keeps
+        /// the restatement honest.
+        /// </summary>
+        [Test]
+        public void ThePeerBodyResolvesTheRegistryWithTheTypeOverload()
+        {
+            string body = ReadAdapter(BodyFile);
+
+            AssertContains(body, "TryResolve(typeof(UnitViewRegistry), out resolved)",
+                "The interface member `bool TryResolve(Type, out object, object)` is the only " +
+                "resolvable form in this file.");
+            AssertAbsent(body, "TryResolve<",
+                "No generic TryResolve here: `VContainer` is not imported, so it would not compile.");
+            AssertAbsent(body, "using VContainer;",
+                "Control: if this ever gains `using VContainer;`, the generic form becomes legal and " +
+                "the absence asserted above stops protecting anything.");
+        }
+
+        /// <summary>
+        /// The null-resolver case is not hypothetical: <c>PfeRemoteBodyContext.Resolver</c> is
+        /// optional, and a body built without one must still be a body. Registering <b>inside</b> the
+        /// guard would silently restore the original fault on exactly the machine that has no
+        /// container — the fault wearing a guard, which is worse than the fault.
+        ///
+        /// <para>The check is brace balance rather than indentation: text matching cannot see
+        /// nesting, and an indentation assertion is defeated by any reformat.</para>
+        /// </summary>
+        [Test]
+        public void TheRegistrationHappensEvenWithNoResolver()
+        {
+            string create = ReadTryCreate();
+
+            int guard = create.IndexOf("if (ctx.Resolver != null)", StringComparison.Ordinal);
+            int attach = create.IndexOf("unit.AttachViewRegistries(unitViews, null);", StringComparison.Ordinal);
+            Assert.That(guard, Is.GreaterThanOrEqualTo(0), "The null guard must exist.");
+            Assert.That(attach, Is.GreaterThan(guard), "The registration follows the resolve.");
+
+            string between = create.Substring(guard, attach - guard);
+            Assert.AreEqual(CountChar(between, '{'), CountChar(between, '}'),
+                "The braces between the guard and the registration must balance: a registration " +
+                "nested inside `if (ctx.Resolver != null)` is skipped whenever there is no container, " +
+                "which is the original fault wearing a guard.");
+        }
+
+        // ── A mirrored unit has THREE drivers, and only two stood down ────────────────────────────
+        //
+        // Play-test #12: "on client npc are flickering leftright repietedly still". The unit's own
+        // step stood down for a mirror and the brain's decision half stood down too — but both of
+        // `UnitController`'s drivers return before reading the mirror flag when the unit has a
+        // motor, because a motored unit is owned by the motor. The motor knew nothing about mirrors,
+        // and its step 8 writes `scale.x = Abs(scale.x) * facingDirection` with no gate at all. So
+        // the host's record set the facing from the snapshot and the motor set it back, twice per
+        // snapshot interval, which is exactly a sprite flicking left and right.
+
+        [Test]
+        public void AMirroredUnitsMotorStopsStepping()
+        {
+            string motor = ReadMotor();
+            string step = SourceLint.MethodBody(motor, "private void StepMotor()");
+
+            AssertContains(step, "if (replicatedMirror) return;",
+                "StepMotor is the seam both drivers pass through, so a check here cannot be bypassed " +
+                "by FixedUpdate, by SimTick, or by OnEnable re-registering the motor. Without it the " +
+                "client keeps integrating the body it is being told the position of.");
+
+            string mirror = ReadAdapter(MirrorFile);
+            AssertContains(mirror, "entry.Motor = unit.GetComponent<PFE.Systems.Physics.TilePhysicsController>();",
+                "The motor has to be resolved from the unit: `AddComponent` is never observed by the " +
+                "container, so there is no injected reference to stop.");
+            AssertContains(mirror, "entry.Motor.SetReplicatedMirror(true);",
+                "The mirror must stop the motor when it takes a unit over, or the flag is never set " +
+                "and the gate above never fires.");
+            AssertContains(mirror, "MotorStopped++;",
+                "The count must move, or the panel's `motor=` is a constant zero and reads as 'no " +
+                "motor was stopped' while the motor is running — the one diagnosis it exists to " +
+                "deliver, inverted.");
+            AssertContains(mirror, "if (entry.Motor != null) entry.Motor.SetReplicatedMirror(false);",
+                "And it must resume it in Reset, or a process that later hosts its own game inherits " +
+                "frozen NPCs — the same reason the brain half is resumed there.");
+        }
+
+        /// <summary>
+        /// The re-enable hole. <c>OnEnable</c> re-registers across a pooling or room-streaming cycle
+        /// and must keep doing so, or a pooled motor silently stops ticking. But it must not do it
+        /// for a <b>mirrored</b> motor: room streaming hides units routinely, and every hide/show
+        /// round trip would quietly undo <c>SetReplicatedMirror</c> — the flicker returning one
+        /// hide later, in a room the reader is not looking at, which is the hardest kind of
+        /// regression to attribute.
+        ///
+        /// <para><b>The second assertion is the control.</b> Deleting the whole registration would
+        /// satisfy the first one, and would also stop every pooled motor from ticking.</para>
+        /// </summary>
+        [Test]
+        public void TheMotorDoesNotReRegisterItselfWhileMirrored()
+        {
+            string motor = ReadMotor();
+            string enable = SourceLint.MethodBody(motor, "private void OnEnable()");
+
+            AssertContains(enable, "&& !replicatedMirror",
+                "A mirrored motor must not re-register on enable, or a hide/show round trip undoes " +
+                "SetReplicatedMirror.");
+            AssertContains(enable, "RegisterSimDrive();",
+                "Control: the registration itself must survive, or the guard above is satisfied by " +
+                "deleting the thing it guards.");
+        }
+
+        /// <summary>
+        /// The counter that separates the two diagnoses a flipping sprite cannot tell apart: the host
+        /// oscillating the facing (a producer fault, and the wire is to blame) versus a local writer
+        /// undoing the snapshot (a wiring fault, and the wire is innocent).
+        ///
+        /// <para><b>The ordering here IS load-bearing, unlike the ordering deliberately left
+        /// unasserted in <see cref="ThePeerBodyJoinsTheReplicationViewRegistry"/>.</b> The sign must
+        /// be read <i>before</i> <c>ApplyMirroredState</c> writes it: read afterwards, the value
+        /// compared is the one this mirror just wrote, so a host facing change would be counted as a
+        /// contest and a local writer's flip would be masked — a counter that fires on the wrong
+        /// event and misses the right one. That difference is visible in behaviour, which is the
+        /// test for whether an ordering assertion is worth having.</para>
+        /// </summary>
+        [Test]
+        public void ThePanelCanTellALocalFacingWriterFromAHostThatChangesItsMind()
+        {
+            string mirror = ReadAdapter(MirrorFile);
+
+            AssertContains(mirror, "FacingContested++;",
+                "The contest must be counted, not logged: a line per unit per snapshot would be the " +
+                "loudest thing in the session.");
+            AssertContains(mirror, "if (entry.LastFacing != 0 && observed != entry.LastFacing)",
+                "The comparison must skip the first record, when there is no previous write to " +
+                "compare against — otherwise every unit is 'contested' once on arrival.");
+
+            int read = mirror.IndexOf("int observed = unit.transform.localScale.x < 0f ? -1 : 1;",
+                StringComparison.Ordinal);
+            int write = mirror.IndexOf("unit.ApplyMirroredState(state);", StringComparison.Ordinal);
+            Assert.That(read, Is.GreaterThanOrEqualTo(0), "The observation must exist to order.");
+            Assert.That(write, Is.GreaterThan(read),
+                "The sign has to be read before the write, or the counter compares this mirror's own " +
+                "value against itself.");
+
+            // ReadSource, not ReadAdapter: the assertions below are on panel LITERALS, and
+            // ReadAdapter strips string literals — an assertion on one there can never match, and an
+            // absent match reads exactly like a missing feature.
+            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+            AssertContains(session, "\"  facingContest=\"",
+                "A counter the panel never prints is a counter nobody reads.");
+            AssertContains(session, "\"  motor=\"",
+                "`mirroring=N` with `motor=0` is the flicker, and the pair has to be readable side by " +
+                "side or the reader has to guess which of the two numbers is the missing one.");
+        }
+
+        // ── The remote gun's fire animation ──────────────────────────────────────────────────────
+        //
+        // Play-test #12: "animation does not play when firing for weapon for both client and host
+        // for each other". The view was documented as drawing the idle sprite and nothing else. The
+        // two directions need two different signals, and neither needs a wire change:
+        //
+        //   client → host : `Button.FireHeld` on the admitted command. The host has no other channel.
+        //   host → client : `SimProjectileState.LauncherHash` on a round seen for the first time.
+        //                   A snapshot carries no trigger — `SimUnitState` has pose, aim and weapon
+        //                   but no fire state — and the round already names the shooter.
+        //
+        // The clip itself is the local presenter's rule, not a new one: `TShoot` counts down from
+        // three and the frame offset is `shootFrameCount - TShoot`.
+
+        [Test]
+        public void TheRemoteGunPlaysTheShootClipWhenItsOwnerFires()
+        {
+            string view = ReadAdapter(WeaponViewFile);
+
+            AssertContains(view, "public void TriggerFire()",
+                "The view has no weapon state, so the trigger has to be pushed in from the two " +
+                "channels that know a peer fired.");
+            AssertContains(view, "_tShoot = ShootWindowFrames;",
+                "The window is the local presenter's: TShoot counts down from three.");
+            AssertContains(view, "visual.shootFrameCount - _tShoot",
+                "The frame offset must be the presenter's `shootFrameCount - TShoot`, or the clip " +
+                "plays from the wrong end.");
+            AssertContains(view, "visual.GetShootFrame(offset)",
+                "The offset has to reach the sprite, or the clip is computed and never drawn.");
+            AssertContains(view, "PFE.Core.SimClock.FramesPerSecond",
+                "The clip must advance on the display clock the local presenter uses, or a remote " +
+                "shot lasts a different time from the owner's.");
+
+            // Control: the idle path must survive. Deleting it would satisfy every assertion above
+            // while leaving every stationary gun invisible.
+            AssertContains(view, "_renderer.sprite = visual.IdleSprite;",
+                "Control: idle is still what a gun draws when it is not firing.");
+        }
+
+        /// <summary>
+        /// Both directions must reach the same method. They are wired in three different files, so a
+        /// refactor that keeps one and drops the other is invisible until someone watches a gun that
+        /// does not move — which is exactly the report that started this.
+        /// </summary>
+        [Test]
+        public void BothDirectionsFeedTheSameFireTrigger()
+        {
+            string body = ReadAdapter(BodyFile);
+            AssertContains(body, "if (command.FireHeld && _weaponView != null) _weaponView.TriggerFire();",
+                "The host's copy of a peer is driven by the command; FireHeld is the only fire " +
+                "signal that reaches it.");
+
+            string display = ReadAdapter(ProjectileDisplayFile);
+            AssertContains(display, "RoundSpawned?.Invoke(state.LauncherHash);",
+                "A round seen for the first time is the client's only evidence that a gun fired.");
+            AssertContains(display, "if (state.LauncherHash != 0UL)",
+                "A zero launcher must not be routed — it names no gun — but it must still be " +
+                "counted, or a producer with no damage context looks like a silent wire.");
+
+            string session = ReadAdapter(SessionFile);
+            AssertContains(session, "_projectiles.RoundSpawned = OnRemoteRoundSpawned;",
+                "A callback nobody subscribes to is a dead end.");
+            AssertContains(session, "body.EntityHash != launcherHash",
+                "The round has to be matched to a body by the identity they share.");
+            AssertContains(session, "body.WeaponView.TriggerFire();",
+                "And the matched body's gun has to be the thing that fires.");
+        }
+
+        /// <summary>
+        /// The readbacks, because "the gun does not animate" is three different faults: the signal
+        /// never arrived, it arrived and matched no gun, or it matched and the clip was not drawn.
+        /// </summary>
+        [Test]
+        public void TheFireReadbacksCanTellTheThreeFaultsApart()
+        {
+            string view = ReadAdapter(WeaponViewFile);
+            AssertContains(view, "FireTriggers++;",
+                "Clips the gun was told to play. Zero while the other machine holds the trigger is " +
+                "the signal never arriving.");
+            AssertContains(view, "public int ShootFramesRemaining => _tShoot;",
+                "Frames of clip still to draw: non-zero here with a motionless gun is the clip not " +
+                "being drawn, which is a different fault from a missing signal.");
+
+            // ReadSource: these are panel literals and ReadAdapter strips literals.
+            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+            AssertContains(session, "\" fire=\"",
+                "The gun's own count has to be on the panel.");
+            AssertContains(session, "\" shoot=\"",
+                "And so does the clip remaining, or `fire` alone cannot separate 'not told' from " +
+                "'not drawn'.");
+            AssertContains(session, "\"  routed=\"",
+                "Rounds that resolved to a peer body — the client's half of the chain.");
+            AssertContains(session, "\"  unowned=\"",
+                "Rounds with no launcher at all: a producer with no damage context.");
+            AssertContains(session, "\"  unknown=\"",
+                "Rounds whose launcher names no body here: an NPC, or a hash divergence. Both look " +
+                "identical on screen to a missing signal.");
+        }
+
+        // ── Visibility is a decision, and it has to reach the wire ───────────────────────────────
+        //
+        // Play-test #12: "ghoul did not drawn on client for client, but took damage and died from
+        // client". `ZombieBrain.UpdateAnimation` hides the animator while the unit is Buried
+        // (`_animator.SetVisible(_currentState != Buried)`, AS3 aiState == 5) and re-asserts it every
+        // tick — correct on the machine simulating the unit, a trap on a client. There the brain's
+        // decision half is stopped by the mirror, so `_currentState` freezes: a unit frozen on
+        // Buried hides itself every tick forever, and nothing ever shows it again. The unit stays
+        // present, collidable and shootable, and invisible.
+
+        // `UnitControllerFile` above is already the full path to this source; reused rather than
+        // re-declared, because two constants for one file drift the moment one of them is moved.
+
+        [Test]
+        public void TheUnitsVisibilityRidesTheRecord()
+        {
+            string unit = ReadSource(UnitControllerFile);
+            AssertContains(unit, "sim.IsHidden = !_isVis;",
+                "Visibility is a decision, not a derived value — nothing else in the record says a " +
+                "buried zombie is hidden. Unreplicated, a client's copy hides once and never returns.");
+            AssertContains(unit, "SetVisible(!state.IsHidden);",
+                "The mirror must write it back, or the field arrives and does nothing.");
+            AssertContains(unit, "public bool IsVisible => _isVis;",
+                "Control: the flag the capture reads must still exist.");
+
+            string state = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Sim", "State",
+                "SimUnitState.cs"));
+            AssertContains(state, "private const byte FlagIsHidden = 1 << 7;",
+                "The last free bit of the v10 flags byte. A new byte would be a protocol break for " +
+                "no reason; this one was reserved for exactly this.");
+            AssertContains(state, "state.IsHidden = (flags & FlagIsHidden) != 0;",
+                "Written without being read is a one-way channel.");
+            AssertContains(state, "if (IsHidden) flags |= FlagIsHidden;",
+                "Read without being written is a constant.");
+
+            string snapshot = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Sim", "State",
+                "SimSnapshot.cs"));
+            AssertContains(snapshot, "Mix(hash, prime, u.IsHidden);",
+                "The snapshot hash is the change detector. A unit that ONLY became hidden would " +
+                "otherwise hash identically to the previous snapshot and never be sent.");
+        }
+
+        /// <summary>
+        /// The mirrored brain must stop driving visibility, and the write must go through the
+        /// controller rather than straight to the animator.
+        ///
+        /// <para><b>The absence assertion is the actual fix.</b> `_animator.SetVisible` in
+        /// <c>ZombieBrain.UpdateAnimation</c> is the defect; the guard around it is what makes it
+        /// safe. Both are asserted, because deleting the call and guarding it are not the same
+        /// change: unguarded, the host would stop hiding buried zombies too.</para>
+        /// </summary>
+        [Test]
+        public void TheMirroredZombieDoesNotDriveItsOwnVisibility()
+        {
+            string brain = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Entities", "Enemies",
+                "Archetypes", "ZombieBrain.cs"));
+
+            AssertContains(brain, "if (!IsReplicatedMirror && _controller != null)",
+                "A mirrored zombie's state is frozen, so re-asserting it every tick is a permanent " +
+                "hide. The guard is the fix.");
+            AssertContains(brain, "_controller.SetVisible(_currentState != EnemyAIState.Buried);",
+                "Through the controller, so UnitController.IsVisible — the one flag the capture " +
+                "reads — stays truthful.");
+            AssertAbsent(brain, "_animator.SetVisible",
+                "Writing the animator directly leaves IsVisible true, so the record claims a buried " +
+                "unit is visible and every client draws it.");
+        }
+    }
+
+    /// <summary>
+    /// Behaviour of the net panel's hand-over point, which is the one piece of the net diagnostics
+    /// that is <b>pure C#</b> and therefore executable in this harness. The lints above can only
+    /// prove the session publishes and the tab reads; they cannot prove the <i>counter</i> semantics,
+    /// and the counter is the part with a real failure mode: a session torn down while another is
+    /// live must not blank the other's panel, and a double teardown must not drive the count
+    /// negative and leave the tab claiming a session that does not exist.
+    ///
+    /// <para>Every test drains the static first. It is process-global by design (one panel, one
+    /// process), so a test that assumed a clean slate would pass alone and fail in a full run.</para>
+    /// </summary>
+    [TestFixture]
+    public class NetReplicationDebugPanelTests
+    {
+        /// <summary>
+        /// Return the static to "no publisher, no rows" <b>without calling the method under
+        /// test</b>.
+        ///
+        /// <para>An earlier version ended with <c>Publish(null)</c>, which made the fixture's own
+        /// isolation depend on <c>Publish</c>: deleting the null guard then failed every test in the
+        /// fixture through <c>SetUp</c> instead of failing the one test about a null buffer, and the
+        /// mutation wall read that cascade as "the guard is gone" for the wrong reason. The
+        /// acquire/release pair forces the documented last-publisher clear through the release path,
+        /// so a broken <c>Publish</c> can only break the tests that actually call it.</para>
+        /// </summary>
+        private static void Drain()
+        {
+            while (NetReplicationDebugPanel.PublisherCount > 0) NetReplicationDebugPanel.Release();
+            NetReplicationDebugPanel.Acquire();
+            NetReplicationDebugPanel.Release();
+        }
+
+        [SetUp]
+        public void SetUp()
+        {
+            Drain();
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            Drain();
+        }
+
+        [Test]
+        public void PublishCopiesTheRowsSoTheProducersBufferStaysItsOwn()
+        {
+            var buffer = new List<string> { "one", "two" };
+            NetReplicationDebugPanel.Publish(buffer);
+
+            Assert.AreEqual(2, NetReplicationDebugPanel.LineCount);
+            Assert.AreEqual("two", NetReplicationDebugPanel.Lines[1]);
+
+            // The producer reuses one list and clears it every rebuild. A panel that held that
+            // reference would blank itself a quarter second later, on the producer's next rebuild.
+            buffer.Clear();
+            buffer.Add("three");
+
+            Assert.AreEqual(2, NetReplicationDebugPanel.LineCount,
+                "The panel must hold a copy: the session's buffer is cleared on every rebuild.");
+            Assert.AreEqual("one", NetReplicationDebugPanel.Lines[0]);
+        }
+
+        /// <summary>
+        /// The producer publishes the <b>whole</b> row set on every rebuild (4 Hz), into one reused
+        /// buffer. A publish that appends instead of replacing is therefore not a cosmetic bug: the
+        /// list grows by ~40 rows a quarter second for the life of the session, and the tab renders
+        /// every duplicate — within a minute it is thousands of rows of the same counters, which
+        /// reads as a hang rather than as a leak.
+        ///
+        /// <para>This is also the only fixture that pins <c>Publish</c>'s clear: the copy test above
+        /// starts from an empty panel, so a publish that merely appended would satisfy it.</para>
+        /// </summary>
+        [Test]
+        public void RepublishingReplacesTheRowsInsteadOfAppending()
+        {
+            NetReplicationDebugPanel.Publish(new List<string> { "a", "b" });
+            NetReplicationDebugPanel.Publish(new List<string> { "c" });
+
+            Assert.AreEqual(1, NetReplicationDebugPanel.LineCount,
+                "Each rebuild replaces the rows. An append grows the panel without bound and the " +
+                "tab shows every duplicate.");
+            Assert.AreEqual("c", NetReplicationDebugPanel.Lines[0]);
+        }
+
+        [Test]
+        public void ReleasingOneOfTwoSessionsKeepsTheOtherOnesRows()
+        {
+            NetReplicationDebugPanel.Acquire();
+            NetReplicationDebugPanel.Acquire();
+            NetReplicationDebugPanel.Publish(new List<string> { "host rows" });
+
+            NetReplicationDebugPanel.Release();
+
+            Assert.AreEqual(1, NetReplicationDebugPanel.PublisherCount);
+            Assert.AreEqual(1, NetReplicationDebugPanel.LineCount,
+                "A teardown must not blank a panel another live session is still publishing to — " +
+                "the tab would then read \"no session\" while a session is running.");
+        }
+
+        [Test]
+        public void ReleasingTheLastSessionClearsTheRowsAndTheCountCannotGoNegative()
+        {
+            NetReplicationDebugPanel.Acquire();
+            NetReplicationDebugPanel.Publish(new List<string> { "stale rows" });
+
+            NetReplicationDebugPanel.Release();
+            Assert.AreEqual(0, NetReplicationDebugPanel.LineCount,
+                "A dead session's last numbers must not keep reading as live.");
+
+            // A session destroyed twice must not make the tab claim a session with no owner.
+            NetReplicationDebugPanel.Release();
+            NetReplicationDebugPanel.Release();
+            Assert.AreEqual(0, NetReplicationDebugPanel.PublisherCount);
+        }
+
+        [Test]
+        public void PublishWithNoRowsLeavesAnEmptyPanelRatherThanThrowing()
+        {
+            NetReplicationDebugPanel.Publish(null);
+            Assert.AreEqual(0, NetReplicationDebugPanel.LineCount);
+            Assert.IsNotNull(NetReplicationDebugPanel.Lines,
+                "Lines must never be null: the tab iterates it on every repaint.");
+        }
+    }
+
+    /// <summary>
+    /// The forensics recorder, executed for real. It is pure C# by construction, which is the whole
+    /// reason it is worth writing this way: the defects that matter in a diagnostic are
+    /// <b>silent</b> ones — a recorder that records nothing, a ring that keeps the wrong 512 events,
+    /// a set that reports 0 when it means 137. None of those throw, and none of them show up in a
+    /// play-test that is already failing for another reason.
+    ///
+    /// <para>Every test resets first: the recorder is process-global by design (one dump per
+    /// process), so a test that assumed a clean slate would pass alone and fail in a full run.</para>
+    /// </summary>
+    [TestFixture]
+    public class NetForensicsTests
+    {
+        [SetUp]
+        public void SetUp()
+        {
+            NetForensics.Reset();
+            // The role is a fact about the process, not part of a recording, so Reset leaves it
+            // alone — which means a test that sets it must clear it or leak into the next one.
+            NetForensics.SetRole(NetForensicsRole.Unknown);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            NetForensics.Reset();
+            NetForensics.SetRole(NetForensicsRole.Unknown);
+        }
+
+        /// <summary>
+        /// Off by default, and off means <b>every</b> entry point is inert. A recorder that costs a
+        /// dictionary probe per unit per snapshot in a shipping build is a performance bug; one that
+        /// records while claiming to be off is a privacy-and-noise bug.
+        /// </summary>
+        [Test]
+        public void RecordingIsOffByDefaultAndEveryEntryPointIsGated()
+        {
+            Assert.IsFalse(NetForensics.Enabled, "Recording must be opt-in: the Net tab turns it on.");
+
+            NetForensics.Mark(NetForensicsLink.Note, 1f, 0UL, 0UL, 0, "should not be recorded");
+            NetForensics.Bump(NetForensicsLink.SnapshotReceived);
+            bool hostNew = NetForensics.NoteHostUnit(0xAAUL, 7UL);
+            bool localNew = NetForensics.NoteLocalUnit(0xBBUL);
+
+            Assert.AreEqual(0, NetForensics.EventsEver, "No event may be recorded while disabled.");
+            Assert.AreEqual(0, NetForensics.EventCount, "The ring must stay empty while disabled.");
+            Assert.AreEqual(0, NetForensics.HostUnitCount, "No host hash may be noted while disabled.");
+            Assert.AreEqual(0, NetForensics.LocalUnitCount, "No local hash may be noted while disabled.");
+            Assert.IsFalse(hostNew, "A disabled recorder must not claim a first sighting.");
+            Assert.IsFalse(localNew, "A disabled recorder must not claim a first sighting.");
+        }
+
+        [Test]
+        public void EnablingClearsWhateverWasHeldAndStartsTheClock()
+        {
+            NetForensics.Enable(10f);
+            NetForensics.Mark(NetForensicsLink.Note, 10f, 0UL, 0UL, 0, "old run");
+            NetForensics.NoteLocalUnit(1UL);
+
+            NetForensics.Enable(100f);
+
+            Assert.AreEqual(0, NetForensics.EventsEver,
+                "Turning recording on must clear the previous run, or the dump mixes two sessions.");
+            Assert.AreEqual(0, NetForensics.LocalUnitCount,
+                "The key spaces must be cleared with everything else.");
+            Assert.AreEqual(3f, NetForensics.Elapsed(103f), 0.001f,
+                "Elapsed is measured from the Enable that is actually recording.");
+
+            NetForensics.Reset();
+            Assert.IsFalse(NetForensics.Enabled, "Reset returns the recorder to its shipped state.");
+            Assert.AreEqual(0f, NetForensics.Elapsed(999f), 0.001f,
+                "A recorder that was never enabled must not report a duration.");
+
+            // The generation is how a producer that notes its keys only when they CHANGE (the unit
+            // mirror, from an index rebuilt rarely) knows the recorder was cleared under it. A
+            // Reset that did not bump it leaves that producer silent, and the dump then prints
+            // local=0 for a machine holding every id.
+            int before = NetForensics.Generation;
+            NetForensics.Reset();
+            Assert.AreNotEqual(before, NetForensics.Generation,
+                "Reset must bump the generation, or a producer's 'already noted' flag survives a " +
+                "clear and the key space is never repopulated.");
+        }
+
+        /// <summary>
+        /// The ring is bounded and the counters are not. Both halves matter: an unbounded ring is a
+        /// leak in a long session, and bounded counters would make "how many unmatched records"
+        /// unanswerable exactly when the number got large.
+        /// </summary>
+        [Test]
+        public void TheRingIsBoundedButTheCountersAreNot()
+        {
+            NetForensics.Enable(0f);
+            for (int i = 0; i < NetForensics.RingCapacity + 88; i++)
+            {
+                NetForensics.Mark(NetForensicsLink.Note, i, 0UL, 0UL, i, "event " + i);
+            }
+
+            Assert.AreEqual(NetForensics.RingCapacity, NetForensics.EventCount,
+                "The ring must stop growing at its capacity.");
+            Assert.AreEqual(NetForensics.RingCapacity + 88, NetForensics.EventsEver,
+                "The total must keep counting past the ring's capacity.");
+            Assert.AreEqual(NetForensics.RingCapacity + 88, NetForensics.CountOf(NetForensicsLink.Note),
+                "Per-link counters are unbounded: they are how a dump says '4212 of these happened'.");
+
+            string report = NetForensics.BuildReport("test", null, 0f);
+            int last = NetForensics.RingCapacity + 87;
+            Assert.That(report, Does.Contain("event " + last),
+                "The tail must hold the NEWEST events — a ring that keeps the oldest is a ring that " +
+                "shows the join and not the failure.");
+            Assert.That(report, Does.Not.Contain("event 100 "),
+                "The oldest events must be gone, or the ring is not a ring.");
+        }
+
+        /// <summary>
+        /// <see cref="NetForensics.Bump"/> counts without spending a ring slot. Without this split a
+        /// 15 Hz snapshot counter evicts every diagnostic event within half a minute, so the tool
+        /// erases its own evidence precisely in the long sessions worth dumping.
+        /// </summary>
+        [Test]
+        public void BumpCountsWithoutSpendingARingSlot()
+        {
+            NetForensics.Enable(0f);
+            for (int i = 0; i < 1000; i++) NetForensics.Bump(NetForensicsLink.SnapshotReceived);
+            NetForensics.Mark(NetForensicsLink.Note, 1f, 0UL, 0UL, 0, "still here");
+
+            Assert.AreEqual(1000, NetForensics.CountOf(NetForensicsLink.SnapshotReceived));
+            Assert.AreEqual(1, NetForensics.EventCount,
+                "A Bump must not evict a recorded event: that is the whole point of the split.");
+            Assert.That(NetForensics.BuildReport("test", null, 0f), Does.Contain("still here"));
+        }
+
+        [Test]
+        public void NoteHostUnitReportsOnlyTheFirstSighting()
+        {
+            NetForensics.Enable(0f);
+
+            Assert.IsTrue(NetForensics.NoteHostUnit(0xAAUL, 7UL), "The first sighting is the one to record.");
+            Assert.IsFalse(NetForensics.NoteHostUnit(0xAAUL, 7UL),
+                "A hash seen again in the next snapshot is not news, and recording it would flood " +
+                "the ring with one event per record per snapshot.");
+            Assert.IsFalse(NetForensics.NoteHostUnit(0UL, 7UL),
+                "A zero hash is malformed and must not occupy the key space.");
+            Assert.AreEqual(1, NetForensics.HostUnitCount);
+        }
+
+        /// <summary>
+        /// The report's reason for existing: the two identity key spaces and their intersection.
+        /// A counter can say <c>noUnit</c> is climbing; only a set difference says whether the two
+        /// machines minted different ids or whether one side has no ids at all.
+        /// </summary>
+        [Test]
+        public void TheReportNamesTheTwoKeySpacesAndTheirIntersection()
+        {
+            NetForensics.Enable(0f);
+            NetForensics.NoteHostUnit(1UL, 9UL);
+            NetForensics.NoteHostUnit(2UL, 9UL);
+            NetForensics.NoteHostUnit(3UL, 9UL);
+            NetForensics.NoteLocalUnit(3UL);
+            NetForensics.NoteLocalUnit(4UL);
+
+            Assert.AreEqual(3, NetForensics.HostUnitCount);
+            Assert.AreEqual(2, NetForensics.LocalUnitCount);
+            Assert.AreEqual(1, NetForensics.SharedUnitCount,
+                "Only hash 3 is on both sides, so exactly one id is shared.");
+
+            string report = NetForensics.BuildReport("test", null, 0f);
+            Assert.That(report, Does.Match(@"local units with an id\s*:\s*2"));
+            Assert.That(report, Does.Match(@"host unit hashes seen\s*:\s*3"));
+            Assert.That(report, Does.Match(@"both\s*:\s*1"));
+
+            // The samples are the diff, not the sets: a sample that repeats the shared hash would
+            // look like evidence of agreement in a report whose whole job is to show the opposite.
+            Assert.That(report, Does.Contain("host-only sample: 0x0000000000000001 0x0000000000000002"),
+                "Host-only must be the sorted host-minus-local set.");
+            Assert.That(report, Does.Contain("local-only sample: 0x0000000000000004"),
+                "Local-only must be the sorted local-minus-host set.");
+            Assert.That(report, Does.Not.Contain("ZERO shared ids"),
+                "Absent control: one shared id must not print the alarm.");
+        }
+
+        /// <summary>
+        /// The intersection walks whichever side is <b>smaller</b>, so there are two walks, chosen by
+        /// <c>_localHashes.Count &lt;= _hostRoomOf.Count</c>. A fixture that only ever builds one
+        /// shape leaves the other walk unexecuted, and an unexecuted walk is where a "count
+        /// everything" bug lives undisturbed.
+        ///
+        /// <para><b>The larger side must hold more than one key.</b> The first version of this test
+        /// used a one-key side for the host walk, where "count every host key" and "count the shared
+        /// ones" are the same number — an equivalent mutant, which reads as a hole in the fixture
+        /// when it is really a hole in the data.</para>
+        /// </summary>
+        [Test]
+        public void TheIntersectionIsSymmetricWhicheverSideIsSmaller()
+        {
+            // Local is LARGER, so the walk runs over the host keys — and the host holds two, only
+            // one of which the client knows.
+            NetForensics.Enable(0f);
+            NetForensics.NoteHostUnit(1UL, 9UL);
+            NetForensics.NoteHostUnit(2UL, 9UL);
+            NetForensics.NoteLocalUnit(1UL);
+            NetForensics.NoteLocalUnit(3UL);
+            NetForensics.NoteLocalUnit(4UL);
+            Assert.AreEqual(1, NetForensics.SharedUnitCount,
+                "Host keys are walked here: counting all of them would say 2.");
+
+            // Host is LARGER, so the walk runs over the local keys.
+            NetForensics.Reset();
+            NetForensics.Enable(0f);
+            NetForensics.NoteHostUnit(1UL, 9UL);
+            NetForensics.NoteHostUnit(2UL, 9UL);
+            NetForensics.NoteHostUnit(3UL, 9UL);
+            NetForensics.NoteLocalUnit(1UL);
+            Assert.AreEqual(1, NetForensics.SharedUnitCount,
+                "Local keys are walked here. Same answer, or the two branches disagree about what " +
+                "'shared' means.");
+        }
+
+        [Test]
+        public void AZeroIntersectionIsCalledOutWhenBothSidesHaveIds()
+        {
+            NetForensics.Enable(0f);
+            NetForensics.NoteHostUnit(0x11UL, 9UL);
+            NetForensics.NoteHostUnit(0x22UL, 9UL);
+            NetForensics.NoteLocalUnit(0x33UL);
+            NetForensics.NoteLocalUnit(0x44UL);
+
+            Assert.AreEqual(0, NetForensics.SharedUnitCount);
+
+            string report = NetForensics.BuildReport("test", null, 0f);
+            Assert.That(report, Does.Contain("ZERO shared ids"),
+                "Both sides hold ids and they do not overlap: this is the line that names the " +
+                "'separate instances' failure.");
+            Assert.That(report, Does.Contain("DIFFERENT ids"),
+                "The zero case must say which of the three causes it is, not merely that it is zero.");
+        }
+
+        [Test]
+        public void TheKeySetsAreCappedAndTheReportSaysSo()
+        {
+            NetForensics.Enable(0f);
+            for (int i = 0; i < NetForensics.KeyCapacity + 5; i++)
+            {
+                NetForensics.NoteHostUnit((ulong)(i + 1), 9UL);
+            }
+
+            Assert.AreEqual(NetForensics.KeyCapacity, NetForensics.HostUnitCount,
+                "The key set is capped: an unbounded set of every hash ever seen is a leak.");
+            Assert.AreEqual(5, NetForensics.HostKeysDropped,
+                "Dropped keys must be counted, or the report silently claims a complete sample.");
+
+            string report = NetForensics.BuildReport("test", null, 0f);
+            Assert.That(report, Does.Contain("dropped"),
+                "A truncated key space must say so in the dump.");
+        }
+
+        [Test]
+        public void TheReportIsDeterministic()
+        {
+            NetForensics.Enable(5f);
+            NetForensics.Mark(NetForensicsLink.Note, 6f, 0UL, 0UL, 0, "x");
+
+            string first = NetForensics.BuildReport("h", null, 7f);
+            string second = NetForensics.BuildReport("h", null, 7f);
+
+            Assert.AreEqual(first, second,
+                "Rendering must not mutate the recorder: a dump taken twice must read the same, or " +
+                "the second copy in a bug report contradicts the first.");
+        }
+
+        /// <summary>
+        /// A dump that prints only hashes is a puzzle, not a report. The last play-test produced
+        /// <c>host-only sample: 0x215AADF85A28C89A</c>, and identifying it as <c>player:0</c> meant
+        /// re-implementing this project's FNV-1a in another language to hash candidate strings.
+        /// <c>EntityId.DebugString</c> already holds the answer, so the sample has to carry it.
+        /// </summary>
+        [Test]
+        public void TheSampleCarriesTheReadableIdWhenOneWasSupplied()
+        {
+            NetForensics.Enable(0f);
+            NetForensics.NoteLocalUnit(0xAAUL, "player:0");
+            NetForensics.NoteHostUnit(0xBBUL, 0x11UL, "room:torch:001");
+
+            string report = NetForensics.BuildReport("test", null, 0f);
+
+            Assert.That(report, Does.Contain("0x00000000000000AA (player:0)"),
+                "The local sample must say what the hash means, not only what it is.");
+            Assert.That(report, Does.Contain("0x00000000000000BB (room:torch:001)"),
+                "The host sample needs it for the same reason: the two dumps are compared by eye.");
+        }
+
+        /// <summary>
+        /// The other half: a producer that has no readable id must still render a usable sample. A
+        /// label is an addition, never a requirement — the hash alone has to stay parseable.
+        /// </summary>
+        [Test]
+        public void ASampleWithoutALabelStaysBareHex()
+        {
+            NetForensics.Enable(0f);
+            NetForensics.NoteLocalUnit(0xCCUL);
+
+            string report = NetForensics.BuildReport("test", null, 0f);
+
+            Assert.That(report, Does.Contain("0x00000000000000CC"));
+            Assert.That(report, Does.Not.Contain("0x00000000000000CC ("),
+                "Absent control: no label was supplied, so none may be invented.");
+        }
+
+        /// <summary>
+        /// "No animation is playing when fire" has three owners — the host's state table, the body
+        /// build, and the character definition — and a frozen body looks identical in all three.
+        /// The section must not merely print four numbers: when nothing was drawn it has to say
+        /// which non-zero line is the culprit, because the reader is looking at a body that is not
+        /// moving and has no way to tell them apart.
+        /// </summary>
+        [Test]
+        public void TheAnimationSectionNamesTheFaultThatStoppedThePose()
+        {
+            NetForensics.Enable(0f);
+            NetForensics.Bump(NetForensicsLink.AnimPoseUnknown);
+            NetForensics.Bump(NetForensicsLink.AnimPoseUnknown);
+            NetForensics.Bump(NetForensicsLink.AnimPoseRefused);
+
+            string report = NetForensics.BuildReport("test", null, 0f);
+
+            Assert.That(report, Does.Contain("-- animation chain"),
+                "The animation chain needs its own section, or its counters are buried in a list.");
+            Assert.That(report, Does.Contain("records with no usable pose : 2"),
+                "The counts must be rendered, not summarised: 2 misses and 1 refusal are different.");
+            Assert.That(report, Does.Contain("poses the rig refused       : 1"));
+            Assert.That(report, Does.Contain("NOT ONE POSE WAS DRAWN"),
+                "Zero drawn poses with non-zero misses is a fault and must be called one.");
+            Assert.That(report, Does.Contain("`no usable pose` = the HOST"),
+                "The alarm is useless without saying which counter names which owner.");
+            Assert.That(report, Does.Not.Contain("no pose was ever seen"),
+                "Absent control: poses DID arrive, so the 'nothing arrived' wording is a lie here.");
+        }
+
+        /// <summary>
+        /// The alarm must be about the absence of drawn poses, not about the presence of misses. A
+        /// body that draws every pose and occasionally sees a state it cannot name is working; a
+        /// section that alarms on any non-zero counter trains the reader to ignore it.
+        /// </summary>
+        [Test]
+        public void TheAnimationSectionIsQuietOnceTheRigDrewThePose()
+        {
+            NetForensics.Enable(0f);
+            NetForensics.Bump(NetForensicsLink.AnimPoseApplied);
+            NetForensics.Bump(NetForensicsLink.AnimPoseUnknown);
+
+            string report = NetForensics.BuildReport("test", null, 0f);
+
+            Assert.That(report, Does.Contain("poses applied by the rig     : 1"));
+            Assert.That(report, Does.Not.Contain("NOT ONE POSE WAS DRAWN"),
+                "Absent control: one drawn pose is healthy even with a stale miss beside it.");
+        }
+
+        /// <summary>
+        /// An all-zero animation section is not the same fact as a failing one: it means no unit
+        /// record carrying animation ever arrived, which points at the snapshot path rather than at
+        /// the animation path. The two empties are as distinguishable here as in the unmatched list.
+        /// </summary>
+        [Test]
+        public void TheAnimationSectionSaysWhenNoPoseEverArrived()
+        {
+            NetForensics.Enable(0f);
+
+            string report = NetForensics.BuildReport("test", null, 0f);
+
+            Assert.That(report, Does.Contain("(no pose was ever seen"),
+                "Four zeros must be explained as 'nothing arrived', not left to be read as a fault.");
+            Assert.That(report, Does.Not.Contain("NOT ONE POSE WAS DRAWN"),
+                "Absent control: nothing arrived is a different diagnosis from something arriving broken.");
+        }
+
+        /// <summary>
+        /// The empty "unmatched" section must say <b>which</b> empty it is. "No unit record ever
+        /// arrived" and "every record resolved" are opposite diagnoses, and a section that says only
+        /// "none" invites the reader to pick the wrong one — in a tool whose entire job is to stop
+        /// guessing.
+        ///
+        /// <para><b>The assertions are the full parenthetical, not the sentence.</b> A first version
+        /// asserted only <c>"no unit record ever arrived"</c>, which the <i>identity</i> section's
+        /// host=0 branch also prints — so the assertion passed with the unmatched section saying the
+        /// opposite, and the mutant that collapses the two wordings survived. A needle has to be
+        /// unique to the thing it claims to pin.</para>
+        /// </summary>
+        [Test]
+        public void AnEmptyUnmatchedSectionSaysWhichEmptyItIs()
+        {
+            NetForensics.Enable(0f);
+            NetForensics.NoteLocalUnit(1UL);
+
+            string nothingArrived = NetForensics.BuildReport("test", null, 0f);
+            Assert.That(nothingArrived,
+                Does.Contain("(none — no unit record ever arrived from the host)"),
+                "With host=0 the unmatched section must name the wire, not claim agreement.");
+
+            NetForensics.Reset();
+            NetForensics.Enable(0f);
+            NetForensics.NoteHostUnit(1UL, 9UL);
+            NetForensics.NoteLocalUnit(1UL);
+
+            string allResolved = NetForensics.BuildReport("test", null, 0f);
+            Assert.That(allResolved,
+                Does.Contain("(none — no unmatched record was recorded; every host hash resolved)"),
+                "With host records present and no unmatched event, the section must say so.");
+            Assert.That(allResolved, Does.Not.Contain("no unit record ever arrived from the host"),
+                "Absent control: the two wordings are mutually exclusive.");
+        }
+
+        /// <summary>
+        /// The projector notes the host's own ids. On a client that would be catastrophic for the
+        /// diagnostic: the host's ids would land in the client's <c>local</c> set, <c>shared</c> would
+        /// look healthy, and the report would print the healthy answer for the broken case. The
+        /// guard therefore lives inside the recorder, not at the call site.
+        /// </summary>
+        [Test]
+        public void ProjectedHashesAreIgnoredUnlessThisProcessIsTheHost()
+        {
+            NetForensics.Enable(0f);
+
+            NetForensics.SetRole(NetForensicsRole.Client);
+            Assert.IsFalse(NetForensics.NoteProjectedUnit(0xAAUL),
+                "A client must never adopt a projected hash as one of its own.");
+            Assert.AreEqual(0, NetForensics.LocalUnitCount,
+                "A client's local set describes what IT spawned, and nothing else.");
+
+            NetForensics.SetRole(NetForensicsRole.Host);
+            Assert.IsTrue(NetForensics.NoteProjectedUnit(0xAAUL),
+                "On the host the projected ids ARE the local key space: they are what it emits.");
+            Assert.AreEqual(1, NetForensics.LocalUnitCount);
+        }
+
+        /// <summary>
+        /// The host's report must not say "host=0: no unit record ever arrived" — a host emits unit
+        /// records and never receives them, so that sentence would send the reader to the wire on a
+        /// machine where the wire is doing exactly what it should.
+        /// </summary>
+        [Test]
+        public void TheHostsReportSaysWhatItsOwnNumbersMean()
+        {
+            NetForensics.SetRole(NetForensicsRole.Host);
+            NetForensics.Enable(0f);
+            NetForensics.NoteProjectedUnit(0x11UL);
+            NetForensics.NoteProjectedUnit(0x22UL);
+
+            string report = NetForensics.BuildReport("HOST port 7777", null, 0f);
+            Assert.That(report, Does.Contain("This process is the HOST"),
+                "The host's zero intersection is the healthy state and must be explained, not alarmed.");
+            Assert.That(report, Does.Contain("Compare that sample against the CLIENT"),
+                "The host dump is only useful as one half of a comparison; it must say so.");
+            Assert.That(report, Does.Not.Contain("host=0: no unit record ever arrived"),
+                "Absent control: the client-side diagnosis must not appear on a host.");
+        }
+
+        /// <summary>
+        /// The counter array is sized by <see cref="NetForensics.LinkCount"/>. Adding a link without
+        /// growing it makes that link's counts vanish — silently, in the one artefact the owner is
+        /// supposed to trust.
+        /// </summary>
+        [Test]
+        public void TheLinkCountStillMatchesTheEnum()
+        {
+            int declared = Enum.GetValues(typeof(NetForensicsLink)).Length;
+            Assert.AreEqual(declared, NetForensics.LinkCount,
+                "NetForensics.LinkCount must equal the number of enum members, or the counts of " +
+                "the members past the end are silently dropped.");
+        }
+
+        // ── The identity section must not cry wolf ────────────────────────────────────────────────
+        //
+        // The play-test dump read `local 2 · host 1 · both 0` and the report concluded that "the two
+        // machines minted DIFFERENT ids for the same NPCs". It was false: the one host id was
+        // `player:0`, and the local player's id is excluded from `local` by design, so the
+        // intersection could not be anything but empty. The sentence sent the owner hunting an
+        // id-minting bug while the real defect was five NPCs with no id at all.
+
+        [Test]
+        public void APlayerOnlyHostSampleIsNotReportedAsADifferentIdScheme()
+        {
+            NetForensics.SetRole(NetForensicsRole.Client);
+            NetForensics.Enable(0f);
+
+            NetForensics.NoteHostUnit(EntityId.CreateForPlayer(0).Hash, 0UL);
+            NetForensics.NoteLocalUnit(EntityId.CreateForRoomSpawn("r_01", "zombie", 0).Hash);
+
+            string report = NetForensics.BuildReport("CLIENT port 7770", null, 0f);
+
+            Assert.That(report, Does.Not.Contain("DIFFERENT ids for the same NPCs"),
+                "A player id is excluded from `local` by design, so an empty intersection is the " +
+                "expected state and must never be reported as an id-minting divergence.");
+            Assert.That(report, Does.Contain("PLAYER id"),
+                "The report must name the reason the intersection is empty, or the reader is left " +
+                "with a correct count and a wrong conclusion.");
+            Assert.That(report, Does.Contain("GAVE its NPCs ids"),
+                "The report must point at the fault this state actually hides: anonymous NPCs.");
+        }
+
+        /// <summary>
+        /// The positive control for the fixture above: a host sample that contains a <b>non-player</b>
+        /// id still gets the divergence warning. Without this, deleting the warning entirely would
+        /// satisfy the negative fixture.
+        /// </summary>
+        [Test]
+        public void ANonPlayerHostSampleStillGetsTheDivergenceWarning()
+        {
+            NetForensics.SetRole(NetForensicsRole.Client);
+            NetForensics.Enable(0f);
+
+            NetForensics.NoteHostUnit(EntityId.CreateForRoomSpawn("r_01", "zombie", 0).Hash, 0UL);
+            NetForensics.NoteLocalUnit(EntityId.CreateForRoomSpawn("r_01", "zombie", 1).Hash);
+
+            string report = NetForensics.BuildReport("CLIENT port 7770", null, 0f);
+
+            Assert.That(report, Does.Contain("DIFFERENT ids for the same NPCs"),
+                "Same room, same spawnType, different index and no overlap IS a divergence and must " +
+                "still be reported as one.");
+            Assert.That(report, Does.Not.Contain("PLAYER id"),
+                "Absent control: the player-only explanation must not appear for a non-player sample.");
+        }
+
+        /// <summary>
+        /// The classification is by number, not by label: the receiving machine has never seen the
+        /// host's id strings, so a label-based test would classify nothing in exactly the case the
+        /// report needs it.
+        /// </summary>
+        [Test]
+        public void IsPlayerKeyRecognizesEverySlotFromTheNumberAlone()
+        {
+            for (int slot = 0; slot < NetForensics.MaxPlayerSlots; slot++)
+            {
+                Assert.IsTrue(NetForensics.IsPlayerKey(EntityId.CreateForPlayer(slot).Hash),
+                    "player:" + slot + " must classify as a player id with no label supplied.");
+            }
+
+            Assert.IsFalse(NetForensics.IsPlayerKey(EntityId.CreateForRoomSpawn("r_01", "zombie", 0).Hash),
+                "A room-spawn id is not a player id.");
+            Assert.IsFalse(NetForensics.IsPlayerKey(0UL),
+                "A zero hash is anonymous — classifying it as a player would hide the anonymous case.");
         }
     }
 }
