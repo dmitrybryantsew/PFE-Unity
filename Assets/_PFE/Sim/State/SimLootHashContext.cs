@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using PFE.Sim.Content;
 
 namespace PFE.Sim.State
 {
@@ -36,6 +37,15 @@ namespace PFE.Sim.State
 
         private static Dictionary<ulong, string> _byHash;
 
+        private static int _retryAtMs;
+        private static int _emptyBuilds;
+
+        /// <summary>How many times the map was built from sources that had nothing yet and was
+        /// therefore not accepted. See <see cref="ContentBuildRetry"/>: a build that found no content
+        /// is a timing fact, and caching it made every drop on the peer unresolvable for the rest of
+        /// the session.</summary>
+        public static int EmptyBuilds => _emptyBuilds;
+
         /// <summary>Publish the id sources. Called once from the DI build callback; a second call
         /// replaces them and drops the built map, which is the reload case, not a leak.</summary>
         public static void SetSources(Func<IEnumerable<string>> itemIds, Func<IEnumerable<string>> weaponIds)
@@ -43,6 +53,8 @@ namespace PFE.Sim.State
             _itemIds = itemIds;
             _weaponIds = weaponIds;
             _byHash = null;
+            _retryAtMs = 0;
+            _emptyBuilds = 0;
         }
 
         /// <summary>The content id for a wire hash, or false when this build does not carry it — a
@@ -50,6 +62,15 @@ namespace PFE.Sim.State
         public static bool TryGetId(ulong itemIdHash, bool isWeapon, out string id)
         {
             EnsureBuilt();
+
+            // A build that is still throttled leaves the map null on purpose. The reader runs inside a
+            // per-snapshot apply path, so it answers "not this build" rather than throwing there.
+            if (_byHash == null)
+            {
+                id = null;
+                return false;
+            }
+
             return _byHash.TryGetValue(itemIdHash, out id);
         }
 
@@ -60,7 +81,7 @@ namespace PFE.Sim.State
             get
             {
                 EnsureBuilt();
-                return _byHash.Count;
+                return _byHash != null ? _byHash.Count : 0;
             }
         }
 
@@ -70,16 +91,50 @@ namespace PFE.Sim.State
             _itemIds = null;
             _weaponIds = null;
             _byHash = null;
+            _retryAtMs = 0;
+            _emptyBuilds = 0;
+        }
+
+        /// <summary>
+        /// Drop the built map but keep the sources, so the next lookup rebuilds from the content that
+        /// is now registered. Called when the content load completes: the load takes seconds, and any
+        /// lookup in that window built a map from a partly-filled registry.
+        /// </summary>
+        public static void Invalidate()
+        {
+            _byHash = null;
+            _retryAtMs = 0;
         }
 
         private static void EnsureBuilt()
         {
             if (_byHash != null) return;
 
+            // No sources at all is the final answer: a containerless build, not a race.
+            if (_itemIds == null && _weaponIds == null)
+            {
+                _byHash = new Dictionary<ulong, string>(0);
+                return;
+            }
+
+            if (!ContentBuildRetry.IsDue(_retryAtMs)) return;
+
             var byHash = new Dictionary<ulong, string>(1024);
             AddAll(byHash, _itemIds, isWeapon: false);
             AddAll(byHash, _weaponIds, isWeapon: true);
+
+            // Empty is a timing fact: the registry exists but the loader has not filled it. Caching it
+            // would make every replicated drop resolve to nothing for the rest of the session, with
+            // unknownContent climbing and no other symptom.
+            if (byHash.Count == 0)
+            {
+                _emptyBuilds++;
+                _retryAtMs = ContentBuildRetry.DeferFromNow();
+                return;
+            }
+
             _byHash = byHash;
+            _retryAtMs = 0;
         }
 
         private static void AddAll(Dictionary<ulong, string> byHash, Func<IEnumerable<string>> source,

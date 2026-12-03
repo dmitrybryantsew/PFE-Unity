@@ -61,14 +61,33 @@ namespace PFE.Net
 
         private static Dictionary<string, WeaponDefinition> _byId;
 
+        /// <summary>Whether a scan has ever produced a non-empty index. A scan that found nothing is
+        /// NOT a cache: it is a scan that ran before the Resources folder was available (a session
+        /// bootstrapped from the main menu, or a body built on the first snapshot of a scene load).
+        /// Latching that empty result made every peer weapon and every projectile art-less for the
+        /// rest of the process, with the failure showing up only as <c>noDef</c> climbing.</summary>
+        private static bool _scanSucceeded;
+
         private static void EnsureLoaded()
         {
-            if (_byHash != null) return;
+            if (_byHash != null && _scanSucceeded) return;
 
-            _byHash = new Dictionary<ulong, WeaponDefinition>();
-            _byId = new Dictionary<string, WeaponDefinition>(StringComparer.Ordinal);
+            // Always leave a usable (possibly empty) index behind: the readers below index into it
+            // unconditionally, and a null here would be a throw inside a per-snapshot path.
+            if (_byHash == null)
+            {
+                _byHash = new Dictionary<ulong, WeaponDefinition>();
+                _byId = new Dictionary<string, WeaponDefinition>(StringComparer.Ordinal);
+            }
+
             WeaponDefinition[] loaded =
                 Resources.LoadAll<WeaponDefinition>(ResourcesWeaponDefinitionProvider.WeaponsResourcesRoot);
+
+            // An empty scan is a timing fact, not an answer. Retried on the next resolve.
+            if (loaded == null || loaded.Length == 0) return;
+
+            _byHash.Clear();
+            _byId.Clear();
             for (int i = 0; i < loaded.Length; i++)
             {
                 WeaponDefinition weapon = loaded[i];
@@ -78,6 +97,8 @@ namespace PFE.Net
                 // depending on Resources enumeration order.
                 if (!_byId.ContainsKey(weapon.weaponId)) _byId.Add(weapon.weaponId, weapon);
             }
+
+            _scanSucceeded = _byHash.Count > 0;
         }
     }
 }

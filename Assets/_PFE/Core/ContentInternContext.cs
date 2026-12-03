@@ -18,9 +18,17 @@ namespace PFE.Core
     /// registry is <i>empty</i> at container build — <c>GameDatabase</c>'s constructor creates it and
     /// the mod loader populates it afterwards — so building the tables inside the build callback would
     /// produce two empty tables and every projected <c>DefinitionId</c> would be 0 forever. The
-    /// callback therefore pushes a <i>source</i>, and the table is materialised on first access. The
-    /// first access cannot precede the content load: the only callers are spawn paths, and nothing can
-    /// spawn before its definition exists.</para>
+    /// callback therefore pushes a <i>source</i>, and the table is materialised on first access.</para>
+    ///
+    /// <para><b>And the first access CAN precede the content load — that is the trap.</b> An earlier
+    /// version of this comment asserted the opposite ("the only callers are spawn paths, and nothing
+    /// can spawn before its definition exists"). It is false: a scene bootstrapped from the main menu,
+    /// a remote body built on the first snapshot, and a projectile spawned during a load all reach a
+    /// table before the loader has finished. Caching that empty result poisoned a whole session — the
+    /// tables stayed empty, the client sent weapon key 0, the host armed nothing, and every projectile
+    /// definition resolved to null, all with a healthy wire. So an empty build is now rejected and
+    /// retried (see <c>Resolve</c> and <see cref="ContentBuildRetry"/>), and
+    /// <see cref="EmptyBuilds"/> counts how often that happened.</para>
     ///
     /// <para><b>Two tables, not one.</b> A unit definition and a weapon definition are different
     /// content namespaces and both are addressed by a <c>ushort</c> on different records. Sharing one
@@ -43,12 +51,30 @@ namespace PFE.Core
         private static bool _unitsResolved;
         private static bool _weaponsResolved;
 
+        private static int _unitsRetryAtMs;
+        private static int _weaponsRetryAtMs;
+
+        private static int _emptyBuilds;
+
+        /// <summary>
+        /// How many times a table was built from a source that had nothing yet, and therefore was
+        /// <b>not</b> accepted. A non-zero value next to a non-zero <see cref="Count"/> means the
+        /// first access beat the content load and the retry recovered — which is exactly the case
+        /// that used to poison a whole session silently. Surfaced in the replication readbacks
+        /// because it is the only number that separates "this build has no content" from "this build
+        /// looked for content too early".
+        /// </summary>
+        public static int EmptyBuilds => _emptyBuilds;
+
         /// <summary>Unit definitions (<c>ContentType.Unit</c>). Never null; built on first access.</summary>
         public static ContentInternTable Units
         {
             get
             {
-                if (!_unitsResolved) Resolve(ref _units, _unitSource, ref _unitsResolved);
+                if (!_unitsResolved)
+                {
+                    Resolve(ref _units, _unitSource, ref _unitsResolved, ref _unitsRetryAtMs);
+                }
                 return _units;
             }
         }
@@ -58,7 +84,10 @@ namespace PFE.Core
         {
             get
             {
-                if (!_weaponsResolved) Resolve(ref _weapons, _weaponSource, ref _weaponsResolved);
+                if (!_weaponsResolved)
+                {
+                    Resolve(ref _weapons, _weaponSource, ref _weaponsResolved, ref _weaponsRetryAtMs);
+                }
                 return _weapons;
             }
         }
@@ -85,6 +114,12 @@ namespace PFE.Core
             _weapons = ContentInternTable.Empty;
             _unitsResolved = unitContentIds == null;
             _weaponsResolved = weaponContentIds == null;
+
+            // A new session starts with a clean slate: the retry windows are cleared so the first
+            // access is due immediately, and the counter describes THIS session's early-build races.
+            _unitsRetryAtMs = 0;
+            _weaponsRetryAtMs = 0;
+            _emptyBuilds = 0;
         }
 
         /// <summary>
@@ -98,6 +133,8 @@ namespace PFE.Core
             _weaponSource = null;
             _unitsResolved = true;
             _weaponsResolved = true;
+            _unitsRetryAtMs = 0;
+            _weaponsRetryAtMs = 0;
         }
 
         /// <summary>
@@ -110,6 +147,12 @@ namespace PFE.Core
             _weapons = ContentInternTable.Empty;
             _unitsResolved = _unitSource == null;
             _weaponsResolved = _weaponSource == null;
+
+            // Due now, not after the retry window: an explicit invalidation is a statement that the
+            // content changed, so waiting would throw away the one moment the rebuild is known to be
+            // worth doing.
+            _unitsRetryAtMs = 0;
+            _weaponsRetryAtMs = 0;
         }
 
         /// <summary>Restore the containerless defaults. Bootstrap/test hook.</summary>
@@ -121,16 +164,48 @@ namespace PFE.Core
             _weapons = ContentInternTable.Empty;
             _unitsResolved = true;
             _weaponsResolved = true;
+            _unitsRetryAtMs = 0;
+            _weaponsRetryAtMs = 0;
+            _emptyBuilds = 0;
         }
 
         private static void Resolve(
             ref ContentInternTable table,
             Func<IEnumerable<string>> source,
-            ref bool resolved)
+            ref bool resolved,
+            ref int retryAtMs)
         {
             if (resolved) return;
 
-            table = ContentInternTable.Build(source != null ? source() : null);
+            // A build with no source is the final answer: there is nothing to wait for.
+            if (source == null)
+            {
+                table = ContentInternTable.Empty;
+                resolved = true;
+                return;
+            }
+
+            // Throttled: while the content is absent this runs at most twice a second, not once per
+            // command tick. The consumers of these tables are hot paths (one lookup per command, one
+            // per projectile), so a plain "retry until non-empty" would trade a wrong answer for a
+            // frame-time bug.
+            if (!ContentBuildRetry.IsDue(retryAtMs)) return;
+
+            ContentInternTable built = ContentInternTable.Build(source());
+
+            // An empty result is a timing fact, not an answer: the registry exists but the loader has
+            // not populated it yet. Accepting it makes every projected DefinitionId 0 for the rest of
+            // the session — the failure that reads as "the client's weapon will not arm" and "every
+            // projectile draws nothing", with the wire perfectly healthy.
+            if (built.Count == 0)
+            {
+                _emptyBuilds++;
+                retryAtMs = ContentBuildRetry.DeferFromNow();
+                return;
+            }
+
+            table = built;
+            retryAtMs = 0;
             resolved = true;
         }
     }

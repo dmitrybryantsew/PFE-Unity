@@ -34,6 +34,10 @@ namespace PFE.Tests.Editor.Core
             // Process-wide static: a leaked source would make the next fixture's laziness assertion
             // read as a pass for the wrong reason.
             ContentInternContext.Reset();
+
+            // Same hazard for the clock: a frozen one leaks into the loot-context fixtures, which
+            // share the gate, and turns "retried after the window" into "never retried".
+            ContentBuildRetry.SetClock(null);
         }
 
         /// <summary>
@@ -151,6 +155,103 @@ namespace PFE.Tests.Editor.Core
 
             Assert.AreEqual(0, ContentInternContext.Units.Count);
             Assert.IsFalse(ContentInternContext.IsConfigured);
+        }
+
+        // ── An empty build is a timing fact, not an answer ────────────────────────────────────────
+
+        /// <summary>
+        /// The defect this rule exists for. The first access beat the content load, the empty build
+        /// was cached, and the session ran to the end with every projected <c>DefinitionId</c> at 0 —
+        /// which reads on the wire as "the client's weapon never arms" and "every projectile draws
+        /// nothing", with the transport perfectly healthy. Nothing throws and nothing is null, so the
+        /// only thing that can catch it is a fixture that populates the source late on purpose.
+        /// </summary>
+        [Test]
+        public void AnEmptyBuildIsNotAcceptedAndTheNextWindowSeesTheContent()
+        {
+            int now = 1000;
+            ContentBuildRetry.SetClock(() => now);
+
+            var weapons = new List<string>();
+            ContentInternContext.SetSources(
+                () => new[] { "zombie" },
+                () => new List<string>(weapons));
+
+            Assert.AreEqual(0, ContentInternContext.Weapons.Count, "Nothing is loaded yet.");
+            Assert.AreEqual(1, ContentInternContext.EmptyBuilds,
+                "An empty build must be counted, not silently accepted.");
+
+            // Still inside the window: the content arrives but the answer stays empty, and — this is
+            // the half that keeps the hot path cheap — the source is not asked again.
+            weapons.Add("pistol");
+            Assert.AreEqual(0, ContentInternContext.Weapons.Count);
+            Assert.AreEqual(1, ContentInternContext.EmptyBuilds);
+
+            now += ContentBuildRetry.DefaultIntervalMilliseconds;
+
+            Assert.AreEqual(1, ContentInternContext.Weapons.Count,
+                "The window expired, so the same access must see the content that is now there.");
+            Assert.AreEqual((ushort)1, ContentInternContext.Weapons.GetKeyOrDefault("pistol"),
+                "The recovered table must actually key the weapon, not merely be non-empty.");
+        }
+
+        /// <summary>
+        /// The other half of the rule: retrying must not turn a wrong answer into a frame-time bug.
+        /// These getters sit on the per-command-tick and per-projectile paths, so an unthrottled
+        /// retry would sort the whole content set hundreds of times a second for as long as the
+        /// content stayed missing.
+        /// </summary>
+        [Test]
+        public void AnEmptyBuildIsRetriedAtMostOncePerWindow()
+        {
+            int now = 5000;
+            ContentBuildRetry.SetClock(() => now);
+
+            int calls = 0;
+            ContentInternContext.SetSources(
+                () => new[] { "zombie" },
+                () => { calls++; return Array.Empty<string>(); });
+
+            for (int i = 0; i < 50; i++)
+            {
+                Assert.AreEqual(0, ContentInternContext.Weapons.Count);
+            }
+
+            Assert.AreEqual(1, calls,
+                "Fifty lookups inside one window must cost one build, not fifty.");
+            Assert.AreEqual(1, ContentInternContext.EmptyBuilds);
+        }
+
+        /// <summary>
+        /// A content reload is the one moment the rebuild is known to be worth doing, so it must not
+        /// wait out the retry window that a failed build opened.
+        /// </summary>
+        [Test]
+        public void InvalidateMakesTheRebuildDueImmediately()
+        {
+            int now = 9000;
+            ContentBuildRetry.SetClock(() => now);
+
+            var weapons = new List<string>();
+            ContentInternContext.SetSources(
+                () => new[] { "zombie" },
+                () => new List<string>(weapons));
+
+            Assert.AreEqual(0, ContentInternContext.Weapons.Count);
+
+            weapons.Add("pistol");
+            ContentInternContext.Invalidate();
+
+            Assert.AreEqual(1, ContentInternContext.Weapons.Count,
+                "Invalidate is a statement that the content changed; waiting would waste it.");
+        }
+
+        /// <summary>The never-attempted state must never be delayed, or the first spawn pays a stall.</summary>
+        [Test]
+        public void TheFirstAttemptIsNeverDelayed()
+        {
+            ContentBuildRetry.SetClock(() => 12345);
+            Assert.IsTrue(ContentBuildRetry.IsDue(0));
         }
     }
 }

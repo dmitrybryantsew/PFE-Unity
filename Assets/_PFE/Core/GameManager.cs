@@ -77,6 +77,18 @@ namespace PFE.Core
             }
             PfeProfiler.Mark("game.db.init.done");
 
+            // The content-derived indexes were built lazily, and 3.5 seconds is a wide enough window
+            // for a spawn path to have reached one of them first: a scene bootstrapped from the menu,
+            // a remote body built on the first snapshot, a projectile spawned during the load. Any
+            // such access built a table from a partly-filled registry and cached it, after which every
+            // projected DefinitionId was 0 for the rest of the session — the client sent weapon key 0,
+            // the host armed nothing, and every projectile definition resolved to null, all with a
+            // healthy wire. The tables now reject an empty build on their own; this makes the rebuild
+            // certain and immediate rather than up to one retry window late.
+            PFE.Core.ContentInternContext.Invalidate();
+            PFE.Sim.State.SimLootHashContext.Invalidate();
+            PfeProfiler.Mark("game.db.derived.invalidate");
+
             // AS3 Game.globalDif (Game.as:41) — the difficulty SETTING, seeded once from the new-game
             // choice before any land is built, because `Land.setLocDif` reads it per room
             // (Land.as:988-995). Seeding here rather than at the read site means the value is fixed for
