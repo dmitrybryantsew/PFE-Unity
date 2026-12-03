@@ -61,6 +61,12 @@ namespace PFE.Sim.State
         /// compression). Zero for a full baseline.</summary>
         [SimReconcile(SimReconcileRule.RejectIfStale)]
         public ulong BaselineHash;
+        /// <summary>Last client command tick processed by the host for the receiving peer (0 when
+        /// no command has been processed yet or on host-local projections). Used by client
+        /// tick-aligned reconciliation to compare host truth against historical predicted state
+        /// instead of RTT-offset present state.</summary>
+        [SimReconcile(SimReconcileRule.RejectIfStale)]
+        public long AckedCommandTick;
         /// <summary>One delta per interest-filtered active room. Absent rooms are ones this client
         /// does not need.</summary>
         [SimReconcile(SimReconcileRule.Snap)]
@@ -79,7 +85,8 @@ namespace PFE.Sim.State
                 || TickIndex != other.TickIndex
                 || SnapshotSequence != other.SnapshotSequence
                 || WorldRevision != other.WorldRevision
-                || BaselineHash != other.BaselineHash)
+                || BaselineHash != other.BaselineHash
+                || AckedCommandTick != other.AckedCommandTick)
             {
                 return false;
             }
@@ -120,6 +127,7 @@ namespace PFE.Sim.State
                 hash = (hash * 397) ^ (int)SnapshotSequence;
                 hash = (hash * 397) ^ WorldRevision.GetHashCode();
                 hash = (hash * 397) ^ BaselineHash.GetHashCode();
+                hash = (hash * 397) ^ AckedCommandTick.GetHashCode();
                 if (Rooms != null)
                 {
                     for (int i = 0; i < Rooms.Length; i++)
@@ -161,6 +169,7 @@ namespace PFE.Sim.State
             hash = Mix(hash, prime, SnapshotSequence);
             hash = Mix(hash, prime, unchecked((ulong)WorldRevision));
             hash = Mix(hash, prime, BaselineHash);
+            hash = Mix(hash, prime, unchecked((ulong)AckedCommandTick));
 
             if (Rooms != null)
             {

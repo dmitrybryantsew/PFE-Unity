@@ -464,21 +464,43 @@ namespace PFE.Systems.Inventory
         /// that is picked up and over-encumbers.
         /// </summary>
         /// <summary>
-        /// Whether the cursor may select this pickup — the reach test itself lives in the player's
-        /// probe (<c>PlayerController.FindCursorTarget</c>). A <see cref="Replicated"/> view is refused
-        /// outright: it stands for the host's record, and taking it locally would put the item in a
-        /// local bag while the host kept the world copy, so the stack would reappear on the next
-        /// snapshot. Host-side views are never marked replicated, so single-player and the host are
-        /// untouched.
+        /// Client-side multiplayer hook: invoked when the local player attempts to take a
+        /// <see cref="Replicated"/> pickup (cursor E or auto-pickup). The replication session sends a
+        /// reliable <c>TakeDropRequest</c> to the host and waits for an atomic <c>GrantItem</c> reply,
+        /// preventing duplication while giving each player an independent inventory.
         /// </summary>
-        public bool CanInteract(GameObject user) => !Replicated && user != null;
+        public static Action<RoomInstance, DroppedItemInstance> OnReplicatedPickupRequested { get; set; }
+
+        private float _lastReplicatedRequestTime = -10f;
+        private const float ReplicatedRequestCooldownSeconds = 0.25f;
+
+        /// <summary>
+        /// Whether the cursor may select this pickup — the reach test itself lives in the player's
+        /// probe (<c>PlayerController.FindCursorTarget</c>). A <see cref="Replicated"/> view is
+        /// interactive only when a multiplayer pickup request handler is wired.
+        /// </summary>
+        public bool CanInteract(GameObject user) =>
+            user != null && (!Replicated || OnReplicatedPickupRequested != null);
 
         /// <summary>
         /// Move this stack into the interacting player's inventory. The object is destroyed only if the
         /// seam accepted the add; a rejection leaves it lying there and logs the reason.
+        /// For a <see cref="Replicated"/> pickup, forwards a reliable take request to the host instead
+        /// of mutating local inventory prematurely.
         /// </summary>
         public void Interact(GameObject user)
         {
+            if (Replicated)
+            {
+                Action<RoomInstance, DroppedItemInstance> handler = OnReplicatedPickupRequested;
+                if (handler == null || _room == null || Record == null) return;
+                float now = Time.unscaledTime;
+                if (now - _lastReplicatedRequestTime < ReplicatedRequestCooldownSeconds) return;
+                _lastReplicatedRequestTime = now;
+                handler(_room, Record);
+                return;
+            }
+
             PlayerInventory inventory = user != null ? user.GetComponent<PlayerInventory>() : null;
             if (inventory == null)
             {

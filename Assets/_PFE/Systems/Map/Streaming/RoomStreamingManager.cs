@@ -374,7 +374,13 @@ namespace PFE.Systems.Map.Streaming
         {
             if (room == null) return;
 
-            SetActiveInternal(room);
+            // If a co-op peer already activated this room via ApplyRoomPresence, do NOT re-fire
+            // SetActiveInternal — re-activating would bump the room's lifecycle sequence and trigger
+            // a redundant physics/visual rebuild for a room that is already live.
+            if (!_activeRooms.Contains(room))
+            {
+                SetActiveInternal(room);
+            }
 
             // Assign AFTER the activation event, exactly as the pre-3.1 code assigned
             // currentActiveRoom after OnRoomActivated. Subscribers still see the old CurrentRoom.

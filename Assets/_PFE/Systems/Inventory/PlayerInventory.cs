@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -567,6 +567,14 @@ namespace PFE.Systems.Inventory
         /// <param name="quantity">How many; clamped to what is held, as AS3 does.</param>
         /// <param name="position">Where it lands. AS3 uses <c>owner.X, owner.Y - owner.scY / 2</c>.</param>
         /// <param name="error">Stated reason on failure; null on success.</param>
+        /// <summary>
+        /// Client-side multiplayer hook: when set, dropping an item removes it from the client's local
+        /// inventory and sends a reliable <c>DropItemRequest</c> to the host so the floor drop spawns
+        /// authoritatively and replicates to all peers.
+        /// Signature: <c>(itemId, isWeapon, quantity, variant, condition, worldPosition) =&gt; sent</c>.
+        /// </summary>
+        public static Func<string, bool, int, int, float, Vector3, bool> ReplicatedDropHandler { get; set; }
+
         public bool DropItem(string itemId, int quantity, Vector3 position, out string error)
         {
             error = null;
@@ -589,6 +597,27 @@ namespace PFE.Systems.Inventory
             {
                 error = $"no item row for '{itemId}', so the drop would have no icon or name";
                 return false;
+            }
+
+            // Multiplayer client path: forward the drop to the host so the floor item is created
+            // authoritatively and replicated back, rather than spawning an orphaned local pickup.
+            Func<string, bool, int, int, float, Vector3, bool> replicatedDrop = ReplicatedDropHandler;
+            if (replicatedDrop != null)
+            {
+                InventoryCommandResult netResult = Submit(InventoryCommand.DropItem(itemId, amount));
+                if (!netResult.Applied)
+                {
+                    error = netResult.Reason;
+                    return false;
+                }
+                if (!replicatedDrop(itemId, false, amount, 0, 1f, position))
+                {
+                    // Restore to local inventory if the network send failed.
+                    Submit(InventoryCommand.AddItem(itemId, amount));
+                    error = "failed to send drop request to host";
+                    return false;
+                }
+                return true;
             }
 
             // autoCollect: false is the oracle's own value, not a default chosen here. AS3's

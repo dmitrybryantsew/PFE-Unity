@@ -391,26 +391,34 @@ namespace PFE.Net
             SimDroppedItemSetRules.Plan plan = SimDroppedItemSetRules.ComputePlan(wire, localHashes);
 
             // ── Removals ──────────────────────────────────────────────────────
-            // Collect before acting: Despawn mutates the very list the indices address.
-            for (int i = 0; i < plan.RemovedLocalIndices.Length; i++)
+            // Collect references BEFORE acting: Despawn mutates room.droppedItems, invalidating
+            // indices into `records` if more than one item disappears in the same snapshot.
+            if (plan.RemovedLocalIndices.Length > 0)
             {
-                int localIndex = plan.RemovedLocalIndices[i];
-                if (localIndex < 0 || localIndex >= recordCount) continue;
-
-                DroppedItemInstance record = records[localIndex];
-                if (record == null) continue;
-
-                WorldItemPickup view;
-                if (WorldItemPickup.TryGetLiveView(record, out view) && view != null)
+                var toRemove = new List<DroppedItemInstance>(plan.RemovedLocalIndices.Length);
+                for (int i = 0; i < plan.RemovedLocalIndices.Length; i++)
                 {
-                    view.Despawn();
+                    int localIndex = plan.RemovedLocalIndices[i];
+                    if (localIndex < 0 || localIndex >= recordCount) continue;
+                    DroppedItemInstance record = records[localIndex];
+                    if (record != null) toRemove.Add(record);
                 }
-                else
+
+                for (int i = 0; i < toRemove.Count; i++)
                 {
-                    // A record with no view (content that never resolved) still has to leave the room.
-                    room.RemoveDroppedItem(record);
+                    DroppedItemInstance record = toRemove[i];
+                    WorldItemPickup view;
+                    if (WorldItemPickup.TryGetLiveView(record, out view) && view != null)
+                    {
+                        view.Despawn();
+                    }
+                    else
+                    {
+                        // A record with no view (content that never resolved) still has to leave the room.
+                        room.RemoveDroppedItem(record);
+                    }
+                    RemovedReplicatedDrops++;
                 }
-                RemovedReplicatedDrops++;
             }
 
             // ── Additions ─────────────────────────────────────────────────────

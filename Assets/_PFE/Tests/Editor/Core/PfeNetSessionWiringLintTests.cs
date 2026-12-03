@@ -433,8 +433,8 @@ namespace PFE.Tests.Editor.Core
             string session = ReadAdapter(SessionFile);
             AssertContains(session, "DriveBodies();",
                 "A host body with no driver is a statue.");
-            AssertContains(session, "_sink.TryGetLatest(body.Slot, out command)",
-                "The driver must read the admitted command for that body's slot.");
+            AssertContains(session, "_sink.TryDequeueNext(body.Slot, out command)",
+                "The driver must drain queued commands in FIFO order so one-shot edges are not overwritten.");
             AssertContains(session, "ApplyBodyStates(snapshot);",
                 "A client body that never receives state never moves.");
             AssertContains(session, "local.CaptureSimState()",

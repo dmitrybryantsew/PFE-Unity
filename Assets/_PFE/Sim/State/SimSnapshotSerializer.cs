@@ -111,8 +111,12 @@ namespace PFE.Sim.State
         /// so a v9 peer would misread the very first record it touched — the version guard must
         /// reject before a single field is interpreted. The public struct fields are unchanged;
         /// only the encoding did.</para>
+        /// <para>v11 (2026-12-03, MP sync + loot + world coordination): <c>SimSnapshot</c> gained
+        /// <c>AckedCommandTick</c> in its header for tick-aligned prediction reconciliation, and the
+        /// replication envelope gained reliable messages for authoritative loot pickup/drop/grant,
+        /// procedural land expansion, coordinated land transitions, peer departure, and heartbeats.</para>
         /// </remarks>
-        public const uint CurrentProtocolVersion = 10;
+        public const uint CurrentProtocolVersion = 11;
 
         /// <summary>"PFES" — PFE Snapshot. Rejects a payload that is not a snapshot at all before the
         /// version is even read.</summary>
@@ -249,6 +253,7 @@ namespace PFE.Sim.State
             writer.Write(snapshot.SnapshotSequence);
             writer.Write(snapshot.WorldRevision);
             writer.Write(snapshot.BaselineHash);
+            writer.Write(snapshot.AckedCommandTick);
 
             SimRoomDelta[] rooms = snapshot.Rooms;
             writer.Write(rooms?.Length ?? 0);
@@ -283,6 +288,7 @@ namespace PFE.Sim.State
                 SnapshotSequence = ReadUInt32(reader, "snapshot sequence"),
                 WorldRevision = ReadInt64(reader, "world revision"),
                 BaselineHash = ReadUInt64(reader, "baseline hash"),
+                AckedCommandTick = ReadInt64(reader, "acked command tick"),
             };
 
             int roomCount = ReadCount(reader, "room count");

@@ -400,6 +400,42 @@ namespace PFE.Systems.Weapons
         }
 
         /// <summary>
+        /// This context with its <see cref="OwnerId"/> replaced, every other field carried over.
+        /// Used by <c>ProjectileSpawner</c> to stamp the firing unit's <see cref="EntityId"/> when a
+        /// weapon controller built the context without one, so <c>SimProjectileState.LauncherHash</c>
+        /// attributes the shot to the shooter on remote peers.
+        /// </summary>
+        public DamageContext WithOwner(EntityId ownerId)
+        {
+            return new DamageContext(
+                ownerId:           ownerId,
+                weapon:            Weapon,
+                baseDamage:        BaseDamage,
+                explosionDamage:   ExplosionDamage,
+                armorMultiplier:   ArmorMultiplier,
+                piercing:          Piercing,
+                knockback:         Knockback,
+                knockbackDir:      KnockbackDir,
+                critChance:        CritChance,
+                critMultiplier:    CritMultiplier,
+                damageType:        DamageType,
+                destroyTiles:      DestroyTiles,
+                penetrationChance: PenetrationChance,
+                dopEffect:         DopEffect,
+                dopDamage:         DopDamage,
+                dopChance:         DopChance,
+                ownerFaction:      OwnerFaction,
+                missChance:        MissChance,
+                precision:         Precision,
+                antiPrecision:     AntiPrecision,
+                isMelee:           IsMelee,
+                critInvis:         CritInvis,
+                desintegr:         Desintegr,
+                precisionMultiplier: PrecisionMultiplier,
+                ammo:              Ammo);
+        }
+
+        /// <summary>
         /// This context with its tile-destroying power replaced, every other field carried over.
         ///
         /// <para><b>Why this exists.</b> AS3 sets <c>b.destroy</c> from a different source per weapon

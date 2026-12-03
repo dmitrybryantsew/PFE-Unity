@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using UnityEngine;
 using PFE.Systems.Inventory;
@@ -612,12 +613,191 @@ namespace PFE.Systems.Map.Rendering
         }
 
         /// <summary>
+        /// Host-only predicate indicating whether an outgoing room still has remote peers occupying it
+        /// and should be parked into background simulation instead of destroyed during a local camera
+        /// transition. Null in single-player and on clients.
+        /// </summary>
+        public System.Func<RoomInstance, bool> ShouldKeepRoomSimulatingInBackground { get; set; }
+
+        private sealed class BackgroundRoomSim
+        {
+            public RoomInstance Room;
+            public Transform BgObjectsParent;
+            public Transform PhysObjectsParent;
+            public RoomObjectVisualManager ObjectManager;
+            public RoomUnitSpawner UnitSpawner;
+            public PFE.Systems.Map.Scripting.AreaTriggerSystem AreaTriggers;
+        }
+
+        private readonly Dictionary<RoomInstance, BackgroundRoomSim> _backgroundSims =
+            new Dictionary<RoomInstance, BackgroundRoomSim>(4);
+        private Transform _backgroundSimParent;
+        private Transform _activeBgObjectsGroup;
+        private Transform _activePhysObjectsGroup;
+
+        private Transform EnsureBackgroundSimParent()
+        {
+            if (_backgroundSimParent == null)
+            {
+                var go = new GameObject("BackgroundSimRooms");
+                go.transform.SetParent(transform, false);
+                _backgroundSimParent = go.transform;
+            }
+            return _backgroundSimParent;
+        }
+
+        private static void SetRenderersVisible(Transform root, bool visible)
+        {
+            if (root == null) return;
+            Renderer[] renderers = root.GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                if (renderers[i] != null) renderers[i].enabled = visible;
+            }
+        }
+
+        /// <summary>
+        /// Host only: ensure <paramref name="room"/> has live unit spawners, container/door presenters,
+        /// and trigger hosts simulating in the background when a remote peer enters a room the host's
+        /// camera is not currently presenting.
+        /// </summary>
+        public void EnsureBackgroundRoomSimulation(RoomInstance room)
+        {
+            if (room == null || ReferenceEquals(room, roomInstance) || _backgroundSims.ContainsKey(room))
+            {
+                return;
+            }
+
+            debugSettings = ResolveDebugSettings();
+            Transform simParent = EnsureBackgroundSimParent();
+
+            var bgGo = new GameObject("BgSim_Obj_" + room.id);
+            bgGo.transform.SetParent(simParent, false);
+            var physGo = new GameObject("BgSim_Phys_" + room.id);
+            physGo.transform.SetParent(simParent, false);
+
+            var triggers = new PFE.Systems.Map.Scripting.AreaTriggerSystem(
+                promptPublisher: null,
+                markerPublisher: null,
+                landTransitionPublisher: null,
+                luaBridge: null,
+                landHost: null,
+                campaign: ResolveCampaign(),
+                scriptSystem: ResolveScriptSystem());
+            triggers.OnGotoLand += land => OnGotoLand?.Invoke(land);
+            ActiveScriptSystem?.RegisterObjectHost(room, triggers);
+
+            var objMgr = new RoomObjectVisualManager(room, bgGo.transform, physGo.transform, triggers, ResolveSoundService());
+            objMgr.RefreshAll();
+
+            var spawner = new RoomUnitSpawner(
+                room, physGo.transform, damageSystem: damageSystem,
+                simClock: simClock, simLoop: simLoop, effectResolver: effectResolver,
+                particleEmitter: particleEmitter,
+                useTileMotor: debugSettings != null && debugSettings.UnitMotor,
+                resolver: resolver,
+                unitViewPool: debugSettings != null && debugSettings.PooledUnitViews
+                    ? ResolveUnitViewPool()
+                    : null);
+            spawner.RefreshAll();
+
+            triggers.SetUnitHost(spawner);
+            triggers.SetAreaUnitHost(spawner);
+            triggers.SetParticleEmitter(particleEmitter);
+            spawner.SetScriptHosts(triggers, triggers);
+
+            SetRenderersVisible(bgGo.transform, false);
+            SetRenderersVisible(physGo.transform, false);
+
+            _backgroundSims[room] = new BackgroundRoomSim
+            {
+                Room = room,
+                BgObjectsParent = bgGo.transform,
+                PhysObjectsParent = physGo.transform,
+                ObjectManager = objMgr,
+                UnitSpawner = spawner,
+                AreaTriggers = triggers,
+            };
+        }
+
+        /// <summary>Host only: tear down a background-simulated room once all peers have left it.</summary>
+        public void ReleaseBackgroundRoomSimulation(RoomInstance room)
+        {
+            if (room == null) return;
+            BackgroundRoomSim sim;
+            if (!_backgroundSims.TryGetValue(room, out sim)) return;
+            _backgroundSims.Remove(room);
+            DestroyBackgroundSim(sim);
+        }
+
+        /// <summary>Tear down every background-simulated room (land transition or controller destroy).</summary>
+        public void ClearAllBackgroundRoomSimulations()
+        {
+            if (_backgroundSims.Count == 0) return;
+            var all = new List<BackgroundRoomSim>(_backgroundSims.Values);
+            _backgroundSims.Clear();
+            for (int i = 0; i < all.Count; i++)
+            {
+                DestroyBackgroundSim(all[i]);
+            }
+        }
+
+        private void DestroyBackgroundSim(BackgroundRoomSim sim)
+        {
+            if (sim == null) return;
+            sim.ObjectManager?.DestroyAll();
+            sim.UnitSpawner?.DestroyAll();
+            if (sim.Room != null) ActiveScriptSystem?.UnregisterObjectHost(sim.Room);
+            if (sim.BgObjectsParent != null) DestroyObject(sim.BgObjectsParent.gameObject);
+            if (sim.PhysObjectsParent != null) DestroyObject(sim.PhysObjectsParent.gameObject);
+        }
+
+        private void ParkCurrentRoomIfStillOccupied(RoomInstance nextRoom)
+        {
+            if (roomInstance == null || ReferenceEquals(roomInstance, nextRoom)) return;
+            if (ShouldKeepRoomSimulatingInBackground == null || !ShouldKeepRoomSimulatingInBackground(roomInstance)) return;
+            if (roomObjectVisualManager == null && roomUnitSpawner == null) return;
+            if (_backgroundSims.ContainsKey(roomInstance)) return;
+
+            Transform simParent = EnsureBackgroundSimParent();
+            if (_activeBgObjectsGroup != null)
+            {
+                _activeBgObjectsGroup.SetParent(simParent, false);
+                SetRenderersVisible(_activeBgObjectsGroup, false);
+            }
+            if (_activePhysObjectsGroup != null)
+            {
+                _activePhysObjectsGroup.SetParent(simParent, false);
+                SetRenderersVisible(_activePhysObjectsGroup, false);
+            }
+
+            _backgroundSims[roomInstance] = new BackgroundRoomSim
+            {
+                Room = roomInstance,
+                BgObjectsParent = _activeBgObjectsGroup,
+                PhysObjectsParent = _activePhysObjectsGroup,
+                ObjectManager = roomObjectVisualManager,
+                UnitSpawner = roomUnitSpawner,
+                AreaTriggers = areaTriggerSystem,
+            };
+
+            // Detach before ClearVisuals so only terrain/backdrop/decals are cleared while
+            // the live units, containers, and doors keep simulating for the peer still in that room.
+            _activeBgObjectsGroup = null;
+            _activePhysObjectsGroup = null;
+            roomObjectVisualManager = null;
+            roomUnitSpawner = null;
+            areaTriggerSystem = null;
+        }
+
+        /// <summary>
         /// Initialize the room visual controller.
         /// </summary>
         public void Initialize(RoomInstance room)
         {
             if (isInitialized)
             {
+                ParkCurrentRoomIfStillOccupied(room);
                 ClearVisuals();
             }
 
@@ -636,28 +816,43 @@ namespace PFE.Systems.Map.Rendering
             // moment the room is known. Null room pushes null, which is the honest teardown answer.
             PushParticleTileQuery();
 
-            // The scripting/trigger layer is not a rendering concern, so create and wire it BEFORE
-            // the render-asset guards below. Otherwise a missing tile database leaves
-            // AreaTriggerSystem null, which silently kills the OnGotoLand forwarding chain that
-            // MapBridge subscribes to.
-            areaTriggerSystem = new PFE.Systems.Map.Scripting.AreaTriggerSystem(
-                promptPublisher: null,
-                markerPublisher: null,
-                landTransitionPublisher: null,
-                luaBridge: null,
-                landHost: null,
-                campaign: ResolveCampaign(),
-                scriptSystem: ResolveScriptSystem());
-            areaTriggerSystem.OnGotoLand += land => OnGotoLand?.Invoke(land);
+            // Check whether this room is already simulating live in the background (e.g. a co-op peer
+            // entered it first). Adopting it avoids re-spawning enemies/containers/doors from scratch.
+            BackgroundRoomSim adopted = null;
+            if (room != null && _backgroundSims.TryGetValue(room, out adopted))
+            {
+                _backgroundSims.Remove(room);
+            }
 
-            // Publish this room's `@targ` host so a script that is NOT owned by a room can still
-            // resolve a target against one. The caller that needs it is the land-level
-            // `<scr eve='take' item='…'>` path: it starts from an inventory event on the player, which
-            // knows the room it is standing in but has no way to reach the object host that serves it
-            // (`RoomInstance` is plain map data with no back-reference to its renderer, deliberately).
-            // This controller is the only thing that constructs an AreaTriggerSystem, so it is the only
-            // place that can publish the pair.
-            ActiveScriptSystem?.RegisterObjectHost(roomInstance, areaTriggerSystem);
+            if (adopted != null && adopted.AreaTriggers != null)
+            {
+                areaTriggerSystem = adopted.AreaTriggers;
+            }
+            else
+            {
+                // The scripting/trigger layer is not a rendering concern, so create and wire it BEFORE
+                // the render-asset guards below. Otherwise a missing tile database leaves
+                // AreaTriggerSystem null, which silently kills the OnGotoLand forwarding chain that
+                // MapBridge subscribes to.
+                areaTriggerSystem = new PFE.Systems.Map.Scripting.AreaTriggerSystem(
+                    promptPublisher: null,
+                    markerPublisher: null,
+                    landTransitionPublisher: null,
+                    luaBridge: null,
+                    landHost: null,
+                    campaign: ResolveCampaign(),
+                    scriptSystem: ResolveScriptSystem());
+                areaTriggerSystem.OnGotoLand += land => OnGotoLand?.Invoke(land);
+
+                // Publish this room's `@targ` host so a script that is NOT owned by a room can still
+                // resolve a target against one. The caller that needs it is the land-level
+                // `<scr eve='take' item='…'>` path: it starts from an inventory event on the player, which
+                // knows the room it is standing in but has no way to reach the object host that serves it
+                // (`RoomInstance` is plain map data with no back-reference to its renderer, deliberately).
+                // This controller is the only thing that constructs an AreaTriggerSystem, so it is the only
+                // place that can publish the pair.
+                ActiveScriptSystem?.RegisterObjectHost(roomInstance, areaTriggerSystem);
+            }
 
             if (room == null)
             {
@@ -745,30 +940,62 @@ namespace PFE.Systems.Map.Rendering
                 roomBackdropRenderer.CreateVisuals();
                 roomBackdropRenderer.SetFogOfWarDisabled(fogOfWarDisabled);
             }
-            roomObjectVisualManager = new RoomObjectVisualManager(room, backgroundObjectParent, backgroundPhysicalObjectParent, areaTriggerSystem, ResolveSoundService());
-            roomObjectVisualManager.RefreshAll();
-            Profiler.Mark("room.objects.refreshAll");
 
-            // Units share the physical-object parent: they are bodies in the world, not backdrop.
-            // This is the producer the unit layer was missing — until now room.units had readers
-            // (RoomStateSnapshot, this controller's own bounds checks) and no instantiation site, so
-            // every authored enemy existed as data and was never drawn.
-            roomUnitSpawner = new RoomUnitSpawner(
-                room, backgroundPhysicalObjectParent, damageSystem: damageSystem,
-                simClock: simClock, simLoop: simLoop, effectResolver: effectResolver,
-                particleEmitter: particleEmitter,
-                // Stage C path 6: read once at build time, like every other flag on this seam.
-                useTileMotor: debugSettings != null && debugSettings.UnitMotor,
-                // The container the spawner reaches the weapon/audio services through. Without it a
-                // spawned enemy has no weapon stack and no voice — see RoomUnitSpawner's field remarks.
-                resolver: resolver,
-                // Thread J: pooled "Visual" children, when the flag is on. Read once at build time,
-                // like UnitMotor above; null keeps the inline-build path.
-                unitViewPool: debugSettings != null && debugSettings.PooledUnitViews
-                    ? ResolveUnitViewPool()
-                    : null);
-            roomUnitSpawner.RefreshAll();
-            Profiler.Mark("room.units.refreshAll");
+            if (adopted != null && adopted.ObjectManager != null && adopted.UnitSpawner != null)
+            {
+                _activeBgObjectsGroup = adopted.BgObjectsParent;
+                _activePhysObjectsGroup = adopted.PhysObjectsParent;
+                if (_activeBgObjectsGroup != null)
+                {
+                    _activeBgObjectsGroup.SetParent(backgroundObjectParent, false);
+                    SetRenderersVisible(_activeBgObjectsGroup, true);
+                }
+                if (_activePhysObjectsGroup != null)
+                {
+                    _activePhysObjectsGroup.SetParent(backgroundPhysicalObjectParent, false);
+                    SetRenderersVisible(_activePhysObjectsGroup, true);
+                }
+
+                roomObjectVisualManager = adopted.ObjectManager;
+                roomUnitSpawner = adopted.UnitSpawner;
+                roomObjectVisualManager.RefreshAll();
+                roomUnitSpawner.RefreshAll();
+            }
+            else
+            {
+                var bgGroupGo = new GameObject("RoomObj_" + room.id);
+                bgGroupGo.transform.SetParent(backgroundObjectParent, false);
+                _activeBgObjectsGroup = bgGroupGo.transform;
+
+                var physGroupGo = new GameObject("RoomPhys_" + room.id);
+                physGroupGo.transform.SetParent(backgroundPhysicalObjectParent, false);
+                _activePhysObjectsGroup = physGroupGo.transform;
+
+                roomObjectVisualManager = new RoomObjectVisualManager(room, _activeBgObjectsGroup, _activePhysObjectsGroup, areaTriggerSystem, ResolveSoundService());
+                roomObjectVisualManager.RefreshAll();
+                Profiler.Mark("room.objects.refreshAll");
+
+                // Units share the physical-object parent: they are bodies in the world, not backdrop.
+                // This is the producer the unit layer was missing — until now room.units had readers
+                // (RoomStateSnapshot, this controller's own bounds checks) and no instantiation site, so
+                // every authored enemy existed as data and was never drawn.
+                roomUnitSpawner = new RoomUnitSpawner(
+                    room, _activePhysObjectsGroup, damageSystem: damageSystem,
+                    simClock: simClock, simLoop: simLoop, effectResolver: effectResolver,
+                    particleEmitter: particleEmitter,
+                    // Stage C path 6: read once at build time, like every other flag on this seam.
+                    useTileMotor: debugSettings != null && debugSettings.UnitMotor,
+                    // The container the spawner reaches the weapon/audio services through. Without it a
+                    // spawned enemy has no weapon stack and no voice — see RoomUnitSpawner's field remarks.
+                    resolver: resolver,
+                    // Thread J: pooled "Visual" children, when the flag is on. Read once at build time,
+                    // like UnitMotor above; null keeps the inline-build path.
+                    unitViewPool: debugSettings != null && debugSettings.PooledUnitViews
+                        ? ResolveUnitViewPool()
+                        : null);
+                roomUnitSpawner.RefreshAll();
+                Profiler.Mark("room.units.refreshAll");
+            }
 
             // ...and the floor loot, which is the one thing in this room that is NOT rebuilt from the
             // template: props and units come back from `room.objects` / `room.units`, which survive, and
@@ -1280,6 +1507,24 @@ namespace PFE.Systems.Map.Rendering
             using (PFE.Core.Profiling.PfeViewMarkers.ObjectVisuals.Auto())
             {
                 roomObjectVisualManager?.UpdateVisuals(Time.deltaTime);
+                if (_backgroundSims.Count > 0)
+                {
+                    foreach (KeyValuePair<RoomInstance, BackgroundRoomSim> entry in _backgroundSims)
+                    {
+                        BackgroundRoomSim bgSim = entry.Value;
+                        if (bgSim == null) continue;
+                        bgSim.ObjectManager?.UpdateVisuals(Time.deltaTime);
+                        if (bgSim.UnitSpawner != null)
+                        {
+                            if (bgSim.UnitSpawner.ProbSessionsProvider == null)
+                            {
+                                bgSim.UnitSpawner.ProbSessionsProvider = () =>
+                                    PFE.Systems.Map.Streaming.RoomTransitionManager.Instance?.ProbSessions;
+                            }
+                            bgSim.UnitSpawner.CheckDeaths();
+                        }
+                    }
+                }
             }
 
             if (roomBackdropRenderer == null)
@@ -1481,6 +1726,7 @@ namespace PFE.Systems.Map.Rendering
             roomObjectVisualManager = null;
             roomUnitSpawner?.DestroyAll();
             roomUnitSpawner = null;
+            ClearAllBackgroundRoomSimulations();
             DestroyDroppedItemViews();
             visibilityRevealTargetPlayer = null;
         }
@@ -1999,12 +2245,14 @@ namespace PFE.Systems.Map.Rendering
             visibilityRevealTargetPlayer = null;
             isInitialized = false;
 
-            // Drop this room's published `@targ` host. Done here rather than in the area trigger system
-            // itself because that object has no idea which room it was built for; this controller is
-            // what made the pairing, so it is what unpairs it. `roomInstance` is still the OLD room at
-            // this point (Initialize reassigns it after calling ClearVisuals), which is exactly the one
-            // whose entry must go.
-            ActiveScriptSystem?.UnregisterObjectHost(roomInstance);
+            // Drop this room's published `@targ` host — unless it was just parked into background
+            // simulation because a remote peer is still occupying it.
+            if (roomInstance != null && !_backgroundSims.ContainsKey(roomInstance))
+            {
+                ActiveScriptSystem?.UnregisterObjectHost(roomInstance);
+            }
+            _activeBgObjectsGroup = null;
+            _activePhysObjectsGroup = null;
 
             // The room's tile query goes with it. An adapter still holding the old room would convert
             // every later particle against a stale origin — and a stale origin is ZERO in the first

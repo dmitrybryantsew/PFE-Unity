@@ -95,5 +95,22 @@ namespace PFE.Net
             outPx = prevPx + (targetPx - prevPx) * t;
             outPy = prevPy + (targetPy - prevPy) * t;
         }
+
+        /// <summary>
+        /// Compute a jitter-tolerant interpolation window for WAN play: base inter-arrival interval
+        /// plus a 1.5x jitter margin, clamped between <paramref name="minWindowSeconds"/> and
+        /// <c>0.25s</c> so LAN stays snappy while WAN packet bursts stay smooth.
+        /// </summary>
+        public static float ComputeAdaptiveWindow(
+            float avgIntervalSeconds, float jitterSeconds, float minWindowSeconds)
+        {
+            float floor = minWindowSeconds > 0.0001f ? minWindowSeconds : DefaultWindowSeconds;
+            if (!(avgIntervalSeconds > 0f)) return floor;
+            float margin = jitterSeconds > 0f ? jitterSeconds * 1.5f : 0f;
+            float window = avgIntervalSeconds + margin;
+            if (window < floor) window = floor;
+            if (window > 0.25f) window = 0.25f;
+            return window;
+        }
     }
 }

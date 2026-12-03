@@ -25,6 +25,10 @@ namespace PFE.Sim.Replication
         private readonly ISimReplicationWire _wire;
         private readonly ulong _clientNonce;
         private readonly List<SimBaselineChunk> _chunks = new List<SimBaselineChunk>(8);
+        private readonly Queue<SimGrantItem> _pendingGrants = new Queue<SimGrantItem>(8);
+        private readonly Queue<SimLandExpansion> _pendingExpansions = new Queue<SimLandExpansion>(4);
+        private readonly Queue<SimLandTransition> _pendingLandTransitions = new Queue<SimLandTransition>(2);
+        private readonly Queue<SimPeerLeft> _pendingPeersLeft = new Queue<SimPeerLeft>(4);
 
         private SimSnapshotReceiver _receiver = new SimSnapshotReceiver();
 
@@ -65,6 +69,41 @@ namespace PFE.Sim.Replication
         public int LastCommandBatchSize { get; private set; }
         public int RoomTransitionsSent { get; private set; }
         public int RejectedRoomTransitionSendCount { get; private set; }
+        public int TakeDropRequestsSent { get; private set; }
+        public int DropItemRequestsSent { get; private set; }
+        public int GrantsReceived { get; private set; }
+        public int LandExpansionsReceived { get; private set; }
+        public int LandTransitionsReceived { get; private set; }
+        public int PeersLeftReceived { get; private set; }
+        public int HeartbeatsSent { get; private set; }
+
+        public bool TryDequeueGrantItem(out SimGrantItem grant)
+        {
+            if (_pendingGrants.Count > 0) { grant = _pendingGrants.Dequeue(); return true; }
+            grant = default;
+            return false;
+        }
+
+        public bool TryDequeueLandExpansion(out SimLandExpansion expansion)
+        {
+            if (_pendingExpansions.Count > 0) { expansion = _pendingExpansions.Dequeue(); return true; }
+            expansion = default;
+            return false;
+        }
+
+        public bool TryDequeueLandTransition(out SimLandTransition transition)
+        {
+            if (_pendingLandTransitions.Count > 0) { transition = _pendingLandTransitions.Dequeue(); return true; }
+            transition = default;
+            return false;
+        }
+
+        public bool TryDequeuePeerLeft(out SimPeerLeft peerLeft)
+        {
+            if (_pendingPeersLeft.Count > 0) { peerLeft = _pendingPeersLeft.Dequeue(); return true; }
+            peerLeft = default;
+            return false;
+        }
 
         public void Join(SimPeerInterest interest)
         {
@@ -209,6 +248,63 @@ namespace PFE.Sim.Replication
             return true;
         }
 
+        /// <summary>Request the host to atomically grant a replicated floor drop to this peer.</summary>
+        public bool SendTakeDropRequest(ulong roomHash, ulong dropEntityHash)
+        {
+            if (!_isJoined || roomHash == 0UL || dropEntityHash == 0UL) return false;
+
+            SendClient(SimReplicationMessageKind.TakeDropRequest, _sessionId, _peerId,
+                SimReplicationPayloadSerializer.Serialize(new SimTakeDropRequest
+                {
+                    SessionId = _sessionId,
+                    PeerId = _peerId,
+                    RoomHash = roomHash,
+                    DropEntityHash = dropEntityHash,
+                }));
+            TakeDropRequestsSent++;
+            return true;
+        }
+
+        /// <summary>Request the host to spawn a dropped item/weapon from this peer's local inventory.</summary>
+        public bool SendDropItemRequest(ulong roomHash, string itemId, bool isWeapon,
+            int quantity, int variant, float condition, float worldPixelX, float worldPixelY)
+        {
+            if (!_isJoined || roomHash == 0UL || string.IsNullOrEmpty(itemId)
+                || itemId.Length > SimDropItemRequest.MaxItemIdLength || quantity <= 0
+                || float.IsNaN(condition) || float.IsInfinity(condition)
+                || float.IsNaN(worldPixelX) || float.IsInfinity(worldPixelX)
+                || float.IsNaN(worldPixelY) || float.IsInfinity(worldPixelY))
+            {
+                return false;
+            }
+
+            SendClient(SimReplicationMessageKind.DropItemRequest, _sessionId, _peerId,
+                SimReplicationPayloadSerializer.Serialize(new SimDropItemRequest
+                {
+                    SessionId = _sessionId,
+                    PeerId = _peerId,
+                    RoomHash = roomHash,
+                    ItemId = itemId,
+                    IsWeapon = isWeapon,
+                    Quantity = quantity,
+                    Variant = variant,
+                    Condition = condition,
+                    WorldPixelX = worldPixelX,
+                    WorldPixelY = worldPixelY,
+                }));
+            DropItemRequestsSent++;
+            return true;
+        }
+
+        /// <summary>Send a lightweight liveness heartbeat so idle/paused WAN peers don't time out.</summary>
+        public bool SendHeartbeat()
+        {
+            if (!_isJoined) return false;
+            SendClient(SimReplicationMessageKind.Heartbeat, _sessionId, _peerId, Array.Empty<byte>());
+            HeartbeatsSent++;
+            return true;
+        }
+
         public void Receive(SimReplicationEnvelope envelope)
         {
             if (envelope.Kind == SimReplicationMessageKind.JoinReject)
@@ -250,19 +346,23 @@ namespace PFE.Sim.Replication
                 return;
             }
 
-            // Only two host message kinds exist after admission, and the kind is checked *before*
-            // the ordered-channel guard. A garbage packet with a high sequence must not advance the
-            // high-water mark on its way to being refused, or every legitimate packet after it would
-            // look stale.
-            if (envelope.Kind != SimReplicationMessageKind.BaselineChunk
-                && envelope.Kind != SimReplicationMessageKind.Snapshot)
+            // Check kind BEFORE advancing the ordered-channel guard. A garbage packet with a high
+            // sequence must not advance the high-water mark on its way to being refused, or every
+            // legitimate packet after it would look stale.
+            bool isHostKind = envelope.Kind == SimReplicationMessageKind.BaselineChunk
+                || envelope.Kind == SimReplicationMessageKind.Snapshot
+                || envelope.Kind == SimReplicationMessageKind.GrantItem
+                || envelope.Kind == SimReplicationMessageKind.LandExpansion
+                || envelope.Kind == SimReplicationMessageKind.LandTransition
+                || envelope.Kind == SimReplicationMessageKind.PeerLeft;
+            if (!isHostKind)
             {
                 RejectedEnvelopeCount++;
                 return;
             }
 
-            // Indexed chunks are idempotent and order-independent; a snapshot is on the ordered
-            // reliable channel and must be strictly newer than the last one admitted.
+            // Indexed chunks are idempotent and order-independent; other host messages must be
+            // strictly newer than the last admitted envelope sequence.
             if (envelope.Kind != SimReplicationMessageKind.BaselineChunk)
             {
                 if (!SimReplicationProtocolRules.AcceptEnvelope(envelope.Sequence, _hostEnvelopeSequence))
@@ -273,13 +373,30 @@ namespace PFE.Sim.Replication
                 _hostEnvelopeSequence = envelope.Sequence;
             }
 
-            if (envelope.Kind == SimReplicationMessageKind.BaselineChunk)
+            switch (envelope.Kind)
             {
-                ReceiveBaselineChunk(envelope.Payload);
-            }
-            else
-            {
-                ReceiveSnapshot(envelope.Payload);
+                case SimReplicationMessageKind.BaselineChunk:
+                    ReceiveBaselineChunk(envelope.Payload);
+                    break;
+                case SimReplicationMessageKind.Snapshot:
+                    ReceiveSnapshot(envelope.Payload);
+                    break;
+                case SimReplicationMessageKind.GrantItem:
+                    _pendingGrants.Enqueue(SimReplicationPayloadSerializer.ReadGrantItem(envelope.Payload));
+                    GrantsReceived++;
+                    break;
+                case SimReplicationMessageKind.LandExpansion:
+                    _pendingExpansions.Enqueue(SimReplicationPayloadSerializer.ReadLandExpansion(envelope.Payload));
+                    LandExpansionsReceived++;
+                    break;
+                case SimReplicationMessageKind.LandTransition:
+                    _pendingLandTransitions.Enqueue(SimReplicationPayloadSerializer.ReadLandTransition(envelope.Payload));
+                    LandTransitionsReceived++;
+                    break;
+                case SimReplicationMessageKind.PeerLeft:
+                    _pendingPeersLeft.Enqueue(SimReplicationPayloadSerializer.ReadPeerLeft(envelope.Payload));
+                    PeersLeftReceived++;
+                    break;
             }
         }
 

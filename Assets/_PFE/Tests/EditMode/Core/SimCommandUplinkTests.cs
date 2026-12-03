@@ -1038,15 +1038,12 @@ namespace PFE.Tests.EditMode.Core
         // ── Protocol v5 / v6 / v7 / v8 / v9 ─────────────────────────────────────
 
         [Test]
-        public void ProtocolV10_CommandKindAndVersionArePinnedByLiterals()
+        public void ProtocolV11_CommandKindAndVersionArePinnedByLiterals()
         {
-            Assert.AreEqual(10u, SimSnapshotSerializer.CurrentProtocolVersion,
+            Assert.AreEqual(11u, SimSnapshotSerializer.CurrentProtocolVersion,
                 "The literal, not the symbol: a symbol compared against itself cannot see a rollback. " +
-                "v10 re-encoded the wire in place (unit flags byte + quantized scalars, motor flags " +
-                "ushort, command interned weapon key + conditional target/cursor), so a v9 peer would " +
-                "misread the first record of every payload and must be refused at the handshake. " +
-                "(v9 grew SimRoomDelta by the door-state set; v8 grew SimUnitState by WeaponIdHash + " +
-                "AimAngle; v7 grew the command by the interact target.)");
+                "v11 added AckedCommandTick to SimSnapshot for tick-aligned WAN reconciliation plus " +
+                "reliable loot pickup/drop/grant, land expansion/transition, peer departure, and heartbeat kinds.");
             Assert.AreEqual(SimSnapshotSerializer.CurrentProtocolVersion,
                 SimReplicationProtocolRules.CurrentProtocolVersion,
                 "The handshake must share the codec version, not maintain a second number.");
@@ -1054,8 +1051,8 @@ namespace PFE.Tests.EditMode.Core
                 "The first intent-carrying kind must have a stable wire value.");
             Assert.AreEqual(9, (int)SimReplicationMessageKind.PeerRoomTransition,
                 "The room-transition kind must have a stable wire value.");
-            Assert.AreEqual(10, Enum.GetValues(typeof(SimReplicationMessageKind)).Length,
-                "None plus nine real kinds; a dead or skipped value is a protocol defect.");
+            Assert.AreEqual(17, Enum.GetValues(typeof(SimReplicationMessageKind)).Length,
+                "None plus sixteen real kinds; a dead or skipped value is a protocol defect.");
         }
 
         [Test]

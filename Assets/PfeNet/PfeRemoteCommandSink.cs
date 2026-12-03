@@ -23,12 +23,19 @@ namespace PFE.Net
     /// </summary>
     public sealed class PfeRemoteCommandSink : ISimCommandSink
     {
+        /// <summary>Maximum queued commands per slot (~0.5s at 30 Hz). Prevents unbounded growth if a
+        /// peer bursts packets while preserving one-shot edges via coalescing on overflow.</summary>
+        public const int MaxQueuedCommandsPerSlot = 16;
+
         private readonly Dictionary<byte, PlayerCommand> _latestBySlot =
             new Dictionary<byte, PlayerCommand>();
+        private readonly Dictionary<byte, Queue<PlayerCommand>> _queuesBySlot =
+            new Dictionary<byte, Queue<PlayerCommand>>();
         private readonly Dictionary<uint, byte> _slotByPeer = new Dictionary<uint, byte>();
 
         public int AppliedBatches { get; private set; }
         public int AppliedCommands { get; private set; }
+        public int CoalescedOverflowCommands { get; private set; }
         public int KnownSlotCount => _latestBySlot.Count;
 
         public void Apply(uint peerId, byte slot, PlayerCommand[] commands, int firstNewIndex)
@@ -36,6 +43,13 @@ namespace PFE.Net
             if (commands == null || firstNewIndex < 0 || firstNewIndex >= commands.Length) return;
 
             _slotByPeer[peerId] = slot;
+
+            Queue<PlayerCommand> queue;
+            if (!_queuesBySlot.TryGetValue(slot, out queue))
+            {
+                queue = new Queue<PlayerCommand>(MaxQueuedCommandsPerSlot);
+                _queuesBySlot[slot] = queue;
+            }
 
             int fresh = 0;
             for (int i = firstNewIndex; i < commands.Length; i++)
@@ -45,11 +59,42 @@ namespace PFE.Net
                 // recorded command bound to slot the host actually admitted.
                 command.SlotIndex = slot;
                 _latestBySlot[slot] = command;
+
+                if (queue.Count >= MaxQueuedCommandsPerSlot)
+                {
+                    // Drop oldest while carrying its one-shot edges onto the incoming command so
+                    // jumps, dashes, crouch toggles, reloads, and interacts are never silently lost.
+                    PlayerCommand dropped = queue.Dequeue();
+                    MergeOneShotEdges(dropped, ref command);
+                    CoalescedOverflowCommands++;
+                }
+
+                queue.Enqueue(command);
                 fresh++;
             }
 
             AppliedBatches++;
             AppliedCommands += fresh;
+        }
+
+        /// <summary>Dequeue the oldest pending command for <paramref name="slot"/> (FIFO), so every
+        /// admitted tick and one-shot edge is executed in order rather than overwritten.</summary>
+        public bool TryDequeueNext(byte slot, out PlayerCommand command)
+        {
+            Queue<PlayerCommand> queue;
+            if (_queuesBySlot.TryGetValue(slot, out queue) && queue.Count > 0)
+            {
+                command = queue.Dequeue();
+                return true;
+            }
+            command = default;
+            return false;
+        }
+
+        public int PendingCount(byte slot)
+        {
+            Queue<PlayerCommand> queue;
+            return _queuesBySlot.TryGetValue(slot, out queue) ? queue.Count : 0;
         }
 
         public bool TryGetLatest(byte slot, out PlayerCommand command)
@@ -60,6 +105,31 @@ namespace PFE.Net
         public bool TryGetSlotForPeer(uint peerId, out byte slot)
         {
             return _slotByPeer.TryGetValue(peerId, out slot);
+        }
+
+        /// <summary>Clear queued and cached state for a disconnected slot.</summary>
+        public void ClearSlot(byte slot)
+        {
+            _latestBySlot.Remove(slot);
+            _queuesBySlot.Remove(slot);
+        }
+
+        private static void MergeOneShotEdges(PlayerCommand dropped, ref PlayerCommand target)
+        {
+            const PlayerCommand.Button oneShotMask =
+                PlayerCommand.Button.JumpPressed
+                | PlayerCommand.Button.DashPressed
+                | PlayerCommand.Button.DropThroughPressed
+                | PlayerCommand.Button.InteractPressed;
+
+            if ((dropped.Buttons & PlayerCommand.Button.InteractPressed) != 0
+                && (target.Buttons & PlayerCommand.Button.InteractPressed) == 0)
+            {
+                target.TargetRoomHash = dropped.TargetRoomHash;
+                target.TargetObjectIndex = dropped.TargetObjectIndex;
+            }
+
+            target.Buttons |= dropped.Buttons & oneShotMask;
         }
     }
 }

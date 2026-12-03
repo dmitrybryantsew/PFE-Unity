@@ -30,6 +30,20 @@ namespace PFE.Sim.Replication
         /// Admitted on the same ordered per-peer channel as acks, interest and commands.
         /// </summary>
         PeerRoomTransition = 9,
+        /// <summary>Client → host (reliable): request to collect a host-authoritative floor drop.</summary>
+        TakeDropRequest = 10,
+        /// <summary>Client → host (reliable): request to spawn a dropped item/weapon from client inventory.</summary>
+        DropItemRequest = 11,
+        /// <summary>Host → client (reliable): atomic grant of a collected drop to the winning peer's inventory.</summary>
+        GrantItem = 12,
+        /// <summary>Host → client (reliable): procedural land expansion triggered by any player entering a frontier room.</summary>
+        LandExpansion = 13,
+        /// <summary>Host → client (reliable): host-coordinated land transition / bootstrap alignment.</summary>
+        LandTransition = 14,
+        /// <summary>Host → client (reliable): a remote peer disconnected so clients can remove its avatar.</summary>
+        PeerLeft = 15,
+        /// <summary>Client → host (unreliable): lightweight liveness ping so idle/paused WAN peers don't time out.</summary>
+        Heartbeat = 16,
     }
 
     /// <summary>Why a join was refused. There is deliberately no "accepted anyway" member.</summary>

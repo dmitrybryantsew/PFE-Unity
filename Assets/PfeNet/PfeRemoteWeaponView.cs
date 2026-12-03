@@ -190,11 +190,51 @@ namespace PFE.Net
         /// those arms of the oracle rule stay off; the wall probes get no tile query, which is AS3's
         /// own no-walls answer. Position is written in world space, exactly as the presenter writes
         /// it, so the parent's mirror cannot double-apply.</para>
-        private void ApplyHoldPosition(float aimRad, float parentSign)
+        /// <summary>
+        /// Compute the weapon's world-space hold position on demand (callable during SimTick before
+        /// LateUpdate runs), using the exact same <see cref="WeaponHoldPointMath.Resolve"/> inputs
+        /// that <see cref="ApplyHoldPosition"/> draws at.
+        /// </summary>
+        public Vector2? ComputeHoldWorldPosition()
         {
-            Transform parent = _renderer.transform.parent;
-            if (parent == null) return;
+            Transform parent = _renderer != null ? _renderer.transform.parent : transform.parent;
+            if (parent == null) return null;
 
+            float aimRad = _aimAngleDeg * Mathf.Deg2Rad;
+            float parentSign = WeaponVisMath.ParentScaleSign(parent);
+            return ComputeHoldWorldPosition(parent, aimRad, parentSign);
+        }
+
+        /// <summary>
+        /// Compute the weapon's world-space barrel tip (hold point + rotated/flipped
+        /// <c>muzzleLocalOffset</c>) matching <see cref="WeaponPresenter"/>'s exact visual transform.
+        /// Used by <c>EnemyWeaponMount</c> on host remote player bodies whose duplicate presenter is
+        /// hidden, so fired rounds leave the actual gun barrel instead of the torso origin.
+        /// </summary>
+        public Vector2? ComputeMuzzleWorldPosition()
+        {
+            Vector2? holdOpt = ComputeHoldWorldPosition();
+            if (!holdOpt.HasValue) return null;
+
+            Vector2 hold = holdOpt.Value;
+            WeaponVisualDefinition visual = _definition != null ? _definition.weaponVisual : null;
+            if (visual == null) return hold;
+
+            Vector2 localOffset = visual.muzzleLocalOffset;
+            if (localOffset.sqrMagnitude <= 0.000001f) return hold;
+
+            float aimRad = _aimAngleDeg * Mathf.Deg2Rad;
+            bool facingLeft = Mathf.Cos(aimRad) < 0f;
+            // Exact world transform of R(rot+180)*S(-1,1) == R(rot)*S(1,-1) when facing left:
+            float lx = localOffset.x;
+            float ly = facingLeft ? -localOffset.y : localOffset.y;
+            float cos = Mathf.Cos(aimRad);
+            float sin = Mathf.Sin(aimRad);
+            return new Vector2(hold.x + lx * cos - ly * sin, hold.y + lx * sin + ly * cos);
+        }
+
+        private Vector2 ComputeHoldWorldPosition(Transform parent, float aimRad, float parentSign)
+        {
             Vector2 origin = parent.position;
             var inputs = new WeaponHoldPointMath.Inputs
             {
@@ -211,8 +251,15 @@ namespace PFE.Net
                 WeaponUp = false,
                 SwappingWeapon = false,
             };
-            Vector2 hold = WeaponHoldPointMath.Resolve(in inputs, isSolidAt: null);
+            return WeaponHoldPointMath.Resolve(in inputs, isSolidAt: null);
+        }
 
+        private void ApplyHoldPosition(float aimRad, float parentSign)
+        {
+            Transform parent = _renderer.transform.parent;
+            if (parent == null) return;
+
+            Vector2 hold = ComputeHoldWorldPosition(parent, aimRad, parentSign);
             Vector3 pos = _renderer.transform.position;
             _renderer.transform.position = new Vector3(hold.x, hold.y, pos.z);
         }

@@ -611,38 +611,84 @@ namespace PFE.Systems.Replication
             frame.LootedObjects = GrowRows(frame.LootedObjects, _rooms.Count);
             frame.DoorStates = GrowRows(frame.DoorStates, _rooms.Count);
 
+            // Capture transient states once and attribute each projectile to the active room whose
+            // world-pixel bounds contain it (falling back to PresentationRoom or room 0 when a round
+            // straddles a doorway or only one room is active). This ensures a peer fighting in a
+            // non-presentation room receives its room's projectiles on the wire.
+            SimProjectileState[] capturedProjectiles = null;
+            int[] projectileRoomIndices = null;
+            int defaultProjectileRoomIndex = 0;
+            for (int i = 0; i < _rooms.Count; i++)
+            {
+                if (streaming != null && ReferenceEquals(_rooms[i], streaming.PresentationRoom))
+                {
+                    defaultProjectileRoomIndex = i;
+                    break;
+                }
+            }
+
+            if (_projectiles.Count > 0 && _rooms.Count > 0)
+            {
+                capturedProjectiles = new SimProjectileState[_projectiles.Count];
+                projectileRoomIndices = new int[_projectiles.Count];
+                for (int p = 0; p < _projectiles.Count; p++)
+                {
+                    ISimTransientStateSource transient = _projectiles[p];
+                    _transientSequence = SimSnapshotProjectionRules.NextSnapshotSequence(_transientSequence);
+                    SimProjectileState state = transient.CaptureSimState(_transientSequence);
+                    capturedProjectiles[p] = state;
+                    if (state.DefinitionId == ContentInternTable.Uninterned) uninterned++;
+
+                    int assignedRoom = defaultProjectileRoomIndex;
+                    if (_rooms.Count > 1)
+                    {
+                        for (int r = 0; r < _rooms.Count; r++)
+                        {
+                            RoomInstance candidate = _rooms[r];
+                            if (candidate == null) continue;
+                            Vector2 minPx = WorldCoordinates.RoomOriginPixel(candidate);
+                            float maxX = minPx.x + candidate.width * WorldConstants.TILE_SIZE;
+                            float maxY = minPx.y + candidate.height * WorldConstants.TILE_SIZE;
+                            if (state.Px >= minPx.x && state.Px <= maxX
+                                && state.Py >= minPx.y && state.Py <= maxY)
+                            {
+                                assignedRoom = r;
+                                break;
+                            }
+                        }
+                    }
+                    projectileRoomIndices[p] = assignedRoom;
+                }
+            }
+
             for (int i = 0; i < _rooms.Count; i++)
             {
                 RoomInstance room = _rooms[i];
 
-                // Projectiles are scene-scoped in this codebase — there is no per-room projectile list
-                // — so they are attributed to the presentation room when it is active and to the first
-                // active room otherwise. Any other choice would be a guess dressed as data.
-                bool ownsProjectiles = streaming != null
-                    && (ReferenceEquals(room, streaming.PresentationRoom)
-                        || (i == 0 && streaming.PresentationRoom == null));
+                int roomProjCount = 0;
+                if (projectileRoomIndices != null)
+                {
+                    for (int p = 0; p < projectileRoomIndices.Length; p++)
+                    {
+                        if (projectileRoomIndices[p] == i) roomProjCount++;
+                    }
+                }
 
                 SimProjectileState[] projectiles =
-                    ReuseOrCreate(frame.Projectiles[i], ownsProjectiles ? _projectiles.Count : 0);
+                    ReuseOrCreate(frame.Projectiles[i], roomProjCount);
                 frame.Projectiles[i] = projectiles;
 
-                if (ownsProjectiles && _projectiles.Count > 0)
+                if (roomProjCount > 0)
                 {
-                    for (int p = 0; p < _projectiles.Count; p++)
+                    int writtenProj = 0;
+                    for (int p = 0; p < capturedProjectiles.Length; p++)
                     {
-                        ISimTransientStateSource transient = _projectiles[p];
-
-                        // One sample number per emitted record, owned by the projector: the sequence is
-                        // the wrap-safe ordering on the unreliable channel, and it has to advance once
-                        // per payload or a client cannot tell two samples apart.
-                        _transientSequence = SimSnapshotProjectionRules.NextSnapshotSequence(_transientSequence);
-                        SimProjectileState state = transient.CaptureSimState(_transientSequence);
-                        projectiles[p] = state;
-
-                        if (state.DefinitionId == ContentInternTable.Uninterned) uninterned++;
+                        if (projectileRoomIndices[p] == i)
+                        {
+                            projectiles[writtenProj++] = capturedProjectiles[p];
+                        }
                     }
-
-                    projectedProjectiles = _projectiles.Count;
+                    projectedProjectiles += writtenProj;
                 }
 
                 // Units carry their room as the key the sync pass stamped (RoomKey(room.id), 0 for

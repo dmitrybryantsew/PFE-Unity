@@ -846,21 +846,49 @@ public class MapBridge : MonoBehaviour
         _activeProceduralTemplates.Clear();
     }
 
+    /// <summary>Multiplayer client gate: when true, unilateral local procedural expansion is skipped
+    /// and the client applies expansions broadcast by the host in exact host order.</summary>
+    public static System.Func<bool> IsClientMultiplayer { get; set; }
+
+    /// <summary>Host callback fired whenever a procedural land expands: (landId, triggerPos, minBounds, maxBounds).</summary>
+    public static System.Action<string, Vector2Int, Vector2Int, Vector2Int> OnHostLandExpanded { get; set; }
+
+    /// <summary>Host callback fired when a land transition starts: (targetLand, optionalEntryCoord).</summary>
+    public static System.Action<string, Vector3Int?> OnHostLandTransitionStarted { get; set; }
+
     private void HandleProceduralRoomTransitionComplete(RoomInstance toRoom, RoomInstance fromRoom)
     {
-        if (_activeProceduralProvider == null || string.IsNullOrEmpty(_activeProceduralLandId) || toRoom == null)
+        if (IsClientMultiplayer != null && IsClientMultiplayer())
         {
+            // On a multiplayer client, the host owns procedural land expansion so both machines
+            // expand frontier rooms in the exact same order regardless of who entered first.
             return;
         }
 
-        var landMap = _gameManager != null ? _gameManager.GetLandMap() : null;
-        if (landMap == null) return;
+        TryExpandProceduralForRoom(toRoom);
+    }
 
+    /// <summary>
+    /// Host (and single-player): expand the active procedural land if <paramref name="room"/> sits on
+    /// the frontier. Called both on local transitions and when a remote peer enters a frontier room.
+    /// </summary>
+    public bool TryExpandProceduralForRoom(RoomInstance room)
+    {
+        if (_activeProceduralProvider == null || string.IsNullOrEmpty(_activeProceduralLandId) || room == null)
+        {
+            return false;
+        }
+
+        var landMap = _gameManager != null ? _gameManager.GetLandMap() : null;
+        if (landMap == null) return false;
+
+        Vector3Int minBounds = landMap.minBounds;
+        Vector3Int maxBounds = landMap.maxBounds;
         PFE.ModAPI.ProceduralLandExpansionResult expansion = _activeProceduralProvider.TryExpandLand(
             _activeProceduralLandId,
-            toRoom.landPosition,
-            landMap.minBounds,
-            landMap.maxBounds);
+            room.landPosition,
+            minBounds,
+            maxBounds);
 
         if (expansion != null && expansion.Expanded)
         {
@@ -871,11 +899,63 @@ public class MapBridge : MonoBehaviour
                 _roomGenerator != null ? _roomGenerator.FormDatabase : null,
                 _activeProceduralTemplates,
                 lookLand: _activeProceduralLookLand);
+
+            OnHostLandExpanded?.Invoke(
+                _activeProceduralLandId,
+                new Vector2Int(room.landPosition.x, room.landPosition.y),
+                new Vector2Int(minBounds.x, minBounds.y),
+                new Vector2Int(maxBounds.x, maxBounds.y));
+            return true;
         }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Client: apply a host-broadcast procedural expansion using the exact trigger coordinates and
+    /// bounds the host evaluated, keeping both room graphs identical.
+    /// </summary>
+    public bool ApplyReplicatedExpansion(string landId, Vector2Int triggerLandPos, Vector2Int minBounds, Vector2Int maxBounds)
+    {
+        if (_activeProceduralProvider == null
+            || string.IsNullOrEmpty(_activeProceduralLandId)
+            || !string.Equals(_activeProceduralLandId, landId, System.StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var landMap = _gameManager != null ? _gameManager.GetLandMap() : null;
+        if (landMap == null) return false;
+
+        PFE.ModAPI.ProceduralLandExpansionResult expansion = _activeProceduralProvider.TryExpandLand(
+            _activeProceduralLandId,
+            new Vector3Int(triggerLandPos.x, triggerLandPos.y, 0),
+            new Vector3Int(minBounds.x, minBounds.y, landMap.minBounds.z),
+            new Vector3Int(maxBounds.x, maxBounds.y, landMap.maxBounds.z));
+
+        if (expansion != null && expansion.Expanded)
+        {
+            ProceduralLandBuilder.ApplyExpansion(
+                landMap,
+                expansion,
+                _roomGenerator,
+                _roomGenerator != null ? _roomGenerator.FormDatabase : null,
+                _activeProceduralTemplates,
+                lookLand: _activeProceduralLookLand);
+            return true;
+        }
+
+        return false;
     }
 
     private void HandleGotoLand(string targetLand)
     {
+        if (IsClientMultiplayer != null && IsClientMultiplayer())
+        {
+            Debug.Log($"[MapBridge] Ignoring local GotoLand('{targetLand}') on multiplayer client; waiting for host transition.");
+            return;
+        }
+
         Debug.Log($"[MapBridge] HandleGotoLand triggered for: '{targetLand}'");
         StartCoroutine(PerformLandTransition(targetLand));
     }
@@ -963,6 +1043,11 @@ public class MapBridge : MonoBehaviour
 
         _transitionInFlight = true;
 
+        if (IsClientMultiplayer == null || !IsClientMultiplayer())
+        {
+            OnHostLandTransitionStarted?.Invoke(targetLand, targetPosition);
+        }
+
         // A nested coroutine that ends with `yield break` simply completes, so the flag is cleared on
         // every exit path without wrapping the body in try/finally (which cannot span a `yield` in an
         // iterator with a `catch`, and would need the whole body re-indented here).
@@ -1005,7 +1090,11 @@ public class MapBridge : MonoBehaviour
         // Yield a frame so physics callbacks finish cleanly
         yield return null;
 
-        // Clear visuals
+        // Clear visuals (including any host background-simulated rooms from the previous land)
+        if (_visualController != null)
+        {
+            _visualController.ClearAllBackgroundRoomSimulations();
+        }
         _presentation.ClearRoom();
 
         DetachProceduralExpansion();

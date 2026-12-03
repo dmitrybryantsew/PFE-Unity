@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using PFE.Character;
 using PFE.Character.Animation;
 using PFE.Core;
@@ -387,13 +387,18 @@ namespace PFE.Net
                     unit.SetAvatarViewSource(avatarSource);
 
                     // The host-side weapon mount: the reusable NPC mount, re-armed from the weapon
-                    // hash each admitted command carries. Its owner resolves to this body's
-                    // UnitController (GetComponentInParent), so a peer's round carries the PLAYER
-                    // faction and the peer's identity — the host's AI hears the shot and takes the
-                    // hit exactly as if the body had fired locally. Ammo and mana stay untracked
-                    // (the mount's npcOwner mode), the same documented gap as remote container
-                    // perks: the peer's inventory is client-side truth.
+                    // hash each admitted command carries. ForceNonRigidMount = true matches
+                    // PlayerWeaponLoadout (weaponKrep = 0) so aiming behind the character never
+                    // mirrors bullets into the front 180° hemisphere, and the custom hold/muzzle
+                    // providers feed the exact drawn barrel tip from PfeRemoteWeaponView even though
+                    // the mount's duplicate presenter is hidden.
                     weaponMount = go.AddComponent<EnemyWeaponMount>();
+                    weaponMount.ForceNonRigidMount = true;
+                    if (weaponView != null)
+                    {
+                        weaponMount.CustomHoldProvider = weaponView.ComputeHoldWorldPosition;
+                        weaponMount.CustomMuzzleProvider = weaponView.ComputeMuzzleWorldPosition;
+                    }
                 }
 
                 go.SetActive(true);
@@ -505,15 +510,15 @@ namespace PFE.Net
                 Locomotion.SetCursorWorldPixels(new Vector2(command.CursorWorldX, command.CursorWorldY));
             }
 
-            // The held weapon rides the command as an interned key; the aim the locomotion already
-            // tracks from it. The record and the weapon view still speak the content hash, so the
-            // key is resolved back through the content id at this boundary (see ToWeaponHash).
+            // The held weapon rides the command as an interned key; the aim comes straight from the
+            // command (not the 1-frame-lagged locomotion snapshot) so ComputeMuzzleWorldPosition aligns
+            // with the exact barrel direction on the tick the round spawns.
             ulong weaponHash = ToWeaponHash(command.WeaponKey);
             if (_avatarSource != null) _avatarSource.SetWeaponIdHash(weaponHash);
             if (_weaponView != null)
             {
                 _weaponView.SetWeapon(weaponHash);
-                _weaponView.SetAim(Locomotion.CurrentSnapshot.AimAngle);
+                _weaponView.SetAim(command.AimAngle);
             }
 
             DriveWeapon(in command, weaponHash);

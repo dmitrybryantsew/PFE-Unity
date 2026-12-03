@@ -132,6 +132,12 @@ namespace PFE.Sim.Replication
             return _peers.TryGetValue(peerId, out PeerState peer) ? peer.Applied.Count : 0;
         }
 
+        /// <summary>Remove per-peer applied command history on disconnect so resources do not leak.</summary>
+        public bool RemovePeer(uint peerId)
+        {
+            return _peers.Remove(peerId);
+        }
+
         /// <summary>
         /// Admit one already-ordered envelope. Returns a receipt rather than throwing on a malformed
         /// payload: a corrupt packet from one peer must not take the host's tick down.

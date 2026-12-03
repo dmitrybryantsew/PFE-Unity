@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using PFE.Core;
 using PFE.Data.Definitions;
@@ -308,8 +309,12 @@ namespace PFE.Systems.Weapons
             // The gun, for a beam's post-impact re-anchor (`Bullet.as:233-237`) — the same presenter
             // whose `MuzzleWorldPosition` this mount already pushes into the controller each tick.
             // A mount with no presenter leaves it null and a beam keeps the tail it was fired with.
-            _spawner.SetMuzzleSource(
-                () => _presenter != null ? _presenter.MuzzleWorldPosition : null);
+            _spawner.SetMuzzleSource(() =>
+            {
+                Vector2? custom = CustomMuzzleProvider?.Invoke();
+                if (custom.HasValue) return custom;
+                return _presenter != null ? _presenter.MuzzleWorldPosition : null;
+            });
 
             // The melee half. Built here rather than in the archetype for the same reason the ranged
             // half is: one consumer, shared by every armed archetype, and the controller's own
@@ -326,6 +331,21 @@ namespace PFE.Systems.Weapons
 
             _initialised = true;
         }
+
+        /// <summary>
+        /// When true, overrides <see cref="UnitDefinition.weaponKrep"/> to non-rigid (<c>krep = 0</c>),
+        /// matching <c>PlayerWeaponLoadout</c> (AS3 <c>UnitPlayer.as:368</c>). Remote player bodies
+        /// mount weapons via <c>EnemyWeaponMount</c> on a player definition whose <c>weaponKrep</c>
+        /// defaults to 1; without this override, <c>SnapToHoldPoint</c> mirrors behind-the-back aim
+        /// into the front 180° hemisphere.
+        /// </summary>
+        public bool ForceNonRigidMount { get; set; }
+
+        /// <summary>Optional external hold-point provider (world units), e.g. from <c>PfeRemoteWeaponView</c>.</summary>
+        public Func<Vector2?> CustomHoldProvider { get; set; }
+
+        /// <summary>Optional external barrel-tip muzzle provider (world units), e.g. from <c>PfeRemoteWeaponView</c>.</summary>
+        public Func<Vector2?> CustomMuzzleProvider { get; set; }
 
         /// <summary>
         /// Give the mount the held-weapon sprite the player path gets from <c>PlayerWeaponLoadout</c>.
@@ -372,6 +392,7 @@ namespace PFE.Systems.Weapons
         /// </summary>
         private bool IsFixedMeleeMount()
         {
+            if (ForceNonRigidMount) return false;
             if (_owner == null) _owner = GetComponentInParent<UnitController>();
             UnitDefinition stats = _owner != null ? _owner.Stats : null;
             return stats != null && stats.isStable;
@@ -391,6 +412,7 @@ namespace PFE.Systems.Weapons
         /// </summary>
         private bool IsRigidlyMounted()
         {
+            if (ForceNonRigidMount) return false;
             if (_owner == null) _owner = GetComponentInParent<UnitController>();
             UnitDefinition stats = _owner != null ? _owner.Stats : null;
             return stats != null && stats.weaponKrep > 0;
@@ -623,12 +645,18 @@ namespace PFE.Systems.Weapons
                 // AS3 `owner.Y - owner.scY/2`: the unit origin is the feet, so this is the body's middle.
                 bodyCentreY:    _owner.FeetWorldY - height * 0.5f,
                 bodyFacingSign: _owner.FacingDirection,
-                rigidMount:     stats == null || stats.weaponKrep > 0,
+                rigidMount:     !ForceNonRigidMount && (stats == null || stats.weaponKrep > 0),
                 clampStep:      false);
         }
 
         public Vector2 ResolveHoldPoint()
         {
+            if (CustomHoldProvider != null)
+            {
+                Vector2? customHold = CustomHoldProvider();
+                if (customHold.HasValue) return customHold.Value;
+            }
+
             if (_owner == null) _owner = GetComponentInParent<UnitController>();
             if (_owner == null) return transform.position;
 
@@ -774,9 +802,12 @@ namespace PFE.Systems.Weapons
                 // weapon's ORIGIN — so every enemy round left the grip: measured 0.875 u short on
                 // `dront`'s `ttweap1`, 0.15 u on `robolaser`, 0.17 u on `robospark`/`roboplasma`.
                 // Null until the first `LateUpdate`, and `hold` is then the oracle's own fallback.
-                ranged.MuzzleWorldPoint = _presenter != null && _presenter.MuzzleWorldPosition.HasValue
-                    ? _presenter.MuzzleWorldPosition.Value
-                    : hold;
+                Vector2? customMuzzle = CustomMuzzleProvider?.Invoke();
+                ranged.MuzzleWorldPoint = customMuzzle.HasValue
+                    ? customMuzzle.Value
+                    : (_presenter != null && _presenter.MuzzleWorldPosition.HasValue
+                        ? _presenter.MuzzleWorldPosition.Value
+                        : hold);
 
                 // `owner.storona` for the rigid arm's aim formula (`Weapon.as:1080`). It changes with
                 // the brain's facing, so it is refreshed per tick rather than fixed at construction.

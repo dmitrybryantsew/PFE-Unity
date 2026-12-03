@@ -56,6 +56,13 @@ namespace PFE.Sim.Replication
             public uint LastGlobalSequenceConsumed;
             public uint GlobalAckedSequence;
 
+            /// <summary>Last client command tick processed by the host for this peer (stamped into
+            /// outgoing snapshots for tick-aligned prediction reconciliation).</summary>
+            public long LastProcessedCommandTick;
+
+            /// <summary>Host tick when the last valid envelope arrived from this peer.</summary>
+            public long LastHeardTick;
+
             public bool NeedsBaseline;
             public int BaselinesSent;
 
@@ -64,6 +71,9 @@ namespace PFE.Sim.Replication
 
             /// <summary>Snapshot sequence -> global journal high-water mark at the moment it was sent.</summary>
             public readonly Dictionary<uint, uint> HighWaterBySnapshot = new Dictionary<uint, uint>();
+
+            /// <summary>Last sent unit state per entity hash for WAN delta/heartbeat culling.</summary>
+            public readonly Dictionary<ulong, SimUnitState> LastSentUnits = new Dictionary<ulong, SimUnitState>(32);
         }
 
         private readonly ulong _sessionId;
@@ -72,6 +82,7 @@ namespace PFE.Sim.Replication
         private readonly int _chunkSize;
         private readonly SimCommandIngress _commands;
         private readonly ISimRoomTransitionSink _roomTransitions;
+        private readonly ISimLootSink _lootSink;
 
         private readonly Dictionary<uint, PeerState> _peers = new Dictionary<uint, PeerState>();
         private readonly Dictionary<ulong, uint> _peerByNonce = new Dictionary<ulong, uint>();
@@ -80,6 +91,8 @@ namespace PFE.Sim.Replication
         private uint _nextPeerId = 1u;
         private long _globalRevision;
         private bool _hasGlobalRevision;
+        private long _hostTick;
+        private int _unitHeartbeatInterval = 1;
 
         /// <summary>
         /// <paramref name="commandWindow"/> / <paramref name="commandSink"/> configure the Phase 5
@@ -98,10 +111,11 @@ namespace PFE.Sim.Replication
         /// batches, or null when the session does not drive containers. Optional for the same reason
         /// as the two sinks above: a host that admits intent but cannot act on the container half
         /// leaves every chest closed on both screens while the client believes it pressed the key.</param>
+        /// <param name="lootSink">Optional host-side consumer of client pickup and drop requests.</param>
         public SimReplicationHost(ulong sessionId, ISimReplicationSnapshotSource source,
             ISimReplicationWire wire, int chunkSize, int commandWindow = 0,
             ISimCommandSink commandSink = null, ISimRoomTransitionSink roomTransitionSink = null,
-            ISimInteractSink interactSink = null)
+            ISimInteractSink interactSink = null, ISimLootSink lootSink = null)
         {
             if (sessionId == 0UL) throw new ArgumentException("A host session id must be non-zero.", nameof(sessionId));
             if (source == null) throw new ArgumentNullException(nameof(source));
@@ -114,6 +128,7 @@ namespace PFE.Sim.Replication
             _wire = wire;
             _chunkSize = chunkSize;
             _roomTransitions = roomTransitionSink;
+            _lootSink = lootSink;
 
             if (commandWindow > 0)
             {
@@ -132,6 +147,23 @@ namespace PFE.Sim.Replication
         public int RejectedCommandBatchCount { get; private set; }
         public int AcceptedRoomTransitionCount { get; private set; }
         public int RejectedRoomTransitionCount { get; private set; }
+        public int RemovedPeerCount { get; private set; }
+        public int AcceptedLootRequestCount { get; private set; }
+        public int RejectedLootRequestCount { get; private set; }
+        public long HostTick => _hostTick;
+
+        /// <summary>
+        /// WAN bandwidth hygiene: how often unchanged idle NPCs are refreshed on unreliable snapshots.
+        /// Default <c>1</c> sends every unit on every snapshot (preserving deterministic full-state
+        /// fixtures). Values &gt; 1 (e.g. 6) always send players and changed NPCs immediately while
+        /// staggering unchanged idle NPCs well below the client's 30-snapshot absence window.
+        /// Baselines always include 100% of units.
+        /// </summary>
+        public int UnitHeartbeatInterval
+        {
+            get => _unitHeartbeatInterval;
+            set => _unitHeartbeatInterval = value < 1 ? 1 : value;
+        }
 
         /// <summary>The live ingress, or null when this host was built without a command window.
         /// Exposed for readbacks, not for callers to drive: only <see cref="Receive"/> may admit a
@@ -163,11 +195,128 @@ namespace PFE.Sim.Replication
         }
 
         /// <summary>
+        /// Record the latest client command tick actually executed on the host body for
+        /// <paramref name="peerId"/>. Stamped into the next snapshot's <see cref="SimSnapshot.AckedCommandTick"/>.
+        /// </summary>
+        public void SetPeerAckedCommandTick(uint peerId, long tickIndex)
+        {
+            if (tickIndex <= 0) return;
+            PeerState peer;
+            if (_peers.TryGetValue(peerId, out peer) && tickIndex > peer.LastProcessedCommandTick)
+            {
+                peer.LastProcessedCommandTick = tickIndex;
+            }
+        }
+
+        /// <summary>
+        /// Remove a disconnected or timed-out peer cleanly so bodies are not resurrected, dead peers
+        /// stop blocking <see cref="SimTileJournal"/> trimming, and remaining peers are notified.
+        /// </summary>
+        public bool RemovePeer(uint peerId)
+        {
+            PeerState peer;
+            if (!_peers.TryGetValue(peerId, out peer)) return false;
+
+            _peers.Remove(peerId);
+            _peerByNonce.Remove(peer.ClientNonce);
+            _commands?.RemovePeer(peerId);
+            RemovedPeerCount++;
+
+            // Recompute the journal trim minimum now that the departed peer is no longer pinning it.
+            TrimGlobalJournal();
+
+            // Notify remaining peers so they can tear down the departed peer's remote avatar.
+            byte leftSlot;
+            if (SimCommandAdmissionRules.TrySlotForPeer(peerId, out leftSlot))
+            {
+                BroadcastPeerLeft(peerId, leftSlot);
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Evict any joined peer from which no valid packet has arrived within
+        /// <paramref name="timeoutTicks"/> host ticks. Populates <paramref name="removedPeers"/>
+        /// when non-null so the session layer can clean up router bindings and simulated bodies.
+        /// </summary>
+        public int RemoveTimedOutPeers(long timeoutTicks, List<uint> removedPeers = null)
+        {
+            if (timeoutTicks <= 0 || _peers.Count == 0) return 0;
+
+            uint[] ids = JoinedPeerIds();
+            int removed = 0;
+            for (int i = 0; i < ids.Length; i++)
+            {
+                PeerState peer;
+                if (!_peers.TryGetValue(ids[i], out peer)) continue;
+                if (_hostTick - peer.LastHeardTick > timeoutTicks)
+                {
+                    if (RemovePeer(ids[i]))
+                    {
+                        removedPeers?.Add(ids[i]);
+                        removed++;
+                    }
+                }
+            }
+            return removed;
+        }
+
+        /// <summary>Send an authoritative item grant reliably to one peer.</summary>
+        public bool SendGrantItem(uint peerId, in SimGrantItem grant)
+        {
+            PeerState peer;
+            if (!_peers.TryGetValue(peerId, out peer)) return false;
+            Send(peer, SimReplicationMessageKind.GrantItem, SimReplicationPayloadSerializer.Serialize(grant));
+            return true;
+        }
+
+        /// <summary>Broadcast a procedural land expansion reliably to all joined peers.</summary>
+        public void BroadcastLandExpansion(in SimLandExpansion expansion)
+        {
+            if (_peers.Count == 0) return;
+            byte[] payload = SimReplicationPayloadSerializer.Serialize(expansion);
+            uint[] ids = JoinedPeerIds();
+            for (int i = 0; i < ids.Length; i++)
+            {
+                Send(_peers[ids[i]], SimReplicationMessageKind.LandExpansion, payload);
+            }
+        }
+
+        /// <summary>Broadcast a host-coordinated land transition reliably to all joined peers.</summary>
+        public void BroadcastLandTransition(in SimLandTransition transition)
+        {
+            if (_peers.Count == 0) return;
+            byte[] payload = SimReplicationPayloadSerializer.Serialize(transition);
+            uint[] ids = JoinedPeerIds();
+            for (int i = 0; i < ids.Length; i++)
+            {
+                Send(_peers[ids[i]], SimReplicationMessageKind.LandTransition, payload);
+            }
+        }
+
+        private void BroadcastPeerLeft(uint leftPeerId, byte leftSlot)
+        {
+            if (_peers.Count == 0) return;
+            byte[] payload = SimReplicationPayloadSerializer.Serialize(new SimPeerLeft
+            {
+                LeftPeerId = leftPeerId,
+                LeftSlot = leftSlot,
+            });
+            uint[] ids = JoinedPeerIds();
+            for (int i = 0; i < ids.Length; i++)
+            {
+                Send(_peers[ids[i]], SimReplicationMessageKind.PeerLeft, payload);
+            }
+        }
+
+        /// <summary>
         /// Build and send one snapshot (or a fresh baseline where a peer's lifetime changed) to every
         /// joined peer. Called once per simulation tick by the session layer.
         /// </summary>
         public void Tick()
         {
+            _hostTick++;
             SimSnapshot source = _source.Current;
 
             // The first observed revision is the starting point, not a change: a peer that joined
@@ -244,6 +393,18 @@ namespace PFE.Sim.Replication
                     HandlePeerRoomTransition(envelope);
                     break;
 
+                case SimReplicationMessageKind.TakeDropRequest:
+                    HandleTakeDropRequest(envelope);
+                    break;
+
+                case SimReplicationMessageKind.DropItemRequest:
+                    HandleDropItemRequest(envelope);
+                    break;
+
+                case SimReplicationMessageKind.Heartbeat:
+                    HandleHeartbeat(envelope);
+                    break;
+
                 default:
                     RejectedEnvelopeCount++;
                     break;
@@ -286,6 +447,7 @@ namespace PFE.Sim.Replication
                 ClientNonce = request.ClientNonce,
                 Interest = request.ToInterest(),
                 ClientEnvelopeSequence = envelope.Sequence,
+                LastHeardTick = _hostTick,
                 NeedsBaseline = true,
             };
 
@@ -319,6 +481,7 @@ namespace PFE.Sim.Replication
                 return;
             }
             peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
 
             SimSnapshotAck ack = SimReplicationPayloadSerializer.ReadSnapshotAck(envelope.Payload);
             if (ack.WorldRevision != peer.WorldRevision)
@@ -378,6 +541,7 @@ namespace PFE.Sim.Replication
                 return;
             }
             peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
 
             SimInterestUpdate update = SimReplicationPayloadSerializer.ReadInterestUpdate(envelope.Payload);
             SimPeerInterest next = update.ToInterest();
@@ -413,6 +577,7 @@ namespace PFE.Sim.Replication
 
             if (_commands == null) { RejectedEnvelopeCount++; return; }
             peer.ClientCommandEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
 
             SimCommandReceipt receipt = _commands.Receive(envelope);
             if (receipt.Applied) AcceptedCommandBatchCount++;
@@ -437,6 +602,7 @@ namespace PFE.Sim.Replication
 
             if (_roomTransitions == null) { RejectedEnvelopeCount++; return; }
             peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
 
             SimPeerRoomTransition transition;
             try
@@ -474,6 +640,108 @@ namespace PFE.Sim.Replication
             AcceptedRoomTransitionCount++;
         }
 
+        private void HandleTakeDropRequest(SimReplicationEnvelope envelope)
+        {
+            PeerState peer;
+            if (!_peers.TryGetValue(envelope.PeerId, out peer)) { RejectedEnvelopeCount++; return; }
+
+            if (!SimReplicationProtocolRules.AcceptEnvelope(envelope.Sequence, peer.ClientEnvelopeSequence))
+            {
+                RejectedEnvelopeCount++;
+                return;
+            }
+
+            if (_lootSink == null) { RejectedEnvelopeCount++; return; }
+            peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
+
+            SimTakeDropRequest request;
+            try
+            {
+                request = SimReplicationPayloadSerializer.ReadTakeDropRequest(envelope.Payload);
+            }
+            catch (Exception e) when (e is InvalidDataException || e is EndOfStreamException
+                                      || e is IOException || e is ArgumentException)
+            {
+                RejectedLootRequestCount++;
+                return;
+            }
+
+            if (request.SessionId != envelope.SessionId || request.PeerId != envelope.PeerId)
+            {
+                RejectedLootRequestCount++;
+                return;
+            }
+
+            byte slot;
+            if (!SimCommandAdmissionRules.TrySlotForPeer(envelope.PeerId, out slot))
+            {
+                RejectedLootRequestCount++;
+                return;
+            }
+
+            _lootSink.OnTakeDrop(envelope.PeerId, slot, in request);
+            AcceptedLootRequestCount++;
+        }
+
+        private void HandleDropItemRequest(SimReplicationEnvelope envelope)
+        {
+            PeerState peer;
+            if (!_peers.TryGetValue(envelope.PeerId, out peer)) { RejectedEnvelopeCount++; return; }
+
+            if (!SimReplicationProtocolRules.AcceptEnvelope(envelope.Sequence, peer.ClientEnvelopeSequence))
+            {
+                RejectedEnvelopeCount++;
+                return;
+            }
+
+            if (_lootSink == null) { RejectedEnvelopeCount++; return; }
+            peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
+
+            SimDropItemRequest request;
+            try
+            {
+                request = SimReplicationPayloadSerializer.ReadDropItemRequest(envelope.Payload);
+            }
+            catch (Exception e) when (e is InvalidDataException || e is EndOfStreamException
+                                      || e is IOException || e is ArgumentException)
+            {
+                RejectedLootRequestCount++;
+                return;
+            }
+
+            if (request.SessionId != envelope.SessionId || request.PeerId != envelope.PeerId)
+            {
+                RejectedLootRequestCount++;
+                return;
+            }
+
+            byte slot;
+            if (!SimCommandAdmissionRules.TrySlotForPeer(envelope.PeerId, out slot))
+            {
+                RejectedLootRequestCount++;
+                return;
+            }
+
+            _lootSink.OnDropItem(envelope.PeerId, slot, in request);
+            AcceptedLootRequestCount++;
+        }
+
+        private void HandleHeartbeat(SimReplicationEnvelope envelope)
+        {
+            PeerState peer;
+            if (!_peers.TryGetValue(envelope.PeerId, out peer)) { RejectedEnvelopeCount++; return; }
+
+            if (!SimReplicationProtocolRules.AcceptEnvelope(envelope.Sequence, peer.ClientEnvelopeSequence))
+            {
+                RejectedEnvelopeCount++;
+                return;
+            }
+            peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
+        }
+
         /// <summary>
         /// The global journal can only discard an event when <b>every</b> joined peer has moved past
         /// it. One slow peer is enough to keep the prefix alive.
@@ -507,6 +775,7 @@ namespace PFE.Sim.Replication
             peer.WorldRevision = unchecked(peer.WorldRevision + 1);
             peer.View.Clear();
             peer.HighWaterBySnapshot.Clear();
+            peer.LastSentUnits.Clear();
             peer.NextLocalEventSequence = SimSnapshotReceiver.FirstReliableEventSequence;
             peer.LastAckedLocalSequence = 0u;
             peer.NeedsBaseline = false;
@@ -563,6 +832,8 @@ namespace PFE.Sim.Replication
         private void SendBaseline(PeerState peer, SimSnapshot source)
         {
             peer.SnapshotSequence = SimSnapshotProjectionRules.NextSnapshotSequence(peer.SnapshotSequence);
+            SimRoomDelta[] rooms = SimReplicationInterestRules.FilterRooms(source.Rooms, peer.Interest);
+            RecordBaselineUnits(peer, rooms);
 
             var baseline = new SimSnapshot
             {
@@ -571,7 +842,8 @@ namespace PFE.Sim.Replication
                 SnapshotSequence = peer.SnapshotSequence,
                 WorldRevision = peer.WorldRevision,
                 BaselineHash = 0UL,
-                Rooms = SimReplicationInterestRules.FilterRooms(source.Rooms, peer.Interest),
+                AckedCommandTick = peer.LastProcessedCommandTick,
+                Rooms = rooms,
                 TileMutations = peer.View.ToArray(),
             };
 
@@ -600,6 +872,11 @@ namespace PFE.Sim.Replication
         private void SendSnapshot(PeerState peer, SimSnapshot source)
         {
             peer.SnapshotSequence = SimSnapshotProjectionRules.NextSnapshotSequence(peer.SnapshotSequence);
+            SimRoomDelta[] rooms = SimReplicationInterestRules.FilterRooms(source.Rooms, peer.Interest);
+            if (_unitHeartbeatInterval > 1)
+            {
+                rooms = FilterUnitsForBandwidth(peer, rooms);
+            }
 
             var snapshot = new SimSnapshot
             {
@@ -608,13 +885,96 @@ namespace PFE.Sim.Replication
                 SnapshotSequence = peer.SnapshotSequence,
                 WorldRevision = peer.WorldRevision,
                 BaselineHash = 0UL,
-                Rooms = SimReplicationInterestRules.FilterRooms(source.Rooms, peer.Interest),
+                AckedCommandTick = peer.LastProcessedCommandTick,
+                Rooms = rooms,
                 TileMutations = peer.View.ToArray(),
             };
 
             RecordHighWater(peer, snapshot.SnapshotSequence);
             Send(peer, SimReplicationMessageKind.Snapshot, SimSnapshotSerializer.Serialize(snapshot));
             SentSnapshotCount++;
+        }
+
+        private static void RecordBaselineUnits(PeerState peer, SimRoomDelta[] rooms)
+        {
+            peer.LastSentUnits.Clear();
+            if (rooms == null) return;
+            for (int r = 0; r < rooms.Length; r++)
+            {
+                SimUnitState[] units = rooms[r].Units;
+                if (units == null) continue;
+                for (int u = 0; u < units.Length; u++)
+                {
+                    if (units[u].EntityHash != 0UL)
+                    {
+                        peer.LastSentUnits[units[u].EntityHash] = units[u];
+                    }
+                }
+            }
+        }
+
+        private SimRoomDelta[] FilterUnitsForBandwidth(PeerState peer, SimRoomDelta[] rooms)
+        {
+            if (rooms == null || rooms.Length == 0) return rooms;
+
+            uint interval = (uint)_unitHeartbeatInterval;
+            var filteredRooms = new SimRoomDelta[rooms.Length];
+
+            for (int r = 0; r < rooms.Length; r++)
+            {
+                SimRoomDelta room = rooms[r];
+                if (room.RemovedEntityHashes != null)
+                {
+                    for (int k = 0; k < room.RemovedEntityHashes.Length; k++)
+                    {
+                        peer.LastSentUnits.Remove(room.RemovedEntityHashes[k]);
+                    }
+                }
+
+                SimUnitState[] units = room.Units;
+                if (units == null || units.Length == 0)
+                {
+                    filteredRooms[r] = room;
+                    continue;
+                }
+
+                List<SimUnitState> kept = null;
+                for (int u = 0; u < units.Length; u++)
+                {
+                    SimUnitState unit = units[u];
+                    bool include = unit.ControllerSlot >= 0 || unit.EntityHash == 0UL;
+
+                    if (!include)
+                    {
+                        SimUnitState prev;
+                        if (!peer.LastSentUnits.TryGetValue(unit.EntityHash, out prev)
+                            || !prev.Equals(unit)
+                            || ((peer.SnapshotSequence + (uint)unit.EntityHash) % interval) == 0u)
+                        {
+                            include = true;
+                        }
+                    }
+
+                    if (include)
+                    {
+                        if (unit.EntityHash != 0UL) peer.LastSentUnits[unit.EntityHash] = unit;
+                        if (kept != null) kept.Add(unit);
+                    }
+                    else if (kept == null)
+                    {
+                        kept = new List<SimUnitState>(units.Length - 1);
+                        for (int j = 0; j < u; j++) kept.Add(units[j]);
+                    }
+                }
+
+                if (kept != null)
+                {
+                    room.Units = kept.ToArray();
+                }
+                filteredRooms[r] = room;
+            }
+
+            return filteredRooms;
         }
 
         private void RecordHighWater(PeerState peer, uint snapshotSequence)

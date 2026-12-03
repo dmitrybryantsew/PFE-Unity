@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using FishNet.Connection;
 using FishNet.Managing;
@@ -9,16 +9,21 @@ using PFE.Character.Animation;
 using PFE.Core;
 using PFE.Core.Input;
 using PFE.Core.Scripting;
+using PFE.Data.Definitions;
 using PFE.Data.Definitions.Campaign;
 using PFE.Entities.Player;
 using PFE.Entities.Units;
 using PFE.Sim.Replication;
 using PFE.Sim.State;
 using PFE.Systems.Campaign;
+using PFE.Systems.Inventory;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.Streaming;
 using PFE.Systems.Map.TileQuery;
+using PFE.Systems.Physics;
 using PFE.Systems.Replication;
+using PFE.UI.HUD;
 using UnityEngine;
 using VContainer;
 // Unity 6000 declares its own UnityEngine.EntityId; the Sim one is the identity on the wire.
@@ -48,7 +53,7 @@ namespace PFE.Net
     /// projector just built. A value above 100 would be skipped whenever the world is paused by the
     /// SimLoop pause gate, silently freezing the network during a UI pause.</para>
     /// </summary>
-    public sealed class PfeReplicationSession : MonoBehaviour, ISimTickable, ISimRoomTransitionSink
+    public sealed class PfeReplicationSession : MonoBehaviour, ISimTickable, ISimRoomTransitionSink, ISimLootSink
     {
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void Bootstrap()
@@ -100,10 +105,15 @@ namespace PFE.Net
         private SimReplicationClient _client;
         private SimLoop _loop;
         private MapBridge _mapBridge;
+        private RoomVisualController _visualController;
         private PFE.Core.Rng.IWorldSeed _worldSeed;
 
         private readonly List<PfeRemoteBody> _bodies = new List<PfeRemoteBody>(4);
         private readonly Dictionary<byte, PfeRemoteBody> _bodyBySlot = new Dictionary<byte, PfeRemoteBody>();
+        private readonly Dictionary<byte, uint> _peerIdBySlot = new Dictionary<byte, uint>();
+        private readonly HashSet<RoomInstance> _hostBackgroundRooms = new HashSet<RoomInstance>();
+        private readonly List<RoomInstance> _hostBackgroundDropScratch = new List<RoomInstance>(4);
+        private readonly List<uint> _timedOutPeerScratch = new List<uint>(4);
 
         // ── Interest management ──────────────────────────────────────────────────────────────
         // The declared interest is a room GRAPH, not a room list: a peer needs its own room plus the
@@ -119,15 +129,29 @@ namespace PFE.Net
         private int _interestRoomsDeclared;
         private int _interestRetries;
 
-        // ── Local player reconciliation ──────────────────────────────────────────────────────
-        // The client's own player is simulated locally and simulated again on the host. Without a
-        // correction step those two copies part company permanently; these counters say whether the
-        // correction is running and how hard it is working.
+        // ── Local player reconciliation & WAN prediction history ─────────────────────────────
+        // The client's own player is simulated locally and simulated again on the host. Recording
+        // predicted positions per command tick lets reconciliation compare host truth at
+        // AckedCommandTick against the client's historical state instead of RTT-offset present state.
+        private readonly SimPredictionHistory _predictionHistory = new SimPredictionHistory();
         private int _reconcileSamples;
         private int _reconcileSmooth;
         private int _reconcileSnaps;
         private int _reconcileIgnored;
         private float _reconcileErrorPixels;
+
+        // ── WAN adaptive interpolation & session health ──────────────────────────────────────
+        private float _baseInterpolationWindow = PfeRemoteInterpolationRules.DefaultWindowSeconds;
+        private float _lastSnapshotArrivalTime = -1f;
+        private float _emaSnapshotInterval;
+        private float _emaSnapshotJitter;
+        private const long HostPeerTimeoutSnapshots = 225; // ~15s at 15 Hz snapshot ticks
+        private const int ClientHeartbeatIntervalTicks = 30; // 1 Hz at 30 Hz sim ticks
+        private const float MaxTakeDropReachPixels = 250f;
+        private int _lootGrantsSent;
+        private int _lootTakeRefused;
+        private int _lootDropsSpawned;
+        private int _lootGrantsApplied;
 
         // Each peer's own room declaration (SimReplicationMessageKind.PeerRoomTransition), kept as
         // the room ID string and re-resolved against the live map at every use: a land rebuild
@@ -427,10 +451,10 @@ namespace PFE.Net
             // and then stand still for the rest of the interval, which reads as a stutter at exactly
             // the snapshot rate — the artefact interpolation exists to remove. Derived from the
             // configured cadence so the two cannot drift apart when it is tuned.
-            PfeRemoteInterpolationRules.Configure(
-                loop.Clock != null
-                    ? loop.Clock.SimDt * Mathf.Max(1, _config.TicksPerSnapshot)
-                    : PfeRemoteInterpolationRules.DefaultWindowSeconds);
+            _baseInterpolationWindow = loop.Clock != null
+                ? loop.Clock.SimDt * Mathf.Max(1, _config.TicksPerSnapshot)
+                : PfeRemoteInterpolationRules.DefaultWindowSeconds;
+            PfeRemoteInterpolationRules.Configure(_baseInterpolationWindow);
 
             // Keep the projector: its last snapshot is the only offline-visible readback that says
             // whether the local PLAYER (as opposed to an NPC) reached the wire this tick.
@@ -466,15 +490,18 @@ namespace PFE.Net
             if (_config.IsHost)
             {
                 ulong sessionId = unchecked((ulong)DateTime.UtcNow.Ticks) | 1UL;
-                // `this` is the room-transition sink: a peer's room change relocates that peer's
-                // simulated body, which is exactly the desync this session exists to prevent.
-                //
-                // The interact sink runs the host-side authoritative container open for a peer's
-                // admitted InteractPressed edge (slice 1: loot sync). It resolves rooms by the same
-                // RoomKey the projector hashes, and bodies from the live slot index.
+                // `this` is both the room-transition sink and the loot sink (host-authoritative
+                // pickup/drop with independent per-player inventories).
                 _interactSink = new PfeInteractSink(FindRoomByHash, LookupBodyBySlot);
                 _host = new SimReplicationHost(sessionId, projector, _wire, _config.ChunkSize,
-                    _config.CommandWindow, _sink, this, _interactSink);
+                    _config.CommandWindow, _sink, this, _interactSink, this);
+                // WAN MTU hygiene: always send players and changed NPCs immediately while staggering
+                // unchanged idle NPCs every 6 snapshots (well below PfeUnitMirror's 30-snapshot window).
+                _host.UnitHeartbeatInterval = 6;
+
+                MapBridge.IsClientMultiplayer = null;
+                MapBridge.OnHostLandExpanded = HandleHostLandExpanded;
+                MapBridge.OnHostLandTransitionStarted = HandleHostLandTransitionStarted;
 
                 // requireAuthentication MUST be false: there is no authenticator in this bootstrap.
                 // FishNet's default true drops every client-to-server broadcast and kicks the sender.
@@ -498,6 +525,11 @@ namespace PFE.Net
                     ? _config.ClientNonce
                     : (ulong)System.Diagnostics.Process.GetCurrentProcess().Id + 1UL;
                 _client = new SimReplicationClient(nonce, _wire);
+
+                // Wire client-side loot pickup/drop & host-driven world expansion hooks.
+                WorldItemPickup.OnReplicatedPickupRequested = HandleClientReplicatedPickupRequested;
+                PlayerInventory.ReplicatedDropHandler = HandleClientReplicatedDropRequested;
+                MapBridge.IsClientMultiplayer = () => _client != null;
 
                 _manager.ClientManager.RegisterBroadcast<PfeReplicationBroadcast>(OnClientBroadcast);
                 _manager.ClientManager.RegisterBroadcast<PfeWorldContractBroadcast>(OnClientWorldContract);
@@ -561,14 +593,11 @@ namespace PFE.Net
                 // A peer can be admitted before the host's world build has produced a room. The bind
                 // callback tries once; retry here until every joined slot has a body.
                 BuildPendingBodies();
-                // Intent is applied every sim tick, not only on snapshot ticks: the locomotion holds
-                // its levels between commands, and the command gate refuses a repeat, so a tick with
-                // no new command changes nothing while a new one lands on the very next tick.
+                // Drain queued commands per peer body in FIFO order so no jump/dash edges are dropped.
                 DriveBodies();
                 // Rooms follow PLAYERS, not the local transition driver alone: a peer in another
-                // room keeps that room simulated and projected. The legacy ActivateRoom driver
-                // only knows the local player, so presence is re-asserted every tick; the diff
-                // inside ApplyRoomPresence makes the steady state free.
+                // room keeps that room simulated (including background enemies/containers/doors)
+                // and projected.
                 ApplyHostRoomPresence();
                 // The world build is asynchronous and may still be empty when a peer joins. Publishing
                 // from the tick (not from the join callback) is what lets a zero-room world be retried
@@ -577,6 +606,8 @@ namespace PFE.Net
                 if (_host != null && _tickCount % _config.TicksPerSnapshot == 0)
                 {
                     _host.Tick();
+                    // Evict WAN peers that dropped silently without a clean disconnect callback.
+                    EvictTimedOutPeers();
                     // The producing half of the same one-shot sample: what this host actually put on
                     // the wire, in the same space the client will draw it.
                     if (_projector != null) LogFirstProjectile(_projector.Current, "host");
@@ -601,6 +632,9 @@ namespace PFE.Net
             }
             if (!_client.IsJoined) return;
 
+            // Drain reliable host events (item grants, procedural expansions, land transitions, peer departures).
+            DrainClientReliableEvents();
+
             ulong localHash = CurrentRoomHash();
             if (localHash != _declaredLocalHash
                 || (_interestGraph == null && _interestRetries < InterestRetryLimit))
@@ -615,13 +649,27 @@ namespace PFE.Net
             // change) or the host body stays in the first room and our positions diverge.
             PublishLocalRoomTransition();
 
+            // Record local predicted position keyed by the newest command tick for tick-aligned WAN reconciliation.
+            var player = SinglePlayerSlotContext.Current.GetPlayer(0);
+            if (player != null && localHash != 0UL && player.CommandBuffer != null
+                && player.CommandBuffer.TryGetLatest(out PlayerCommand latestCmd))
+            {
+                Vector2 predictedPx = WorldCoordinates.UnityToPixel(player.transform.localPosition);
+                _predictionHistory.Record(latestCmd.TickIndex, localHash, predictedPx.x, predictedPx.y);
+            }
+
+            // Periodic 1 Hz heartbeat so idle/paused clients never trigger the host WAN timeout.
+            if (_tickCount % ClientHeartbeatIntervalTicks == 0)
+            {
+                _client.SendHeartbeat();
+            }
+
             // Commands ride their own cadence, deliberately faster than snapshots. The uplink is a
             // few bytes of held levels and edges; the downlink is every unit, drop and door in three
             // rooms. Halving the snapshot rate is the single cheapest bandwidth saving available and
             // costs nothing perceptually (the client interpolates between samples), but halving the
             // command rate would double input latency — so the two cadences are separate knobs.
             if (_tickCount % _config.TicksPerCommand != 0) return;
-            var player = SinglePlayerSlotContext.Current.GetPlayer(0);
             if (player != null) _client.SendCommands(player.CommandBuffer, _config.CommandWindow);
         }
 
@@ -805,6 +853,7 @@ namespace PFE.Net
                 if (peers[i] > byte.MaxValue) continue;
                 byte slot = (byte)peers[i];
                 if (_bodyBySlot.ContainsKey(slot)) continue;
+                _peerIdBySlot[slot] = peers[i];
                 BuildBody(slot, simulated: true);
             }
         }
@@ -822,8 +871,24 @@ namespace PFE.Net
                 PfeRemoteBody body = _bodies[i];
                 if (body == null || !body.IsSimulated) continue;
 
-                PlayerCommand command;
-                if (_sink.TryGetLatest(body.Slot, out command)) body.Drive(command);
+                // Drain queued commands in FIFO order so every admitted tick and one-shot edge
+                // (JumpPressed, DashPressed, CrouchToggle) executes instead of being overwritten.
+                // If network jitter built a backlog (> 3 queued), drain up to 2 commands this tick
+                // to stay responsive without losing edges.
+                int pending = _sink.PendingCount(body.Slot);
+                int steps = pending > 3 ? 2 : 1;
+                for (int s = 0; s < steps; s++)
+                {
+                    PlayerCommand command;
+                    if (!_sink.TryDequeueNext(body.Slot, out command)) break;
+                    body.Drive(command);
+
+                    uint peerId;
+                    if (_host != null && _peerIdBySlot.TryGetValue(body.Slot, out peerId))
+                    {
+                        _host.SetPeerAckedCommandTick(peerId, command.TickIndex);
+                    }
+                }
                 body.TickWeapons();
             }
         }
@@ -875,6 +940,14 @@ namespace PFE.Net
             _peerRoomIds[slot] = roomId;
             _peerRoomWorldPx[slot] = new Vector2(worldPixelX, worldPixelY);
             RelocatePeerBody(slot, roomId, worldPixelX, worldPixelY);
+
+            // If this peer stepped onto a procedural frontier room before the host did, run the
+            // authoritative expansion here so both machines expand in the same deterministic order.
+            if (room != null)
+            {
+                CurrentMap();
+                _mapBridge?.TryExpandProceduralForRoom(room);
+            }
         }
 
         private void RelocatePeerBody(byte slot, string roomId, float worldPixelX, float worldPixelY)
@@ -1010,10 +1083,9 @@ namespace PFE.Net
         }
 
         /// <summary>Host only: reconcile the streaming set with who is actually where — the local
-        /// (host) player plus every simulated peer body. Driven every tick because the legacy
-        /// single-player driver (<c>RoomTransitionManager</c> → <c>ActivateRoom</c>) runs on the
-        /// same manager and only knows the local player; the diff inside
-        /// <see cref="RoomStreamingManager.ApplyRoomPresence"/> makes the steady state free.</summary>
+        /// (host) player plus every simulated peer body. Also ensures every non-presentation room
+        /// occupied by a peer runs live background simulation (enemies, doors, containers) so the
+        /// client gets live entities even when alone in a room, and releases them when vacated.</summary>
         private void ApplyHostRoomPresence()
         {
             if (_host == null || _host.JoinedPeerCount == 0) return;
@@ -1048,6 +1120,63 @@ namespace PFE.Net
             }
 
             streaming.ApplyRoomPresence(presence, localRoom);
+
+            // Sync background host simulation (enemies, containers, doors) for every active room
+            // that is not currently the host's presentation room.
+            RoomVisualController visual = ResolveVisualController();
+            if (visual != null)
+            {
+                visual.ShouldKeepRoomSimulatingInBackground = r =>
+                    IsRoomActiveInStreaming(streaming, r);
+
+                foreach (KeyValuePair<RoomInstance, int> entry in presence)
+                {
+                    RoomInstance room = entry.Key;
+                    if (room == null || ReferenceEquals(room, localRoom)) continue;
+                    visual.EnsureBackgroundRoomSimulation(room);
+                    _hostBackgroundRooms.Add(room);
+                }
+
+                if (_hostBackgroundRooms.Count > 0)
+                {
+                    _hostBackgroundDropScratch.Clear();
+                    foreach (RoomInstance tracked in _hostBackgroundRooms)
+                    {
+                        if (tracked == null || ReferenceEquals(tracked, localRoom) || !presence.ContainsKey(tracked))
+                        {
+                            _hostBackgroundDropScratch.Add(tracked);
+                        }
+                    }
+                    for (int i = 0; i < _hostBackgroundDropScratch.Count; i++)
+                    {
+                        RoomInstance drop = _hostBackgroundDropScratch[i];
+                        _hostBackgroundRooms.Remove(drop);
+                        if (drop != null && !ReferenceEquals(drop, localRoom))
+                        {
+                            visual.ReleaseBackgroundRoomSimulation(drop);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static bool IsRoomActiveInStreaming(RoomStreamingManager streaming, RoomInstance room)
+        {
+            if (streaming == null || room == null) return false;
+            foreach (RoomInstance active in streaming.ActiveRooms)
+            {
+                if (ReferenceEquals(active, room)) return true;
+            }
+            return false;
+        }
+
+        private RoomVisualController ResolveVisualController()
+        {
+            if (_visualController == null)
+            {
+                _visualController = UnityEngine.Object.FindFirstObjectByType<RoomVisualController>();
+            }
+            return _visualController;
         }
 
         /// <summary>
@@ -1251,14 +1380,32 @@ namespace PFE.Net
 
             // The same space the producer reads (UnitController.SyncUnitRecordForProjection:
             // localPosition -> UnityToPixel), so a round trip through this method is an identity when
-            // the two copies already agree. That property is what makes a wrong correction visible
-            // instead of plausible.
+            // the two copies already agree.
             Vector2 localPixels = WorldCoordinates.UnityToPixel(player.transform.localPosition);
             float dt = _loop != null && _loop.Clock != null ? _loop.Clock.SimDt : 1f / 30f;
             float fraction = SimPlayerReconcileRules.FractionFor(dt);
 
-            SimReconcileCorrection correction = SimPlayerReconcileRules.Evaluate(
-                localPixels.x, localPixels.y, record.Px, record.Py, fraction);
+            // Tick-aligned WAN reconciliation: when the host reports AckedCommandTick and we have
+            // our recorded prediction at that tick, compare host truth against our historical
+            // position rather than our RTT-advanced current position, eliminating rubberbanding.
+            SimReconcileCorrection correction;
+            float appliedDx = 0f;
+            float appliedDy = 0f;
+            bool usedHistory = false;
+            float histPx, histPy;
+            if (snapshot.AckedCommandTick > 0
+                && _predictionHistory.TryGet(snapshot.AckedCommandTick, localRoomHash, out histPx, out histPy))
+            {
+                usedHistory = true;
+                correction = SimPlayerReconcileRules.EvaluateHistorical(
+                    localPixels.x, localPixels.y, histPx, histPy, record.Px, record.Py, fraction,
+                    out appliedDx, out appliedDy);
+            }
+            else
+            {
+                correction = SimPlayerReconcileRules.Evaluate(
+                    localPixels.x, localPixels.y, record.Px, record.Py, fraction);
+            }
 
             _reconcileSamples++;
             _reconcileErrorPixels = correction.ErrorPixels;
@@ -1278,8 +1425,27 @@ namespace PFE.Net
                     break;
             }
 
-            player.transform.localPosition =
-                WorldCoordinates.PixelToUnity(new Vector2(correction.Px, correction.Py));
+            // Write through IMovementMotor (TilePhysicsController) so authoritative MotorData.Px/Py
+            // moves with the transform instead of slamming the avatar back on the next 30 Hz SimTick.
+            Vector3 correctedLocal = WorldCoordinates.PixelToUnity(new Vector2(correction.Px, correction.Py));
+            Vector3 correctedWorld = player.transform.parent != null
+                ? player.transform.parent.TransformPoint(correctedLocal)
+                : correctedLocal;
+
+            IMovementMotor motor = player.GetComponent<IMovementMotor>();
+            if (motor != null)
+            {
+                motor.SetUnityPosition(correctedWorld);
+            }
+            else
+            {
+                player.transform.localPosition = correctedLocal;
+            }
+
+            if (usedHistory)
+            {
+                _predictionHistory.ApplyDeltaFrom(snapshot.AckedCommandTick, localRoomHash, appliedDx, appliedDy);
+            }
         }
 
         /// <summary>Destroy exactly the body owned by a peer that stopped, and drop it from BOTH
@@ -1288,6 +1454,9 @@ namespace PFE.Net
         /// ever rebuilding it. <c>PfeRemoteBody.Destroy</c> alone fixes neither.</summary>
         private void RemoveBody(byte slot)
         {
+            _peerIdBySlot.Remove(slot);
+            _sink?.ClearSlot(slot);
+
             PfeRemoteBody body;
             if (!_bodyBySlot.TryGetValue(slot, out body)) return;
 
@@ -1318,9 +1487,394 @@ namespace PFE.Net
             _bodiesRemoved += _bodies.Count;
             _bodies.Clear();
             _bodyBySlot.Clear();
+            _peerIdBySlot.Clear();
             _peerRoomIds.Clear();
             _peerRoomWorldPx.Clear();
             if (_projectiles != null) _projectiles.Clear();
+        }
+
+        // ── Host-authoritative loot (TakeDrop / DropItem / GrantItem) ───────────────────
+
+        public void OnTakeDrop(uint peerId, byte slot, in SimTakeDropRequest request)
+        {
+            if (_config == null || !_config.IsHost || _host == null) return;
+
+            RoomInstance room = FindRoomByHash(request.RoomHash);
+            PfeRemoteBody body = LookupBodyBySlot(slot);
+            if (room == null || body == null || !body.IsSimulated || !ReferenceEquals(body.Room, room))
+            {
+                _lootTakeRefused++;
+                return;
+            }
+
+            List<DroppedItemInstance> drops = room.droppedItems;
+            if (drops == null || drops.Count == 0)
+            {
+                _lootTakeRefused++;
+                return;
+            }
+
+            DroppedItemInstance target = null;
+            for (int i = 0; i < drops.Count; i++)
+            {
+                DroppedItemInstance candidate = drops[i];
+                if (candidate != null && candidate.entityHash == request.DropEntityHash)
+                {
+                    target = candidate;
+                    break;
+                }
+            }
+
+            if (target == null)
+            {
+                // Already taken by another player — atomic first-come-first-served prevents duplication.
+                _lootTakeRefused++;
+                return;
+            }
+
+            // Reach check in room-local pixels (generous margin for auto-pickup magnet & RTT lag).
+            if (body.Unit != null)
+            {
+                Vector2 bodyLocalPx = WorldCoordinates.UnityToPixel(body.Unit.transform.position)
+                    - WorldCoordinates.RoomOriginPixel(room);
+                float dx = bodyLocalPx.x - target.position.x;
+                float dy = bodyLocalPx.y - target.position.y;
+                if (dx * dx + dy * dy > MaxTakeDropReachPixels * MaxTakeDropReachPixels)
+                {
+                    _lootTakeRefused++;
+                    return;
+                }
+            }
+
+            var grant = new SimGrantItem
+            {
+                RoomHash = request.RoomHash,
+                DropEntityHash = target.entityHash,
+                ItemId = target.itemId,
+                IsWeapon = target.isWeapon,
+                Quantity = Math.Max(1, target.quantity),
+                Variant = target.variant,
+                Condition = target.condition,
+            };
+
+            // Atomically remove on host before sending grant so no second peer can also claim it.
+            WorldItemPickup liveView;
+            if (WorldItemPickup.TryGetLiveView(target, out liveView) && liveView != null)
+            {
+                liveView.Despawn();
+            }
+            else
+            {
+                room.RemoveDroppedItem(target);
+            }
+
+            if (_host.SendGrantItem(peerId, in grant))
+            {
+                _lootGrantsSent++;
+            }
+        }
+
+        public void OnDropItem(uint peerId, byte slot, in SimDropItemRequest request)
+        {
+            if (_config == null || !_config.IsHost) return;
+
+            RoomInstance room = FindRoomByHash(request.RoomHash);
+            PfeRemoteBody body = LookupBodyBySlot(slot);
+            if (room == null || body == null || !body.IsSimulated || !ReferenceEquals(body.Room, room))
+            {
+                _lootTakeRefused++;
+                return;
+            }
+
+            Vector3 worldPos = WorldCoordinates.PixelToUnity(new Vector2(request.WorldPixelX, request.WorldPixelY));
+            RoomInstance hostPresentation = HostPresentationRoom();
+            bool spawnVisual = ReferenceEquals(room, hostPresentation);
+
+            if (spawnVisual)
+            {
+                if (request.IsWeapon)
+                {
+                    WeaponDefinition wdef = WorldItemPickup.WeaponDefinitionResolver?.Invoke(request.ItemId);
+                    if (wdef != null)
+                    {
+                        WorldItemPickup.Spawn(wdef, Math.Max(1, request.Quantity), worldPos,
+                            autoCollect: false, variant: request.Variant, condition: request.Condition,
+                            jump: true, room: room);
+                        _lootDropsSpawned++;
+                        return;
+                    }
+                }
+                else
+                {
+                    ItemDefinition idef = WorldItemPickup.ItemDefinitionResolver?.Invoke(request.ItemId);
+                    if (idef != null)
+                    {
+                        WorldItemPickup.Spawn(idef, request.Quantity, worldPos,
+                            autoCollect: false, jump: true, room: room);
+                        _lootDropsSpawned++;
+                        return;
+                    }
+                }
+            }
+
+            // Peer is in a non-presentation room (or definition lacked a visual): add directly to
+            // room.droppedItems so AddDroppedItem mints the entityHash and the next snapshot replicates it.
+            Vector2 localPx = new Vector2(request.WorldPixelX, request.WorldPixelY)
+                - WorldCoordinates.RoomOriginPixel(room);
+            room.AddDroppedItem(new DroppedItemInstance
+            {
+                itemId = request.ItemId,
+                isWeapon = request.IsWeapon,
+                quantity = request.Quantity,
+                variant = request.Variant,
+                condition = request.Condition,
+                autoCollect = false,
+                position = localPx,
+            });
+            _lootDropsSpawned++;
+        }
+
+        // ── Client loot & world coordination handlers ───────────────────────────────────
+
+        private void HandleClientReplicatedPickupRequested(RoomInstance room, DroppedItemInstance record)
+        {
+            if (_config == null || _config.IsHost || _client == null || !_client.IsJoined) return;
+            if (room == null || string.IsNullOrEmpty(room.id) || record == null || record.entityHash == 0UL) return;
+
+            ulong roomHash = SimSnapshotProjectionRules.RoomKey(room.id);
+            _client.SendTakeDropRequest(roomHash, record.entityHash);
+        }
+
+        private bool HandleClientReplicatedDropRequested(
+            string itemId, bool isWeapon, int quantity, int variant, float condition, Vector3 worldPos)
+        {
+            if (_config == null || _config.IsHost || _client == null || !_client.IsJoined) return false;
+            ulong roomHash = CurrentRoomHash();
+            if (roomHash == 0UL) return false;
+
+            Vector2 worldPx = WorldCoordinates.UnityToPixel(worldPos);
+            return _client.SendDropItemRequest(
+                roomHash, itemId, isWeapon, quantity, variant, condition, worldPx.x, worldPx.y);
+        }
+
+        private void DrainClientReliableEvents()
+        {
+            if (_client == null) return;
+
+            SimGrantItem grant;
+            while (_client.TryDequeueGrantItem(out grant))
+            {
+                ApplyGrantedItem(in grant);
+            }
+
+            SimLandExpansion expansion;
+            while (_client.TryDequeueLandExpansion(out expansion))
+            {
+                CurrentMap();
+                if (_mapBridge != null)
+                {
+                    _mapBridge.ApplyReplicatedExpansion(
+                        expansion.LandId,
+                        new Vector2Int(expansion.TriggerX, expansion.TriggerY),
+                        new Vector2Int(expansion.MinX, expansion.MinY),
+                        new Vector2Int(expansion.MaxX, expansion.MaxY));
+                    // Force interest graph rebuild so newly expanded adjacent rooms enter interest.
+                    _interestGraph = null;
+                    _interestRetries = 0;
+                    _declaredLocalHash = 0UL;
+                }
+            }
+
+            SimLandTransition landTx;
+            while (_client.TryDequeueLandTransition(out landTx))
+            {
+                ApplyHostLandTransition(in landTx);
+            }
+
+            SimPeerLeft peerLeft;
+            while (_client.TryDequeuePeerLeft(out peerLeft))
+            {
+                if (peerLeft.LeftSlot != _localSlot)
+                {
+                    RemoveBody(peerLeft.LeftSlot);
+                }
+            }
+        }
+
+        private void ApplyGrantedItem(in SimGrantItem grant)
+        {
+            PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+            if (player == null) return;
+
+            PlayerInventory inventory = player.GetComponent<PlayerInventory>();
+            if (inventory == null) return;
+
+            InventoryCommandResult result = grant.IsWeapon
+                ? inventory.Submit(InventoryCommand.AddWeapon(grant.ItemId, grant.Variant, grant.Condition))
+                : inventory.Submit(InventoryCommand.AddItem(grant.ItemId, grant.Quantity));
+
+            if (!result.Applied)
+            {
+                Debug.LogWarning($"[PfeNet] Failed to apply granted '{grant.ItemId}' x{grant.Quantity}: {result.Reason}");
+                return;
+            }
+
+            _lootGrantsApplied++;
+
+            // Play the same pickup feedback (corner log + rising label) as a local pickup.
+            ItemDefinition itemDef = grant.IsWeapon ? null : WorldItemPickup.ItemDefinitionResolver?.Invoke(grant.ItemId);
+            WeaponDefinition weaponDef = grant.IsWeapon ? WorldItemPickup.WeaponDefinitionResolver?.Invoke(grant.ItemId) : null;
+            string displayName = grant.IsWeapon
+                ? (weaponDef != null ? WorldItemPickup.WeaponName(PFE.UI.Common.PfeTextTableProvider.Shared, weaponDef, grant.Variant) : grant.ItemId)
+                : (itemDef != null ? WorldItemPickup.ItemName(PFE.UI.Common.PfeTextTableProvider.Shared, itemDef) : grant.ItemId);
+
+            ItemPickedUpMessage message = ItemPickupFeedback.Build(
+                grant.ItemId,
+                displayName,
+                grant.IsWeapon ? "weapon" : itemDef?.legacyTip,
+                hasSkillRows: itemDef != null && !string.IsNullOrEmpty(itemDef.skillRowsSource),
+                isMoney: string.Equals(grant.ItemId, "money", StringComparison.Ordinal),
+                quantity: grant.Quantity,
+                conditionPercent: grant.IsWeapon ? Mathf.RoundToInt(grant.Condition * 100f) : 100,
+                forcedColour: -1,
+                playerPosition: player.transform.position);
+            ItemPickupFeedback.Publish(message);
+        }
+
+        private void ApplyHostLandTransition(in SimLandTransition tx)
+        {
+            CurrentMap();
+            if (_mapBridge == null || string.IsNullOrEmpty(tx.LandId)) return;
+
+            CampaignManager campaign = CampaignManager.Current;
+            if (campaign != null)
+            {
+                LandRuntimeState state = campaign.LandStates.Get(tx.LandId);
+                state.landStage = tx.LandStage;
+                state.visited = tx.LandVisited;
+            }
+
+            _predictionHistory.Clear();
+            _declaredTransitionRoomId = null;
+            _interestGraph = null;
+            _interestRetries = 0;
+
+            Vector3Int? entry = tx.HasEntryCoord
+                ? new Vector3Int(tx.EntryX, tx.EntryY, tx.EntryZ)
+                : (Vector3Int?)null;
+            _mapBridge.StartCoroutine(_mapBridge.PerformLandTransition(tx.LandId, entry));
+        }
+
+        private void HandleHostLandExpanded(string landId, Vector2Int triggerPos, Vector2Int minBounds, Vector2Int maxBounds)
+        {
+            if (_config == null || !_config.IsHost || _host == null) return;
+            _host.BroadcastLandExpansion(new SimLandExpansion
+            {
+                LandId = landId,
+                TriggerX = triggerPos.x,
+                TriggerY = triggerPos.y,
+                MinX = minBounds.x,
+                MinY = minBounds.y,
+                MaxX = maxBounds.x,
+                MaxY = maxBounds.y,
+            });
+        }
+
+        private void HandleHostLandTransitionStarted(string targetLand, Vector3Int? entry)
+        {
+            if (_config == null || !_config.IsHost || _host == null || string.IsNullOrEmpty(targetLand)) return;
+
+            CampaignManager campaign = CampaignManager.Current;
+            int landStage = 0;
+            bool landVisited = false;
+            bool landMbaseVisited = false;
+            if (campaign != null)
+            {
+                LandRuntimeState state = campaign.LandStates.Get(targetLand);
+                landStage = state.landStage;
+                landVisited = state.visited;
+                landMbaseVisited = campaign.GetTrigger("mbase_visited").IsGreaterThanZero();
+            }
+
+            _hostBackgroundRooms.Clear();
+            _host.BroadcastLandTransition(new SimLandTransition
+            {
+                LandId = targetLand,
+                WorldSeed = _worldSeed != null ? _worldSeed.Value : 0UL,
+                LandStage = landStage,
+                LandVisited = landVisited,
+                LandMbaseVisited = landMbaseVisited,
+                HasEntryCoord = entry.HasValue,
+                EntryX = entry.HasValue ? entry.Value.x : 0,
+                EntryY = entry.HasValue ? entry.Value.y : 0,
+                EntryZ = entry.HasValue ? entry.Value.z : 0,
+            });
+        }
+
+        private void EvictTimedOutPeers()
+        {
+            if (_host == null || _host.JoinedPeerCount == 0) return;
+
+            _timedOutPeerScratch.Clear();
+            int removed = _host.RemoveTimedOutPeers(HostPeerTimeoutSnapshots, _timedOutPeerScratch);
+            if (removed <= 0) return;
+
+            for (int i = 0; i < _timedOutPeerScratch.Count; i++)
+            {
+                uint peerId = _timedOutPeerScratch[i];
+                byte slot;
+                if (PfeRemoteBodyRules.TryRemovalSlot(peerId, _localSlot, out slot))
+                {
+                    RemoveBody(slot);
+                }
+            }
+        }
+
+        private void BuildDynamicRemoteBodies(in SimSnapshot snapshot)
+        {
+            if (snapshot.Rooms == null) return;
+            for (int r = 0; r < snapshot.Rooms.Length; r++)
+            {
+                SimUnitState[] units = snapshot.Rooms[r].Units;
+                if (units == null) continue;
+                for (int u = 0; u < units.Length; u++)
+                {
+                    int slot = units[u].ControllerSlot;
+                    if (slot < 0 || slot > byte.MaxValue) continue;
+                    byte bSlot = (byte)slot;
+                    if (PfeRemoteBodyRules.ShouldCreateBody(bSlot, _localSlot) && !_bodyBySlot.ContainsKey(bSlot))
+                    {
+                        BuildBody(bSlot, simulated: false);
+                    }
+                }
+            }
+        }
+
+        private void UpdateAdaptiveInterpolation()
+        {
+            float now = Time.unscaledTime;
+            if (_lastSnapshotArrivalTime > 0f)
+            {
+                float dt = now - _lastSnapshotArrivalTime;
+                if (dt > 0.001f && dt < 0.5f)
+                {
+                    if (_emaSnapshotInterval <= 0f)
+                    {
+                        _emaSnapshotInterval = dt;
+                    }
+                    else
+                    {
+                        float diff = Mathf.Abs(dt - _emaSnapshotInterval);
+                        _emaSnapshotInterval = Mathf.Lerp(_emaSnapshotInterval, dt, 0.1f);
+                        _emaSnapshotJitter = Mathf.Lerp(_emaSnapshotJitter, diff, 0.15f);
+                    }
+
+                    PfeRemoteInterpolationRules.Configure(
+                        PfeRemoteInterpolationRules.ComputeAdaptiveWindow(
+                            _emaSnapshotInterval, _emaSnapshotJitter, _baseInterpolationWindow));
+                }
+            }
+            _lastSnapshotArrivalTime = now;
         }
 
         // ── Host world/campaign contract (P2) ───────────────────────────────────────────
@@ -1536,7 +2090,11 @@ namespace PFE.Net
                 if (_router.Bind(after[i], connectionId)) _boundPeers++;
                 // Phase 5 binds slot = peerId for 1..255, so the body's identity is decided by the
                 // same number the commands arrive stamped with.
-                if (after[i] <= byte.MaxValue) BuildBody((byte)after[i], simulated: true);
+                if (after[i] <= byte.MaxValue)
+                {
+                    _peerIdBySlot[(byte)after[i]] = after[i];
+                    BuildBody((byte)after[i], simulated: true);
+                }
 
                 // The contract must be sent BEFORE the first snapshot can apply tile mutations to a
                 // map nobody has compared. Queue the connection; the tick publishes once the host's
@@ -1612,6 +2170,7 @@ namespace PFE.Net
                 }
 
                 NetForensics.Bump(NetForensicsLink.SnapshotReceived);
+                UpdateAdaptiveInterpolation();
 
                 // Applying host state is a SnapshotApplication write, not client prediction: the guard
                 // tripwires (HostWriteGuard.CheckRestore) and any authority-derived reads have to see
@@ -1623,9 +2182,9 @@ namespace PFE.Net
                     _applier.Apply(snapshot);
                 }
 
-                // The host's own player is the remote avatar here. Built lazily on the first accepted
-                // snapshot so the room and the definition are known to exist.
+                // The host's own player plus any other connected remote peers in the snapshot.
                 BuildBody(PfeRemoteBodyRules.HostSlot, simulated: false);
+                BuildDynamicRemoteBodies(snapshot);
                 ApplyBodyStates(snapshot);
 
                 // The local player is a predicted body, not a mirrored one: its position stays its
@@ -1679,6 +2238,10 @@ namespace PFE.Net
 
             if (!bound) return;
 
+            // Remove peer from SimReplicationHost BEFORE destroying the body so BuildPendingBodies
+            // does not resurrect the dead peer on the next tick and SimTileJournal trimming resumes.
+            _host?.RemovePeer(peerId);
+
             byte slot;
             if (!PfeRemoteBodyRules.TryRemovalSlot(peerId, _localSlot, out slot)) return;
             RemoveBody(slot);
@@ -1695,6 +2258,10 @@ namespace PFE.Net
             if (_transportStarted) return;
 
             _joinSent = false;
+            _predictionHistory.Clear();
+            _lastSnapshotArrivalTime = -1f;
+            _emaSnapshotInterval = 0f;
+            _emaSnapshotJitter = 0f;
             // A stopped client has no host to replicate from: every display body would stand still
             // forever. Clearing both indexes lets the next accepted snapshot rebuild it lazily.
             RemoveAllBodies();
@@ -2181,6 +2748,19 @@ namespace PFE.Net
             RemoveAllBodies();
             if (_unitMirror != null) _unitMirror.Reset();
             SimInteractCommandLatch.Reset();
+
+            WorldItemPickup.OnReplicatedPickupRequested = null;
+            PlayerInventory.ReplicatedDropHandler = null;
+            MapBridge.IsClientMultiplayer = null;
+            MapBridge.OnHostLandExpanded = null;
+            MapBridge.OnHostLandTransitionStarted = null;
+            if (_visualController != null)
+            {
+                _visualController.ShouldKeepRoomSimulatingInBackground = null;
+                _visualController.ClearAllBackgroundRoomSimulations();
+            }
+            _hostBackgroundRooms.Clear();
+            _predictionHistory.Clear();
             // A client session that dies (return to title, process exit) leaves the process in the
             // single-player default; the next game's GameLifetimeScope re-pushes Host at build, and
             // this covers the gap before it.

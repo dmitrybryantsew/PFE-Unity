@@ -171,5 +171,159 @@ namespace PFE.Sim.Replication
         {
             return !float.IsNaN(value) && !float.IsInfinity(value);
         }
+
+        /// <summary>
+        /// Evaluate reconciliation by comparing host truth for <paramref name="historicalPx"/>/<paramref name="historicalPy"/>
+        /// (the client's recorded predicted position at the host's <c>AckedCommandTick</c>), then applying
+        /// the resulting correction delta onto the client's <b>current</b> predicted position
+        /// (<paramref name="currentPx"/>/<paramref name="currentPy"/>).
+        ///
+        /// <para>This eliminates RTT rubberbanding: when the client is moving smoothly at 100 ms ping,
+        /// the historical position matches the host's position at that same tick (error ≈ 0), so no
+        /// backward drag is applied. When a real divergence occurs (missed jump, knockback, wall clip),
+        /// only the true divergence delta is blended or snapped onto the current position.</para>
+        /// </summary>
+        public static SimReconcileCorrection EvaluateHistorical(
+            float currentPx, float currentPy,
+            float historicalPx, float historicalPy,
+            float hostPx, float hostPy,
+            float fraction,
+            out float appliedDeltaX, out float appliedDeltaY)
+        {
+            appliedDeltaX = 0f;
+            appliedDeltaY = 0f;
+
+            if (!IsFinite(currentPx) || !IsFinite(currentPy)
+                || !IsFinite(historicalPx) || !IsFinite(historicalPy)
+                || !IsFinite(hostPx) || !IsFinite(hostPy))
+            {
+                return new SimReconcileCorrection(SimReconcileAction.Ignore, currentPx, currentPy, 0f);
+            }
+
+            float errX = hostPx - historicalPx;
+            float errY = hostPy - historicalPy;
+            float errSq = errX * errX + errY * errY;
+
+            if (errSq > SnapDistancePixels * SnapDistancePixels)
+            {
+                appliedDeltaX = errX;
+                appliedDeltaY = errY;
+                return new SimReconcileCorrection(
+                    SimReconcileAction.Snap,
+                    currentPx + errX,
+                    currentPy + errY,
+                    (float)Math.Sqrt(errSq));
+            }
+
+            if (errSq <= DeadZonePixels * DeadZonePixels)
+            {
+                return new SimReconcileCorrection(SimReconcileAction.None, currentPx, currentPy, 0f);
+            }
+
+            if (fraction <= 0f)
+            {
+                return new SimReconcileCorrection(
+                    SimReconcileAction.None, currentPx, currentPy, (float)Math.Sqrt(errSq));
+            }
+
+            if (fraction > 1f) fraction = 1f;
+            appliedDeltaX = errX * fraction;
+            appliedDeltaY = errY * fraction;
+            return new SimReconcileCorrection(
+                SimReconcileAction.Smooth,
+                currentPx + appliedDeltaX,
+                currentPy + appliedDeltaY,
+                (float)Math.Sqrt(errSq));
+        }
+    }
+
+    /// <summary>
+    /// Bounded ring buffer of recent client-predicted positions keyed by command tick and room hash.
+    /// Pure C# (no UnityEngine) so tick-aligned WAN reconciliation is directly testable offline.
+    /// </summary>
+    public sealed class SimPredictionHistory
+    {
+        public const int DefaultCapacity = 64;
+
+        private struct Sample
+        {
+            public long TickIndex;
+            public ulong RoomHash;
+            public float Px;
+            public float Py;
+            public bool Valid;
+        }
+
+        private readonly Sample[] _samples;
+        private int _writeIndex;
+
+        public SimPredictionHistory(int capacity = DefaultCapacity)
+        {
+            if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity));
+            _samples = new Sample[capacity];
+        }
+
+        public int Capacity => _samples.Length;
+
+        public void Record(long tickIndex, ulong roomHash, float px, float py)
+        {
+            if (tickIndex <= 0 || roomHash == 0UL) return;
+            _samples[_writeIndex] = new Sample
+            {
+                TickIndex = tickIndex,
+                RoomHash = roomHash,
+                Px = px,
+                Py = py,
+                Valid = true,
+            };
+            _writeIndex = (_writeIndex + 1) % _samples.Length;
+        }
+
+        public bool TryGet(long tickIndex, ulong roomHash, out float px, out float py)
+        {
+            px = 0f;
+            py = 0f;
+            if (tickIndex <= 0 || roomHash == 0UL) return false;
+
+            for (int i = 0; i < _samples.Length; i++)
+            {
+                if (_samples[i].Valid
+                    && _samples[i].TickIndex == tickIndex
+                    && _samples[i].RoomHash == roomHash)
+                {
+                    px = _samples[i].Px;
+                    py = _samples[i].Py;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Shift all recorded entries at or after <paramref name="fromTick"/> in
+        /// <paramref name="roomHash"/> by <paramref name="dx"/>/<paramref name="dy"/> after a
+        /// correction has been applied, so subsequent snapshots for later ticks do not re-apply
+        /// the same error.
+        /// </summary>
+        public void ApplyDeltaFrom(long fromTick, ulong roomHash, float dx, float dy)
+        {
+            if (roomHash == 0UL || (dx == 0f && dy == 0f)) return;
+            for (int i = 0; i < _samples.Length; i++)
+            {
+                if (_samples[i].Valid
+                    && _samples[i].RoomHash == roomHash
+                    && _samples[i].TickIndex >= fromTick)
+                {
+                    _samples[i].Px += dx;
+                    _samples[i].Py += dy;
+                }
+            }
+        }
+
+        public void Clear()
+        {
+            Array.Clear(_samples, 0, _samples.Length);
+            _writeIndex = 0;
+        }
     }
 }

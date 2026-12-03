@@ -366,17 +366,14 @@ namespace PFE.Tests.EditMode.Core
         // ── v4 (§10.2 gaps 1 and 2) ───────────────────────────────────────────
 
         [Test]
-        public void V10ProtocolVersion_IsTen()
+        public void V11ProtocolVersion_IsEleven()
         {
             // The literal, not the symbol: a test that compares CurrentProtocolVersion against itself
-            // stays green through a silent rollback to v9, which is precisely the change this pins.
-            // v10 re-encoded the wire in place (SimUnitState flags byte + quantized scalars,
-            // SimMotorState flags ushort, PlayerCommand interned weapon key + conditional target and
-            // cursor), so a v9 peer would misread the first record of every payload — refuse at the
-            // handshake before a single field is interpreted.
-            Assert.AreEqual(10u, SimSnapshotSerializer.CurrentProtocolVersion,
-                "The replication handshake shares this constant. Rolling back to 9 would let a v9 " +
-                "peer join and then misparse every record in every room delta.");
+            // stays green through a silent rollback to v10, which is precisely the change this pins.
+            // v11 added AckedCommandTick to SimSnapshot and new reliable loot/world message kinds.
+            Assert.AreEqual(11u, SimSnapshotSerializer.CurrentProtocolVersion,
+                "The replication handshake shares this constant. Rolling back to 10 would let a v10 " +
+                "peer join and then misparse AckedCommandTick as the room count.");
         }
 
         /// <summary>

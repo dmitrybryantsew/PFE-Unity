@@ -412,7 +412,7 @@ namespace PFE.Systems.Weapons
                 return;
             }
 
-            proj.SetDamageContext(plan.Damage);
+            proj.SetDamageContext(StampOwner(plan.Damage));
 
             // `vis.@spring`, for the stretched-beam view — read off the definition here for the same
             // reason the rest of the shot is (see ShotPlan's "Where projectile physics went"): the
@@ -423,6 +423,15 @@ namespace PFE.Systems.Weapons
             // Handed over on every shot rather than at construction, because the presenter it reads is
             // the one the weapon is currently drawn by and a pooled round must not keep an old one.
             proj.SetMuzzleSource(_muzzleSource);
+        }
+
+        private DamageContext StampOwner(DamageContext damage)
+        {
+            if (damage.OwnerId.IsValid) return damage;
+            UnitController shooter = ResolveOwnerUnit();
+            return shooter != null && shooter.EntityId.IsValid
+                ? damage.WithOwner(shooter.EntityId)
+                : damage;
         }
 
         private void SpawnThrownObject(ShotPlan plan)
@@ -495,7 +504,7 @@ namespace PFE.Systems.Weapons
                 destroyTiles:    _currentDef.destroyTiles,
                 decalType:       _currentDef.decalType);
 
-            obj.SetDamageContext(plan.Damage);
+            obj.SetDamageContext(StampOwner(plan.Damage));
 
             // The weapon's OWN art, not `projectileVisual`. AS3's WThrow overwrites the bullet class
             // with the weapon class (`WThrow.as:38 vBullet = vWeapon`), so a thrown grenade is drawn
@@ -558,7 +567,7 @@ namespace PFE.Systems.Weapons
                 destroyTiles: _currentDef.destroyTiles,
                 decalType:    _currentDef.decalType);
 
-            mine.SetDamageContext(plan.Damage);
+            mine.SetDamageContext(StampOwner(plan.Damage));
 
             // `Mine.as:98` resolves the view as `Res.getVis("vis" + id, vismine)` — the placing
             // weapon's own symbol again, so the mine is drawn with the same art family as the

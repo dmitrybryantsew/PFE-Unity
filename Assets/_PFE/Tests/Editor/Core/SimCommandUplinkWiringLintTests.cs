@@ -56,12 +56,11 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
-        public void ProtocolV10_VersionAndCommandKindsAreDeclaredInShippingSource()
+        public void ProtocolV11_VersionAndCommandKindsAreDeclaredInShippingSource()
         {
-            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 10;",
-                "The handshake shares this constant. A rollback to 9 admits a peer whose first unit "
-                + "record would be re-framed by the v10 flags byte and biased slot — every record "
-                + "after it would be garbage.");
+            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 11;",
+                "The handshake shares this constant. A rollback to 10 admits a peer whose header "
+                + "would be misaligned by AckedCommandTick.");
             AssertContains(Read(EnvelopePath), "PlayerCommandBatch = 8",
                 "The first intent-carrying kind must keep a stable wire value.");
             AssertContains(Read(EnvelopePath), "PeerRoomTransition = 9",
