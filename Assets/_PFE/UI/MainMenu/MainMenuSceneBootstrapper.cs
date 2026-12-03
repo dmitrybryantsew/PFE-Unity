@@ -632,14 +632,13 @@ namespace PFE.UI.MainMenu
             input.onEndEdit.AddListener(text => loader.SetModSetting(modId, descriptor.Key, text ?? string.Empty));
         }
 
+        /// <summary>
+        /// Reads a Bool setting for the checkbox. Delegates to <see cref="ModLoader.ParseBoolSetting"/>
+        /// so the main menu and the in-game F2 Mods tab cannot disagree about what a stored value
+        /// means — see that method for the format.
+        /// </summary>
         static bool ParseBoolSetting(string value, string fallback)
-        {
-            if (bool.TryParse(value, out bool parsed)) return parsed;
-            if (value == "1") return true;
-            if (value == "0") return false;
-            if (bool.TryParse(fallback, out parsed)) return parsed;
-            return fallback == "1";
-        }
+            => ModLoader.ParseBoolSetting(value, fallback);
 
         static PFE.ModAPI.ModManifest FindDiscoveredMod(ModLoader loader, string modId)
         {

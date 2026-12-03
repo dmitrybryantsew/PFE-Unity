@@ -126,13 +126,15 @@ namespace PFE.Mods.RandomRooms.Unity
                 {
                     Key = RandomRoomsLandProvider.SettingPeacefulArrival,
                     DisplayName = "Peaceful arrival room",
-                    Description = "On (RandomRooms' own rule): the room you arrive in holds no enemies, " +
-                                  "no turrets and no hazards — the fight starts one door later. A land " +
-                                  "that is a single room is never peaceful either way, because then the " +
-                                  "arrival room would be the whole map. Off: every room is populated, " +
-                                  "including the first.",
+                    Description = "Off (the game's own rule): the room you arrive in is populated like " +
+                                  "any other — AS3's Land.newLoc/setLocDif path has no entry-room " +
+                                  "branch, so an arrival room holds whatever its difficulty says. On " +
+                                  "(RandomRooms v13's rule): the arrival room holds no enemies, no " +
+                                  "turrets and no hazards — the fight starts one door later. A land " +
+                                  "that is a single room is never peaceful either way, because then " +
+                                  "the arrival room would be the whole map.",
                     Type = ModSettingType.Bool,
-                    DefaultValue = "true"
+                    DefaultValue = "false"
                 },
                 new ModSettingDescriptor
                 {

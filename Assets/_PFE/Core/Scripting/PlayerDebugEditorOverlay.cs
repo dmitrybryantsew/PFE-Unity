@@ -48,7 +48,7 @@ namespace PFE.Core.Scripting
         public bool IsOpen = false;
 
         private Rect _windowRect = new Rect(60, 40, 920, 660);
-        private int _activeTab = 0; // 0: Pip Stats, 1: Skills, 2: Perks, 3: Weapons, 4: Armor, 5: Vitals & Presets, 6: Effects, 7: Spells, 8: Inventory, 9: Rig, 10: Spawn Unit, 11: Lands, 12: Land State, 13: Land Map, 14: Save / Load, 15: Campaign Vars, 16: Room, 17: Cheats, 18: Security, 19: Difficulty, 20: Camera
+        private int _activeTab = 0; // 0: Pip Stats, 1: Skills, 2: Perks, 3: Weapons, 4: Armor, 5: Vitals & Presets, 6: Effects, 7: Spells, 8: Inventory, 9: Rig, 10: Spawn Unit, 11: Lands, 12: Land State, 13: Land Map, 14: Save / Load, 15: Campaign Vars, 16: Room, 17: Cheats, 18: Security, 19: Difficulty, 20: Camera, 21: Net, 22: Mods
 
         private static readonly string[] TabNames = new string[]
         {
@@ -72,7 +72,9 @@ namespace PFE.Core.Scripting
             "🎮 Cheats",
             "🔐 Security",
             "⚙️ Difficulty",
-            "📷 Camera"
+            "📷 Camera",
+            "🌐 Net",
+            "🧩 Mods"
         };
 
         /// <summary>How many tabs the strip actually ships. Exposed <b>so the strip test can assert against
@@ -166,6 +168,51 @@ namespace PFE.Core.Scripting
         /// exactly the case where a scene-wired follow target would otherwise be missing.</para>
         /// </remarks>
         private const int CameraTab = 20;
+
+        /// <summary>
+        /// Index of the "Net" tab — the live multiplayer readbacks, published by
+        /// <c>PfeReplicationSession</c> through <see cref="NetReplicationDebugPanel"/>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Exempt from the no-player guard, and it is the most obvious exemption of the
+        /// lot.</b> Everything on this tab is process-wide network state: whether a session exists,
+        /// what the transport is doing, what the projector emitted, what the receiver refused. It
+        /// reads no player at all — and the case where a client joined and then failed to find its
+        /// own player is precisely when the tab is worth opening.</para>
+        ///
+        /// <para><b>Why a tab and not a second overlay.</b> A floating box toggled by a hotkey has
+        /// no discoverability (nothing on screen says it exists) and has to fight for a key: F2 was
+        /// already this overlay's. A tab is reachable from the same window every other readback
+        /// lives in, and the button on it can still turn the box on for anyone who wants the numbers
+        /// beside the game rather than over it.</para>
+        /// </remarks>
+        private const int NetTab = 21;
+
+        /// <summary>
+        /// Index of the "Mods" tab — every code mod's own settings schema, rendered and editable in
+        /// play.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Exempt from the no-player guard.</b> Mod settings are process-wide configuration:
+        /// they are read when a land is built, not from the player, and the values most worth changing
+        /// (land size, room canvas, seed behaviour) have to be set <i>before</i> the thing they govern
+        /// is generated. Gating the tab on a live player would hide it in exactly the scene where a
+        /// rebuild is being set up.</para>
+        ///
+        /// <para><b>Why this is generic over mods and not a RandomRooms panel.</b> The overlay knows
+        /// nothing about RandomRooms and must not start: it iterates <c>ModLoader.AllDiscoveredMods</c>
+        /// and asks each one for a schema through <see cref="IModSettingsProvider"/>. A mod with no
+        /// schema simply does not appear, and a second mod with settings appears beside the first with
+        /// no code change here. That is also why the tab is titled "Mods" rather than after any one
+        /// mod.</para>
+        ///
+        /// <para><b>Why it exists at all.</b> Settings were reachable only from the main menu's mods
+        /// screen, which means every value had to be chosen before the run existed and could not be
+        /// revisited while testing one — the opposite of what a debug panel is for. The main menu keeps
+        /// its screen (it is the only place a mod can be enabled or disabled); this tab is the same
+        /// <c>ModLoader</c> API reached from inside the game.</para>
+        /// </remarks>
+        private const int ModsTab = 22;
 
         // Scroll positions for each tab
         private Vector2 _pipStatsScroll;
@@ -515,6 +562,13 @@ namespace PFE.Core.Scripting
         private GUIStyle _cardActiveStyle;
         private GUIStyle _badgeStyle;
         private GUIStyle _subHeaderStyle;
+
+        /// <summary>
+        /// A label that WRAPS. <c>GUI.skin.label</c> does not, and a mod setting's description is a
+        /// sentence or three — unwrapped it is clipped at the card's right edge with nothing on screen
+        /// to say so. Used by the Mods tab's cards.
+        /// </summary>
+        private GUIStyle _wrappedStyle;
         private Texture2D _texDarkBg;
         private Texture2D _texCardBg;
         private Texture2D _texActiveBg;
@@ -551,6 +605,10 @@ namespace PFE.Core.Scripting
 
         private void Update()
         {
+            // F2 is this overlay's key and nothing else's. The net replication panel is a TAB here
+            // (see NetReplicationDebugPanel), not a second overlay, so there is no key to arbitrate:
+            // a hotkey two Update()s both read would open two panels on one press, because legacy
+            // input has no "consume".
             if (UnityEngine.Input.GetKeyDown(ToggleKey))
             {
                 IsOpen = !IsOpen;
@@ -762,6 +820,16 @@ namespace PFE.Core.Scripting
                 normal = { textColor = new Color(1f, 0.8f, 0.3f) }
             };
 
+            // A wrapped body label. `richText` is on so the colour and size of the text can be set at
+            // the call site (every other label in this overlay does the same); `wordWrap` is the only
+            // thing this style adds, and it is the whole point of it.
+            _wrappedStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 11,
+                wordWrap = true,
+                richText = true
+            };
+
             _tabActiveStyle = new GUIStyle(GUI.skin.button)
             {
                 normal = { background = _texActiveBg, textColor = Color.white },
@@ -948,10 +1016,19 @@ namespace PFE.Core.Scripting
             //
             // The Camera tab (20) is exempt for the same reason: CameraFollow.StaticRoomCamera is a
             // static and a room-static camera does not need a follow target at all.
+            //
+            // The Net tab (21) is exempt for the most obvious reason of all: every row on it is
+            // process-wide network state, and "a client joined but never found its player" is
+            // exactly when it is worth opening.
+            //
+            // The Mods tab (22) is exempt because mod settings are configuration read at BUILD time:
+            // nothing on it touches the player, and the values that matter most (land size, canvas,
+            // seeds) are the ones you set before generating the land you are about to test.
             if (player == null && _activeTab != 9 && _activeTab != LandsTab &&
                 _activeTab != LandStateTab && _activeTab != LandMapTab && _activeTab != SaveLoadTab &&
                 _activeTab != CampaignVarsTab && _activeTab != RoomTab && _activeTab != SecurityTab &&
-                _activeTab != DifficultyTab && _activeTab != CameraTab)
+                _activeTab != DifficultyTab && _activeTab != CameraTab && _activeTab != NetTab &&
+                _activeTab != ModsTab)
             {
                 GUILayout.Box("PlayerController not found in scene. Please enter a gameplay room/scene.", _cardStyle, GUILayout.ExpandHeight(true));
                 GUI.DragWindow(new Rect(0, 0, _windowRect.width, 30));
@@ -1022,6 +1099,12 @@ namespace PFE.Core.Scripting
                     break;
                 case CameraTab:
                     DrawCameraTab(player);
+                    break;
+                case NetTab:
+                    DrawNetTab();
+                    break;
+                case ModsTab:
+                    DrawModsTab();
                     break;
             }
 
@@ -9126,6 +9209,691 @@ namespace PFE.Core.Scripting
             GUILayout.EndVertical();
 
             GUILayout.EndScrollView();
+        }
+
+        // =========================================================================
+        // TAB 21: NET REPLICATION
+        // =========================================================================
+        //
+        // The rows are produced by PfeReplicationSession (Assembly-CSharp) and published through
+        // NetReplicationDebugPanel, which is the only type both assemblies can see. This tab reads
+        // that published list and nothing else: it owns no replication state, so it cannot disagree
+        // with the session's own numbers.
+        //
+        // Why a tab and not the floating box: the box used to be toggled with F2, which this overlay
+        // already owns, so one press opened two panels. The button below still gives the box back for
+        // anyone who wants the numbers beside the game rather than over it — it just is not the only
+        // way in any more, and it does not cost a key.
+
+        private Vector2 _netScroll;
+
+        // =========================================================================
+        // MODS
+        // =========================================================================
+
+        /// <summary>Scroll position of the Mods tab.</summary>
+        private Vector2 _modsScroll;
+
+        /// <summary>
+        /// Which mod's settings the tab is showing. Null until the first draw picks the first mod that
+        /// exposes a schema, and re-picked whenever that mod stops exposing one — a mod disabled from
+        /// the main menu, or a reload. A stale id would leave the tab permanently blank with no
+        /// indication that a different mod is the one with settings.
+        /// </summary>
+        private string _modsSelectedModId;
+
+        /// <summary>
+        /// In-progress text for the editable fields, keyed <c>modId|settingKey</c>.
+        ///
+        /// <para><b>Why a draft exists at all.</b> IMGUI hands back the whole string on every keystroke,
+        /// and <see cref="ModLoader.SetModSetting"/> persists the config on every call. Committing per
+        /// keystroke would be one disk write per character, and would clamp a half-typed number:
+        /// an Int with <c>MinValue = 8</c> turns a first keystroke of "1" into "8", after which "12" is
+        /// impossible to type. The draft holds what is on screen; <see cref="CommitModSettingDraft"/>
+        /// is what writes it.</para>
+        /// </summary>
+        private readonly Dictionary<string, string> _modSettingDrafts =
+            new Dictionary<string, string>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The field that had keyboard focus on the previous frame. This is how a commit on "focus
+        /// left" is detected — a field you edit and then click away from must keep what you typed,
+        /// and requiring Enter instead silently discards an edit that looked accepted.
+        /// </summary>
+        private string _modSettingFocusedKey;
+
+        /// <summary>
+        /// Every code mod's settings schema, editable in play — the in-game counterpart of the main
+        /// menu's mod screen, which is the only place a mod can be enabled or disabled.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Generic over mods by construction.</b> Nothing here names a mod. The list comes
+        /// from <see cref="ModLoader.AllDiscoveredMods"/> filtered by
+        /// <see cref="ModLoader.HasModSettings"/>, and the controls are chosen from
+        /// <see cref="ModSettingDescriptor.Type"/> — so a second mod with settings appears beside the
+        /// first with no code change, and the game keeps no dependency on any particular mod.</para>
+        ///
+        /// <para><b>Why the build-time caveat is on screen.</b> These values are read when a land is
+        /// BUILT, not when a room is drawn. Changing the land size or the room canvas and then looking
+        /// at the room you are standing in shows nothing, which reads as a broken setting; the line
+        /// above the rows says so instead.</para>
+        /// </remarks>
+        private void DrawModsTab()
+        {
+            // The container finishes building before this overlay's AfterSceneLoad bootstrap creates
+            // it when a gameplay scene is played directly, so the push in SetModServices can be
+            // missed entirely. Pull once the scope exists.
+            EnsureModServices();
+
+            _modsScroll = GUILayout.BeginScrollView(_modsScroll);
+
+            GUILayout.Label("<b>Mod settings</b> — <color=#AAAAAA>each code mod's own schema, editable " +
+                            "while playing</color>", GUILayout.ExpandWidth(true));
+
+            if (_modLoader == null)
+            {
+                GUILayout.Space(4);
+                GUILayout.BeginVertical(_cardStyle);
+                GUILayout.Label("<b>No ModLoader in this scene.</b>", GUILayout.ExpandWidth(true));
+                GUILayout.Label("<color=#AAAAAA><size=11>Mod settings live on the game lifetime scope's " +
+                                "ModLoader, so a scene played without that scope has no mods loaded " +
+                                "and nothing to configure.</size></color>", GUILayout.ExpandWidth(true));
+                GUILayout.EndVertical();
+                GUILayout.EndScrollView();
+                return;
+            }
+
+            // Only mods that actually expose a schema are listed. A mod with no settings is not an
+            // empty page to show — it is simply not a thing to configure.
+            var withSettings = new List<string>();
+            IReadOnlyList<ModManifest> discovered = _modLoader.AllDiscoveredMods;
+            for (int i = 0; i < discovered.Count; i++)
+            {
+                ModManifest manifest = discovered[i];
+                if (manifest == null || string.IsNullOrEmpty(manifest.modId)) continue;
+                if (!_modLoader.HasModSettings(manifest.modId)) continue;
+                withSettings.Add(manifest.modId);
+            }
+
+            if (withSettings.Count == 0)
+            {
+                GUILayout.Space(4);
+                GUILayout.BeginVertical(_cardStyle);
+                GUILayout.Label($"<b>None of the {discovered.Count} discovered mod(s) exposes settings.</b>",
+                    GUILayout.ExpandWidth(true));
+                GUILayout.Label("<color=#AAAAAA><size=11>A mod declares settings by implementing " +
+                                "IModSettingsProvider. Asset-only mods and code mods without a schema " +
+                                "have nothing to edit.</size></color>", GUILayout.ExpandWidth(true));
+                GUILayout.EndVertical();
+                GUILayout.EndScrollView();
+                return;
+            }
+
+            if (string.IsNullOrEmpty(_modsSelectedModId) || !withSettings.Contains(_modsSelectedModId))
+            {
+                _modsSelectedModId = withSettings[0];
+            }
+
+            if (withSettings.Count > 1)
+            {
+                GUILayout.Space(6);
+                GUILayout.BeginHorizontal();
+                for (int i = 0; i < withSettings.Count; i++)
+                {
+                    string id = withSettings[i];
+                    GUIStyle style = string.Equals(id, _modsSelectedModId, StringComparison.OrdinalIgnoreCase)
+                        ? _tabActiveStyle
+                        : _tabInactiveStyle;
+
+                    if (GUILayout.Button(ModDisplayName(id), style, GUILayout.Height(26), GUILayout.Width(170)))
+                    {
+                        _modsSelectedModId = id;
+                        _modSettingDrafts.Clear();
+                        _modSettingFocusedKey = null;
+                    }
+                }
+                GUILayout.EndHorizontal();
+            }
+
+            GUILayout.Space(6);
+
+            // Re-read after the selector: the button may have just changed which mod is shown.
+            IReadOnlyList<ModSettingDescriptor> schema = _modLoader.GetSettingsSchema(_modsSelectedModId);
+            if (schema == null)
+            {
+                // Reachable when a mod is disabled between the scan above and this line.
+                GUILayout.Label("<color=#FFAA33>That mod stopped exposing a schema. Re-open the tab.</color>",
+                    GUILayout.ExpandWidth(true));
+                GUILayout.EndScrollView();
+                return;
+            }
+
+            GUILayout.Label("<color=#AAAAAA><size=11>Committed when you press Enter or click away. " +
+                            "Values are read when a land is BUILT, so a change applies to the next " +
+                            "generation, not to the room you are standing in.</size></color>",
+                GUILayout.ExpandWidth(true));
+
+            GUILayout.Space(6);
+
+            for (int i = 0; i < schema.Count; i++)
+            {
+                ModSettingDescriptor descriptor = schema[i];
+                if (descriptor == null || string.IsNullOrEmpty(descriptor.Key)) continue;
+                DrawModSettingCard(_modsSelectedModId, descriptor);
+                GUILayout.Space(4);
+            }
+
+            GUILayout.Space(6);
+            if (GUILayout.Button("Reset all to defaults", GUILayout.Height(24), GUILayout.Width(190)))
+            {
+                for (int i = 0; i < schema.Count; i++)
+                {
+                    ModSettingDescriptor descriptor = schema[i];
+                    if (descriptor == null || string.IsNullOrEmpty(descriptor.Key)) continue;
+                    _modLoader.SetModSetting(_modsSelectedModId, descriptor.Key, descriptor.DefaultValue ?? string.Empty);
+                }
+
+                _modSettingDrafts.Clear();
+                _modSettingFocusedKey = null;
+            }
+
+            GUILayout.EndScrollView();
+        }
+
+        /// <summary>The mod's display name when its manifest has one, else its id.</summary>
+        private string ModDisplayName(string modId)
+        {
+            IReadOnlyList<ModManifest> mods = _modLoader != null ? _modLoader.AllDiscoveredMods : null;
+            if (mods != null)
+            {
+                for (int i = 0; i < mods.Count; i++)
+                {
+                    if (mods[i] != null && string.Equals(mods[i].modId, modId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return string.IsNullOrEmpty(mods[i].displayName) ? modId : mods[i].displayName;
+                    }
+                }
+            }
+
+            return modId;
+        }
+
+        /// <summary>
+        /// One setting: its name and control on a line, its description wrapped underneath.
+        /// </summary>
+        /// <remarks>
+        /// The description is why a card per setting rather than a table of rows: a mod's description
+        /// is a sentence or three, and this overlay's labels do not wrap (see the Difficulty tab's
+        /// two-line note). A row layout would clip every one of them at the card's right edge.
+        /// </remarks>
+        private void DrawModSettingCard(string modId, ModSettingDescriptor descriptor)
+        {
+            GUILayout.BeginVertical(_cardStyle);
+
+            GUILayout.BeginHorizontal();
+
+            string title = string.IsNullOrEmpty(descriptor.DisplayName) ? descriptor.Key : descriptor.DisplayName;
+            GUILayout.Label($"<b>{title}</b>", GUILayout.Width(230));
+
+            string stored = _modLoader.GetModSetting(modId, descriptor.Key) ?? descriptor.DefaultValue ?? string.Empty;
+
+            switch (descriptor.Type)
+            {
+                case ModSettingType.Bool:
+                {
+                    bool current = ModLoader.ParseBoolSetting(stored, descriptor.DefaultValue);
+                    bool next = GUILayout.Toggle(current, current ? " On" : " Off", GUILayout.Width(64));
+                    if (next != current)
+                    {
+                        _modLoader.SetModSetting(modId, descriptor.Key, next ? "true" : "false");
+                    }
+                    break;
+                }
+                case ModSettingType.Int:
+                case ModSettingType.Float:
+                    DrawModSettingTextField(modId, descriptor, stored, numeric: true);
+                    break;
+                case ModSettingType.Choice:
+                    DrawModSettingChoice(modId, descriptor, stored);
+                    break;
+                default:
+                    DrawModSettingTextField(modId, descriptor, stored, numeric: false);
+                    break;
+            }
+
+            // The raw key, dim: it is what the mod reads and what the config file contains, so it is
+            // the name to quote in a bug report.
+            GUILayout.Label($"<color=#666666><size=10>{descriptor.Key}</size></color>", GUILayout.Width(150));
+            GUILayout.FlexibleSpace();
+
+            if (descriptor.MaxValue > descriptor.MinValue)
+            {
+                string range = descriptor.Type == ModSettingType.Int
+                    ? $"{Mathf.RoundToInt(descriptor.MinValue)}..{Mathf.RoundToInt(descriptor.MaxValue)}"
+                    : $"{descriptor.MinValue:0.###}..{descriptor.MaxValue:0.###}";
+                GUILayout.Label($"<color=#666666><size=10>{range}</size></color>", GUILayout.Width(90));
+            }
+
+            GUILayout.EndHorizontal();
+
+            if (!string.IsNullOrEmpty(descriptor.Description))
+            {
+                GUILayout.Label($"<color=#AAAAAA><size=11>{descriptor.Description}</size></color>", _wrappedStyle);
+            }
+
+            GUILayout.EndVertical();
+        }
+
+        /// <summary>An editable field, committed on Enter or when focus leaves it — never per keystroke.</summary>
+        private void DrawModSettingTextField(
+            string modId, ModSettingDescriptor descriptor, string stored, bool numeric)
+        {
+            string draftKey = modId + "|" + descriptor.Key;
+            if (!_modSettingDrafts.TryGetValue(draftKey, out string draft))
+            {
+                draft = stored;
+                _modSettingDrafts[draftKey] = draft;
+            }
+
+            string controlName = "modset_" + draftKey;
+            GUI.SetNextControlName(controlName);
+            string typed = GUILayout.TextField(draft, GUILayout.Width(120));
+            if (!string.Equals(typed, draft, StringComparison.Ordinal))
+            {
+                draft = typed;
+                _modSettingDrafts[draftKey] = draft;
+            }
+
+            bool focused = string.Equals(GUI.GetNameOfFocusedControl(), controlName, StringComparison.Ordinal);
+            bool submit = focused && Event.current.type == EventType.KeyDown &&
+                          (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
+            bool lostFocus = !focused && string.Equals(_modSettingFocusedKey, draftKey, StringComparison.Ordinal);
+            if (focused) _modSettingFocusedKey = draftKey;
+
+            if (submit || lostFocus)
+            {
+                CommitModSettingDraft(modId, descriptor, draftKey, numeric);
+            }
+        }
+
+        /// <summary>
+        /// Writes a draft to the loader, clamping numerics and refusing to write an unparsable one.
+        /// </summary>
+        /// <remarks>
+        /// An unparsable number reverts the field to the stored value rather than writing <c>0</c>: a
+        /// typo must not silently change a setting to something legal but unintended.
+        /// </remarks>
+        private void CommitModSettingDraft(string modId, ModSettingDescriptor descriptor, string draftKey, bool numeric)
+        {
+            string draft = _modSettingDrafts.TryGetValue(draftKey, out string current) ? current : string.Empty;
+
+            if (!numeric)
+            {
+                _modLoader.SetModSetting(modId, descriptor.Key, draft);
+                return;
+            }
+
+            if (descriptor.Type == ModSettingType.Int)
+            {
+                if (!int.TryParse(draft, System.Globalization.NumberStyles.Integer,
+                                  System.Globalization.CultureInfo.InvariantCulture, out int value))
+                {
+                    RevertModSettingDraft(modId, descriptor, draftKey);
+                    return;
+                }
+
+                if (descriptor.MaxValue > descriptor.MinValue)
+                {
+                    value = Mathf.Clamp(value, Mathf.RoundToInt(descriptor.MinValue), Mathf.RoundToInt(descriptor.MaxValue));
+                }
+
+                string committed = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                _modLoader.SetModSetting(modId, descriptor.Key, committed);
+                _modSettingDrafts[draftKey] = committed;
+                return;
+            }
+
+            if (!float.TryParse(draft, System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture, out float number))
+            {
+                RevertModSettingDraft(modId, descriptor, draftKey);
+                return;
+            }
+
+            if (descriptor.MaxValue > descriptor.MinValue)
+            {
+                number = Mathf.Clamp(number, descriptor.MinValue, descriptor.MaxValue);
+            }
+
+            string text = number.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            _modLoader.SetModSetting(modId, descriptor.Key, text);
+            _modSettingDrafts[draftKey] = text;
+        }
+
+        /// <summary>Puts the stored value back into a field whose draft could not be parsed.</summary>
+        private void RevertModSettingDraft(string modId, ModSettingDescriptor descriptor, string draftKey)
+        {
+            _modSettingDrafts[draftKey] =
+                _modLoader.GetModSetting(modId, descriptor.Key) ?? descriptor.DefaultValue ?? string.Empty;
+        }
+
+        /// <summary>
+        /// A Choice setting cycles through its options on click, exactly as the main menu's does.
+        /// </summary>
+        /// <remarks>
+        /// Committed on click rather than on focus loss: there is no partially-typed state to protect,
+        /// and the button itself is the whole value, so the write is already unambiguous.
+        /// </remarks>
+        private void DrawModSettingChoice(string modId, ModSettingDescriptor descriptor, string stored)
+        {
+            string[] options = descriptor.Options ?? Array.Empty<string>();
+            if (options.Length == 0)
+            {
+                // A Choice with no options is a string in disguise; render it as one rather than a
+                // button that cycles through nothing.
+                DrawModSettingTextField(modId, descriptor, stored, numeric: false);
+                return;
+            }
+
+            string current = stored;
+            if (Array.FindIndex(options, o => string.Equals(o, current, StringComparison.OrdinalIgnoreCase)) < 0)
+            {
+                current = options[0];
+            }
+
+            if (GUILayout.Button(current, _tabInactiveStyle, GUILayout.Width(150), GUILayout.Height(22)))
+            {
+                int index = Array.FindIndex(options, o => string.Equals(o, current, StringComparison.OrdinalIgnoreCase));
+                string next = options[(index + 1) % options.Length];
+                _modLoader.SetModSetting(modId, descriptor.Key, next);
+                _modSettingDrafts.Remove(modId + "|" + descriptor.Key);
+            }
+        }
+
+        private void DrawNetTab()
+        {
+            _netScroll = GUILayout.BeginScrollView(_netScroll);
+
+            GUILayout.Label("<b>Net replication</b> — <color=#AAAAAA>host / client session readbacks</color>",
+                GUILayout.ExpandWidth(true));
+
+            int publishers = NetReplicationDebugPanel.PublisherCount;
+            int rows = NetReplicationDebugPanel.LineCount;
+
+            GUILayout.Space(4);
+            GUILayout.BeginVertical(_cardStyle);
+            GUILayout.Label(publishers > 0
+                    ? $"<b>Session live</b> — {publishers} publisher(s) in this process, {rows} row(s) published."
+                    : "<b>No net session in this process.</b>",
+                GUILayout.ExpandWidth(true));
+            GUILayout.Label("<color=#AAAAAA><size=11>Start one from the main menu's Connect screen, or with " +
+                            "-pfe-net-host / -pfe-net-client. The rows refresh at 4 Hz.</size></color>",
+                GUILayout.ExpandWidth(true));
+            GUILayout.EndVertical();
+
+            GUILayout.Space(6);
+            GUILayout.BeginHorizontal();
+            bool drawOverlay = CheatToggle(NetReplicationDebugPanel.DrawOverlay, "Draw as overlay",
+                "ON = also draw these rows as a floating box in the top-left corner of the game view.");
+            if (drawOverlay != NetReplicationDebugPanel.DrawOverlay)
+            {
+                NetReplicationDebugPanel.DrawOverlay = drawOverlay;
+            }
+
+            // Disabled rather than hidden when there is nothing to copy: a button that vanishes
+            // reads as a missing feature, and one that copies an empty buffer reads as a broken one.
+            bool wasEnabled = GUI.enabled;
+            GUI.enabled = publishers > 0 && rows > 0;
+            if (GUILayout.Button("Copy all", GUILayout.Height(20), GUILayout.Width(90)))
+            {
+                GUIUtility.systemCopyBuffer = JoinNetPanelRows();
+            }
+            GUI.enabled = wasEnabled;
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(8);
+            DrawNetForensics();
+
+            GUILayout.Space(6);
+
+            if (rows == 0)
+            {
+                GUILayout.Label("<color=#FFAA33>Nothing published yet. " +
+                                "The rows appear once a session has initialised.</color>",
+                    GUILayout.ExpandWidth(true));
+                GUILayout.EndScrollView();
+                return;
+            }
+
+            // The same strings the floating box draws — one producer, two surfaces, so a number here
+            // and a number in the box cannot disagree.
+            IReadOnlyList<string> lines = NetReplicationDebugPanel.Lines;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                GUILayout.Label(lines[i], GUILayout.ExpandWidth(true));
+            }
+
+            GUILayout.EndScrollView();
+        }
+
+        /// <summary>
+        /// The forensics recorder's controls and its live verdict.
+        ///
+        /// <para><b>Why the verdict is on screen and not only in the file.</b> The one number that
+        /// answers "the host and the client have separate instances" is the size of the intersection
+        /// of the two identity key spaces. If it has to be read from a file after the run, the
+        /// play-test costs another run to notice; on screen it is visible while the session is still
+        /// live, next to the counters that disagree with it.</para>
+        ///
+        /// <para><b>Why recording is a toggle and not always-on.</b> A play-test tool that always
+        /// runs is a play-test tool that changes what it measures: every hash of every record per
+        /// snapshot goes through a dictionary probe, and the ring holds 512 events. Off is the
+        /// default and the cost of off is one branch.</para>
+        /// </summary>
+        private void DrawNetForensics()
+        {
+            GUILayout.Label("<b>Net forensics</b> — <color=#AAAAAA>records the identity key spaces; " +
+                            "off by default</color>", GUILayout.ExpandWidth(true));
+
+            GUILayout.BeginVertical(_cardStyle);
+
+            bool recording = CheatToggle(NetForensics.Enabled, "Recording",
+                "ON = record host/local unit hashes and the chain events. Off costs one branch per " +
+                "call site. Turning it on clears whatever was held.");
+            if (recording != NetForensics.Enabled)
+            {
+                if (recording) NetForensics.Enable(UnityEngine.Time.unscaledTime);
+                else NetForensics.Disable();
+            }
+
+            int local = NetForensics.LocalUnitCount;
+            int host = NetForensics.HostUnitCount;
+            int shared = NetForensics.SharedUnitCount;
+
+            GUILayout.Label($"identity: local <b>{local}</b> · host <b>{host}</b> · " +
+                            $"both <b>{shared}</b>   <color=#AAAAAA>events {NetForensics.EventsEver}</color>",
+                GUILayout.ExpandWidth(true));
+
+            if (recording && host > 0 && local > 0 && shared == 0)
+            {
+                // The single most useful line in the whole tool. Two healthy counters and a zero
+                // intersection is the whole of "the two machines have separate instances".
+                GUILayout.Label("<color=#FF5555><b>0 shared ids</b> — no host record can resolve " +
+                                "here. Dump both sides and compare a sample hash.</color>",
+                    GUILayout.ExpandWidth(true));
+            }
+            else if (recording && host > 0 && local == 0)
+            {
+                GUILayout.Label("<color=#FFAA33>local=0 — this machine's units carry no EntityId, " +
+                                "so the mirror index is empty.</color>", GUILayout.ExpandWidth(true));
+            }
+
+            int posesDrawn = NetForensics.CountOf(NetForensicsLink.AnimPoseApplied);
+            int posesUnknown = NetForensics.CountOf(NetForensicsLink.AnimPoseUnknown);
+            int posesNoRig = NetForensics.CountOf(NetForensicsLink.AnimPoseNoRig);
+            int posesRefused = NetForensics.CountOf(NetForensicsLink.AnimPoseRefused);
+
+            GUILayout.Label($"animation: drawn <b>{posesDrawn}</b> · no pose <b>{posesUnknown}</b> · " +
+                            $"no rig <b>{posesNoRig}</b> · refused <b>{posesRefused}</b>",
+                GUILayout.ExpandWidth(true));
+
+            if (recording && posesDrawn == 0 && (posesUnknown > 0 || posesNoRig > 0 || posesRefused > 0))
+            {
+                // "No animation is playing when fire" is three owners, and the body looks the same
+                // in all three. Say which counter is non-zero instead of printing four numbers.
+                GUILayout.Label("<color=#FF5555><b>no pose drawn</b> — " +
+                                (posesUnknown > 0 ? "the HOST is playing a state with no wire id. "
+                                 : posesNoRig > 0 ? "this body was built with no animation rig. "
+                                 : "the character definition has no such clip. ") +
+                                "Dump both sides.</color>", GUILayout.ExpandWidth(true));
+            }
+
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Dump report", GUILayout.Height(20), GUILayout.Width(120)))
+            {
+                _lastNetDumpPath = WriteNetForensicsDump();
+                Debug.Log("[PFE] net forensics: " + _lastNetDumpPath);
+            }
+
+            bool wasEnabled = GUI.enabled;
+            GUI.enabled = NetForensics.EventsEver > 0;
+            if (GUILayout.Button("Copy report", GUILayout.Height(20), GUILayout.Width(120)))
+            {
+                GUIUtility.systemCopyBuffer = NetForensics.BuildReport(
+                    NetForensicsHeader(), NetReplicationDebugPanel.Lines, UnityEngine.Time.unscaledTime);
+            }
+            GUI.enabled = wasEnabled;
+            GUILayout.EndHorizontal();
+
+            if (!string.IsNullOrEmpty(_lastNetDumpPath))
+            {
+                GUILayout.Label("<color=#AAAAAA><size=11>" + _lastNetDumpPath + "</size></color>",
+                    GUILayout.ExpandWidth(true));
+            }
+
+            GUILayout.EndVertical();
+        }
+
+        private string _lastNetDumpPath;
+
+        /// <summary>
+        /// One line naming this process, taken from the rows the session already published rather
+        /// than from a second reader of the session state. Row 1 is the role line
+        /// (<c>HOST port …</c> / <c>CLIENT addr:port …</c>) by construction — see the session's
+        /// <c>OnGUI</c>.
+        /// </summary>
+        private static string NetForensicsHeader()
+        {
+            string role = NetReplicationDebugPanel.LineCount > 1
+                ? StripRichText(NetReplicationDebugPanel.Lines[1])
+                : "no net session in this process";
+
+            return role + "  ·  " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  ·  " +
+                   Environment.MachineName + "  ·  " + BuildStamp();
+        }
+
+        /// <summary>
+        /// Which BUILD wrote this dump.
+        ///
+        /// <para><b>Why the report needs it.</b> A dump with no build identity is indistinguishable
+        /// from a current one, and that is not a theoretical risk: the 2026-11-29 22:05 pair was read
+        /// as evidence against a source tree that had already fixed two of the faults it showed,
+        /// because nothing in the file said which assembly produced it. The whole round of analysis
+        /// was spent on readbacks that no longer existed in the code. A dump is only evidence about
+        /// the build that wrote it, so the build has to be in the file.</para>
+        ///
+        /// <para><b>Why the GUID and not a timestamp.</b> A timestamp says when a process ran, which
+        /// is already on the line. <c>Application.buildGUID</c> is stable for every run of one player
+        /// build and changes when the build does, so two dumps carrying the same GUID are guaranteed
+        /// comparable and two carrying different ones are not. The editor reports an empty GUID,
+        /// which is printed as <c>editor</c> — the one case where a dump must never be diffed against
+        /// a player dump at all.</para>
+        /// </summary>
+        private static string BuildStamp()
+        {
+            string guid = Application.buildGUID;
+            string version = Application.version;
+
+            if (string.IsNullOrEmpty(guid))
+            {
+                return string.IsNullOrEmpty(version) ? "editor" : "editor v" + version;
+            }
+
+            string shortGuid = guid.Length > 8 ? guid.Substring(0, 8) : guid;
+            return string.IsNullOrEmpty(version) ? "build " + shortGuid : "build " + shortGuid + " v" + version;
+        }
+
+        /// <summary>
+        /// Write the report next to the player's other logs and return the path.
+        ///
+        /// <para>A file and not only the console: the interesting part of a two-process failure is
+        /// the <i>comparison</i> of the two dumps, and a console log that scrolls at 15 Hz is not
+        /// something to diff. The name carries the role and a guid fragment so the host's and the
+        /// client's dumps land side by side without colliding — both processes write to the same
+        /// <c>persistentDataPath</c>.</para>
+        /// </summary>
+        private static string WriteNetForensicsDump()
+        {
+            string header = NetForensicsHeader();
+            string report = NetForensics.BuildReport(header, NetReplicationDebugPanel.Lines,
+                UnityEngine.Time.unscaledTime);
+
+            string role = header.StartsWith("HOST", StringComparison.Ordinal) ? "host" : "client";
+            string name = "pfe_net_forensics_" + role + "_" +
+                          DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" +
+                          Guid.NewGuid().ToString("N").Substring(0, 6) + ".txt";
+
+            string path = Path.Combine(Application.persistentDataPath, name);
+            try
+            {
+                File.WriteAllText(path, report);
+            }
+            catch (Exception ex)
+            {
+                // A dump that throws inside OnGUI would take the whole overlay down with it, and the
+                // overlay is the only surface the owner has.
+                return "dump FAILED: " + ex.GetType().Name + ": " + ex.Message;
+            }
+            return path;
+        }
+
+        /// <summary>
+        /// The published rows as plain text, for pasting into a bug report. Rich-text tags are
+        /// stripped, because a paste into a chat window otherwise carries <c>&lt;b&gt;</c> noise
+        /// through every row.
+        /// </summary>
+        private static string JoinNetPanelRows()
+        {
+            IReadOnlyList<string> lines = NetReplicationDebugPanel.Lines;
+            var text = new System.Text.StringBuilder(lines.Count * 48);
+            for (int i = 0; i < lines.Count; i++)
+            {
+                text.Append(StripRichText(lines[i]));
+                text.Append('\n');
+            }
+            return text.ToString();
+        }
+
+        /// <summary>Remove the small rich-text vocabulary these rows use. Deliberately a strip and
+        /// not a parser: the input is a fixed set of tags one producer emits.</summary>
+        private static string StripRichText(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return line;
+
+            var text = new System.Text.StringBuilder(line.Length);
+            int depth = 0;
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (c == '<') depth++;
+                else if (c == '>')
+                {
+                    if (depth > 0) depth--;
+                    else text.Append(c);
+                }
+                else if (depth == 0) text.Append(c);
+            }
+            return text.ToString();
         }
 
         private static string CameraDriverStatus(Camera cam)

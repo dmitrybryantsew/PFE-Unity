@@ -153,4 +153,106 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
             return list;
         }
     }
+
+    /// <summary>
+    /// The biome→enemy-family rule, pinned so a difficulty term cannot creep into it.
+    ///
+    /// <para><b>Why this is worth a test of its own.</b> A biome-themed land must contain that biome's
+    /// enemies <i>whatever the player's level</i> — the level belongs to the buffs, not to the roster.
+    /// The roster is decided here, in <see cref="RREcology"/>, from the theme and the room's depth
+    /// only; the player's level reaches the host's <c>RoomDifficulty.enemyLevel</c> and never this
+    /// class. That separation is invisible in a playtest until someone enters a Mane land at level 1
+    /// and meets robots, so it is asserted rather than described.</para>
+    ///
+    /// <para>The oracle for the four ids is <c>Location.as:1430-1542</c> (<c>enl2</c>): biome 3's
+    /// <c>tipEnemy</c> is <c>floor(rand*3)+3</c> (<c>Land.as:996-1049</c>), i.e. 3/4/5, plus 6 on the
+    /// <c>locDifLevel &gt; 12</c> roll — slaver / merc / alicorn / zebra and nothing else.</para>
+    /// </summary>
+    [TestFixture]
+    public class Phase2EcologyTests
+    {
+        private static readonly string[] ManeFamilies = { "slaver", "merc", "alicorn", "zebra" };
+
+        [Test]
+        public void ManeLargeEnemies_AreAlwaysAManeFamily_AtEveryDifficulty()
+        {
+            // 0..40 spans "player just started" to "deep run", and the room-depth difficulty is
+            // 8 + 2*stage, so this covers stage 0..16 as well.
+            for (double difficulty = 0; difficulty <= 40; difficulty += 2)
+            {
+                for (int seed = 0; seed < 64; seed++)
+                {
+                    var ecology = new RREcology("mane", difficulty, seed, new Lcg(seed).Next);
+
+                    string family = ecology.Large();
+                    Assert.That(ManeFamilies, Does.Contain(family),
+                        $"difficulty {difficulty}, seed {seed}: a Mane room produced '{family}'");
+                }
+            }
+        }
+
+        [Test]
+        public void ManeSmallEnemies_FollowTheOracleSmallGroup()
+        {
+            // `enl1` is the small group and it is deliberately NOT biome-flavoured: for tipEnemy 3/4
+            // (Location.as:1543-1609) the oracle returns molerat / tarakan / rat, and for tipEnemy 5
+            // it returns scorp / slime / ant. A tarakan in a Mane room is the oracle's own answer, not
+            // a leak from another biome — see Location.as:1543-1609 and the authored rooms_mane, 33 of
+            // whose 59 rooms carry an `enl1` marker.
+            var allowed = new HashSet<string> { "molerat", "tarakan", "rat", "scorp", "slime", "ant" };
+
+            for (double difficulty = 0; difficulty <= 40; difficulty += 4)
+            {
+                for (int seed = 0; seed < 32; seed++)
+                {
+                    var ecology = new RREcology("mane", difficulty, seed, new Lcg(seed).Next);
+
+                    string small = ecology.Small();
+                    Assert.That(allowed, Does.Contain(small),
+                        $"difficulty {difficulty}, seed {seed}: a Mane room produced small enemy '{small}'");
+                }
+            }
+        }
+
+        /// <summary>
+        /// The control for <see cref="ManeLargeEnemies_AreAlwaysAManeFamily_AtEveryDifficulty"/>: the
+        /// same assertion applied to a non-Mane theme must FAIL, which is what makes the test above
+        /// sensitive to the theme rather than vacuous. Plant's <c>tipEnemy</c> is 0/1/2
+        /// (<c>Land.as:996-1049</c>), i.e. zombie / raider / robot — never a Mane family.
+        /// </summary>
+        [Test]
+        public void Control_ANonManeTheme_ProducesFamiliesOutsideTheManeSet()
+        {
+            var seen = new HashSet<string>();
+
+            for (int seed = 0; seed < 64; seed++)
+            {
+                var ecology = new RREcology("plant", 10, seed, new Lcg(seed).Next);
+                seen.Add(ecology.Large());
+            }
+
+            Assert.That(seen, Is.Not.SubsetOf(ManeFamilies),
+                "If a plant room only ever produced Mane families, the Mane assertion proves nothing");
+        }
+
+        /// <summary>
+        /// A cheap, repeatable 0..1 stream. The fixture needs determinism, not a distribution — and a
+        /// captured local cannot be passed by <c>ref</c>, which is why the state lives on an object.
+        /// </summary>
+        private sealed class Lcg
+        {
+            private int _state;
+
+            public Lcg(int seed)
+            {
+                _state = seed == 0 ? 1 : seed;
+            }
+
+            public double Next()
+            {
+                _state = unchecked(_state * 1103515245 + 12345);
+                return ((_state >> 16) & 0x7fff) / 32768.0;
+            }
+        }
+    }
 }

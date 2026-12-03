@@ -165,6 +165,29 @@ namespace PFE.Data
         public bool HasModSettings(string modId) => GetSettingsSchema(modId) != null;
 
         /// <summary>
+        /// Reads a stored Bool setting value, falling back to the descriptor's default.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why this lives here and not in the two UIs that need it.</b> A Bool setting is
+        /// stored as a raw string (<see cref="SetModSetting"/> writes <c>"true"</c>/<c>"false"</c>), and
+        /// two surfaces read it back — the main menu's mod screen and the in-game F2 panel. Two copies
+        /// of this parse is exactly how the same stored value ends up reading as ON in one place and
+        /// OFF in the other. It sits beside the write because it is the read half of the same format.</para>
+        ///
+        /// <para><c>"1"</c> and <c>"0"</c> are accepted because a hand-edited config file is a
+        /// supported way to change a setting, and the fallback is itself parsed so a descriptor whose
+        /// default is written <c>"1"</c> behaves like one written <c>"true"</c>.</para>
+        /// </remarks>
+        public static bool ParseBoolSetting(string value, string fallback)
+        {
+            if (bool.TryParse(value, out bool parsed)) return parsed;
+            if (value == "1") return true;
+            if (value == "0") return false;
+            if (bool.TryParse(fallback, out parsed)) return parsed;
+            return fallback == "1";
+        }
+
+        /// <summary>
         /// Live settings view scoped to one mod, handed to the mod through the host context
         /// and used by host UI to display current values. Reads fall back to the supplied
         /// default when the stored value is missing or unparsable.

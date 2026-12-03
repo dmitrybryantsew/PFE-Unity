@@ -78,7 +78,8 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
             // The arrival-room rule and the profile room's canvas.
             Assert.That(schema[6].Key, Is.EqualTo(RandomRoomsLandProvider.SettingPeacefulArrival));
             Assert.That(schema[6].Type, Is.EqualTo(ModSettingType.Bool));
-            Assert.That(schema[6].DefaultValue, Is.EqualTo("true"), "RandomRooms' own rule is the default");
+            Assert.That(schema[6].DefaultValue, Is.EqualTo("false"),
+                "The game has no entry-room branch, so a populated arrival room is the default");
 
             Assert.That(schema[7].Key, Is.EqualTo(RandomRoomsLandProvider.SettingProfileWidth));
             Assert.That(schema[7].Type, Is.EqualTo(ModSettingType.Int));
@@ -94,9 +95,13 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
         //
         // WHY THESE EXIST. `safe` was passed for every land's (0,0) cell, and RandomRooms turns a
         // safe room into its "arrival" mood, which `RRContentPlan` builds with `peaceful = true` —
-        // every danger pass skipped. In a 5x5 land that is the intended arrival room. In a land that
-        // is a SINGLE cell it emptied the entire land: the 200x100 block shipped with 0 enemies and
-        // 97 once the flag is dropped (same seed, same canvas). These tests pin both halves.
+        // every danger pass skipped. In a land that is a SINGLE cell that emptied the entire land: the
+        // 200x100 block shipped with 0 enemies and 97 once the flag is dropped (same seed, same
+        // canvas). These tests pin both halves.
+        //
+        // The flag is now OFF by default as well: the game has no entry-room branch (Land.newLoc →
+        // setLocDif → setObjects populates the arrival room like any other), so a peaceful first room
+        // is RandomRooms' own rule and has to be opted into. See ArrivalRoom_IsPopulatedByDefault.
 
         /// <summary>The `kind` the content director recorded for a spawn, e.g. "enemy".</summary>
         private static string ContentKind(ProceduralObjectSpawn spawn)
@@ -200,36 +205,40 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
         }
 
         [Test]
-        public void ArrivalRoom_IsPeacefulByDefault()
+        public void ArrivalRoom_IsPopulatedByDefault()
         {
+            // The game has no entry-room branch: Land.newLoc builds a Location, setLocDif fills its
+            // kolEn counts and setObjects spawns them, for the arrival room like any other. So the
+            // default must be a populated first room — a peaceful one is RandomRooms' own rule and is
+            // opt-in.
             var provider = new RandomRoomsLandProvider(FixedCanvas());
             ProceduralLandBuildResult result = provider.BuildInitialLand(Request("random_rooms"));
 
             ProceduralRoomBlueprint arrival = result.Rooms.Find(bp => bp.Position == new Vector3Int(0, 0, 0));
             Assert.That(arrival, Is.Not.Null);
-            Assert.That(DangerContent(arrival), Is.EqualTo(0),
-                "RandomRooms builds the room you arrive in peaceful (RRContentPlan.peaceful)");
-
-            // Control: the same land's second room is NOT held to that rule.
-            ProceduralRoomBlueprint next = result.Rooms.Find(bp => bp.Position == new Vector3Int(1, 0, 0));
-            Assert.That(next, Is.Not.Null);
-            Assert.That(DangerContent(next), Is.GreaterThan(0),
-                "If this is 0 too, the fix over-reached and emptied the land");
+            Assert.That(DangerContent(arrival), Is.GreaterThan(0),
+                "By default the room you arrive in is populated, like the game does it");
         }
 
         [Test]
-        public void PeacefulArrival_CanBeDisabled()
+        public void PeacefulArrival_CanBeEnabled()
         {
             var settings = FixedCanvas();
-            settings.Values[RandomRoomsLandProvider.SettingPeacefulArrival] = "false";
+            settings.Values[RandomRoomsLandProvider.SettingPeacefulArrival] = "true";
 
             var provider = new RandomRoomsLandProvider(settings);
             ProceduralLandBuildResult result = provider.BuildInitialLand(Request("random_rooms"));
 
             ProceduralRoomBlueprint arrival = result.Rooms.Find(bp => bp.Position == new Vector3Int(0, 0, 0));
             Assert.That(arrival, Is.Not.Null);
-            Assert.That(DangerContent(arrival), Is.GreaterThan(0),
-                "With the setting off the first room is populated like any other");
+            Assert.That(DangerContent(arrival), Is.EqualTo(0),
+                "With the setting on, the arrival room is built peaceful (RRContentPlan.peaceful)");
+
+            // Control: the same land's second room is NOT held to that rule.
+            ProceduralRoomBlueprint next = result.Rooms.Find(bp => bp.Position == new Vector3Int(1, 0, 0));
+            Assert.That(next, Is.Not.Null);
+            Assert.That(DangerContent(next), Is.GreaterThan(0),
+                "If this is 0 too, the flag over-reached and emptied the land");
         }
 
         [Test]
