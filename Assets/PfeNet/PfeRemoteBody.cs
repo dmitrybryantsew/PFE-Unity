@@ -3,6 +3,7 @@ using PFE.Character;
 using PFE.Character.Animation;
 using PFE.Core;
 using PFE.Core.Input;
+using PFE.Core.Scripting;
 using PFE.Data.Definitions;
 using PFE.Entities.Player;
 using PFE.Entities.Units;
@@ -115,6 +116,12 @@ namespace PFE.Net
         private uint _lastCommandSequence;
         private ulong _mountedWeaponHash;
         private bool _mountArmWarned;
+
+        /// <summary>Whether the one retry for the CURRENT carried weapon has been spent. Bounded by
+        /// the hash rather than by a tick count: a weapon that cannot arm (an unarmed definition, a
+        /// build without the asset) must not be re-initialised every command, and a weapon that can
+        /// must not be abandoned after a single transient failure.</summary>
+        private bool _mountArmRetried;
         private EntityId _id;
 
         // Display-only interpolation buffer (F-12 Wave 2A): the newest usable snapshot is the
@@ -160,6 +167,38 @@ namespace PFE.Net
         public ulong BodyHash => _id.Hash;
         public bool IsSimulated => _simulated;
 
+        /// <summary>
+        /// How many state samples ever reached <see cref="ApplyState"/> — counted on ENTRY, before the
+        /// simulated-body early return.
+        ///
+        /// <para><b>This exists because the other three counters are structurally zero for a simulated
+        /// body.</b> <c>AppliedStates</c>, <c>AnimStatesApplied</c> and <c>AnimFrameChanges</c> are only
+        /// written after that return, so a host peer body reports <c>state=0 anim=0 frames=0</c> whether
+        /// or not anything arrived — three zeros that read as three faults and diagnose none. This
+        /// counter separates "no channel" from "channel but nothing applied", which is the difference
+        /// between a transport gap and a wiring gap.</para>
+        /// </summary>
+        public int StateSamples { get; private set; }
+
+        /// <summary>The facing actually drawn — the sign of the root's <c>localScale.x</c>, which is the
+        /// one thing every body shape maintains. Compared against <see cref="RecordFacing"/> in the
+        /// panel, it separates "the facing was never set" from "it was set and never reached the root".</summary>
+        public int RootFacing => _root == null ? 0 : (_root.localScale.x < 0f ? -1 : 1);
+
+        /// <summary>
+        /// Whether this body carries a <c>UnitController</c> at all. A <b>view</b> body does not — it is
+        /// drawn from snapshots and owns no record — so <see cref="RecordFacing"/> has nothing to read
+        /// and returns 0. Printing that 0 unqualified is the trap this property exists to close: the
+        /// first dump after the facing readback landed showed `face=-1/0` and read as "the wire carries
+        /// facing 0", when the truth was "there is no record to read". A zero from an absent source is
+        /// not a measurement.
+        /// </summary>
+        public bool HasUnit => Unit != null;
+
+        /// <summary>The facing the unit's own record carries, before any transform mirror. Meaningless
+        /// when <see cref="HasUnit"/> is false — see that property.</summary>
+        public int RecordFacing => Unit != null ? Unit.FacingDirection : 0;
+
         /// <summary>The room the simulated body currently resolves tiles against — the host-side
         /// answer to "which room is this peer in", read by the session's per-tick room-presence
         /// pass. Null for a display body: it has no motor and no room of its own, it only draws
@@ -171,6 +210,23 @@ namespace PFE.Net
         public int SkippedStaleCommands { get; private set; }
         public int SkippedForeignStates { get; private set; }
 
+        /// <summary>The aim angle the newest admitted command carried, in degrees. Together with
+        /// <see cref="LastMountedAimDegrees"/> this is the pair that settles "the peer aimed left and
+        /// the host's rounds went right": equal values mean the aim arrived and the mount took it,
+        /// so the mirroring is downstream of the mount; a mounted value stuck at 0 while this one
+        /// moves means the mount is being pointed by something other than the command.</summary>
+        public float LastCommandAimDegrees { get; private set; }
+
+        /// <summary>The angle the weapon mount was last pointed with, in degrees.</summary>
+        public float LastMountedAimDegrees { get; private set; }
+
+        private ushort _lastAppliedPoseFrame;
+
+        /// <summary>How many applied poses carried a frame this body had not shown yet. This is the
+        /// number that separates "the pose took" from "the avatar moves": a still image applies one
+        /// state forever and scores 0 here while <see cref="AnimStatesApplied"/> looks healthy.</summary>
+        public int AnimFrameChanges { get; private set; }
+
         /// <summary>The slice-4 fire readbacks, straight off the host-side mount: armed at all, the
         /// trigger as last admitted, and how many shot batches the mount has produced. "The peer
         /// fired and nothing came out" splits at these three: unarmed (the carried hash never
@@ -180,14 +236,27 @@ namespace PFE.Net
         public bool WeaponTriggerHeld => _weaponMount != null && _weaponMount.IsFiring;
         public int WeaponShotsFired => _weaponMount != null ? _weaponMount.ShotsFired : 0;
 
-        /// <summary>How many snapshot states carried a usable animation state for this body. The
-        /// client-side readback for "animation state reached the wire": a remote player running
-        /// around must move this every snapshot.</summary>
+        /// <summary>How many snapshot states this body's rig actually <b>drew</b> — the pose was
+        /// requested, <c>SetState</c> accepted it, and the read-back agrees. Counted after the call,
+        /// not on entering it: <c>SetState</c> returns without changing anything when the definition
+        /// carries no such clip, and counting the attempt made a frozen body read as animated.</summary>
         public int AnimStatesApplied { get; private set; }
+
+        /// <summary>Whether the first refused pose has already been recorded. One ring entry per
+        /// body is enough to carry the pose id and clip name; the counter carries the frequency.</summary>
+        private bool _refusedPoseRecorded;
 
         /// <summary>The held-weapon view built for this body, or null when the rig template was
         /// missing. Exposed for the session overlay's weapon readback (hash + sprite changes).</summary>
         public PfeRemoteWeaponView WeaponView => _weaponView;
+
+        /// <summary>
+        /// This body's entity hash — the same id its unit record carries, and the same value a round
+        /// it fired reports as <c>SimProjectileState.LauncherHash</c>. Exposed so a client can route
+        /// a newly seen round back to the gun that fired it: snapshots are host → client, so a
+        /// client's copy of the host's body has no command channel to learn the trigger from.
+        /// </summary>
+        public ulong EntityHash => _id.Hash;
 
         /// <summary>Build one body. Returns null and a reason rather than a half-built object: a body
         /// that exists but was never handed a seam is worse than no body, because it looks alive.</summary>
@@ -250,6 +319,37 @@ namespace PFE.Net
                     unit.SetParticleEmitter(ctx.ParticleEmitter);
                     if (ctx.Clock != null && ctx.Loop != null) unit.AttachSimulation(ctx.Clock, ctx.Loop);
                     unit.AssignEntityId(id, PfeRemoteBodyRules.BodyLifetime(ctx.Slot));
+
+                    // ── Membership in the replication view registry ───────────────────────────
+                    //
+                    // `UnitRecordSyncSystem.SyncAll` stamps every unit's record AND its room key by
+                    // walking `UnitViewRegistry.Live` — it does not walk the world. A peer body built
+                    // here was never in that list, so its slot kept room key 0 for its whole life and
+                    // `CollectUnits` dropped it as unattributed. Play-test #12 named it:
+                    //   `unattr=1(0x215AAEF85A28CA4D slot=-1 room=0)`
+                    // — that hash is this body, and `room=0` is the whole fault. The chain from there
+                    // is three numbers in the dumps: no room key → not projected → `projPlayers=0` →
+                    // the peer never receives a record of ITSELF → `reconcile samples=0` → the two
+                    // machines drift apart with no correction anywhere. That is the reported "the host
+                    // does not sync me when we mismatch".
+                    //
+                    // Attached while the GameObject is still INACTIVE, which is the documented contract
+                    // on AttachViewRegistries: the later SetActive(true) registers through the attached
+                    // instance, so membership stays exactly the active set that EnemyBrain's candidate
+                    // refresh relies on. Destroy() then unregisters through OnDisable as every unit does.
+                    // The Type overload, not the generic one: this file deliberately does not import
+                    // `VContainer` (it fully-qualifies to avoid the EntityId clash), and the generic
+                    // TryResolve is a namespace-scoped extension. The interface member needs no using.
+                    UnitViewRegistry unitViews = null;
+                    if (ctx.Resolver != null)
+                    {
+                        object resolved;
+                        if (ctx.Resolver.TryResolve(typeof(UnitViewRegistry), out resolved))
+                        {
+                            unitViews = resolved as UnitViewRegistry;
+                        }
+                    }
+                    unit.AttachViewRegistries(unitViews, null);
 
                     // A remote player's body is a PLAYER, not the definition's faction. The shipped
                     // player definition carries fraction=2 (Raider) because the real player overrides
@@ -382,6 +482,17 @@ namespace PFE.Net
             _lastCommandSequence = command.Sequence;
             Locomotion.SetIntent(PfeRemoteBodyRules.ToBodyIntent(command, Slot));
 
+            // Facing rides the command because it is the ONLY channel that carries it: snapshots are
+            // host → client, so this body's record facing (which the peer's own machine stamps) never
+            // arrives here. Without this the body keeps the facing it was built with for the process
+            // lifetime, and a client that walks and fires to its left is drawn on the host facing
+            // right while its rounds correctly fly left — the aim arrives, the facing never did.
+            // The rule and its deadzone are the ones the peer's own screen uses, so the two turn
+            // together rather than one following movement and the other following the cursor.
+            int facing = PFE.Sim.Replication.SimPeerFacingRules.FacingFromIntent(
+                command.MoveX, Unit != null ? Unit.FacingDirection : 1);
+            if (Unit != null && Unit.FacingDirection != facing) Unit.SetFacing(facing);
+
             // Teleport is hold-to-charge, release-to-execute at the cursor — a level and a point the
             // plain SetIntent(command) path does not carry. The cursor rides the wire only while the
             // level is held (v10 conditional codec), so it is forwarded only on held ticks: the
@@ -406,6 +517,14 @@ namespace PFE.Net
             }
 
             DriveWeapon(in command, weaponHash);
+
+            // The remote gun's own fire clip. The mount fires the rounds; this view draws them, and
+            // it is driven by the COMMAND rather than by the mount so the two faults stay separable:
+            // a gun that animates while no rounds fly is a mount fault, and rounds that fly under a
+            // motionless gun is this line. Level, not edge — a held trigger keeps the clip alive,
+            // which is what the local FSM's countdown does.
+            if (command.FireHeld && _weaponView != null) _weaponView.TriggerFire();
+
             AppliedCommands++;
         }
 
@@ -439,37 +558,105 @@ namespace PFE.Net
         {
             if (_weaponMount == null) return;
 
+            // Arm when the carried weapon changes — and retry ONCE if a carried weapon failed to
+            // arm. The mount used to be armed exactly once per hash, so any transient failure at
+            // that instant (the weapon catalog's Resources scan running before the folder was
+            // available, the projectile factory not resolved yet) left the peer unarmed for the
+            // whole session while every counter on the panel read healthy. That is precisely the
+            // "the host cannot see my gun, so I can never fire at it" report: the peer's trigger
+            // drives a mount that was never built.
             if (weaponHash != _mountedWeaponHash)
             {
                 _mountedWeaponHash = weaponHash;
+                _mountArmRetried = false;
 
-                // Punch/kick and bare hooves stay unarmed: Initialize(null) leaves the mount
-                // unarmed and says nothing (the unarmed case is not a failure).
-                WeaponDefinition def = weaponHash == 0UL
-                    ? null
-                    : PfeRemoteWeaponCatalog.Resolve(weaponHash);
-                bool armable = def != null && !def.IsUnarmed && _projectileFactory != null;
-                _weaponMount.Initialize(
-                    armable ? def : null,
-                    FactionType.Player,
-                    armable ? _projectileFactory : null,
-                    _resolver, _sound, _debug, _rng);
-                _weaponMount.SetHeldVisualVisible(false);
+                // The catalog size is recorded AT the arm attempt, not read later: "the scan was
+                // empty when this body armed" is a different fault from "the scan is empty now",
+                // and only a value taken at this instant can tell them apart.
+                NetForensics.Mark(NetForensicsLink.BodyWeapon, Time.unscaledTime, weaponHash, 0UL,
+                    PfeRemoteWeaponCatalog.Count, "slot " + Slot);
 
-                // The play-test readback: "the peer fired and nothing came out" is invisible without
-                // a record of whether the mount ever armed. Log the arm, and log a non-zero hash
-                // that failed to arm ONCE, naming the exact broken link — the alternative is a
-                // silent unarmed body that every counter reports as healthy.
-                if (_weaponMount.IsArmed)
-                {
-                    Debug.Log($"[PfeRemoteBody] slot {Slot} armed '{def.weaponId}' " +
-                              $"(hash 0x{weaponHash:X16}); FireHeld will drive the mount");
-                }
-                else if (weaponHash != 0UL && !_mountArmWarned)
+                TryArmMount(weaponHash);
+            }
+            else if (weaponHash != 0UL && !_weaponMount.IsArmed && !_mountArmRetried)
+            {
+                // One retry per weapon, never a loop: an unarmed definition stays unarmed, and
+                // Initialize allocates a controller, so repeating it per command would leak.
+                _mountArmRetried = true;
+                TryArmMount(weaponHash);
+            }
+
+            if (!_weaponMount.IsArmed) return;
+
+            // The mount wants a target point, not an angle: push the body position out along the
+            // aim ray. The distance is arbitrary (10 units) — only the direction is read.
+            //
+            // The COMMAND is the authority here, not the locomotion's snapshot. The snapshot is an
+            // echo of the same angle, republished on the body's own FixedUpdate, so reading it added
+            // a frame of lag and — before the first publish — aimed at angle 0. That is the whole of
+            // "the host's copy of my rounds always flies right": the peer's aim arrived on every
+            // command, and the mount was pointed by a field that had not been written yet. The
+            // command is the only channel that carries the peer's intent, so it is what the mount
+            // is pointed with.
+            float aimRad = command.AimAngle * Mathf.Deg2Rad;
+            Vector3 origin = _root != null ? _root.position : Vector3.zero;
+            Vector3 target = origin +
+                new Vector3(Mathf.Cos(aimRad), Mathf.Sin(aimRad), 0f) * 10f;
+            _weaponMount.SetAimTarget(target);
+            _weaponMount.SetFiring(command.FireHeld);
+
+            // The readback that separates "the peer never aimed left" from "the mount ignored it":
+            // the angle the command carried, and the angle the mount was actually pointed with.
+            LastCommandAimDegrees = command.AimAngle;
+            LastMountedAimDegrees = aimRad * Mathf.Rad2Deg;
+        }
+
+        /// <summary>
+        /// Resolve one carried weapon hash into the mount, or leave it unarmed. Separated from
+        /// <see cref="DriveWeapon"/> because it now has two callers (the change path and the single
+        /// retry) and because the warning below must fire once per body, not once per call.
+        /// </summary>
+        private void TryArmMount(ulong weaponHash)
+        {
+            // Punch/kick and bare hooves stay unarmed: Initialize(null) leaves the mount unarmed
+            // and says nothing (the unarmed case is not a failure).
+            WeaponDefinition def = weaponHash == 0UL
+                ? null
+                : PfeRemoteWeaponCatalog.Resolve(weaponHash);
+            bool armable = def != null && !def.IsUnarmed && _projectileFactory != null;
+            _weaponMount.Initialize(
+                armable ? def : null,
+                FactionType.Player,
+                armable ? _projectileFactory : null,
+                _resolver, _sound, _debug, _rng);
+            _weaponMount.SetHeldVisualVisible(false);
+
+            // The play-test readback: "the peer fired and nothing came out" is invisible without
+            // a record of whether the mount ever armed. Log the arm, and log a non-zero hash
+            // that failed to arm ONCE, naming the exact broken link — the alternative is a
+            // silent unarmed body that every counter reports as healthy.
+            if (_weaponMount.IsArmed)
+            {
+                NetForensics.Mark(NetForensicsLink.BodyArmed, Time.unscaledTime, weaponHash, 0UL, Slot);
+                Debug.Log($"[PfeRemoteBody] slot {Slot} armed '{def.weaponId}' " +
+                          $"(hash 0x{weaponHash:X16}); FireHeld will drive the mount");
+            }
+            else if (weaponHash != 0UL)
+            {
+                // The reason code travels in B, the slot in N — see NetForensics.ArmFailureReason.
+                // Recorded on every failed attempt (at most two per weapon: the arm and the single
+                // retry), because "the retry also failed" is the fact that separates a transient
+                // miss from a build that cannot arm this weapon at all.
+                ulong reasonCode = def == null ? 0UL : def.IsUnarmed ? 1UL : 2UL;
+                NetForensics.Mark(NetForensicsLink.BodyArmFailed, Time.unscaledTime, weaponHash,
+                    reasonCode, Slot);
+
+                if (!_mountArmWarned)
                 {
                     _mountArmWarned = true;
                     string reason = def == null
-                        ? "catalog miss — the hash is not in PfeRemoteWeaponCatalog (id form mismatch?)"
+                        ? "catalog miss — the hash is not in PfeRemoteWeaponCatalog (catalog holds " +
+                          PfeRemoteWeaponCatalog.Count + " definitions)"
                         : def.IsUnarmed
                             ? "the definition is unarmed"
                             : "no IProjectileFactory in the body context";
@@ -478,19 +665,6 @@ namespace PFE.Net
                                      "The peer's FireHeld will do nothing.");
                 }
             }
-
-            if (!_weaponMount.IsArmed) return;
-
-            // The mount wants a target point, not an angle: push the body position out along the
-            // aim ray. The distance is arbitrary (10 units) — only the direction is read.
-            float aimRad = Locomotion != null
-                ? Locomotion.CurrentSnapshot.AimAngle * Mathf.Deg2Rad
-                : command.AimAngle * Mathf.Deg2Rad;
-            Vector3 origin = _root != null ? _root.position : Vector3.zero;
-            Vector3 target = origin +
-                new Vector3(Mathf.Cos(aimRad), Mathf.Sin(aimRad), 0f) * 10f;
-            _weaponMount.SetAimTarget(target);
-            _weaponMount.SetFiring(command.FireHeld);
         }
 
         /// <summary>
@@ -530,6 +704,11 @@ namespace PFE.Net
         /// </summary>
         public void ApplyState(in SimUnitState state)
         {
+            // Counted before ANY early return. See StateSamples: for a simulated body every counter
+            // below this line is unreachable, so this is the only one that can say whether the channel
+            // is silent or the wiring is.
+            StateSamples++;
+
             if (_simulated) return;
 
             if (!PfeRemoteBodyRules.IsBodyRecord(BodyHash, state))
@@ -614,15 +793,65 @@ namespace PFE.Net
         /// </summary>
         private void ApplyAvatarState(in SimUnitState state)
         {
-            if (_assembler != null && state.PoseId != RemoteAnimStateIds.Unknown)
+            // The pose chain, counted at each of the three places it can die. `AnimStatesApplied`
+            // used to count entry into this branch, which read as "animated" for a body whose clip
+            // was missing — the exact shape "no animation is playing when fire" takes. Now the
+            // counter only moves when the rig's read-back says the pose took, and every way of not
+            // taking has its own counter in the dump.
+            if (state.PoseId == RemoteAnimStateIds.Unknown)
+            {
+                NetForensics.Bump(NetForensicsLink.AnimPoseUnknown);
+            }
+            else if (_assembler == null)
+            {
+                NetForensics.Bump(NetForensicsLink.AnimPoseNoRig);
+            }
+            else
             {
                 string animName = RemoteAnimStateIds.ToName(state.PoseId);
-                if (animName != null &&
-                    (_assembler.CurrentState != animName || _assembler.CurrentFrame != state.PoseFrame))
+                if (animName == null)
+                {
+                    // An id this build cannot name: the two peers disagree on the table.
+                    NetForensics.Bump(NetForensicsLink.AnimPoseUnknown);
+                }
+                else if (_assembler.CurrentState != animName || _assembler.CurrentFrame != state.PoseFrame)
                 {
                     _assembler.SetState(animName, state.PoseFrame);
+
+                    if (_assembler.CurrentState == animName)
+                    {
+                        AnimStatesApplied++;
+                        NetForensics.Bump(NetForensicsLink.AnimPoseApplied);
+
+                        // A pose that takes with the SAME frame as last time is a still image: the
+                        // state name arrived, the rig accepted it, and nothing moves. `AnimStatesApplied`
+                        // cannot tell that apart from real animation — play-test #9's client reported
+                        // 178 applied poses and the owner saw a statue — so the frame delta is counted
+                        // separately. Zero here with a healthy applied count means the producer's
+                        // AnimFrame never changes, which is a capture fault, not a draw fault.
+                        if (state.PoseFrame != _lastAppliedPoseFrame)
+                        {
+                            _lastAppliedPoseFrame = state.PoseFrame;
+                            AnimFrameChanges++;
+                        }
+                    }
+                    else
+                    {
+                        // SetState returns silently when the definition has no such clip. Mark the
+                        // first one (it carries the pose id and the clip name); Bump the rest, or a
+                        // permanently missing clip would evict the ring once per snapshot.
+                        if (!_refusedPoseRecorded)
+                        {
+                            _refusedPoseRecorded = true;
+                            NetForensics.Mark(NetForensicsLink.AnimPoseRefused, Time.unscaledTime,
+                                state.PoseId, 0UL, state.PoseFrame, animName);
+                        }
+                        else
+                        {
+                            NetForensics.Bump(NetForensicsLink.AnimPoseRefused);
+                        }
+                    }
                 }
-                AnimStatesApplied++;
             }
 
             if (_weaponView != null)

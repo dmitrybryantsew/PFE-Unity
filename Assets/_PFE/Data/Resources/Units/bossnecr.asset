@@ -372,51 +372,51 @@ MonoBehaviour:
   animations:
     stay:
       row: 0
-      length: 0
+      length: 20
       firstFrame: 0
       returnFrame: 0
-      frameStep: 0
-      replay: 0
+      frameStep: 1
+      replay: 1
       isStatic: 0
     walk:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 26
+      firstFrame: 209
+      returnFrame: 209
+      frameStep: 1
+      replay: 1
       isStatic: 0
     trot:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 18
+      firstFrame: 20
+      returnFrame: 20
+      frameStep: 1
+      replay: 1
       isStatic: 0
     run:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 8
+      firstFrame: 38
+      returnFrame: 38
+      frameStep: 1
+      replay: 1
       isStatic: 0
     jump:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 16
+      firstFrame: 76
+      returnFrame: 76
+      frameStep: 1
+      replay: 1
       isStatic: 0
     die:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 33
+      firstFrame: 168
+      returnFrame: 168
+      frameStep: 1
+      replay: 1
       isStatic: 0
     death:
       row: 0
@@ -460,11 +460,11 @@ MonoBehaviour:
       isStatic: 0
     swim:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 24
+      firstFrame: 104
+      returnFrame: 104
+      frameStep: 1
+      replay: 1
       isStatic: 0
     crawl:
       row: 0
@@ -476,11 +476,11 @@ MonoBehaviour:
       isStatic: 0
     climb:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 12
+      firstFrame: 92
+      returnFrame: 92
+      frameStep: 1
+      replay: 1
       isStatic: 0
     preAttack:
       row: 0
@@ -500,11 +500,11 @@ MonoBehaviour:
       isStatic: 0
     derg:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 8
+      firstFrame: 201
+      returnFrame: 201
+      frameStep: 1
+      replay: 1
       isStatic: 0
     super:
       row: 0
@@ -524,11 +524,11 @@ MonoBehaviour:
       isStatic: 0
     cast:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 30
+      firstFrame: 46
+      returnFrame: 46
+      frameStep: 1
+      replay: 1
       isStatic: 0
     drag:
       row: 0

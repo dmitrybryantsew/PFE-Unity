@@ -873,6 +873,87 @@ namespace PFE.Entities.Enemies.Archetypes
         }
 
         /// <summary>
+        /// <c>UnitZombie.alarma()</c> (<c>:328-349</c>) — the override that actually <b>promotes</b> a
+        /// zombie, as opposed to <c>Unit.alarma()</c>, which only clears <c>oduplenie</c>.
+        ///
+        /// <para><b>Why this class needs its own.</b> <see cref="EnemyBrain.Alarma"/> is the base
+        /// <c>Unit.alarma()</c>, and that function never touches <c>aiState</c> — it is the zombie's
+        /// override that does the work. Without this override a zombie alarmed by anything other than
+        /// damage stays exactly as it was, which is why Mchavi's summons stood on their markers: the
+        /// last line of <c>Location.waveSpawn</c> is <c>_loc5_.alarma()</c> (<c>Location.as:3026</c>),
+        /// and until this existed the port answered it with the base behaviour, which is not a
+        /// promotion at all.</para>
+        ///
+        /// <para><b>The gate is the receiver's own state, and it is a real gate.</b>
+        /// <c>sost == 1 &amp;&amp; (aiState &lt;= 1 || aiState == 5)</c> — only an idle, walking or
+        /// buried zombie is startled. A zombie already chasing gets <i>nothing</i>: re-arming its
+        /// awareness budget on every neighbour's shout is the bug
+        /// <see cref="StaggerMath.AlarmTicks"/> records, and <c>aiState == 6</c> is excluded by the
+        /// oracle's own <c>else if(aiState != 6)</c> arm.</para>
+        ///
+        /// <para><b><c>digger == 3</c> is a holding pen, refused before the gate is read</b>
+        /// (<c>:330-333</c>): a tier-3 digger is authored never to wake, so an alarm must not even
+        /// reach the state test.</para>
+        /// </summary>
+        public override void Alarma(float sourceX = -1f, float sourceY = -1f)
+        {
+            // `if(this.digger == 3) return;` (:330-333).
+            if (_digger == 3)
+            {
+                return;
+            }
+
+            if (_controller == null || !_controller.IsAlive)
+            {
+                return;
+            }
+
+            // `sost == 1 && (aiState <= 1 || aiState == 5)`. `aiState <= 1` is Idle/Patrol; 5 is
+            // Buried. Everything else — including 6, digging out — is deliberately outside the gate.
+            if (_currentState != EnemyAIState.Idle
+                && _currentState != EnemyAIState.Patrol
+                && _currentState != EnemyAIState.Buried)
+            {
+                return;
+            }
+
+            bool wasBuried = _currentState == EnemyAIState.Buried;
+
+            // `super.alarma(param1,param2)` — the oduplenie reset, plus `setCel` when coordinates were
+            // given and the unit has no target yet. It does not set the state; the arms below do.
+            base.Alarma(sourceX, sourceY);
+
+            // `if(aiState == 5) { aiState = 6; aiTCh = 24; }` — a buried zombie digs out rather than
+            // promoting. `BeginDigging` is that same pair, and its own doc names this call site.
+            if (wasBuried)
+            {
+                BeginDigging();
+                return;
+            }
+
+            // `aiSpok = maxSpok + 10` (:344). The port folds `aiSpok`/`maxSpok` into the blackboard's
+            // awareness budget, and `FullAwarenessTicks` *is* `(maxSpok + 10) * AiCheckIntervalTicks`
+            // — the sighting value, which is exactly one step above a sound-only commit. An assignment,
+            // not a raise, as the oracle writes it.
+            _blackboard.AlertTimerTicks = EnemyAwarenessMath.FullAwarenessTicks;
+
+            // `aiState = 3` (:345) — straight to the chase, not to Alert. That is the whole point of
+            // the zombie override, and it is why `waveSpawn`'s lone `alarma()` is enough to make a
+            // summoned trio engage.
+            SetState(EnemyAIState.CombatChase);
+
+            // `shok = Math.floor(Math.random() * 15 + 5)` (:346) — 5..19, assigned (not raised).
+            //
+            // **This has to be written here, and that is not obvious.** `SetState(CombatChase)` arms
+            // `shok` itself for a unit entering from Idle/Patrol — but `base.Alarma` above has already
+            // moved the state to Alert, so `previousState` is Alert and that arm never runs. Without
+            // this line every alarmed zombie would carry `shok = 0`. Same trap, same reason, as
+            // `AlicornBrain.Alarma`; it is not redundancy to be tidied away.
+            _blackboard.ShockTimerTicks =
+                StaggerMath.AlarmTicks(UnityEngine.Random.Range(0, StaggerMath.AlarmRollRange));
+        }
+
+        /// <summary>
         /// AS3 <c>vykop()</c> (<c>UnitZombie.as:447-463</c>).
         ///
         /// <para><b>It never goes back.</b> <c>aiState = 3</c> is the last state it writes, and nothing in
@@ -1074,9 +1155,20 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         protected override void UpdateAnimation()
         {
-            if (_animator != null)
+            // A MIRRORED zombie must not drive its own visibility. This method still runs on the
+            // mirror path — the draw half is kept so the pose and the frame cursor stay alive — and
+            // re-asserting `_currentState != Buried` there is a trap: the decision half is stopped,
+            // so `_currentState` is frozen, and a unit frozen on Buried hides itself every tick
+            // forever. The host's record owns visibility instead (`SimUnitState.IsHidden`, applied by
+            // UnitController.ApplyMirroredState), which is the only thing that can be right on a
+            // machine that is not simulating the unit.
+            //
+            // Routed through the CONTROLLER rather than the animator so `IsVisible` stays truthful:
+            // the capture path stamps `IsHidden` from that one flag, and writing the animator
+            // directly left the record claiming a buried unit was visible.
+            if (!IsReplicatedMirror && _controller != null)
             {
-                _animator.SetVisible(_currentState != EnemyAIState.Buried);
+                _controller.SetVisible(_currentState != EnemyAIState.Buried);
             }
 
             base.UpdateAnimation();

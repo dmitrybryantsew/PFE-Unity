@@ -67,7 +67,23 @@ namespace PFE.Net
         /// <summary>
         /// Build one view for <paramref name="kind"/>, drawing <paramref name="weapon"/>'s art (null
         /// weapon: the renderer stays disabled — an honest empty state, never a white box). The view
-        /// starts at the record's first position via <see cref="ApplyState"/>; creation only builds.
+        /// is positioned from the record's first sample BEFORE it can draw; creation only builds.
+        ///
+        /// <para><b>The order here is the fix, not a style.</b> The renderer used to be enabled by
+        /// <see cref="Bind"/> and the transform written only by the next <c>Update</c>, so any view
+        /// whose first sample was refused (<see cref="ApplyState"/>'s ordering gate) or whose
+        /// <c>Update</c> never ran stayed <i>visible at the world origin</i> for the whole life of the
+        /// record — which is exactly "the host fires and the client sees bullets at 0,0" in the
+        /// play-test, with every counter reading normally. Three separate guarantees replace that:</para>
+        /// <list type="number">
+        /// <item><description><see cref="Bind"/> never enables the renderer.</description></item>
+        /// <item><description>The first sample is adopted unconditionally — a view that has never
+        /// drawn anything has no ordering to protect, so the wrap-safe gate must not be what decides
+        /// whether a brand-new round has a position.</description></item>
+        /// <item><description>The transform is written here, synchronously, rather than waiting for
+        /// the first <c>Update</c>: activation and the first <c>Update</c> are not guaranteed to be
+        /// the same frame, and the gap was a frame of sprite at (0,0).</description></item>
+        /// </list>
         /// </summary>
         public static PfeRemoteProjectileView Create(
             ulong entityHash, byte kind, WeaponDefinition weapon, in SimProjectileState firstState)
@@ -83,7 +99,7 @@ namespace PFE.Net
             var view = go.AddComponent<PfeRemoteProjectileView>();
             view.EntityHash = entityHash;
             view.Bind(renderer, kind, weapon);
-            view.ApplyState(in firstState);
+            view.PlaceFromFirstSample(in firstState);
 
             go.SetActive(true);
             return view;
@@ -112,7 +128,8 @@ namespace PFE.Net
                 _loop = visual.loop;
                 _flightFrameCount = visual.flightFrameCount;
 
-                renderer.enabled = true;
+                // Enabled by PlaceFromFirstSample, never here: a sprite that is on screen before the
+                // transform is written is a round drawn at the world origin. See Create.
                 renderer.sprite = visual.FirstFrame;
                 renderer.color = visual.colorTint;
                 renderer.sortingOrder = visual.sortingOrder;
@@ -136,7 +153,7 @@ namespace PFE.Net
                 _loop = true;
                 _flightFrameCount = 0;
 
-                renderer.enabled = true;
+                // Same rule as the round arm: the renderer is switched on after the position exists.
                 renderer.sprite = visual.frames[0];
             }
         }
@@ -169,6 +186,33 @@ namespace PFE.Net
         public bool ApplyState(in SimProjectileState state)
         {
             if (!PfeRemoteProjectileRules.AcceptsSample(state.Sequence, _lastSequence)) return false;
+            ApplySample(in state);
+            return true;
+        }
+
+        /// <summary>
+        /// Adopt the record a view was created for: position, facing, impact latch, and — only now —
+        /// the renderer. Runs once, from <see cref="Create"/>, and deliberately does not consult
+        /// <see cref="PfeRemoteProjectileRules.AcceptsSample"/>: that gate exists to stop a *later*
+        /// sample from stepping a drawn round backwards, and a view that has never drawn anything has
+        /// no history to protect. Refusing the first sample used to leave the sprite enabled at the
+        /// origin for the record's whole life (see <see cref="Create"/>).
+        /// </summary>
+        private void PlaceFromFirstSample(in SimProjectileState state)
+        {
+            ApplySample(in state);
+
+            // Synchronously, not on the next Update: activation and the first Update are not
+            // guaranteed to be the same frame, and the difference is a frame of sprite at (0,0).
+            TickVisual(0f);
+
+            if (_renderer != null && _frames != null) _renderer.enabled = true;
+        }
+
+        /// <summary>The half of <see cref="ApplyState"/> that both entry points share: everything
+        /// after the ordering gate.</summary>
+        private void ApplySample(in SimProjectileState state)
+        {
             _lastSequence = state.Sequence;
 
             PushInterpTarget(state.Px, state.Py);
@@ -196,7 +240,6 @@ namespace PFE.Net
             }
 
             SampledStates++;
-            return true;
         }
 
         /// <summary>

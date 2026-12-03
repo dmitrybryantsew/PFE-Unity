@@ -188,9 +188,44 @@ namespace PFE.Entities.Units
         {
             ref SimUnitState sim = ref SimData;
 
+            // Identity and definition are re-asserted on the LIVE record for the same reason
+            // CaptureSimState re-asserts them on its copy — and this is the only per-tick writer, so
+            // it is the only place that can repair a record whose slot appeared late.
+            //
+            // AssignEntityId writes into whichever record is live at that instant: the private
+            // _localSim fallback when the unit does not yet know a world, the world slot when it
+            // does. Nothing used to carry that hash across when the slot arrived afterwards, so a
+            // unit could be correctly identified (HasEntityId true, `sync` and `noId` both healthy)
+            // while its world slot still read hash 0. Play-test #10 measured exactly that:
+            // `slots=16` — seven NPCs times controller-plus-motor slot, plus two players — beside
+            // `id=2`, i.e. nine unit records in the world and not one NPC among them carrying its
+            // identity. Writing it here makes the slot agree with the controller every tick, whatever
+            // the order was.
+            if (EntityId.IsValid)
+            {
+                sim.EntityHash = EntityId.Hash;
+            }
+
+            // Guarded exactly as ApplyUnitState guards it: Uninterned (0) means "this view has not
+            // been told its definition yet", not "the definition is 0". Writing it unconditionally
+            // would let a unit that received a good record from a peer — a client mirror, whose
+            // ApplyUnitState wrote the host's definition id — have it wiped back to 0 on the very
+            // next tick, which is the same class of two-answers-to-one-question bug the guard above
+            // exists to prevent.
+            if (DefinitionId != PFE.Sim.Content.ContentInternTable.Uninterned)
+            {
+                sim.DefinitionId = DefinitionId;
+            }
+
             Vector2 roomLocalPixels = WorldCoordinates.UnityToPixel(transform.localPosition);
             sim.Px = roomLocalPixels.x;
             sim.Py = roomLocalPixels.y;
+
+            // Visibility is a DECISION, not something a client can derive: a buried zombie hides its
+            // animator and nothing else in the record says so. Left unreplicated, a client's copy
+            // hides itself once, then the mirror stops its brain and nothing ever shows it again —
+            // the reported "the ghoul did not draw on the client but took damage and died".
+            sim.IsHidden = !_isVis;
 
             IUnitAvatarViewSource avatar = _avatarViewSource;
             if (avatar != null)
@@ -376,6 +411,13 @@ namespace PFE.Entities.Units
             ApplyUnitState(state);
 
             transform.localPosition = WorldCoordinates.PixelToUnity(new Vector2(state.Px, state.Py));
+
+            // Visibility comes from the host with everything else. A mirror's own brain is stopped,
+            // so whatever it decided about visibility before the first record is frozen — and a
+            // frozen "hidden" is an invisible enemy that can still be shot. Applied every record
+            // rather than on a transition: SetVisible is idempotent and the record is the only
+            // authority, so re-asserting cannot fight anything that still runs.
+            SetVisible(!state.IsHidden);
 
             if (state.FacingDirection != 0)
             {
@@ -1253,6 +1295,14 @@ namespace PFE.Entities.Units
             if (SimDriven)
             {
                 UnregisterSimDrive();
+            }
+            else
+            {
+                // A unit bound for records only (BindSimWorld) registered no drive, so there is
+                // nothing to unregister — but its world slot is still a resource the world must get
+                // back, and nothing else releases it. Without this, every NPC in every room leaks a
+                // slot for the process lifetime, and the projector's walk grows without bound.
+                ReleaseStealthSlot();
             }
         }
 
@@ -2298,6 +2348,66 @@ namespace PFE.Entities.Units
         /// <summary>The world this unit's stealth slot lives in — the same pushed seam the drive
         /// lanes travel on, so a unit and its state are always in the same place.</summary>
         private UnitWorld StealthWorld => _simLoop != null ? _simLoop.UnitWorld : null;
+
+        /// <summary>
+        /// Binds this unit's live record to the shared <see cref="UnitWorld"/> <b>without</b> turning
+        /// on the fixed-step drive — the storage half of <see cref="AttachSimulation"/>, separated
+        /// from the ticking half.
+        ///
+        /// <para><b>Why the two halves must be separable.</b> The snapshot projector reads unit
+        /// records out of the world's dense slot array, and <see cref="SimData"/> only lands in a
+        /// slot when this unit knows its loop. <see cref="AttachSimulation"/> was the only writer of
+        /// that field, and the map bridge calls it behind <c>SimTickUnits || UnitMotor</c> — both
+        /// default <b>false</b>. So on a default build every NPC kept its record in the private
+        /// <see cref="_localSim"/> fallback, the world held only the units attached unconditionally
+        /// (the local player and the peer body), and the projector reported exactly what play-test #9
+        /// showed: <c>live=7 sync=7 noId=0</c> — every unit identified and stamped — while
+        /// <c>id=2 unattr=1 projUnits=1</c>, i.e. two units in the world and one on the wire. The
+        /// other five were invisible to every peer for the whole session, with no counter saying so,
+        /// because nothing was ever skipped: they simply were not in the array.</para>
+        ///
+        /// <para><b>Why binding is not the same as driving.</b> This method never touches
+        /// <see cref="_simAttached"/> or <see cref="_simClock"/> and never registers a drive, so
+        /// <see cref="SimDriven"/> stays false and the unit keeps stepping on the legacy
+        /// <c>FixedUpdate</c> path. Only the storage moves. Enabling the drive from here would change
+        /// every unit's cadence from Unity's 50 Hz to the sim's 30 Hz, which is exactly the A/B the
+        /// <c>SimTickUnits</c> flag exists to gate — a projection fix must not silently become a
+        /// gameplay change.</para>
+        ///
+        /// <para><b>The fallback record is copied in, not dropped.</b> A retroactive bind (a room
+        /// built before the loop was handed over) already stamped identity and definition into
+        /// <see cref="_localSim"/>; switching the accessor to a fresh slot without copying would
+        /// discard them and turn a correctly identified unit back into a hash-0 one.</para>
+        /// </summary>
+        public void BindSimWorld(PFE.Core.SimLoop loop)
+        {
+            if (loop == null)
+            {
+                return;
+            }
+
+            UnitWorld world = loop.UnitWorld;
+            if (world == null)
+            {
+                return;
+            }
+
+            if (_simLoop == null)
+            {
+                _simLoop = loop;
+            }
+
+            if (_stealthHandle.IsValid)
+            {
+                return;
+            }
+
+            _stealthHandle = world.Acquire();
+            if (_stealthHandle.IsValid)
+            {
+                world.AccessUnit(_stealthHandle) = _localSim;
+            }
+        }
 
         /// <summary>Idempotent acquire of the stealth slot. Called from drive registration so the
         /// slot exists before the first tick, and defensively from the data accessor so a unit

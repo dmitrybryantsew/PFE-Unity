@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using PFE.Core;
+using PFE.Core.Scripting;
 using PFE.Data.Definitions;
 using PFE.Sim.State;
 using UnityEngine;
@@ -35,6 +36,26 @@ namespace PFE.Net
             new Dictionary<ulong, PfeRemoteProjectileView>(64);
         private readonly HashSet<ulong> _seen = new HashSet<ulong>(64);
         private readonly List<ulong> _sweep = new List<ulong>(64);
+        private readonly Dictionary<ulong, int> _misses = new Dictionary<ulong, int>(64);
+
+        /// <summary>
+        /// How many consecutive snapshots a view may be absent before the sweep destroys it.
+        ///
+        /// <para><b>Why absence from ONE snapshot is not death.</b> The projector emits the full live
+        /// set every tick <i>for the room it attributes projectiles to</i> — one room, chosen by
+        /// <c>ownsProjectiles</c>. Every other room's array is length zero, and a length-zero array is
+        /// also what "the host has no rounds in flight" looks like, because the wire writes
+        /// <c>items?.Length ?? 0</c> and cannot tell null from empty. So a client following a room the
+        /// host did not attribute this tick receives an empty array that means "no information", and a
+        /// sweep on that reading destroys every live view at once.</para>
+        ///
+        /// <para>Play-test #11 measured exactly that shape: <c>spawned=797 destroyed=797 live=0</c>
+        /// while the host was still firing — the newest forensic events were <c>ProjectileSpawned</c>
+        /// at 790-792s. Each view averaged 1.85 updates before dying, which is not a round's flight.
+        /// A budget of three misses costs at most ~200 ms of latency at the observed snapshot rate and
+        /// removes the whole class of "one ambiguous snapshot kills the fight".</para>
+        /// </summary>
+        public const int MissesBeforeDestroy = 3;
 
         /// <summary>How many views the reconciler created.</summary>
         public int Spawned { get; private set; }
@@ -45,8 +66,15 @@ namespace PFE.Net
         /// <summary>How many samples were refused as not newer — out-of-order unreliable delivery.</summary>
         public int RejectedStale { get; private set; }
 
-        /// <summary>How many views the sweep destroyed because the host dropped the record.</summary>
+        /// <summary>How many views the sweep destroyed, having been absent for the whole budget.</summary>
         public int Destroyed { get; private set; }
+
+        /// <summary>
+        /// How many (view, snapshot) pairs survived a miss. The control for <see cref="Destroyed"/>:
+        /// if this stays 0 while views die, the sweep is not what kills them and the grace budget is
+        /// not the fix — which is exactly the reading the 797/797 dump could not give.
+        /// </summary>
+        public int GraceHeld { get; private set; }
 
         /// <summary>How many records were skipped because their delta named another room.</summary>
         public int SkippedForeignRoom { get; private set; }
@@ -89,6 +117,25 @@ namespace PFE.Net
             Sweep();
         }
 
+        /// <summary>
+        /// Called with the launcher hash of every round this display sees for the FIRST time. A
+        /// client's copy of the host's body has no command channel — snapshots travel host → client
+        /// only — so a round appearing is the only evidence on that machine that the gun fired, and
+        /// <c>SimProjectileState.LauncherHash</c> is the field that says which gun.
+        ///
+        /// <para>Deliberately a callback and not a body reference: this class knows nothing about
+        /// bodies, and the session is the only place that holds both. A delegate keeps it that way.</para>
+        /// </summary>
+        public System.Action<ulong> RoundSpawned;
+
+        /// <summary>Rounds this display saw for the first time and reported through
+        /// <see cref="RoundSpawned"/>.</summary>
+        public int RoundSpawnedNotified { get; private set; }
+
+        /// <summary>New rounds whose launcher hash was zero — a round nobody owns, which cannot be
+        /// routed to a gun and is exactly what a missing damage context looks like.</summary>
+        public int RoundSpawnedAnonymous { get; private set; }
+
         /// <summary>Destroy every view. A client whose host vanished keeps no floating rounds, and a
         /// session teardown leaves nothing behind.</summary>
         public void Clear()
@@ -99,6 +146,7 @@ namespace PFE.Net
             }
             _live.Clear();
             _seen.Clear();
+            _misses.Clear();
         }
 
         private void ApplyOne(in SimProjectileState state)
@@ -106,6 +154,7 @@ namespace PFE.Net
             if (!PfeRemoteProjectileRules.IsDisplayableRecord(in state))
             {
                 SkippedUndisplayable++;
+                NetForensics.Bump(NetForensicsLink.ProjectileSkipped);
                 return;
             }
 
@@ -114,8 +163,15 @@ namespace PFE.Net
             PfeRemoteProjectileView view;
             if (_live.TryGetValue(state.EntityHash, out view))
             {
-                if (view.ApplyState(in state)) Updated++;
-                else RejectedStale++;
+                if (view.ApplyState(in state))
+                {
+                    Updated++;
+                    NetForensics.Bump(NetForensicsLink.ProjectileAccepted);
+                }
+                else
+                {
+                    RejectedStale++;
+                }
                 return;
             }
 
@@ -128,6 +184,26 @@ namespace PFE.Net
             view = PfeRemoteProjectileView.Create(state.EntityHash, state.Kind, weapon, in state);
             _live.Add(state.EntityHash, view);
             Spawned++;
+
+            // A round this machine has never seen is the only fire signal a client gets. Reported
+            // before the ring event so a session that routes it to a gun does so on the same tick the
+            // view exists; a zero launcher is counted rather than silently dropped, because a round
+            // with no owner is the signature of a missing damage context on the producer.
+            if (state.LauncherHash != 0UL)
+            {
+                RoundSpawnedNotified++;
+                RoundSpawned?.Invoke(state.LauncherHash);
+            }
+            else
+            {
+                RoundSpawnedAnonymous++;
+            }
+
+            // A ring event per view, not per record: a firefight creates a handful of views and
+            // updates them many times a second. `weapon == null` here is the art-less case — the
+            // view exists and tracks, and draws nothing.
+            NetForensics.Mark(NetForensicsLink.ProjectileSpawned, Time.unscaledTime, state.EntityHash,
+                0UL, state.Kind, weapon == null ? "no definition (draws nothing)" : weapon.weaponId);
         }
 
         private void Sweep()
@@ -137,7 +213,28 @@ namespace PFE.Net
             _sweep.Clear();
             foreach (KeyValuePair<ulong, PfeRemoteProjectileView> entry in _live)
             {
-                if (!_seen.Contains(entry.Key)) _sweep.Add(entry.Key);
+                if (_seen.Contains(entry.Key))
+                {
+                    // Seen this snapshot: the record is live, and any earlier miss streak is over.
+                    if (_misses.Count > 0) _misses.Remove(entry.Key);
+                    continue;
+                }
+
+                int misses;
+                _misses.TryGetValue(entry.Key, out misses);
+                misses++;
+
+                if (misses < MissesBeforeDestroy)
+                {
+                    // Absent, but not long enough to call it dead. See MissesBeforeDestroy: one
+                    // ambiguous snapshot (a room the host did not attribute this tick) must not
+                    // destroy a round that is still in flight.
+                    _misses[entry.Key] = misses;
+                    GraceHeld++;
+                    continue;
+                }
+
+                _sweep.Add(entry.Key);
             }
 
             for (int i = 0; i < _sweep.Count; i++)
@@ -145,6 +242,7 @@ namespace PFE.Net
                 PfeRemoteProjectileView view;
                 if (!_live.TryGetValue(_sweep[i], out view)) continue;
                 _live.Remove(_sweep[i]);
+                _misses.Remove(_sweep[i]);
                 if (view != null) view.DestroyView();
                 Destroyed++;
             }

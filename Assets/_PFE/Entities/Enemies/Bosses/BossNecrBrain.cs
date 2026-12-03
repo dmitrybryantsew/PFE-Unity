@@ -755,6 +755,17 @@ namespace PFE.Entities.Enemies.Bosses
         /// </summary>
         void SetVisualVisible(bool visible)
         {
+            // Through the CONTROLLER, not straight to the animator: `superInvis` has to reach the
+            // wire, and the capture path reads exactly one flag — `UnitController.IsVisible`. Writing
+            // the animator directly left `_isVis` true, so the boss's record said "visible" while the
+            // host was hiding it and every client drew a boss its own machine had made invisible.
+            // The animator remains the fallback for a brain built without a controller.
+            if (_controller != null)
+            {
+                _controller.SetVisible(visible);
+                return;
+            }
+
             if (_animator != null)
             {
                 _animator.SetVisible(visible);
@@ -956,7 +967,18 @@ namespace PFE.Entities.Enemies.Bosses
 
             // `gg.loc == loc`. The circle's position is room-local, so measuring it against a player
             // standing in a different room would compare two unrelated origins — and could "hit".
-            if (player.Room != _controller.Room) return;
+            //
+            // **Refuse only when the player names a DIFFERENT room, not when it names none.** The
+            // player is a scene object, so nothing in the spawn chain hands it a tile query, and
+            // `UnitController.Room` is `_tileQuery?.Room` — i.e. `null` in every ordinary session
+            // (`SetTileQuery` reaches the player only from `PlayerRigBuilder`, which the debug overlay
+            // alone calls, and from `PfeReplicationSession`). Comparing `null != room` therefore
+            // refused *every* curse: the circle appeared and did nothing, which is indistinguishable
+            // from "the curses are broken". The guard exists for the cross-room case; a player with no
+            // room of its own cannot be in one, and the circle was laid down in this room's own pixel
+            // space, so the 100 px radius is already a same-room statement.
+            RoomInstance playerRoom = player.Room;
+            if (playerRoom != null && playerRoom != _controller.Room) return;
 
             float scY;
             Vector2 playerAs3 = As3Position(player, out scY);

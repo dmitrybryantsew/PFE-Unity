@@ -171,6 +171,25 @@ namespace PFE.Sim.State
         [SimReconcile(SimReconcileRule.Snap)]
         public bool AmbushArmed;
 
+        /// <summary>
+        /// The unit's sprite is deliberately hidden by its own script — a buried zombie
+        /// (<c>ZombieBrain.UpdateAnimation</c>, AS3 <c>aiState == 5</c>) or an authored hide.
+        ///
+        /// <para><b>Why this had to reach the wire.</b> Visibility was a purely LOCAL decision on
+        /// every machine, and on a client that is a one-way trap: the client's copy runs its own
+        /// brain until the first record arrives, a buried zombie hides its animator, and from then on
+        /// the brain's decision half is stopped — so nothing ever un-hides it. The result is a unit
+        /// that is present, shootable and invisible, which is exactly the reported "the ghoul did not
+        /// draw on the client but took damage and died".</para>
+        ///
+        /// <para><b>Why the field is <c>IsHidden</c> and not <c>IsVisible</c>.</b> A zeroed record
+        /// must mean VISIBLE. Every path that builds a record without stamping this one would
+        /// otherwise hide a unit, and an invisible enemy is a far worse failure than a visible one —
+        /// so the encoding fails open.</para>
+        /// </summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public bool IsHidden;
+
         // ── Avatar view state (animation / aim / weapon; separated from motion per F-12) ──
         /// <summary>The body animation state as a compiled-in id from the view-layer
         /// <c>RemoteAnimStateIds</c> table (the <c>CharacterAnimationDriver</c> state-name vocabulary).
@@ -263,9 +282,13 @@ namespace PFE.Sim.State
         private const byte FlagIsDown = 1 << 4;
         /// <summary>Flags-byte bit for <see cref="IsDissolving"/> — bit 5.</summary>
         private const byte FlagIsDissolving = 1 << 5;
-        /// <summary>Flags-byte bit for <see cref="AmbushArmed"/> — bit 6. Bit 7 is reserved and
-        /// written 0, so a v10 reader can tell a flag byte with future bits from a corrupt one.</summary>
+        /// <summary>Flags-byte bit for <see cref="AmbushArmed"/> — bit 6.</summary>
         private const byte FlagAmbushArmed = 1 << 6;
+        /// <summary>Flags-byte bit for <see cref="IsHidden"/> — bit 7, the last free bit in the v10
+        /// flag byte. It was reserved-and-written-0 so a reader could tell a flag byte with future
+        /// bits from a corrupt one; this is that future bit, so every bit of the byte is now
+        /// defined and the "future bits" test no longer exists.</summary>
+        private const byte FlagIsHidden = 1 << 7;
 
         /// <summary><see cref="DissolveProgress"/> wire scale: the 0..1 contract maps onto 0..255.</summary>
         private const float DissolveWireScale = 255f;
@@ -345,6 +368,7 @@ namespace PFE.Sim.State
             state.IsDown = (flags & FlagIsDown) != 0;
             state.IsDissolving = (flags & FlagIsDissolving) != 0;
             state.AmbushArmed = (flags & FlagAmbushArmed) != 0;
+            state.IsHidden = (flags & FlagIsHidden) != 0;
             return state;
         }
 
@@ -358,6 +382,7 @@ namespace PFE.Sim.State
             if (IsDown) flags |= FlagIsDown;
             if (IsDissolving) flags |= FlagIsDissolving;
             if (AmbushArmed) flags |= FlagAmbushArmed;
+            if (IsHidden) flags |= FlagIsHidden;
             return flags;
         }
 
@@ -402,6 +427,7 @@ namespace PFE.Sim.State
                 && Faction == other.Faction
                 && Digger == other.Digger
                 && AmbushArmed == other.AmbushArmed
+                && IsHidden == other.IsHidden
                 && PoseId == other.PoseId
                 && PoseFrame == other.PoseFrame
                 && PoseSequence == other.PoseSequence
@@ -441,6 +467,7 @@ namespace PFE.Sim.State
                 hash = (hash * 397) ^ Faction;
                 hash = (hash * 397) ^ Digger;
                 hash = (hash * 397) ^ AmbushArmed.GetHashCode();
+                hash = (hash * 397) ^ IsHidden.GetHashCode();
                 hash = (hash * 397) ^ PoseId.GetHashCode();
                 hash = (hash * 397) ^ PoseFrame.GetHashCode();
                 hash = (hash * 397) ^ (int)PoseSequence;

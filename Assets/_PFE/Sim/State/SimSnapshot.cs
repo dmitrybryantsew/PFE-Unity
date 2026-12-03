@@ -232,6 +232,11 @@ namespace PFE.Sim.State
             hash = Mix(hash, prime, unchecked((ulong)u.Faction));
             hash = Mix(hash, prime, unchecked((ulong)u.Digger));
             hash = Mix(hash, prime, u.AmbushArmed);
+            // Visibility belongs in the hash for the same reason every other field does: this is the
+            // change detector, and a unit that ONLY became hidden would otherwise hash identically to
+            // the previous snapshot. A buried zombie that un-buries without moving is exactly that
+            // case, and the client would never be told.
+            hash = Mix(hash, prime, u.IsHidden);
             hash = Mix(hash, prime, u.PoseId);
             hash = Mix(hash, prime, u.PoseFrame);
             hash = Mix(hash, prime, u.PoseSequence);

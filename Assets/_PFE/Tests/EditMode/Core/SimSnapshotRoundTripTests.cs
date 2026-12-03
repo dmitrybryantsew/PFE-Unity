@@ -59,6 +59,10 @@ namespace PFE.Tests.EditMode.Core
                                 Health = 87.5f, MaxHealth = 100f, HasRuntimeHealth = true,
                                 IsDead = false, IsDown = false, IsDissolving = false, DissolveProgress = 0f,
                                 Faction = 100, Digger = 0, AmbushArmed = false,
+                                // The last free bit of the v10 flags byte. Set here, not left false,
+                                // because a codec that writes the bit but forgets to read it — or
+                                // the reverse — passes a round-trip of `false` perfectly.
+                                IsHidden = true,
                                 PoseId = 3, PoseFrame = 12, PoseSequence = 9,
                                 // v8 avatar extras: non-default weapon + aim so a codec that skips
                                 // the trailing fields cannot pass the round-trip silently.
@@ -239,6 +243,7 @@ namespace PFE.Tests.EditMode.Core
             Assert.AreEqual(expected.Faction, actual.Faction);
             Assert.AreEqual(expected.Digger, actual.Digger);
             Assert.AreEqual(expected.AmbushArmed, actual.AmbushArmed);
+            Assert.AreEqual(expected.IsHidden, actual.IsHidden);
             Assert.AreEqual(expected.PoseId, actual.PoseId);
             Assert.AreEqual(expected.PoseFrame, actual.PoseFrame);
             Assert.AreEqual(expected.PoseSequence, actual.PoseSequence);
