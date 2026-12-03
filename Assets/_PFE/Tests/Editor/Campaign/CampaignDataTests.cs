@@ -380,6 +380,40 @@ namespace PFE.Tests.Editor.Campaign
         }
 
         /// <summary>
+        /// A biome's LOOK is the authored <c>random_&lt;biome&gt;</c> land, not a table of its own — see
+        /// <see cref="CampaignCatalog.GetBiomeLand"/>. This pins both halves of that contract: a biome
+        /// with a land resolves it and the land carries the fon, and a biome with no land resolves to
+        /// null so a caller keeps what it had instead of throwing on a biome nobody authored yet.
+        /// </summary>
+        [Test]
+        public void CampaignCatalog_ResolvesABiomeLookFromItsRandomLand()
+        {
+            const string xml = @"
+<game>
+    <land id='random_mane' tip='rnd' rnd='1' biom='3' file='rooms_mane' mx='5' my='5'>
+        <options backwall='tWindows' fon='fonRuins' music='music_mane_1'/>
+    </land>
+    <land id='random_plant' tip='rnd' rnd='1' biom='0' file='rooms_plant' mx='5' my='5'>
+        <options backwall='tBackWall' fon='fonDarkClouds' music='music_plant_1'/>
+    </land>
+</game>";
+
+            var catalog = ScriptableObject.CreateInstance<CampaignCatalog>();
+            catalog.SetEntries(CampaignDataParser.ParseLands(xml), new List<QuestDefinition>());
+
+            LandDefinition mane = catalog.GetBiomeLand("mane");
+            Assert.IsNotNull(mane, "A biome with a random_* land must resolve that land.");
+            Assert.AreEqual("random_mane", mane.landId);
+            Assert.AreEqual("fonRuins", mane.backdropId,
+                "The biome's fon is the land's backdropId — this is the id a mod land draws behind its rooms.");
+            Assert.AreEqual("tWindows", mane.backwallTexture);
+
+            Assert.IsNull(catalog.GetBiomeLand("canter_nobody_authored"),
+                "A biome with no land must resolve to null, not throw.");
+            Assert.IsNull(catalog.GetBiomeLand(null));
+        }
+
+        /// <summary>
         /// Reads the oracle's <c>GameData.as</c> if any known copy is on this machine, else null.
         ///
         /// <para>Split out of the two tests that need it so both probe the same list: a second, drifting

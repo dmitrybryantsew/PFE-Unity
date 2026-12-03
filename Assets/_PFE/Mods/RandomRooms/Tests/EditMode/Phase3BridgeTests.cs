@@ -70,17 +70,49 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
 
             Assert.That(result.Success, Is.True);
             Assert.That(result.BoundsMax, Is.EqualTo(new Vector3Int(5, 5, 1)));
-            Assert.That(result.StartRoomPosition, Is.EqualTo(Vector3Int.zero));
             Assert.That(result.Rooms.Count, Is.EqualTo(25), "5x5 map must contain exactly 25 room blueprints");
 
+            // The arrival and exit cells are decided by the land's orientation, not by a corner:
+            // a Down land (plant/stable/sewer) enters top-left, an Up land (mane) enters bottom-left
+            // — `random_mane` itself enters at {0,4} of a 5x5 grid.
+            RRVerticalAxis axis = RROrientation.ForBiome(biome);
+            int entryRow = axis == RRVerticalAxis.Up ? 4 : 0;
+            int exitRow = axis == RRVerticalAxis.Up ? 0 : 4;
+            var entryCell = new Vector3Int(0, entryRow, 0);
+            var exitCell = new Vector3Int(4, exitRow, 0);
+
+            Assert.That(result.StartRoomPosition, Is.EqualTo(entryCell));
+            Assert.That(provider.StartRoomPosition, Is.EqualTo(entryCell));
+
             var byPos = new Dictionary<Vector3Int, ProceduralRoomBlueprint>();
+            int landWidth = -1;
+            int landHeight = -1;
             foreach (ProceduralRoomBlueprint bp in result.Rooms)
             {
                 Assert.That(byPos.ContainsKey(bp.Position), Is.False, $"Duplicate room at {bp.Position}");
                 byPos[bp.Position] = bp;
 
                 Assert.That(bp.DoorPorts, Has.Length.EqualTo(22));
-                Assert.That(bp.TileDataString.Split('\n').Length, Is.EqualTo(25));
+
+                // The canvas is rolled from the land seed (RoomSizeMode "random"), so a literal 48x25
+                // is only true for some seeds — this assertion used to pin 25 rows and was simply red
+                // for the seeds whose roll is taller. What actually has to hold is that the tile grid
+                // matches the canvas the room declares, and that every room in one land shares it
+                // (the host's door slots are anchored to each room's own walls).
+                Assert.That(bp.TileDataString.Split('\n').Length, Is.EqualTo(bp.Height),
+                    $"room {bp.Position}: tile rows must match the declared canvas height");
+
+                if (landWidth < 0)
+                {
+                    landWidth = bp.Width;
+                    landHeight = bp.Height;
+                }
+                else
+                {
+                    Assert.That(bp.Width, Is.EqualTo(landWidth), $"room {bp.Position}: one canvas per land");
+                    Assert.That(bp.Height, Is.EqualTo(landHeight), $"room {bp.Position}: one canvas per land");
+                }
+
                 Assert.That(bp.Environment.BorderType, Is.EqualTo(0));
             }
 
@@ -92,15 +124,20 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
                 }
             }
 
-            Assert.That(byPos[Vector3Int.zero].RoomId, Is.EqualTo("rr_begin"));
-            Assert.That(byPos[Vector3Int.zero].Archetype, Is.EqualTo("beg0"));
-            Assert.That(byPos[new Vector3Int(4, 4, 0)].RoomId, Is.EqualTo("rr_exit"));
-            Assert.That(byPos[new Vector3Int(4, 4, 0)].Archetype, Is.EqualTo("end"));
+            Assert.That(byPos[entryCell].RoomId, Is.EqualTo("rr_begin"));
+            Assert.That(byPos[entryCell].Archetype, Is.EqualTo("beg0"));
+            Assert.That(byPos[exitCell].RoomId, Is.EqualTo("rr_exit"));
+            Assert.That(byPos[exitCell].Archetype, Is.EqualTo("end"));
 
             // Adjacent port declarations agree: wherever the link rule (min quality >= 2) fires,
             // both sides declare the same quality — the blueprint-level mirror of the old
             // "every active door points back symmetrically" assertion.
-            int linkedEdges = 0;
+            //
+            // The vertical count is tracked separately and must be non-zero. A land whose depth axis
+            // is mapped onto the wrong walls still produces plenty of horizontal links, so the old
+            // single counter would have passed with a mane climb that was walled off vertically.
+            int horizontalLinks = 0;
+            int verticalLinks = 0;
             for (int x = 0; x < 5; x++)
             {
                 for (int y = 0; y < 5; y++)
@@ -108,16 +145,18 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
                     ProceduralRoomBlueprint current = byPos[new Vector3Int(x, y, 0)];
                     if (x < 4)
                     {
-                        linkedEdges += CountSymmetricLinks(current, byPos[new Vector3Int(x + 1, y, 0)], 0, 5);
+                        horizontalLinks += CountSymmetricLinks(current, byPos[new Vector3Int(x + 1, y, 0)], 0, 5);
                     }
                     if (y < 4)
                     {
-                        linkedEdges += CountSymmetricLinks(current, byPos[new Vector3Int(x, y + 1, 0)], 6, 10);
+                        verticalLinks += CountSymmetricLinks(current, byPos[new Vector3Int(x, y + 1, 0)], 6, 10);
                     }
                 }
             }
 
-            Assert.That(linkedEdges, Is.GreaterThan(0), "5x5 map must have connected doors between rooms");
+            Assert.That(horizontalLinks, Is.GreaterThan(0), "5x5 map must have connected doors between rooms");
+            Assert.That(verticalLinks, Is.GreaterThan(0),
+                $"A {biome} land must connect vertically as well — its depth axis runs through rows");
         }
 
         [Test]

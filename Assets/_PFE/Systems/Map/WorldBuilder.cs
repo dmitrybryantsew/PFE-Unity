@@ -929,6 +929,60 @@ namespace PFE.Systems.Map
         }
 
         /// <summary>
+        /// AS3 <c>Land</c>'s constructor preamble for a land whose rooms are built <b>outside</b> this
+        /// builder — a procedural mod land, whose blueprints come from an
+        /// <c>IProceduralLandProvider</c> and are materialised by <c>ProceduralLandBuilder</c>.
+        ///
+        /// <para><b>Why this has to exist.</b> <see cref="BuildLand"/> is the port's <c>Land</c>
+        /// constructor, and everything before its first room is land-scoped, not path-scoped: the
+        /// difficulty context (<c>landDifLevel</c>, biome, config), the per-land RNG stream, the loot
+        /// stream, and the loot statics. A mod land skipped all of it, so its rooms were generated
+        /// against whatever the <i>previous</i> land had left on the shared
+        /// <see cref="RoomGenerator"/> singleton — or against <see cref="LocationBuildContext.None"/>
+        /// on a fresh boot. Concretely: every enemy in a RandomRooms Mane land spawned at level 0 with
+        /// the wrong <c>tipEnemy</c> family, and the same land produced different enemies depending on
+        /// which land the player had come from.</para>
+        ///
+        /// <para><b>Why not just call <see cref="BuildLand"/>.</b> It requires a template list and a
+        /// layout plan, and a mod land has neither — it supplies finished blueprints. This is the part
+        /// of that method that does not depend on where the rooms come from, factored out so the two
+        /// paths cannot drift: a change to the land preamble lands in both.</para>
+        /// </summary>
+        /// <param name="land">
+        /// The land whose row supplies the land-scoped facts — for a mod land, the authored
+        /// <c>random_&lt;biome&gt;</c> land the caller resolved as this land's look. <c>null</c> is the
+        /// documented degraded case: <see cref="LocationBuildContext.None"/>, exactly as an
+        /// unresolvable land gets on the authored path.
+        /// </param>
+        /// <param name="landId">The id to key this land's stream with. Not necessarily
+        /// <paramref name="land"/>'s: a mod land has its own id and borrows only the row.</param>
+        /// <param name="landStage">AS3 <c>LandAct.landStage</c> — runtime state, never land data.</param>
+        /// <param name="runDifficulty">AS3 <c>param3</c>; see <see cref="BuildLand"/>.</param>
+        /// <returns>The context the rooms must be generated with.</returns>
+        public LocationBuildContext BeginExternalLand(
+            LandDefinition land, string landId, int landStage, int runDifficulty)
+        {
+            // Loot statics are published even for a null land — they depend on the run, not on the
+            // row, and leaving the previous land's stage behind would gate this land's loot on a
+            // stage it does not have. See EnterLand.
+            LocationBuildContext context = EnterLand(land, runDifficulty);
+
+            this.landStage = landStage;
+
+            // One stream per land, derived from the world seed (WorldBuilder.BuildLand's remarks):
+            // the injected cursor is shared by every land in the process, which is exactly why the
+            // same land used to produce different enemies depending on what had been built before it.
+            _rng = PFE.Core.Rng.WorldRng.ForLand(_worldSeed, landId, landStage);
+            roomGenerator.ConfigureLandStream(_rng);
+            LootRuntime.LandRng = _rng;
+
+            // Before any room is generated: `Location.biom`, `locDifLevel` and `tipEnemy` are read
+            // when the room is constructed, not when it is populated.
+            roomGenerator.ConfigureLocation(context);
+            return context;
+        }
+
+        /// <summary>
         /// Build a land from its definition, taking the procedural or the authored path the way AS3 does
         /// (<c>Land.as:118</c>: the <c>rnd</c> attribute selects <c>buildRandomLand</c>, else
         /// <c>buildSpecifLand</c>).

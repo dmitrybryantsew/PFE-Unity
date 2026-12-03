@@ -69,7 +69,15 @@ namespace PFE.Mods.RandomRooms.Unity
                 case "next":
                 {
                     if (context == null) return "Error: no active game context.";
-                    var exitPos = new Vector3Int(context.BoundsMax.x - 1, context.BoundsMax.y - 1, 0);
+
+                    // Ask the provider rather than assuming the far corner: on an Up land (Mane) the
+                    // exit is the TOP row, and once the land has grown the bottom-right corner is an
+                    // ordinary growth room. Only trust it for a land the provider actually built —
+                    // otherwise fall back to the live bounds.
+                    Vector3Int exitPos = _provider != null && _provider.HandlesLand(context.CurrentLandId)
+                        ? _provider.ExitRoomPosition
+                        : new Vector3Int(context.BoundsMax.x - 1, context.BoundsMax.y - 1, 0);
+
                     return context.RequestTeleportToRoom(exitPos)
                         ? $"Advanced to exit room at {exitPos}."
                         : $"Exit room at {exitPos} not found.";

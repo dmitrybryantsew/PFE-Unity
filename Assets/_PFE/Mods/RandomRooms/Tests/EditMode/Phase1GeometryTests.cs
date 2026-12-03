@@ -114,6 +114,59 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
             }
         }
 
+        /// <summary>
+        /// A mane room must leave most of its cells BARE.
+        ///
+        /// <para><c>Open()</c> writes <c>"_" + bg</c> for every interior cell, so a biome whose
+        /// <c>Background()</c> returns a material for every role paints an opaque panel over the whole
+        /// room. That is fatal for mane specifically: its backwall is <c>tWindows</c>, a concrete wall
+        /// whose window panes are <b>alpha holes</b> (measured: 4.4 % of the texture's pixels fully
+        /// transparent, 23 % partial) and the land's <c>fon</c> — the ruined skyline — is what shows
+        /// through them. Covering every cell is exactly what "mane is fully covered by tiles" was: the
+        /// windows, and the city behind them, disappeared.</para>
+        ///
+        /// <para>The bound is deliberately loose. It is not "31 %", the median back-material share of the
+        /// 59 authored <c>rooms_mane</c> templates; it is "not all of them", which is the property that
+        /// fails silently and reads as an art choice. A tighter number would fail on a seed that
+        /// legitimately fills a small room.</para>
+        /// </summary>
+        [Test]
+        public void ManeRooms_LeaveBareCells_SoTheBackwallWindowsStayVisible()
+        {
+            for (int roomIdx = 0; roomIdx < 16; roomIdx++)
+            {
+                uint roomSeed = (uint)(200000 + roomIdx * 37 + 1);
+                RRArchitecture arch = GenerateRoomWithRetry("mane", roomSeed);
+
+                int bare = 0, backed = 0;
+                for (int y = 0; y < arch.H; y++)
+                {
+                    for (int x = 0; x < arch.W; x++)
+                    {
+                        string cell = arch.grid[y, x];
+                        if (string.IsNullOrEmpty(cell)) continue;
+
+                        if (cell == "_")
+                        {
+                            bare++;
+                        }
+                        else if (cell.Length >= 2 && cell[0] == '_' && char.IsUpper(cell[1]))
+                        {
+                            // "_" + a back-material id. A platform's "_-" is not a back material.
+                            backed++;
+                        }
+                    }
+                }
+
+                Assert.Greater(bare, 0,
+                    $"mane seed {roomSeed}: every open cell carries a back material, so the room's " +
+                    "window wall is fully covered and the land's fon cannot show through it.");
+                Assert.Greater(bare, backed,
+                    $"mane seed {roomSeed}: {backed} backed cells against {bare} bare ones. A mane room " +
+                    "should be mostly bare — the authored rooms leave 69 % of their cells bare (median).");
+            }
+        }
+
         private RRArchitecture GenerateRoomWithRetry(string biome, uint roomSeed)
         {
             var seed = new RRSeed(roomSeed);

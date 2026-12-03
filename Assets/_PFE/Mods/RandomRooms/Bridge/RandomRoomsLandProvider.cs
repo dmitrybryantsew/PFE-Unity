@@ -177,6 +177,15 @@ namespace PFE.Mods.RandomRooms.Unity
         private int _currentRoomWidth = RRSynth.GRID_W;
         private int _currentRoomHeight = RRSynth.GRID_H;
 
+        /// <summary>
+        /// Which way this land's depth runs across its rows. Set once per build from the biome — see
+        /// <see cref="RROrientation"/> for why a biome owns this and what the two families are.
+        /// </summary>
+        private RRVerticalAxis _currentAxis = RRVerticalAxis.Down;
+
+        private Vector3Int _startLandPos;
+        private Vector3Int _exitLandPos;
+
         public RandomRoomsLandProvider(IModSettings settings = null)
         {
             _settings = settings;
@@ -184,6 +193,24 @@ namespace PFE.Mods.RandomRooms.Unity
 
         public uint CurrentSeed => _currentSeed;
         public string CurrentBiome => _currentBiome;
+
+        /// <summary>Which way the live land's depth runs across its rows.</summary>
+        public RRVerticalAxis CurrentAxis => _currentAxis;
+
+        /// <summary>
+        /// The cell the player arrives in. Placed by depth, not by corner, so a Mane land arrives at
+        /// the bottom of the grid exactly as the authored <c>random_mane</c> does
+        /// (<c>entryCoordinates {x:0, y:4}</c>).
+        /// </summary>
+        public Vector3Int StartRoomPosition => _startLandPos;
+
+        /// <summary>
+        /// The cell that carries the way out — the far end of the depth axis, i.e. the last row the
+        /// initial land was built with. It deliberately does <b>not</b> follow growth: growth triggers
+        /// one row before the frontier, so the exit always stays reachable one row behind it, and
+        /// moving it would mean renaming and rebuilding a room the player may already have seen.
+        /// </summary>
+        public Vector3Int ExitRoomPosition => _exitLandPos;
 
         /// <summary>The canvas the live land's rooms are built at, in tiles.</summary>
         public int CurrentRoomWidth => _currentRoomWidth;
@@ -250,6 +277,7 @@ namespace PFE.Mods.RandomRooms.Unity
             _currentSerial = 0;
             _currentRoomWidth = RRSynth.GRID_W;
             _currentRoomHeight = RRSynth.GRID_H;
+            _currentAxis = RROrientation.ForBiome(_currentBiome);
 
             Vector3Int minBounds = descriptor.InitialBoundsMin;
             Vector3Int maxBounds = descriptor.InitialBoundsMax;
@@ -311,7 +339,9 @@ namespace PFE.Mods.RandomRooms.Unity
                 LandId = landId,
                 BoundsMin = minBounds,
                 BoundsMax = maxBounds,
-                StartRoomPosition = Vector3Int.zero
+                // The arrival cell is a property of the land's orientation, not the origin: depth 0 is
+                // the top row for a Down land and the bottom row for an Up one.
+                StartRoomPosition = LandPosition(0, 0, minBounds, maxBounds)
             };
 
             try
@@ -364,6 +394,16 @@ namespace PFE.Mods.RandomRooms.Unity
                 "deliberate stress setting; lower Room width/height for normal play.");
         }
 
+        /// <summary>
+        /// Fill the land's grid, walking <b>depth</b> space and placing each cell on a land row.
+        ///
+        /// <para>Depth 0 is the arrival cell and depth grows away from it, so the archetypes that are
+        /// tied to the shape of the land — <c>beg0</c> at the start, <c>end</c> at the far end — are
+        /// picked by depth and then mapped, rather than being pinned to the <c>(0,0)</c> and
+        /// <c>(max-1,max-1)</c> corners. On a Down land the mapping is the identity, so this is the
+        /// same grid as before; on an Up land it is the vertical mirror the authored Mane land
+        /// describes: begin at the bottom, exit at the top.</para>
+        /// </summary>
         private void BuildRooms(
             ProceduralLandBuildResult result,
             Vector3Int minBounds,
@@ -371,46 +411,67 @@ namespace PFE.Mods.RandomRooms.Unity
             string landId)
         {
             bool arrivalIsSafe = ArrivalRoomIsSafe(landId, minBounds, maxBounds);
+            int width = maxBounds.x - minBounds.x;
+            int height = maxBounds.y - minBounds.y;
 
-            for (int x = minBounds.x; x < maxBounds.x; x++)
+            _startLandPos = LandPosition(0, 0, minBounds, maxBounds);
+            _exitLandPos = LandPosition(width - 1, height - 1, minBounds, maxBounds);
+
+            for (int depthX = 0; depthX < width; depthX++)
             {
-                for (int y = minBounds.y; y < maxBounds.y; y++)
+                for (int depthY = 0; depthY < height; depthY++)
                 {
-                    var pos = new Vector3Int(x, y, 0);
+                    Vector3Int pos = LandPosition(depthX, depthY, minBounds, maxBounds);
                     string archetype;
                     string name;
 
-                    if (x == 0 && y == 0)
+                    if (depthX == 0 && depthY == 0)
                     {
                         archetype = "beg0";
                         name = "rr_begin";
                     }
-                    else if (x == maxBounds.x - 1 && y == maxBounds.y - 1)
+                    else if (depthX == width - 1 && depthY == height - 1)
                     {
                         archetype = "end";
                         name = landId == ShowroomLandId ? "rr_show_end" : "rr_exit";
                     }
                     else if (landId == ShowroomLandId)
                     {
-                        int index = (y * maxBounds.x + x) % ShowroomArchetypes.Length;
+                        int index = (depthY * width + depthX) % ShowroomArchetypes.Length;
                         archetype = ShowroomArchetypes[index];
-                        name = $"rr_show_{archetype}_{x}_{y}";
+                        name = $"rr_show_{archetype}_{pos.x}_{pos.y}";
                     }
                     else
                     {
                         archetype = "pass";
-                        name = $"rr_room_{x}_{y}";
+                        name = $"rr_room_{pos.x}_{pos.y}";
                     }
 
-                    bool safe = arrivalIsSafe && x == minBounds.x && y == minBounds.y;
-                    SynthesizedRoom synthRoom = Synthesize(name, archetype, pos, safe: safe);
+                    bool safe = arrivalIsSafe && depthX == 0 && depthY == 0;
+                    SynthesizedRoom synthRoom = Synthesize(
+                        name, archetype, new Vector2Int(depthX, depthY), pos, safe: safe);
                     result.Rooms.Add(RandomRoomsBlueprintBuilder.ToBlueprint(synthRoom, pos));
                 }
             }
         }
 
         /// <summary>
-        /// Is this land's (0,0) cell an arrival room that should be built peaceful?
+        /// Depth coordinates → the land cell they occupy. The only place the two spaces meet for a
+        /// build; <see cref="RROrientation.ToLandRow"/> holds the anchor rule that keeps the mapping
+        /// stable while the land grows.
+        /// </summary>
+        private Vector3Int LandPosition(int depthX, int depthY, Vector3Int boundsMin, Vector3Int boundsMax)
+        {
+            return new Vector3Int(
+                boundsMin.x + depthX,
+                RROrientation.ToLandRow(_currentAxis, depthY, boundsMin.y, boundsMax.y),
+                0);
+        }
+
+        /// <summary>
+        /// Is this land's arrival cell an arrival room that should be built peaceful? The cell is
+        /// depth 0, which is the top row of a Down land and the bottom row of an Up one — see
+        /// <see cref="BuildRooms"/>.
         ///
         /// <para><b>Why a one-room land is never safe.</b> The flag exists for the room you arrive in,
         /// and RandomRooms v13 honours it: <c>RRContentPlan</c> sets <c>peaceful = mood == "arrival"</c>
@@ -422,6 +483,16 @@ namespace PFE.Mods.RandomRooms.Unity
         ///
         /// <para>The profile land is excluded for the same reason from the other direction: it exists to
         /// measure a <i>populated</i> room, so it must never be the empty one.</para>
+        ///
+        /// <para><b>Default OFF, because the oracle has no peaceful arrival.</b> AS3 builds the room you
+        /// arrive in exactly like any other: <c>Land.newLoc</c> constructs a <c>Location</c>
+        /// (<c>Land.as:945-978</c>), <c>setLocDif</c> fills its <c>kolEn</c> counts
+        /// (<c>Land.as:980-1136</c>) and <c>setObjects</c> spawns them (<c>Location.as:1031-1033</c>) —
+        /// there is no "entry room" branch anywhere in that path. A peaceful first room is therefore
+        /// RandomRooms' own convenience, not something the game does, and on a biome-themed land it is
+        /// plainly wrong: a Mane land whose first room is empty does not look like Mane. The setting is
+        /// kept, and turning it on restores the RandomRooms v13 behaviour for anyone who wants a
+        /// foothold.</para>
         /// </summary>
         private bool ArrivalRoomIsSafe(string landId, Vector3Int minBounds, Vector3Int maxBounds)
         {
@@ -430,8 +501,8 @@ namespace PFE.Mods.RandomRooms.Unity
 
             if (string.Equals(landId, ProfileLandId, StringComparison.OrdinalIgnoreCase)) return false;
 
-            // Default ON = RandomRooms v13's behaviour. See SettingPeacefulArrival.
-            return _settings == null || _settings.GetBool(SettingPeacefulArrival, true);
+            // Default OFF = the oracle's behaviour (no entry-room branch). See SettingPeacefulArrival.
+            return _settings != null && _settings.GetBool(SettingPeacefulArrival, false);
         }
 
         public ProceduralLandExpansionResult TryExpandLand(
@@ -461,13 +532,23 @@ namespace PFE.Mods.RandomRooms.Unity
                 };
             }
 
-            int w = currentBoundsMax.x;
-            int h = currentBoundsMax.y;
+            int minX = currentBoundsMin.x;
+            int minY = currentBoundsMin.y;
+            int maxX = currentBoundsMax.x;
+            int maxY = currentBoundsMax.y;
+            int width = maxX - minX;
+            int height = maxY - minY;
 
-            bool right = playerRoomPos.x >= w - 2;
-            bool down = playerRoomPos.y >= h - 2;
+            bool right = playerRoomPos.x >= maxX - 2;
 
-            if (!right && !down)
+            // Depth always grows away from the arrival row, so "one row short of the frontier" is the
+            // top of a Down land and the bottom of an Up one. Getting this wrong is not cosmetic: it
+            // would grow a Mane land downward, away from the roof the authored land exits onto.
+            bool deeper = _currentAxis == RRVerticalAxis.Up
+                ? playerRoomPos.y <= minY + 1
+                : playerRoomPos.y >= maxY - 2;
+
+            if (!right && !deeper)
             {
                 return new ProceduralLandExpansionResult
                 {
@@ -477,24 +558,36 @@ namespace PFE.Mods.RandomRooms.Unity
                 };
             }
 
-            int nw = w + (right ? 1 : 0);
-            int nh = h + (down ? 1 : 0);
+            int nw = width + (right ? 1 : 0);
+            int nh = height + (deeper ? 1 : 0);
+
+            // Only the end opposite the arrival row moves, which is what keeps
+            // RROrientation.ToLandRow returning the same row for every depth that already exists.
+            Vector3Int newMin = currentBoundsMin;
+            Vector3Int newMax = currentBoundsMax;
+            if (right) newMax.x = minX + nw;
+            if (deeper)
+            {
+                if (_currentAxis == RRVerticalAxis.Up) newMin.y = maxY - nh;
+                else newMax.y = minY + nh;
+            }
 
             var expansion = new ProceduralLandExpansionResult
             {
                 Expanded = true,
-                NewBoundsMin = currentBoundsMin,
-                NewBoundsMax = new Vector3Int(nw, nh, currentBoundsMax.z)
+                NewBoundsMin = newMin,
+                NewBoundsMax = newMax
             };
 
-            for (int x = 0; x < nw; x++)
+            for (int depthX = 0; depthX < nw; depthX++)
             {
-                for (int y = 0; y < nh; y++)
+                for (int depthY = 0; depthY < nh; depthY++)
                 {
-                    if (x < w && y < h) continue;
+                    if (depthX < width && depthY < height) continue;
 
-                    var pos = new Vector3Int(x, y, 0);
-                    SynthesizedRoom synthRoom = Synthesize($"rr_growth_{x}_{y}", "pass", pos, safe: false);
+                    Vector3Int pos = LandPosition(depthX, depthY, newMin, newMax);
+                    SynthesizedRoom synthRoom = Synthesize(
+                        $"rr_growth_{pos.x}_{pos.y}", "pass", new Vector2Int(depthX, depthY), pos, safe: false);
                     expansion.NewRooms.Add(RandomRoomsBlueprintBuilder.ToBlueprint(synthRoom, pos));
                 }
             }
@@ -566,10 +659,28 @@ namespace PFE.Mods.RandomRooms.Unity
             if (int.TryParse(parts[1], out int parsedHeight)) height = Mathf.Clamp(parsedHeight, MinRoomHeight, MaxRoomHeight);
         }
 
-        private SynthesizedRoom Synthesize(string name, string archetype, Vector3Int pos, bool safe)
+        /// <summary>
+        /// Generate one room.
+        /// </summary>
+        /// <param name="depth">
+        /// Where the room sits in the plan's depth space — the coordinate every seeded decision uses.
+        /// It is <b>not</b> the room's land cell: the plan is anchored at the arrival row and always
+        /// grows in +depth, which is what keeps a seed's plan identical on either axis.
+        /// </param>
+        /// <param name="pos">The land cell the finished blueprint is placed at.</param>
+        private SynthesizedRoom Synthesize(string name, string archetype, Vector2Int depth, Vector3Int pos, bool safe)
         {
-            int[] ports = _currentPlanner.Ports(pos.x, pos.y);
-            uint baseSeed = _currentPlanner.Value(pos.x, pos.y, 99);
+            int[] ports = _currentPlanner.Ports(depth.x, depth.y);
+
+            // The plan declares its vertical sockets in depth space: slots 6-10 always face deeper.
+            // On an Up land "deeper" is the top wall, so the two bands swap. Without this the room
+            // would carve a door in the wall that touches nothing and the climb would be walled off.
+            if (_currentAxis == RRVerticalAxis.Up)
+            {
+                RROrientation.FlipVerticalPorts(ports);
+            }
+
+            uint baseSeed = _currentPlanner.Value(depth.x, depth.y, 99);
             var synth = new RRSynth();
 
             // The partition/ladder fit search refuses a small fraction of rooms at the larger
@@ -585,7 +696,7 @@ namespace PFE.Mods.RandomRooms.Unity
                         biome: _currentBiome,
                         rtype: archetype,
                         boundary: ports,
-                        depth: pos.x + pos.y,
+                        depth: depth.x + depth.y,
                         peaceful: false,
                         safe: safe,
                         context: new GenerationContext

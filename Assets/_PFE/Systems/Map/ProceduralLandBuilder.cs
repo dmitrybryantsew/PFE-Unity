@@ -20,7 +20,8 @@ namespace PFE.Systems.Map
             RoomGenerator roomGenerator,
             TileFormDatabase formDatabase,
             Dictionary<Vector3Int, RoomTemplate> outTemplateMap = null,
-            IRngService rng = null)
+            IRngService rng = null,
+            PFE.Data.Definitions.Campaign.LandDefinition lookLand = null)
         {
             if (landMap == null || result == null || !result.Success)
             {
@@ -54,7 +55,7 @@ namespace PFE.Systems.Map
                     ProceduralRoomBlueprint bp = result.Rooms[i];
                     if (bp == null) continue;
 
-                    RoomTemplate template = ToRoomTemplate(bp);
+                    RoomTemplate template = ToRoomTemplate(bp, lookLand);
                     RoomInstance room = CreateRoomInstance(template, bp.Position, roomGenerator, resolvedFormDb);
                     if (room == null) continue;
 
@@ -119,7 +120,8 @@ namespace PFE.Systems.Map
             RoomGenerator roomGenerator,
             TileFormDatabase formDatabase,
             Dictionary<Vector3Int, RoomTemplate> templateMap,
-            IRngService rng = null)
+            IRngService rng = null,
+            PFE.Data.Definitions.Campaign.LandDefinition lookLand = null)
         {
             if (landMap == null || expansion == null || !expansion.Expanded || templateMap == null)
             {
@@ -139,7 +141,7 @@ namespace PFE.Systems.Map
                 ProceduralRoomBlueprint bp = expansion.NewRooms[i];
                 if (bp == null || landMap.HasRoom(bp.Position)) continue;
 
-                RoomTemplate template = ToRoomTemplate(bp);
+                RoomTemplate template = ToRoomTemplate(bp, lookLand);
                 RoomInstance room = CreateRoomInstance(template, bp.Position, roomGenerator, resolvedFormDb);
                 if (room == null) continue;
 
@@ -197,7 +199,22 @@ namespace PFE.Systems.Map
             return true;
         }
 
-        public static RoomTemplate ToRoomTemplate(ProceduralRoomBlueprint bp)
+        /// <summary>
+        /// Translate one blueprint into a <see cref="RoomTemplate"/>.
+        /// </summary>
+        /// <param name="bp">The provider's room.</param>
+        /// <param name="lookLand">
+        /// The authored land that defines this biome's look, when the caller resolved one — see
+        /// <c>CampaignCatalog.GetBiomeLand</c>. Used <b>only as a fallback</b>, for the one environment
+        /// field a provider can legitimately leave blank: an empty <c>BackgroundWall</c>. A room with no
+        /// backwall draws the camera's clear colour where the wall should be, so "unset" must never reach
+        /// the renderer — and the biome's own backwall is the right answer, because it is the wall the
+        /// biome's windows and holes were authored against. A value the provider sets always wins, which
+        /// is what keeps a mod free to override one room without re-declaring the biome.
+        /// </param>
+        public static RoomTemplate ToRoomTemplate(
+            ProceduralRoomBlueprint bp,
+            PFE.Data.Definitions.Campaign.LandDefinition lookLand = null)
         {
             if (bp == null) throw new ArgumentNullException(nameof(bp));
 
@@ -289,7 +306,17 @@ namespace PFE.Systems.Map
                 template.environment.borderType = bp.Environment.BorderType;
                 template.environment.musicTrack = bp.Environment.MusicTrack ?? "music_0";
                 template.environment.colorScheme = bp.Environment.ColorScheme ?? string.Empty;
-                template.environment.backgroundWall = bp.Environment.BackgroundWall ?? string.Empty;
+
+                // Empty means "the biome decides", not "no wall": `RoomBackdropRenderer` treats an empty
+                // name as `getObj("")` == null and falls back to `tBackWall` (Grafon.as:735-739), which is
+                // an opaque concrete wall — the wrong wall for a biome whose backwall is, say, a window
+                // wall you are meant to see the land's `fon` through. See ToRoomTemplate's `lookLand`.
+                string backwall = bp.Environment.BackgroundWall;
+                if (string.IsNullOrEmpty(backwall) && lookLand != null)
+                {
+                    backwall = lookLand.backwallTexture;
+                }
+                template.environment.backgroundWall = backwall ?? string.Empty;
                 template.environment.waterType = bp.Environment.WaterType;
                 template.environment.radiation = bp.Environment.Radiation;
                 template.environment.visibilityMultiplier = bp.Environment.VisibilityMultiplier > 0f

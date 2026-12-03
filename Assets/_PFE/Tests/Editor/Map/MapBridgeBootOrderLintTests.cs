@@ -94,5 +94,62 @@ namespace PFE.Tests.Editor.Map
                 "coordinator call, so a seam that stopped showing the room would leave that lint " +
                 "checking a call that draws nothing — re-point this guard, do not delete it.");
         }
+
+        /// <summary>
+        /// A mod land must run the land-construction preamble <b>before</b> its rooms are built.
+        ///
+        /// <para><b>The bug this exists to make unrepeatable.</b> <c>MapBridge.PerformLandTransition</c>
+        /// builds a mod land by handing the provider's blueprints straight to
+        /// <c>ProceduralLandBuilder.ApplyBuildResult</c>, which bypasses <c>WorldBuilder.BuildLand</c> —
+        /// the port's <c>Land</c> constructor. Everything land-scoped therefore never ran for those
+        /// lands: <c>LocationBuildContext</c> (biome, config, <c>landDifLevel</c>), the per-land RNG
+        /// stream and the loot statics. The rooms were generated against whatever the <i>previous</i>
+        /// land had left on the shared <c>RoomGenerator</c> singleton, or against
+        /// <c>LocationBuildContext.None</c> on a fresh boot. Measured consequence in a RandomRooms Mane
+        /// land: <c>enemyLevel 0</c> and <c>tipEnemy 1</c> (raider — a plant/stable family) instead of
+        /// level 15 and a Mane family, and the same land produced different enemies depending on which
+        /// land the player had come from.</para>
+        ///
+        /// <para><b>Why a source lint.</b> The behaviour needs a live scene, a campaign and a player;
+        /// <see cref="SourceLint"/> is the one form of guard that can actually fail in this project's
+        /// offline harness. <c>WorldBuilder.BeginExternalLand</c> itself is covered by the difficulty
+        /// fixture — this one only pins that it is <i>called</i>, and called in the right place.</para>
+        /// </summary>
+        [Test]
+        public void ModLand_ConfiguresTheLandContext_BeforeItsRoomsAreBuilt()
+        {
+            string mapBridge = SourceLint.ReadStripped(MapBridgePath);
+
+            // `PerformLandTransition` is only the re-entrancy guard; the build itself lives in
+            // `RunLandTransition`. Asserting on the wrapper would find neither anchor and the -1 guards
+            // below would be the only thing standing between this lint and a vacuous pass.
+            string transition = SourceLint.MethodBody(
+                mapBridge, "private IEnumerator RunLandTransition(");
+
+            const string preamble = "worldBuilder.BeginExternalLand(";
+            const string build = "ProceduralLandBuilder.ApplyBuildResult(";
+
+            int preambleAt = transition.IndexOf(preamble, System.StringComparison.Ordinal);
+            int buildAt = transition.IndexOf(build, System.StringComparison.Ordinal);
+
+            // Both anchors must be present, or the order assertion below is satisfied by a -1 and the
+            // lint silently becomes a no-op.
+            Assert.That(preambleAt, Is.GreaterThanOrEqualTo(0),
+                "MapBridge.PerformLandTransition no longer calls WorldBuilder.BeginExternalLand. A mod " +
+                "land's rooms are then built with no land context at all — every enemy at level 0 and " +
+                "the wrong tipEnemy family, differing by whichever land the player came from. If the " +
+                "preamble moved, move this guard with it.");
+
+            Assert.That(buildAt, Is.GreaterThanOrEqualTo(0),
+                "MapBridge.PerformLandTransition no longer builds the mod land through " +
+                "ProceduralLandBuilder.ApplyBuildResult. If that moved, move this guard with it; " +
+                "otherwise the order assertion below checks nothing.");
+
+            Assert.That(preambleAt, Is.LessThan(buildAt),
+                "MapBridge.PerformLandTransition now builds the mod land's rooms BEFORE configuring the " +
+                "land context. `Location` reads `biom`, `landConfig` and `locDifLevel` when it is " +
+                "CONSTRUCTED, so a context applied afterwards changes nothing: the rooms keep the " +
+                "previous land's difficulty. Call BeginExternalLand first.");
+        }
     }
 }

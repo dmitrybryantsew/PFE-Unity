@@ -162,8 +162,23 @@ namespace PFE.Mods.RandomRooms.Core
             }
             else if (id == "mane")
             {
+                // A Mane wall is the room's BACKWALL bitmap, not a per-cell material: `tWindows` is a
+                // concrete wall whose window panes are holes in its alpha (measured: 4.4 % of its pixels
+                // fully transparent, 23 % partial), and the land's `fon` — the ruined skyline — is what
+                // shows through them. Painting a back material on every open cell covers those holes and
+                // the room reads as a solid wall, which is exactly what "mane is fully covered by tiles"
+                // looked like: `Open()` writes `"_" + bg` for the whole interior, so before this every
+                // cell of every mane room carried an opaque C/D/J/H panel.
+                //
+                // So the palette is an ACCENT here, not a fill, and the accent goes on the back-of-house
+                // volumes — the spaces you are not standing in looking at the wall. Measured over the 59
+                // authored rooms in `rooms_mane`: the median room leaves 69 % of its cells bare and
+                // patches the rest with C (7 002 cells), D (4 057), J (2 316) and H (1 722); no room is
+                // fully covered. This mapping keeps the same four materials and the same "mostly bare"
+                // shape.
                 a = (role == "service" || role == "store") ? new[] { "H" } :
-                    ((role == "kitchen" || role == "medical") ? new[] { "J" } : new[] { "C", "D" });
+                    ((role == "kitchen" || role == "medical") ? new[] { "J" } :
+                    ((role == "office") ? new[] { "C", "D" } : new[] { "" }));
             }
             else
             {

@@ -103,6 +103,15 @@ public class MapBridge : MonoBehaviour
     private PFE.Data.ProceduralLandRegistry _proceduralRegistry;
     private PFE.ModAPI.IProceduralLandProvider _activeProceduralProvider;
     private string _activeProceduralLandId;
+
+    /// <summary>
+    /// The authored land whose look the live procedural land borrowed — see
+    /// <c>CampaignCatalog.GetBiomeLand</c>. Held for the same reason as the provider id: a land that
+    /// GROWS adds rooms later, and a room added by the growth path must be built with the same backwall
+    /// fallback as the ones that were built on entry, or the land's newest cells look like a different
+    /// biome.
+    /// </summary>
+    private PFE.Data.Definitions.Campaign.LandDefinition _activeProceduralLookLand;
     private readonly Dictionary<Vector3Int, RoomTemplate> _activeProceduralTemplates = new Dictionary<Vector3Int, RoomTemplate>();
     private RoomTransitionManager _hookedTransitionManager;
     private ModConsoleContext _modConsoleContext;
@@ -833,6 +842,7 @@ public class MapBridge : MonoBehaviour
 
         _activeProceduralProvider = null;
         _activeProceduralLandId = null;
+        _activeProceduralLookLand = null;
         _activeProceduralTemplates.Clear();
     }
 
@@ -859,7 +869,8 @@ public class MapBridge : MonoBehaviour
                 expansion,
                 _roomGenerator,
                 _roomGenerator != null ? _roomGenerator.FormDatabase : null,
-                _activeProceduralTemplates);
+                _activeProceduralTemplates,
+                lookLand: _activeProceduralLookLand);
         }
     }
 
@@ -1046,13 +1057,80 @@ public class MapBridge : MonoBehaviour
                 };
             }
 
+            // A mod land is described by its provider, not by the campaign catalogue, so `resolvedLandDef`
+            // is null here — and the `fon` below then had no id to draw and fell back to `fonDefault`, a
+            // flat grey. The look of a biome is not the mod's to invent either: the authored
+            // `random_<biome>` land already carries it (fon, backwall, music, darkness, visibility). So
+            // resolve that land as this land's LOOK — the mod names a biome, the game says what a biome
+            // looks like, and a biome that is not authored yet (a future `canter`) needs a land asset
+            // rather than a code change in either direction. Null stays valid: the fon keeps its fallback.
+            if (resolvedLandDef == null && !string.IsNullOrEmpty(launchRequest.Biome))
+            {
+                resolvedLandDef = campaign?.Catalog?.GetBiomeLand(launchRequest.Biome);
+                if (resolvedLandDef != null)
+                {
+                    Debug.Log($"[MapBridge] Mod land '{targetLand}' takes its look from " +
+                              $"'{resolvedLandDef.landId}' (biome '{launchRequest.Biome}'): " +
+                              $"fon '{resolvedLandDef.backdropId}', backwall '{resolvedLandDef.backwallTexture}'.");
+                }
+                else
+                {
+                    Debug.LogWarning(
+                        $"[MapBridge] No 'random_{launchRequest.Biome}' land to take a look from, so " +
+                        $"'{targetLand}' keeps the fon fallback and whatever backwall the mod sets.");
+                }
+            }
+
             PFE.ModAPI.ProceduralLandBuildResult buildResult = modProvider.BuildInitialLand(launchRequest);
+            _activeProceduralLookLand = resolvedLandDef;
+
+            // A mod land is a Land like any other: AS3's constructor runs for it before the first room
+            // exists (`Land.as:118-140`), and `Location` reads the land's biome, config and
+            // `locDifLevel` when it is constructed — not when it is populated. Without this the shared
+            // RoomGenerator kept whatever context the PREVIOUS land left on it, so a RandomRooms Mane
+            // land spawned every enemy at level 0 with the wrong `tipEnemy` family (and a different
+            // roster depending on which land the player had come from).
+            //
+            // The row that supplies those facts is the same authored `random_<biome>` land that
+            // supplies the look: `biomeId`, `configId` and `baseDifficulty` are exactly what the
+            // context wants, and a biome that is not authored yet degrades to None rather than
+            // inventing a difficulty. The mod still names only a biome; the game still owns what a
+            // biome is.
+            if (worldBuilder != null && _roomGenerator != null)
+            {
+                LandRuntimeState modLandState = campaign?.LandStates.Get(targetLand);
+                int runDifficulty = DifficultyRules.RunDifficulty(
+                    firstRoomSeen: campaign != null && campaign.GetTrigger("firstroom").IsGreaterThanZero(),
+                    playerLevel: playerController != null && playerController.CharacterStats != null
+                        ? playerController.CharacterStats.Level
+                        : 1);
+
+                LocationBuildContext modContext = worldBuilder.BeginExternalLand(
+                    resolvedLandDef, targetLand, modLandState?.landStage ?? 0, runDifficulty);
+
+                Debug.Log($"[MapBridge] Mod land '{targetLand}' built with biome {modContext.Biome}, " +
+                          $"config {modContext.LandConfig}, landDifLevel {modContext.LandDifLevel:0.#} " +
+                          $"(run difficulty {runDifficulty}, from " +
+                          $"{(resolvedLandDef != null ? resolvedLandDef.landId : "no authored row")}).");
+            }
+            else
+            {
+                // Say it out loud rather than falling back to the previous land's context in silence:
+                // that silence is what made "every enemy is level 0" look like a spawner bug.
+                Debug.LogWarning(
+                    $"[MapBridge] Mod land '{targetLand}' is being built without a land context " +
+                    $"(worldBuilder {worldBuilder != null}, roomGenerator {_roomGenerator != null}). " +
+                    "Its rooms will take whatever difficulty the previous land left on the shared " +
+                    "RoomGenerator, or level 0 if none has been built.");
+            }
+
             built = ProceduralLandBuilder.ApplyBuildResult(
                 landMap,
                 buildResult,
                 _roomGenerator,
                 _roomGenerator != null ? _roomGenerator.FormDatabase : null,
-                _activeProceduralTemplates);
+                _activeProceduralTemplates,
+                lookLand: resolvedLandDef);
 
             if (built)
             {

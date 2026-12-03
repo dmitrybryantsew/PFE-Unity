@@ -260,6 +260,31 @@ namespace PFE.Data.Definitions.Campaign
             return _landsById.TryGetValue(id ?? string.Empty, out land) ? land : null;
         }
 
+        /// <summary>
+        /// The land that <b>defines the look</b> of a biome — the authored <c>random_&lt;biome&gt;</c>
+        /// land — or null when this campaign ships no such land.
+        ///
+        /// <para><b>Why the look lives on a land rather than in a table of its own.</b> Every authored
+        /// <c>random_*</c> land already carries the whole presentation of its biome: <c>backdropId</c>
+        /// (the land's <c>fon</c> — the painted skyline drawn behind every room), <c>backwallTexture</c>,
+        /// <c>musicTrackId</c>, <c>ambientDarkness</c> and <c>visibilityRange</c>. A second table would be
+        /// a copy that drifts. The RandomRooms mod's own <c>RRScene</c> duplicated four of these by hand
+        /// and the one it could not copy — the <c>fon</c> — is exactly the one that went missing, which
+        /// is why a RandomRooms <c>mane</c> land had no ruined city behind its windows.</para>
+        ///
+        /// <para><b>The key is the id suffix, and that is the data's convention, not this method's.</b>
+        /// The procedural lands are literally <c>random_plant</c>, <c>random_stable</c>,
+        /// <c>random_sewer</c>, <c>random_mane</c>, <c>random_mbase</c>, <c>random_canter</c> and
+        /// <c>random_encl</c>, and a mod's biome ids are the same words. A biome with no
+        /// <c>random_*</c> land returns null, and the caller keeps whatever it had: that is what a
+        /// not-yet-authored biome needs, not an exception.</para>
+        /// </summary>
+        public LandDefinition GetBiomeLand(string biomeKey)
+        {
+            if (string.IsNullOrEmpty(biomeKey)) return null;
+            return GetLand("random_" + biomeKey);
+        }
+
         public QuestDefinition GetQuest(string id)
         {
             Initialize();
