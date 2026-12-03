@@ -43,6 +43,14 @@ namespace PFE.Systems.Replication
         /// <summary>How many live, id-carrying views the last sync stamped.</summary>
         public int LastSyncedCount { get; private set; }
 
+        /// <summary>
+        /// How many live views the last sync had to skip because they carry no entity id. This is the
+        /// number that explains <c>live=7 id=2</c>: a unit with no id cannot be projected, so it is
+        /// invisible to every peer for its whole life. It used to be skipped with no counter at all,
+        /// which made "the host projects one unit out of seven" look like a projector fault.
+        /// </summary>
+        public int LastSkippedCount { get; private set; }
+
         /// <summary><paramref name="unitViews"/> is optional so bare fixtures can construct the
         /// pass without a registry; production registers the container singleton and VContainer
         /// fills it in.</summary>
@@ -56,6 +64,7 @@ namespace PFE.Systems.Replication
         public void SyncAll()
         {
             int synced = 0;
+            int skipped = 0;
 
             IReadOnlyList<UnitController> live = _unitViews != null
                 ? _unitViews.Live
@@ -70,6 +79,7 @@ namespace PFE.Systems.Replication
                 // wire — the slot stays out of the projection until the id lands.
                 if (unit == null || !unit.HasEntityId)
                 {
+                    skipped++;
                     continue;
                 }
 
@@ -78,6 +88,7 @@ namespace PFE.Systems.Replication
             }
 
             LastSyncedCount = synced;
+            LastSkippedCount = skipped;
         }
     }
 }

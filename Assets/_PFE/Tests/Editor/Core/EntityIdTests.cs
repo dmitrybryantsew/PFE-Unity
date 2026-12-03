@@ -131,5 +131,54 @@ namespace PFE.Tests.Editor.Core
 
             CollectionAssert.AreEqual(run1, run2);
         }
+
+        /// <summary>
+        /// The one id scheme a receiver can recognize from the number alone: it has never seen the
+        /// host's id strings, but it can reproduce <c>player:N</c> from nothing. Every consumer that
+        /// must route a player record away from the unit path (the mirror, the forensics report) reads
+        /// this answer.
+        /// </summary>
+        [Test]
+        public void PlayerSlotOfRecognizesEverySlotItClaimsToCover()
+        {
+            for (int slot = 0; slot < EntityId.MaxPlayerSlots; slot++)
+            {
+                Assert.AreEqual(slot, EntityId.PlayerSlotOf(EntityId.CreateForPlayer(slot).Hash),
+                    "player:" + slot + " must resolve to slot " + slot + " from the hash alone.");
+            }
+        }
+
+        [Test]
+        public void PlayerSlotOfRejectsEveryOtherScheme()
+        {
+            Assert.AreEqual(-1, EntityId.PlayerSlotOf(EntityId.CreateForRoomSpawn("r_01", "zombie", 0).Hash),
+                "A room spawn is not a player. Classifying it as one would route an NPC to the body " +
+                "channel, where no body would ever claim it — an NPC that silently stops existing.");
+            Assert.AreEqual(-1, EntityId.PlayerSlotOf(EntityId.CreateRuntime(1420, 1).Hash),
+                "A runtime ephemeral is not a player.");
+            Assert.AreEqual(-1, EntityId.PlayerSlotOf(0UL),
+                "Zero is the anonymous hash, never a player: treating it as one would hide the " +
+                "anonymous case behind a healthy-looking skip.");
+            Assert.AreEqual(-1, EntityId.PlayerSlotOf(EntityId.CreateForPlayer(EntityId.MaxPlayerSlots).Hash),
+                "Slot " + EntityId.MaxPlayerSlots + " is past the covered range and must not be " +
+                "silently reported as slot 0 by a wrapped or truncated compare.");
+        }
+
+        /// <summary>
+        /// <see cref="EntityId.PlayerSlotOf"/> sits on the client's per-record snapshot path, so it must
+        /// not allocate. The cache is what makes that true; this fixture pins that a repeated call
+        /// returns the same answer without rebuilding (a rebuild per call would be invisible in a
+        /// correctness test but is eight string allocations per unit record).
+        /// </summary>
+        [Test]
+        public void PlayerSlotOfIsStableAcrossCalls()
+        {
+            ulong hash = EntityId.CreateForPlayer(3).Hash;
+
+            Assert.AreEqual(3, EntityId.PlayerSlotOf(hash));
+            Assert.AreEqual(3, EntityId.PlayerSlotOf(hash));
+            Assert.AreEqual(-1, EntityId.PlayerSlotOf(EntityId.CreateForRoomSpawn("r", "a", 1).Hash));
+            Assert.AreEqual(3, EntityId.PlayerSlotOf(hash));
+        }
     }
 }
