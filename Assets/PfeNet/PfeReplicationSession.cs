@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using FishNet.Connection;
 using FishNet.Managing;
@@ -97,7 +97,6 @@ namespace PFE.Net
         private PfeFishNetWire _wire;
         private PfeRemoteCommandSink _sink;
         private PfeReplicationWorldApplier _applier;
-        private PfeBaselineViewAssembler _baselineView;
         private PfeInteractSink _interactSink;
         private PfeRemoteProjectileDisplay _projectiles;
         private PfeUnitMirror _unitMirror;
@@ -121,6 +120,11 @@ namespace PFE.Net
         private readonly HashSet<RoomInstance> _hostBackgroundRooms = new HashSet<RoomInstance>();
         private readonly List<RoomInstance> _hostBackgroundDropScratch = new List<RoomInstance>(4);
         private readonly List<uint> _timedOutPeerScratch = new List<uint>(4);
+
+        /// <summary>The joined peer set before and after one inbound message, reused so the receive
+        /// callback does not allocate and sort two arrays per packet.</summary>
+        private readonly List<uint> _peersBeforeScratch = new List<uint>(8);
+        private readonly List<uint> _peersAfterScratch = new List<uint>(8);
 
         /// <summary>Reused room-presence set for <see cref="ApplyHostRoomPresence"/>, which runs every
         /// host tick and used to allocate a fresh dictionary each time.</summary>
@@ -499,7 +503,6 @@ namespace PFE.Net
             _wire = new PfeFishNetWire(_manager, _config.IsHost, _router);
             _sink = new PfeRemoteCommandSink();
             _applier = new PfeReplicationWorldApplier();
-            _baselineView = new PfeBaselineViewAssembler();
             // Slice 3: the client-side display spawner for the transient set the projector already
             // emits (rounds, throws, mines). Pure reconcile state — the views themselves are built
             // per record inside OnClientBroadcast, never on the host path.
@@ -1801,7 +1804,6 @@ namespace PFE.Net
             if (_clientNonce == 0UL) _clientNonce = 1UL;
 
             _client = new SimReplicationClient(_clientNonce, _wire);
-            _baselineView = new PfeBaselineViewAssembler();
             _joinSent = false;
         }
 
@@ -2266,7 +2268,7 @@ namespace PFE.Net
             }
 
             int connectionId = connection != null ? connection.ClientId : -1;
-            uint[] before = _host.JoinedPeerIds();
+            _host.CopyJoinedPeerIds(_peersBeforeScratch);
             if (!_router.BeginReceive(connectionId))
             {
                 _receiveRefusals++;
@@ -2291,17 +2293,18 @@ namespace PFE.Net
 
             // The join accept is emitted inside Receive, before any peer id is known to the wire.
             // Bind the newly admitted peer to the connection its request arrived on afterwards.
-            uint[] after = _host.JoinedPeerIds();
-            for (int i = 0; i < after.Length; i++)
+            _host.CopyJoinedPeerIds(_peersAfterScratch);
+            for (int i = 0; i < _peersAfterScratch.Count; i++)
             {
-                if (Contains(before, after[i])) continue;
-                if (_router.Bind(after[i], connectionId)) _boundPeers++;
+                uint peerId = _peersAfterScratch[i];
+                if (Contains(_peersBeforeScratch, peerId)) continue;
+                if (_router.Bind(peerId, connectionId)) _boundPeers++;
                 // Phase 5 binds slot = peerId for 1..255, so the body's identity is decided by the
                 // same number the commands arrive stamped with.
-                if (after[i] <= byte.MaxValue)
+                if (peerId <= byte.MaxValue)
                 {
-                    _peerIdBySlot[(byte)after[i]] = after[i];
-                    BuildBody((byte)after[i], simulated: true);
+                    _peerIdBySlot[(byte)peerId] = peerId;
+                    BuildBody((byte)peerId, simulated: true);
                 }
 
                 // The contract must be sent BEFORE the first snapshot can apply tile mutations to a
@@ -2328,36 +2331,13 @@ namespace PFE.Net
             {
                 _client.Receive(envelope);
                 bool accepted = _client.Receiver.AcceptedSnapshotCount > before;
+                if (!accepted) return;
 
-                // The view keeps its own copy of the baseline bytes: SimReplicationClient.Receive
-                // returns void, so there is no snapshot to hand to the renderer otherwise.
-                if (envelope.Kind == SimReplicationMessageKind.BaselineChunk)
-                {
-                    SimBaselineChunk chunk =
-                        SimReplicationPayloadSerializer.ReadBaselineChunk(envelope.Payload);
-                    _baselineView.Add(chunk);
-                }
-
-                if (!accepted)
-                {
-                    // The view's assembly completed but the receiver refused it: do not let stale
-                    // bytes from a rejected lifetime be applied by the next accepted snapshot.
-                    byte[] discarded;
-                    _baselineView.TryTakeAssembly(out discarded);
-                    return;
-                }
-
-                SimSnapshot snapshot;
-                if (envelope.Kind == SimReplicationMessageKind.Snapshot)
-                {
-                    snapshot = SimSnapshotSerializer.Deserialize(envelope.Payload);
-                }
-                else
-                {
-                    byte[] assembled;
-                    if (!_baselineView.TryTakeAssembly(out assembled)) return;
-                    snapshot = SimSnapshotSerializer.Deserialize(assembled);
-                }
+                // Admission already decoded this packet. Re-decoding it here was the second parse of
+                // the same bytes on every snapshot and every baseline, at 15 Hz per peer.
+                SimSnapshot? admitted = _client.LastAdmittedSnapshot;
+                if (!admitted.HasValue) return;
+                SimSnapshot snapshot = admitted.Value;
 
                 LandMap map = CurrentMap();
                 // Host repeats unacknowledged journal events in the next snapshot, so a missing map
@@ -2471,12 +2451,10 @@ namespace PFE.Net
             _emaSnapshotInterval = 0f;
             _emaSnapshotJitter = 0f;
 
-            // The endpoint goes with the transport. Its IsJoined latch and its host sequence marks
-            // describe a session the host has already forgotten; keeping them made a reconnect
-            // impossible (see EnsureClient). The baseline assembler goes too — its half-built
-            // lifetime belongs to the dead host.
+            // The endpoint goes with the transport. Its IsJoined latch, its host sequence marks and
+            // its half-built baseline all describe a session the host has already forgotten; keeping
+            // them made a reconnect impossible (see EnsureClient).
             _client = null;
-            _baselineView = new PfeBaselineViewAssembler();
 
             // A stopped client has no host to replicate from: every display body would stand still
             // forever. Clearing both indexes lets the next accepted snapshot rebuild it lazily.
@@ -2939,9 +2917,9 @@ namespace PFE.Net
             AddEdge(from, to, source, target);
         }
 
-        private static bool Contains(uint[] values, uint value)
+        private static bool Contains(List<uint> values, uint value)
         {
-            for (int i = 0; i < values.Length; i++)
+            for (int i = 0; i < values.Count; i++)
             {
                 if (values[i] == value) return true;
             }

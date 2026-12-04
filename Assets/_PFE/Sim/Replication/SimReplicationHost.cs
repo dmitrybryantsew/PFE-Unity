@@ -209,6 +209,21 @@ namespace PFE.Sim.Replication
             return ids;
         }
 
+        /// <summary>
+        /// Fill <paramref name="destination"/> with the joined peer ids, sorted, reusing the caller's
+        /// list. A receive callback runs per packet per peer, so it must not allocate an array and
+        /// sort it every time just to diff the peer set before and after a message.
+        /// </summary>
+        public void CopyJoinedPeerIds(List<uint> destination)
+        {
+            if (destination == null) throw new ArgumentNullException(nameof(destination));
+
+            destination.Clear();
+            if (_peers.Count == 0) return;
+            foreach (uint peerId in _peers.Keys) destination.Add(peerId);
+            destination.Sort();
+        }
+
         public long PeerWorldRevision(uint peerId)
         {
             PeerState peer;

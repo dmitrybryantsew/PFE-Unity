@@ -83,6 +83,19 @@ namespace PFE.Sim.Replication
         public int AssembledBaselineCount { get; private set; }
         public SimBaselineAssemblyResult LastAssemblyResult { get; private set; }
         public SimJoinRejectReason LastJoinRejectReason { get; private set; }
+
+        /// <summary>
+        /// The snapshot this endpoint last <i>applied</i>, so a caller does not have to decode the
+        /// same bytes a second time. Null until the first snapshot or baseline is admitted.
+        ///
+        /// <para>Admission already parsed the bytes; handing the result back keeps one decode per
+        /// packet instead of two, and guarantees the view applies exactly the state the receiver
+        /// accepted rather than a re-read that could differ if the buffer were reused.</para>
+        /// </summary>
+        public SimSnapshot? LastAdmittedSnapshot { get; private set; }
+
+        /// <summary>Sequence of <see cref="LastAdmittedSnapshot"/>; 0 when none was admitted.</summary>
+        public long LastAdmittedSnapshotSequence { get; private set; }
         public int CommandBatchesSent { get; private set; }
         public int CommandsSent { get; private set; }
         public int RejectedCommandSendCount { get; private set; }
@@ -555,6 +568,8 @@ namespace PFE.Sim.Replication
             // re-deliver the final part after assembly; it must be recognised as a duplicate rather
             // than stored as the first part of a baseline that does not exist.
             AssembledBaselineCount++;
+            LastAdmittedSnapshot = baseline;
+            LastAdmittedSnapshotSequence = baseline.SnapshotSequence;
             SendAck(baseline.SnapshotSequence);
         }
 
@@ -582,6 +597,8 @@ namespace PFE.Sim.Replication
                 return;
             }
 
+            LastAdmittedSnapshot = snapshot;
+            LastAdmittedSnapshotSequence = snapshot.SnapshotSequence;
             SendAck(snapshot.SnapshotSequence);
         }
 

@@ -346,7 +346,7 @@ namespace PFE.Tests.Editor.Core
                 "Join accept and baseline chunks are emitted inside Receive, before a peer binding exists.");
             AssertContains(body, "_router.EndReceive();",
                 "A leaked receive scope would route every later snapshot to the last sender.");
-            AssertContains(body, "_router.Bind(after[i], connectionId)",
+            AssertContains(body, "_router.Bind(peerId, connectionId)",
                 "Outside Receive the wire has only PeerId to route with.");
             AssertContains(body, "_host.Receive(envelope);",
                 "The host endpoint must actually consume the envelope.");
@@ -356,12 +356,10 @@ namespace PFE.Tests.Editor.Core
         public void ClientAppliesTheBaselineAndTheTileJournalToTheView()
         {
             string session = ReadAdapter(SessionFile);
-            AssertContains(session, "_baselineView.Add(",
-                "SimReplicationClient.Receive returns void; the view must reassemble its own baseline.");
-            AssertContains(session, "_baselineView.TryTakeAssembly(",
-                "The assembled baseline must be handed to the renderer, not left pending.");
-            AssertContains(session, "SimSnapshotSerializer.Deserialize(",
-                "The view needs a decoded snapshot to apply.");
+            AssertContains(session, "_client.LastAdmittedSnapshot",
+                "Admission already decoded the packet; the view must apply that snapshot, not re-read the bytes.");
+            AssertAbsent(session, "SimSnapshotSerializer.Deserialize(",
+                "A second decode of the same bytes was the 15 Hz double parse this seam removed.");
             AssertContains(session, "_applier.Apply(snapshot);",
                 "Accepted state must reach the visible rooms.");
             AssertContains(session, "_applier.RefreshRooms(map);",
@@ -386,8 +384,8 @@ namespace PFE.Tests.Editor.Core
                 "An uncaught throw unwinds FishNet's receive loop and aborts the remaining packets.");
             AssertContains(body, "_receiveFailures++",
                 "A refused payload must be counted, not silently swallowed.");
-            AssertContains(body, "SimReplicationPayloadSerializer.ReadBaselineChunk(envelope.Payload)",
-                "The view's baseline accumulator must be fed from the wire.");
+            AssertAbsent(body, "ReadBaselineChunk",
+                "The client endpoint already parsed the chunk; parsing it again in the callback is the double read.");
         }
 
         [Test]
@@ -457,7 +455,7 @@ namespace PFE.Tests.Editor.Core
                 "ApplyState must be a no-op on a simulated body.");
 
             string session = ReadAdapter(SessionFile);
-            AssertContains(session, "BuildBody((byte)after[i], simulated: true);",
+            AssertContains(session, "BuildBody((byte)peerId, simulated: true);",
                 "The host must build a body for each newly admitted peer.");
             AssertContains(session, "BuildBody(PfeRemoteBodyRules.HostSlot, simulated: false);",
                 "On a client the host's player is the remote avatar.");
