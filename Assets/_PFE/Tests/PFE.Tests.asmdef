@@ -1,4 +1,4 @@
-{
+﻿{
     "name": "PFE.Tests",
     "rootNamespace": "PFE.Tests",
     "references": [
@@ -8,6 +8,7 @@
         "PFE.Data",
         "PFE.ModAPI",
         "PFE.Sim",
+        "PFE.Net.Core",
 		"VContainer",
 		"MessagePipe",
 		"MessagePipe.VContainer",

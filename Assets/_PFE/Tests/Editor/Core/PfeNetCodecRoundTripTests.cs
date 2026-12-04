@@ -1,0 +1,301 @@
+using System;
+using NUnit.Framework;
+using PFE.Core.Input;
+using PFE.Net;
+using PFE.Sim.Replication;
+
+namespace PFE.Tests.Editor.Core
+{
+    /// <summary>
+    /// The FishNet-free half of <c>Assets/PfeNet</c>, executed for real.
+    ///
+    /// <para><b>Why this fixture exists at all.</b> Everything under <c>Assets/PfeNet</c> used to compile
+    /// into <c>Assembly-CSharp</c>, which no offline build touches — so the codec, the wire rules, the
+    /// command sink and the world contract had <b>no</b> executable test, and the v11 admissibility bug
+    /// (every message kind the protocol defines, dropped by the adapter's own kind range) shipped
+    /// because of it. Task 2.2 gave those files their own <c>PFE.Net.Core</c> assembly so
+    /// <c>PFE.Tests</c> can reference them; this fixture is what that reference is for.</para>
+    ///
+    /// <para><b>These are behavioural, not source lints.</b> Every assertion below calls the shipping
+    /// code and reads its answer — no regex, no grep. The one place a lint is still the right tool is the
+    /// <i>wiring</i> (which assembly a file belongs to), and that is asserted in
+    /// <c>PfeNetSessionWiringLintTests</c>.</para>
+    /// </summary>
+    [TestFixture]
+    public class PfeNetCodecRoundTripTests
+    {
+        private static SimReplicationEnvelope Envelope(SimReplicationMessageKind kind, params byte[] payload)
+        {
+            return new SimReplicationEnvelope
+            {
+                ProtocolVersion = SimReplicationProtocolRules.CurrentProtocolVersion,
+                SessionId = 0x1122334455667788UL,
+                PeerId = 7,
+                Kind = kind,
+                Sequence = 42,
+                Payload = payload,
+            };
+        }
+
+        // ── Wire rules ────────────────────────────────────────────────────────────────
+
+        [Test]
+        public void WireRules_AdmitAKnownKindWithAPayload()
+        {
+            Assert.IsTrue(PfeReplicationWireRules.IsAdmissible(Envelope(SimReplicationMessageKind.Snapshot, 1, 2, 3)),
+                "A snapshot with a payload and the current version was refused.");
+        }
+
+        /// <summary>
+        /// The v11 bug, as a test. The kind range is declared once (<c>HighestKnownKind</c>); an adapter
+        /// that keeps its own copy drops every kind added after it, silently.
+        /// </summary>
+        [Test]
+        public void WireRules_AdmitEveryKindTheProtocolDefines()
+        {
+            for (int kind = (int)SimReplicationMessageKind.JoinRequest;
+                 kind <= (int)SimReplicationProtocolRules.HighestKnownKind; kind++)
+            {
+                var envelope = Envelope((SimReplicationMessageKind)kind, 1);
+                Assert.IsTrue(PfeReplicationWireRules.IsAdmissible(envelope),
+                    $"Kind {(SimReplicationMessageKind)kind} is defined by the protocol but the wire refuses it.");
+            }
+        }
+
+        [Test]
+        public void WireRules_RefuseAnUnknownKind()
+        {
+            var unknown = Envelope((SimReplicationMessageKind)200, 1);
+            Assert.IsFalse(PfeReplicationWireRules.IsAdmissible(unknown),
+                "A kind past the declared range was admitted — that is the v11 drop, in reverse.");
+        }
+
+        [Test]
+        public void WireRules_RefuseAWrongProtocolVersion()
+        {
+            SimReplicationEnvelope envelope = Envelope(SimReplicationMessageKind.Snapshot, 1);
+            envelope.ProtocolVersion = SimReplicationProtocolRules.CurrentProtocolVersion + 1;
+
+            Assert.IsFalse(PfeReplicationWireRules.IsAdmissible(envelope),
+                "An envelope from another protocol version was admitted.");
+        }
+
+        /// <summary>
+        /// An empty payload is a truncated packet for anything that names a session, a room or an item —
+        /// but a heartbeat is exactly a liveness ping and carries nothing. Requiring a payload made the
+        /// heartbeat un-sendable, so an idle peer timed out with a healthy wire.
+        /// </summary>
+        [Test]
+        public void WireRules_RefuseAnEmptyPayloadExceptForAHeartbeat()
+        {
+            Assert.IsFalse(PfeReplicationWireRules.IsAdmissible(Envelope(SimReplicationMessageKind.Snapshot)),
+                "A snapshot with no body was admitted — a truncated datagram read as valid.");
+            Assert.IsTrue(
+                PfeReplicationWireRules.IsAdmissible(Envelope(SimReplicationMessageKind.Heartbeat)),
+                "The heartbeat was refused for having no payload, which is its whole design.");
+        }
+
+        // ── Codec ─────────────────────────────────────────────────────────────────────
+
+        [Test]
+        public void Codec_RoundTripsEveryField()
+        {
+            SimReplicationEnvelope sent = Envelope(SimReplicationMessageKind.Snapshot, 9, 8, 7, 6);
+
+            byte[] bytes = PfeReplicationCodec.Encode(sent);
+            Assert.IsNotNull(bytes);
+            Assert.That(bytes.Length, Is.GreaterThan(0));
+
+            Assert.IsTrue(PfeReplicationCodec.TryDecode(bytes, out SimReplicationEnvelope received),
+                "The codec refused a frame it had just produced.");
+            Assert.AreEqual(sent.ProtocolVersion, received.ProtocolVersion);
+            Assert.AreEqual(sent.SessionId, received.SessionId);
+            Assert.AreEqual(sent.PeerId, received.PeerId);
+            Assert.AreEqual(sent.Kind, received.Kind);
+            Assert.AreEqual(sent.Sequence, received.Sequence);
+            CollectionAssert.AreEqual(sent.Payload, received.Payload);
+        }
+
+        /// <summary>
+        /// A socket is untrusted input: a truncated or empty datagram must be a counted refusal, never an
+        /// exception unwinding FishNet's receive callback.
+        /// </summary>
+        [Test]
+        public void Codec_RefusesTruncatedInputWithoutThrowing()
+        {
+            Assert.IsFalse(PfeReplicationCodec.TryDecode(null, out _), "Null was admitted.");
+            Assert.IsFalse(PfeReplicationCodec.TryDecode(Array.Empty<byte>(), out _), "An empty frame was admitted.");
+
+            byte[] valid = PfeReplicationCodec.Encode(Envelope(SimReplicationMessageKind.Snapshot, 1, 2, 3, 4));
+            Assert.IsFalse(PfeReplicationCodec.TryDecode(new[] { valid[0], valid[1] }, out _),
+                "A two-byte prefix was admitted as a frame.");
+
+            var half = new byte[valid.Length / 2];
+            Array.Copy(valid, half, half.Length);
+            Assert.IsFalse(PfeReplicationCodec.TryDecode(half, out _),
+                "A truncated frame was admitted.");
+        }
+
+        /// <summary>
+        /// Decode runs the admission rules, not just the reader: a well-framed envelope of an unknown kind
+        /// is refused at the boundary rather than handed to a payload reader.
+        /// </summary>
+        [Test]
+        public void Codec_RefusesAFrameWhoseKindIsNotAdmissible()
+        {
+            byte[] bytes = PfeReplicationCodec.Encode(Envelope((SimReplicationMessageKind)200, 1, 2));
+
+            Assert.IsFalse(PfeReplicationCodec.TryDecode(bytes, out _),
+                "The codec admitted an envelope the wire rules refuse — the boundary check is gone.");
+        }
+
+        // ── Command sink ──────────────────────────────────────────────────────────────
+
+        private static PlayerCommand Command(int tick, byte slot, PlayerCommand.Button buttons = PlayerCommand.Button.None)
+        {
+            return new PlayerCommand { TickIndex = tick, SlotIndex = slot, Sequence = (uint)tick, Buttons = buttons };
+        }
+
+        [Test]
+        public void Sink_DequeuesInOrder()
+        {
+            var sink = new PfeRemoteCommandSink();
+            sink.Apply(peerId: 3, slot: 1, commands: new[]
+            {
+                Command(10, 1), Command(11, 1), Command(12, 1),
+            }, firstNewIndex: 0);
+
+            Assert.AreEqual(3, sink.PendingCount(1));
+            Assert.AreEqual(1, sink.AppliedBatches);
+
+            for (int tick = 10; tick <= 12; tick++)
+            {
+                Assert.IsTrue(sink.TryDequeueNext(1, out PlayerCommand command));
+                Assert.AreEqual(tick, command.TickIndex, "The sink reordered the peer's commands.");
+            }
+
+            Assert.IsFalse(sink.TryDequeueNext(1, out _), "The queue reported more commands than it had.");
+        }
+
+        /// <summary>
+        /// Overflow drops the oldest command but carries its one-shot edges forward — a dropped tick costs
+        /// latency, never an input. Without the merge a burst would silently eat the player's jump.
+        /// </summary>
+        [Test]
+        public void Sink_OverflowCoalescesOneShotEdges()
+        {
+            var sink = new PfeRemoteCommandSink();
+            int capacity = PfeRemoteCommandSink.MaxQueuedCommandsPerSlot;
+
+            var batch = new PlayerCommand[capacity + 1];
+            batch[0] = Command(0, 2, PlayerCommand.Button.JumpPressed);
+            for (int i = 1; i < batch.Length; i++) batch[i] = Command(i, 2);
+
+            sink.Apply(peerId: 9, slot: 2, commands: batch, firstNewIndex: 0);
+
+            Assert.AreEqual(capacity, sink.PendingCount(2), "The queue grew past its cap.");
+            Assert.AreEqual(1, sink.CoalescedOverflowCommands, "The overflow was not counted.");
+
+            bool jumpSurvived = false;
+            while (sink.TryDequeueNext(2, out PlayerCommand command))
+            {
+                if ((command.Buttons & PlayerCommand.Button.JumpPressed) != 0) jumpSurvived = true;
+            }
+
+            Assert.IsTrue(jumpSurvived, "The oldest command's jump edge was dropped instead of carried forward.");
+        }
+
+        /// <summary>
+        /// The bounded drain keeps the body honest: two commands applied back-to-back inside one tick
+        /// would overwrite the first one's levels for zero steps, so a backlog is folded down to
+        /// <c>maxBacklog</c> before the oldest is handed out.
+        /// </summary>
+        [Test]
+        public void Sink_BoundedDrainFoldsTheBacklogDown()
+        {
+            var sink = new PfeRemoteCommandSink();
+            sink.Apply(peerId: 4, slot: 3, commands: new[]
+            {
+                Command(0, 3, PlayerCommand.Button.InteractPressed), Command(1, 3), Command(2, 3),
+                Command(3, 3), Command(4, 3), Command(5, 3),
+            }, firstNewIndex: 0);
+
+            Assert.IsTrue(sink.TryDequeueNextBounded(3, PfeRemoteCommandSink.MaxDrainBacklog,
+                out PlayerCommand drained));
+
+            Assert.AreEqual(PfeRemoteCommandSink.MaxDrainBacklog - 1, sink.PendingCount(3),
+                "The drain left more than the allowed backlog behind.");
+            Assert.AreEqual(4, drained.TickIndex, "The drain handed out a command from the middle of the backlog.");
+            Assert.IsTrue((drained.Buttons & PlayerCommand.Button.InteractPressed) != 0,
+                "The folded-away interact edge did not reach the command that survived.");
+            Assert.AreEqual(4, sink.CoalescedOverflowCommands);
+        }
+
+        // ── World contract ────────────────────────────────────────────────────────────
+
+        private static PfeWorldContract Contract()
+        {
+            return new PfeWorldContract
+            {
+                Version = PfeWorldContractCodec.CurrentVersion,
+                WorldSeed = 0x853c49e6748fea9bUL,
+                RoomCount = 12,
+                RoomSetHash = 0xDEADBEEFCAFEBABEUL,
+                LandId = "surf",
+                MissionId = "m_02",
+                HasCheckpoint = true,
+                CheckpointCode = "cp_3",
+                Difficulty = 2,
+                LandStage = 1,
+                LandVisited = true,
+                LandMbaseVisited = false,
+            };
+        }
+
+        [Test]
+        public void WorldContract_RoundTripsEveryField()
+        {
+            Assert.IsTrue(PfeWorldContractCodec.TrySerialize(Contract(), out byte[] bytes, out string reason), reason);
+            Assert.IsNotNull(bytes);
+
+            Assert.IsTrue(PfeWorldContractCodec.TryDeserialize(bytes, out PfeWorldContract read, out reason), reason);
+
+            Assert.AreEqual(Contract().WorldSeed, read.WorldSeed);
+            Assert.AreEqual(12, read.RoomCount);
+            Assert.AreEqual(0xDEADBEEFCAFEBABEUL, read.RoomSetHash);
+            Assert.AreEqual("surf", read.LandId);
+            Assert.AreEqual("m_02", read.MissionId);
+            Assert.IsTrue(read.HasCheckpoint);
+            Assert.AreEqual("cp_3", read.CheckpointCode);
+            Assert.AreEqual(2, read.Difficulty);
+            Assert.AreEqual(1, read.LandStage);
+            Assert.IsTrue(read.LandVisited);
+            Assert.IsFalse(read.LandMbaseVisited);
+        }
+
+        [Test]
+        public void WorldContract_RefusesToSendAnUnbuiltWorld()
+        {
+            PfeWorldContract contract = Contract();
+            contract.RoomCount = 0;
+
+            Assert.IsFalse(PfeWorldContractCodec.TrySerialize(contract, out byte[] bytes, out string reason),
+                "A world with no rooms was serialised; the peer would compare against nothing.");
+            Assert.IsNull(bytes);
+            Assert.That(reason, Does.Contain("not built"));
+        }
+
+        [Test]
+        public void WorldContract_RefusesATruncatedFrameWithAReason()
+        {
+            Assert.IsTrue(PfeWorldContractCodec.TrySerialize(Contract(), out byte[] bytes, out _));
+            var half = new byte[bytes.Length / 2];
+            Array.Copy(bytes, half, half.Length);
+
+            Assert.IsFalse(PfeWorldContractCodec.TryDeserialize(half, out PfeWorldContract value, out string reason),
+                "A truncated world contract was accepted.");
+            Assert.IsNull(value);
+            Assert.That(reason, Is.Not.EqualTo("none"), "A refusal must name why, or the overlay cannot report it.");
+        }
+    }
+}

@@ -53,14 +53,19 @@ namespace PFE.Tests.Editor.Core
         private const string MenuManagerFile = "MainMenuManager.cs";
         private const string MenuBootstrapperFile = "MainMenuSceneBootstrapper.cs";
 
+        /// <summary>
+        /// The files that stayed in <c>PFE.Net.FishNet</c> — everything that names FishNet or a
+        /// <c>MonoBehaviour</c>. The seven pure files are in <see cref="CoreFiles"/> and
+        /// <c>Assets/PfeNet/Core/</c>.
+        /// </summary>
         private static readonly string[] AdapterFiles =
         {
-            CodecFile, BroadcastFile, WireFile, SinkFile, ApplierFile, SessionFile,
+            BroadcastFile, WireFile, ApplierFile, SessionFile,
             InteractSinkFile,
-            BodyRulesFile, BodyFile, InterpolationRulesFile, ResolverFile, WorldContractFile,
+            BodyFile,
             WorldBroadcastFile,
             WeaponCatalogFile, WeaponViewFile,
-            ProjectileRulesFile, ProjectileViewFile, ProjectileDisplayFile,
+            ProjectileViewFile, ProjectileDisplayFile,
             MirrorFile,
         };
 
@@ -68,10 +73,25 @@ namespace PFE.Tests.Editor.Core
 
         private static string AdapterDir => Path.Combine(Root, "Assets", "PfeNet");
 
+        /// <summary>
+        /// The FishNet-free half of the adapter: its own assembly, so <c>PFE.Tests</c> can reference it
+        /// and the codec/rules/sink/contract have executable tests instead of source lints.
+        /// </summary>
+        private static string NetCoreDir => Path.Combine(AdapterDir, "Core");
+
+        /// <summary>The files that moved into <c>PFE.Net.Core</c>. Kept as a list because
+        /// <c>EnableDefaultItems=false</c> means an unlisted file compiles into nothing.</summary>
+        private static readonly string[] CoreFiles =
+        {
+            CodecFile, SinkFile, BodyRulesFile, InterpolationRulesFile, ResolverFile, WorldContractFile,
+            ProjectileRulesFile,
+        };
+
         private static string ReadAdapter(string file)
         {
             string full = Path.Combine(AdapterDir, file);
-            Assert.IsTrue(File.Exists(full), "Adapter source missing: " + full);
+            if (!File.Exists(full)) full = Path.Combine(NetCoreDir, file);
+            Assert.IsTrue(File.Exists(full), "Adapter source missing: " + file);
             string stripped = SourceLint.StripCommentsAndStrings(File.ReadAllText(full));
             Assert.That(stripped, Does.Not.Contain("///"),
                 "The stripper did not strip; every assertion below could be satisfied by a comment.");
@@ -142,20 +162,34 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
-        public void EveryAdapterSourceIsRegisteredInAssemblyCSharpCsproj()
+        public void EveryAdapterSourceIsRegisteredInItsAssemblyCsproj()
         {
-            // EnableDefaultItems=false: an unlisted file is a 0-error build that compiled nothing.
-            string csproj = File.ReadAllText(Path.Combine(Root, "Assembly-CSharp.csproj"));
-            string[] actual = Directory.GetFiles(AdapterDir, "*.cs", SearchOption.TopDirectoryOnly);
+            // EnableDefaultItems=false: an unlisted file is a 0-error build that compiled nothing. The
+            // two halves now live in two assemblies, so each is checked against its own csproj.
+            AssertFolderIsCompiled(AdapterDir, AdapterFiles, "PFE.Net.FishNet.csproj");
+            AssertFolderIsCompiled(NetCoreDir, CoreFiles, "PFE.Net.Core.csproj");
+        }
+
+        private static void AssertFolderIsCompiled(string dir, string[] expected, string csprojName)
+        {
+            string csprojPath = Path.Combine(Root, csprojName);
+            Assert.IsTrue(File.Exists(csprojPath),
+                "Missing generated project " + csprojName + ". Unity must re-import the asmdefs before " +
+                "this lint can read them; a stale tree is not evidence that the file is compiled.");
+            string csproj = File.ReadAllText(csprojPath);
+
+            string[] actual = Directory.GetFiles(dir, "*.cs", SearchOption.TopDirectoryOnly);
             var names = new List<string>();
             for (int i = 0; i < actual.Length; i++) names.Add(Path.GetFileName(actual[i]));
 
             names.Sort(StringComparer.Ordinal);
-            Assert.That(names.Count, Is.EqualTo(AdapterFiles.Length),
-                "The adapter file set changed; this lint must be updated rather than left to pass.");
-            for (int i = 0; i < AdapterFiles.Length; i++)
+            Assert.That(names.Count, Is.EqualTo(expected.Length),
+                "The file set under " + dir + " changed; this lint must be updated rather than left to pass.");
+
+            for (int i = 0; i < expected.Length; i++)
             {
-                string include = "Assets\\PfeNet\\" + AdapterFiles[i];
+                string include = "Assets\\PfeNet\\" +
+                    (dir == NetCoreDir ? "Core\\" : string.Empty) + expected[i];
                 Assert.That(csproj, Does.Contain("<Compile Include=\"" + include + "\" />"),
                     "Missing compile item — a build without this file reports 0 errors: " + include);
             }
@@ -164,31 +198,61 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void EveryAdapterSourceHasItsOwnMetaAndTheFolderHasOneToo()
         {
-            string folderMeta = Path.Combine(Root, "Assets", "PfeNet.meta");
-            Assert.IsTrue(File.Exists(folderMeta), "Assets/PfeNet.meta is missing.");
+            AssertFolderHasOneMetaPerFile(AdapterDir, AdapterFiles);
+            AssertFolderHasOneMetaPerFile(NetCoreDir, CoreFiles);
+        }
+
+        private static void AssertFolderHasOneMetaPerFile(string dir, string[] files)
+        {
+            string folderMeta = dir + ".meta";
+            Assert.IsTrue(File.Exists(folderMeta), folderMeta + " is missing.");
             Assert.That(File.ReadAllText(folderMeta), Does.Contain("folderAsset: yes"));
 
             var guids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var guid = new Regex(@"^guid:\s*([0-9a-f]{32})\s*$", RegexOptions.Multiline);
-            for (int i = 0; i < AdapterFiles.Length; i++)
+            for (int i = 0; i < files.Length; i++)
             {
-                string metaPath = Path.Combine(AdapterDir, AdapterFiles[i] + ".meta");
+                string metaPath = Path.Combine(dir, files[i] + ".meta");
                 Assert.IsTrue(File.Exists(metaPath), "Missing .meta: " + metaPath);
                 Match match = guid.Match(File.ReadAllText(metaPath));
                 Assert.That(match.Success, Is.True, "No 32-hex guid in " + metaPath);
                 Assert.That(guids.Add(match.Groups[1].Value), Is.True,
                     "Duplicate adapter guid: " + match.Groups[1].Value);
             }
-            Assert.That(guids.Count, Is.EqualTo(AdapterFiles.Length));
+            Assert.That(guids.Count, Is.EqualTo(files.Length));
         }
 
+        /// <summary>
+        /// Task 2.2, pinned. The pure half must be its own assembly with <b>no</b> FishNet reference —
+        /// that is the whole point: <c>PFE.Tests</c> can reference it, so the codec and the wire rules
+        /// are executed by fixtures instead of described by regexes. The FishNet half then depends on it
+        /// and declares the constraint that keeps a FishNet-less clone compiling.
+        ///
+        /// <para><b>This replaces a lint that asserted the opposite.</b> The old fixture pinned "no asmdef
+        /// here, because asmdef edits are owner-only" — a workaround that kept the adapter out of every
+        /// offline build, which is exactly how the v11 admissibility bug shipped.</para>
+        /// </summary>
         [Test]
-        public void PfeNetHasNoAsmdefSoItCompilesIntoAssemblyCSharp()
+        public void ThePureHalfHasItsOwnFishNetFreeAssembly()
         {
-            // Adding an asmdef here would break the adapter: PFE.View.asmdef does not reference
-            // FishNet.Runtime and asmdef edits are owner-only in this project.
-            Assert.That(Directory.GetFiles(AdapterDir, "*.asmdef", SearchOption.TopDirectoryOnly),
-                Is.Empty, "An asmdef would move the adapter out of Assembly-CSharp.");
+            string corePath = Path.Combine(NetCoreDir, "PFE.Net.Core.asmdef");
+            Assert.IsTrue(File.Exists(corePath), "PFE.Net.Core.asmdef is missing from Assets/PfeNet/Core.");
+            string core = File.ReadAllText(corePath);
+            Assert.That(core, Does.Contain("\"name\": \"PFE.Net.Core\""));
+            Assert.That(core, Does.Not.Contain("FishNet"),
+                "The FishNet-free assembly references FishNet; the split would buy nothing.");
+
+            string adapterPath = Path.Combine(AdapterDir, "PFE.Net.FishNet.asmdef");
+            Assert.IsTrue(File.Exists(adapterPath), "PFE.Net.FishNet.asmdef is missing from Assets/PfeNet.");
+            string adapter = File.ReadAllText(adapterPath);
+            Assert.That(adapter, Does.Contain("\"name\": \"PFE.Net.FishNet\""));
+            Assert.That(adapter, Does.Contain("\"PFE.Net.Core\""),
+                "The adapter half must reference the pure half rather than compile a second copy of it.");
+            Assert.That(adapter, Does.Contain("\"FISHNET\""),
+                "Without the constraint a clone with no Assets/FishNet fails to resolve FishNet.Runtime.");
+
+            Assert.That(File.Exists(Path.Combine(NetCoreDir, "PFE.Net.Core.asmdef.meta")), Is.True,
+                "An asmdef without a .meta gets a new guid on import and breaks the reference.");
         }
 
         [Test]
@@ -850,11 +914,14 @@ namespace PFE.Tests.Editor.Core
             string view = File.ReadAllText(Path.Combine(Root, "PFE.View.csproj"));
             AssertContains(view, "<Compile Include=\"Assets\\_PFE\\Core\\PfeNetLaunchData.cs\" />",
                 "EnableDefaultItems=false: an unlisted file is a 0-error build that compiled nothing.");
+            string core = File.ReadAllText(Path.Combine(Root, "PFE.Net.Core.csproj"));
+            AssertContains(core, "<Compile Include=\"Assets\\PfeNet\\Core\\PfeNetLaunchResolver.cs\" />",
+                "The resolver must be part of the pure assembly.");
             string assembly = File.ReadAllText(Path.Combine(Root, "Assembly-CSharp.csproj"));
-            AssertContains(assembly, "<Compile Include=\"Assets\\PfeNet\\PfeNetLaunchResolver.cs\" />",
-                "The resolver must be part of the adapter assembly.");
+            AssertAbsent(assembly, "Assets\\PfeNet\\PfeNetLaunchResolver.cs",
+                "Absent control: a second copy in the adapter half would be a duplicate type.");
             string wall = File.ReadAllText(Path.Combine(Root, "AgentVerifyWall.csproj"));
-            AssertContains(wall, "<Compile Include=\"Assets\\PfeNet\\PfeNetLaunchResolver.cs\" />",
+            AssertContains(wall, "<ProjectReference Include=\"PFE.Net.Core.csproj\" />",
                 "An uncompiled resolver would leave its behaviour tests unexecutable.");
 
             string bridge = ReadSource(Path.Combine(CoreDir, CoreBridgeFile));
@@ -865,7 +932,7 @@ namespace PFE.Tests.Editor.Core
 
             var guid = new Regex(@"^guid:\s*([0-9a-f]{32})\s*$", RegexOptions.Multiline);
             Match coreMeta = guid.Match(File.ReadAllText(Path.Combine(CoreDir, CoreBridgeFile + ".meta")));
-            Match resolverMeta = guid.Match(File.ReadAllText(Path.Combine(AdapterDir, ResolverFile + ".meta")));
+            Match resolverMeta = guid.Match(File.ReadAllText(Path.Combine(NetCoreDir, ResolverFile + ".meta")));
             Assert.That(coreMeta.Success, Is.True, "The bridge .meta has no guid.");
             Assert.That(resolverMeta.Success, Is.True, "The resolver .meta has no guid.");
             Assert.That(coreMeta.Groups[1].Value, Is.Not.EqualTo(resolverMeta.Groups[1].Value),
@@ -887,16 +954,20 @@ namespace PFE.Tests.Editor.Core
             AssertContains(pure, "SimSnapshotProjectionRules.FoldRoomSetSignature",
                 "Reuse the project's canonical order-independent fold, do not invent a digest.");
 
-            string assembly = File.ReadAllText(Path.Combine(Root, "Assembly-CSharp.csproj"));
-            AssertContains(assembly, "<Compile Include=\"Assets\\PfeNet\\PfeWorldContract.cs\" />",
+            string core = File.ReadAllText(Path.Combine(Root, "PFE.Net.Core.csproj"));
+            AssertContains(core, "<Compile Include=\"Assets\\PfeNet\\Core\\PfeWorldContract.cs\" />",
                 "EnableDefaultItems=false: an unlisted file is a 0-error build that compiled nothing.");
-            AssertContains(assembly, "<Compile Include=\"Assets\\PfeNet\\PfeWorldContractBroadcast.cs\" />",
+
+            string adapter = File.ReadAllText(Path.Combine(Root, "PFE.Net.FishNet.csproj"));
+            AssertContains(adapter, "<Compile Include=\"Assets\\PfeNet\\PfeWorldContractBroadcast.cs\" />",
                 "The FishNet broadcast must be in the adapter assembly.");
+            AssertAbsent(adapter, "Assets\\PfeNet\\Core\\PfeWorldContract.cs",
+                "Absent control: the pure contract must not be compiled a second time in the adapter.");
 
             string wall = File.ReadAllText(Path.Combine(Root, "AgentVerifyWall.csproj"));
-            AssertContains(wall, "<Compile Include=\"Assets\\PfeNet\\PfeWorldContract.cs\" />",
-                "Without this compile item the world fixtures would execute nothing.");
-            AssertAbsent(wall, "<Compile Include=\"Assets\\PfeNet\\PfeWorldContractBroadcast.cs\" />",
+            AssertContains(wall, "<ProjectReference Include=\"PFE.Net.Core.csproj\" />",
+                "Without this reference the world fixtures would execute nothing.");
+            AssertAbsent(wall, "Assets\\PfeNet\\PfeWorldContractBroadcast.cs",
                 "Absent control: the FishNet-dependent broadcast must stay OUT of the offline wall.");
         }
 
@@ -1437,24 +1508,25 @@ namespace PFE.Tests.Editor.Core
                 "The clamp is the anti-wall-run guarantee: easing must never extrapolate past the " +
                 "newest sample.");
 
-            string assembly = File.ReadAllText(Path.Combine(Root, "Assembly-CSharp.csproj"));
-            AssertContains(assembly,
-                "<Compile Include=\"Assets\\PfeNet\\PfeRemoteInterpolationRules.cs\" />",
+            string core = File.ReadAllText(Path.Combine(Root, "PFE.Net.Core.csproj"));
+            AssertContains(core,
+                "<Compile Include=\"Assets\\PfeNet\\Core\\PfeRemoteInterpolationRules.cs\" />",
                 "EnableDefaultItems=false: an unlisted file is a 0-error build that compiled nothing.");
-            AssertContains(assembly,
-                "<Compile Include=\".workbuddy-ai\\tools\\agentverify\\pfenet\\" +
-                "PfeRemoteInterpolationRulesTests.cs\" />",
-                "The NUnit fixture must be hand-added too or the offline type-check executes no " +
-                "interpolation tests.");
+
+            string assembly = File.ReadAllText(Path.Combine(Root, "Assembly-CSharp.csproj"));
+            AssertAbsent(assembly, "Assets\\PfeNet\\PfeRemoteInterpolationRules.cs",
+                "Absent control: the rules moved into PFE.Net.Core and must not be compiled twice.");
 
             string wall = File.ReadAllText(Path.Combine(Root, "AgentVerifyWall.csproj"));
-            AssertContains(wall,
-                "<Compile Include=\"Assets\\PfeNet\\PfeRemoteInterpolationRules.cs\" />",
-                "EnableDefaultItems=false: without this compile item the new fixtures execute nothing.");
+            AssertContains(wall, "<ProjectReference Include=\"PFE.Net.Core.csproj\" />",
+                "EnableDefaultItems=false: without this reference the new fixtures execute nothing.");
             AssertContains(wall,
                 "<Compile Include=\".workbuddy-ai\\tools\\agentverify\\pfenet\\" +
                 "PfeRemoteInterpolationRulesTests.cs\" />",
-                "Without this compile item the wall runs zero interpolation behaviour tests.");
+                "The offline fixture lives outside Assets, so no Unity-generated project lists it; " +
+                "the wall csproj is the only place it can be compiled.");
+            AssertAbsent(wall, "Assets\\PfeNet\\PfeRemoteInterpolationRules.cs",
+                "Absent control: a direct compile item beside the reference duplicates the type.");
         }
 
         [Test]
@@ -1626,9 +1698,14 @@ namespace PFE.Tests.Editor.Core
                 "The sample-ordering gate must be the project's wrap-safe comparison, not a " +
                 "hand-rolled one that drifts the first time a session wraps.");
 
-            string wall = File.ReadAllText(Path.Combine(Root, "AgentVerifyWall.csproj"));
-            AssertContains(wall, "<Compile Include=\"Assets\\PfeNet\\PfeRemoteProjectileRules.cs\" />",
+            string core = File.ReadAllText(Path.Combine(Root, "PFE.Net.Core.csproj"));
+            AssertContains(core,
+                "<Compile Include=\"Assets\\PfeNet\\Core\\PfeRemoteProjectileRules.cs\" />",
                 "EnableDefaultItems=false: without this compile item the new fixtures execute nothing.");
+
+            string wall = File.ReadAllText(Path.Combine(Root, "AgentVerifyWall.csproj"));
+            AssertContains(wall, "<ProjectReference Include=\"PFE.Net.Core.csproj\" />",
+                "Without this reference the wall runs zero projectile behaviour tests.");
         }
 
         [Test]

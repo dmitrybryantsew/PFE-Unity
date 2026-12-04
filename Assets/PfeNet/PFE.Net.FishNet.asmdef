@@ -1,0 +1,30 @@
+{
+    "name": "PFE.Net.FishNet",
+    "rootNamespace": "PFE.Net",
+    "references": [
+        "PFE.Net.Core",
+        "PFE.ModAPI",
+        "PFE.Sim",
+        "PFE.Data",
+        "PFE.View",
+        "FishNet.Runtime",
+        "VContainer",
+        "MessagePipe",
+        "MessagePipe.VContainer",
+        "R3.Unity",
+        "UniTask",
+        "Unity.Mathematics",
+        "Unity.InputSystem"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "FISHNET"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
