@@ -171,7 +171,13 @@ namespace PFE.Tests.Editor.Core
                     {
                         written.Add(m.Groups[1].Value);
                     }
-                    foreach (Match m in Regex.Matches(body, @"WriteArray\(\s*writer\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)"))
+                    // A helper writer that takes the field as its second argument. Originally just
+                    // `WriteArray(writer, Field)`; v12 replaced the generic helper with one typed
+                    // writer per element type (`WriteUnits(writer, Field)`, `WriteHashes(...)`, …) so
+                    // that pattern-matching an unconstrained `T` no longer boxes every element on the
+                    // snapshot path. Both shapes name the FIELD, which is what this parity checks.
+                    foreach (Match m in Regex.Matches(body,
+                                 @"Write[A-Za-z0-9_]*\(\s*writer\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)"))
                     {
                         written.Add(m.Groups[1].Value);
                     }

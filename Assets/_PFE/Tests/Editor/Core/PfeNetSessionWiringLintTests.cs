@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.RegularExpressions;
@@ -242,30 +242,27 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
-        public void WireRoutesUnreliableOnlyForSnapshotsAndCommandBatches()
+        public void WireRoutesUnreliableOnlyForTheLossTolerantKinds()
         {
             string wire = ReadAdapter(WireFile);
             AssertContains(wire, "requireAuthenticated: false",
                 "Server-side Broadcast defaults to requiring authentication too.");
 
-            // Wave 1A: exactly two kinds are repaired at the app layer when lost — host → client
-            // snapshots (the tile journal repeats unacked events, loot is full-replace) and client →
-            // host command batches (the redundant N-command window repeats missed commands) — so
-            // exactly two legs ride Channel.Unreliable, one per direction. Everything that must
-            // arrive (join, baseline, acks, interest, room transitions) stays on Channel.Reliable,
-            // and the command batch carries its own envelope sequence, so it can neither overtake
-            // nor age out a reliable packet. The earlier "one reliable channel" rule now holds
-            // within each direction's reliable fallthrough only.
+            // Exactly the loss-tolerant kinds are repaired at the app layer when lost — host →
+            // client snapshots (the tile journal repeats unacked events, loot is full-replace),
+            // client → host command batches (the redundant N-command window repeats missed
+            // commands), and the liveness heartbeat (a ping that waits behind a retransmit has
+            // already failed at its job). Everything that must arrive (join, baseline, acks,
+            // interest, room transitions, grants, land events) stays on Channel.Reliable.
+            //
+            // The list is ONE table, `RidesUnreliable`, and both send branches read it. The previous
+            // shape inlined a ternary per branch, which is how the heartbeat came to ride Reliable
+            // while advancing its own counter — the sender believed it was unreliable and the wire
+            // disagreed.
             string send = SourceLint.MethodBody(wire, "public void Send(SimReplicationEnvelope envelope)");
-            int snapshotRoute = send.IndexOf(
-                "envelope.Kind == SimReplicationMessageKind.Snapshot", StringComparison.Ordinal);
-            int commandRoute = send.IndexOf(
-                "envelope.Kind == SimReplicationMessageKind.PlayerCommandBatch", StringComparison.Ordinal);
-            Assert.That(snapshotRoute, Is.GreaterThanOrEqualTo(0),
-                "The host-side snapshot routing is missing.");
-            Assert.That(commandRoute, Is.GreaterThan(snapshotRoute),
-                "The client-side command routing must be its own ternary after the host branch, " +
-                "not a widening of the snapshot one.");
+            Assert.That(Regex.Matches(send, Regex.Escape("RidesUnreliable(envelope.Kind)")).Count,
+                Is.EqualTo(2),
+                "Both directions must route through the single unreliable-kind table.");
 
             Assert.That(Regex.Matches(send, Regex.Escape("Channel.Unreliable")).Count, Is.EqualTo(2),
                 "Exactly two legs may ride the unreliable channel: the host snapshot and the client " +
@@ -274,6 +271,19 @@ namespace PFE.Tests.Editor.Core
                 "Each direction keeps exactly one reliable fallthrough for its must-arrive kinds.");
             AssertContains(send, "_manager.ClientManager.Broadcast(message, channel)",
                 "The client send must use the routed channel variable, not a bare Channel.Reliable.");
+
+            string routing = SourceLint.MethodBody(wire,
+                "private static bool RidesUnreliable(SimReplicationMessageKind kind)");
+            AssertContains(routing, "SimReplicationMessageKind.Snapshot",
+                "Snapshots are repaired by the next one and the tile journal; they must not block.");
+            AssertContains(routing, "SimReplicationMessageKind.PlayerCommandBatch",
+                "A lost input batch is repaired by the redundant window; it must not block.");
+            AssertContains(routing, "SimReplicationMessageKind.Heartbeat",
+                "A liveness ping that waits behind a retransmit arrives exactly when it is useless.");
+            Assert.That(Regex.Matches(routing, Regex.Escape("SimReplicationMessageKind.")).Count,
+                Is.EqualTo(3),
+                "The unreliable set is closed: adding a kind here must be a deliberate edit, not a "
+                + "widening that silently makes a must-arrive message lossy.");
 
             string broadcast = ReadAdapter(BroadcastFile);
             AssertContains(broadcast, "public struct PfeReplicationBroadcast : IBroadcast",
@@ -285,12 +295,38 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
+        public void WireAdmissionOwnsNoSecondCopyOfTheKindRange()
+        {
+            // The v11 regression: the adapter's IsKnownKind kept a literal upper bound of
+            // PeerRoomTransition, so all seven new kinds were admitted by the pure endpoint and then
+            // dropped at the transport boundary — a grant, a land expansion, a peer-left and a
+            // heartbeat all vanished with only a refused-envelope counter to show for it. The range
+            // must have exactly one home, in the protocol rules, and the adapter must read it.
+            string codec = ReadAdapter(CodecFile);
+            AssertContains(codec, "return SimReplicationProtocolRules.IsKnownKind(kind);",
+                "The adapter must delegate the kind range. A local literal is how every v11 kind "
+                + "was silently dropped.");
+            AssertAbsent(codec, "PeerRoomTransition",
+                "A local upper bound is the exact bug this pins; the highest kind lives in "
+                + "SimReplicationProtocolRules.HighestKnownKind.");
+            AssertContains(codec, "SimReplicationProtocolRules.AllowsEmptyPayload(envelope.Kind)",
+                "A blanket Payload.Length > 0 makes the empty heartbeat inadmissible, so an idle "
+                + "peer times out while its heartbeats are sent and refused.");
+
+            string rules = SourceLint.ReadStripped("Sim/Replication/SimReplicationEnvelope.cs");
+            AssertContains(rules, "HighestKnownKind = SimReplicationMessageKind.Heartbeat",
+                "The highest kind must be the enum's last member, or the two drift again.");
+            AssertContains(rules, "kind <= HighestKnownKind",
+                "The range must be expressed against the constant, never a literal.");
+        }
+
+        [Test]
         public void SessionWiresTheWholeV5LoopIncludingTheCommandUplink()
         {
             string source = ReadAdapter(SessionFile);
             AssertContains(source, "new SimReplicationHost(sessionId, projector, _wire, _config.ChunkSize,",
                 "The host must publish snapshots from the projector.");
-            AssertContains(source, "new SimReplicationClient(nonce, _wire)",
+            AssertContains(source, "new SimReplicationClient(_clientNonce, _wire)",
                 "The client endpoint must share the same wire.");
             AssertContains(source, "_client.Join(BuildInterest(_declaredLocalHash));",
                 "Without a join the host never admits the peer.");
@@ -433,8 +469,15 @@ namespace PFE.Tests.Editor.Core
             string session = ReadAdapter(SessionFile);
             AssertContains(session, "DriveBodies();",
                 "A host body with no driver is a statue.");
-            AssertContains(session, "_sink.TryDequeueNext(body.Slot, out command)",
+            AssertContains(session, "_sink.TryDequeueNextBounded(",
                 "The driver must drain queued commands in FIFO order so one-shot edges are not overwritten.");
+            // The body's motor steps on Unity's fixed clock, so two commands driven inside one host
+            // tick apply the first one's levels for zero steps and then overwrite them — while still
+            // acking that tick to the peer. One command per tick, with the backlog coalesced instead.
+            AssertAbsent(session, "steps = pending > 3 ? 2 : 1",
+                "Draining two commands in one tick silently discards the first command's intent.");
+            AssertContains(session, "PfeRemoteCommandSink.MaxDrainBacklog",
+                "The backlog must be bounded by the sink, or jitter becomes permanent latency.");
             AssertContains(session, "ApplyBodyStates(snapshot);",
                 "A client body that never receives state never moves.");
             AssertContains(session, "local.CaptureSimState()",
@@ -495,7 +538,7 @@ namespace PFE.Tests.Editor.Core
             AssertContains(SourceLint.MethodBody(session,
                 "private void EnsureInitialized()"), "_scope = scope;",
                 "The scope must be cached or it can never be checked after the scene load.");
-            AssertContains(SourceLint.MethodBody(session, "private void OnGUI()"),
+            AssertContains(SourceLint.MethodBody(session, "void PumpOverlayRows()"),
                 "_staleScopeFrames", "The counter is useless if the overlay never prints it.");
         }
 
@@ -505,7 +548,7 @@ namespace PFE.Tests.Editor.Core
             // Wire/host/client counters alone say "nothing wrong" for a body that was never built,
             // never driven, or never placed. Each of those has a distinct counter on PfeRemoteBody.
             string session = ReadAdapter(SessionFile);
-            string gui = SourceLint.MethodBody(session, "private void OnGUI()");
+            string gui = SourceLint.MethodBody(session, "void PumpOverlayRows()");
             AssertContains(gui, "_bodiesBuilt", "A body that was never built is otherwise invisible.");
             AssertContains(gui, "_bodyFailures", "A failed TryCreate must be counted on the panel.");
             AssertContains(gui, "_bodiesRemoved", "Teardown must be visible on the panel.");
@@ -530,7 +573,15 @@ namespace PFE.Tests.Editor.Core
                 "private void OnGUI()");
             AssertContains(guiWithStrings, "GUILayout.Label(",
                 "Positive control: the keep-strings stripper left real OnGUI code behind.");
-            AssertContains(guiWithStrings, "\"bodyError: \" + _lastBodyError",
+
+            // The rows moved out of OnGUI into PumpOverlayRows (Update calls it, because OnGUI does
+            // not run under -nographics), so the row assertion reads that method and the drawing
+            // assertion above keeps reading OnGUI. Both are needed: this test spans the split.
+            string rowsWithStrings = SourceLint.MethodBody(
+                SourceLint.StripCommentsKeepStrings(
+                    File.ReadAllText(Path.Combine(AdapterDir, SessionFile))),
+                "void PumpOverlayRows()");
+            AssertContains(rowsWithStrings, "\"bodyError: \" + _lastBodyError",
                 "The named body error must actually be rendered, not just referenced.");
 
             string build = SourceLint.MethodBody(session,
@@ -589,7 +640,7 @@ namespace PFE.Tests.Editor.Core
                 "Pin the expression, not the identifier: a resolver that merely reads a map but "
                 + "returns the streaming room would still leave bodies unbuildable until a door.");
 
-            string gui = SourceLint.MethodBody(raw, "private void OnGUI()");
+            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
             AssertContains(gui, "\"room=\" + _lastRoomId + \"  source=\" + _lastRoomSource",
                 "Without a room/source readout the overlay cannot say WHICH lookup was dead; "
                 + "two play-tests were spent inferring it from error text alone.");
@@ -787,7 +838,7 @@ namespace PFE.Tests.Editor.Core
         {
             string raw = SourceLint.StripCommentsKeepStrings(
                 File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "private void OnGUI()");
+            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
             AssertContains(gui, "\"source=\" + _launchSource",
                 "Pin the expression, not the identifier: `_ = _launchSource;` would keep the name "
                 + "while printing nothing.");
@@ -984,7 +1035,7 @@ namespace PFE.Tests.Editor.Core
         {
             string raw = SourceLint.StripCommentsKeepStrings(
                 File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "private void OnGUI()");
+            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
             AssertContains(gui, "\"world=\" + PfeWorldContractRules.Describe(_worldVerdict)",
                 "Pin the expression: `_ = _worldVerdict;` would keep the identifier while printing nothing.");
             AssertContains(gui, "\"world contract rx=\" + _worldContractsReceived",
@@ -1099,7 +1150,7 @@ namespace PFE.Tests.Editor.Core
         {
             string raw = SourceLint.StripCommentsKeepStrings(
                 File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "private void OnGUI()");
+            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
             AssertContains(gui, "\"localPlayer=\" + _localSlot + \"  stamps=\" + _identityStamps",
                 "stamps=0 with a live player is the identity failure from the third play-test.");
             AssertContains(gui, "\"  localProj=\" + _projectedLocalPlayers + \"  roomSkip=\" + _skippedForeignRooms",
@@ -1179,9 +1230,10 @@ namespace PFE.Tests.Editor.Core
 
             AssertContains(session, "ISimRoomTransitionSink",
                 "The session is the host-side consumer of admitted room transitions.");
-            AssertContains(session, "_config.CommandWindow, _sink, this, _interactSink);",
-                "The host endpoint must receive the transition sink, or it refuses the kind — and " +
-                "the interact sink, or a peer's container open is admitted and dropped.");
+            AssertContains(session, "_config.CommandWindow, _sink, this, _interactSink, this);",
+                "The host endpoint must receive the transition sink, or it refuses the kind — the " +
+                "interact sink, or a peer's container open is admitted and dropped — and the loot " +
+                "sink, or a take/drop request is parsed and then thrown away with no grant.");
 
             string tick = SourceLint.MethodBody(session, "public void SimTick(int tickIndex)");
             AssertContains(tick, "ApplyHostRoomPresence();",
@@ -1265,7 +1317,7 @@ namespace PFE.Tests.Editor.Core
         {
             string raw = SourceLint.StripCommentsKeepStrings(
                 File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "private void OnGUI()");
+            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
             AssertContains(gui, "\"roomTx sent=\" + _roomTransitionsSent",
                 "sent>0 with applied=0 on the host names the broken link; a missing row hides it.");
             AssertContains(gui, "\"  unknownRoom=\" + _roomTransitionUnknownRooms",
@@ -1283,7 +1335,7 @@ namespace PFE.Tests.Editor.Core
             // "no active room claimed it" — three different fixes.
             string raw = SourceLint.StripCommentsKeepStrings(
                 File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "private void OnGUI()");
+            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
 
             AssertContains(gui,
                 "\"projCaptured=\" + (_projector != null ? _projector.ProjectedProjectileCount : 0)",
@@ -1408,6 +1460,53 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
+        public void MirroredNpcsEaseBetweenSamplesAndOnlyTheMirrorWritesThePosition()
+        {
+            // The defect class: a mirrored NPC took the record straight into its transform, so every
+            // enemy stepped at 15–30 Hz on a 60–144 Hz display while the remote-player ghost beside it
+            // moved smoothly. The fix splits the write the way the ghost already splits it: the record
+            // re-aims a buffer, and one render-frame tick owns the transform.
+            string mirror = ReadAdapter(MirrorFile);
+            string apply = SourceLint.MethodBody(mirror,
+                "private void Apply(Entry entry, in SimUnitState state)");
+            AssertContains(apply, "PushSample(entry, state.Px, state.Py);",
+                "The record's position must reach the buffer, or a mirrored unit never moves.");
+
+            string push = SourceLint.MethodBody(mirror,
+                "private static void PushSample(Entry entry, float px, float py)");
+            AssertContains(push, "PfeRemoteInterpolationRules.ShouldSnap(",
+                "A room hand-off or respawn must snap instead of smearing across the screen.");
+            AssertContains(push, "PfeRemoteInterpolationRules.Sample(",
+                "A continuation window must start from the position the viewer actually sees.");
+            AssertContains(push, "entry.Unit.transform.localPosition =",
+                "A snapped sample must land immediately: easing it leaves the unit at its spawn " +
+                "position for a frame, which is the teleport this branch exists to avoid.");
+
+            string tick = SourceLint.MethodBody(mirror, "public void TickVisual(float dt)");
+            AssertContains(tick, "PfeRemoteInterpolationRules.Sample(",
+                "The per-frame tick must ease through the shared rule, not hand-roll a lerp.");
+            AssertContains(tick, "entry.Unit.transform.localPosition =",
+                "The buffer must actually reach the transform.");
+
+            string session = ReadAdapter(SessionFile);
+            AssertContains(session, "_unitMirror.TickVisual(Time.deltaTime);",
+                "Without this call the buffer never advances and every mirrored enemy freezes at its " +
+                "first sample.");
+
+            // Absent control: exactly one writer. If ApplyMirroredState still wrote the position, the
+            // snapshot would snap the unit and the tick would then ease from the snapped point —
+            // smoothing nothing, while every counter still looked wired.
+            string unit = SourceLint.ReadStripped(Path.Combine(
+                Root, "Assets", "_PFE", "Entities", "Units", "UnitController.cs"));
+            string mirrored = SourceLint.MethodBody(unit,
+                "public void ApplyMirroredState(in SimUnitState state)");
+            Assert.That(mirrored.IndexOf("transform.localPosition =", StringComparison.Ordinal),
+                Is.LessThan(0),
+                "ApplyMirroredState must not write the position: PfeUnitMirror owns it so it can " +
+                "ease between samples. Two writers means the ease is undone on every snapshot.");
+        }
+
+        [Test]
         public void RemoteBodyAndProjectileViewEaseInsteadOfSnapping()
         {
             // The defect class: both views used to write the sample straight to the transform, so
@@ -1425,6 +1524,14 @@ namespace PFE.Tests.Editor.Core
             string push = SourceLint.MethodBody(body, "private void PushInterpTarget(float px, float py)");
             AssertContains(push, "PfeRemoteInterpolationRules.ShouldSnap(",
                 "Teleport-sized displacement must snap instead of smearing across the screen.");
+            // The snap test must compare consecutive SAMPLES. Anchoring it at _prevPx (the origin of
+            // the current window) is the bug: that anchor does not move while the viewer is
+            // mid-window, so a sustained dash accumulated against a fixed point and the fourth
+            // sample snapped a peer who was merely running.
+            AssertContains(push, "ShouldSnap(true, _targetPx, _targetPy, px, py)",
+                "The teleport test must measure the displacement between two host samples.");
+            AssertAbsent(push, "ShouldSnap(true, _prevPx, _prevPy, px, py)",
+                "The window origin is an easing start, not a reference for teleport detection.");
             AssertContains(push, "PfeRemoteInterpolationRules.Sample(",
                 "A continuation window starts from the position the viewer actually sees, not the " +
                 "old target the viewer never reached.");
@@ -1650,7 +1757,9 @@ namespace PFE.Tests.Editor.Core
                 "readers of one press open two panels.");
 
             string gui = SourceLint.MethodBody(session, "private void OnGUI()");
-            AssertContains(gui, "PFE.Core.Scripting.NetReplicationDebugPanel.Publish(_overlayLines);",
+            // The rebuilt rows reach the tab from PumpOverlayRows now; the box remains in OnGUI.
+            string pump = SourceLint.MethodBody(session, "void PumpOverlayRows()");
+            AssertContains(pump, "PFE.Core.Scripting.NetReplicationDebugPanel.Publish(_overlayLines);",
                 "The rebuilt rows must reach the tab, or the tab shows whatever it last saw.");
             AssertContains(gui, "if (!PFE.Core.Scripting.NetReplicationDebugPanel.DrawOverlay) return;",
                 "The floating box is opt-in from the tab. Drawing it unconditionally is the cost " +
@@ -1941,7 +2050,7 @@ namespace PFE.Tests.Editor.Core
         {
             string raw = SourceLint.StripCommentsKeepStrings(
                 File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "private void OnGUI()");
+            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
             AssertContains(gui, "\"projView spawned=\" + _projectiles.Spawned",
                 "Pin the expression: a firefight in view must move this on the client.");
             AssertContains(gui, "\"  updated=\" + _projectiles.Updated",
@@ -2106,9 +2215,21 @@ namespace PFE.Tests.Editor.Core
             AssertContains(projector, "if (removedHash == 0UL || _worldUnitHashes.Contains(removedHash)) continue;",
                 "Pin the exclusion expression: dropping the world-set check blinks every avatar " +
                 "that walks through a door.");
-            AssertContains(projector, "if (roomSetChanged) _previousUnitHashes.Clear();",
+            AssertContains(projector, "if (roomSetChanged) _baselineInvalidated = true;",
                 "A room-set change re-baselines every peer, so the previous hashes describe a " +
                 "lifetime the client is about to discard.");
+            // The baseline must advance only for frames the host actually published. Advancing it on
+            // every projection (the old RememberUnitHashes call in SimTick) made a despawn on a
+            // skipped tick invisible, because the baseline had already absorbed it.
+            AssertAbsent(SourceLint.MethodBody(projector, "public void SimTick(int tickIndex)"),
+                "RememberUnitHashes(",
+                "SimTick must not advance the despawn baseline; ConsumeFrame owns that.");
+            AssertContains(SourceLint.MethodBody(projector, "public void ConsumeFrame()"),
+                "RememberUnitHashes(frame.Rooms[r].RoomHash, units, count);",
+                "The baseline must advance from the frame the consumer took.");
+            AssertContains(ReadAdapter(SessionFile), "_projector?.ConsumeFrame();",
+                "A baseline nobody advances reports the same despawn forever; one advanced per "
+                + "projection reports none.");
         }
 
         [Test]
@@ -2116,7 +2237,7 @@ namespace PFE.Tests.Editor.Core
         {
             string raw = SourceLint.StripCommentsKeepStrings(
                 File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "private void OnGUI()");
+            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
 
             AssertContains(gui, "\"units applied=\" + _unitMirror.Applied",
                 "mirroring climbing to the room's population is the feature working; without this " +
@@ -2500,10 +2621,17 @@ namespace PFE.Tests.Editor.Core
                 "Deriving the facing without writing it changes nothing: the record and the root " +
                 "scale are two different facts, and only SetFacing writes both.");
 
-            AssertAbsent(drive, "command.AimAngle",
-                "Facing must not be taken from the aim. The peer's own screen follows movement, so " +
-                "an aim-derived facing turns a stationary peer toward the cursor while its own " +
-                "screen stays put — the inverse of the fault being fixed.");
+            // Pin the PRODUCER of `facing`, not the absence of the token: the aim legitimately reaches
+            // the weapon view a few lines below (the barrel must point at the cursor), so a blanket
+            // AssertAbsent("command.AimAngle") fails on correct code — it did, at HEAD. What must never
+            // happen is the facing LOCAL being fed from the aim, and the only thing that assigns it is
+            // this declaration. Any other producer, aim or otherwise, breaks this literal.
+            AssertContains(drive,
+                "int facing = PFE.Sim.Replication.SimPeerFacingRules.FacingFromIntent(",
+                "Facing must not be taken from the aim. The peer's own screen follows movement, so an " +
+                "aim-derived facing turns a stationary peer toward the cursor while its own screen " +
+                "stays put — the inverse of the fault being fixed. The aim may still reach the weapon " +
+                "view; it must not reach the facing local.");
         }
 
         [Test]

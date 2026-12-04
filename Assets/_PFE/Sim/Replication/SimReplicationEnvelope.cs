@@ -78,6 +78,42 @@ namespace PFE.Sim.Replication
     {
         public const uint CurrentProtocolVersion = State.SimSnapshotSerializer.CurrentProtocolVersion;
 
+        /// <summary>
+        /// The highest kind this build understands — <b>the one place the wire's kind range is
+        /// declared</b>.
+        ///
+        /// <para><b>Why a constant and not a literal at the admission site.</b> The transport
+        /// boundary used to hard-code <c>kind &lt;= PeerRoomTransition</c>. Every v11 kind was then
+        /// admitted by the pure endpoint and silently dropped by the adapter before it got there:
+        /// the host counted a refused envelope, the client never saw a grant, and nothing in the
+        /// overlay said "the wire refused a message the protocol defines". Adding a kind now means
+        /// touching the enum and this line — and the enum's last member <i>is</i> this line, so the
+        /// two cannot disagree.</para>
+        /// </summary>
+        public const SimReplicationMessageKind HighestKnownKind = SimReplicationMessageKind.Heartbeat;
+
+        /// <summary>Whether a kind is one this build defines. Used by the transport boundary
+        /// before a payload is interpreted.</summary>
+        public static bool IsKnownKind(SimReplicationMessageKind kind)
+        {
+            return kind >= SimReplicationMessageKind.JoinRequest && kind <= HighestKnownKind;
+        }
+
+        /// <summary>
+        /// Whether a kind is allowed to carry a zero-length payload.
+        ///
+        /// <para><b>Why this exists.</b> Admissibility used to require <c>Payload.Length &gt; 0</c>
+        /// for every kind. That is the right rule for anything that names a session, a room or an
+        /// item — an empty body there is a truncated packet — but <see cref="SimReplicationMessageKind.Heartbeat"/>
+        /// is a pure liveness ping whose whole meaning is "I am still here", and it deliberately
+        /// carries nothing. The blanket rule made the heartbeat un-sendable: the sender incremented
+        /// its counter, the receiver refused the datagram, and an idle peer timed out anyway.</para>
+        /// </summary>
+        public static bool AllowsEmptyPayload(SimReplicationMessageKind kind)
+        {
+            return kind == SimReplicationMessageKind.Heartbeat;
+        }
+
         private const byte Magic0 = (byte)'P';
         private const byte Magic1 = (byte)'F';
         private const byte Magic2 = (byte)'E';

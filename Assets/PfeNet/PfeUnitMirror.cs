@@ -90,6 +90,29 @@ namespace PFE.Net
             /// room and at no other time.</summary>
             public RoomInstance CachedRoom;
             public ulong CachedRoomHash;
+
+            // ── Display-position buffer ─────────────────────────────────────────────────────────
+            //
+            // A record arrives at snapshot rate (15–30 Hz) and the unit is drawn at display rate.
+            // Writing the sample straight into the transform made every mirrored enemy step at
+            // network rate — the same artefact the remote-player ghost had before it got a buffer.
+            // The buffer lives on the entry, not on the unit, because the rules and the render clock
+            // both live in this assembly (PFE.View cannot reference Assembly-CSharp).
+
+            /// <summary>Where the viewer saw the unit when the current window opened.</summary>
+            public float PrevPx;
+            public float PrevPy;
+
+            /// <summary>The newest host sample the buffer is easing toward.</summary>
+            public float TargetPx;
+            public float TargetPy;
+
+            /// <summary>Seconds into the current easing window.</summary>
+            public float Elapsed;
+
+            /// <summary>Whether any host sample has been buffered. False snaps on the first one:
+            /// there is no origin to ease from.</summary>
+            public bool HasTarget;
         }
 
         private readonly UnitViewRegistry _views;
@@ -188,6 +211,73 @@ namespace PFE.Net
         /// <summary>Units hidden because the host named them in <c>RemovedEntityHashes</c> — the
         /// immediate despawn path, as opposed to the absence threshold.</summary>
         public int Removed { get; private set; }
+
+        /// <summary>
+        /// Advance every mirrored unit's position buffer one render frame and write the transform.
+        ///
+        /// <para><b>Why the session drives this and not the unit.</b> The units carry no per-frame
+        /// <c>Update</c> of their own: the record arrives on the network's clock and the transform is
+        /// written on the display's clock, and this is the single place that owns the second one —
+        /// the same split <c>PfeRemoteBody.TickVisual</c> uses. One call per frame walks the index
+        /// (tens of units, struct enumerator, no allocation).</para>
+        /// </summary>
+        public void TickVisual(float dt)
+        {
+            if (_byHash.Count == 0) return;
+
+            foreach (KeyValuePair<ulong, Entry> pair in _byHash)
+            {
+                Entry entry = pair.Value;
+                if (entry?.Unit == null || !entry.HasTarget) continue;
+
+                entry.Elapsed += dt;
+                PfeRemoteInterpolationRules.Sample(
+                    entry.PrevPx, entry.PrevPy, entry.TargetPx, entry.TargetPy,
+                    entry.Elapsed, PfeRemoteInterpolationRules.WindowSeconds,
+                    out float px, out float py);
+
+                entry.Unit.transform.localPosition = WorldCoordinates.PixelToUnity(new Vector2(px, py));
+            }
+        }
+
+        /// <summary>
+        /// Feed one host sample into the entry's buffer, writing the transform when it snaps.
+        ///
+        /// <para><b>Snap on the first sample, ease on every other.</b> A freshly mirrored unit has no
+        /// origin to ease from, so both anchors land on the sample and the write happens now — a
+        /// teleport-sized jump (room hand-off, respawn) does the same, which is what stops the avatar
+        /// smearing across the screen. Everything shorter opens a window that starts from the
+        /// position the viewer actually sees, not from the target it never reached. The snap test is
+        /// measured between consecutive SAMPLES for the same reason the player ghost's is: an anchor
+        /// that only moves when a window opens makes sustained running accumulate into a false
+        /// teleport.</para>
+        /// </summary>
+        private static void PushSample(Entry entry, float px, float py)
+        {
+            if (entry.HasTarget &&
+                !PfeRemoteInterpolationRules.ShouldSnap(true, entry.TargetPx, entry.TargetPy, px, py))
+            {
+                PfeRemoteInterpolationRules.Sample(
+                    entry.PrevPx, entry.PrevPy, entry.TargetPx, entry.TargetPy,
+                    entry.Elapsed, PfeRemoteInterpolationRules.WindowSeconds,
+                    out entry.PrevPx, out entry.PrevPy);
+            }
+            else
+            {
+                entry.PrevPx = px;
+                entry.PrevPy = py;
+                if (entry.Unit != null)
+                {
+                    entry.Unit.transform.localPosition =
+                        WorldCoordinates.PixelToUnity(new Vector2(px, py));
+                }
+            }
+
+            entry.TargetPx = px;
+            entry.TargetPy = py;
+            entry.Elapsed = 0f;
+            entry.HasTarget = true;
+        }
 
         /// <summary>Removal hashes naming a unit this machine never indexed. Expected on a fresh
         /// join (the client had no baseline) and on a world divergence (the client never spawned
@@ -566,6 +656,13 @@ namespace PFE.Net
             }
 
             unit.ApplyMirroredState(state);
+
+            // The record's position reaches the transform HERE, not inside ApplyMirroredState: the
+            // buffer has to ease between samples, and the rules that decide snap-vs-ease live in this
+            // assembly (PFE.View cannot reference it). Snaps write immediately, so a freshly mirrored
+            // unit is never drawn at its spawn position.
+            PushSample(entry, state.Px, state.Py);
+
             entry.AbsentSnapshots = 0;
             Applied++;
         }

@@ -41,13 +41,35 @@ namespace PFE.Sim.Replication
             /// <summary>Peer-local reliable lifetime. Bumped on a world change or an interest gain.</summary>
             public long WorldRevision;
 
-            public uint EnvelopeSequence;
+            /// <summary>
+            /// The host → client reliable stream: <c>JoinAccept</c>, <c>BaselineChunk</c>,
+            /// <c>GrantItem</c>, <c>LandExpansion</c>, <c>LandTransition</c>, <c>PeerLeft</c>.
+            /// </summary>
+            public uint ReliableEnvelopeSequence;
+
+            /// <summary>
+            /// The host → client snapshot stream, on its own counter.
+            ///
+            /// <para><b>Why snapshots do not share <see cref="ReliableEnvelopeSequence"/>.</b>
+            /// Snapshots are 15 Hz and unreliable; a grant or a land event is rare and reliable. On
+            /// one counter, a reliable event retransmitted behind a snapshot that already landed was
+            /// refused by the client as stale and lost forever — the host had already destroyed the
+            /// floor drop, so the item simply vanished. Two counters make the streams independent in
+            /// the same way the uplink already splits commands from acks.</para>
+            /// </summary>
+            public uint SnapshotEnvelopeSequence;
+
             public uint ClientEnvelopeSequence;
 
             /// <summary>High-water mark of the peer's unreliable command stream. Deliberately separate
             /// from <see cref="ClientEnvelopeSequence"/>: batches ride their own channel and counter,
             /// so a fast batch can never mark a reliable ack or transition stale.</summary>
             public uint ClientCommandEnvelopeSequence;
+
+            /// <summary>High-water mark of the peer's unreliable heartbeat stream. A third counter,
+            /// for the same reason as the command one: an unreliable ping must never advance the
+            /// reliable mark that acks and transitions are ordered on.</summary>
+            public uint ClientHeartbeatEnvelopeSequence;
 
             public uint SnapshotSequence;
 
@@ -143,6 +165,11 @@ namespace PFE.Sim.Replication
         public int SentBaselineChunkCount { get; private set; }
         public int AppliedAckCount { get; private set; }
         public int RejectedEnvelopeCount { get; private set; }
+
+        /// <summary>Client messages whose payload could not be read. Non-zero means a peer is sending
+        /// bytes this build cannot parse — a version skew or a corrupt link, previously invisible
+        /// because the throw escaped the receive callback.</summary>
+        public int MalformedEnvelopeCount { get; private set; }
         public int AcceptedCommandBatchCount { get; private set; }
         public int RejectedCommandBatchCount { get; private set; }
         public int AcceptedRoomTransitionCount { get; private set; }
@@ -371,44 +398,65 @@ namespace PFE.Sim.Replication
                 return;
             }
 
-            switch (envelope.Kind)
+            // One refusal boundary for every payload read. A datagram is untrusted input: a
+            // truncated or forged body must become a counted refusal, never an exception unwinding
+            // FishNet's receive loop — which would abort the rest of that connection's packets and
+            // look exactly like "the peer stopped sending". Each handler parses before it commits
+            // its sequence watermark, so a throw here cannot advance an ordered stream.
+            try
             {
-                case SimReplicationMessageKind.JoinRequest:
-                    HandleJoin(envelope);
-                    break;
+                switch (envelope.Kind)
+                {
+                    case SimReplicationMessageKind.JoinRequest:
+                        HandleJoin(envelope);
+                        break;
 
-                case SimReplicationMessageKind.SnapshotAck:
-                    HandleAck(envelope);
-                    break;
+                    case SimReplicationMessageKind.SnapshotAck:
+                        HandleAck(envelope);
+                        break;
 
-                case SimReplicationMessageKind.InterestUpdate:
-                    HandleInterest(envelope);
-                    break;
+                    case SimReplicationMessageKind.InterestUpdate:
+                        HandleInterest(envelope);
+                        break;
 
-                case SimReplicationMessageKind.PlayerCommandBatch:
-                    HandleCommandBatch(envelope);
-                    break;
+                    case SimReplicationMessageKind.PlayerCommandBatch:
+                        HandleCommandBatch(envelope);
+                        break;
 
-                case SimReplicationMessageKind.PeerRoomTransition:
-                    HandlePeerRoomTransition(envelope);
-                    break;
+                    case SimReplicationMessageKind.PeerRoomTransition:
+                        HandlePeerRoomTransition(envelope);
+                        break;
 
-                case SimReplicationMessageKind.TakeDropRequest:
-                    HandleTakeDropRequest(envelope);
-                    break;
+                    case SimReplicationMessageKind.TakeDropRequest:
+                        HandleTakeDropRequest(envelope);
+                        break;
 
-                case SimReplicationMessageKind.DropItemRequest:
-                    HandleDropItemRequest(envelope);
-                    break;
+                    case SimReplicationMessageKind.DropItemRequest:
+                        HandleDropItemRequest(envelope);
+                        break;
 
-                case SimReplicationMessageKind.Heartbeat:
-                    HandleHeartbeat(envelope);
-                    break;
+                    case SimReplicationMessageKind.Heartbeat:
+                        HandleHeartbeat(envelope);
+                        break;
 
-                default:
-                    RejectedEnvelopeCount++;
-                    break;
+                    default:
+                        RejectedEnvelopeCount++;
+                        break;
+                }
             }
+            catch (Exception e) when (IsMalformedPayload(e))
+            {
+                MalformedEnvelopeCount++;
+            }
+        }
+
+        /// <summary>The exception set a strict reader throws on bytes that are not the record it
+        /// expects. Anything outside this set is a bug in this assembly and must still surface.</summary>
+        private static bool IsMalformedPayload(Exception e)
+        {
+            return e is InvalidDataException || e is EndOfStreamException || e is IOException
+                || e is ArgumentException || e is FormatException || e is OverflowException
+                || e is IndexOutOfRangeException;
         }
 
         private void HandleJoin(SimReplicationEnvelope envelope)
@@ -480,10 +528,14 @@ namespace PFE.Sim.Replication
                 RejectedEnvelopeCount++;
                 return;
             }
+
+            SimSnapshotAck ack = SimReplicationPayloadSerializer.ReadSnapshotAck(envelope.Payload);
+
+            // Commit the watermark only after the body parsed: a truncated ack must not age out the
+            // stream it never belonged to.
             peer.ClientEnvelopeSequence = envelope.Sequence;
             peer.LastHeardTick = _hostTick;
 
-            SimSnapshotAck ack = SimReplicationPayloadSerializer.ReadSnapshotAck(envelope.Payload);
             if (ack.WorldRevision != peer.WorldRevision)
             {
                 // An ack from a previous peer lifetime must not trim the current one's stream.
@@ -540,11 +592,12 @@ namespace PFE.Sim.Replication
                 RejectedEnvelopeCount++;
                 return;
             }
-            peer.ClientEnvelopeSequence = envelope.Sequence;
-            peer.LastHeardTick = _hostTick;
 
             SimInterestUpdate update = SimReplicationPayloadSerializer.ReadInterestUpdate(envelope.Payload);
             SimPeerInterest next = update.ToInterest();
+
+            peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
 
             if (SimReplicationInterestRules.RequiresNewLifetime(peer.Interest, next))
             {
@@ -601,8 +654,6 @@ namespace PFE.Sim.Replication
             }
 
             if (_roomTransitions == null) { RejectedEnvelopeCount++; return; }
-            peer.ClientEnvelopeSequence = envelope.Sequence;
-            peer.LastHeardTick = _hostTick;
 
             SimPeerRoomTransition transition;
             try
@@ -635,6 +686,9 @@ namespace PFE.Sim.Replication
                 return;
             }
 
+            peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
+
             _roomTransitions.Apply(envelope.PeerId, slot, transition.RoomId,
                 transition.WorldPixelX, transition.WorldPixelY);
             AcceptedRoomTransitionCount++;
@@ -652,8 +706,6 @@ namespace PFE.Sim.Replication
             }
 
             if (_lootSink == null) { RejectedEnvelopeCount++; return; }
-            peer.ClientEnvelopeSequence = envelope.Sequence;
-            peer.LastHeardTick = _hostTick;
 
             SimTakeDropRequest request;
             try
@@ -680,6 +732,9 @@ namespace PFE.Sim.Replication
                 return;
             }
 
+            peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
+
             _lootSink.OnTakeDrop(envelope.PeerId, slot, in request);
             AcceptedLootRequestCount++;
         }
@@ -696,8 +751,6 @@ namespace PFE.Sim.Replication
             }
 
             if (_lootSink == null) { RejectedEnvelopeCount++; return; }
-            peer.ClientEnvelopeSequence = envelope.Sequence;
-            peer.LastHeardTick = _hostTick;
 
             SimDropItemRequest request;
             try
@@ -724,31 +777,52 @@ namespace PFE.Sim.Replication
                 return;
             }
 
+            peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
+
             _lootSink.OnDropItem(envelope.PeerId, slot, in request);
             AcceptedLootRequestCount++;
         }
 
+        /// <summary>
+        /// A liveness ping. Gated on its own unreliable high-water mark, never on
+        /// <see cref="PeerState.ClientEnvelopeSequence"/>: a heartbeat that arrives before an ack
+        /// sent earlier would otherwise make that ack look stale and the host would drop it —
+        /// exactly the trim the peer needed. Carries no payload, so there is nothing to parse.
+        /// </summary>
         private void HandleHeartbeat(SimReplicationEnvelope envelope)
         {
             PeerState peer;
             if (!_peers.TryGetValue(envelope.PeerId, out peer)) { RejectedEnvelopeCount++; return; }
 
-            if (!SimReplicationProtocolRules.AcceptEnvelope(envelope.Sequence, peer.ClientEnvelopeSequence))
+            if (!SimReplicationProtocolRules.AcceptEnvelope(
+                    envelope.Sequence, peer.ClientHeartbeatEnvelopeSequence))
             {
                 RejectedEnvelopeCount++;
                 return;
             }
-            peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.ClientHeartbeatEnvelopeSequence = envelope.Sequence;
             peer.LastHeardTick = _hostTick;
         }
 
         /// <summary>
         /// The global journal can only discard an event when <b>every</b> joined peer has moved past
         /// it. One slow peer is enough to keep the prefix alive.
+        ///
+        /// <para><b>Zero peers is not "nothing to trim".</b> Returning early there was a leak: a host
+        /// with nobody joined kept appending to the journal for the whole session, and every
+        /// projection copies the journal into the snapshot it builds — so the list grew without
+        /// bound for events no peer could ever ask for. Acknowledging the last sequence is safe for a
+        /// late joiner because its baseline is rebuilt from the divergence table
+        /// (<c>CopyBaselineTo</c>), which <c>Acknowledge</c> does not touch.</para>
         /// </summary>
         private void TrimGlobalJournal()
         {
-            if (_peers.Count == 0) return;
+            if (_peers.Count == 0)
+            {
+                _source.Journal.Acknowledge(_source.Journal.LastSequence);
+                return;
+            }
 
             uint minimum = 0u;
             bool first = true;
@@ -984,14 +1058,30 @@ namespace PFE.Sim.Replication
 
         private void Send(PeerState peer, SimReplicationMessageKind kind, byte[] payload)
         {
-            peer.EnvelopeSequence = SimReplicationProtocolRules.NextEnvelopeSequence(peer.EnvelopeSequence);
+            // Snapshots carry their own counter; every other host → client kind is reliable and
+            // ordered on the reliable one. See PeerState.SnapshotEnvelopeSequence for why a shared
+            // counter silently destroyed reliable loot and land events.
+            uint seq;
+            if (kind == SimReplicationMessageKind.Snapshot)
+            {
+                peer.SnapshotEnvelopeSequence =
+                    SimReplicationProtocolRules.NextEnvelopeSequence(peer.SnapshotEnvelopeSequence);
+                seq = peer.SnapshotEnvelopeSequence;
+            }
+            else
+            {
+                peer.ReliableEnvelopeSequence =
+                    SimReplicationProtocolRules.NextEnvelopeSequence(peer.ReliableEnvelopeSequence);
+                seq = peer.ReliableEnvelopeSequence;
+            }
+
             _wire.Send(new SimReplicationEnvelope
             {
                 ProtocolVersion = SimReplicationProtocolRules.CurrentProtocolVersion,
                 SessionId = _sessionId,
                 PeerId = peer.PeerId,
                 Kind = kind,
-                Sequence = peer.EnvelopeSequence,
+                Sequence = seq,
                 Payload = payload,
             });
         }

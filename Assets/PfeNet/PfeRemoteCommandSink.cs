@@ -27,11 +27,27 @@ namespace PFE.Net
         /// peer bursts packets while preserving one-shot edges via coalescing on overflow.</summary>
         public const int MaxQueuedCommandsPerSlot = 16;
 
+        /// <summary>
+        /// How much backlog one host tick may leave behind, in commands (~2 ticks ≈ 67 ms at 30 Hz).
+        ///
+        /// <para><b>Why a bound at all.</b> The host drains ONE command per tick — the body's motor
+        /// steps on Unity's fixed clock, so two commands driven back-to-back inside one tick would
+        /// apply the first one's levels for zero steps and then overwrite them: the first command's
+        /// movement, aim and held trigger would be silently discarded while its tick index was still
+        /// acked to the peer. The old code drained two on a backlog and did exactly that. Draining one
+        /// keeps every admitted tick honest; this bound is what stops jitter from turning one lost
+        /// datagram into a permanent latency offset.</para>
+        /// </summary>
+        public const int MaxDrainBacklog = 2;
+
         private readonly Dictionary<byte, PlayerCommand> _latestBySlot =
             new Dictionary<byte, PlayerCommand>();
         private readonly Dictionary<byte, Queue<PlayerCommand>> _queuesBySlot =
             new Dictionary<byte, Queue<PlayerCommand>>();
         private readonly Dictionary<uint, byte> _slotByPeer = new Dictionary<uint, byte>();
+
+        /// <summary>Reused by the coalescing pass so an overflowing drain allocates nothing.</summary>
+        private readonly List<PlayerCommand> _coalesceScratch = new List<PlayerCommand>(MaxQueuedCommandsPerSlot);
 
         public int AppliedBatches { get; private set; }
         public int AppliedCommands { get; private set; }
@@ -75,6 +91,46 @@ namespace PFE.Net
 
             AppliedBatches++;
             AppliedCommands += fresh;
+        }
+
+        /// <summary>
+        /// Dequeue the oldest pending command for <paramref name="slot"/>, first folding away any
+        /// backlog beyond <paramref name="maxBacklog"/> so a jitter burst cannot leave the body
+        /// replaying history indefinitely.
+        ///
+        /// <para><b>Why dropping the oldest is safe.</b> A command carries absolute per-tick levels,
+        /// not a delta: the next command restates movement, aim, run and fire. Only the one-shot
+        /// edges are irreplaceable, and <see cref="MergeOneShotEdges"/> carries them forward onto the
+        /// command that survives. So a coalesced tick costs latency, never an input.</para>
+        /// </summary>
+        public bool TryDequeueNextBounded(byte slot, int maxBacklog, out PlayerCommand command)
+        {
+            Queue<PlayerCommand> queue;
+            if (!_queuesBySlot.TryGetValue(slot, out queue) || queue.Count == 0)
+            {
+                command = default;
+                return false;
+            }
+
+            if (maxBacklog > 0 && queue.Count > maxBacklog)
+            {
+                int drop = queue.Count - maxBacklog;
+                _coalesceScratch.Clear();
+                while (queue.Count > 0) _coalesceScratch.Add(queue.Dequeue());
+
+                for (int i = 0; i < drop && i + 1 < _coalesceScratch.Count; i++)
+                {
+                    PlayerCommand next = _coalesceScratch[i + 1];
+                    MergeOneShotEdges(_coalesceScratch[i], ref next);
+                    _coalesceScratch[i + 1] = next;
+                }
+
+                for (int i = drop; i < _coalesceScratch.Count; i++) queue.Enqueue(_coalesceScratch[i]);
+                CoalescedOverflowCommands += drop;
+            }
+
+            command = queue.Dequeue();
+            return true;
         }
 
         /// <summary>Dequeue the oldest pending command for <paramref name="slot"/> (FIFO), so every

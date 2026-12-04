@@ -236,10 +236,12 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void ClassifiedInventory_HasExpectedCount()
         {
-            Assert.That(ClassifiedRngFiles.Count, Is.EqualTo(43),
+            Assert.That(ClassifiedRngFiles.Count, Is.EqualTo(45),
                 "Readiness §6.8 source-verified 40 non-test files with live RNG calls on 2026-11-04; " +
                 "BossEnclBrain.cs (the enclosure boss brain) is the 41st, classified Authoritative like " +
-                "the other boss brains. The inventory count drifted — re-run discovery and re-classify.");
+                "the other boss brains, and the archetype split (da36467d) moved TrapBrain's draws into " +
+                "TurretTrapModule and added four per-kind modules. The inventory count drifted — re-run " +
+                "discovery and re-classify.");
         }
 
         // ── 5. Mutation control: removing a routed draw is detected ────────────

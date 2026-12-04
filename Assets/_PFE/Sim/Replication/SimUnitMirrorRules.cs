@@ -81,10 +81,16 @@ namespace PFE.Sim.Replication
         /// cannot be matched to a record, so mirroring it would freeze it in place forever while
         /// looking like a network problem; it is better to leave it simulating (its AI will at least
         /// do something) and let the id stamp land first.
+        ///
+        /// <para><b>Why the parameter is named for the camera.</b> The second fact this needs is
+        /// "the local view is inside this unit" — a presentation fact the caller owns. Naming it
+        /// <c>isLocalPlayer</c> made the rule look like it branched on authority, which the Sim layer
+        /// must never do: host and client run the same rule, and authority is <i>who calls it</i>.
+        /// </para>
         /// </summary>
-        public static bool CanMirror(bool hasEntityId, bool isLocalPlayer)
+        public static bool CanMirror(bool hasEntityId, bool isCameraSubject)
         {
-            return hasEntityId && !isLocalPlayer;
+            return hasEntityId && !isCameraSubject;
         }
     }
 }

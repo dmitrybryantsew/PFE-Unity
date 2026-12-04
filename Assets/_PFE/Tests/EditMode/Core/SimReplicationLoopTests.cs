@@ -1118,5 +1118,268 @@ namespace PFE.Tests.EditMode.Core
             Assert.AreEqual(1, second.Receiver.LootCount(RoomA));
             Assert.AreEqual(loop.Host.PeerWorldRevision(2u), second.WorldRevision);
         }
+
+        // ── v11 wire admission: the kinds, the empty heartbeat, the two host streams ────────
+
+        /// <summary>
+        /// Every kind the enum declares must be admissible, and the one above it must not be.
+        ///
+        /// <para><b>The bug this pins.</b> The transport boundary kept its own literal upper bound of
+        /// <c>PeerRoomTransition</c>, so <c>TakeDropRequest</c>, <c>DropItemRequest</c>,
+        /// <c>GrantItem</c>, <c>LandExpansion</c>, <c>LandTransition</c>, <c>PeerLeft</c> and
+        /// <c>Heartbeat</c> were admitted by the pure endpoint and silently dropped by the adapter.
+        /// The enum and the admission range now share one constant, and this test is the executable
+        /// statement of "the range is the enum".</para>
+        /// </summary>
+        [Test]
+        public void WireAdmission_CoversEveryDeclaredKindAndNothingAbove()
+        {
+            int declared = 0;
+            for (int value = (int)SimReplicationMessageKind.JoinRequest;
+                 value <= (int)SimReplicationProtocolRules.HighestKnownKind; value++)
+            {
+                var kind = (SimReplicationMessageKind)value;
+                Assert.IsTrue(SimReplicationProtocolRules.IsKnownKind(kind),
+                    "Kind " + kind + " (" + value + ") is declared but not admissible: the transport "
+                    + "boundary would drop it without the endpoint ever seeing it.");
+                declared++;
+            }
+
+            Assert.AreEqual(16, declared,
+                "The v11 wire defines 16 kinds (JoinRequest..Heartbeat). A new member must be "
+                + "declared after Heartbeat so HighestKnownKind moves with it.");
+
+            var above = (SimReplicationMessageKind)((byte)SimReplicationProtocolRules.HighestKnownKind + 1);
+            Assert.IsFalse(SimReplicationProtocolRules.IsKnownKind(above),
+                "Control: the range must actually end somewhere, or a garbage kind is admitted.");
+
+            Assert.IsTrue(SimReplicationProtocolRules.AllowsEmptyPayload(SimReplicationMessageKind.Heartbeat),
+                "The heartbeat's whole meaning is 'I am still here' and it carries no bytes.");
+            Assert.IsFalse(SimReplicationProtocolRules.AllowsEmptyPayload(SimReplicationMessageKind.Snapshot),
+                "An empty snapshot body is a truncated packet, not a heartbeat.");
+            Assert.IsFalse(SimReplicationProtocolRules.AllowsEmptyPayload(SimReplicationMessageKind.GrantItem),
+                "An empty grant is a truncated packet; admitting it would drop loot silently.");
+        }
+
+        [Test]
+        public void Heartbeat_RidesItsOwnCounterAndCannotAgeOutAReliableAck()
+        {
+            var loop = new Loop(Source(Room(RoomA, Loot(LootA, 1))));
+            SimReplicationClient client = loop.AddClient(NonceA);
+            client.Join(InterestAB());
+            loop.Pump();
+
+            loop.Host.Tick();
+            SimReplicationEnvelope[] sent = loop.TakeToClient();
+            SimReplicationEnvelope[] snapshots = OfKind(sent, SimReplicationMessageKind.Snapshot);
+            Assert.AreEqual(1, snapshots.Length, "Arrange: the host must have published one snapshot.");
+            uint snapshotSequence = SimSnapshotSerializer.Deserialize(snapshots[0].Payload).SnapshotSequence;
+
+            int rejectedBefore = loop.Host.RejectedEnvelopeCount;
+            int acksBefore = loop.Host.AppliedAckCount;
+
+            // A heartbeat far ahead of the reliable stream, with a genuinely empty payload.
+            var heartbeat = new SimReplicationEnvelope
+            {
+                ProtocolVersion = SimReplicationProtocolRules.CurrentProtocolVersion,
+                SessionId = Loop.SessionId,
+                PeerId = 1u,
+                Kind = SimReplicationMessageKind.Heartbeat,
+                Sequence = 5000u,
+                Payload = Array.Empty<byte>(),
+            };
+            loop.Host.Receive(ThroughBytes(heartbeat));
+
+            Assert.AreEqual(rejectedBefore, loop.Host.RejectedEnvelopeCount,
+                "An empty-payload heartbeat must be admitted: the blanket Length > 0 rule made every "
+                + "heartbeat a refused envelope, so an idle peer timed out while pinging.");
+            Assert.AreEqual(0, loop.Host.MalformedEnvelopeCount,
+                "It must not be counted as malformed either — nothing was parsed.");
+
+            // An ack whose sequence is BELOW the heartbeat's must still be admitted. On a shared
+            // counter the heartbeat would have moved the reliable high-water mark to 5000 and this
+            // legitimate ack would be refused as stale, so the journal could never be trimmed.
+            const uint ackSequence = 100u;
+            Assert.That((long)ackSequence, Is.LessThan((long)heartbeat.Sequence),
+                "Control: the ack must really be behind the heartbeat, or the shared counter would "
+                + "admit it too and this test would prove nothing.");
+
+            var ack = new SimReplicationEnvelope
+            {
+                ProtocolVersion = SimReplicationProtocolRules.CurrentProtocolVersion,
+                SessionId = Loop.SessionId,
+                PeerId = 1u,
+                Kind = SimReplicationMessageKind.SnapshotAck,
+                Sequence = ackSequence,
+                Payload = SimReplicationPayloadSerializer.Serialize(new SimSnapshotAck
+                {
+                    WorldRevision = loop.Host.PeerWorldRevision(1u),
+                    LastEventSequence = 0u,
+                    SnapshotSequence = snapshotSequence,
+                }),
+            };
+            loop.Host.Receive(ThroughBytes(ack));
+
+            Assert.AreEqual(acksBefore + 1, loop.Host.AppliedAckCount,
+                "A heartbeat must never age out the reliable stream it does not belong to.");
+        }
+
+        [Test]
+        public void ReliableHostEventSurvivesAnOvertakingSnapshot()
+        {
+            // 4096-byte chunks so the baseline is one part and the reliable counter stays small —
+            // the point of the test is the ORDER of the two counters, not chunking.
+            var loop = new Loop(Source(Room(RoomA, Loot(LootA, 1))), chunkSize: 4096);
+            SimReplicationClient client = loop.AddClient(NonceA);
+            client.Join(InterestAB());
+            loop.Pump();
+
+            // The grant leaves the host first, but the wire delays it — this is the real shape of the
+            // bug: a reliable message retransmitted behind newer unreliable ones.
+            Assert.IsTrue(loop.Host.SendGrantItem(1u, new SimGrantItem
+            {
+                RoomHash = RoomA,
+                DropEntityHash = LootA,
+                ItemId = "bandage",
+                IsWeapon = false,
+                Quantity = 1,
+                Variant = 0,
+                Condition = 1f,
+            }), "Arrange: the host must accept the grant for a joined peer.");
+
+            SimReplicationEnvelope[] grants = OfKind(loop.TakeToClient(),
+                SimReplicationMessageKind.GrantItem);
+            Assert.AreEqual(1, grants.Length, "Arrange: exactly one grant must be on the wire.");
+            SimReplicationEnvelope delayedGrant = grants[0];
+
+            // Four MORE snapshots land while the grant is still in flight. Count the delta, not the
+            // total: the join pump already delivered the first snapshot, so an absolute expectation
+            // would be pinned to how many the handshake happens to emit.
+            int snapshotsBefore = client.Receiver.AcceptedSnapshotCount;
+            for (int i = 0; i < 4; i++)
+            {
+                loop.Host.Tick();
+                loop.DeliverToClient(loop.TakeToClient());
+            }
+            Assert.AreEqual(snapshotsBefore + 4, client.Receiver.AcceptedSnapshotCount,
+                "Arrange: every snapshot must have been applied, or the high-water mark is not where "
+                + "this test assumes.");
+
+            int grantsBefore = client.GrantsReceived;
+            Assert.AreEqual(0, grantsBefore, "Arrange: the grant has not arrived yet.");
+
+            // The delayed grant arrives now. On ONE shared host counter its sequence is older than
+            // the snapshots that overtook it, so the client refused it as stale — the item was
+            // already destroyed on the host and existed nowhere, with no error in any log.
+            loop.DeliverToClient(new[] { delayedGrant });
+            Assert.AreEqual(1, client.GrantsReceived,
+                "A reliable grant must not be aged out by a snapshot that already landed.");
+        }
+
+        [Test]
+        public void Receiver_RetainedEventSequencesStayBounded()
+        {
+            // The duplicate-detection set used to grow for the whole lifetime of a world revision —
+            // one entry per tile mutation ever applied, cleared only when the revision changed. An
+            // hour of digging accumulated tens of thousands of entries for a window that only needs
+            // to cover what the wire can still repeat. This drives past the retention bound and
+            // asserts the set actually shrinks; without the prune this count only ever climbs.
+            var receiver = new SimSnapshotReceiver();
+            int count = SimSnapshotReceiver.MaxRetainedEventSequences * 2 + 100;
+
+            var journal = new SimTileMutation[count];
+            for (int i = 0; i < count; i++)
+            {
+                journal[i] = new SimTileMutation
+                {
+                    RoomHash = RoomA,
+                    WorldRevision = 1L,
+                    EventSequence = (uint)(i + 1),
+                    TileX = i,
+                    TileY = 0,
+                    PhysicsType = 0,
+                    HitPoints = 1,
+                };
+            }
+
+            var snapshot = new SimSnapshot
+            {
+                ProtocolVersion = SimSnapshotSerializer.CurrentProtocolVersion,
+                TickIndex = 1L,
+                SnapshotSequence = 1u,
+                WorldRevision = 1L,
+                Rooms = new[]
+                {
+                    new SimRoomDelta
+                    {
+                        RoomHash = RoomA,
+                        LifecycleSequence = 1,
+                        Units = Array.Empty<SimUnitState>(),
+                        Motors = Array.Empty<SimMotorState>(),
+                        Projectiles = Array.Empty<SimProjectileState>(),
+                        DroppedItems = Array.Empty<SimDroppedItem>(),
+                        RemovedEntityHashes = Array.Empty<ulong>(),
+                        LootedObjects = Array.Empty<SimObjectState>(),
+                        DoorStates = Array.Empty<SimDoorState>(),
+                    },
+                },
+                TileMutations = journal,
+            };
+
+            SimSnapshotReceipt receipt = receiver.Accept(snapshot);
+            Assert.IsTrue(receipt.Applied,
+                "Arrange: the journal must apply, or the retention count proves nothing.");
+            Assert.AreEqual((uint)count, receiver.LastEventSequence,
+                "Arrange: every event must have been applied before the bound can be tested.");
+
+            Assert.That(receiver.RetainedEventCount,
+                Is.LessThanOrEqualTo(SimSnapshotReceiver.MaxRetainedEventSequences),
+                "The duplicate-detection set must stay bounded: it held one entry per mutation ever " +
+                "applied, which is a slow climb no counter would ever show.");
+        }
+
+        [Test]
+        public void RoomDeltaRejectsAnAbsurdElementCountInsteadOfAllocating()
+        {
+            // The per-room lists were the one place that read a count prefix straight into `new T[]`,
+            // so a single corrupt or malicious packet could ask for 2^31 elements and take the
+            // process down. The bound is the same one the snapshot header already enforces.
+            using (var stream = new MemoryStream())
+            {
+                using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+                {
+                    writer.Write(RoomA);          // RoomHash
+                    writer.Write(1);              // LifecycleSequence
+                    writer.Write(int.MaxValue);   // Units count — absurd
+                }
+
+                stream.Position = 0;
+                using (var reader = new BinaryReader(stream))
+                {
+                    Assert.Throws<InvalidDataException>(() => SimRoomDelta.ReadFrom(reader),
+                        "An out-of-range count must be a decode failure, not an allocation.");
+                }
+            }
+
+            // Positive control: a well-formed delta still round-trips, so the bound is not simply
+            // rejecting every delta.
+            var delta = Room(RoomA, Loot(LootA, 3));
+            byte[] bytes;
+            using (var stream = new MemoryStream())
+            {
+                using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+                {
+                    delta.WriteTo(writer);
+                }
+                bytes = stream.ToArray();
+            }
+
+            using (var stream = new MemoryStream(bytes))
+            using (var reader = new BinaryReader(stream))
+            {
+                SimRoomDelta restored = SimRoomDelta.ReadFrom(reader);
+                Assert.AreEqual(delta, restored, "The bound must not change the accepted encoding.");
+            }
+        }
     }
 }

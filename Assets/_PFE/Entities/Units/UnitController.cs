@@ -387,10 +387,18 @@ namespace PFE.Entities.Units
         /// <para><b>Why the record alone is not enough.</b> <see cref="ApplyUnitState"/> deliberately
         /// does not write the transform (its own remarks say the projection "lands with Phase 2"),
         /// because on a host the step path is what owns the transform and a record write must not
-        /// fight it. A mirror has no step path, so the transform has to be written here or the unit
+        /// fight it. A mirror has no step path, so somebody has to write the position or the unit
         /// stands still while its record says it is running. The conversion is the exact inverse of
         /// <see cref="SyncUnitRecordForProjection"/>: <c>localPosition = PixelToUnity(Px, Py)</c>,
         /// which is correct because <c>RoomUnitSpawner</c> parents every unit to its room root.</para>
+        ///
+        /// <para><b>Why the write is NOT here.</b> The record arrives at snapshot rate and the unit is
+        /// drawn at display rate, so a direct write makes every mirrored enemy step at 15 Hz.
+        /// <c>PfeUnitMirror</c> owns the position instead: it snaps the first sample (nothing to ease
+        /// from) and eases every later one across a render frame, through
+        /// <c>PfeRemoteInterpolationRules</c> — the same rule the remote-player ghost uses. That file
+        /// lives in Assembly-CSharp, which this assembly cannot reference, and that boundary is
+        /// exactly why the buffer and the clock sit on the mirror rather than on the unit.</para>
         ///
         /// <para><b>Why the animator is driven by state id and not by frame.</b> The pose id is the
         /// agreed vocabulary (<c>RemoteAnimStateIds</c>) and the frame index is a per-clip cursor the
@@ -410,7 +418,8 @@ namespace PFE.Entities.Units
 
             ApplyUnitState(state);
 
-            transform.localPosition = WorldCoordinates.PixelToUnity(new Vector2(state.Px, state.Py));
+            // The position is deliberately NOT written here — PfeUnitMirror owns it so it can ease
+            // between samples. See the remarks above.
 
             // Visibility comes from the host with everything else. A mirror's own brain is stopped,
             // so whatever it decided about visibility before the first record is frozen — and a

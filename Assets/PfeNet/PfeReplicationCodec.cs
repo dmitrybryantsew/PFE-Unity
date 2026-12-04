@@ -189,10 +189,13 @@ namespace PFE.Net
     /// </summary>
     public static class PfeReplicationWireRules
     {
+        /// <summary>
+        /// Delegates to <see cref="SimReplicationProtocolRules.IsKnownKind"/>. The adapter must never
+        /// own a second copy of the kind range: that copy is what silently dropped every v11 message.
+        /// </summary>
         public static bool IsKnownKind(SimReplicationMessageKind kind)
         {
-            return kind >= SimReplicationMessageKind.JoinRequest
-                && kind <= SimReplicationMessageKind.PeerRoomTransition;
+            return SimReplicationProtocolRules.IsKnownKind(kind);
         }
 
         public static bool IsAdmissible(in SimReplicationEnvelope envelope)
@@ -200,7 +203,8 @@ namespace PFE.Net
             return envelope.ProtocolVersion == SimReplicationProtocolRules.CurrentProtocolVersion
                 && IsKnownKind(envelope.Kind)
                 && envelope.Payload != null
-                && envelope.Payload.Length > 0;
+                && (envelope.Payload.Length > 0
+                    || SimReplicationProtocolRules.AllowsEmptyPayload(envelope.Kind));
         }
     }
 
@@ -304,6 +308,17 @@ namespace PFE.Net
         public bool TryGetPeer(int connectionId, out uint peerId)
         {
             return _peerByConnection.TryGetValue(connectionId, out peerId);
+        }
+
+        /// <summary>
+        /// The reverse lookup. A peer evicted for silence must have its binding released and its
+        /// transport connection closed, and the eviction only knows the peer id — without this the
+        /// mapping survives the peer, the next join from that connection is refused as a duplicate,
+        /// and the host leaks one dictionary entry per dropped peer for the session's lifetime.
+        /// </summary>
+        public bool TryGetConnection(uint peerId, out int connectionId)
+        {
+            return _connectionByPeer.TryGetValue(peerId, out connectionId);
         }
 
         public bool TryResolve(in SimReplicationEnvelope envelope, out int connectionId)

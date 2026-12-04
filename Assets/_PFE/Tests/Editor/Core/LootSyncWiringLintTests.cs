@@ -139,8 +139,12 @@ namespace PFE.Tests.Editor.Core
             string source = Read(PickupPath);
             AssertContains(source, "public bool Replicated { get; private set; }",
                 "The flag the whole take-gate hangs off.");
-            AssertContains(source, "public bool CanInteract(GameObject user) => !Replicated && user != null;",
-                "The cursor path must not even select a replicated view.");
+            AssertContains(source,
+                "user != null && (!Replicated || OnReplicatedPickupRequested != null);",
+                "The cursor path must refuse a replicated view unless a host-request seam is " +
+                "wired. The v10 blanket `!Replicated` made every mirrored floor item unselectable, " +
+                "so a client could see the loot and never take it; the flag must gate the SEAM, " +
+                "not the item.");
             string magnet = SourceLint.MethodBody(source, "public void MagnetToward(Vector2 target)");
             AssertContains(magnet, "if (Replicated) return;",
                 "A magnet would visually rip the mirror away from the host's reported position.");
@@ -198,9 +202,11 @@ namespace PFE.Tests.Editor.Core
                 "The sink resolves rooms by the same RoomKey the projector hashes and bodies from " +
                 "the live slot index.");
             AssertContains(source,
-                "_config.CommandWindow, _sink, this, _interactSink);",
+                "_config.CommandWindow, _sink, this, _interactSink, this);",
                 "A SimReplicationHost built without the interact sink admits the batch and drops " +
-                "the edge — every chest stays closed on both screens.");
+                "the edge — every chest stays closed on both screens. Without the loot sink (the " +
+                "fifth argument) a TakeDropRequest is parsed and discarded, so nothing is ever " +
+                "granted.");
             AssertContains(source, "private RoomInstance FindRoomByHash(ulong roomHash)",
                 "The hash resolver covers the land map AND the prob sessions, like FindRoomById.");
         }
@@ -249,6 +255,28 @@ namespace PFE.Tests.Editor.Core
             AssertContains(source, "WorldItemPickup.TryGetLiveView(record, out view) && view != null",
                 "Removals destroy the view AND drop the record — the two meanings of 'going away' " +
                 "must not be conflated.");
+        }
+
+        [Test]
+        public void Applier_ClosesContainersTheHostNoLongerReports()
+        {
+            // The doc comment on ApplyLootedObjects promised a full replace for months while the code
+            // only ever WROTE members and cleared nothing — so a regenerated room kept the flags of
+            // its previous life, and a chest the host had restored stayed visually emptied and refused
+            // every interact on that machine forever. The set is authoritative for the room, which
+            // means absent has to mean closed.
+            string source = ReadNet(ApplierFile);
+            string apply = SourceLint.MethodBody(source, "private void ApplyLootedObjects(SimRoomDelta[] rooms)");
+
+            AssertContains(apply, "_lootedScratch.Add(",
+                "The reported set must be recorded per room, or the clear pass cannot tell a stale " +
+                "flag from a legitimate one.");
+            AssertContains(apply, "_lootedScratch.Contains(entry.Key)",
+                "The clear pass must skip containers the host still reports.");
+            AssertContains(apply, "obj.runtimeState.lootState = 0;",
+                "An absent container must be closed again.");
+            AssertContains(apply, "ClearedStaleLootedObjects++",
+                "A clear that is not counted is a fix nobody can see working in a play-test.");
         }
 
         [Test]

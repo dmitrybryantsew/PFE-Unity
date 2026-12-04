@@ -122,6 +122,22 @@ namespace PFE.Sim.Replication
         private readonly Dictionary<uint, SimTileMutation> _appliedEvents =
             new Dictionary<uint, SimTileMutation>();
 
+        /// <summary>
+        /// How many applied event sequences this lifetime remembers for duplicate detection.
+        ///
+        /// <para><b>Why a bound and not "keep everything".</b> The set was cleared only on a new world
+        /// lifetime, so a long session accumulated one entry per tile mutation ever applied — tens of
+        /// thousands after an hour of digging, for a window that only ever needs to cover what can
+        /// still arrive on the wire. The host repeats a bounded suffix, so entries far behind the
+        /// cursor can never be asked about again. A duplicate older than the window is re-applied,
+        /// and re-applying a tile mutation is idempotent (same cell, same value), so the bound costs
+        /// a counter, never state.</para>
+        /// </summary>
+        public const int MaxRetainedEventSequences = 8192;
+
+        /// <summary>Reused key buffer for <see cref="PruneAppliedEvents"/>.</summary>
+        private readonly List<uint> _appliedPruneScratch = new List<uint>(64);
+
         private readonly Dictionary<ulong, Dictionary<ulong, SimDroppedItem>> _lootByRoom =
             new Dictionary<ulong, Dictionary<ulong, SimDroppedItem>>();
 
@@ -147,6 +163,14 @@ namespace PFE.Sim.Replication
 
         /// <summary>How many tile cells have a known post-mutation state in the current lifetime.</summary>
         public int TileCount => _tiles.Count;
+
+        /// <summary>
+        /// How many applied-event sequences are still remembered for duplicate detection. Exposed
+        /// because the retention bound is otherwise unobservable: a leak here looks like a slow
+        /// memory climb with every counter green, and the whole point of
+        /// <see cref="MaxRetainedEventSequences"/> is that this number stays flat.
+        /// </summary>
+        public int RetainedEventCount => _appliedEvents.Count;
 
         /// <summary>
         /// Admit and apply one snapshot. All validation happens before any state is mutated: a corrupt
@@ -237,6 +261,7 @@ namespace PFE.Sim.Replication
                 _appliedEvents[mutation.EventSequence] = mutation;
             }
             _lastEventSequence = cursor;
+            PruneAppliedEvents(cursor);
 
             int droppedItemsApplied = 0;
             int lootedObjectsApplied = 0;
@@ -338,6 +363,29 @@ namespace PFE.Sim.Replication
         /// Two guards for one condition means one of them is never exercised — and an unexercised
         /// guard is indistinguishable from a missing one.</para>
         /// </summary>
+        /// <summary>
+        /// Drop applied-event keys that are far enough behind the cursor that the host can no longer
+        /// repeat them. Runs only when the set is twice the retained window, so the steady-state cost
+        /// is one comparison per snapshot rather than a scan.
+        /// </summary>
+        private void PruneAppliedEvents(uint cursor)
+        {
+            if (_appliedEvents.Count <= MaxRetainedEventSequences * 2) return;
+
+            uint floor = cursor > (uint)MaxRetainedEventSequences
+                ? cursor - (uint)MaxRetainedEventSequences
+                : 0u;
+
+            _appliedPruneScratch.Clear();
+            foreach (KeyValuePair<uint, SimTileMutation> entry in _appliedEvents)
+            {
+                if (!SimStalenessRules.IsNewer(entry.Key, floor)) _appliedPruneScratch.Add(entry.Key);
+            }
+
+            for (int i = 0; i < _appliedPruneScratch.Count; i++) _appliedEvents.Remove(_appliedPruneScratch[i]);
+            _appliedPruneScratch.Clear();
+        }
+
         private static bool ValidateJournal(
             SimTileMutation[] journal,
             long worldRevision,

@@ -59,7 +59,7 @@ namespace PFE.Net
                 // drop. JoinAccept and BaselineChunk stay Reliable: they are one-shot and must arrive,
                 // and a snapshot that overtakes an in-flight baseline is already refused by the
                 // receiver's baseline-pending gate.
-                Channel channel = envelope.Kind == SimReplicationMessageKind.Snapshot
+                Channel channel = RidesUnreliable(envelope.Kind)
                     ? Channel.Unreliable
                     : Channel.Reliable;
 
@@ -84,8 +84,10 @@ namespace PFE.Net
                 // reliable channel would head-of-line block every ack and room transition
                 // behind a TCP-style retransmission — the input stutter Wave 1A exists to kill.
                 // The batch carries its own _commandEnvelopeSequence, so it can neither mark a
-                // reliable envelope stale nor be marked stale by one.
-                Channel channel = envelope.Kind == SimReplicationMessageKind.PlayerCommandBatch
+                // reliable envelope stale nor be marked stale by one. Heartbeats ride the same
+                // channel with a third counter: a liveness ping that waited behind a retransmit
+                // would arrive exactly when it is least useful.
+                Channel channel = RidesUnreliable(envelope.Kind)
                     ? Channel.Unreliable
                     : Channel.Reliable;
 
@@ -93,6 +95,20 @@ namespace PFE.Net
             }
 
             SentCount++;
+        }
+
+        /// <summary>
+        /// The kinds that ride <c>Channel.Unreliable</c> in both directions. One list, because the
+        /// send channel and the sender's envelope counter must agree: a kind routed unreliably while
+        /// advancing the reliable counter would age out the reliable stream it was meant to stay out
+        /// of — which is exactly what <see cref="SimReplicationMessageKind.Heartbeat"/> did before
+        /// this list existed.
+        /// </summary>
+        private static bool RidesUnreliable(SimReplicationMessageKind kind)
+        {
+            return kind == SimReplicationMessageKind.Snapshot
+                || kind == SimReplicationMessageKind.PlayerCommandBatch
+                || kind == SimReplicationMessageKind.Heartbeat;
         }
 
         private void CountUndelivered(SimReplicationEnvelope envelope)

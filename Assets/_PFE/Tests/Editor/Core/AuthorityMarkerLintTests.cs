@@ -299,7 +299,13 @@ namespace PFE.Tests.Editor.Core
                 {
                     foreach (string marker in MarkerNames)
                     {
-                        if (up.Contains("[" + marker + "]") || up.Contains("[" + marker + "("))
+                        // The marker is the attribute NAME, not the spelling of its scope:
+                        // `[LocalOnly(...)]` and `[PFE.Core.LocalOnly(...)]` are the same attribute,
+                        // and the qualified form is what a file that does not import the namespace
+                        // must write. Matching only the bare form reported a correctly marked field
+                        // as unmarked (TilePhysicsController.replicatedMirror, at HEAD).
+                        if (up.Contains("[" + marker + "]") || up.Contains("[" + marker + "(")
+                            || up.Contains("." + marker + "]") || up.Contains("." + marker + "("))
                         {
                             return true;
                         }

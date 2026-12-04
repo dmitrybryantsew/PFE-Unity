@@ -34,7 +34,27 @@ namespace PFE.Sim.Replication
 
         private uint _envelopeSequence;
         private uint _commandEnvelopeSequence;
-        private uint _hostEnvelopeSequence;
+        private uint _heartbeatEnvelopeSequence;
+
+        /// <summary>
+        /// The host's reliable-stream high-water mark: <c>JoinAccept</c>, <c>GrantItem</c>,
+        /// <c>LandExpansion</c>, <c>LandTransition</c>, <c>PeerLeft</c>.
+        /// </summary>
+        private uint _hostReliableEnvelopeSequence;
+
+        /// <summary>
+        /// The host's snapshot high-water mark, deliberately separate from
+        /// <see cref="_hostReliableEnvelopeSequence"/>.
+        ///
+        /// <para><b>Why two host counters and not one.</b> Snapshots are 15 Hz and unreliable; grants
+        /// and land events are rare and reliable. One shared counter meant a reliable <c>GrantItem</c>
+        /// sent at sequence 100, retransmitted while snapshot 101 landed first, was then refused as
+        /// stale — the item was destroyed on the host and never appeared in the inventory, with no
+        /// error anywhere. Splitting the counters makes the two streams independent, exactly as
+        /// <c>_commandEnvelopeSequence</c> already does for the uplink.</para>
+        /// </summary>
+        private uint _hostSnapshotEnvelopeSequence;
+
         private ulong _sessionId;
         private uint _peerId;
         private long _worldRevision;
@@ -76,6 +96,14 @@ namespace PFE.Sim.Replication
         public int LandTransitionsReceived { get; private set; }
         public int PeersLeftReceived { get; private set; }
         public int HeartbeatsSent { get; private set; }
+
+        /// <summary>
+        /// Host messages whose payload could not be read. A datagram is untrusted input: a truncated
+        /// or forged body must become a counted refusal, never an exception unwinding a FishNet
+        /// receive callback. Non-zero here means the wire is delivering bytes this build cannot parse
+        /// — a version skew or a corrupt link, both of which were previously invisible.
+        /// </summary>
+        public int MalformedEnvelopeCount { get; private set; }
 
         public bool TryDequeueGrantItem(out SimGrantItem grant)
         {
@@ -310,8 +338,15 @@ namespace PFE.Sim.Replication
             if (envelope.Kind == SimReplicationMessageKind.JoinReject)
             {
                 if (_isJoined) { RejectedEnvelopeCount++; return; }
-                LastJoinRejectReason =
-                    SimReplicationPayloadSerializer.ReadJoinReject(envelope.Payload).Reason;
+                try
+                {
+                    LastJoinRejectReason =
+                        SimReplicationPayloadSerializer.ReadJoinReject(envelope.Payload).Reason;
+                }
+                catch (Exception e) when (IsMalformedPayload(e))
+                {
+                    MalformedEnvelopeCount++;
+                }
                 return;
             }
 
@@ -320,7 +355,17 @@ namespace PFE.Sim.Replication
                 // A second accept in the same attempt is a duplicate connection, not a re-join.
                 if (_isJoined) { RejectedEnvelopeCount++; return; }
 
-                SimJoinAccept accept = SimReplicationPayloadSerializer.ReadJoinAccept(envelope.Payload);
+                SimJoinAccept accept;
+                try
+                {
+                    accept = SimReplicationPayloadSerializer.ReadJoinAccept(envelope.Payload);
+                }
+                catch (Exception e) when (IsMalformedPayload(e))
+                {
+                    MalformedEnvelopeCount++;
+                    return;
+                }
+
                 if (!SimReplicationProtocolRules.IsCompatible(accept.ProtocolVersion)
                     || accept.SessionId == 0UL || accept.PeerId == 0u)
                 {
@@ -331,7 +376,10 @@ namespace PFE.Sim.Replication
                 _sessionId = accept.SessionId;
                 _peerId = accept.PeerId;
                 _worldRevision = accept.WorldRevision;
-                _hostEnvelopeSequence = envelope.Sequence;
+                // The accept is the first reliable host envelope; both host streams start here, so a
+                // snapshot at sequence 1 is admitted and a reliable event at sequence 2 is too.
+                _hostReliableEnvelopeSequence = envelope.Sequence;
+                _hostSnapshotEnvelopeSequence = 0u;
                 _isJoined = true;
                 _baselinePending = true;
                 _chunks.Clear();
@@ -361,43 +409,73 @@ namespace PFE.Sim.Replication
                 return;
             }
 
-            // Indexed chunks are idempotent and order-independent; other host messages must be
-            // strictly newer than the last admitted envelope sequence.
-            if (envelope.Kind != SimReplicationMessageKind.BaselineChunk)
+            // Indexed chunks are idempotent and order-independent; snapshots are ordered on their own
+            // counter; everything else is ordered on the reliable counter.
+            if (envelope.Kind == SimReplicationMessageKind.Snapshot)
             {
-                if (!SimReplicationProtocolRules.AcceptEnvelope(envelope.Sequence, _hostEnvelopeSequence))
+                if (!SimReplicationProtocolRules.AcceptEnvelope(
+                        envelope.Sequence, _hostSnapshotEnvelopeSequence))
                 {
                     RejectedEnvelopeCount++;
                     return;
                 }
-                _hostEnvelopeSequence = envelope.Sequence;
+                _hostSnapshotEnvelopeSequence = envelope.Sequence;
+            }
+            else if (envelope.Kind != SimReplicationMessageKind.BaselineChunk)
+            {
+                if (!SimReplicationProtocolRules.AcceptEnvelope(
+                        envelope.Sequence, _hostReliableEnvelopeSequence))
+                {
+                    RejectedEnvelopeCount++;
+                    return;
+                }
+                _hostReliableEnvelopeSequence = envelope.Sequence;
             }
 
-            switch (envelope.Kind)
+            // Payload reads are inside the refusal boundary, not around it: a truncated or forged
+            // body from the host is data, and the counter is the only place it can show up.
+            try
             {
-                case SimReplicationMessageKind.BaselineChunk:
-                    ReceiveBaselineChunk(envelope.Payload);
-                    break;
-                case SimReplicationMessageKind.Snapshot:
-                    ReceiveSnapshot(envelope.Payload);
-                    break;
-                case SimReplicationMessageKind.GrantItem:
-                    _pendingGrants.Enqueue(SimReplicationPayloadSerializer.ReadGrantItem(envelope.Payload));
-                    GrantsReceived++;
-                    break;
-                case SimReplicationMessageKind.LandExpansion:
-                    _pendingExpansions.Enqueue(SimReplicationPayloadSerializer.ReadLandExpansion(envelope.Payload));
-                    LandExpansionsReceived++;
-                    break;
-                case SimReplicationMessageKind.LandTransition:
-                    _pendingLandTransitions.Enqueue(SimReplicationPayloadSerializer.ReadLandTransition(envelope.Payload));
-                    LandTransitionsReceived++;
-                    break;
-                case SimReplicationMessageKind.PeerLeft:
-                    _pendingPeersLeft.Enqueue(SimReplicationPayloadSerializer.ReadPeerLeft(envelope.Payload));
-                    PeersLeftReceived++;
-                    break;
+                switch (envelope.Kind)
+                {
+                    case SimReplicationMessageKind.BaselineChunk:
+                        ReceiveBaselineChunk(envelope.Payload);
+                        break;
+                    case SimReplicationMessageKind.Snapshot:
+                        ReceiveSnapshot(envelope.Payload);
+                        break;
+                    case SimReplicationMessageKind.GrantItem:
+                        _pendingGrants.Enqueue(SimReplicationPayloadSerializer.ReadGrantItem(envelope.Payload));
+                        GrantsReceived++;
+                        break;
+                    case SimReplicationMessageKind.LandExpansion:
+                        _pendingExpansions.Enqueue(SimReplicationPayloadSerializer.ReadLandExpansion(envelope.Payload));
+                        LandExpansionsReceived++;
+                        break;
+                    case SimReplicationMessageKind.LandTransition:
+                        _pendingLandTransitions.Enqueue(SimReplicationPayloadSerializer.ReadLandTransition(envelope.Payload));
+                        LandTransitionsReceived++;
+                        break;
+                    case SimReplicationMessageKind.PeerLeft:
+                        _pendingPeersLeft.Enqueue(SimReplicationPayloadSerializer.ReadPeerLeft(envelope.Payload));
+                        PeersLeftReceived++;
+                        break;
+                }
             }
+            catch (Exception e) when (IsMalformedPayload(e))
+            {
+                MalformedEnvelopeCount++;
+            }
+        }
+
+        /// <summary>The exception set a strict reader throws on bytes that are not the record it
+        /// expects. Anything outside this set is a bug in this assembly and must still surface.</summary>
+        private static bool IsMalformedPayload(Exception e)
+        {
+            return e is System.IO.InvalidDataException || e is System.IO.EndOfStreamException
+                || e is System.IO.IOException || e is ArgumentException
+                || e is FormatException || e is OverflowException
+                || e is IndexOutOfRangeException;
         }
 
         private void ReceiveBaselineChunk(byte[] payload)
@@ -521,15 +599,26 @@ namespace PFE.Sim.Replication
 
         private void SendClient(SimReplicationMessageKind kind, ulong sessionId, uint peerId, byte[] payload)
         {
-            // PlayerCommandBatch is the only client envelope on the unreliable channel; it gets its
-            // own counter so it can never advance the reliable high-water mark the host keeps for
-            // acks, interest and transitions.
+            // Each unreliable kind owns a counter; everything else shares the reliable one.
+            //
+            // Why the heartbeat is here and not on the reliable counter: it rides
+            // Channel.Unreliable (see PfeFishNetWire.RidesUnreliable), so it can arrive before an
+            // ack that was sent earlier. On a shared counter that reordering makes the ack look
+            // stale and the host drops it — trimming the journal late for no reason, or (worse)
+            // letting the peer's reliable stream stall behind a mark that only a heartbeat
+            // advanced. A private counter means a lost heartbeat costs one heartbeat.
             uint seq;
             if (kind == SimReplicationMessageKind.PlayerCommandBatch)
             {
                 _commandEnvelopeSequence =
                     SimReplicationProtocolRules.NextEnvelopeSequence(_commandEnvelopeSequence);
                 seq = _commandEnvelopeSequence;
+            }
+            else if (kind == SimReplicationMessageKind.Heartbeat)
+            {
+                _heartbeatEnvelopeSequence =
+                    SimReplicationProtocolRules.NextEnvelopeSequence(_heartbeatEnvelopeSequence);
+                seq = _heartbeatEnvelopeSequence;
             }
             else
             {

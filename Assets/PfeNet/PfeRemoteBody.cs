@@ -747,11 +747,20 @@ namespace PFE.Net
         /// shorter opens a new window that starts from the position the viewer actually sees, not
         /// from the old target the viewer never reached, so a late snapshot eases instead of
         /// jumping.
+        ///
+        /// <para><b>The snap test compares consecutive SAMPLES, not the window origin.</b> It used to
+        /// measure from <c>_prevPx/_prevPy</c> — where the viewer stood when the current window
+        /// opened. That anchor does not move while the viewer is mid-window, so a sustained fast
+        /// move accumulated against a fixed point: three 60 px dash samples reach 180 px from the
+        /// origin and the fourth snapped, teleporting a peer who was merely running. The displacement
+        /// that means "teleport" is the one between two host samples, so that is what is measured;
+        /// the origin is only the easing start, which the branch below still reads from the viewer's
+        /// current position.</para>
         /// </summary>
         private void PushInterpTarget(float px, float py)
         {
             if (_hasInterpTarget &&
-                !PfeRemoteInterpolationRules.ShouldSnap(true, _prevPx, _prevPy, px, py))
+                !PfeRemoteInterpolationRules.ShouldSnap(true, _targetPx, _targetPy, px, py))
             {
                 PfeRemoteInterpolationRules.Sample(
                     _prevPx, _prevPy, _targetPx, _targetPy,

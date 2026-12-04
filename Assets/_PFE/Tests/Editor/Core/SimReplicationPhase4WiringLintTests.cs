@@ -181,14 +181,25 @@ namespace PFE.Tests.Editor.Core
         {
             string host = Read(HostPath);
 
-            AssertCount(host, "_source.Journal.Acknowledge(", 1,
-                "There must be exactly one call into the producer's journal. Zero is the §8 owed ack; "
-                + "two would let a duplicate ack trim a prefix twice.");
+            // Two calls, and both are load-bearing: the min-over-peers trim, and the zero-peer
+            // release. A third would be the §8 owed-ack shape again, and a duplicate ack can trim a
+            // prefix twice — so the count stays pinned, just at two.
+            AssertCount(host, "_source.Journal.Acknowledge(", 2,
+                "One call for the min-over-peers trim, one for the zero-peer release. Zero is the " +
+                "§8 owed ack; three would let a duplicate ack trim a prefix twice.");
 
-            AssertContains(SourceLint.MethodBody(host, "private void TrimGlobalJournal("),
-                "_source.Journal.Acknowledge(minimum)",
-                "The call must live in the min-over-peers trim path, not in the ack handler: one fast "
-                + "peer must not discard an event a slow peer still needs.");
+            string trim = SourceLint.MethodBody(host, "private void TrimGlobalJournal(");
+            AssertContains(trim, "_source.Journal.Acknowledge(minimum)",
+                "The peer trim must acknowledge the MINIMUM water mark: one fast peer must not " +
+                "discard an event a slow peer still needs.");
+
+            // The zero-peer branch. Returning early there was a leak: a host with nobody joined kept
+            // appending to a journal every projection copies, for events no peer could ever ask for.
+            // Acknowledging the last sequence is safe for a late joiner because its baseline is
+            // rebuilt from the divergence table (CopyBaselineTo), which Acknowledge does not touch.
+            AssertContains(trim, "_source.Journal.Acknowledge(_source.Journal.LastSequence)",
+                "With no peers nothing can ever ask for these events, so the journal must not grow " +
+                "for the whole session.");
 
             Assert.That(SourceLint.MethodBody(host, "private void HandleAck("),
                 Does.Not.Contain(".Acknowledge("),

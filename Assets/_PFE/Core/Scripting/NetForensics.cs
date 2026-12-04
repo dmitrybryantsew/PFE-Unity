@@ -1,5 +1,6 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using PFE.Core.Ids;
 
@@ -474,6 +475,7 @@ namespace PFE.Core.Scripting
         public static string BuildReport(string header, IReadOnlyList<string> facts = null,
             float now = 0f)
         {
+            _scalarNow = now;
             var text = new StringBuilder(4096);
 
             text.AppendLine("=== PFE net forensics ===========================================================");
@@ -483,6 +485,8 @@ namespace PFE.Core.Scripting
                 .Append("   events kept: ").Append(EventCount).Append('/').Append(RingCapacity)
                 .Append(" of ").Append(EventsEver).AppendLine();
 
+            AppendScalars(text);
+            AppendFactScalars(text, facts);
             AppendIdentity(text);
             AppendCounters(text);
             AppendAnimation(text);
@@ -492,6 +496,49 @@ namespace PFE.Core.Scripting
 
             return text.ToString();
         }
+
+        /// <summary>
+        /// Every number this report is about, in one <c>key = value</c> block, for a machine rather than
+        /// for a person.
+        ///
+        /// <para><b>Why a second rendering of the same counts.</b> The prose above is written for a
+        /// human reading a failure, and it is deliberately shaped by that job — a verdict appears only
+        /// when its precondition holds, an empty section says which of two opposite things is true. A
+        /// checker that scraped that prose would inherit every one of those conditional branches as a
+        /// parsing rule, and the day a branch changed the checker would go green against a file it no
+        /// longer understood. So the prose keeps its judgement and this block carries the facts: one
+        /// line per value, no conditionals, identical on both sides. <c>netcheck.py</c> reads only this
+        /// block, and a key that is missing is a hard failure there rather than a default.</para>
+        ///
+        /// <para><b>Additive to the format, never a replacement.</b> Older dumps without this block
+        /// still parse as prose; newer dumps carry both, and the two must agree because they are read
+        /// from the same fields in the same call.</para>
+        /// </summary>
+        private static void AppendScalars(StringBuilder text)
+        {
+            text.AppendLine();
+            text.AppendLine("-- scalars (key = value; read by tools/netcheck/netcheck.py) ---------------------");
+            text.AppendLine("scalar.report_version  = 1");
+            text.Append("scalar.role            = ").AppendLine(Role.ToString().ToLowerInvariant());
+            text.Append("scalar.recording_s     = ").AppendLine(_hasStart ? Elapsed(_scalarNow).ToString("F2", CultureInfo.InvariantCulture) : "0.00");
+            text.Append("scalar.enabled         = ").AppendLine(Enabled ? "1" : "0");
+            text.Append("scalar.events_ever     = ").AppendLine(EventsEver.ToString(CultureInfo.InvariantCulture));
+            text.Append("scalar.host_units      = ").AppendLine(HostUnitCount.ToString(CultureInfo.InvariantCulture));
+            text.Append("scalar.local_units     = ").AppendLine(LocalUnitCount.ToString(CultureInfo.InvariantCulture));
+            text.Append("scalar.shared_units    = ").AppendLine(SharedUnitCount.ToString(CultureInfo.InvariantCulture));
+            text.Append("scalar.host_keys_dropped  = ").AppendLine(_hostKeyDropped.ToString(CultureInfo.InvariantCulture));
+            text.Append("scalar.local_keys_dropped = ").AppendLine(_localKeyDropped.ToString(CultureInfo.InvariantCulture));
+
+            for (int i = 0; i < LinkCount; i++)
+            {
+                text.Append("counter.").Append(((NetForensicsLink)i).ToString()).Append(" = ")
+                    .AppendLine(_counts[i].ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        /// <summary>The clock the scalar block stamps <c>recording_s</c> with. Set by
+        /// <see cref="BuildReport"/> so the block never invents a time of its own.</summary>
+        private static float _scalarNow;
 
         private static void AppendIdentity(StringBuilder text)
         {
@@ -626,6 +673,60 @@ namespace PFE.Core.Scripting
                 if (string.IsNullOrEmpty(facts[i])) continue;
                 text.Append("  ").AppendLine(facts[i]);
             }
+        }
+
+        /// <summary>
+        /// The caller's facts re-emitted as <c>fact.&lt;name&gt; = &lt;value&gt;</c> scalars.
+        ///
+        /// <para><b>Why the fact lines need a second form too.</b> The session publishes its readbacks
+        /// as short human sentences (<c>projTick=… rooms=… live=…</c>), and a checker that regex-scraped
+        /// those would be pinning the session's wording, not its numbers — a reordered or renamed
+        /// counter would silently read as "absent" and the assertion built on it would become a check
+        /// that cannot fail. Here the caller's <c>key=value</c> tokens are split once, by the producer,
+        /// into one line per value.</para>
+        ///
+        /// <para>A token is only promoted when it is <c>name=value</c> with a plain identifier on the
+        /// left, so prose in the same line (<c>first=(12,34)@0x01</c>, <c>error: …</c>) is skipped
+        /// rather than mangled into a scalar a checker would then trust.</para>
+        /// </summary>
+        private static void AppendFactScalars(StringBuilder text, IReadOnlyList<string> facts)
+        {
+            if (facts == null || facts.Count == 0) return;
+
+            for (int i = 0; i < facts.Count; i++)
+            {
+                string line = facts[i];
+                if (string.IsNullOrEmpty(line)) continue;
+
+                int at = 0;
+                while (at < line.Length)
+                {
+                    while (at < line.Length && (line[at] == ' ' || line[at] == '|')) at++;
+                    int start = at;
+                    while (at < line.Length && line[at] != ' ' && line[at] != '|') at++;
+                    if (at <= start) break;
+
+                    string token = line.Substring(start, at - start);
+                    int eq = token.IndexOf('=');
+                    if (eq <= 0 || eq == token.Length - 1) continue;
+                    if (!IsIdentifier(token, eq)) continue;
+
+                    text.Append("fact.").Append(token, 0, eq).Append(" = ")
+                        .AppendLine(token.Substring(eq + 1));
+                }
+            }
+        }
+
+        private static bool IsIdentifier(string token, int length)
+        {
+            for (int i = 0; i < length; i++)
+            {
+                char c = token[i];
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
+                          (i > 0 && c >= '0' && c <= '9');
+                if (!ok) return false;
+            }
+            return true;
         }
 
         private static void AppendUnmatched(StringBuilder text)

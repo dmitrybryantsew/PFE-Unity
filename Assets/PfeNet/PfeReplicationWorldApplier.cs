@@ -79,6 +79,13 @@ namespace PFE.Net
         private readonly List<TileMutation> _scratch = new List<TileMutation>(32);
 
         /// <summary>
+        /// Reused index set for the full-replace loot pass: which containers the host reported as
+        /// opened for the room being applied. Everything local that is marked looted and absent from
+        /// this set must close again — see <see cref="ApplyLootedObjects"/>.
+        /// </summary>
+        private readonly HashSet<int> _lootedScratch = new HashSet<int>();
+
+        /// <summary>
         /// Room hash → <c>ObjectInstance.spawnIndex</c> → the object. Rebuilt by
         /// <see cref="RefreshRooms"/> rather than scanned per snapshot: the opened-container set is
         /// re-sent for every room on every snapshot, so a linear scan would be O(objects) per room per
@@ -110,6 +117,11 @@ namespace PFE.Net
 
         /// <summary>How many opened-container records were written into the local world.</summary>
         public int AppliedLootedObjects { get; private set; }
+
+        /// <summary>How many containers this machine had marked looted that the host no longer
+        /// reports — closed again by the full-replace pass. Non-zero after a room regenerates is the
+        /// readback for "the stale-chest bug", which used to be permanent and silent.</summary>
+        public int ClearedStaleLootedObjects { get; private set; }
 
         /// <summary>How many drop records the reconciler created on this machine (host drops the local
         /// world did not have). The readback that separates "the host spilled loot" from "the client
@@ -526,28 +538,51 @@ namespace PFE.Net
             for (int r = 0; r < rooms.Length; r++)
             {
                 SimObjectState[] opened = rooms[r].LootedObjects;
-                if (opened == null || opened.Length == 0) continue;
 
                 Dictionary<int, ObjectInstance> byIndex;
                 if (!_objectsBySpawn.TryGetValue(rooms[r].RoomHash, out byIndex) || byIndex == null)
                 {
-                    SkippedUnknownObject += opened.Length;
+                    if (opened != null && opened.Length > 0) SkippedUnknownObject += opened.Length;
                     continue;
                 }
 
-                for (int o = 0; o < opened.Length; o++)
+                _lootedScratch.Clear();
+                if (opened != null)
                 {
-                    ObjectInstance obj;
-                    if (!byIndex.TryGetValue(opened[o].ObjectIndex, out obj) || obj?.runtimeState == null)
+                    for (int o = 0; o < opened.Length; o++)
                     {
-                        SkippedUnknownObject++;
-                        continue;
+                        // Recorded before the object lookup: the set describes the ROOM, so an entry
+                        // this machine cannot resolve must still keep its slot from being cleared.
+                        _lootedScratch.Add(opened[o].ObjectIndex);
+
+                        ObjectInstance obj;
+                        if (!byIndex.TryGetValue(opened[o].ObjectIndex, out obj) || obj?.runtimeState == null)
+                        {
+                            SkippedUnknownObject++;
+                            continue;
+                        }
+
+                        if (obj.runtimeState.lootState == opened[o].LootState) continue;
+
+                        obj.runtimeState.lootState = opened[o].LootState;
+                        AppliedLootedObjects++;
                     }
+                }
 
-                    if (obj.runtimeState.lootState == opened[o].LootState) continue;
+                // The receiving half of "authoritative for the room": a container the host no longer
+                // reports is closed again. Without this pass the doc comment above was a promise the
+                // code did not keep — a regenerated room kept the flags of its previous life, so a
+                // chest the host had restored stayed visually emptied and refused every interact on
+                // this machine forever. Cheap because it only walks the room's own object table, and
+                // it skips anything already closed, which is all of it in the steady state.
+                foreach (KeyValuePair<int, ObjectInstance> entry in byIndex)
+                {
+                    ObjectInstance obj = entry.Value;
+                    if (obj?.runtimeState == null || obj.runtimeState.lootState == 0) continue;
+                    if (_lootedScratch.Contains(entry.Key)) continue;
 
-                    obj.runtimeState.lootState = opened[o].LootState;
-                    AppliedLootedObjects++;
+                    obj.runtimeState.lootState = 0;
+                    ClearedStaleLootedObjects++;
                 }
             }
         }

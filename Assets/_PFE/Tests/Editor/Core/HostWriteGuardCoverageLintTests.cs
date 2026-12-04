@@ -76,6 +76,10 @@ namespace PFE.Tests.Editor.Core
         private static readonly string[] RestoreSurfaces =
         {
             UnitController + "::public void ApplyUnitState(in SimUnitState state)",
+            // r10 split the mirror into a record path and a presentation path: ApplyMirroredState is
+            // the one the client's mirrored NPCs run every snapshot, and it writes the same
+            // [Authoritative] fields from host truth, so it is a restore surface for the same reason.
+            UnitController + "::public void ApplyMirroredState(in SimUnitState state)",
             TilePhysicsController + "::public void ApplyMotorState(in SimMotorState state)",
         };
 
@@ -151,7 +155,7 @@ namespace PFE.Tests.Editor.Core
         {
             // A new guard line added without review, or one silently deleted, must fail here rather
             // than drift the contract. Restore lines are included in the per-file totals.
-            AssertCount(UnitController, 18);
+            AssertCount(UnitController, 19);
             AssertCount(PlayerController, 6);
             AssertCount(TilePhysicsController, 1);
         }

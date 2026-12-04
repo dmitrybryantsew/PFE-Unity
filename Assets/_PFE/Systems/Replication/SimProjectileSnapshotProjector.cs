@@ -261,8 +261,14 @@ namespace PFE.Systems.Replication
         private uint _transientSequence;
 
         /// <summary>
-        /// Per-room record of the unit hashes this projector emitted last tick, so the next tick can
-        /// name the ones that vanished in <c>SimRoomDelta.RemovedEntityHashes</c>.
+        /// Per-room record of the unit hashes in the last <b>consumed</b> frame, so the next projection
+        /// can name the ones that vanished in <c>SimRoomDelta.RemovedEntityHashes</c>.
+        ///
+        /// <para><b>"Consumed", not "projected".</b> <see cref="SimTick"/> runs at the sim rate while a
+        /// snapshot is published every <c>TicksPerSnapshot</c> ticks. Overwriting this on every
+        /// projection made a despawn on a skipped tick invisible — the baseline had already absorbed
+        /// it, so no snapshot ever named it. <see cref="ConsumeFrame"/> advances it, and only when a
+        /// frame was actually taken.</para>
         ///
         /// <para><b>Why the projector and not the host.</b> The despawn set is a property of the
         /// <i>projection</i>, not of a peer: which units exist is the same answer for every peer, and
@@ -281,6 +287,10 @@ namespace PFE.Systems.Replication
         /// room to another is absent from the first room's current set but present here, which is what
         /// stops a doorway from being reported as a despawn.</summary>
         private readonly HashSet<ulong> _worldUnitHashes = new HashSet<ulong>();
+
+        /// <summary>Set when the room set changed; applied by <see cref="ConsumeFrame"/> so the
+        /// invalidation lands on the baseline the consumer actually saw.</summary>
+        private bool _baselineInvalidated;
 
         /// <summary>Reused scratch for one room's removal list. Its contents are copied out only when
         /// non-empty, so a quiet tick allocates nothing.</summary>
@@ -583,9 +593,13 @@ namespace PFE.Systems.Replication
             }
 
             // A room-set change bumps the world revision and re-baselines every peer, so the previous
-            // hashes describe a lifetime the client is about to discard. Dropping them here can only
+            // hashes describe a lifetime the client is about to discard. Dropping them can only
             // suppress a removal, never invent one — the absence rule remains the backstop.
-            if (roomSetChanged) _previousUnitHashes.Clear();
+            //
+            // Applied in ConsumeFrame, not here: the baseline this flag invalidates is the one the
+            // CONSUMER has seen, and clearing it on a tick nobody consumed would drop the very
+            // removal that tick produced.
+            if (roomSetChanged) _baselineInvalidated = true;
 
             int projectedProjectiles = 0;
             int projectedUnits = 0;
@@ -761,7 +775,7 @@ namespace PFE.Systems.Replication
                     : _removedScratch.ToArray();
                 _lastRemovedUnitCount += removedHashes.Length;
 
-                RememberUnitHashes(roomKey, units, unitCount);
+                // The baseline is advanced by ConsumeFrame, NOT here. See that method for why.
 
                 SimDroppedItem[] droppedItems = ProjectDroppedItems(room, frame.DroppedItems[i]);
                 frame.DroppedItems[i] = droppedItems;
@@ -816,6 +830,49 @@ namespace PFE.Systems.Replication
             };
 
             _projectionCount++;
+        }
+
+        /// <summary>
+        /// Advance the despawn baseline to the frame that was just consumed, so the NEXT projection
+        /// diffs against what the consumer has actually seen.
+        ///
+        /// <para><b>The bug this closes.</b> <see cref="SimTick"/> runs at the 30 Hz sim rate, but the
+        /// host publishes a snapshot every <c>TicksPerSnapshot</c> ticks (15 Hz by default). The
+        /// baseline used to be overwritten on every <i>projection</i>, so a unit that despawned on an
+        /// odd tick vanished from the baseline before any snapshot carried its removal: the
+        /// <c>RemovedEntityHashes</c> set was computed against a baseline that had already absorbed
+        /// the change, and half of all despawns were reported by nothing. The client then kept a
+        /// ghost avatar until the two-second absence timer fired.</para>
+        ///
+        /// <para><b>Why "consumed" is the right trigger and not "projected".</b> The baseline is the
+        /// consumer's model of the world. Advancing it on a tick nobody sent makes the producer claim
+        /// the consumer is up to date when it is not. Advancing it only when a frame was actually
+        /// taken makes the removal set <i>sticky</i>: if the host skips a tick, the next projection
+        /// recomputes the same removal against the same stale baseline and still names it. No
+        /// accumulator, no unbounded growth, and a single-player projector that is never consumed
+        /// simply recomputes the same (unread) diff every tick.</para>
+        ///
+        /// <para><b>Call contract.</b> The caller must invoke this immediately after taking
+        /// <see cref="Current"/> for transmission — before the next <see cref="SimTick"/>, because the
+        /// frame's arrays are reused in place.</para>
+        /// </summary>
+        public void ConsumeFrame()
+        {
+            if (_baselineInvalidated)
+            {
+                _baselineInvalidated = false;
+                _previousUnitHashes.Clear();
+            }
+
+            SimSnapshot frame = _current;
+            if (frame.Rooms == null) return;
+
+            for (int r = 0; r < frame.Rooms.Length; r++)
+            {
+                SimUnitState[] units = frame.Rooms[r].Units;
+                int count = units?.Length ?? 0;
+                RememberUnitHashes(frame.Rooms[r].RoomHash, units, count);
+            }
         }
 
         /// <summary>

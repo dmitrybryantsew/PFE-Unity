@@ -132,13 +132,13 @@ namespace PFE.Sim.State
         {
             writer.Write(RoomHash);
             writer.Write(LifecycleSequence);
-            WriteArray(writer, Units);
-            WriteArray(writer, Motors);
-            WriteArray(writer, Projectiles);
-            WriteArray(writer, DroppedItems);
-            WriteArray(writer, RemovedEntityHashes);
-            WriteArray(writer, LootedObjects);
-            WriteArray(writer, DoorStates);
+            WriteUnits(writer, Units);
+            WriteMotors(writer, Motors);
+            WriteProjectiles(writer, Projectiles);
+            WriteDroppedItems(writer, DroppedItems);
+            WriteHashes(writer, RemovedEntityHashes);
+            WriteObjects(writer, LootedObjects);
+            WriteDoors(writer, DoorStates);
         }
 
         /// <summary>Reads one delta from <paramref name="reader"/> in the same order
@@ -159,36 +159,82 @@ namespace PFE.Sim.State
             };
         }
 
-        private static void WriteArray<T>(System.IO.BinaryWriter writer, T[] items)
+        // ── Typed writers ────────────────────────────────────────────────────
+        //
+        // One writer per element type instead of a single generic `WriteArray<T>` that switched on
+        // `item`. That switch pattern-matched an unconstrained `T`, which BOXES every element it is
+        // handed — a `SimUnitState` (82 bytes) copied onto the heap, once per unit, per room, per
+        // peer, per snapshot. At 15 Hz with a dozen rooms that was megabytes per second of garbage on
+        // the hot path, and it silently undid the v10 allocation pass. Typed loops write the value
+        // through its own `WriteTo` overload with no boxing and no `typeof(T)` switch.
+
+        private static void WriteUnits(System.IO.BinaryWriter writer, SimUnitState[] items)
         {
             writer.Write(items?.Length ?? 0);
             if (items == null) return;
-            for (int i = 0; i < items.Length; i++)
-            {
-                WriteElement(writer, items[i]);
-            }
+            for (int i = 0; i < items.Length; i++) items[i].WriteTo(writer);
         }
 
-        private static void WriteElement<T>(System.IO.BinaryWriter writer, T item)
+        private static void WriteMotors(System.IO.BinaryWriter writer, SimMotorState[] items)
         {
-            // Each element type writes itself; the ulong arm covers RemovedEntityHashes.
-            switch (item)
-            {
-                case SimUnitState unit: unit.WriteTo(writer); break;
-                case SimMotorState motor: motor.WriteTo(writer); break;
-                case SimProjectileState projectile: projectile.WriteTo(writer); break;
-                case SimDroppedItem drop: drop.WriteTo(writer); break;
-                case SimObjectState objectState: objectState.WriteTo(writer); break;
-                case SimDoorState doorState: doorState.WriteTo(writer); break;
-                case ulong hash: writer.Write(hash); break;
-                default: throw new System.InvalidOperationException(
-                    "SimRoomDelta cannot serialize element of type " + typeof(T).Name);
-            }
+            writer.Write(items?.Length ?? 0);
+            if (items == null) return;
+            for (int i = 0; i < items.Length; i++) items[i].WriteTo(writer);
         }
+
+        private static void WriteProjectiles(System.IO.BinaryWriter writer, SimProjectileState[] items)
+        {
+            writer.Write(items?.Length ?? 0);
+            if (items == null) return;
+            for (int i = 0; i < items.Length; i++) items[i].WriteTo(writer);
+        }
+
+        private static void WriteDroppedItems(System.IO.BinaryWriter writer, SimDroppedItem[] items)
+        {
+            writer.Write(items?.Length ?? 0);
+            if (items == null) return;
+            for (int i = 0; i < items.Length; i++) items[i].WriteTo(writer);
+        }
+
+        private static void WriteHashes(System.IO.BinaryWriter writer, ulong[] items)
+        {
+            writer.Write(items?.Length ?? 0);
+            if (items == null) return;
+            for (int i = 0; i < items.Length; i++) writer.Write(items[i]);
+        }
+
+        private static void WriteObjects(System.IO.BinaryWriter writer, SimObjectState[] items)
+        {
+            writer.Write(items?.Length ?? 0);
+            if (items == null) return;
+            for (int i = 0; i < items.Length; i++) items[i].WriteTo(writer);
+        }
+
+        private static void WriteDoors(System.IO.BinaryWriter writer, SimDoorState[] items)
+        {
+            writer.Write(items?.Length ?? 0);
+            if (items == null) return;
+            for (int i = 0; i < items.Length; i++) items[i].WriteTo(writer);
+        }
+
+        /// <summary>
+        /// The largest element count one list may declare. A room never legitimately holds more, and
+        /// the cap turns a corrupt or malicious length prefix into a clear <see cref="System.IO.InvalidDataException"/>
+        /// instead of a multi-gigabyte allocation that takes the process down. This is the same bound
+        /// and the same reasoning as <c>SimSnapshotSerializer.ReadCount</c>, which the per-room lists
+        /// were the one place to bypass.
+        /// </summary>
+        private const int MaxElementsPerArray = 1 << 20;
 
         private static T[] ReadArray<T>(System.IO.BinaryReader reader, System.Func<System.IO.BinaryReader, T> readOne)
         {
             int count = reader.ReadInt32();
+            if (count < 0 || count > MaxElementsPerArray)
+            {
+                throw new System.IO.InvalidDataException(
+                    $"Corrupt room delta: array count {count} is out of range [0, {MaxElementsPerArray}].");
+            }
+
             var items = new T[count];
             for (int i = 0; i < count; i++)
             {

@@ -765,6 +765,7 @@ namespace PFE.Tests.EditMode.Core
                 writer.Write((uint)0);      // sequence
                 writer.Write((long)0);      // revision
                 writer.Write((ulong)0);     // baseline hash
+                writer.Write((long)0);      // acked command tick (v11 header field)
                 writer.Write(int.MaxValue); // corrupt room count
             }
 
