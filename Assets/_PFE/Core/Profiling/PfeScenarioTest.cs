@@ -54,7 +54,11 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using PFE.Core.Input;
+using PFE.Core.Scripting;
 using PFE.Entities.Player;
+// `using System;` is deliberately absent: this file writes `Object` for UnityEngine.Object in a
+// dozen places, and importing System makes every one of them CS0104 ambiguous. Exception and
+// StringComparison are spelled `System.…` at their two call sites instead.
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.LowLevel;
@@ -68,11 +72,41 @@ namespace PFE.Core.Profiling
 
         const string EnableArg = "-pfe-scenario";
         const string TagArg = "-pfe-scenario-tag";
+        const string DirArg = "-pfe-scenario-dir";
         const string FramesArg = "-pfe-scenario-frames";
         const string WarmupArg = "-pfe-scenario-warmup";
         const string MoveArg = "-pfe-scenario-move";
         const string ShotsArg = "-pfe-scenario-shots";
         const string ShotModeArg = "-pfe-scenario-shotmode";
+
+        // ── netcheck ─────────────────────────────────────────────────────────────────
+        // `-pfe-scenario netcheck` replaces the move/shots script with a phase machine that waits for
+        // real conditions instead of counting frames: connected, baseline applied, room entered,
+        // enemies projected. See NetCheckTick(). The alternative — a fixed sleep — is what makes a
+        // net harness report "passed" on the machine where the client was simply slow to join.
+        const string NetRoomXArg = "-pfe-scenario-net-room-x";
+        const string NetRoomYArg = "-pfe-scenario-net-room-y";
+        const string NetConnectTimeoutArg = "-pfe-scenario-net-connect-timeout";
+        const string NetBaselineTimeoutArg = "-pfe-scenario-net-baseline-timeout";
+        const string NetEnemyTimeoutArg = "-pfe-scenario-net-enemy-timeout";
+        const string NetHoldArg = "-pfe-scenario-net-hold";
+
+        const int DefaultNetConnectTimeout = 900;
+        const int DefaultNetBaselineTimeout = 600;
+        const int DefaultNetEnemyTimeout = 900;
+        const int DefaultNetHold = 120;
+
+        // PhaseSentinel: the "run is alive but this phase never satisfied its precondition" row.
+        // Deliberately not zero-based from the move phases: a netcheck CSV and a move CSV must be
+        // distinguishable by their phase column alone, without reading the file name.
+        const int PhaseNetWait = 10;        // waiting to connect
+        const int PhaseNetBaseline = 11;    // connected; waiting for the first replicated snapshot
+        const int PhaseNetRoom = 12;        // sending the room transition, waiting for it to apply
+        const int PhaseNetEnemies = 13;     // room is live; waiting for projected enemy records
+        const int PhaseNetHold = 14;        // enemies confirmed; letting the stream run
+        const int PhaseNetDone = 15;        // the run's own verdict is in
+        const int PhaseNetFailed = 16;      // a precondition could not be met; recorded, not thrown
+
 
         const int DefaultFrames = 180;
         const int DefaultWarmup = 60;
@@ -107,6 +141,7 @@ namespace PFE.Core.Profiling
         int _shotCount;
         int _holdEndFrame;
         string _tag;
+        string _dirOverride;
         string _moveName;
         Key[] _holdKeys;
 
@@ -120,6 +155,32 @@ namespace PFE.Core.Profiling
         float[] _posY;
         float[] _inputX;
         float[] _inputY;
+        // ── netcheck state ───────────────────────────────────────────────────────────
+        bool _netCheck;
+        int _netRoomX, _netRoomY;
+        int _netConnectTimeout, _netBaselineTimeout, _netEnemyTimeout, _netHoldFrames;
+        int _netPhase = PhaseNetWait;
+        int _netPhaseFrame;
+        int _netConnectFrame = -1;      // first frame the transport reported joined
+        int _netBaselineFrame = -1;     // first frame a snapshot had been applied
+        int _netRoomFrame = -1;         // first frame the room transition had been applied
+        int _netEnemiesFrame = -1;      // first frame a mirrored unit existed in the active room
+        string _netFailReason;          // non-null once a precondition failed
+        bool _roomRequested;
+        int _netRoomBefore;             // roomTx applied count before the request
+
+        // Per-frame net columns. -1 means "the session has not published this yet", which the checker
+        // distinguishes from 0 ("the session says zero").
+        int[] _netTicks;
+        int[] _netLocalProj;
+        int[] _netProjUnits;
+        int[] _netProjPlayers;
+        int[] _netSync;
+        int[] _netLive;
+        int[] _netRoomTxApplied;
+        int[] _netSnapOther;
+        int[] _netSnapSelf;
+
         int[] _shotIndex;
         int[] _unityFrame;
 
@@ -223,10 +284,33 @@ namespace PFE.Core.Profiling
             bool wantsShots = mode.Contains("shot") || mode.Contains("all");
             if (!wantsMove && !wantsShots) wantsMove = true;
 
+            _netCheck = mode.Contains("netcheck");
+            if (_netCheck)
+            {
+                // netcheck is its own script. It drives no keyboard and takes no screenshots: the
+                // subject is the wire, and a shot of a headless back buffer says nothing about it.
+                wantsMove = false;
+                wantsShots = false;
+
+                _netRoomX = IntArg(args, NetRoomXArg, int.MinValue);
+                _netRoomY = IntArg(args, NetRoomYArg, int.MinValue);
+                _netConnectTimeout = Mathf.Clamp(IntArg(args, NetConnectTimeoutArg, DefaultNetConnectTimeout), 1, MaxFrames);
+                _netBaselineTimeout = Mathf.Clamp(IntArg(args, NetBaselineTimeoutArg, DefaultNetBaselineTimeout), 1, MaxFrames);
+                _netEnemyTimeout = Mathf.Clamp(IntArg(args, NetEnemyTimeoutArg, DefaultNetEnemyTimeout), 1, MaxFrames);
+                _netHoldFrames = Mathf.Clamp(IntArg(args, NetHoldArg, DefaultNetHold), 0, MaxFrames);
+            }
+
             _measuredFrames = Mathf.Clamp(IntArg(args, FramesArg, DefaultFrames), 1, MaxFrames);
             _warmupFrames = Mathf.Clamp(IntArg(args, WarmupArg, DefaultWarmup), 0, MaxFrames);
             _shotCount = wantsShots ? Mathf.Clamp(IntArg(args, ShotsArg, DefaultShots), 0, 64) : 0;
             _tag = Sanitize(StringArg(args, TagArg, "scenario"));
+
+            // Where the CSV and the summary land. Without this the file goes to
+            // persistentDataPath/ProfilerCaptures/scenario, which is ONE directory shared by every
+            // process on the machine - so the host and the client write into the same folder, and a
+            // harness looking in <run>/host cannot find either. Naming the directory per side is what
+            // makes a paired diff possible at all.
+            _dirOverride = StringArg(args, DirArg, null);
             _moveName = StringArg(args, MoveArg, "right").ToLowerInvariant();
             _holdKeys = KeysFor(_moveName);
 
@@ -246,6 +330,31 @@ namespace PFE.Core.Profiling
             _unityFrame = new int[_totalFrames];
             for (int i = 0; i < _totalFrames; i++) _shotIndex[i] = -1;
 
+            if (_netCheck)
+            {
+                _netTicks = new int[_totalFrames];
+                _netLocalProj = new int[_totalFrames];
+                _netProjUnits = new int[_totalFrames];
+                _netProjPlayers = new int[_totalFrames];
+                _netSync = new int[_totalFrames];
+                _netLive = new int[_totalFrames];
+                _netRoomTxApplied = new int[_totalFrames];
+                _netSnapOther = new int[_totalFrames];
+                _netSnapSelf = new int[_totalFrames];
+                for (int i = 0; i < _totalFrames; i++)
+                {
+                    _netTicks[i] = -1;
+                    _netLocalProj[i] = -1;
+                    _netProjUnits[i] = -1;
+                    _netProjPlayers[i] = -1;
+                    _netSync[i] = -1;
+                    _netLive[i] = -1;
+                    _netRoomTxApplied[i] = -1;
+                    _netSnapOther[i] = -1;
+                    _netSnapSelf[i] = -1;
+                }
+            }
+
             // Tests must not make noise. Harness detail, not game behaviour: the user had to kill
             // hung players by hand twice; loud audio on top of that is just rude.
             AudioListener.volume = 0f;
@@ -259,6 +368,12 @@ namespace PFE.Core.Profiling
                       $"frames={_measuredFrames} move={_moveName} shots={_shotCount} " +
                       $"shotmode={shotMode} isDebugBuild={Debug.isDebugBuild} " +
                       $"batchmode={Application.isBatchMode} screen={Screen.width}x{Screen.height}");
+            if (_netCheck)
+            {
+                Debug.Log($"[Scenario] netcheck room=({_netRoomX},{_netRoomY}) " +
+                          $"timeouts connect={_netConnectTimeout} baseline={_netBaselineTimeout} " +
+                          $"enemies={_netEnemyTimeout} hold={_netHoldFrames}");
+            }
         }
 
         static Key[] KeysFor(string name)
@@ -329,6 +444,12 @@ namespace PFE.Core.Profiling
             // built yet, and a null here would be a timing artefact rather than a wiring fault.
             ResolveSceneObjects();
 
+            if (_netCheck)
+            {
+                NetCheckTick();
+                return;
+            }
+
             int phase = _frame < _warmupFrames
                 ? PhaseSettle
                 : (_frame < _holdEndFrame ? PhaseHold : PhaseRelease);
@@ -396,6 +517,307 @@ namespace PFE.Core.Profiling
             return false;
         }
 
+        // ── netcheck phase machine ──────────────────────────────────────────────────
+
+        /// <summary>
+        /// The net script, as a sequence of CONDITIONS rather than a sequence of sleeps.
+        ///
+        /// <para><b>Why a phase machine and not a timeline.</b> A frame-scheduled script encodes "the
+        /// client is connected by frame 300", which is true on the machine that wrote it. On a slower
+        /// one the room step fires before the session exists, no transition is sent, and the run
+        /// reaches its frame budget with all counters zero — reported as a net fault when it is a
+        /// timing fault. Every transition below therefore waits on the readback that the NEXT phase
+        /// needs, and the CSV carries the frame each one was met on, so a failure points at the step
+        /// that did not happen instead of at the end of the run.</para>
+        ///
+        /// <para><b>Why a timeout is a recorded verdict and not an exception.</b> The whole value of
+        /// this harness is the artifact it leaves behind. A throw unwinds past the CSV writer and
+        /// leaves nothing; a phase recorded as <see cref="PhaseNetFailed"/> plus a reason string keeps
+        /// the run readable and lets the checker say which step stalled.</para>
+        ///
+        /// <para><b>The precondition rule.</b> No phase may report success on the frame its own
+        /// precondition is missing. Concretely: the enemy phase cannot be judged before the room
+        /// phase applied (a projection from the OLD room would satisfy "units were projected"), and
+        /// the baseline phase cannot be judged before the session has published a tick count. Each
+        /// gate below names the readback it waits on, and a missing readback is a failed phase, never
+        /// a default.</para>
+        /// </summary>
+        void NetCheckTick()
+        {
+            NetReadbacks rb = ReadNetReadbacks();
+
+            if (_netPhase != PhaseNetDone && _netPhase != PhaseNetFailed)
+            {
+                AdvanceNetCheck(rb);
+            }
+
+            // The row is written AFTER the advance, and that ordering is the whole point. Writing it
+            // first recorded the phase the run was LEAVING: a run that reached the verdict frame
+            // wrote 14 (hold) and then closed the file, so the CSV's last row never said 15 and a
+            // checker asking "did this run finish" answered no on every healthy run.
+            _phase[_frame] = _netPhase;
+            _netTicks[_frame] = rb.Ticks;
+            _netLocalProj[_frame] = rb.LocalProjected;
+            _netProjUnits[_frame] = rb.ProjectedUnits;
+            _netProjPlayers[_frame] = rb.ProjectedPlayers;
+            _netSync[_frame] = rb.SyncedUnits;
+            _netLive[_frame] = rb.LiveUnits;
+            _netRoomTxApplied[_frame] = rb.RoomApplied;
+            _netSnapOther[_frame] = rb.SnapshotsOtherRoom;
+            _netSnapSelf[_frame] = rb.SnapshotsThisRoom;
+            _playerFirstFrame = _player != null && _playerFirstFrame < 0 ? _frame : _playerFirstFrame;
+            _unityFrame[_frame] = UnityEngine.Time.frameCount;
+
+            _frame++;
+
+            if (_netPhase == PhaseNetDone || _netPhase == PhaseNetFailed)
+            {
+                // The verdict row is now on disk; close the file.
+                Finish();
+            }
+        }
+
+        void AdvanceNetCheck(NetReadbacks rb)
+        {
+            int waited = _frame - _netPhaseFrame;
+
+            switch (_netPhase)
+            {
+                case PhaseNetWait:
+                    if (rb.Ticks >= 0 && rb.Ticks > 0)
+                    {
+                        if (_netConnectFrame < 0) _netConnectFrame = _frame;
+                        Enter(PhaseNetBaseline);
+                    }
+                    else if (waited > _netConnectTimeout)
+                    {
+                        Fail("connect", $"no session tick after {waited} frames " +
+                                        "(ticks=" + Fmt(rb.Ticks) + " panel=" + Fmt(rb.PanelLines) + ")");
+                    }
+                    break;
+
+                case PhaseNetBaseline:
+                    // The precondition differs by ROLE, and running one gate on both sides is why the
+                    // host could never leave this phase: `SnapshotsThisRoom` counts snapshots RECEIVED,
+                    // and a host receives none by construction - it originates them. A host's baseline
+                    // is "my own player is projected and a peer is bound"; a client's is "a snapshot
+                    // arrived and my player carries an identity". Either gate alone is unsatisfiable on
+                    // one of the two sides.
+                    bool baselineMet = rb.IsHost
+                        ? rb.LocalProjected > 0 && rb.Peers > 0
+                        : rb.SnapshotsThisRoom > 0 && rb.LocalProjected > 0;
+
+                    if (baselineMet)
+                    {
+                        if (_netBaselineFrame < 0) _netBaselineFrame = _frame;
+                        Enter(PhaseNetRoom);
+                    }
+                    else if (waited > _netBaselineTimeout)
+                    {
+                        Fail("baseline", $"role={(rb.IsHost ? "host" : "client")} snapshots=" +
+                                         $"{Fmt(rb.SnapshotsThisRoom)} localProj={Fmt(rb.LocalProjected)} " +
+                                         $"peers={Fmt(rb.Peers)} after {waited} frames");
+                    }
+                    break;
+
+                case PhaseNetRoom:
+                    if (_netRoomX == int.MinValue || _netRoomY == int.MinValue)
+                    {
+                        // No room configured: the run is the client's own boot room, and there is no
+                        // transition to wait for. Recorded as such rather than silently reusing the
+                        // room phase, because "the room step did nothing" is otherwise indistinguishable
+                        // from "the room step was never asked to".
+                        Enter(PhaseNetEnemies);
+                        break;
+                    }
+
+                    if (!_roomRequested && rb.Ticks > 0)
+                    {
+                        _netRoomBefore = rb.RoomApplied;
+                        string reply = ExecuteConsole($"room {_netRoomX} {_netRoomY}");
+                        _roomRequested = true;
+                        Debug.Log("[Scenario] netcheck room request: " + reply);
+                    }
+
+                    // The transition is applied when the readback MOVES from where it was when the
+                    // request went out. Comparing to > 0 would pass on a machine that had already
+                    // sent a transition of its own before this script ran.
+                    if (_roomRequested && rb.RoomApplied > _netRoomBefore)
+                    {
+                        if (_netRoomFrame < 0) _netRoomFrame = _frame;
+                        Enter(PhaseNetEnemies);
+                    }
+                    else if (waited > _netEnemyTimeout)
+                    {
+                        Fail("room", $"roomTx applied={Fmt(rb.RoomApplied)} before={_netRoomBefore} " +
+                                     $"after {waited} frames; refused=" + Fmt(rb.RoomRefused));
+                    }
+                    break;
+
+                case PhaseNetEnemies:
+                    // Same asymmetry, opposite evidence. The client proves replication by MIRRORING
+                    // host units: `sync` counts stamped units on this machine (its own player
+                    // included), and `HostUnitsSeen` proves at least one host record resolved to an id.
+                    // The host proves it by PROJECTING the peer's unit, because it never receives a
+                    // unit record at all - the client's test is unsatisfiable there, and the host's is
+                    // unsatisfiable on the client.
+                    bool enemiesMet = rb.IsHost
+                        ? rb.ProjectedUnits >= 1
+                        : rb.SyncedUnits > 1 && rb.HostUnitsSeen > 0;
+
+                    if (enemiesMet)
+                    {
+                        if (_netEnemiesFrame < 0) _netEnemiesFrame = _frame;
+                        Enter(_netHoldFrames > 0 ? PhaseNetHold : PhaseNetDone);
+                    }
+                    else if (waited > _netEnemyTimeout)
+                    {
+                        Fail("enemies", $"role={(rb.IsHost ? "host" : "client")} sync={Fmt(rb.SyncedUnits)} " +
+                                        $"live={Fmt(rb.LiveUnits)} hostUnits={Fmt(rb.HostUnitsSeen)} " +
+                                        $"projUnits={Fmt(rb.ProjectedUnits)} after {waited} frames");
+                    }
+                    break;
+
+                case PhaseNetHold:
+                    if (waited >= _netHoldFrames) Enter(PhaseNetDone);
+                    break;
+            }
+        }
+
+        void Enter(int phase)
+        {
+            Debug.Log($"[Scenario] netcheck phase {_netPhase} -> {phase} at frame {_frame}");
+            _netPhase = phase;
+            _netPhaseFrame = _frame;
+        }
+
+        void Fail(string step, string detail)
+        {
+            _netFailReason = step + ": " + detail;
+            Debug.LogError("[Scenario] netcheck FAILED at " + _netFailReason);
+            _netPhase = PhaseNetFailed;
+            _netPhaseFrame = _frame;
+        }
+
+        static string Fmt(int value) => value < 0 ? "(absent)" : value.ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>
+        /// The session's own readbacks, read out of the published panel rows.
+        ///
+        /// <para><b>Why the rows and not the session object.</b> The rows are the session's public
+        /// account of itself, rebuilt once per quarter second from live state, and they are exactly
+        /// what a human reads in the F2 tab. Reading them means this harness cannot see a healthier
+        /// number than the tab shows — a counter the session stops publishing is absent here too, and
+        /// <c>-1</c> says so instead of defaulting to zero.</para>
+        /// </summary>
+        NetReadbacks ReadNetReadbacks()
+        {
+            var rb = new NetReadbacks
+            {
+                Ticks = -1, LocalProjected = -1, ProjectedUnits = -1, ProjectedPlayers = -1,
+                SyncedUnits = -1, LiveUnits = -1, RoomApplied = -1, RoomRefused = -1,
+                SnapshotsThisRoom = -1, SnapshotsOtherRoom = -1, HostUnitsSeen = -1, Peers = -1,
+                PanelLines = PFE.Core.Scripting.NetReplicationDebugPanel.LineCount,
+                IsHost = NetForensics.Role == NetForensicsRole.Host
+            };
+
+            IReadOnlyList<string> rows = PFE.Core.Scripting.NetReplicationDebugPanel.Lines;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                string row = rows[i];
+                if (row.IndexOf('=') < 0) continue;
+
+                rb.Ticks = Pick(row, "ticks", rb.Ticks);
+                rb.LocalProjected = Pick(row, "localProj", rb.LocalProjected);
+                rb.ProjectedUnits = Pick(row, "projUnits", rb.ProjectedUnits);
+                rb.ProjectedPlayers = Pick(row, "projPlayers", rb.ProjectedPlayers);
+                rb.SyncedUnits = Pick(row, "sync", rb.SyncedUnits);
+                rb.LiveUnits = Pick(row, "live", rb.LiveUnits);
+                rb.RoomApplied = Pick(row, "applied", rb.RoomApplied);
+                rb.RoomRefused = Pick(row, "refused", rb.RoomRefused);
+                rb.Peers = Pick(row, "peers", rb.Peers);
+            }
+
+            // Snapshot counts and the host-unit count come from the recorder, not the panel.
+            // "Did a snapshot land" and "did a host unit record arrive" are the recorder's questions,
+            // and the panel has never published a `host=` token at all - so scraping one left this
+            // readback permanently at its -1 sentinel and made the enemy phase unsatisfiable.
+            rb.SnapshotsThisRoom = NetForensics.CountOf(NetForensicsLink.SnapshotReceived);
+            rb.SnapshotsOtherRoom = NetForensics.CountOf(NetForensicsLink.SnapshotRefused);
+            rb.HostUnitsSeen = NetForensics.HostUnitCount;
+
+            return rb;
+        }
+
+        /// <summary>
+        /// The integer after <paramref name="key"/>= in a published row, or the current value when the
+        /// row does not carry it. Matched on the token boundary, because <c>projUnits=</c> and
+        /// <c>units=</c> and <c>localProj=</c> all coexist in these rows and a bare substring search
+        /// would read the wrong one.
+        /// </summary>
+        static int Pick(string row, string key, int current)
+        {
+            int at = 0;
+            while ((at = row.IndexOf(key, at, System.StringComparison.Ordinal)) >= 0)
+            {
+                bool leftOk = at == 0 || !char.IsLetterOrDigit(row[at - 1]) && row[at - 1] != '_';
+                int eq = at + key.Length;
+                if (leftOk && eq < row.Length && row[eq] == '=')
+                {
+                    int start = eq + 1;
+                    int end = start;
+                    while (end < row.Length && (char.IsDigit(row[end]) || row[end] == '-')) end++;
+                    if (end > start &&
+                        int.TryParse(row.Substring(start, end - start), NumberStyles.Integer,
+                            CultureInfo.InvariantCulture, out int value))
+                    {
+                        return value;
+                    }
+                }
+                at += key.Length;
+            }
+            return current;
+        }
+
+        /// <summary>
+        /// Run one developer-console command. Batched runs have no keyboard, so this is the only way
+        /// an automated scenario can ask the game to do something — and it goes through the same
+        /// public entry a typed command uses, so a command that is broken in the console is broken
+        /// here too rather than being bypassed.
+        /// </summary>
+        string ExecuteConsole(string command)
+        {
+            var console = DeveloperConsoleController.Instance;
+            if (console == null) console = Object.FindFirstObjectByType<DeveloperConsoleController>();
+            if (console == null) return "(no console in this process)";
+
+            try
+            {
+                return console.ExecuteInput(command) ?? string.Empty;
+            }
+            catch (System.Exception e)
+            {
+                return "(command threw: " + e.GetType().Name + ": " + e.Message + ")";
+            }
+        }
+
+        struct NetReadbacks
+        {
+            public int Ticks;
+            public int LocalProjected;
+            public int ProjectedUnits;
+            public int ProjectedPlayers;
+            public int SyncedUnits;
+            public int LiveUnits;
+            public int RoomApplied;
+            public int RoomRefused;
+            public int SnapshotsThisRoom;
+            public int SnapshotsOtherRoom;
+            public int HostUnitsSeen;
+            public int Peers;
+            public int PanelLines;
+            public bool IsHost;
+        }
         void InjectFor(int phase)
         {
             var keyboard = Keyboard.current;
@@ -713,15 +1135,50 @@ namespace PFE.Core.Profiling
                 Debug.LogError($"[Scenario] could not write report: {e.Message}");
             }
 
-            // A player has no command-line way to exit itself (-quit is Editor-only). Without this
-            // the process would have to be killed, and a killed process cannot be trusted to have
-            // flushed its output.
+            // Hard exit through two doors, same contract as the Net tab dump's writer: a clean
+            // Application.Quit, and a watchdog for the wedged case. A client that never connected can
+            // sit in a scene load forever, and a harness waiting on it would hang rather than fail.
+            var guard = new GameObject("[PfeScenarioQuitGuard]");
+            Object.DontDestroyOnLoad(guard);
+            guard.AddComponent<HardExitWatchdog>().Arm(2.0f, 0);
             Application.Quit();
         }
 
         string BuildCsv()
         {
             var sb = new StringBuilder(_totalFrames * 48);
+
+            if (_netCheck)
+            {
+                // The net columns are appended to the move schema rather than replacing it, so one
+                // reader handles both files and a netcheck CSV still has the position columns a
+                // regression investigation needs.
+                sb.AppendLine("frame,unityFrame,phase,inputX,inputY,posX,posY,shot," +
+                              "netTicks,localProj,projUnits,projPlayers,sync,live,roomTxApplied," +
+                              "snapOther,snapSelf");
+                for (int i = 0; i < _frame; i++)
+                {
+                    sb.Append(i.ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_unityFrame[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_phase[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_inputX[i].ToString("F3", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_inputY[i].ToString("F3", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_posX[i].ToString("F4", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_posY[i].ToString("F4", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_shotIndex[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netTicks[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netLocalProj[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netProjUnits[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netProjPlayers[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netSync[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netLive[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netRoomTxApplied[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netSnapOther[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netSnapSelf[i].ToString(CultureInfo.InvariantCulture)).AppendLine();
+                }
+                return sb.ToString();
+            }
+
             sb.AppendLine("frame,unityFrame,phase,inputX,inputY,posX,posY,shot");
             for (int i = 0; i < _frame; i++)
             {
@@ -754,6 +1211,16 @@ namespace PFE.Core.Profiling
             lines.Add($"player             : {(_player == null ? "(NOT FOUND)" : _player.name)}");
             lines.Add($"input reader       : {(_input == null ? "(NOT RESOLVED)" : "resolved")}");
             lines.Add("");
+
+            if (_netCheck)
+            {
+                AppendNetCheckSection(lines);
+
+                // The move/shot questions below belong to the other script entirely: netcheck never
+                // presses a key and never takes a shot, so answering "player did not move" here would
+                // be a harness fault dressed as a finding. The net verdict was printed above.
+                return string.Join("\n", lines);
+            }
 
             // ── Movement ──
             lines.Add("--- movement ---");
@@ -884,6 +1351,46 @@ namespace PFE.Core.Profiling
             return string.Join("\n", lines);
         }
 
+        /// <summary>
+        /// The netcheck verdict, written as a sequence of <c>step: value</c> lines the checker reads
+        /// directly.
+        ///
+        /// <para><b>Why the step frames and not just a pass/fail.</b> "The run failed" is not a
+        /// diagnosis. The frame each step was met on says where the session was slow, and a step with
+        /// no frame says where it stopped — which is the difference between a genuinely broken wire
+        /// and a client that joined after the room request had already been answered by nothing.</para>
+        /// </summary>
+        void AppendNetCheckSection(List<string> lines)
+        {
+            lines.Add("--- netcheck ---");
+            lines.Add($"room requested             : ({_netRoomX}, {_netRoomY})" +
+                      (_netRoomX == int.MinValue ? "   (none — using the boot room)" : ""));
+            lines.Add($"final phase                : {_netPhase}   ({NetPhaseName(_netPhase)})");
+            lines.Add($"verdict                    : " + (_netFailReason == null ? "COMPLETE" : "FAILED — " + _netFailReason));
+            lines.Add($"connect frame              : {Frame(_netConnectFrame)}");
+            lines.Add($"baseline frame             : {Frame(_netBaselineFrame)}");
+            lines.Add($"room applied frame         : {Frame(_netRoomFrame)}");
+            lines.Add($"enemies present frame      : {Frame(_netEnemiesFrame)}");
+            lines.Add($"frames in netcheck         : {_frame}");
+        }
+
+        static string Frame(int frame) => frame < 0 ? "(never)" : frame.ToString(CultureInfo.InvariantCulture);
+
+        static string NetPhaseName(int phase)
+        {
+            switch (phase)
+            {
+                case PhaseNetWait: return "wait-connect";
+                case PhaseNetBaseline: return "wait-baseline";
+                case PhaseNetRoom: return "enter-room";
+                case PhaseNetEnemies: return "wait-enemies";
+                case PhaseNetHold: return "hold";
+                case PhaseNetDone: return "done";
+                case PhaseNetFailed: return "failed";
+                default: return "?";
+            }
+        }
+
         static string KeyList(Key[] keys)
         {
             if (keys == null || keys.Length == 0) return "(none)";
@@ -952,8 +1459,19 @@ namespace PFE.Core.Profiling
             return sb.ToString();
         }
 
-        static string DumpDirectory()
+        /// <summary>
+        /// Where this run's CSV and summary are written: <c>-pfe-scenario-dir</c> when given, otherwise
+        /// the per-machine capture folder.
+        ///
+        /// <para><b>Why the override is not merely convenient.</b> The default is one folder per
+        /// <i>machine</i>, so two players of the same build write into it together. A harness that
+        /// runs host and client side by side then has two files that cannot be attributed to a side,
+        /// and a run directory that stays empty. The orchestrator passes a directory per process;
+        /// this is the flag it passes.</para>
+        /// </summary>
+        string DumpDirectory()
         {
+            if (!string.IsNullOrEmpty(_dirOverride)) return _dirOverride;
 #if UNITY_EDITOR
             return Path.Combine(Application.dataPath, "..", "ProfilerCaptures", "scenario");
 #else

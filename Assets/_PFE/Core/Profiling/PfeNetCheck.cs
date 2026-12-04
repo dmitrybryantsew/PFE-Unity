@@ -1,0 +1,564 @@
+// Machine arming for the net recorder, and a machine-readable status sidecar for the checker.
+//
+// WHY THIS EXISTS
+// NetForensics is a good recorder with one usability fault: the only way to start it and the only way
+// to dump it are two buttons in the F2 overlay's Net tab. That is right for a person diagnosing a
+// session by hand, and useless for a test - an automated run cannot click, and a run that starts
+// recording "after connect" has already thrown away the handshake it wanted to assert on.
+//
+// So this file does the two things a harness needs and nothing else:
+//
+//   1. ARM AT PROCESS START. -pfe-net-forensics <tag> calls NetForensics.Enable() from
+//      AfterSceneLoad, which runs BEFORE SampleScene loads and therefore before the session's first
+//      snapshot, room delta or unit record. NetForensics.Enable() also calls Reset(), so this single
+//      call is the whole of "start from a clean slate, before anything interesting happens".
+//
+//   2. DUMP ON A FRAME BUDGET. -pfe-net-forensics-frames N writes the report N frames later, plus one
+//      last dump at OnDestroy. No button, no human, and the file lands in a directory the caller names
+//      so host and client dumps cannot collide.
+//
+// WHY THE STATUS SIDECAR
+// The report is built by NetForensics and knows only what the recorder saw. Half of what makes a
+// netcheck pass or fail lives in the session's readbacks (projTick, localProj, roomTx, world=) and in
+// the runtime (scene loaded, player present, frames elapsed). Those are not the recorder's business,
+// so they are written BESIDE the report as a tiny key=value file, from one place, on one clock.
+// netcheck.py reads the sidecar and the report; it parses no prose from this file.
+//
+// WHY IT DOES NOT DEPEND ON PfeScenarioTest
+// The phase machine lives in PfeScenarioTest because that class already owns injection, the watchdog
+// and the CSV. This class must keep working when no scenario ran at all (`-pfe-net-forensics` alone is
+// a legitimate diagnostic), so it owns its own clock, its own quit and its own output directory.
+//
+//   PFE_Unity.exe -batchmode -logFile <abs> -pfe-autostart \
+//     -pfe-net-host | -pfe-net-client -pfe-net-address 127.0.0.1 -pfe-net-port 7770 \
+//     -pfe-net-forensics host -pfe-net-forensics-frames 900 -pfe-net-forensics-dir <abs>
+//
+// tools/netcheck/Run-NetCheck.ps1 writes exactly that line for both sides and runs the checker.
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using PFE.Core.Scripting;
+using PFE.Entities.Player;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace PFE.Core.Profiling
+{
+    public sealed class PfeNetCheck : MonoBehaviour
+    {
+        // ── Command line ─────────────────────────────────────────────────────────────
+
+        const string EnableArg = "-pfe-net-forensics";
+        const string FramesArg = "-pfe-net-forensics-frames";
+        const string DirArg = "-pfe-net-forensics-dir";
+        const string QuitArg = "-pfe-net-forensics-quit";
+
+        const int DefaultFrames = 900;
+        const int MaxFrames = 200000;
+
+        // A dump at the frame budget needs the recorder to have run long enough to hold a session.
+        // Below this the run is more likely a mis-typed port than a short test.
+        const int MinFrames = 30;
+
+        // ── State ───────────────────────────────────────────────────────────────────
+
+        string _tag;
+        string _dir;
+        int _dumpFrame;
+        int _frame;
+        bool _quitAfterDump;
+        bool _dumpedAtBudget;
+        bool _armed;
+        string _armError;
+        int _dumps;
+        string _lastDumpPath;
+        int _sceneLoads;
+
+        /// <summary>
+        /// The panel rows as last seen while a session was publishing them.
+        ///
+        /// <para><b>Why a copy.</b> <c>PfeReplicationSession.OnDestroy</c> calls
+        /// <c>NetReplicationDebugPanel.Release()</c>, which clears the list. Unity gives no order to
+        /// <c>OnDestroy</c> across objects, so when the session tears down first, this component's
+        /// final dump reads an empty panel and reports "no session published anything" about a run
+        /// that was healthy for its whole duration. Caching the last non-empty snapshot makes the
+        /// dump independent of that ordering.</para>
+        /// </summary>
+        readonly List<string> _rowCache = new List<string>();
+
+        static PfeNetCheck _instance;
+
+        // ── Entry hook ───────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// AfterSceneLoad, like PfeScenarioTest and PfeReplicationSession, and deliberately in that
+        /// order of precedence: this hook arms the recorder and the session's own initialisation then
+        /// stamps its role and its SessionStart into an already-live recording. If arming ran later
+        /// (Awake of a scene object, say) the recorder would miss the entire bootstrap.
+        /// </summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Hook()
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            if (!HasArg(args, EnableArg)) return;
+
+            string tag = StringArg(args, EnableArg, "netcheck");
+            var go = new GameObject("[PfeNetCheck]");
+            UnityEngine.Object.DontDestroyOnLoad(go);
+            var check = go.AddComponent<PfeNetCheck>();
+            check.Configure(args, tag);
+        }
+
+        void Configure(string[] args, string tag)
+        {
+            _instance = this;
+            _tag = Sanitize(tag);
+            _dir = StringArg(args, DirArg, null);
+            if (string.IsNullOrEmpty(_dir)) _dir = Application.persistentDataPath;
+            _dumpFrame = Mathf.Clamp(IntArg(args, FramesArg, DefaultFrames), MinFrames, MaxFrames);
+            _quitAfterDump = HasArg(args, QuitArg);
+
+            AudioListener.volume = 0f;
+            AudioListener.pause = true;
+
+            SceneManager.sceneLoaded += OnSceneLoaded;
+
+            // Armed here rather than in Start: a component added from AfterSceneLoad has its Awake and
+            // OnEnable run synchronously inside AddComponent, but Start is deferred to the next frame,
+            // and "next frame" is after the session may already have bootstrapped from the same hook.
+            Arm();
+
+            Debug.Log($"[NetCheck] armed tag={_tag} dir={_dir} dumpFrame={_dumpFrame} " +
+                      $"quit={_quitAfterDump} batchmode={Application.isBatchMode}");
+        }
+
+        void Arm()
+        {
+            try
+            {
+                NetForensics.Enable(UnityEngine.Time.unscaledTime);
+                _armed = true;
+            }
+            catch (Exception e)
+            {
+                _armed = false;
+                _armError = e.GetType().Name + ": " + e.Message;
+                Debug.LogError("[NetCheck] could not arm NetForensics: " + _armError);
+            }
+        }
+
+        void OnSceneLoaded(Scene scene, LoadSceneMode mode) => _sceneLoads++;
+
+        void OnDestroy()
+        {
+            if (_instance == this) _instance = null;
+            SceneManager.sceneLoaded -= OnSceneLoaded;
+
+            // A final dump on the way out, and only when the budget dump did not already happen. It
+            // covers the run that was killed early: what the recorder held at that moment is exactly
+            // what a post-mortem wants, and an unflushed recorder leaves nothing behind at all.
+            if (_armed && !_dumpedAtBudget) Dump("destroy");
+        }
+
+        // ── Per-frame ────────────────────────────────────────────────────────────────
+
+        void Update()
+        {
+            _frame++;
+
+            // Every frame, so the cache is already warm if teardown happens without a budget dump.
+            // Only the list of references is copied; the strings themselves are the session's.
+            RefreshRows();
+
+            if (!_armed || _dumpedAtBudget || _frame < _dumpFrame) return;
+
+            _dumpedAtBudget = true;
+            Dump("budget");
+
+            if (_quitAfterDump) Quit();
+        }
+
+        /// <summary>Copy the live rows into the cache, but only when there are some to copy.</summary>
+        void RefreshRows()
+        {
+            IReadOnlyList<string> live = NetReplicationDebugPanel.Lines;
+            if (live.Count == 0) return;
+
+            _rowCache.Clear();
+            for (int i = 0; i < live.Count; i++) _rowCache.Add(live[i]);
+        }
+
+        /// <summary>
+        /// The rows to read: the cache when a session ever published, otherwise whatever the panel
+        /// holds now. An empty live panel is treated as "torn down", never as "published nothing",
+        /// because <c>Release()</c> produces exactly that shape on a healthy shutdown.
+        /// </summary>
+        IReadOnlyList<string> Rows()
+        {
+            if (_rowCache.Count > 0) return _rowCache;
+            return NetReplicationDebugPanel.Lines;
+        }
+
+        /// <summary>
+        /// Out through two doors. <c>Application.Quit</c> is the clean one; a player that is wedged
+        /// (deadlocked container, a scene load that never finished) never reaches it, and a harness
+        /// that waits for it would hang. The hard exit runs one second later only if Quit did not take,
+        /// so the normal path stays a normal shutdown and the abnormal one is bounded.
+        /// </summary>
+        void Quit()
+        {
+            try
+            {
+                File.WriteAllText(Path.Combine(_dir, "pfe_netcheck_" + _tag + "_quit.txt"), BuildStatus("quit"));
+            }
+            catch (Exception e)
+            {
+                Debug.LogError("[NetCheck] status write failed: " + e.Message);
+            }
+
+            Debug.Log("[NetCheck] quitting after dump.");
+            Application.Quit();
+
+            var guard = new GameObject("[PfeNetCheckQuitGuard]");
+            UnityEngine.Object.DontDestroyOnLoad(guard);
+            var watchdog = guard.AddComponent<HardExitWatchdog>();
+            watchdog.Arm(1.0f, 0);
+        }
+
+        // ── Output ──────────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Write the recorder's report and the sidecar next to it, then publish the paths.
+        ///
+        /// <para><b>The report is written by <see cref="NetForensics.BuildReport"/>, not re-rendered
+        /// here.</b> The F2 tab's dump does the same, and a second renderer would be a second thing to
+        /// keep in step with the recorder's format. The header and the facts are the two inputs the
+        /// recorder deliberately does not own, and both come from the same places the tab reads.</para>
+        /// </summary>
+        void Dump(string reason)
+        {
+            if (!_armed) return;
+
+            try
+            {
+                Directory.CreateDirectory(_dir);
+            }
+            catch (Exception e)
+            {
+                Debug.LogError($"[NetCheck] cannot create {_dir}: {e.Message}");
+                return;
+            }
+
+            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            string stem = _tag + "_" + stamp + "_" + _frame;
+
+            string reportPath = Path.Combine(_dir, "pfe_net_forensics_" + stem + ".txt");
+            string statusPath = Path.Combine(_dir, "pfe_netcheck_" + stem + ".txt");
+
+            try
+            {
+                string header = RoleLine() + "  ·  " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss",
+                                    CultureInfo.InvariantCulture) + "  ·  " + Environment.MachineName +
+                                "  ·  " + BuildStamp();
+                File.WriteAllText(reportPath,
+                    NetForensics.BuildReport(header, Rows(), UnityEngine.Time.unscaledTime));
+                _lastDumpPath = reportPath;
+                _dumps++;
+                Debug.Log("[NetCheck] dump (" + reason + "): " + reportPath);
+            }
+            catch (Exception e)
+            {
+                Debug.LogError("[NetCheck] report write failed: " + e.Message);
+            }
+
+            try
+            {
+                File.WriteAllText(statusPath, BuildStatus(reason));
+            }
+            catch (Exception e)
+            {
+                Debug.LogError("[NetCheck] status write failed: " + e.Message);
+            }
+        }
+
+        /// <summary>
+        /// The sidecar. <b>Every key here is one the checker requires</b>: a missing key is a failure
+        /// in netcheck.py rather than a tolerable default, because a sidecar that quietly omitted
+        /// <c>proj_units</c> would let a projection assertion pass against a process that never
+        /// projected.
+        ///
+        /// <para><b>Read back through the published panel rows, not through the session object.</b>
+        /// The session is a MonoBehaviour that a test must not need to find; its rows are already
+        /// assembled once per quarter second from live state and are the same strings a human reads in
+        /// the F2 tab. Scraping them here means the machine sees exactly what the person sees — if a
+        /// row stops being published, both lose it at the same moment instead of the machine reading
+        /// health from a channel nobody looks at.</para>
+        /// </summary>
+        string BuildStatus(string reason)
+        {
+            var text = new StringBuilder(1024);
+            text.AppendLine("# PFE netcheck status — written by PfeNetCheck. key = value, no prose.");
+            text.AppendLine("schema = 1");
+            text.AppendLine("tag = " + _tag);
+            text.AppendLine("reason = " + reason);
+            text.AppendLine("role = " + RoleName(NetForensics.Role));
+            text.AppendLine("armed = " + (_armed ? "1" : "0"));
+            if (!string.IsNullOrEmpty(_armError)) text.AppendLine("arm_error = " + _armError);
+            text.AppendLine("frame = " + I(_frame));
+            text.AppendLine("dump_frame = " + I(_dumpFrame));
+            text.AppendLine("dumps = " + I(_dumps));
+            text.AppendLine("scene_loads = " + I(_sceneLoads));
+            text.AppendLine("batchmode = " + (Application.isBatchMode ? "1" : "0"));
+            text.AppendLine("debug_build = " + (Debug.isDebugBuild ? "1" : "0"));
+            text.AppendLine("scene = " + SceneManager.GetActiveScene().name);
+            text.AppendLine("player_present = " + (UnityEngine.Object.FindFirstObjectByType<PlayerController>() != null ? "1" : "0"));
+            text.AppendLine("unscaled_time = " + UnityEngine.Time.unscaledTime.ToString("F2", CultureInfo.InvariantCulture));
+            text.AppendLine("machine = " + Environment.MachineName);
+            text.AppendLine("build = " + BuildStamp());
+
+            // The panel's own readiness, so "no session in this process" is distinguishable from "a
+            // session that published nothing".
+            text.AppendLine("panel_lines = " + I(NetReplicationDebugPanel.LineCount));
+            text.AppendLine("panel_publishers = " + I(NetReplicationDebugPanel.PublisherCount));
+
+            // The session's readbacks, flattened. A row that has not been published yet contributes
+            // nothing — the checker treats the missing key as a precondition failure, which is the
+            // honest reading of "the session never got far enough to say".
+            IReadOnlyList<string> rows = Rows();
+            var seen = new HashSet<string>();
+            for (int i = 0; i < rows.Count; i++)
+            {
+                string row = rows[i];
+                if (string.IsNullOrEmpty(row)) continue;
+                if (row.IndexOf('=') < 0) continue;
+
+                // Row 1 and 2 are the title and the role line; everything from row 4 on is key=value
+                // readbacks. Skipping by shape rather than by index is deliberate: the session has
+                // added rows before, and a harness pinned to an index breaks on a row nobody meant to
+                // break it.
+                AppendRowKeys(text, StripTags(row), seen);
+            }
+
+            return text.ToString();
+        }
+
+        /// <summary>
+        /// One published row → <c>row.&lt;key&gt; = &lt;value&gt;</c> per <c>key=value</c> token, plus the
+        /// whole row under <c>rowtext.&lt;firstkey&gt;</c> for anything a checker wants to read as text
+        /// (the <c>world=</c> verdict, which is a phrase rather than a number).
+        /// </summary>
+        void AppendRowKeys(StringBuilder text, string row, HashSet<string> seen)
+        {
+            string prefix = null;
+
+            int at = 0;
+            while (at < row.Length)
+            {
+                while (at < row.Length && (row[at] == ' ' || row[at] == '|')) at++;
+                int start = at;
+                while (at < row.Length && row[at] != ' ' && row[at] != '|') at++;
+                if (at <= start) break;
+
+                string token = row.Substring(start, at - start);
+                int eq = token.IndexOf('=');
+                if (eq <= 0) continue;
+
+                string key = token.Substring(0, eq);
+                string value = token.Substring(eq + 1);
+                if (!IsKey(key)) continue;
+
+                if (prefix == null) prefix = key;
+
+                // FIRST occurrence wins, and that is a correctness fix rather than a preference.
+                // `live=` is published on three different rows (units, bodies, projectiles) and
+                // `applied=` on five. A last-wins reader therefore reported the projectile count
+                // under the name of the unit count, and a checker reading `row.live` was reading a
+                // number from a row it never meant to ask about. A sidecar line has to mean one thing.
+                if (seen.Add(key))
+                {
+                    text.Append("row.").Append(key).Append(" = ").AppendLine(value);
+                }
+            }
+
+            if (prefix != null)
+            {
+                text.Append("rowtext.").Append(prefix).Append(" = ").AppendLine(row);
+            }
+        }
+
+        static bool IsKey(string key)
+        {
+            if (key.Length == 0 || key.Length > 40) return false;
+            foreach (char c in key)
+            {
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
+                      (c >= '0' && c <= '9')))
+                {
+                    return false;
+                }
+            }
+            // Row 1 is rich text ("<b>PFE replication</b>"); anything that survived tag stripping
+            // with a ':' is prose, not a key.
+            return key.IndexOf(':') < 0;
+        }
+
+        /// <summary>
+        /// Strip the overlay rows' small rich-text vocabulary. Same rule as the F2 tab's stripper, and
+        /// for the same reason: a sidecar line that began <c>row.&lt;b&gt;…</c> would be noise in every
+        /// downstream grep.
+        /// </summary>
+        static string StripTags(string line)
+        {
+            if (line.IndexOf('<') < 0) return line;
+
+            var text = new StringBuilder(line.Length);
+            int depth = 0;
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (c == '<') depth++;
+                else if (c == '>')
+                {
+                    if (depth > 0) depth--;
+                    else text.Append(c);
+                }
+                else if (depth == 0) text.Append(c);
+            }
+            return text.ToString();
+        }
+
+        /// <summary>
+        /// The same role line the F2 tab's header uses, taken from the same source: row 1 of the
+        /// published rows, which the session writes as <c>HOST port …</c> / <c>CLIENT addr:port …</c>.
+        /// A dump whose header disagrees with its role would be read as the wrong side.
+        /// </summary>
+        static string RoleLine()
+        {
+            IReadOnlyList<string> rows = _instance != null ? _instance.Rows() : NetReplicationDebugPanel.Lines;
+            return rows.Count > 1 ? StripTags(rows[1]) : "no net session in this process";
+        }
+
+        /// <summary>
+        /// The role as the checker names it. <b>Unknown is its own word, not "client".</b> The old
+        /// ternary mapped a process that never got a role onto "client", so a host whose session
+        /// failed to initialise produced a sidecar claiming to be the client — and the checker's
+        /// "files on the wrong side?" diagnosis pointed at the run directory instead of at the
+        /// session that never started.
+        /// </summary>
+        static string RoleName(NetForensicsRole role)
+        {
+            switch (role)
+            {
+                case NetForensicsRole.Host: return "host";
+                case NetForensicsRole.Client: return "client";
+                default: return "unknown";
+            }
+        }
+
+        /// <summary>
+        /// Which build wrote this file. Identical rule to the F2 tab's stamp, and for the reason
+        /// documented there: a dump with no build identity was once read as evidence against a tree
+        /// that had already fixed the fault it showed.
+        /// </summary>
+        static string BuildStamp()
+        {
+            string guid = Application.buildGUID;
+            if (string.IsNullOrEmpty(guid))
+            {
+                return string.IsNullOrEmpty(Application.version) ? "editor" : "editor v" + Application.version;
+            }
+            string shortGuid = guid.Length > 8 ? guid.Substring(0, 8) : guid;
+            return "build " + shortGuid + (string.IsNullOrEmpty(Application.version) ? "" : " v" + Application.version);
+        }
+
+        // ── Arg parsing ─────────────────────────────────────────────────────────────
+
+        static bool HasArg(string[] args, string name)
+        {
+            foreach (string a in args)
+            {
+                if (string.Equals(a, name, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        static int IntArg(string[] args, string name, int fallback)
+        {
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (!string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
+                    return v;
+            }
+            return fallback;
+        }
+
+        static string StringArg(string[] args, string name, string fallback)
+        {
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase)) return args[i + 1];
+            }
+            return fallback;
+        }
+
+        static string I(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+        static string Sanitize(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "netcheck";
+            var sb = new StringBuilder(value.Length);
+            foreach (char c in value)
+            {
+                sb.Append(char.IsLetterOrDigit(c) || c == '-' || c == '_' ? c : '_');
+            }
+            return sb.ToString();
+        }
+    }
+
+    /// <summary>
+    /// The last-resort exit for a harness run.
+    ///
+    /// <para><b>Why a component and not a thread or a coroutine.</b> A coroutine stops running the
+    /// moment the player stops ticking frames, which is precisely the wedge this guards against. An
+    /// Update-driven component has the same problem. A plain timer is the one thing that survives a
+    /// stalled main loop, and it must not depend on the runtime it is trying to abandon.</para>
+    /// </summary>
+    public sealed class HardExitWatchdog : MonoBehaviour
+    {
+        float _exitAt;
+        int _code;
+        bool _armed;
+
+        public void Arm(float seconds, int code)
+        {
+            _exitAt = UnityEngine.Time.realtimeSinceStartup + seconds;
+            _code = code;
+            _armed = true;
+
+            var timer = new System.Timers.Timer(seconds * 1000.0) { AutoReset = false };
+            timer.Elapsed += (_, __) =>
+            {
+                if (!_armed) return;
+                try
+                {
+                    Debug.LogError("[NetCheck] Application.Quit did not take; hard exit " + _code + ".");
+                }
+                catch { /* the logging system may already be torn down */ }
+                System.Diagnostics.Process.GetCurrentProcess().Kill();
+            };
+            timer.Start();
+        }
+
+        void Update()
+        {
+            if (!_armed || UnityEngine.Time.realtimeSinceStartup < _exitAt) return;
+            _armed = false;
+            Application.Quit(_code);
+            System.Diagnostics.Process.GetCurrentProcess().Kill();
+        }
+    }
+}
