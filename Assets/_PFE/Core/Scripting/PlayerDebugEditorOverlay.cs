@@ -637,6 +637,23 @@ namespace PFE.Core.Scripting
             }
         }
 
+        /// <summary>
+        /// Every definition of one content type: from the registry when the game handed one over,
+        /// from Resources when the overlay runs in a bare debug scene. The registry path also sees
+        /// mod content, which a Resources scan cannot.
+        /// </summary>
+        private T[] LoadDefinitions<T>(ContentType type, string resourcesFolder)
+            where T : ScriptableObject, IGameContent
+        {
+            if (_contentRegistry != null)
+            {
+                T[] registered = _contentRegistry.GetAll<T>(type).Where(d => d != null).ToArray();
+                if (registered.Length > 0) return registered;
+            }
+
+            return Resources.LoadAll<T>(resourcesFolder) ?? Array.Empty<T>();
+        }
+
         private void LoadCatalogs()
         {
             if (_skillDatabase == null)
@@ -651,7 +668,7 @@ namespace PFE.Core.Scripting
 
             if (_allWeapons == null || _allWeapons.Length == 0)
             {
-                _allWeapons = Resources.LoadAll<WeaponDefinition>("Weapons");
+                _allWeapons = LoadDefinitions<WeaponDefinition>(ContentType.Weapon, "Weapons");
                 if (_allWeapons != null)
                 {
                     Array.Sort(_allWeapons, (a, b) => string.Compare(a.weaponId, b.weaponId, StringComparison.OrdinalIgnoreCase));
@@ -665,8 +682,19 @@ namespace PFE.Core.Scripting
                 // ratings, resists and the level table — to `Resources/Armor/`, NOT `Resources/Items/`.
                 // Scanning `Items/` alone is what made every plate resolve to null and fall into the
                 // empty runtime wrapper, so the stats panel never moved.
-                var importedArmor = Resources.LoadAll<ItemDefinition>("Armor");
-                var allItems = Resources.LoadAll<ItemDefinition>("Items");
+                // With a registry both folders are one set — armour registers as ContentType.Item —
+                // so read it once. Reading "Armor" and "Items" through the registry would return the
+                // same rows twice and every plate would appear twice in the dropdown.
+                ItemDefinition[] registeredItems = null;
+                if (_contentRegistry != null)
+                {
+                    registeredItems = _contentRegistry.GetAll<ItemDefinition>(ContentType.Item)
+                        .Where(it => it != null).ToArray();
+                    if (registeredItems.Length == 0) registeredItems = null;
+                }
+
+                var importedArmor = registeredItems ?? Resources.LoadAll<ItemDefinition>("Armor");
+                var allItems      = registeredItems ?? Resources.LoadAll<ItemDefinition>("Items");
 
                 _allArmorItems = (importedArmor ?? Array.Empty<ItemDefinition>())
                     .Concat((allItems ?? Array.Empty<ItemDefinition>()).Where(it =>
@@ -685,7 +713,7 @@ namespace PFE.Core.Scripting
             // directly for the same reason (see the class comment).
             if (_ammoById == null)
             {
-                var allAmmo = Resources.LoadAll<AmmoDefinition>("Ammo");
+                var allAmmo = LoadDefinitions<AmmoDefinition>(ContentType.Ammo, "Ammo");
                 _ammoById = new Dictionary<string, AmmoDefinition>(StringComparer.Ordinal);
                 foreach (var a in allAmmo)
                 {
@@ -709,7 +737,7 @@ namespace PFE.Core.Scripting
             // is itself the diagnostic ("the asset exists but the resolver cannot see it").
             if (_allEffects == null || _allEffects.Length == 0)
             {
-                _allEffects = Resources.LoadAll<EffectDefinition>("Effects");
+                _allEffects = LoadDefinitions<EffectDefinition>(ContentType.Effect, "Effects");
                 if (_allEffects != null)
                 {
                     _allEffects = _allEffects
@@ -730,7 +758,7 @@ namespace PFE.Core.Scripting
             // a stated fact, and the tab prints the count.
             if (_unitSpawnGroups == null)
             {
-                var unitAssets = Resources.LoadAll<UnitDefinition>("Units");
+                var unitAssets = LoadDefinitions<UnitDefinition>(ContentType.Unit, "Units");
                 var unitIds = new List<string>(unitAssets != null ? unitAssets.Length : 0);
                 _unitDefsById = new Dictionary<string, UnitDefinition>(StringComparer.OrdinalIgnoreCase);
                 _unitAssetsWithoutId = 0;
@@ -1705,6 +1733,19 @@ namespace PFE.Core.Scripting
         private ModLoader _modLoader;
         private ProceduralLandRegistry _proceduralLandRegistry;
         private TravelOverlayPresenter _travelPresenter;
+
+        // The game's own catalogue, handed over by the lifetime scope. When present the tabs read it
+        // instead of scanning Resources a second time — which is also what makes mod-added content
+        // visible here, since a mod's assets live in a bundle, not under Resources.
+        private ContentRegistry _contentRegistry;
+
+        /// <summary>Hand the overlay the live content registry. Null keeps the Resources fallback.</summary>
+        public void SetContentRegistry(ContentRegistry registry)
+        {
+            _contentRegistry = registry;
+            // A registry that arrives after the first open must be what the tabs show.
+            if (_catalogsLoaded) _catalogsLoaded = false;
+        }
 
         /// <summary>
         /// Hands the overlay the mod services the Lands tab needs to offer biome/seed choices for

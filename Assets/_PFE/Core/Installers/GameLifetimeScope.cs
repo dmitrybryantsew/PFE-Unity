@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using VContainer;
 using VContainer.Unity;
 using MessagePipe;
@@ -945,6 +945,7 @@ public class GameLifetimeScope : LifetimeScope
                 debugOverlay.SetModServices(
                     container.Resolve<ModLoader>(),
                     container.Resolve<ProceduralLandRegistry>());
+                debugOverlay.SetContentRegistry(container.Resolve<ContentRegistry>());
             }
 #endif
         });
