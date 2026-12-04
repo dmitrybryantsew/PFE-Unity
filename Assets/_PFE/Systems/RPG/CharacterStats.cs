@@ -4052,26 +4052,11 @@ namespace PFE.Systems.RPG
 
         #region Serialization
 
-        public CharacterSaveData GetSaveData()
-        {
-            return new CharacterSaveData
-            {
-                level = level,
-                xp = xp,
-                skillPoints = skillPoints,
-                perkPoints = perkPoints,
-                perkPointsExtra = perkPointsExtra,
-                skillLevels = new Dictionary<string, int>(skillLevels),
-                perkRanks = new Dictionary<string, int>(perkRanks),
-                headHp = inMaxHP > 0 ? headHp / inMaxHP : 1f,
-                torsHp = inMaxHP > 0 ? torsHp / inMaxHP : 1f,
-                legsHp = inMaxHP > 0 ? legsHp / inMaxHP : 1f,
-                bloodHp = inMaxHP > 0 ? bloodHp / inMaxHP : 1f,
-                manaHp = inMaxMana > 0 ? manaHp / inMaxMana : 1f
-            };
-        }
-
-        public void LoadSaveData(CharacterSaveData data)
+        /// <summary>
+        /// Restore this character from the canonical RPG save DTO. Organ health arrives as absolute
+        /// values, exactly as <see cref="RPGSaveData.FromCharacterStats"/> captured them.
+        /// </summary>
+        public void ApplyRpgSaveData(RPGSaveData data)
         {
             if (data == null) return;
 
@@ -4082,48 +4067,29 @@ namespace PFE.Systems.RPG
             perkPointsExtra = data.perkPointsExtra;
 
             skillLevels.Clear();
-            if (data.skillLevels != null)
+            if (data.skills != null)
             {
-                foreach (var kvp in data.skillLevels)
-                    skillLevels[kvp.Key] = kvp.Value;
+                foreach (var skill in data.skills)
+                    skillLevels[skill.skillId] = skill.level;
             }
 
             perkRanks.Clear();
-            if (data.perkRanks != null)
+            if (data.perks != null)
             {
-                foreach (var kvp in data.perkRanks)
-                    perkRanks[kvp.Key] = kvp.Value;
+                foreach (var perk in data.perks)
+                    perkRanks[perk.perkId] = perk.rank;
             }
 
             RecalculateStats();
 
-            headHp = data.headHp * inMaxHP;
-            torsHp = data.torsHp * inMaxHP;
-            legsHp = data.legsHp * inMaxHP;
-            bloodHp = data.bloodHp * inMaxHP;
-            manaHp = data.manaHp * inMaxMana;
+            headHp = data.headHp;
+            torsHp = data.torsHp;
+            legsHp = data.legsHp;
+            bloodHp = data.bloodHp;
+            manaHp = data.manaHp;
         }
 
         #endregion
-    }
-
-    [System.Serializable]
-    public class CharacterSaveData
-    {
-        public int level;
-        public int xp;
-        public int skillPoints;
-        public int perkPoints;
-        public int perkPointsExtra;
-
-        public Dictionary<string, int> skillLevels = new Dictionary<string, int>();
-        public Dictionary<string, int> perkRanks = new Dictionary<string, int>();
-
-        public float headHp;
-        public float torsHp;
-        public float legsHp;
-        public float bloodHp;
-        public float manaHp;
     }
 
     /// <summary>

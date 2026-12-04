@@ -1,4 +1,4 @@
-using NUnit.Framework;
+﻿using NUnit.Framework;
 using PFE.Entities.Player;
 using PFE.Entities.Units;
 using PFE.Systems.RPG;
@@ -215,7 +215,7 @@ namespace PFE.Tests.Editor.RPG
             _charStats.headHp = 180f;
             _charStats.torsHp = 160f;
 
-            var saveData = _charStats.GetSaveData();
+            var saveData = _charStats.CreateSaveData();
             Assert.IsNotNull(saveData);
             Assert.AreEqual(_charStats.Level, saveData.level);
             Assert.AreEqual(_charStats.Xp, saveData.xp);

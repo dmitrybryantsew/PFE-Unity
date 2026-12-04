@@ -1,4 +1,4 @@
-using NUnit.Framework;
+﻿using NUnit.Framework;
 using PFE.Systems.RPG;
 using PFE.Systems.RPG.Data;
 using UnityEngine;
@@ -840,7 +840,7 @@ namespace PFE.Tests.Editor.RPG
             characterStats.manaHp = 300;
 
             // Save
-            var saveData = characterStats.GetSaveData();
+            var saveData = characterStats.CreateSaveData();
 
             // Load into new character
             var newGameObject = new GameObject("LoadedCharacter");
@@ -872,21 +872,19 @@ namespace PFE.Tests.Editor.RPG
         }
 
         [Test]
-        [Description("SaveLoad_HealthNormalization")]
-        public void CharacterStats_SaveLoad_NormalizesHealthCorrectly()
+        [Description("SaveLoad_OrganHealthRoundTrip")]
+        public void CharacterStats_SaveLoad_PreservesOrganHealth()
         {
             // Set specific health values
             characterStats.headHp = 100;
             characterStats.torsHp = 150;
 
-            var saveData = characterStats.GetSaveData();
+            var saveData = characterStats.CreateSaveData();
 
-            // Verify normalized values
-            float expectedHead = 100 / characterStats.OrganMaxHp;
-            float expectedTors = 150 / characterStats.OrganMaxHp;
-
-            Assert.AreEqual(expectedHead, saveData.headHp, 0.001f, "Head HP should be normalized");
-            Assert.AreEqual(expectedTors, saveData.torsHp, 0.001f, "Tors HP should be normalized");
+            // RPGSaveData is the canonical DTO and stores organ health as the live absolute value;
+            // the fraction form belonged to the retired CharacterSaveData.
+            Assert.AreEqual(100f, saveData.headHp, 0.001f, "Head HP should be stored as-is");
+            Assert.AreEqual(150f, saveData.torsHp, 0.001f, "Tors HP should be stored as-is");
 
             // Load and verify denormalization
             var newGameObject = new GameObject("LoadedCharacter");
@@ -905,7 +903,7 @@ namespace PFE.Tests.Editor.RPG
         public void CharacterStats_SaveLoad_EmptyCharacterWorks()
         {
             // Save fresh character
-            var saveData = characterStats.GetSaveData();
+            var saveData = characterStats.CreateSaveData();
 
             // Load into new character
             var newGameObject = new GameObject("LoadedCharacter");

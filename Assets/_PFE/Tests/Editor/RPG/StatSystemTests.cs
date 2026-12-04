@@ -1,4 +1,4 @@
-using NUnit.Framework;
+﻿using NUnit.Framework;
 using PFE.Systems.Campaign;
 using PFE.Systems.RPG;
 using PFE.Systems.RPG.Data;
@@ -623,7 +623,7 @@ namespace PFE.Tests.Editor.RPG
             characterStats.AddPerk("oak");
 
             // Act
-            var saveData = characterStats.GetSaveData();
+            var saveData = characterStats.CreateSaveData();
 
             // Create new character and load
             var newGameObject = new GameObject("LoadedCharacter");
