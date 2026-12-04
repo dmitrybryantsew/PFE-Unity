@@ -362,9 +362,8 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void WorldGate_WhileAnInterfaceHoldsIt_SkipsEveryBucketButViewAligned()
         {
-            SimLoop loop = MakeLoopWithoutSettings();
             var gate = new InterfacePauseGate();
-            loop.WorldGate = gate;
+            SimLoop loop = MakeLoopWithoutSettings(gate: gate);
 
             var log = new List<string>();
             loop.Register(new OrderRecorder(log, "weapons", SimTickOrder.Weapons));
@@ -385,9 +384,8 @@ namespace PFE.Tests.Editor.Core
             // The interface's page animation and its live status panel run on this clock, so the index
             // has to keep moving. Gating the increment would freeze the page the player is looking at,
             // which is the failure the Oracle's `allStat >= 1` band exists to avoid.
-            SimLoop loop = MakeLoopWithoutSettings();
             var gate = new InterfacePauseGate();
-            loop.WorldGate = gate;
+            SimLoop loop = MakeLoopWithoutSettings(gate: gate);
 
             var seen = new List<int>();
             loop.Register(new IndexRecorder(seen, SimTickOrder.ViewAligned));
@@ -408,9 +406,8 @@ namespace PFE.Tests.Editor.Core
             // The reason InterfacePauseGate holds a SET and not a bool: with two interfaces up, the
             // first one closing must not un-freeze a world the second still has. A `bool IsPaused`
             // passes every single-interface test and fails exactly here.
-            SimLoop loop = MakeLoopWithoutSettings();
             var gate = new InterfacePauseGate();
-            loop.WorldGate = gate;
+            SimLoop loop = MakeLoopWithoutSettings(gate: gate);
 
             var log = new List<string>();
             loop.Register(new OrderRecorder(log, "damage", SimTickOrder.Damage));
@@ -439,9 +436,8 @@ namespace PFE.Tests.Editor.Core
             // acquires the gate must therefore not gate the tickables that come AFTER it in the same
             // tick, or which systems ran would depend on the loop's order rather than on the interface
             // being open.
-            SimLoop loop = MakeLoopWithoutSettings();
             var gate = new InterfacePauseGate();
-            loop.WorldGate = gate;
+            SimLoop loop = MakeLoopWithoutSettings(gate: gate);
 
             var log = new List<string>();
 
@@ -484,9 +480,9 @@ namespace PFE.Tests.Editor.Core
         /// correct, which makes the whole fixture unable to report a real failure offline. A test whose
         /// arrange cannot run proves nothing.</para>
         /// </summary>
-        private static SimLoop MakeLoopWithoutSettings(int ticksPerSecond = 30)
+        private static SimLoop MakeLoopWithoutSettings(int ticksPerSecond = 30, InterfacePauseGate gate = null)
         {
-            return new SimLoop(new SimClock(ticksPerSecond), null);
+            return new SimLoop(new SimClock(ticksPerSecond), null, gate, null, null, null);
         }
 
         /// <summary>

@@ -5,9 +5,9 @@ namespace PFE.Entities.Units
 {
     /// <summary>
     /// The three per-population batch drive systems — brains, unit motors, motor-less unit steps —
-    /// as one object, pushed onto <see cref="PFE.Core.SimLoop"/> the same way <see cref="PFE.Core.SimLoop.WorldGate"/>
-    /// and <see cref="PFE.Core.SimLoop.EntityIds"/> are pushed (thread J, Phase 2 of the
-    /// UnitController → UnitWorld migration).
+    /// as one object, injected into <see cref="PFE.Core.SimLoop"/> beside
+    /// <see cref="PFE.Core.SimLoop.WorldGate"/> and <see cref="PFE.Core.SimLoop.EntityIds"/>
+    /// (thread J, Phase 2 of the UnitController → UnitWorld migration).
     ///
     /// <para><b>Why lanes exist at all.</b> Every <see cref="UnitController"/>, <see cref="EnemyBrain"/>
     /// and unit-owned <see cref="TilePhysicsController"/> used to register itself with

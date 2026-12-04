@@ -230,10 +230,10 @@ namespace PFE.Tests.Editor.Core.Units
 
         // ── The facade: UnitController forwards ──────────────────────────────────
 
-        private static SimClock MakeClock(out SimLoop loop)
+        private static SimClock MakeClock(out SimLoop loop, UnitWorld world = null)
         {
             var clock = new SimClock(30);
-            loop = new SimLoop(clock, null);
+            loop = new SimLoop(clock, null, null, null, null, world);
             return clock;
         }
 
@@ -265,9 +265,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void WorldPath_RegisterAcquiresASlot_AndVelocityLandsInIt()
         {
-            MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            MakeClock(out SimLoop loop, world);
             UnitController unit = MakeUnit(loop.Clock, loop);
 
             UnitHandle handle = UnitHandleOf(unit);
@@ -284,9 +283,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void WorldPath_AssignEntityId_StampsIdentityInTheSlot()
         {
-            MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            MakeClock(out SimLoop loop, world);
             UnitController unit = MakeUnit(loop.Clock, loop);
 
             unit.AssignEntityId(EntityId.CreateForPlayer(2), new EntityLifetime(1, 1));
@@ -303,9 +301,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void WorldPath_SyncStampsPositionAndTheNoRoomKey()
         {
-            MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            MakeClock(out SimLoop loop, world);
             UnitController unit = MakeUnit(loop.Clock, loop);
             unit.AssignEntityId(EntityId.CreateForPlayer(1), new EntityLifetime(1, 1));
 
@@ -328,9 +325,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void WorldPath_ApplyUnitState_ReplacesTheWholeRecord()
         {
-            MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            MakeClock(out SimLoop loop, world);
             UnitController unit = MakeUnit(loop.Clock, loop);
             unit.AssignEntityId(EntityId.CreateForPlayer(1), new EntityLifetime(1, 1));
             UnitHandle handle = UnitHandleOf(unit);
@@ -365,9 +361,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void Capture_ReturnsTheSyncedRecord()
         {
-            MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            MakeClock(out SimLoop loop, world);
             UnitController unit = MakeUnit(loop.Clock, loop);
             unit.AssignEntityId(EntityId.CreateForPlayer(1), new EntityLifetime(1, 1));
 
@@ -402,8 +397,7 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void BothPaths_AreNumericallyIdentical_ForTheSameWrites()
         {
-            MakeClock(out SimLoop worldLoop);
-            worldLoop.UnitWorld = new UnitWorld();
+            MakeClock(out SimLoop worldLoop, new UnitWorld());
             UnitController inWorld = MakeUnit(worldLoop.Clock, worldLoop);
 
             MakeClock(out SimLoop localLoop);
@@ -428,9 +422,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void SyncAll_SkipsAnonymousUnits_AndStampsIdentifiedOnes()
         {
-            MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            MakeClock(out SimLoop loop, world);
             var registry = new UnitViewRegistry();
 
             UnitController ided = MakeUnit(loop.Clock, loop);

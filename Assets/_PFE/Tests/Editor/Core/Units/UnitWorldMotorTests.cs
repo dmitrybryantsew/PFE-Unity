@@ -150,10 +150,10 @@ namespace PFE.Tests.Editor.Core.Units
 
         // ── The facade: TilePhysicsController forwards ───────────────────────────
 
-        private static SimClock MakeClock(out SimLoop loop)
+        private static SimClock MakeClock(out SimLoop loop, UnitWorld world = null)
         {
             var clock = new SimClock(30);
-            loop = new SimLoop(clock, null);
+            loop = new SimLoop(clock, null, null, null, null, world);
             return clock;
         }
 
@@ -185,9 +185,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void WorldPath_RegisterAcquiresASlot_AndVelocityLandsInIt()
         {
-            MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            MakeClock(out SimLoop loop, world);
             TilePhysicsController motor = MakeMotor(loop.Clock, loop);
 
             UnitHandle handle = MotorHandleOf(motor);
@@ -203,9 +202,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void WorldPath_SetGravityScale_LandsInTheSlot()
         {
-            MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            MakeClock(out SimLoop loop, world);
             TilePhysicsController motor = MakeMotor(loop.Clock, loop);
 
             motor.SetGravityScale(2.5f);
@@ -219,9 +217,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void WorldPath_ApplyMotorState_ReplacesTheWholeRecord()
         {
-            MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            MakeClock(out SimLoop loop, world);
             TilePhysicsController motor = MakeMotor(loop.Clock, loop);
 
             var state = new SimMotorState
@@ -263,9 +260,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void WorldPath_DriveUnregister_ReleasesTheSlot()
         {
-            MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            MakeClock(out SimLoop loop, world);
             TilePhysicsController motor = MakeMotor(loop.Clock, loop);
             UnitHandle handle = MotorHandleOf(motor);
             Assert.That(world.LiveCount, Is.EqualTo(1));
@@ -304,8 +300,7 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void BothPaths_AreNumericallyIdentical_ForTheSameWrites()
         {
-            MakeClock(out SimLoop worldLoop);
-            worldLoop.UnitWorld = new UnitWorld();
+            MakeClock(out SimLoop worldLoop, new UnitWorld());
             TilePhysicsController inWorld = MakeMotor(worldLoop.Clock, worldLoop);
 
             MakeClock(out SimLoop localLoop);

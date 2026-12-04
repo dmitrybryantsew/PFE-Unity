@@ -233,15 +233,12 @@ internal static class EngineWiringInstaller
         // starting (the LootVendorItemSource registration above records the same trap).
         builder.Register<PFE.Sim.Units.UnitWorld>(_ => new PFE.Sim.Units.UnitWorld(), Lifetime.Singleton);
 
-        // The lanes reach the entities by PUSH, same shape as WorldGate/EntityIds above: units,
-        // brains and motors are built with AddComponent and reach the loop only through
-        // AttachSimulation(clock, loop), so the lanes travel with the loop. When the push has not
-        // happened (every fixture, every offline harness) the entities fall back to registering
-        // directly on the loop — that fallback is the contract documented on SimLoop.UnitDrives.
-        builder.RegisterBuildCallback(container =>
-            container.Resolve<SimLoop>().UnitDrives = container.Resolve<UnitDriveLanes>());
-        builder.RegisterBuildCallback(container =>
-            container.Resolve<SimLoop>().UnitWorld = container.Resolve<PFE.Sim.Units.UnitWorld>());
+        // The lanes and the store reach the entities with the loop: units, brains and motors are built
+        // with AddComponent and reach the loop only through AttachSimulation(clock, loop), so both are
+        // constructor parameters of SimLoop and travel with it. When a loop is built without a
+        // container (every fixture, every offline harness) both are null and the entities fall back to
+        // registering directly on the loop and keeping their records in local fields — that fallback
+        // is the contract documented on SimLoop.UnitDrives and SimLoop.UnitWorld.
 
         // The view→world stamping pass the projector drives at the top of its tick (thread J,
         // Phase 3): once per tick it stamps every live unit's view-derived fields and room

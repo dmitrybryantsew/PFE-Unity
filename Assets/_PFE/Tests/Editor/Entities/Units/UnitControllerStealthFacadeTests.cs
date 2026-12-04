@@ -50,10 +50,10 @@ namespace PFE.Tests.Editor.Entities.Units
             }
         }
 
-        private static SimClock MakeClock(out SimLoop loop)
+        private static SimClock MakeClock(out SimLoop loop, UnitWorld world = null)
         {
             var clock = new SimClock(30);
-            loop = new SimLoop(clock, null);
+            loop = new SimLoop(clock, null, null, null, null, world);
             return clock;
         }
 
@@ -74,12 +74,24 @@ namespace PFE.Tests.Editor.Entities.Units
             return (UnitHandle)field.GetValue(unit);
         }
 
+        /// <summary>
+        /// Makes the unit look like one that reached its world without going through
+        /// <c>AttachSimulation</c>'s eager acquire — the only state the accessor's defensive
+        /// acquire exists for.
+        /// </summary>
+        private static void ClearStealthHandle(UnitController unit)
+        {
+            FieldInfo field = typeof(UnitController).GetField(
+                "_stealthHandle", BindingFlags.NonPublic | BindingFlags.Instance);
+            Assert.IsNotNull(field, "the facade's handle field is the seam this test reads");
+            field.SetValue(unit, UnitHandle.Invalid);
+        }
+
         [Test]
         public void WorldPath_AttachAcquiresASlot_AndEveryFacadeWriteReachesIt()
         {
-            SimClock clock = MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            SimClock clock = MakeClock(out SimLoop loop, world);
             SpyUnit unit = MakeUnit(clock, loop);
 
             Assert.That(world.LiveCount, Is.EqualTo(1),
@@ -108,9 +120,8 @@ namespace PFE.Tests.Editor.Entities.Units
         [Test]
         public void WorldPath_TickNoise_LandsEveryPieceInTheSlot()
         {
-            SimClock clock = MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            SimClock clock = MakeClock(out SimLoop loop, world);
             SpyUnit unit = MakeUnit(clock, loop);
 
             unit.MakeNoise(300);
@@ -156,8 +167,7 @@ namespace PFE.Tests.Editor.Entities.Units
         [Test]
         public void BothPaths_AreNumericallyIdentical_ForTheSameCallSequence()
         {
-            SimClock worldClock = MakeClock(out SimLoop worldLoop);
-            worldLoop.UnitWorld = new UnitWorld();
+            SimClock worldClock = MakeClock(out SimLoop worldLoop, new UnitWorld());
             SpyUnit inWorld = MakeUnit(worldClock, worldLoop);
 
             SimClock localClock = MakeClock(out SimLoop localLoop);
@@ -192,17 +202,23 @@ namespace PFE.Tests.Editor.Entities.Units
         }
 
         [Test]
-        public void WorldPath_LazyAcquire_IfTheWorldArrivesAfterRegistration()
+        public void WorldPath_AnUnissuedHandleAcquiresItsSlotOnFirstAccess()
         {
-            SimClock clock = MakeClock(out SimLoop loop);
-            SpyUnit unit = MakeUnit(clock, loop);
-
+            // The defensive half of EnsureStealthSlot: registration acquires eagerly, so the
+            // accessor's own acquire only fires for a unit that reached a world without going
+            // through it. Now that the world is a constructor parameter of the loop, "the world
+            // arrives after registration" can no longer be arranged — so the branch is driven
+            // directly, by invalidating the handle a registered unit holds.
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            SimClock clock = MakeClock(out SimLoop loop, world);
+            SpyUnit unit = MakeUnit(clock, loop);
+            Assert.That(world.LiveCount, Is.EqualTo(1), "precondition: registration acquired the slot");
+
+            ClearStealthHandle(unit);
             unit.MakeNoise(50);
 
-            Assert.That(world.LiveCount, Is.EqualTo(1),
-                "the data accessor's defensive acquire must land the unit in the new world");
+            Assert.That(world.LiveCount, Is.EqualTo(2),
+                "the data accessor's defensive acquire must land the unit in a slot");
             Assert.That(unit.Noise, Is.EqualTo(50));
             Assert.IsTrue(world.TryGet(StealthHandleOf(unit), out UnitStealthData data));
             Assert.That(data.Noise, Is.EqualTo(50));

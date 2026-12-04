@@ -111,32 +111,61 @@ namespace PFE.Core
         private GameObject _overlayObject;
         private SimDebugOverlay _overlay;
 
-        private InterfacePauseGate _worldGate;
+        // The four collaborators every tick reads, in dependency order. All are nullable on purpose:
+        // a bare `new SimLoop(clock, settings)` — every fixture and offline harness — runs with all
+        // four null, and each consumer documents the fallback for that case. The container supplies
+        // the singletons through the [Inject] constructor below; nothing pushes into a built loop.
+        private readonly InterfacePauseGate _worldGate;
+        private readonly RuntimeEntityIdService _entityIds;
+        private readonly UnitDriveLanes _unitDrives;
+        private readonly UnitWorld _unitWorld;
 
-        public SimLoop(SimClock clock, PfeDebugSettings debugSettings)
+        /// <summary>
+        /// The container's constructor: every collaborator is resolved at construction time, so a
+        /// built loop is complete before its first tick and no build callback has to reach back into
+        /// it. <b>Marked explicitly</b> — with a second, 2-argument constructor present, leaving the
+        /// choice to VContainer's constructor ordering would make a behaviour switch rest on
+        /// resolution order.
+        /// </summary>
+        [VContainer.Inject]
+        public SimLoop(
+            SimClock clock,
+            PfeDebugSettings debugSettings,
+            InterfacePauseGate worldGate,
+            RuntimeEntityIdService entityIds,
+            UnitDriveLanes unitDrives,
+            UnitWorld unitWorld)
         {
             _clock = clock;
             _debugSettings = debugSettings;
+            _worldGate = worldGate;
+            _entityIds = entityIds;
+            _unitDrives = unitDrives;
+            _unitWorld = unitWorld;
         }
 
-        private RuntimeEntityIdService _entityIds;
+        /// <summary>
+        /// The fixture constructor: no gate, no id service, no lanes, no world. Each of those is a
+        /// hard <c>null</c> with a documented fallback — nothing is ever paused, ids come from the
+        /// ambient <see cref="RuntimeEntityIdContext"/>, and units keep their records in local fields
+        /// instead of slots. This is what keeps the offline call sites unchanged.
+        /// </summary>
+        public SimLoop(SimClock clock, PfeDebugSettings debugSettings)
+            : this(clock, debugSettings, null, null, null, null)
+        {
+        }
+
+        /// <summary>Configured simulation clock. Canonical constants live on <see cref="SimClock"/>.</summary>
+        public SimClock Clock => _clock;
 
         /// <summary>
         /// The host entity-id service whose tick stamp precedes every tickable — thread E's
         /// instance-level replacement for the ambient <see cref="RuntimeEntityIdContext"/> call.
-        /// <b>Pushed, not injected</b>: the same six-fixture constructor constraint as
-        /// <see cref="WorldGate"/> rules out a third constructor parameter. Null in fixtures, which
-        /// keep stamping through the ambient facade; <c>GameLifetimeScope</c> pushes the container's
-        /// singleton at build time, and its Bind of the facade means both paths address the same
-        /// allocator anyway.
+        /// <b>Null in fixtures</b>, which keep stamping through the ambient facade; the container
+        /// injects its singleton at construction time, and its Bind of the facade means both paths
+        /// address the same allocator anyway.
         /// </summary>
-        public RuntimeEntityIdService EntityIds
-        {
-            get => _entityIds;
-            set => _entityIds = value;
-        }
-
-        private UnitDriveLanes _unitDrives;
+        public RuntimeEntityIdService EntityIds => _entityIds;
 
         /// <summary>
         /// The per-population batch drive lanes (thread J, Phase 2), or null off-container. When set,
@@ -148,21 +177,12 @@ namespace PFE.Core
         /// <see cref="Register"/>/<see cref="Unregister"/>, which is what every fixture and offline
         /// harness (a bare <c>new SimLoop</c>) keeps doing.
         ///
-        /// <para><b>Pushed, not injected, for the same reason as <see cref="WorldGate"/> and
-        /// <see cref="EntityIds"/>.</b> The same six-fixture constructor constraint rules out another
-        /// constructor parameter, and the entities that consume the lanes reach the loop only through
-        /// <c>AttachSimulation(clock, loop)</c> — the lanes travel with the loop, so a settable seam is
-        /// the honest shape. <c>GameLifetimeScope</c> pushes the container's lanes at build time; the
-        /// default hard <c>null</c> keeps every existing fixture on the legacy direct-registration
-        /// path with zero changes to their behaviour.</para>
+        /// <para>The entities that consume the lanes reach the loop only through
+        /// <c>AttachSimulation(clock, loop)</c>, so the lanes travel with the loop; the container
+        /// injects its instance at construction time. The hard <c>null</c> default keeps every
+        /// fixture on the direct-registration path with zero changes to their behaviour.</para>
         /// </summary>
-        public UnitDriveLanes UnitDrives
-        {
-            get => _unitDrives;
-            set => _unitDrives = value;
-        }
-
-        private UnitWorld _unitWorld;
+        public UnitDriveLanes UnitDrives => _unitDrives;
 
         /// <summary>
         /// The unit sim-state store (thread J, Phase 2), or null off-container. When set, units
@@ -176,50 +196,27 @@ namespace PFE.Core
         /// same units keep a local copy of the record and behave exactly as they did before the
         /// migration; that fallback is what keeps every bare
         /// <c>new SimLoop</c> fixture working unchanged.
-        ///
-        /// <para><b>Pushed, not injected, for the same reason as <see cref="UnitDrives"/>.</b> The
-        /// entities that consume it reach the loop only through
-        /// <c>AttachSimulation(clock, loop)</c>, so the store travels with the loop;
-        /// <c>GameLifetimeScope</c> pushes the container's singleton at build time, right beside
-        /// the lanes push.</para>
         /// </summary>
-        public UnitWorld UnitWorld
-        {
-            get => _unitWorld;
-            set => _unitWorld = value;
-        }
-
-        /// <summary>Configured simulation clock. Canonical constants live on <see cref="SimClock"/>.</summary>
-        public SimClock Clock => _clock;
+        public UnitWorld UnitWorld => _unitWorld;
 
         /// <summary>
         /// The interface pause gate — the port of <c>World.allStat</c> (<c>World.as:1385</c>). While a
         /// holder is present only the <see cref="SimTickOrder.ViewAligned"/> bucket dispatches; see
         /// <see cref="StepOnce"/> for the Oracle's own split.
         ///
-        /// <para><b>Pushed, not injected, and that is a deliberate choice rather than laziness.</b> Six
-        /// call sites across five fixtures construct <c>new SimLoop(clock, settings)</c> directly, so a
-        /// third constructor parameter would either break all of them or make the container's
-        /// constructor choice depend on VContainer's resolution order — which is not something a
-        /// behaviour switch should rest on. A settable seam keeps the default a hard <c>null</c>: with
-        /// no gate, nothing is ever paused, which is exactly what every existing test and the pre-I7
-        /// game did. <c>GameLifetimeScope</c> pushes the container's instance at build time.</para>
+        /// <para><b>Null in fixtures, and that is the contract rather than an oversight.</b> With no
+        /// gate nothing is ever paused, which is exactly what every offline test and the pre-I7 game
+        /// did; the container injects its instance at construction time.</para>
         /// </summary>
-        public InterfacePauseGate WorldGate
-        {
-            get => _worldGate;
-            set => _worldGate = value;
-        }
+        public InterfacePauseGate WorldGate => _worldGate;
 
         /// <summary>
-        /// Phase 2.4: which kind of simulation this loop drives. <b>Pushed, not injected</b> — six call
-        /// sites across five fixtures construct <c>new SimLoop(clock, settings)</c>, so a constructor
-        /// parameter is not available (same reasoning as <see cref="WorldGate"/>). The default is
-        /// <see cref="SimLoopRole.Host"/>, which keeps every existing fixture and the whole
-        /// single-player game on the permissive context. A Phase 4 prediction driver sets
-        /// <see cref="SimLoopRole.ClientPrediction"/> on <i>its own</i> loop instance; the tick dispatch
-        /// then scopes <see cref="SimAuthorityContext"/> and every reviewed mutator fails loud instead
-        /// of silently desyncing.
+        /// Phase 2.4: which kind of simulation this loop drives. <b>Settable, not injected</b> — the
+        /// default is <see cref="SimLoopRole.Host"/>, which keeps every fixture and the whole
+        /// single-player game on the permissive context, and a Phase 4 prediction driver flips
+        /// <see cref="SimLoopRole.ClientPrediction"/> on <i>its own</i> loop instance after
+        /// construction. The tick dispatch then scopes <see cref="SimAuthorityContext"/> and every
+        /// reviewed mutator fails loud instead of silently desyncing.
         /// </summary>
         public SimLoopRole Role { get; set; } = SimLoopRole.Host;
 

@@ -14,10 +14,10 @@ namespace PFE.Core
     }
 
     /// <summary>
-    /// Which kind of simulation a given <see cref="SimLoop"/> instance drives. Pushed (not injected),
-    /// because six call sites across five fixtures construct <c>new SimLoop(clock, settings)</c> and a
-    /// constructor parameter would either break them or make the container's constructor choice load
-    /// bearing. The default is <see cref="Host"/>.
+    /// Which kind of simulation a given <see cref="SimLoop"/> instance drives. <b>Settable rather
+    /// than injected:</b> the default is <see cref="Host"/>, and a prediction driver flips it on
+    /// <i>its own</i> loop instance after construction, because the loop's other collaborators are
+    /// the same on both sides and only the write context differs.
     /// </summary>
     public enum SimLoopRole
     {

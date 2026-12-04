@@ -141,10 +141,10 @@ namespace PFE.Tests.Editor.Core.Units
             }
         }
 
-        private static SimClock MakeClock(out SimLoop loop)
+        private static SimClock MakeClock(out SimLoop loop, UnitWorld world = null)
         {
             var clock = new SimClock(30);
-            loop = new SimLoop(clock, null);
+            loop = new SimLoop(clock, null, null, null, null, world);
             return clock;
         }
 
@@ -186,9 +186,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void WorldPath_BeginDissolve_LandsEveryPieceInTheSlot()
         {
-            SimClock clock = MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            SimClock clock = MakeClock(out SimLoop loop, world);
             SpyUnit unit = MakeUnit(clock, loop);
 
             BeginDissolve(unit, DesintegrTip.Burn);
@@ -213,9 +212,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void WorldPath_FullDissolve_RemovesTheBody_AndTheSlotMirrorsIt()
         {
-            SimClock clock = MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            SimClock clock = MakeClock(out SimLoop loop, world);
             SpyUnit unit = MakeUnit(clock, loop);
 
             BeginDissolve(unit, DesintegrTip.Burn);
@@ -240,9 +238,8 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void WorldPath_ReviveFromCorpse_ResetsTheSlot()
         {
-            SimClock clock = MakeClock(out SimLoop loop);
             var world = new UnitWorld();
-            loop.UnitWorld = world;
+            SimClock clock = MakeClock(out SimLoop loop, world);
             SpyUnit unit = MakeUnit(clock, loop);
 
             BeginDissolve(unit, DesintegrTip.Burn);
@@ -288,8 +285,7 @@ namespace PFE.Tests.Editor.Core.Units
         [Test]
         public void BothPaths_AreNumericallyIdentical_ForTheSameLifecycle()
         {
-            SimClock worldClock = MakeClock(out SimLoop worldLoop);
-            worldLoop.UnitWorld = new UnitWorld();
+            SimClock worldClock = MakeClock(out SimLoop worldLoop, new UnitWorld());
             SpyUnit inWorld = MakeUnit(worldClock, worldLoop);
 
             SimClock localClock = MakeClock(out SimLoop localLoop);

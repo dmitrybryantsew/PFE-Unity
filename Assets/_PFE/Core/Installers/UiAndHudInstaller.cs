@@ -152,20 +152,11 @@ internal static class UiAndHudInstaller
         // explicit resolve no GameObject is created and the device simply never exists.
         builder.RegisterBuildCallback(container => container.Resolve<PipBuckBootstrapper>());
 
-        // The pause gate reaches SimLoop by PUSH rather than by injection. SimLoop is constructed
-        // directly by six call sites across five fixtures, so a third constructor parameter would
-        // either break them or make the container's constructor choice depend on VContainer's
-        // resolution order — not something a behaviour switch should rest on. See SimLoop.WorldGate.
-        // Pushed at build time, so the loop holds the container's instance before the first tick.
-        builder.RegisterBuildCallback(container =>
-            container.Resolve<SimLoop>().WorldGate = container.Resolve<InterfacePauseGate>());
-
-        // Thread E: the entity-id service reaches SimLoop by the same push shape as the pause gate
-        // (its constructor is fixture-built, so no third parameter). With this set, StepOnce stamps
-        // ticks on the container's instance; without it (fixtures) the loop falls back to the
-        // ambient facade, which the build callback above already pointed at the same singleton.
-        builder.RegisterBuildCallback(container =>
-            container.Resolve<SimLoop>().EntityIds = container.Resolve<RuntimeEntityIdService>());
+        // The pause gate and the entity-id service are constructor parameters of SimLoop, so the
+        // container hands the loop its instance at construction time and the loop holds it before the
+        // first tick. A loop built without a container (every fixture) gets null for both: nothing is
+        // ever paused, and tick ids fall back to the ambient RuntimeEntityIdContext facade, which the
+        // build callback in SimulationInstaller already points at the same singleton.
 
         // Push the seeded combat RNG into CharacterStats. Its two damage rolls (ApplyOrganDamage's
         // head/torso/legs split and ApplyBloodDamage's bleed roll) were drawing from

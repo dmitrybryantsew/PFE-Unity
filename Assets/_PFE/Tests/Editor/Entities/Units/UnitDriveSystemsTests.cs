@@ -77,7 +77,8 @@ namespace PFE.Tests.Editor.Entities.Units
 
         // ── Construction helpers ─────────────────────────────────────────────
 
-        private static SimLoop MakeLoop() => new SimLoop(new SimClock(30), null);
+        private static SimLoop MakeLoop(UnitDriveLanes lanes = null) =>
+            new SimLoop(new SimClock(30), null, null, null, lanes, null);
 
         private static UnitDriveLanes MakeLanes()
         {
@@ -170,9 +171,8 @@ namespace PFE.Tests.Editor.Entities.Units
             // destroyed while registered stays in the lane as a fake-null until Unregister runs.
             // In play mode OnDestroy unregisters and this never comes up; here the lane's null
             // guard is the contract under test.
-            SimLoop loop = MakeLoop();
             UnitDriveLanes lanes = MakeLanes();
-            loop.UnitDrives = lanes;
+            SimLoop loop = MakeLoop(lanes);
 
             SpyUnit unit = MakeSpyUnit("a");
             unit.AttachSimulation(loop.Clock, loop);
@@ -221,9 +221,8 @@ namespace PFE.Tests.Editor.Entities.Units
         [Test]
         public void LanesPresent_EndToEndStepOnceDispatchesThroughTheLanesInBucketOrder()
         {
-            SimLoop loop = MakeLoop();
             UnitDriveLanes lanes = MakeLanes();
-            loop.UnitDrives = lanes;
+            SimLoop loop = MakeLoop(lanes);
             // What SimTickRegistrar does in production: the lanes are the loop's tickables.
             loop.Register(lanes.Brains);
             loop.Register(lanes.Motors);
@@ -250,9 +249,8 @@ namespace PFE.Tests.Editor.Entities.Units
         [Test]
         public void UnitOwnedMotor_JoinsTheMotorLane_NotTheLoop()
         {
-            SimLoop loop = MakeLoop();
             UnitDriveLanes lanes = MakeLanes();
-            loop.UnitDrives = lanes;
+            SimLoop loop = MakeLoop(lanes);
 
             TilePhysicsController motor = MakeGameObject("Motor").AddComponent<TilePhysicsController>();
             motor.MarkUnitOwned();
@@ -265,9 +263,8 @@ namespace PFE.Tests.Editor.Entities.Units
         [Test]
         public void PlayerMotor_KeepsDirectLoopRegistrationEvenWhenLanesExist()
         {
-            SimLoop loop = MakeLoop();
             UnitDriveLanes lanes = MakeLanes();
-            loop.UnitDrives = lanes;
+            SimLoop loop = MakeLoop(lanes);
 
             TilePhysicsController motor = MakeGameObject("PlayerMotor").AddComponent<TilePhysicsController>();
             motor.AttachSimulation(loop.Clock, loop);
