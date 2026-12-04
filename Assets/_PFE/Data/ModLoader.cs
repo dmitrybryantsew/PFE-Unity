@@ -676,7 +676,10 @@ namespace PFE.Data
     {
         readonly ModManifest _manifest;
         readonly HashSet<string> _overrideKeys = new();
-        AssetBundle _loadedBundle;
+
+        /// <summary>Every bundle this mod loaded. A mod ships as many <c>*.bundle</c> files, and
+        /// holding only the last one leaked the rest: <c>Unload</c> could release exactly one.</summary>
+        readonly List<AssetBundle> _loadedBundles = new();
 
         public ModManifest Manifest => _manifest;
 
@@ -713,14 +716,16 @@ namespace PFE.Data
             {
                 try
                 {
-                    _loadedBundle = AssetBundle.LoadFromFile(bundlePath);
-                    if (_loadedBundle == null)
+                    var bundle = AssetBundle.LoadFromFile(bundlePath);
+                    if (bundle == null)
                     {
                         Debug.LogWarning($"[ModContentSource] {_manifest.modId}: failed to load bundle {bundlePath}");
                         continue;
                     }
 
-                    var allAssets = _loadedBundle.LoadAllAssets<ScriptableObject>();
+                    _loadedBundles.Add(bundle);
+
+                    var allAssets = bundle.LoadAllAssets<ScriptableObject>();
                     foreach (var asset in allAssets)
                     {
                         if (asset is IGameContent gameContent)
@@ -747,11 +752,13 @@ namespace PFE.Data
 
         public void Unload()
         {
-            if (_loadedBundle != null)
+            for (int i = 0; i < _loadedBundles.Count; i++)
             {
-                _loadedBundle.Unload(false);
-                _loadedBundle = null;
+                AssetBundle bundle = _loadedBundles[i];
+                if (bundle != null) bundle.Unload(false);
             }
+
+            _loadedBundles.Clear();
         }
     }
 }
