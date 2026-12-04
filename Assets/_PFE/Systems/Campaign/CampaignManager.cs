@@ -7,6 +7,7 @@ using VContainer.Unity;
 using PFE.Core.Messages;
 using PFE.Data.Definitions.Campaign;
 using PFE.Systems.Map.Scripting;
+using PFE.Systems.Map.Serialization;
 using PFE.Systems.Trade;
 using PFE.Sim.Campaign;
 
@@ -1466,6 +1467,129 @@ namespace PFE.Systems.Campaign
         public static bool IsTravelNpcInteraction(string interactionType)
         {
             return string.Equals(interactionType, "travel", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Every quest's runtime state, flattened for the save file. A quest the campaign never heard of
+        /// is absent rather than present-and-empty — that is what a reload should see.
+        /// </summary>
+        public List<QuestSaveEntry> CaptureQuestSave()
+        {
+            var entries = new List<QuestSaveEntry>(_questRuntime.Count);
+            foreach (KeyValuePair<string, QuestRuntimeState> pair in _questRuntime)
+            {
+                QuestRuntimeState runtime = pair.Value;
+                if (runtime == null || string.IsNullOrEmpty(pair.Key)) continue;
+
+                var subs = new List<QuestSubSaveEntry>(runtime.Subs.Count);
+                for (int i = 0; i < runtime.Subs.Count; i++)
+                {
+                    QuestSubState sub = runtime.Subs[i];
+                    if (sub == null || string.IsNullOrEmpty(sub.SubId)) continue;
+                    subs.Add(new QuestSubSaveEntry
+                    {
+                        subId = sub.SubId,
+                        state = sub.State,
+                        est = sub.Est,
+                        gived = sub.Gived,
+                        invis = sub.Invis,
+                    });
+                }
+
+                entries.Add(new QuestSaveEntry
+                {
+                    questId = pair.Key,
+                    state = runtime.State,
+                    subs = subs.ToArray(),
+                });
+            }
+
+            return entries;
+        }
+
+        /// <summary>
+        /// Replace the quest table with a saved one. Rebuilds runtime objects rather than mutating the
+        /// live ones, so a quest absent from the save cannot survive the load.
+        /// </summary>
+        public void RestoreQuestSave(List<QuestSaveEntry> entries)
+        {
+            _questRuntime.Clear();
+            if (entries == null) return;
+
+            for (int i = 0; i < entries.Count; i++)
+            {
+                QuestSaveEntry entry = entries[i];
+                if (entry == null || string.IsNullOrEmpty(entry.questId)) continue;
+
+                var runtime = new QuestRuntimeState
+                {
+                    QuestId = entry.questId,
+                    State = entry.state,
+                };
+
+                if (entry.subs != null)
+                {
+                    for (int s = 0; s < entry.subs.Length; s++)
+                    {
+                        QuestSubSaveEntry sub = entry.subs[s];
+                        if (sub == null || string.IsNullOrEmpty(sub.subId)) continue;
+                        runtime.Subs.Add(new QuestSubState
+                        {
+                            SubId = sub.subId,
+                            State = sub.state,
+                            Est = sub.est,
+                            Gived = sub.gived,
+                            Invis = sub.invis,
+                        });
+                    }
+                }
+
+                _questRuntime[entry.questId] = runtime;
+            }
+        }
+
+        /// <summary>Every vendor's stock, flattened for the save file. A vendor with no payload is
+        /// absent, matching <see cref="VendorRegistry.Save"/>'s own rule.</summary>
+        public List<VendorSaveEntry> CaptureVendorSave()
+        {
+            return VendorSaveTable.Flatten(_vendors.Save());
+        }
+
+        /// <summary>
+        /// Rebuild the vendors from a saved stock. A vendor is constructed from its definition plus the
+        /// saved rows (<c>Game.as:220-229</c>), so restoring means running the same construction the boot
+        /// path runs — which needs the seams this manager was built with.
+        /// </summary>
+        public void RestoreVendorSave(List<VendorSaveEntry> entries)
+        {
+            Dictionary<string, List<VendorStockSave>> saved = VendorSaveTable.Unflatten(entries);
+
+            if (_vendorItems == null || _vendorRng == null)
+            {
+                // No seam means no vendor was ever built, so there is nothing to restore into. Reported
+                // rather than silent: the alternative is a shop that looks restocked after a reload.
+                if (_catalog != null && _catalog.AllVendors != null && _catalog.AllVendors.Count > 0)
+                {
+                    Debug.LogWarning("[CampaignManager] RestoreVendorSave without an item source or RNG; " +
+                                     "the saved stock cannot be applied.");
+                }
+                return;
+            }
+
+            InitializeVendors(_vendorItems, _vendorRng, saved);
+        }
+
+        /// <summary>
+        /// Put the loaded campaign's land and mission back. <see cref="CurrentLandId"/> is written through
+        /// its own setter path because entering a land also has to re-point the travel map.
+        /// </summary>
+        public void RestoreLandAndMission(string landId, string missionId)
+        {
+            if (!string.IsNullOrEmpty(missionId)) _missionId = missionId;
+            if (!string.IsNullOrEmpty(landId) && !string.Equals(_currentLandId.Value, landId, StringComparison.Ordinal))
+            {
+                _currentLandId.Value = landId;
+            }
         }
 
         /// <summary>

@@ -13,7 +13,7 @@ namespace PFE.Systems.Map.Serialization
     /// </summary>
     public class SaveMigrationChain
     {
-        public const int CurrentFormatVersion = 2;
+        public const int CurrentFormatVersion = 3;
 
         private readonly List<ISaveMigrator> _migrators = new List<ISaveMigrator>();
 
@@ -21,6 +21,7 @@ namespace PFE.Systems.Map.Serialization
         {
             RegisterMigrator(new V0ToV1SaveMigrator());
             RegisterMigrator(new V1ToV2SaveMigrator());
+            RegisterMigrator(new V2ToV3SaveMigrator());
         }
 
         public void RegisterMigrator(ISaveMigrator migrator)
@@ -125,6 +126,34 @@ namespace PFE.Systems.Map.Serialization
             }
 
             data.saveFormatVersion = 2;
+            return data;
+        }
+    }
+
+    /// <summary>
+    /// Migrates version 2 saves to version 3 by giving them the blocks v3 added: quests, vendors and the
+    /// special-room store.
+    ///
+    /// <para><b>Empty, not absent.</b> A v2 file was written before any of those were serialised, so it
+    /// holds no evidence about them; the only honest reading is "nothing was recorded". That is what an
+    /// empty list means downstream — <c>RestoreQuestSave</c> clears the table, and
+    /// <c>RestoreVendorSave</c> with no rows rebuilds each shelf from its definition, which is exactly
+    /// what a v2 load did before this version existed.</para>
+    /// </summary>
+    public class V2ToV3SaveMigrator : ISaveMigrator
+    {
+        public int SourceVersion => 2;
+        public int TargetVersion => 3;
+
+        public WorldSaveData Migrate(WorldSaveData data)
+        {
+            if (data == null) return null;
+
+            if (data.quests == null) data.quests = new List<QuestSaveEntry>();
+            if (data.vendors == null) data.vendors = new List<VendorSaveEntry>();
+            if (data.specialRooms == null) data.specialRooms = Array.Empty<SpecialRoomEntry>();
+
+            data.saveFormatVersion = 3;
             return data;
         }
     }

@@ -52,6 +52,37 @@ namespace PFE.Systems.Map.Serialization
         private const string AutoSaveSlot = "autosave";
 
         /// <summary>
+        /// The run's generation root, handed in by <c>GameManager</c> at the same point it hands over the
+        /// map. The seed is world <i>state</i>, not a build constant — the container picks it and
+        /// <c>WorldSaveData.worldSeed</c> records it, so a reload can tell that the live world was built
+        /// from a different root than the file says.
+        /// </summary>
+        private PFE.Core.Rng.IWorldSeed _worldSeed;
+
+        /// <summary>Whether the live map came from the boot-time random builder rather than an authored
+        /// campaign land. Written to <see cref="WorldSaveData.isRandomWorld"/>.</summary>
+        private bool _isRandomWorld;
+
+        /// <summary>
+        /// Play time already banked by the save this session loaded, plus what this session has run.
+        /// Kept apart so a load can resume a clock instead of restarting it, and so a save taken right
+        /// after a load does not lose the hours the file already carried.
+        /// </summary>
+        private int _playTimeBaseSeconds;
+        private float _sessionPlayTimeSeconds;
+
+        /// <summary>
+        /// Hand the world-level facts to the save path. Called from <c>GameManager</c> beside
+        /// <see cref="SetLandMap"/>, because that is the one place that runs before a save is possible and
+        /// the only place that knows which builder produced the map.
+        /// </summary>
+        public void SetWorldContext(PFE.Core.Rng.IWorldSeed worldSeed, bool isRandomWorld)
+        {
+            _worldSeed = worldSeed;
+            _isRandomWorld = isRandomWorld;
+        }
+
+        /// <summary>
         /// Slot id that <see cref="QuickSave"/> and <see cref="QuickLoad"/> address. Public so the
         /// developer console (and tests) can name the slot without duplicating the literal.
         /// </summary>
@@ -128,10 +159,12 @@ namespace PFE.Systems.Map.Serialization
                     return false;
                 }
 
-                // Campaign state (landStage / triggers / checkpoint). AS3's Game.save writes this block
-                // (Game.as:86-309); the port's save used to carry only the current land's rooms and the
-                // player, so a reload silently reset the descent.
+                // World metadata and campaign state. AS3's Game.save writes both (Game.as:86-309); the
+                // port's save used to carry only the current land's rooms and the player, so a reload
+                // silently reset the descent and forgot every quest and every shelf. The campaign goes
+                // first because `isRandomWorld` is decided by whether a land id came back with it.
                 CaptureCampaignState(saveData);
+                CaptureWorldMetadata(saveData);
 
                 // Set save ID
                 saveData.saveId = saveId;
@@ -203,6 +236,7 @@ namespace PFE.Systems.Map.Serialization
 
                 // Campaign state must come back before the player is placed: the entry cell and the
                 // checkpoint the player returns to are derived from landStage / the checkpoint record.
+                RestoreWorldMetadata(saveData);
                 RestoreCampaignState(saveData);
 
                 // AS3 Game.load's difficulty arm (Game.as:181-190) — restore the run's setting BEFORE the
@@ -275,11 +309,66 @@ namespace PFE.Systems.Map.Serialization
         }
 
         /// <summary>
+        /// Write the world-level facts: the generation root, whether the map was built at random, and how
+        /// long the run has been played. Separate from the campaign block because none of it belongs to
+        /// the campaign — a bare world save carries it too.
+        ///
+        /// <para><b><see cref="WorldSaveData.isRandomWorld"/> means "nothing but the seed can rebuild this
+        /// map".</b> A save with a <c>campaignLandId</c> can be rebuilt from that land, so the flag is
+        /// false there even though the boot map was drawn at random.</para>
+        /// </summary>
+        private void CaptureWorldMetadata(WorldSaveData saveData)
+        {
+            if (saveData == null) return;
+
+            if (_worldSeed != null)
+            {
+                saveData.worldSeed = _worldSeed.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            saveData.isRandomWorld = _isRandomWorld && string.IsNullOrEmpty(saveData.campaignLandId);
+            saveData.playTime = _playTimeBaseSeconds + (int)_sessionPlayTimeSeconds;
+        }
+
+        /// <summary>
+        /// Read the world-level facts back.
+        ///
+        /// <para><b>The seed cannot rebuild a world that is already standing</b> — the map in memory was
+        /// built before the file was opened — so a mismatch is <i>reported</i> rather than applied. That is
+        /// still worth doing: it is the only signal that the live procedural layout does not match the
+        /// saved one, and without it the divergence shows up as a player standing inside a wall.</para>
+        /// </summary>
+        private void RestoreWorldMetadata(WorldSaveData saveData)
+        {
+            if (saveData == null) return;
+
+            _playTimeBaseSeconds = saveData.playTime > 0 ? saveData.playTime : 0;
+            _sessionPlayTimeSeconds = 0f;
+
+            if (string.IsNullOrEmpty(saveData.worldSeed) || _worldSeed == null) return;
+
+            if (!ulong.TryParse(saveData.worldSeed, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out ulong saved))
+            {
+                Debug.LogWarning($"[SaveManager] the save's worldSeed '{saveData.worldSeed}' is not a number; " +
+                                 "the live world cannot be checked against it.");
+                return;
+            }
+
+            if (_worldSeed.Value != saved)
+            {
+                Debug.LogWarning($"[SaveManager] world seed mismatch: the save was generated from {saved}, the " +
+                                 $"live world from {_worldSeed.Value}. Procedural rooms will not match the saved " +
+                                 "layout.");
+            }
+        }
+
+        /// <summary>
         /// Write the campaign block into <paramref name="saveData"/> — AS3's <c>Game.save</c> payload
         /// (<c>Game.as:86-309</c>) plus the per-land <c>LandAct.save</c> block (<c>LandAct.as:267-301</c>).
         /// A no-op when there is no campaign (a bare world save, or a test).
         /// </summary>
-        private static void CaptureCampaignState(WorldSaveData saveData)
+        private void CaptureCampaignState(WorldSaveData saveData)
         {
             if (saveData == null) return;
 
@@ -315,16 +404,27 @@ namespace PFE.Systems.Map.Serialization
             {
                 saveData.hasCheckpoint = false;
             }
+
+            // Format v3. Both were missing outright, so a reload reset every quest to unstarted and
+            // restocked every trader from scratch — the two things a player notices first.
+            saveData.quests = campaign.CaptureQuestSave();
+            saveData.vendors = campaign.CaptureVendorSave();
         }
 
         /// <summary>Push the campaign block of a loaded save back into the live campaign. The mirror of
         /// <see cref="CaptureCampaignState"/>; a no-op without a campaign.</summary>
-        private static void RestoreCampaignState(WorldSaveData saveData)
+        private void RestoreCampaignState(WorldSaveData saveData)
         {
             if (saveData == null) return;
 
             PFE.Systems.Campaign.CampaignManager campaign = PFE.Systems.Campaign.CampaignManager.Current;
             if (campaign == null) return;
+
+            // Land and mission first: a quest's completion test can read the land it belongs to, and the
+            // vendors are built per definition with the saved rows applied on top.
+            campaign.RestoreLandAndMission(saveData.campaignLandId, saveData.campaignMissionId);
+            campaign.RestoreQuestSave(saveData.quests);
+            campaign.RestoreVendorSave(saveData.vendors);
 
             campaign.LandStates.LoadFromSaveData(saveData.landStates);
 
@@ -429,6 +529,12 @@ namespace PFE.Systems.Map.Serialization
         // Unity lifecycle
         private void Update()
         {
+            // Play time is accumulated here rather than read from a clock at save time: the only clock the
+            // engine offers restarts with the scene, and a save has to carry the whole run. `deltaTime`
+            // (not `unscaledDeltaTime`) on purpose — a paused game is not played, so the clock stops with
+            // it, exactly like the auto-save timer below.
+            _sessionPlayTimeSeconds += Time.deltaTime;
+
             // Auto-save timer
             if (autoSaveEnabled)
             {

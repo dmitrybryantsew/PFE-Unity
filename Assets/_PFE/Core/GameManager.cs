@@ -44,19 +44,32 @@ namespace PFE.Core
         private readonly bool prototypeMapGeneration = false;
         private bool skipWorldBuild = false;
 
+        /// <summary>
+        /// Which builder produced the boot map: <c>BuildRandomWorld</c> draws from every template,
+        /// <c>BuildSpecificWorld</c> from one named collection. Reported to the save path so a file knows
+        /// whether anything but the seed can rebuild its map. See
+        /// <c>SaveManager.SetWorldContext</c>.
+        /// </summary>
+        private bool worldBuiltAtRandom;
+
+        /// <summary>The run's generation root, handed to the save path beside the map.</summary>
+        private readonly PFE.Core.Rng.IWorldSeed worldSeed;
+
         [Inject]
         public GameManager(
             LandMap landMap,
             RoomGenerator roomGenerator,
             WorldBuilder worldBuilder,
             GameDatabase gameDatabase,
-            PfeDebugSettings debugSettings)
+            PfeDebugSettings debugSettings,
+            PFE.Core.Rng.IWorldSeed worldSeed)
         {
             this.landMap = landMap;
             this.roomGenerator = roomGenerator;
             this.worldBuilder = worldBuilder;
             this.gameDatabase = gameDatabase;
             this.debugSettings = debugSettings;
+            this.worldSeed = worldSeed;
         }
 
         public async void Start()
@@ -153,6 +166,11 @@ namespace PFE.Core
             // Touching SaveManager.Instance here also creates its host GameObject, which is not in
             // any scene — this is the one place that is guaranteed to run before a save is possible.
             SaveManager.Instance.SetLandMap(landMap);
+
+            // The world-level facts the save file needs. Same seam and same reason as SetLandMap above:
+            // this is the one place guaranteed to run before a save is possible, and the only place that
+            // knows which builder produced the map and which seed the container chose.
+            SaveManager.Instance.SetWorldContext(worldSeed, worldBuiltAtRandom);
             PfeProfiler.Mark("game.save.wired");
 
             isInitialized = true;
@@ -226,6 +244,7 @@ namespace PFE.Core
                         $"({specificTemplates.Count} templates).");
                 }
 
+                worldBuiltAtRandom = false;
                 success = worldBuilder.BuildSpecificWorld(specificTemplates);
             }
             else
@@ -235,6 +254,7 @@ namespace PFE.Core
                     Debug.Log("[GameManager] BuildWorldAsync is using BuildRandomWorld(currentStage).");
                 }
 
+                worldBuiltAtRandom = true;
                 success = worldBuilder.BuildRandomWorld(currentStage);
             }
 

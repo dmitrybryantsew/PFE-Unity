@@ -302,6 +302,26 @@ namespace PFE.Systems.Map
         }
 
         /// <summary>
+        /// Visit every special room this land holds, with the prob id it was built under.
+        ///
+        /// <para>The save writer is the caller. <see cref="specialRooms"/> is keyed by prob id and then
+        /// by position — two dictionaries, which JsonUtility cannot carry — so the writer flattens it
+        /// into one entry per room and needs a way to walk it without taking a copy.</para>
+        /// </summary>
+        public void ForEachSpecialRoom(Action<string, Vector3Int, RoomInstance> visit)
+        {
+            if (visit == null) return;
+
+            foreach (KeyValuePair<string, Dictionary<Vector3Int, RoomInstance>> prob in specialRooms)
+            {
+                foreach (KeyValuePair<Vector3Int, RoomInstance> room in prob.Value)
+                {
+                    if (room.Value != null) visit(prob.Key, room.Key, room.Value);
+                }
+            }
+        }
+
+        /// <summary>
         /// Check if position is within bounds.
         /// </summary>
         public bool IsInBounds(Vector3Int position)

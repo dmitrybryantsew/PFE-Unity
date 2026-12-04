@@ -9,6 +9,7 @@ using PFE.Systems.Map;
 using PFE.Systems.Map.Serialization;
 using PFE.Systems.RPG;
 using PFE.Systems.Weapons;
+using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.Editor.Map.Serialization
 {
@@ -340,9 +341,183 @@ namespace PFE.Tests.Editor.Map.Serialization
 
             var migrated = new SaveMigrationChain().Migrate(v1Save);
 
-            Assert.AreEqual(2, migrated.saveFormatVersion);
+            // The chain runs to the CURRENT format, not one step — asserting the literal 2 here broke
+            // the moment v3 landed and said nothing about what the chain was supposed to reach.
+            Assert.AreEqual(SaveMigrationChain.CurrentFormatVersion, migrated.saveFormatVersion);
             Assert.AreEqual(PFE.Systems.Campaign.GlobalDifficulty.Default, migrated.dif);
             Assert.AreEqual(2, migrated.dif, "Normal is 2 — an absent dif must not become Very easy (0).");
+        }
+
+        /// <summary>
+        /// v2 predates the quest table, the vendor shelves and the special-room store. A migrated file
+        /// must come out with those blocks <b>present and empty</b> rather than null: an empty block is
+        /// the "nothing was recorded" answer the load path acts on, while a null one means "this file is
+        /// from a version that did not have the feature" and leaves the loader to guess.
+        /// </summary>
+        [Test]
+        public void SaveMigration_V2ToV3_GivesTheNewBlocksEmptyDefaults()
+        {
+            var v2Save = new WorldSaveData
+            {
+                saveId = "v2_save",
+                timestamp = 900,
+                saveFormatVersion = 2,
+                dif = PFE.Systems.Campaign.GlobalDifficulty.Default,
+            };
+
+            var migrated = new SaveMigrationChain().Migrate(v2Save);
+
+            Assert.AreEqual(3, migrated.saveFormatVersion);
+            Assert.IsNotNull(migrated.quests, "the quest block is null after migration");
+            Assert.AreEqual(0, migrated.quests.Count);
+            Assert.IsNotNull(migrated.vendors, "the vendor block is null after migration");
+            Assert.AreEqual(0, migrated.vendors.Count);
+            Assert.IsNotNull(migrated.specialRooms, "the special-room store is null after migration");
+            Assert.AreEqual(0, migrated.specialRooms.Length);
+        }
+
+        /// <summary>
+        /// A quest the player had started must come back with the same state and the same per-objective
+        /// flags. Before v3 nothing carried them, so a reload re-offered finished quests.
+        /// </summary>
+        [Test]
+        public void QuestSave_RoundTripsThroughTheDtos()
+        {
+            var manager = new PFE.Systems.Campaign.CampaignManager();
+
+            var saved = new List<QuestSaveEntry>
+            {
+                new QuestSaveEntry
+                {
+                    questId = "quest_a",
+                    state = 1,
+                    subs = new[]
+                    {
+                        new QuestSubSaveEntry { subId = "kill_3", state = 2, est = 1, gived = 3, invis = true },
+                        new QuestSubSaveEntry { subId = "talk", state = 0, est = 0, gived = 0, invis = false },
+                    }
+                },
+                new QuestSaveEntry { questId = "quest_done", state = 3, subs = Array.Empty<QuestSubSaveEntry>() },
+            };
+
+            manager.RestoreQuestSave(saved);
+            List<QuestSaveEntry> captured = manager.CaptureQuestSave();
+
+            Assert.AreEqual(2, captured.Count);
+
+            QuestSaveEntry questA = captured.Find(e => e.questId == "quest_a");
+            Assert.NotNull(questA, "quest_a did not survive the round trip");
+            Assert.AreEqual(1, questA.state);
+            Assert.AreEqual(2, questA.subs.Length);
+            Assert.AreEqual("kill_3", questA.subs[0].subId);
+            Assert.AreEqual(2, questA.subs[0].state);
+            Assert.AreEqual(3, questA.subs[0].gived);
+            Assert.IsTrue(questA.subs[0].invis, "a hidden sub-objective came back visible");
+
+            Assert.IsTrue(manager.TryGetQuestRuntime("quest_done", out PFE.Systems.Campaign.QuestRuntimeState done));
+            Assert.AreEqual(3, done.State);
+        }
+
+        /// <summary>
+        /// The control for the round trip: a quest that is live but absent from the file must not
+        /// survive the load. Without this the test above would pass for a restore that merely merged.
+        /// </summary>
+        [Test]
+        public void QuestSave_RestoreDropsAQuestTheFileDoesNotCarry()
+        {
+            var manager = new PFE.Systems.Campaign.CampaignManager();
+            manager.RestoreQuestSave(new List<QuestSaveEntry>
+            {
+                new QuestSaveEntry { questId = "stale", state = 1 }
+            });
+            Assert.IsTrue(manager.TryGetQuestRuntime("stale", out _), "fixture: the stale quest never landed");
+
+            manager.RestoreQuestSave(new List<QuestSaveEntry>
+            {
+                new QuestSaveEntry { questId = "fresh", state = 1 }
+            });
+
+            Assert.IsFalse(manager.TryGetQuestRuntime("stale", out _),
+                "a quest absent from the save survived the load");
+            Assert.IsTrue(manager.TryGetQuestRuntime("fresh", out _));
+        }
+
+        /// <summary>
+        /// A probation room lives in <see cref="LandMap"/>'s second store, keyed by prob id. The save used
+        /// to drop that store entirely — the main grid came back and every prob room's tiles, doors and
+        /// loot reset, which reads as a room that was never visited.
+        /// </summary>
+        [Test]
+        public void WorldSaveData_SpecialRooms_SurviveTheRoundTrip()
+        {
+            var sourceMap = new LandMap();
+            sourceMap.Initialize(new Vector3Int(0, 0, 0), new Vector3Int(5, 5, 2));
+
+            var probRoom = new RoomInstance
+            {
+                id = "prob_room_1",
+                templateId = "template_prob",
+                landPosition = new Vector3Int(1, 1, 1)
+            };
+            probRoom.InitializeTiles();
+            probRoom.tiles[3, 3].physicsType = TilePhysicsType.Wall;
+            sourceMap.AddSpecialRoom("prob_door_a", probRoom, probRoom.landPosition);
+
+            WorldSaveData saveData = WorldSaveData.CreateFromMap(sourceMap, new PlayerStateSnapshot());
+
+            Assert.NotNull(saveData.specialRooms);
+            Assert.AreEqual(1, saveData.specialRooms.Length, "the prob room never reached the save file");
+            Assert.AreEqual("prob_door_a", saveData.specialRooms[0].probId);
+
+            var newMap = new LandMap();
+            newMap.Initialize(new Vector3Int(0, 0, 0), new Vector3Int(5, 5, 2));
+            saveData.RestoreToMap(newMap);
+
+            RoomInstance restored = newMap.GetSpecialRoom("prob_door_a", new Vector3Int(1, 1, 1));
+            Assert.NotNull(restored, "the prob room did not come back into the special-room store");
+            Assert.AreEqual("prob_room_1", restored.id);
+            Assert.AreEqual(TilePhysicsType.Wall, restored.tiles[3, 3].physicsType,
+                "the prob room came back empty — its tiles were not restored");
+        }
+
+        /// <summary>
+        /// A trader's shelf must reach the save file with its rows and its stock counts. The registry
+        /// keys shelves by id, which JsonUtility cannot carry, so the file holds a flat list — this is
+        /// that mapping, both directions.
+        ///
+        /// <para>It runs over the payload rather than over a live <c>VendorRuntime</c> because
+        /// <c>VendorDefinition</c> is a <c>ScriptableObject</c>, and constructing one is an ECall that the
+        /// offline wall cannot make. The mapping is what loses rows when it is wrong.</para>
+        /// </summary>
+        [Test]
+        public void VendorSave_FlatteningKeepsEveryShelfAndItsRows()
+        {
+            var payload = new Dictionary<string, List<PFE.Systems.Trade.VendorStockSave>>
+            {
+                ["trader_a"] = new List<PFE.Systems.Trade.VendorStockSave>
+                {
+                    new PFE.Systems.Trade.VendorStockSave { id = "pistol_10mm", tip = "weapon", kol = 4 },
+                    new PFE.Systems.Trade.VendorStockSave { id = "stimpak", tip = "med", kol = 7 },
+                },
+                ["trader_b"] = new List<PFE.Systems.Trade.VendorStockSave>(),
+            };
+
+            List<VendorSaveEntry> entries = VendorSaveTable.Flatten(payload);
+
+            Assert.AreEqual(2, entries.Count, "a shelf was dropped on the way into the save");
+            VendorSaveEntry traderA = entries.Find(e => e.vendorId == "trader_a");
+            Assert.NotNull(traderA);
+            Assert.AreEqual(2, traderA.rows.Length);
+            Assert.AreEqual("pistol_10mm", traderA.rows[0].id);
+            Assert.AreEqual(4, traderA.rows[0].kol, "the stock count did not survive the flattening");
+
+            Dictionary<string, List<PFE.Systems.Trade.VendorStockSave>> rebuilt =
+                VendorSaveTable.Unflatten(entries);
+
+            Assert.AreEqual(2, rebuilt.Count);
+            Assert.AreEqual(2, rebuilt["trader_a"].Count);
+            Assert.AreEqual(7, rebuilt["trader_a"][1].kol);
+            Assert.AreEqual(0, rebuilt["trader_b"].Count, "an empty shelf must come back empty, not absent");
         }
 
         /// <summary>
@@ -382,6 +557,98 @@ namespace PFE.Tests.Editor.Map.Serialization
 
             var chain = new SaveMigrationChain();
             Assert.Throws<InvalidOperationException>(() => chain.Migrate(futureSave));
+        }
+    }
+
+    /// <summary>
+    /// The save path's wiring lints.
+    ///
+    /// <para><b>Why this is a lint and not a test.</b> Everything in the fixture above executes the DTO
+    /// transforms, and every one of them can pass while <c>SaveManager</c> never calls them — which is the
+    /// exact defect this format version fixes: <c>worldSeed</c>, <c>playTime</c> and <c>isRandomWorld</c>
+    /// were declared on the save, carried through the serializer, and written by nobody, so the round trip
+    /// "worked" and the data was still lost. <c>SaveManager</c> is a <c>MonoBehaviour</c> and cannot run
+    /// in this harness, so source text is the only place the call itself is visible.</para>
+    /// </summary>
+    [TestFixture]
+    public class SavePersistenceWiringLintTests
+    {
+        private const string SaveManagerPath = "Systems/Map/Serialization/SaveManager.cs";
+        private const string GameManagerPath = "Core/GameManager.cs";
+
+        private static string Read(string path) => SourceLint.ReadStripped(path);
+
+        private static void AssertContains(string source, string needle, string why)
+        {
+            Assert.That(source, Does.Contain(needle), why);
+        }
+
+        /// <summary>
+        /// The control. A lint that cannot report a missing call is not a guard, and the stripper is the
+        /// part that fails silently: it removes comments, and every one of those comments names the very
+        /// calls asserted below.
+        /// </summary>
+        [Test]
+        public void Control_TheLintCanActuallyFail()
+        {
+            Assert.Throws<AssertionException>(
+                () => AssertContains(Read(SaveManagerPath), "campaign.CaptureNothingSave()", "control"),
+                "A lint that cannot report a missing call is not a guard.");
+        }
+
+        [Test]
+        public void Capture_WritesTheQuestAndVendorBlocks()
+        {
+            string source = Read(SaveManagerPath);
+
+            AssertContains(source, "saveData.quests = campaign.CaptureQuestSave();",
+                "a save no longer records the quest table, so a reload re-offers finished quests.");
+            AssertContains(source, "saveData.vendors = campaign.CaptureVendorSave();",
+                "a save no longer records the shelves, so every trader restocks on load.");
+        }
+
+        [Test]
+        public void Restore_AppliesTheLandMissionQuestsAndVendors()
+        {
+            string source = Read(SaveManagerPath);
+
+            AssertContains(source,
+                "campaign.RestoreLandAndMission(saveData.campaignLandId, saveData.campaignMissionId);",
+                "a load no longer puts the saved land and mission back.");
+            AssertContains(source, "campaign.RestoreQuestSave(saveData.quests);",
+                "a load no longer puts the quest table back.");
+            AssertContains(source, "campaign.RestoreVendorSave(saveData.vendors);",
+                "a load no longer puts the shelves back.");
+        }
+
+        /// <summary>
+        /// The world metadata must be stamped, and the campaign must be captured <b>first</b>:
+        /// <c>isRandomWorld</c> is decided by whether a land id came back with it.
+        /// </summary>
+        [Test]
+        public void WorldMetadata_IsStampedAfterTheCampaignBlock()
+        {
+            string source = Read(SaveManagerPath);
+
+            AssertContains(source, "saveData.worldSeed = _worldSeed.Value.ToString(",
+                "the run's generation root is no longer written to the save.");
+            AssertContains(source, "saveData.playTime = _playTimeBaseSeconds + (int)_sessionPlayTimeSeconds;",
+                "play time is no longer written to the save.");
+
+            int campaign = source.IndexOf("CaptureCampaignState(saveData);", StringComparison.Ordinal);
+            int metadata = source.IndexOf("CaptureWorldMetadata(saveData);", StringComparison.Ordinal);
+            Assert.That(campaign, Is.GreaterThanOrEqualTo(0), "the campaign block is no longer captured.");
+            Assert.That(metadata, Is.GreaterThanOrEqualTo(0), "the world metadata is no longer captured.");
+            Assert.That(campaign, Is.LessThan(metadata),
+                "isRandomWorld reads campaignLandId, so the campaign block must be captured first.");
+        }
+
+        [Test]
+        public void GameManager_HandsTheSeedToTheSavePath()
+        {
+            AssertContains(Read(GameManagerPath),
+                "SaveManager.Instance.SetWorldContext(worldSeed, worldBuiltAtRandom);",
+                "nothing wires the seed into the save path, so worldSeed stays empty in every file.");
         }
     }
 }

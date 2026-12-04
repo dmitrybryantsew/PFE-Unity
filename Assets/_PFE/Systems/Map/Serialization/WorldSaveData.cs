@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using PFE.Data;
+using PFE.Systems.Trade;
 using UnityEngine;
 
 namespace PFE.Systems.Map.Serialization
@@ -93,6 +94,18 @@ namespace PFE.Systems.Map.Serialization
         public string campaignLandId;
         public string campaignMissionId;
 
+        /// <summary>
+        /// Quest runtime states — added in format v3. Before it a reload forgot every quest, so an
+        /// objective the player had finished came back active and a finished quest could be re-offered.
+        /// </summary>
+        public List<QuestSaveEntry> quests;
+
+        /// <summary>
+        /// Vendor stock — added in format v3. Before it every trader restocked from scratch on load, so
+        /// anything bought came back and anything sold vanished.
+        /// </summary>
+        public List<VendorSaveEntry> vendors;
+
         // The current checkpoint — AS3 pers.currentCP / currentCPCode. A flat set of fields rather than the
         // CampaignManager.CheckpointRecord struct so an older save without it reads back as "no checkpoint"
         // rather than as a struct of zeros that would look like a real checkpoint at (0,0,0).
@@ -132,9 +145,11 @@ namespace PFE.Systems.Map.Serialization
                 currentRoomY = landMap.GetCurrentPosition().y,
                 currentRoomZ = landMap.GetCurrentPosition().z,
                 player = playerState,
-                isRandomWorld = true,  // TODO: Get from world builder
-                worldSeed = "",  // TODO: Get from world builder
-                playTime = 0,  // TODO: Track play time
+
+                // worldSeed / isRandomWorld / playTime are world metadata rather than map content, and
+                // this static cannot see the seed service or the clock. SaveManager stamps them in
+                // CaptureWorldMetadata on the way out. They used to be literals here ("" / true / 0),
+                // which is why a reload always reported a fresh world.
 
                 // AS3 Game.as:99 — `_loc1_.dif = this.globalDif`. Stamped here rather than at the call
                 // site so every writer (named slot, quick save, checkpoint autosave) carries it.
@@ -158,7 +173,18 @@ namespace PFE.Systems.Map.Serialization
             }
             saveData.rooms = allRooms.ToArray();
 
-            // TODO: Serialize special rooms when LandMap supports accessing them
+            // Special (prob) rooms live in their own store, keyed by prob id, and used to be dropped
+            // here — a probation room's tiles, loot and opened state reset on every reload while the
+            // main grid came back. The store is two dictionaries deep, so it is flattened to one entry
+            // per room; the position travels inside the room snapshot.
+            var specialEntries = new List<SpecialRoomEntry>();
+            landMap.ForEachSpecialRoom((probId, position, room) =>
+            {
+                RoomStateSnapshot snapshot = RoomStateSnapshot.CreateFromRoom(room);
+                if (snapshot == null) return;
+                specialEntries.Add(new SpecialRoomEntry { probId = probId, room = snapshot });
+            });
+            saveData.specialRooms = specialEntries.ToArray();
 
             return saveData;
         }
@@ -211,7 +237,27 @@ namespace PFE.Systems.Map.Serialization
             Vector3Int currentPos = new Vector3Int(currentRoomX, currentRoomY, currentRoomZ);
             landMap.SwitchRoom(currentPos);
 
-            // TODO: Restore special rooms
+            // Special rooms come back into their own store rather than the main grid: a prob room
+            // shares a coordinate with the cell the door was in, and adding it as a normal room would
+            // make the incumbent win and drop it (see LandMap.AddRoom).
+            if (specialRooms != null)
+            {
+                foreach (SpecialRoomEntry entry in specialRooms)
+                {
+                    if (entry == null || entry.room == null || string.IsNullOrEmpty(entry.probId)) continue;
+
+                    Vector3Int position = entry.room.landPosition;
+                    var room = new RoomInstance
+                    {
+                        id = entry.room.roomId,
+                        templateId = entry.room.templateId,
+                        landPosition = position
+                    };
+                    room.InitializeTiles();
+                    landMap.AddSpecialRoom(entry.probId, room, position);
+                    entry.room.RestoreToRoom(room);
+                }
+            }
         }
 
         /// <summary>
@@ -319,6 +365,86 @@ namespace PFE.Systems.Map.Serialization
         public Vector3Int GetRoomPosition()
         {
             return new Vector3Int(roomX, roomY, roomZ);
+        }
+    }
+
+    /// <summary>One quest's runtime state, as saved. Added in format v3.</summary>
+    [Serializable]
+    public class QuestSaveEntry
+    {
+        public string questId;
+        public int state;
+        public QuestSubSaveEntry[] subs;
+    }
+
+    /// <summary>One sub-objective of a saved quest. Added in format v3.</summary>
+    [Serializable]
+    public class QuestSubSaveEntry
+    {
+        public string subId;
+        public int state;
+        public int est;
+        public int gived;
+        public bool invis;
+    }
+
+    /// <summary>
+    /// One vendor's stock rows, as saved. The registry keys vendors by id, which JsonUtility cannot
+    /// serialise, so the map is flattened to a list of these.
+    /// </summary>
+    [Serializable]
+    public class VendorSaveEntry
+    {
+        public string vendorId;
+        public VendorStockSave[] rows;
+    }
+
+    /// <summary>
+    /// The vendor block's mapping: <see cref="PFE.Systems.Trade.VendorRegistry"/> keys its shelves by id,
+    /// which JsonUtility cannot carry, so the file holds a flat list instead.
+    ///
+    /// <para><b>Why it lives here and not in <c>CampaignManager</c>.</b> The same reason
+    /// <c>TriggerTableCodec</c> does: a shelf cannot be built offline — <c>VendorDefinition</c> is a
+    /// <c>ScriptableObject</c> — so a transform buried in the manager would never be exercised by a test,
+    /// and the flattening is exactly the part that silently loses rows.</para>
+    /// </summary>
+    public static class VendorSaveTable
+    {
+        /// <summary>Flatten the registry's payload into the file's list form.</summary>
+        public static List<VendorSaveEntry> Flatten(Dictionary<string, List<VendorStockSave>> payload)
+        {
+            var entries = new List<VendorSaveEntry>();
+            if (payload == null) return entries;
+
+            foreach (KeyValuePair<string, List<VendorStockSave>> pair in payload)
+            {
+                entries.Add(new VendorSaveEntry
+                {
+                    vendorId = pair.Key,
+                    rows = pair.Value != null ? pair.Value.ToArray() : Array.Empty<VendorStockSave>(),
+                });
+            }
+
+            return entries;
+        }
+
+        /// <summary>Rebuild the registry's payload from the file's list form.</summary>
+        public static Dictionary<string, List<VendorStockSave>> Unflatten(List<VendorSaveEntry> entries)
+        {
+            var payload = new Dictionary<string, List<VendorStockSave>>(StringComparer.Ordinal);
+            if (entries == null) return payload;
+
+            for (int i = 0; i < entries.Count; i++)
+            {
+                VendorSaveEntry entry = entries[i];
+                if (entry == null || string.IsNullOrEmpty(entry.vendorId)) continue;
+
+                payload[entry.vendorId] = entry.rows != null
+                    ? new List<VendorStockSave>(entry.rows)
+                    : new List<VendorStockSave>();
+            }
+
+            return payload;
         }
     }
 }
