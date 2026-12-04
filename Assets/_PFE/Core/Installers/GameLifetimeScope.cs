@@ -79,6 +79,12 @@ public class GameLifetimeScope : LifetimeScope
         builder.RegisterMessageBroker<MagicWeaponMessage>(pipe);
         builder.RegisterMessageBroker<GrenadeMessage>(pipe);
         builder.RegisterMessageBroker<SpellHotkeyMessage>(pipe);
+        // Punch (the unarmed attack, bound to the same key as AttackMessage). Missing exactly like
+        // HealMessage below was: InputReader publishes it, LocalPlayerInputSampler and PlayerController
+        // subscribe it, and no broker existed — so the whole unarmed path was dead with no error. The
+        // completeness test (MessagePipeBrokerCompletenessTests) is what found it; that fixture now
+        // fails on any message type that is used without a registration.
+        builder.RegisterMessageBroker<PunchMessage>(pipe);
         // Combat messages
         builder.RegisterMessageBroker<DamageDealtMessage>(pipe);
         builder.RegisterMessageBroker<DamageTakenMessage>(pipe);
