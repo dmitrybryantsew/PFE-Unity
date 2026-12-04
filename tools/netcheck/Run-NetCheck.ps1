@@ -26,7 +26,8 @@
 #
 # EXAMPLES
 #   powershell -File tools/netcheck/Run-NetCheck.ps1
-#   powershell -File tools/netcheck/Run-NetCheck.ps1 -RoomX 11 -RoomY 7 -Port 7780 -Frames 1500
+#   powershell -File tools/netcheck/Run-NetCheck.ps1 -RoomX 11 -RoomY 7 -Port 7780
+#   powershell -File tools/netcheck/Run-NetCheck.ps1 -EnemySeconds 60 -ClientTotalSeconds 240
 #   powershell -File tools/netcheck/Run-NetCheck.ps1 -SkipSelfTest          # debugging the checker
 #   powershell -File tools/netcheck/Run-NetCheck.ps1 -KeepLogs -Verbose      # read the player logs
 
@@ -36,13 +37,23 @@ param(
     [int]$Port = 7770,
     [int]$RoomX = -99999,
     [int]$RoomY = -99999,
-    [int]$Frames = 3600,
-    [int]$ConnectTimeout = 900,
-    [int]$BaselineTimeout = 600,
-    [int]$EnemyTimeout = 900,
-    [int]$Hold = 120,
+    # 0 = derive from the seconds budget below. Kept because the scenario's CSV arrays and the
+    # forensics recorder are still frame-indexed; the phase gates are not.
+    [int]$Frames = 0,
+    # Phase timeouts, in WALL-CLOCK SECONDS. These used to be frame counts, which was meaningless:
+    # a Development player is not a UNITY_SERVER build, so the server-side frame-rate clamp is
+    # compiled out and the same "600 frames" was 1.2s on a fast host and 20s on a slow one.
+    [int]$ConnectSeconds = 20,
+    [int]$BaselineSeconds = 25,
+    [int]$EnemySeconds = 30,
+    [int]$HoldSeconds = 3,
+    # Run-level caps. The host's must outlive the client's, because the host stays up until its
+    # peer leaves (a host that quits first tears the session down under a running client).
+    [int]$ClientTotalSeconds = 150,
+    [int]$HostTotalSeconds = 200,
     [int]$ClientDelaySeconds = 5,
-    [int]$TimeoutSeconds = 300,
+    # 0 = derive from the budgets above.
+    [int]$TimeoutSeconds = 0,
     [switch]$SkipSelfTest,
     [switch]$SkipStaleCheck,
     [switch]$KeepOpen,
@@ -150,19 +161,44 @@ if (-not $SkipSelfTest) {
     Write-Host "`n== Checker self-test SKIPPED (-SkipSelfTest)" -ForegroundColor Yellow
 }
 
-# ── 2b. Frame budget ────────────────────────────────────────────────────────────────────────
-# The scenario stops at its frame cap whether or not the phases have satisfied their gates, so a cap
-# smaller than the sum of the phase timeouts turns every stall into "ended mid-phase" instead of the
-# named failure that says which gate never held. The room phase spends the enemy timeout, hence 2x.
-$needed = $ConnectTimeout + $BaselineTimeout + (2 * $EnemyTimeout) + $Hold
-if ($Frames -lt $needed) {
-    Fail ("-Frames $Frames is smaller than the phase budget ($needed frames).`n`n" +
-          "   connect $ConnectTimeout + baseline $BaselineTimeout + room $EnemyTimeout + " +
-          "enemies $EnemyTimeout + hold $Hold`n" +
-          "   The run would end mid-phase and report the phase it was in rather than the gate that " +
-          "failed. Raise -Frames, or lower the timeouts.")
+# ── 2b. Time budget ────────────────────────────────────────────────────────────────────────
+# The scenario stops at its run-level cap whether or not the phases have satisfied their gates, so a
+# cap smaller than the sum of the phase timeouts turns every stall into "ended mid-phase" instead of
+# the named failure that says which gate never held. The room phase spends the enemy timeout (it has
+# no budget of its own), hence 2x.
+$phaseBudget = $ConnectSeconds + $BaselineSeconds + (2 * $EnemySeconds) + $HoldSeconds
+if ($ClientTotalSeconds -lt $phaseBudget) {
+    Fail ("-ClientTotalSeconds $ClientTotalSeconds is smaller than the phase budget ($phaseBudget s).`n`n" +
+          "   connect $ConnectSeconds + baseline $BaselineSeconds + room $EnemySeconds + " +
+          "enemies $EnemySeconds + hold $HoldSeconds`n" +
+          "   The client would end mid-phase and report the phase it was in rather than the gate " +
+          "that failed. Raise -ClientTotalSeconds, or lower the phase timeouts.")
 }
-Note "frames  : $Frames (phase budget $needed)"
+# The host's budget must outlive the client's ENTIRE run, not merely the sum of the phase timeouts:
+# the client may legitimately spend all of its own budget, and it starts ClientDelaySeconds late. A
+# host that expires first tears the session down under a client that is still running, and that
+# client then fails for a reason that has nothing to do with replication.
+$hostNeeded = $ClientDelaySeconds + $ClientTotalSeconds
+if ($HostTotalSeconds -lt $hostNeeded) {
+    Fail ("-HostTotalSeconds $HostTotalSeconds is smaller than what the host has to outlive ($hostNeeded s).`n`n" +
+          "   client delay $ClientDelaySeconds + client budget $ClientTotalSeconds`n" +
+          "   The host stays up until its peer leaves, so it must outlast the client's whole run. " +
+          "A host that gives up first kills the session under a client that is still running.")
+}
+Note "budget  : phases $phaseBudget s, client $ClientTotalSeconds s, host $HostTotalSeconds s"
+
+if ($Frames -le 0) {
+    # 60 is the harness frame cap (PfeNetCheck.HarnessFrameRate); the headroom covers a machine that
+    # runs below it, where the same wall-clock budget takes fewer frames.
+    $Frames = ($HostTotalSeconds * 60) + 900
+}
+if ($TimeoutSeconds -le 0) {
+    # Enough for the client to be launched, run its whole budget, and be reaped - plus a margin for
+    # process teardown and the dump flush.
+    $TimeoutSeconds = $ClientDelaySeconds + $HostTotalSeconds + 30
+}
+Note "frames  : $Frames (CSV arrays + forensics recorder)"
+Note "reap    : $TimeoutSeconds s"
 
 # ── 3. Run directory ─────────────────────────────────────────────────────────────────────────
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
@@ -189,10 +225,10 @@ $common = @(
     '-pfe-autostart',
     '-pfe-scenario', 'netcheck',
     '-pfe-scenario-frames', "$Frames",
-    '-pfe-scenario-net-connect-timeout', "$ConnectTimeout",
-    '-pfe-scenario-net-baseline-timeout', "$BaselineTimeout",
-    '-pfe-scenario-net-enemy-timeout', "$EnemyTimeout",
-    '-pfe-scenario-net-hold', "$Hold"
+    '-pfe-scenario-net-connect-seconds', "$ConnectSeconds",
+    '-pfe-scenario-net-baseline-seconds', "$BaselineSeconds",
+    '-pfe-scenario-net-enemy-seconds', "$EnemySeconds",
+    '-pfe-scenario-net-hold-seconds', "$HoldSeconds"
 )
 if ($RoomX -ne -99999 -and $RoomY -ne -99999) {
     $common += @('-pfe-scenario-net-room-x', "$RoomX", '-pfe-scenario-net-room-y', "$RoomY")
@@ -212,6 +248,9 @@ function Quote([string]$item) {
 $hostArgs = $common + @(
     '-logFile', (Quote $hostLog),
     '-pfe-net-host', '-pfe-net-port', "$Port",
+    # The host's own run-level cap. It is deliberately larger than the client's: the host does not
+    # leave the hold phase while a peer is bound, so its budget has to cover the client's whole run.
+    '-pfe-scenario-net-total-seconds', "$HostTotalSeconds",
     # The scenario's CSV and summary go to THIS side's directory. Without this they land in the
     # player's persistentDataPath, which is one folder shared by both processes - the harness would
     # find neither file, and the two sides would overwrite each other's summary.
@@ -225,6 +264,7 @@ $hostArgs = $common + @(
 $clientArgs = $common + @(
     '-logFile', (Quote $clientLog),
     '-pfe-net-client', '-pfe-net-address', '127.0.0.1', '-pfe-net-port', "$Port",
+    '-pfe-scenario-net-total-seconds', "$ClientTotalSeconds",
     '-pfe-scenario-dir', (Quote $clientDir),
     '-pfe-scenario-tag', 'client',
     '-pfe-net-forensics', 'client',

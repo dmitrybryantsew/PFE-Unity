@@ -63,6 +63,16 @@ namespace PFE.Core.Profiling
         // Below this the run is more likely a mis-typed port than a short test.
         const int MinFrames = 30;
 
+        /// <summary>
+        /// The frame rate a harness run is pinned to.
+        ///
+        /// <para>Fast enough that the per-frame work is negligible, slow enough that a frame is a
+        /// predictable slice of wall time. The phase timeouts are expressed in seconds and do not
+        /// depend on this, but the CSV row count and the frame budget do, and an uncapped headless
+        /// player produces a 30k-row CSV for a 20-second run.</para>
+        /// </summary>
+        public const int HarnessFrameRate = 60;
+
         // ── State ───────────────────────────────────────────────────────────────────
 
         string _tag;
@@ -88,6 +98,18 @@ namespace PFE.Core.Profiling
         /// dump independent of that ordering.</para>
         /// </summary>
         readonly List<string> _rowCache = new List<string>();
+
+        /// <summary>
+        /// The highest publisher count ever seen.
+        ///
+        /// <para><b>Why a peak and not the live value.</b> <c>Release()</c> resets
+        /// <c>PublisherCount</c> to 0, and the scenario quits long before this component's frame
+        /// budget, so the dump that actually lands is the <c>OnDestroy</c> one. Reading the live
+        /// static there wrote <c>panel_publishers = 0</c> on every healthy run, and the checker
+        /// reads that as "the session never initialised". The peak is the only value that survives
+        /// teardown.</para>
+        /// </summary>
+        int _peakPublishers;
 
         static PfeNetCheck _instance;
 
@@ -124,6 +146,8 @@ namespace PFE.Core.Profiling
             AudioListener.volume = 0f;
             AudioListener.pause = true;
 
+            EnforceFrameRate();
+
             SceneManager.sceneLoaded += OnSceneLoaded;
 
             // Armed here rather than in Start: a component added from AfterSceneLoad has its Awake and
@@ -133,6 +157,29 @@ namespace PFE.Core.Profiling
 
             Debug.Log($"[NetCheck] armed tag={_tag} dir={_dir} dumpFrame={_dumpFrame} " +
                       $"quit={_quitAfterDump} batchmode={Application.isBatchMode}");
+        }
+
+        /// <summary>
+        /// Pin the frame rate so that a frame count is a duration.
+        /// <para>This has to be re-asserted every frame, not once at boot. <c>NetworkManager</c> writes
+        /// <c>Application.targetFrameRate</c> from its own <c>FrameRate</c> field every time a
+        /// connection state changes (<c>UpdateFramerate</c>), and that field defaults to
+        /// <c>MAXIMUM_FRAMERATE</c> (500); the <c>UNITY_SERVER &amp;&amp; !UNITY_EDITOR</c> clamp that
+        /// would lower it is compiled out of a Development player. So a pin applied at
+        /// <c>AfterSceneLoad</c> survives right up until the session connects and then silently
+        /// reverts, which is exactly when the frame budgets start mattering: at 500 FPS the 12,900
+        /// frame dump budget is 25 seconds, not the 215 it was sized for.</para>
+        /// <para>A comparison guard rather than a plain assignment, because this runs once a frame and
+        /// the setter is not free. Only called from harness paths, so a normal play session is never
+        /// affected.</para>
+        /// </summary>
+        public static void EnforceFrameRate()
+        {
+            if (QualitySettings.vSyncCount != 0) QualitySettings.vSyncCount = 0;
+            if (Application.targetFrameRate != HarnessFrameRate)
+            {
+                Application.targetFrameRate = HarnessFrameRate;
+            }
         }
 
         void Arm()
@@ -154,19 +201,23 @@ namespace PFE.Core.Profiling
 
         void OnDestroy()
         {
-            if (_instance == this) _instance = null;
             SceneManager.sceneLoaded -= OnSceneLoaded;
 
-            // A final dump on the way out, and only when the budget dump did not already happen. It
-            // covers the run that was killed early: what the recorder held at that moment is exactly
-            // what a post-mortem wants, and an unflushed recorder leaves nothing behind at all.
+            // The final dump runs while _instance is still set: RoleLine() reads the row cache through
+            // it, so nulling first made the forensics header of a destroy-time dump say "no net session
+            // in this process" even though the session had published rows a frame earlier.
             if (_armed && !_dumpedAtBudget) Dump("destroy");
+
+            if (_instance == this) _instance = null;
         }
 
         // ── Per-frame ────────────────────────────────────────────────────────────────
 
         void Update()
         {
+            // Re-pinned every frame: FishNet overwrites it on connect. See EnforceFrameRate.
+            EnforceFrameRate();
+
             _frame++;
 
             // Every frame, so the cache is already warm if teardown happens without a budget dump.
@@ -184,6 +235,9 @@ namespace PFE.Core.Profiling
         /// <summary>Copy the live rows into the cache, but only when there are some to copy.</summary>
         void RefreshRows()
         {
+            int publishers = NetReplicationDebugPanel.PublisherCount;
+            if (publishers > _peakPublishers) _peakPublishers = publishers;
+
             IReadOnlyList<string> live = NetReplicationDebugPanel.Lines;
             if (live.Count == 0) return;
 
@@ -320,9 +374,10 @@ namespace PFE.Core.Profiling
             text.AppendLine("build = " + BuildStamp());
 
             // The panel's own readiness, so "no session in this process" is distinguishable from "a
-            // session that published nothing".
-            text.AppendLine("panel_lines = " + I(NetReplicationDebugPanel.LineCount));
-            text.AppendLine("panel_publishers = " + I(NetReplicationDebugPanel.PublisherCount));
+            // session that published nothing". Both come from the cache/peak rather than the live
+            // statics: Release() zeroes those during teardown, and this dump usually IS the teardown.
+            text.AppendLine("panel_lines = " + I(Rows().Count));
+            text.AppendLine("panel_publishers = " + I(_peakPublishers));
 
             // The session's readbacks, flattened. A row that has not been published yet contributes
             // nothing — the checker treats the missing key as a precondition failure, which is the

@@ -555,23 +555,305 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
-        public void Orchestrator_RejectsAFrameBudgetSmallerThanThePhaseSum()
+        public void Orchestrator_RejectsATimeBudgetSmallerThanThePhaseSum()
         {
-            // The scenario stops at its frame cap whether or not the gates held, so a cap below the
-            // sum of the timeouts converts every stall into "ended mid-phase" and throws away the
-            // named failure. The defaults were 1200 against a 2520-frame budget.
+            // The scenario stops at its run-level cap whether or not the gates held, so a cap below
+            // the sum of the phase timeouts converts every stall into "ended mid-phase" and throws
+            // away the named failure. This used to be a FRAME budget; frames stopped meaning seconds
+            // the moment the host turned out to run at ~500 FPS.
             string script = ReadTool("Run-NetCheck.ps1");
 
-            Assert.That(script, Does.Contain("$needed"),
-                "The orchestrator must compute the phase budget.");
-            Assert.That(script, Does.Contain("$Frames -lt $needed"),
-                "and refuse a frame cap below it.");
+            Assert.That(script, Does.Contain("$phaseBudget"),
+                "The orchestrator must compute the phase budget in seconds.");
+            Assert.That(script, Does.Contain("if ($ClientTotalSeconds -lt $phaseBudget)"),
+                "and refuse a client cap below it.");
+            Assert.That(script, Does.Contain("$HostTotalSeconds -lt $hostNeeded"),
+                "and refuse a host cap that does not outlive the client.");
 
-            Match frames = Regex.Match(script, @"\[int\]\$Frames\s*=\s*(\d+)");
-            Assert.IsTrue(frames.Success, "No default -Frames.");
-            int value = int.Parse(frames.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
-            Assert.GreaterOrEqual(value, 2520,
-                "The default frame cap must exceed the default phase budget (900+600+900+900+120).");
+            // The host starts earlier and finishes later than the client by construction, so a host
+            // budget equal to the client's is already too small: the client boots after the delay
+            // and the host then waits for it to leave. The requirement is the client's WHOLE budget
+            // plus the launch delay, not merely the sum of the phase timeouts - the client may
+            // legitimately spend all of it.
+            Assert.That(script, Does.Contain("$hostNeeded = $ClientDelaySeconds + $ClientTotalSeconds"),
+                "The host budget has to be derived from the client's whole run plus its launch delay.");
+
+            // The frame-counted knobs are gone. A stray `-pfe-scenario-net-connect-timeout` would be
+            // silently ignored by the scenario, which reads seconds, and the run would use defaults.
+            AssertAbsent(script, "-pfe-scenario-net-connect-timeout",
+                "The scenario reads seconds; a frame timeout argument is silently ignored.");
+            AssertAbsent(script, "-pfe-scenario-net-hold'",
+                "The hold is a duration, not a frame count.");
+            Assert.That(script, Does.Contain("-pfe-scenario-net-connect-seconds"),
+                "The seconds flag is the one the scenario actually parses.");
+            Assert.That(script, Does.Contain("-pfe-scenario-net-total-seconds"),
+                "Each side needs its own run-level cap: the host's is larger than the client's.");
+        }
+
+        // ── Frames are not a duration unless something caps the frame rate. ───────────────────────
+
+        [Test]
+        public void FrameRateIsCappedSoFrameCountsMeanSomething()
+        {
+            // FishNet's NetworkManager sets targetFrameRate from `FrameRate`, defaulting to
+            // MAXIMUM_FRAMERATE = 500, and the UNITY_SERVER clamp is compiled out of a Development
+            // player. So the host ran at ~500 FPS while the client booted for 5 seconds, and a
+            // "600 frame" baseline timeout was 1.2 seconds - the host gave up before the client
+            // existed. Nothing about that is visible in a phase count.
+            string check = Read(CheckRel);
+
+            Assert.That(check, Does.Contain("public const int HarnessFrameRate = 60"),
+                "The cap has to be a named constant, because the scenario derives its array budget " +
+                "from it - two copies of 60 would drift.");
+
+            // One implementation, because both halves of the harness need it and a second copy of the
+            // guard would drift from this one.
+            string enforce = SourceLint.StripCommentsAndStrings(
+                SourceLint.MethodBody(check, "public static void EnforceFrameRate()"));
+            Assert.That(enforce, Does.Contain("Application.targetFrameRate = HarnessFrameRate"),
+                "EnforceFrameRate must apply the cap.");
+            Assert.That(enforce, Does.Contain("if (Application.targetFrameRate != HarnessFrameRate)"),
+                "and the assignment has to be guarded by a comparison that can actually be true - a " +
+                "presence check alone is satisfied by an assignment behind `if (false)`.");
+            Assert.That(enforce, Does.Contain("QualitySettings.vSyncCount = 0"),
+                "vSync overrides targetFrameRate on a windowed player; leaving it on makes the cap " +
+                "advisory.");
+
+            string configure = SourceLint.StripCommentsAndStrings(
+                SourceLint.MethodBody(check, "void Configure(string[] args, string tag)"));
+            Assert.That(configure, Does.Contain("EnforceFrameRate();"),
+                "Configure must apply the cap before the session exists, so the rate is already " +
+                "bounded when the handshake starts.");
+
+            // The part a one-shot pin cannot do. NetworkManager.UpdateFramerate() writes
+            // Application.targetFrameRate from its own FrameRate field every time a connection state
+            // changes, so a cap applied at AfterSceneLoad is silently reverted to 500 on connect -
+            // and the frame budgets are only meaningful after that point.
+            string update = SourceLint.StripCommentsAndStrings(SourceLint.MethodBody(check, "void Update()"));
+            Assert.That(update, Does.Contain("EnforceFrameRate();"),
+                "PfeNetCheck must RE-ASSERT the cap every frame: FishNet overwrites it on connect, " +
+                "and the comment above the call is not the call.");
+
+            // The scenario's arrays are frame-indexed, so its size must be derived from the SECONDS
+            // budget at that same rate - otherwise a longer budget runs off the end of the CSV.
+            string scenario = Read(ScenarioRel);
+            Assert.That(scenario, Does.Contain("PfeNetCheck.HarnessFrameRate"),
+                "The scenario must size its per-frame arrays from the harness frame rate, not from " +
+                "an unrelated -frames argument that knows nothing about the time budget.");
+            Assert.That(scenario, Does.Contain("Mathf.CeilToInt(_netTotalSeconds * PfeNetCheck.HarnessFrameRate)"),
+                "The array budget has to be the seconds budget converted at the cap.");
+
+            // Both halves of the harness apply the cap. netcheck must not depend on the forensics
+            // flag for its timing to be meaningful: -pfe-net-forensics arms PfeNetCheck, and a run
+            // without it would otherwise be uncapped while its phase budget stayed in seconds.
+            string scenarioConfigure = SourceLint.StripCommentsAndStrings(
+                SourceLint.MethodBody(scenario, "void Configure(string[] args)"));
+            Assert.That(scenarioConfigure, Does.Contain("PfeNetCheck.EnforceFrameRate();"),
+                "The scenario must apply the same cap. Its phase budget is in seconds, so an " +
+                "uncapped rate makes the row count per phase unbounded and machine-dependent.");
+
+            // And re-assert it too: a client that is still booting when FishNet pins 500 keeps its
+            // own frame budget honest only if the scenario loop re-pins it as well.
+            string scenarioUpdate = SourceLint.StripCommentsAndStrings(
+                SourceLint.MethodBody(scenario, "void Update()"));
+            Assert.That(scenarioUpdate, Does.Contain("PfeNetCheck.EnforceFrameRate();"),
+                "The scenario's Update must re-assert the cap too, or its own _totalFrames stops " +
+                "meaning a duration the moment the session connects.");
+        }
+
+        [Test]
+        public void PhaseTimeoutsAreSecondsNotFrames()
+        {
+            string scenario = Read(ScenarioRel);
+            string advance = SourceLint.MethodBody(scenario, "void AdvanceNetCheck(NetReadbacks rb)");
+
+            Assert.That(advance, Does.Contain("UnityEngine.Time.unscaledTime - _netPhaseStartTime"),
+                "The phase budget must be measured on the wall clock. A frame delta is only a " +
+                "duration if something caps the frame rate, and nothing did.");
+            AssertAbsent(advance, "_frame - _netPhaseFrame",
+                "A frame delta as a timeout is what made the host give up after 1.2 seconds.");
+            AssertAbsent(scenario, "_netPhaseFrame",
+                "The frame stamp has to be gone entirely, not merely unused in one place.");
+            AssertAbsent(scenario, "_netConnectTimeout",
+                "A leftover frame timeout field is a second, silently wrong notion of the budget.");
+
+            // Every comparison in the machine must be against a seconds field.
+            foreach (string gate in new[]
+                     {
+                         "waited > _netConnectSeconds", "waited > _netBaselineSeconds",
+                         "waited > _netEnemySeconds", "waited >= _netHoldSeconds"
+                     })
+            {
+                Assert.That(advance, Does.Contain(gate),
+                    "Missing seconds gate: " + gate + ". A phase with no seconds gate is a phase " +
+                    "with no timeout, which reads as a hang rather than a failure.");
+            }
+
+            // Enter and Fail both reset the phase clock. A phase whose clock is never reset inherits
+            // the previous phase's elapsed time and times out immediately.
+            Assert.That(SourceLint.MethodBody(scenario, "void Enter(int phase)"),
+                Does.Contain("_netPhaseStartTime = UnityEngine.Time.unscaledTime"),
+                "Entering a phase must restart its clock.");
+            Assert.That(SourceLint.MethodBody(scenario, "void Fail(string step, string detail)"),
+                Does.Contain("_netPhaseStartTime = UnityEngine.Time.unscaledTime"),
+                "A recorded failure must also stamp the clock, so the verdict frame is not judged " +
+                "against the phase it replaced.");
+
+            // The run-level cap is what bounds a host waiting for a peer that never leaves.
+            string tick = SourceLint.MethodBody(scenario, "void NetCheckTick()");
+            Assert.That(tick, Does.Contain("elapsed > _netTotalSeconds"),
+                "A run-level wall-clock cap is the only bound on a host holding for its peer.");
+            Assert.That(tick, Does.Contain("Fail(\"budget\""),
+                "and it must be a named failure, so a hung run still says which phase it died in.");
+        }
+
+        [Test]
+        public void RoomGate_IsRoleAwareOnBothSides()
+        {
+            // `applied` counts transitions the HOST has admitted for a peer - Apply() returns
+            // immediately on a client - so a shared gate on it made every -RoomX/-RoomY run fail on
+            // the client while the host passed. The same asymmetry as the baseline gate.
+            string advance = SourceLint.MethodBody(Read(ScenarioRel), "void AdvanceNetCheck(NetReadbacks rb)");
+
+            Assert.That(advance, Does.Contain("bool roomMet = rb.IsHost"),
+                "The room gate must choose its condition by role, like the baseline and enemy gates.");
+            Assert.That(advance, Does.Contain("rb.RoomSent > _netRoomSentBefore"),
+                "The client's evidence is its own send: it never applies a transition.");
+            Assert.That(advance, Does.Contain("rb.RoomApplied > _netRoomBefore"),
+                "The host's evidence is the transition it applied for that peer.");
+
+            // Both baselines must be sampled BEFORE the request, or the gate compares a counter to
+            // itself and can never move.
+            Assert.That(advance, Does.Contain("_netRoomSentBefore = rb.RoomSent"),
+                "The send baseline has to be captured when the request goes out.");
+            Assert.That(advance, Does.Contain("_netRoomBefore = rb.RoomApplied"),
+                "The applied baseline has to be captured at the same moment.");
+
+            // And the client's counter must actually be read from the panel row that owns `sent=`.
+            // `wire sent=` publishes the same key on a different row.
+            string read = SourceLint.MethodBody(Read(ScenarioRel), "NetReadbacks ReadNetReadbacks()");
+            Assert.That(read, Does.Contain("rb.RoomSent = Pick(row, \"sent\", rb.RoomSent)"),
+                "The client's room gate is unsatisfiable unless `sent` is read from the roomTx row.");
+        }
+
+        [Test]
+        public void Host_DoesNotLeaveWhileAPeerIsBound()
+        {
+            // A host quits 120 frames after joining, which tears the session down under a client
+            // that is still running - the client then fails its own enemy phase for a reason that
+            // has nothing to do with replication.
+            string advance = SourceLint.MethodBody(Read(ScenarioRel), "void AdvanceNetCheck(NetReadbacks rb)");
+
+            Assert.That(advance, Does.Contain("bool peerGone = !rb.IsHost || rb.Peers <= 0"),
+                "The hold phase must wait for the peer on a host and not on a client - a client has " +
+                "no peers to wait for, and `Peers` is -1 there.");
+            Assert.That(advance, Does.Contain("if (waited >= _netHoldSeconds && peerGone)"),
+                "The hold must require BOTH the duration and the peer's departure; either alone " +
+                "either quits early or never quits.");
+            AssertAbsent(advance, "if (waited >= _netHoldSeconds) Enter(PhaseNetDone)",
+                "The duration alone is the bug: it is satisfied while the peer is still connected.");
+        }
+
+        // ── Panel rows publish colliding keys; the readback must be row-scoped. ───────────────────
+
+        [Test]
+        public void Readbacks_ScopeCollidingKeysToTheirOwnRow()
+        {
+            // `live=` is published three times (the projector's live view count, the body list, the
+            // projectile list) and `applied=`/`refused=` five. A last-wins scan recorded the
+            // projectile count - 0 in a run with no projectiles - and only hit roomTx's `applied`
+            // because of an ordering nobody agreed to keep.
+            string read = SourceLint.MethodBody(Read(ScenarioRel), "NetReadbacks ReadNetReadbacks()");
+
+            Assert.That(read, Does.Contain("row.StartsWith(\"projTick=\""),
+                "`live` must be read only from the projector row, which is the one that publishes the " +
+                "live unit-view count.");
+            Assert.That(read, Does.Contain("row.StartsWith(\"roomTx \""),
+                "`sent`/`applied`/`refused` must be read only from the roomTx row.");
+
+            // Counted, so that a SECOND unguarded read of the same key is a failure rather than an
+            // extra. Removing the guard leaves the count at one; adding a bare read takes it to two.
+            Assert.AreEqual(1, Regex.Matches(read, Regex.Escape("Pick(row, \"live\"")).Count,
+                "Exactly one `live` read, inside the projTick guard. A second one is a colliding " +
+                "read, and it is the last one that wins.");
+            Assert.AreEqual(1, Regex.Matches(read, Regex.Escape("Pick(row, \"applied\"")).Count,
+                "Exactly one `applied` read: the roomTx row's. `interacts applied=` and `units " +
+                "applied=` are different counters that happen to share the token.");
+            Assert.AreEqual(1, Regex.Matches(read, Regex.Escape("Pick(row, \"refused\"")).Count,
+                "Exactly one `refused` read, for the same reason.");
+            Assert.AreEqual(1, Regex.Matches(read, Regex.Escape("Pick(row, \"sent\"")).Count,
+                "`wire sent=` publishes the same token on another row.");
+
+            // The keys that appear on exactly one row must still be read unconditionally, or the
+            // readback goes blank the moment the row moves.
+            Assert.That(read, Does.Contain("rb.Ticks = Pick(row, \"ticks\", rb.Ticks)"),
+                "A unique key must not be row-gated: gating it makes the readback absent whenever " +
+                "the panel reorders its rows.");
+        }
+
+        [Test]
+        public void TeardownCounters_SurviveRelease()
+        {
+            // NetReplicationDebugPanel.Release() zeroes its statics when the session goes away, and
+            // the destroy dump runs AFTER that - so reading the live statics at dump time recorded
+            // panel_publishers = 0 on every run and the checker's check_armed failed on a harness that
+            // had armed perfectly. The counters have to be cached while the session is still alive.
+            string check = Read(CheckRel);
+            // Strings are KEPT here: the assertions below name panel keys that live inside literals,
+            // and the absence checks are still safe because a comment cannot satisfy Does.Contain.
+            string status = SourceLint.StripCommentsKeepStrings(
+                SourceLint.MethodBody(check, "string BuildStatus(string reason)"));
+
+            AssertAbsent(status, "NetReplicationDebugPanel.PublisherCount",
+                "The live publisher count is zero by the time the destroy dump runs.");
+            AssertAbsent(status, "NetReplicationDebugPanel.LineCount",
+                "Same for the live row count: Release() clears it before the dump.");
+            Assert.That(status, Does.Contain("panel_publishers = \" + I(_peakPublishers)"),
+                "The publisher count must come from the peak captured while the session was alive.");
+            Assert.That(status, Does.Contain("panel_lines = \" + I(Rows().Count)"),
+                "The row count must come from the cache, not from the released statics.");
+
+            string refresh = SourceLint.StripCommentsAndStrings(SourceLint.MethodBody(check, "void RefreshRows()"));
+            Assert.That(refresh, Does.Contain("if (publishers > _peakPublishers) _peakPublishers = publishers;"),
+                "The peak has to be captured in the pump, which is the only place the session is still " +
+                "publishing; a peak sampled at dump time is a peak of nothing.");
+
+            // RoleLine() resolves the row cache through _instance, so clearing it first makes a
+            // destroy-time dump write "no net session in this process" over a live session.
+            string destroy = SourceLint.StripCommentsKeepStrings(
+                SourceLint.MethodBody(check, "void OnDestroy()"));
+            int dump = destroy.IndexOf("Dump(\"destroy\")", System.StringComparison.Ordinal);
+            int cleared = destroy.IndexOf("_instance = null", System.StringComparison.Ordinal);
+            Assert.IsTrue(dump >= 0, "OnDestroy must still dump on the way out.");
+            Assert.IsTrue(cleared >= 0, "OnDestroy must still release the instance.");
+            Assert.Less(dump, cleared,
+                "The destroy dump must run BEFORE _instance is cleared: RoleLine() reads the row " +
+                "cache through it, so the other order reports an empty process.");
+        }
+
+        [Test]
+        public void RoomRequest_WaitsForTheBootDeclarationFirst()
+        {
+            // PublishLocalRoomTransition is id-change based, so every client sends exactly one
+            // declaration when its local room first resolves - which can be seconds after the room
+            // phase starts. Sampling the counter baseline before that declaration lands lets the boot
+            // room satisfy the gate and reports a room change that never happened.
+            string advance = SourceLint.MethodBody(Read(ScenarioRel), "void AdvanceNetCheck(NetReadbacks rb)");
+
+            Assert.That(advance, Does.Contain("bool bootSeen = rb.IsHost ? rb.RoomApplied >= 1 : rb.RoomSent >= 1"),
+                "The request must wait until each side has observed the peer's boot declaration, or " +
+                "the baseline is taken against a counter that is still about to move on its own.");
+
+            int boot = advance.IndexOf("bool bootSeen", System.StringComparison.Ordinal);
+            int baseline = advance.IndexOf("_netRoomBefore = rb.RoomApplied", System.StringComparison.Ordinal);
+            Assert.IsTrue(boot >= 0 && baseline >= 0, "Both the precondition and the baseline must exist.");
+            Assert.Less(boot, baseline,
+                "The baseline is sampled after the precondition, never before - otherwise waiting for " +
+                "the boot declaration is pointless because the counter has already been read.");
+
+            // A boot declaration that never arrives is a named failure, not a silent pass or a hang.
+            Assert.That(advance, Does.Contain("the peer's boot "),
+                "and never observing it must fail with a message that says so.");
         }
 
         [Test]

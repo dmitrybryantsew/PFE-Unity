@@ -86,15 +86,21 @@ namespace PFE.Core.Profiling
         // net harness report "passed" on the machine where the client was simply slow to join.
         const string NetRoomXArg = "-pfe-scenario-net-room-x";
         const string NetRoomYArg = "-pfe-scenario-net-room-y";
-        const string NetConnectTimeoutArg = "-pfe-scenario-net-connect-timeout";
-        const string NetBaselineTimeoutArg = "-pfe-scenario-net-baseline-timeout";
-        const string NetEnemyTimeoutArg = "-pfe-scenario-net-enemy-timeout";
-        const string NetHoldArg = "-pfe-scenario-net-hold";
+        const string NetConnectSecondsArg = "-pfe-scenario-net-connect-seconds";
+        const string NetBaselineSecondsArg = "-pfe-scenario-net-baseline-seconds";
+        const string NetEnemySecondsArg = "-pfe-scenario-net-enemy-seconds";
+        const string NetHoldSecondsArg = "-pfe-scenario-net-hold-seconds";
+        const string NetTotalSecondsArg = "-pfe-scenario-net-total-seconds";
 
-        const int DefaultNetConnectTimeout = 900;
-        const int DefaultNetBaselineTimeout = 600;
-        const int DefaultNetEnemyTimeout = 900;
-        const int DefaultNetHold = 120;
+        // WALL-CLOCK seconds, not frames. A frame is a fixed slice of time only if the frame rate is
+        // bounded, and in a headless Development player it is not - 600 frames is one second at
+        // 600 fps and ten at 60. "The client did not connect" is a duration, so every timeout here
+        // is one. PfeNetCheck pins the frame rate as well, but the gates no longer depend on it.
+        const float DefaultNetConnectSeconds = 20f;
+        const float DefaultNetBaselineSeconds = 25f;
+        const float DefaultNetEnemySeconds = 30f;
+        const float DefaultNetHoldSeconds = 3f;
+        const float DefaultNetTotalSeconds = 120f;
 
         // PhaseSentinel: the "run is alive but this phase never satisfied its precondition" row.
         // Deliberately not zero-based from the move phases: a netcheck CSV and a move CSV must be
@@ -158,16 +164,25 @@ namespace PFE.Core.Profiling
         // ── netcheck state ───────────────────────────────────────────────────────────
         bool _netCheck;
         int _netRoomX, _netRoomY;
-        int _netConnectTimeout, _netBaselineTimeout, _netEnemyTimeout, _netHoldFrames;
+        float _netConnectSeconds, _netBaselineSeconds, _netEnemySeconds, _netHoldSeconds;
+        float _netTotalSeconds;
+        // The clock the phase budget is measured on. Wall clock, NOT frames: a Development player is
+        // not a UNITY_SERVER build, so the server-side frame-rate clamp is compiled out and the frame
+        // rate is whatever the machine gives. Counting frames made every timeout depend on the host's
+        // FPS - at 500 FPS a "600 frame" baseline timeout is 1.2 seconds, which is shorter than the
+        // client's launch delay, so the host gave up before the client had even started.
+        float _netStartTime;            // unscaledTime at the first netcheck tick
+        float _netPhaseStartTime;       // unscaledTime when the current phase was entered
+        bool _netClockStarted;
         int _netPhase = PhaseNetWait;
-        int _netPhaseFrame;
         int _netConnectFrame = -1;      // first frame the transport reported joined
         int _netBaselineFrame = -1;     // first frame a snapshot had been applied
         int _netRoomFrame = -1;         // first frame the room transition had been applied
         int _netEnemiesFrame = -1;      // first frame a mirrored unit existed in the active room
         string _netFailReason;          // non-null once a precondition failed
         bool _roomRequested;
-        int _netRoomBefore;             // roomTx applied count before the request
+        int _netRoomBefore;             // host: roomTx applied count before the request
+        int _netRoomSentBefore;         // client: roomTx sent count before the request
 
         // Per-frame net columns. -1 means "the session has not published this yet", which the checker
         // distinguishes from 0 ("the session says zero").
@@ -263,6 +278,25 @@ namespace PFE.Core.Profiling
             return fallback;
         }
 
+        /// <summary>
+        /// A decimal argument. <c>InvariantCulture</c> for the same reason as <see cref="IntArg"/>: a
+        /// machine whose decimal separator is a comma would otherwise read "20.5" as 205, and the
+        /// timeout would silently become ten times longer.
+        /// </summary>
+        static float FloatArg(string[] args, string name, float fallback)
+        {
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (!string.Equals(args[i], name, System.StringComparison.OrdinalIgnoreCase)) continue;
+                if (float.TryParse(args[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture,
+                        out float value))
+                {
+                    return value;
+                }
+            }
+            return fallback;
+        }
+
         static string StringArg(string[] args, string name, string fallback)
         {
             for (int i = 0; i < args.Length - 1; i++)
@@ -294,10 +328,20 @@ namespace PFE.Core.Profiling
 
                 _netRoomX = IntArg(args, NetRoomXArg, int.MinValue);
                 _netRoomY = IntArg(args, NetRoomYArg, int.MinValue);
-                _netConnectTimeout = Mathf.Clamp(IntArg(args, NetConnectTimeoutArg, DefaultNetConnectTimeout), 1, MaxFrames);
-                _netBaselineTimeout = Mathf.Clamp(IntArg(args, NetBaselineTimeoutArg, DefaultNetBaselineTimeout), 1, MaxFrames);
-                _netEnemyTimeout = Mathf.Clamp(IntArg(args, NetEnemyTimeoutArg, DefaultNetEnemyTimeout), 1, MaxFrames);
-                _netHoldFrames = Mathf.Clamp(IntArg(args, NetHoldArg, DefaultNetHold), 0, MaxFrames);
+                _netConnectSeconds = Mathf.Clamp(FloatArg(args, NetConnectSecondsArg, DefaultNetConnectSeconds), 1f, 600f);
+                _netBaselineSeconds = Mathf.Clamp(FloatArg(args, NetBaselineSecondsArg, DefaultNetBaselineSeconds), 1f, 600f);
+                _netEnemySeconds = Mathf.Clamp(FloatArg(args, NetEnemySecondsArg, DefaultNetEnemySeconds), 1f, 600f);
+                _netHoldSeconds = Mathf.Clamp(FloatArg(args, NetHoldSecondsArg, DefaultNetHoldSeconds), 0f, 600f);
+                _netTotalSeconds = Mathf.Clamp(FloatArg(args, NetTotalSecondsArg, DefaultNetTotalSeconds), 5f, 1800f);
+
+                // The phase budget above is in seconds, but the artifact is frame-indexed and the
+                // panel is rebuilt on a frame cadence, so the rate still has to be bounded or a
+                // second of wall clock buys 500 rows on one machine and 30 on another. Capped here
+                // as well as in PfeNetCheck because netcheck must not depend on a flag that belongs
+                // to the forensics dump: the two set the same constant, so whichever hook runs
+                // second is a no-op. Update() re-asserts it, because FishNet writes
+                // targetFrameRate back to 500 when the session connects.
+                PfeNetCheck.EnforceFrameRate();
             }
 
             _measuredFrames = Mathf.Clamp(IntArg(args, FramesArg, DefaultFrames), 1, MaxFrames);
@@ -320,6 +364,16 @@ namespace PFE.Core.Profiling
 
             _totalFrames = _warmupFrames + _measuredFrames;
             _holdEndFrame = _warmupFrames + _measuredFrames / 2;
+
+            if (_netCheck)
+            {
+                // The phase budget is wall-clock, but the CSV is frame-indexed and every column is a
+                // preallocated array of _totalFrames. Size those from the budget at the harness frame
+                // cap, with headroom: a run that reaches the wall-clock cap must never run off the
+                // end of its own artifact, because the artifact is the only thing a verdict reads.
+                int budgetFrames = Mathf.CeilToInt(_netTotalSeconds * PfeNetCheck.HarnessFrameRate) + 600;
+                if (budgetFrames > _totalFrames) _totalFrames = budgetFrames;
+            }
 
             _phase = new int[_totalFrames];
             _posX = new float[_totalFrames];
@@ -371,8 +425,9 @@ namespace PFE.Core.Profiling
             if (_netCheck)
             {
                 Debug.Log($"[Scenario] netcheck room=({_netRoomX},{_netRoomY}) " +
-                          $"timeouts connect={_netConnectTimeout} baseline={_netBaselineTimeout} " +
-                          $"enemies={_netEnemyTimeout} hold={_netHoldFrames}");
+                          $"seconds connect={_netConnectSeconds} baseline={_netBaselineSeconds} " +
+                          $"enemies={_netEnemySeconds} hold={_netHoldSeconds} " +
+                          $"total={_netTotalSeconds} framerate={Application.targetFrameRate}");
             }
         }
 
@@ -406,6 +461,13 @@ namespace PFE.Core.Profiling
         {
             if (_finished) return;
             if (_phase == null) return;
+
+            // Before the frame counter, and every frame: FishNet's NetworkManager writes
+            // Application.targetFrameRate from its own FrameRate (default MAXIMUM_FRAMERATE = 500)
+            // whenever a connection state changes, so the pin applied in Configure() is gone the
+            // moment the session connects - which is precisely when _totalFrames stops meaning a
+            // duration. See PfeNetCheck.EnforceFrameRate.
+            PfeNetCheck.EnforceFrameRate();
 
             _updates++;
 
@@ -546,9 +608,32 @@ namespace PFE.Core.Profiling
         {
             NetReadbacks rb = ReadNetReadbacks();
 
+            // The clock starts on the first tick, not in Configure: the gap between arming and the
+            // first tick is the scene load, and charging the budget for it would shorten every
+            // timeout by however long the map took to come up.
+            if (!_netClockStarted)
+            {
+                _netClockStarted = true;
+                _netStartTime = UnityEngine.Time.unscaledTime;
+                _netPhaseStartTime = _netStartTime;
+            }
+
             if (_netPhase != PhaseNetDone && _netPhase != PhaseNetFailed)
             {
-                AdvanceNetCheck(rb);
+                // The run-level cap. Per-phase timeouts cannot bound a run whose phases each succeed
+                // slowly, and a host that waits for its peer to leave (see PhaseNetHold) has no other
+                // way out. Recording it as a failure names the phase it died in, which is the one
+                // piece of information a hung run would otherwise lose.
+                float elapsed = UnityEngine.Time.unscaledTime - _netStartTime;
+                if (elapsed > _netTotalSeconds)
+                {
+                    Fail("budget", $"run exceeded {_netTotalSeconds:0.#}s after {elapsed:0.0}s in phase " +
+                                   $"{_netPhase} (ticks={Fmt(rb.Ticks)} peers={Fmt(rb.Peers)})");
+                }
+                else
+                {
+                    AdvanceNetCheck(rb);
+                }
             }
 
             // The row is written AFTER the advance, and that ordering is the whole point. Writing it
@@ -579,7 +664,9 @@ namespace PFE.Core.Profiling
 
         void AdvanceNetCheck(NetReadbacks rb)
         {
-            int waited = _frame - _netPhaseFrame;
+            // Seconds, never frames. See _netStartTime for why: the frame rate of a Development
+            // player is unbounded, so a frame count is not a duration.
+            float waited = UnityEngine.Time.unscaledTime - _netPhaseStartTime;
 
             switch (_netPhase)
             {
@@ -589,9 +676,9 @@ namespace PFE.Core.Profiling
                         if (_netConnectFrame < 0) _netConnectFrame = _frame;
                         Enter(PhaseNetBaseline);
                     }
-                    else if (waited > _netConnectTimeout)
+                    else if (waited > _netConnectSeconds)
                     {
-                        Fail("connect", $"no session tick after {waited} frames " +
+                        Fail("connect", $"no session tick after {waited:0.0}s " +
                                         "(ticks=" + Fmt(rb.Ticks) + " panel=" + Fmt(rb.PanelLines) + ")");
                     }
                     break;
@@ -612,11 +699,11 @@ namespace PFE.Core.Profiling
                         if (_netBaselineFrame < 0) _netBaselineFrame = _frame;
                         Enter(PhaseNetRoom);
                     }
-                    else if (waited > _netBaselineTimeout)
+                    else if (waited > _netBaselineSeconds)
                     {
                         Fail("baseline", $"role={(rb.IsHost ? "host" : "client")} snapshots=" +
                                          $"{Fmt(rb.SnapshotsThisRoom)} localProj={Fmt(rb.LocalProjected)} " +
-                                         $"peers={Fmt(rb.Peers)} after {waited} frames");
+                                         $"peers={Fmt(rb.Peers)} after {waited:0.0}s");
                     }
                     break;
 
@@ -631,9 +718,37 @@ namespace PFE.Core.Profiling
                         break;
                     }
 
-                    if (!_roomRequested && rb.Ticks > 0)
+                    if (!_roomRequested)
                     {
+                        // The baseline has to be sampled AFTER the boot declaration, or the request's
+                        // own transition is indistinguishable from the one every client sends the
+                        // moment it joins: PublishLocalRoomTransition is id-change based, so it fires
+                        // once when the local room first resolves - possibly several seconds into this
+                        // phase, and on a host possibly after `applied` was already read as 0. Sampling
+                        // first would let the boot declaration satisfy the gate and report a room
+                        // change that never happened.
+                        bool bootSeen = rb.IsHost ? rb.RoomApplied >= 1 : rb.RoomSent >= 1;
+                        if (!bootSeen)
+                        {
+                            if (waited > _netEnemySeconds)
+                            {
+                                Fail("room", $"role={(rb.IsHost ? "host" : "client")} the peer's boot " +
+                                             $"declaration was never observed: applied={Fmt(rb.RoomApplied)} " +
+                                             $"sent={Fmt(rb.RoomSent)} refused={Fmt(rb.RoomRefused)} " +
+                                             $"after {waited:0.0}s");
+                            }
+                            break;
+                        }
+
+                        // Both counters are sampled BEFORE the request, and each side then waits on the
+                        // counter its own role can observe. `applied` counts transitions the HOST has
+                        // admitted for a peer, and Apply() returns immediately on a client - so a gate
+                        // on `applied` is permanently unsatisfiable on the client and every
+                        // -RoomX/-RoomY run failed there. `sent` is the client's own account of the same
+                        // event: it increments when the local room id actually changed and the wire
+                        // accepted the declaration.
                         _netRoomBefore = rb.RoomApplied;
+                        _netRoomSentBefore = rb.RoomSent;
                         string reply = ExecuteConsole($"room {_netRoomX} {_netRoomY}");
                         _roomRequested = true;
                         Debug.Log("[Scenario] netcheck room request: " + reply);
@@ -642,15 +757,21 @@ namespace PFE.Core.Profiling
                     // The transition is applied when the readback MOVES from where it was when the
                     // request went out. Comparing to > 0 would pass on a machine that had already
                     // sent a transition of its own before this script ran.
-                    if (_roomRequested && rb.RoomApplied > _netRoomBefore)
+                    bool roomMet = rb.IsHost
+                        ? rb.RoomApplied > _netRoomBefore
+                        : rb.RoomSent > _netRoomSentBefore;
+
+                    if (_roomRequested && roomMet)
                     {
                         if (_netRoomFrame < 0) _netRoomFrame = _frame;
                         Enter(PhaseNetEnemies);
                     }
-                    else if (waited > _netEnemyTimeout)
+                    else if (waited > _netEnemySeconds)
                     {
-                        Fail("room", $"roomTx applied={Fmt(rb.RoomApplied)} before={_netRoomBefore} " +
-                                     $"after {waited} frames; refused=" + Fmt(rb.RoomRefused));
+                        Fail("room", $"role={(rb.IsHost ? "host" : "client")} " +
+                                     $"applied={Fmt(rb.RoomApplied)} (before {_netRoomBefore}) " +
+                                     $"sent={Fmt(rb.RoomSent)} (before {_netRoomSentBefore}) " +
+                                     $"after {waited:0.0}s; refused=" + Fmt(rb.RoomRefused));
                     }
                     break;
 
@@ -668,18 +789,24 @@ namespace PFE.Core.Profiling
                     if (enemiesMet)
                     {
                         if (_netEnemiesFrame < 0) _netEnemiesFrame = _frame;
-                        Enter(_netHoldFrames > 0 ? PhaseNetHold : PhaseNetDone);
+                        Enter(_netHoldSeconds > 0f ? PhaseNetHold : PhaseNetDone);
                     }
-                    else if (waited > _netEnemyTimeout)
+                    else if (waited > _netEnemySeconds)
                     {
                         Fail("enemies", $"role={(rb.IsHost ? "host" : "client")} sync={Fmt(rb.SyncedUnits)} " +
                                         $"live={Fmt(rb.LiveUnits)} hostUnits={Fmt(rb.HostUnitsSeen)} " +
-                                        $"projUnits={Fmt(rb.ProjectedUnits)} after {waited} frames");
+                                        $"projUnits={Fmt(rb.ProjectedUnits)} after {waited:0.0}s");
                     }
                     break;
 
                 case PhaseNetHold:
-                    if (waited >= _netHoldFrames) Enter(PhaseNetDone);
+                    // A host OWNS the session. Quitting while a peer is still bound tears the server
+                    // down under a client that is still running, and that client then fails its own
+                    // enemy phase for a reason that has nothing to do with replication. So the host
+                    // waits for the peer to leave; the run-level budget is what stops it waiting
+                    // forever if the peer never does.
+                    bool peerGone = !rb.IsHost || rb.Peers <= 0;
+                    if (waited >= _netHoldSeconds && peerGone) Enter(PhaseNetDone);
                     break;
             }
         }
@@ -688,7 +815,7 @@ namespace PFE.Core.Profiling
         {
             Debug.Log($"[Scenario] netcheck phase {_netPhase} -> {phase} at frame {_frame}");
             _netPhase = phase;
-            _netPhaseFrame = _frame;
+            _netPhaseStartTime = UnityEngine.Time.unscaledTime;
         }
 
         void Fail(string step, string detail)
@@ -696,7 +823,7 @@ namespace PFE.Core.Profiling
             _netFailReason = step + ": " + detail;
             Debug.LogError("[Scenario] netcheck FAILED at " + _netFailReason);
             _netPhase = PhaseNetFailed;
-            _netPhaseFrame = _frame;
+            _netPhaseStartTime = UnityEngine.Time.unscaledTime;
         }
 
         static string Fmt(int value) => value < 0 ? "(absent)" : value.ToString(CultureInfo.InvariantCulture);
@@ -715,7 +842,7 @@ namespace PFE.Core.Profiling
             var rb = new NetReadbacks
             {
                 Ticks = -1, LocalProjected = -1, ProjectedUnits = -1, ProjectedPlayers = -1,
-                SyncedUnits = -1, LiveUnits = -1, RoomApplied = -1, RoomRefused = -1,
+                SyncedUnits = -1, LiveUnits = -1, RoomApplied = -1, RoomSent = -1, RoomRefused = -1,
                 SnapshotsThisRoom = -1, SnapshotsOtherRoom = -1, HostUnitsSeen = -1, Peers = -1,
                 PanelLines = PFE.Core.Scripting.NetReplicationDebugPanel.LineCount,
                 IsHost = NetForensics.Role == NetForensicsRole.Host
@@ -727,15 +854,30 @@ namespace PFE.Core.Profiling
                 string row = rows[i];
                 if (row.IndexOf('=') < 0) continue;
 
+                // Keys that appear on exactly one row: safe to take from whichever row carries them.
                 rb.Ticks = Pick(row, "ticks", rb.Ticks);
                 rb.LocalProjected = Pick(row, "localProj", rb.LocalProjected);
                 rb.ProjectedUnits = Pick(row, "projUnits", rb.ProjectedUnits);
                 rb.ProjectedPlayers = Pick(row, "projPlayers", rb.ProjectedPlayers);
                 rb.SyncedUnits = Pick(row, "sync", rb.SyncedUnits);
-                rb.LiveUnits = Pick(row, "live", rb.LiveUnits);
-                rb.RoomApplied = Pick(row, "applied", rb.RoomApplied);
-                rb.RoomRefused = Pick(row, "refused", rb.RoomRefused);
                 rb.Peers = Pick(row, "peers", rb.Peers);
+
+                // Keys that COLLIDE across rows, and therefore have to be scoped to the row that owns
+                // them. `live=` is published three times - the projector's live view count, the body
+                // list, and the projectile list - and a last-wins scan recorded the projectile count,
+                // which is 0 in a run with no projectiles. `applied=` and `refused=` are published by
+                // interacts, doors, doorStates, units and roomTx; a last-wins scan happened to land on
+                // roomTx only because of row ordering, which is not a property anyone agreed to keep.
+                if (row.StartsWith("projTick=", System.StringComparison.Ordinal))
+                {
+                    rb.LiveUnits = Pick(row, "live", rb.LiveUnits);
+                }
+                else if (row.StartsWith("roomTx ", System.StringComparison.Ordinal))
+                {
+                    rb.RoomSent = Pick(row, "sent", rb.RoomSent);
+                    rb.RoomApplied = Pick(row, "applied", rb.RoomApplied);
+                    rb.RoomRefused = Pick(row, "refused", rb.RoomRefused);
+                }
             }
 
             // Snapshot counts and the host-unit count come from the recorder, not the panel.
@@ -810,6 +952,7 @@ namespace PFE.Core.Profiling
             public int SyncedUnits;
             public int LiveUnits;
             public int RoomApplied;
+            public int RoomSent;
             public int RoomRefused;
             public int SnapshotsThisRoom;
             public int SnapshotsOtherRoom;
