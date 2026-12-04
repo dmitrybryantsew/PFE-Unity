@@ -90,7 +90,7 @@ namespace PFE.Tests.Editor.Entities.Units
         /// <summary>
         /// The <i>impact sweeps</i> — the per-frame work that reads the step's settled velocity and
         /// applies contact damage — and the invariant that makes the pair load-bearing: the motor must
-        /// run every one the shared step body runs, because a motor-driven unit never reaches
+        /// run every one the shared post-move sequence runs, because a motor-driven unit never reaches
         /// <c>StepUnit</c>.
         ///
         /// <para><b>The bug this exists to make unrepeatable.</b> <c>SweepTrapImpacts</c> — the unit's
@@ -104,8 +104,14 @@ namespace PFE.Tests.Editor.Entities.Units
         ///
         /// <para><b>Why the list is here and not derived.</b> Deriving "the sweeps" from the source would
         /// have to guess which calls are per-frame impact work; naming them is the honest form, and the
-        /// unit-side assertion below is the positive control — it fails if a sweep is renamed or moved
-        /// out of <c>StepUnit</c>, so the motor-side assertion can never pass against a stale name.</para>
+        /// assertion on the shared sequence is the positive control — it fails if a sweep is renamed or
+        /// moved out of it, so the motor-side assertion can never pass against a stale name.</para>
+        ///
+        /// <para><b>Since the drivers share the sequence, the motor-side check is one call.</b> Both
+        /// drivers now invoke <c>RunPostMoveLifecyclePasses</c>, so "the motor runs every sweep the unit
+        /// runs" is structural rather than a list kept in two places — which is the point of the
+        /// extraction. The list still guards the shared body, and the two call-site assertions still
+        /// fail if either driver stops calling it.</para>
         /// </summary>
         [Test]
         public void MotorDriver_RunsEveryImpactSweepTheUnitStepRuns()
@@ -116,28 +122,38 @@ namespace PFE.Tests.Editor.Entities.Units
             string stepUnit = SourceLint.MethodBody(unit, "protected virtual void StepUnit()");
             string stepMotor = SourceLint.MethodBody(motor, "private void StepMotor()");
 
+            // Positive control: the shared sequence is the definition of the set. If it stops calling a
+            // sweep, this fixture must be updated rather than left asserting a name that no longer
+            // exists anywhere.
+            string shared = SourceLint.MethodBody(unit, "internal void RunPostMoveLifecyclePasses()");
+
             foreach (string sweep in new[] { "SweepPropImpacts", "SweepTrapImpacts" })
             {
-                // Positive control: the shared step body is the definition of the set. If it stops
-                // calling a sweep, this fixture must be updated rather than left asserting a name that
-                // no longer exists anywhere.
-                Assert.That(stepUnit, Does.Contain(sweep),
-                    $"UnitController.StepUnit no longer runs {sweep}. If the sweep moved, move this " +
-                    "guard with it — otherwise the motor-side assertion below is checking a dead name.");
+                Assert.That(shared, Does.Contain(sweep),
+                    $"UnitController.RunPostMoveLifecyclePasses no longer runs {sweep}. If the sweep " +
+                    "moved, move this guard with it — otherwise the driver-side assertions below are " +
+                    "checking a dead name.");
+            }
 
-                Assert.That(stepMotor, Does.Contain(sweep),
-                    $"TilePhysicsController.StepMotor does not run {sweep}, but UnitController.StepUnit " +
-                    "does. A motor-driven unit never reaches StepUnit (that is what _hasTilePhysics " +
-                    "means), and PfeDebugSettings.UnitMotor is on, so the sweep is dead code on the live " +
-                    "path — that is exactly how a spike trap came to deal no damage while every fixture " +
-                    "stayed green.");
+            foreach (var (driver, body) in new[]
+                     {
+                         ("UnitController.StepUnit", stepUnit),
+                         ("TilePhysicsController.StepMotor", stepMotor),
+                     })
+            {
+                Assert.That(body, Does.Contain("RunPostMoveLifecyclePasses("),
+                    $"{driver} no longer runs the shared post-move sequence. A motor-driven unit never " +
+                    "reaches StepUnit (that is what _hasTilePhysics means), and PfeDebugSettings." +
+                    "UnitMotor is on, so a sweep missing from the motor is dead code on the live path — " +
+                    "that is exactly how a spike trap came to deal no damage while every fixture stayed " +
+                    "green.");
             }
         }
 
         /// <summary>
         /// The per-frame <i>unit actions</i> — the bookkeeping AS3 runs once per unit frame whatever
         /// drives that frame — and the same invariant as the sweeps above: the motor must run every one
-        /// the shared step body runs.
+        /// the shared pre-move sequence runs.
         ///
         /// <para><b>Why this is a second list and not a longer first one.</b> The sweeps above read the
         /// step's settled velocity and deal damage; these advance the unit's own clocks. Same seam, a
@@ -149,6 +165,13 @@ namespace PFE.Tests.Editor.Entities.Units
         /// this guard is what stops a future one from being added to only one. <c>SweepTrapImpacts</c>
         /// is the precedent: it was added to <c>StepUnit</c> alone and every fixture stayed green while
         /// a spike trap dealt no damage in play.</para>
+        ///
+        /// <para><b><c>TickControl</c> is asserted separately and deliberately.</b> It cannot join the
+        /// shared sequence: AS3 puts <c>control()</c> between <c>forces()</c> and <c>run()</c>, which is
+        /// between gravity and friction on the motor-less path and above the whole collision walk on
+        /// the motor path. Moving it into the shared method would resequence one driver against the
+        /// oracle, so it stays a per-driver call — and therefore still needs its own pair of
+        /// assertions.</para>
         /// </summary>
         [Test]
         public void MotorDriver_RunsEveryPerFrameUnitTickTheUnitStepRuns()
@@ -159,24 +182,40 @@ namespace PFE.Tests.Editor.Entities.Units
             string stepUnit = SourceLint.MethodBody(unit, "protected virtual void StepUnit()");
             string stepMotor = SourceLint.MethodBody(motor, "private void StepMotor()");
 
+            // Positive control: the shared sequence defines the set. If a tick moves, this fixture must
+            // be updated rather than left asserting a name that exists nowhere.
+            string shared = SourceLint.MethodBody(unit,
+                "internal void RunPreMoveLifecyclePasses(bool isGrounded, Vector2 velocityPixelsPerFrame)");
+
             foreach (string tick in new[]
                      {
-                         "TickContactInvulnerability", "TickEffects", "TickNoise", "TickSuspicion",
-                         "TickStealth", "TickControl"
+                         "TickContactInvulnerability", "TickEffects", "TickCorpse", "TickNoise",
+                         "TickSuspicion", "TickStealth"
                      })
             {
-                // Positive control: the shared step body defines the set. If a tick moves, this fixture
-                // must be updated rather than left asserting a name that exists nowhere.
-                Assert.That(stepUnit, Does.Contain(tick),
-                    $"UnitController.StepUnit no longer runs {tick}. If it moved, move this guard with " +
-                    "it — otherwise the motor-side assertion below is checking a dead name.");
+                Assert.That(shared, Does.Contain(tick),
+                    $"UnitController.RunPreMoveLifecyclePasses no longer runs {tick}. If it moved, move " +
+                    "this guard with it — otherwise the driver-side assertions below are checking a " +
+                    "dead name.");
+            }
 
-                Assert.That(stepMotor, Does.Contain(tick),
-                    $"TilePhysicsController.StepMotor does not run {tick}, but UnitController.StepUnit " +
-                    "does. A motor-driven unit never reaches StepUnit (that is what _hasTilePhysics " +
-                    "means), and PfeDebugSettings.UnitMotor is on, so the call is dead on the live path " +
-                    "— which is exactly how a spike trap came to deal no damage while every fixture " +
-                    "stayed green.");
+            foreach (var (driver, body) in new[]
+                     {
+                         ("UnitController.StepUnit", stepUnit),
+                         ("TilePhysicsController.StepMotor", stepMotor),
+                     })
+            {
+                Assert.That(body, Does.Contain("RunPreMoveLifecyclePasses("),
+                    $"{driver} no longer runs the shared pre-move sequence. A motor-driven unit never " +
+                    "reaches StepUnit (that is what _hasTilePhysics means), and PfeDebugSettings." +
+                    "UnitMotor is on, so a tick missing from the motor is dead on the live path — which " +
+                    "is exactly how a spike trap came to deal no damage while every fixture stayed green.");
+
+                Assert.That(body, Does.Contain("TickControl("),
+                    $"{driver} no longer runs TickControl. It is the one per-frame pass that cannot be " +
+                    "shared (its position differs per driver, see the remarks), so it is the one that " +
+                    "still has to be remembered in both places — and forgetting it in the motor is the " +
+                    "NPC that stops thinking once UnitMotor is switched on.");
             }
         }
 

@@ -2188,9 +2188,12 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
-        /// One motor-less unit's step, shared by both drivers so they cannot drift apart. Its children
-        /// are <c>unit.groundState</c> (tile query, then prop query) and <c>unit.propSweep</c> (the
-        /// prop-impact sweep).
+        /// One motor-less unit's step, shared by both of <i>its</i> drivers so they cannot drift apart.
+        /// Its children are <c>unit.groundState</c> (tile query, then prop query) and
+        /// <c>unit.propSweep</c> (the prop-impact sweep); the passes a <i>motored</i> unit shares with
+        /// this one live in <see cref="RunPreMoveLifecyclePasses"/> and
+        /// <see cref="RunPostMoveLifecyclePasses"/>, so this method holds only what is specific to
+        /// stepping without a motor.
         ///
         /// <para><b>This is the hook a subclass overrides to add work to its own step.</b> AS3 puts
         /// such work in <c>control()</c>, which runs once per unit frame alongside <c>run()</c>;
@@ -2198,6 +2201,53 @@ namespace PFE.Entities.Units
         /// which is the split this method exists to prevent.</para>
         /// </summary>
         protected virtual void StepUnit()
+        {
+            RunPreMoveLifecyclePasses(IsGrounded, VelocityPixelsPerFrame);
+
+            ResolveGroundState();
+            ApplyGravity();
+
+            // AS3 `Unit.step` runs `forces()` then `control()` then `run()` (Unit.as:1806-1809), and
+            // `run()` is where the brake and the position integration live. So the per-frame behaviour
+            // hook sits between gravity and friction here, which is the same place: a `control()` that
+            // adds to `dx`/`dy` (the NPC's fly thrust) is then damped and integrated by the same two
+            // calls the oracle uses.
+            TickControl();
+
+            ApplyFriction();
+            Move();
+
+            RunPostMoveLifecyclePasses();
+        }
+
+        /// <summary>
+        /// The per-frame passes every unit runs once per step, whichever driver owns that step, in the
+        /// oracle's order — <c>Unit.as:1806-1809</c> plus the effect and corpse block at
+        /// <c>:1836-1843</c>.
+        ///
+        /// <para><b>Why this is one method and not two call sequences.</b> <see cref="StepUnit"/> and
+        /// <c>TilePhysicsController.StepMotor</c> each own a unit's whole step, depending on whether
+        /// the unit has a motor. A pass added to only one of them is dead code on the live path, since
+        /// <c>PfeDebugSettings.UnitMotor</c> is on and a motored unit never reaches
+        /// <see cref="StepUnit"/> — which is exactly how a spike trap came to deal no damage while
+        /// every fixture stayed green. This is the one place that sequence is written.</para>
+        ///
+        /// <para><b>What is deliberately not here.</b> <see cref="ResolveGroundState"/> and
+        /// <see cref="TickControl"/> stay in each driver at its own position, because that position
+        /// genuinely differs: a motor resolves ground from its own collision walk
+        /// (<see cref="ResolveGroundStateFromMotor"/>) after the move, while a motor-less unit asks the
+        /// tile query before gravity reads the answer; and AS3 puts <c>control()</c> between
+        /// <c>forces()</c> and <c>run()</c>, which is between gravity and friction on the motor-less
+        /// path and above the whole collision walk on the motor path. Moving either into this method
+        /// would resequence one driver against the oracle.
+        /// <c>MotorGroundStateLintTests</c> pins both calls on both paths.</para>
+        /// </summary>
+        /// <param name="isGrounded">Last step's grounded answer — AS3's <c>stay</c>. The acoustic pass
+        /// reads it before this step's move can zero the velocity, so a unit that walks into a wall
+        /// still reports the noise it made getting there.</param>
+        /// <param name="velocityPixelsPerFrame">The velocity this step is about to act on, in AS3
+        /// px/frame.</param>
+        internal void RunPreMoveLifecyclePasses(bool isGrounded, Vector2 velocityPixelsPerFrame)
         {
             TickContactInvulnerability();
 
@@ -2215,37 +2265,35 @@ namespace PFE.Entities.Units
             // ...and the acoustic half, for the same reason. It runs BEFORE the move because AS3's noise
             // block sits in the unit's own frame alongside `actions()`'s other countdowns, reading the
             // velocity the step is about to act on — a move that collides zeroes `dx`, so reading it
-            // afterwards would silence every unit the moment it walked into a wall. `IsGrounded` is
-            // likewise last step's answer, which is what AS3's `stay` is.
-            TickNoise(IsGrounded, VelocityPixelsPerFrame);
+            // afterwards would silence every unit the moment it walked into a wall.
+            TickNoise(isGrounded, velocityPixelsPerFrame);
             TickSuspicion();
 
             // ...and the target-side stealth half of the same frame. It reads the same velocity, and it
             // is the twin of the acoustic block: noise is how loud this unit is, stealth is how visible.
-            // Both drivers must call it — see the remarks on TickStealth.
-            TickStealth(VelocityPixelsPerFrame);
+            TickStealth(velocityPixelsPerFrame);
+        }
 
-            ResolveGroundState();
-            ApplyGravity();
-
-            // AS3 `Unit.step` runs `forces()` then `control()` then `run()` (Unit.as:1806-1809), and
-            // `run()` is where the brake and the position integration live. So the per-frame behaviour
-            // hook sits between gravity and friction here, which is the same place: a `control()` that
-            // adds to `dx`/`dy` (the NPC's fly thrust) is then damped and integrated by the same two
-            // calls the oracle uses.
-            TickControl();
-
-            ApplyFriction();
-            Move();
-
-            // After the move, matching the oracle: `Box.as:632` calls attDrop at the end of the box's
-            // own update, after `run()` has resolved that frame's collisions. Sweeping before the move
-            // would read a velocity the step has not yet acted on.
+        /// <summary>
+        /// The per-frame work that reads the step's settled velocity and acts on it, run once at the
+        /// end of every unit step whichever driver owns it.
+        ///
+        /// <para><b>After the move, and that is the whole contract.</b> AS3 <c>Box.as:632</c> calls
+        /// <c>attDrop</c> at the end of the box's own update, after <c>run()</c> has resolved that
+        /// frame's collisions, and <c>Trap.attKorp</c> reads <c>dy</c> — so sweeping before the move
+        /// would read a velocity the step has not yet acted on. Both drivers therefore call this after
+        /// their own integration: <see cref="Move"/> on the motor-less path,
+        /// <c>TilePhysicsController.SyncUnityPosition</c> and the boundary check on the motor path.</para>
+        /// </summary>
+        internal void RunPostMoveLifecyclePasses()
+        {
+            // Matching the oracle: the prop sweep reads a settled velocity, and it runs before the trap
+            // sweep because a trap is a prop-shaped hazard the unit can also be standing on.
             SweepPropImpacts();
 
             // AS3 `Trap.step` (`Trap.as:147-161`) runs from the trap's own object step, which this port
-            // does not have — so the unit sweeps instead, immediately after the move for the same reason
-            // the prop sweep is here: `attKorp` reads `dy`, and the move is what settles it.
+            // does not have — so the unit sweeps instead, immediately after the prop sweep for the same
+            // reason: `attKorp` reads `dy`, and the move is what settles it.
             SweepTrapImpacts();
         }
 

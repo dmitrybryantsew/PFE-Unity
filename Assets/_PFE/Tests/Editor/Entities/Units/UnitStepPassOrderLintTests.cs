@@ -54,38 +54,59 @@ namespace PFE.Tests.Editor.Entities.Units
         [Test]
         public void TheIntraStepPassOrder_IsTheAs3FrameContract()
         {
-            // The order inside StepUnit is behaviour, not style: TickEffects can begin a dissolve
+            // The order inside a unit's step is behaviour, not style: TickEffects can begin a dissolve
             // that TickCorpse must advance in the same step; TickNoise/TickStealth must read the
             // pre-move velocity; the move must come after control and before the prop/trap sweeps.
             // Resequencing any pair changes a pinned frame count or a sound cue, so the order is
-            // lint-pinned exactly as StepUnit writes it.
+            // lint-pinned exactly as the source writes it.
+            //
+            // Since the motor and the motor-less driver share the sequence, the contract is now split
+            // across three bodies and each is pinned where it actually lives: the pre-move passes in
+            // RunPreMoveLifecyclePasses, the driver-specific middle in StepUnit, the sweeps in
+            // RunPostMoveLifecyclePasses. Asserting the whole list against StepUnit alone would now
+            // pass against a StepUnit that had lost every one of them.
             string source = SourceLint.ReadStripped(ControllerPath);
-            string step = SourceLint.MethodBody(source, "protected virtual void StepUnit()");
 
-            string[] order =
-            {
+            string preMove = SourceLint.MethodBody(source,
+                "internal void RunPreMoveLifecyclePasses(bool isGrounded, Vector2 velocityPixelsPerFrame)");
+            AssertInOrder(preMove, "RunPreMoveLifecyclePasses",
                 "TickContactInvulnerability()",
                 "TickEffects()",
                 "TickCorpse()",
                 "TickNoise(",
                 "TickSuspicion()",
-                "TickStealth(",
+                "TickStealth(");
+
+            string step = SourceLint.MethodBody(source, "protected virtual void StepUnit()");
+            AssertInOrder(step, "StepUnit",
+                "RunPreMoveLifecyclePasses(",
                 "ResolveGroundState()",
                 "ApplyGravity()",
                 "TickControl()",
                 "ApplyFriction()",
                 "Move()",
-                "SweepPropImpacts()",
-                "SweepTrapImpacts()",
-            };
+                "RunPostMoveLifecyclePasses(");
 
+            string postMove = SourceLint.MethodBody(source, "internal void RunPostMoveLifecyclePasses()");
+            AssertInOrder(postMove, "RunPostMoveLifecyclePasses",
+                "SweepPropImpacts()",
+                "SweepTrapImpacts()");
+        }
+
+        /// <summary>
+        /// Asserts that <paramref name="body"/> names each call in <paramref name="order"/> once, in
+        /// that order. <c>IndexOf</c> from the previous match is what makes a repeated call (a sweep
+        /// run twice) a failure rather than a pass.
+        /// </summary>
+        private static void AssertInOrder(string body, string methodName, params string[] order)
+        {
             int previous = -1;
             foreach (string call in order)
             {
-                int at = step.IndexOf(call, System.StringComparison.Ordinal);
-                Assert.GreaterOrEqual(at, 0, "StepUnit lost the '" + call + "' pass");
+                int at = body.IndexOf(call, System.StringComparison.Ordinal);
+                Assert.GreaterOrEqual(at, 0, methodName + " lost the '" + call + "' pass");
                 Assert.Greater(at, previous,
-                    "StepUnit resequenced '" + call + "' — the intra-step order is the AS3 frame " +
+                    methodName + " resequenced '" + call + "' — the intra-step order is the AS3 frame " +
                     "contract (burn→dissolve same-tick, noise/stealth on pre-move velocity)");
                 previous = at;
             }

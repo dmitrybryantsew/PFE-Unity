@@ -195,21 +195,34 @@ namespace PFE.Tests.Editor.Combat
             // A motor-driven unit never reaches UnitController.StepUnit — TilePhysicsController.
             // StepMotor owns its step. A dissolve ticked from only one of them freezes for every
             // spawned enemy in the shipped configuration (unitMotor: 1), and nothing goes red.
-            string motor = SourceLint.MethodBody(
-                SourceLint.ReadStripped("Systems/Physics/TilePhysicsController.cs"),
-                "private void StepMotor()");
+            //
+            // Both drivers now run the same pre-move sequence, so the assertion moved with the call:
+            // the sequence must tick the corpse, and BOTH drivers must run the sequence. Pinning
+            // TickCorpse on StepUnit alone would now pass against a StepUnit that had lost every pass.
+            string unit = SourceLint.ReadStripped("Entities/Units/UnitController.cs");
 
-            Assert.That(motor, Does.Contain("TickEffects"), "positive control: this is StepMotor's body");
-            Assert.That(motor, Does.Contain("TickCorpse"),
-                "motor-driven units are the shipped default; without this hook their bodies never " +
-                "finish dissolving");
+            string shared = SourceLint.MethodBody(unit,
+                "internal void RunPreMoveLifecyclePasses(bool isGrounded, Vector2 velocityPixelsPerFrame)");
 
-            string unit = SourceLint.MethodBody(
-                SourceLint.ReadStripped("Entities/Units/UnitController.cs"),
-                "protected virtual void StepUnit()");
+            Assert.That(shared, Does.Contain("TickEffects"), "positive control: this is the shared body");
+            Assert.That(shared, Does.Contain("TickCorpse"),
+                "the shared sequence must tick the dissolve, or no unit's body ever finishes");
 
-            Assert.That(unit, Does.Contain("TickCorpse"),
-                "and the motor-less driver needs it too, or the other half of the units never finish");
+            foreach (var (driver, body) in new[]
+                     {
+                         ("UnitController.StepUnit",
+                             SourceLint.MethodBody(unit, "protected virtual void StepUnit()")),
+                         ("TilePhysicsController.StepMotor",
+                             SourceLint.MethodBody(
+                                 SourceLint.ReadStripped("Systems/Physics/TilePhysicsController.cs"),
+                                 "private void StepMotor()")),
+                     })
+            {
+                Assert.That(body, Does.Contain("RunPreMoveLifecyclePasses("),
+                    driver + " no longer runs the shared pre-move sequence. Motor-driven units are the " +
+                    "shipped default, so a driver that skips it leaves their bodies dissolving forever " +
+                    "— and the other half of the units with it.");
+            }
         }
 
         // ── The dissolve itself (AS3 `serv/Desintegr.as`) ──────────────────────────────────────

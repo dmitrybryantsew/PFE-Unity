@@ -1202,52 +1202,27 @@ namespace PFE.Systems.Physics
             using (PFE.Core.Profiling.PfeProfiler.Region("motor.step",
                 "physics: TilePhysicsController's full step. Children: motor.moveCollision, unit.propSweep."))
             {
-            // The unit's contact-invulnerability countdown advances on EVERY step, including one with
-            // no room — AS3's `actions()` (`Unit.as:1827`) is not conditional on anything, and a
-            // countdown that freezes when a guard trips is a bug that looks like an invulnerability
-            // that never expires. Placed before the room guard for exactly that reason.
-            Unit?.TickContactInvulnerability();
-
-            // The unit's status effects advance here too. The motor owns this unit's whole step (see
-            // the `_hasTilePhysics` predicate UnitController uses), so UnitController.StepUnit never
-            // runs for a motor-driven unit and its effect tick would otherwise be skipped entirely —
-            // a burn on a motor-driven unit would freeze at full duration. AS3 has the effect loop in
-            // `Unit.step`, which runs once per unit frame whatever drives that frame, so this mirrors
-            // the contact-invulnerability call above it: the motor runs the unit's per-frame actions.
-            Unit?.TickEffects();
-
-            // ...and the corpse dissolve, which AS3 runs in the same block of `Unit.step` as the
-            // effect loop (`:1836-1843`). A motor-driven unit never reaches
-            // `UnitController.StepUnit`, so leaving this out would freeze every spawned enemy's body
-            // mid-dissolve — the same trap TickEffects/TickNoise/TickStealth document above.
-            Unit?.TickCorpse();
-
-            // ...and the acoustic half of the same frame, for the same reason. The motor is where the
-            // authoritative grounded flag and the AS3 px/frame velocity live, so it passes its own —
-            // UnitController.TickNoise takes them as parameters rather than reaching back for a motor
-            // that a motor-less unit does not have. This is the call that gives the PLAYER a noise
-            // footprint, which is the whole point of the system: without it the player is silent and the
-            // hearing fix would only apply to enemies.
-            Unit?.TickNoise(IsGrounded, VelocityPixelsPerFrame);
-            Unit?.TickSuspicion();
-
-            // ...and the target-side stealth half, which is the acoustic block's twin: noise is how loud
-            // the unit is, stealth is how visible. It reads the same motor-owned velocity, so it belongs
-            // here for the same reason TickNoise does — a motor-driven unit never reaches
-            // UnitController.StepUnit, so leaving this out would make the whole stealth system dead on
-            // the live path while every arithmetic fixture stayed green. MotorGroundStateLintTests pins
-            // the pair.
-            Unit?.TickStealth(VelocityPixelsPerFrame);
-
-            // ...and the unit's own per-frame behaviour — AS3's `control()` (`Unit.as:1820`). It is
-            // called here, ABOVE the `currentRoom == null` guard and above the `if(!this.fixed)` gate
-            // below, because that is exactly where the oracle calls it: `forces()` and `control()` sit
-            // above both, and only `run()` is gated. A pinned unit still turns, still counts down, still
-            // drives its own state — it just never moves.
+            // The unit's per-frame passes — the contact-invulnerability countdown, the effect and
+            // corpse clocks, the acoustic pair and the stealth half — in one call, because the same
+            // sequence is written once in UnitController and a pass added to one driver and forgotten
+            // in the other is dead code on the live path (PfeDebugSettings.UnitMotor is on, so a
+            // motored unit never reaches UnitController.StepUnit). That is exactly how a spike trap
+            // came to deal no damage while every fixture stayed green.
             //
-            // The same trap as TickNoise/TickStealth above: a motor-driven unit never reaches
-            // UnitController.StepUnit, so a behaviour that lived only there would be dead on the live
-            // path while every motor-less fixture stayed green. MotorGroundStateLintTests pins the pair.
+            // It runs on EVERY step, including one with no room, and above the currentRoom guard
+            // below for that reason: AS3's `actions()` (`Unit.as:1827`) is not conditional on
+            // anything, and a countdown that freezes when a guard trips looks like an invulnerability
+            // that never expires. The motor is where the authoritative grounded flag and the AS3
+            // px/frame velocity live, so it passes its own rather than letting the unit reach back
+            // for a motor that a motor-less unit does not have.
+            Unit?.RunPreMoveLifecyclePasses(IsGrounded, VelocityPixelsPerFrame);
+
+            // ...and the unit's own per-frame behaviour — AS3's `control()` (`Unit.as:1820`). It stays
+            // out of the shared sequence because its POSITION differs per driver: here it is ABOVE the
+            // `currentRoom == null` guard and above the `if(!this.fixed)` gate, because that is exactly
+            // where the oracle calls it — `forces()` and `control()` sit above both, and only `run()`
+            // is gated. A pinned unit still turns, still counts down, still drives its own state — it
+            // just never moves.
             Unit?.TickControl();
 
             if (currentRoom == null) return;
@@ -1413,26 +1388,17 @@ namespace PFE.Systems.Physics
             }
 
             // AS3 `Box.as:632` — attDrop runs at the end of the box's own update, after `run()` has
-            // resolved that frame's collisions, so the sweep reads a settled velocity. Last here for
+            // resolved that frame's collisions, so the sweeps read a settled velocity. Last here for
             // the same reason, and after the dash decay above so a dash ending on the same step cannot
             // scale a knockback this sweep just applied.
             //
-            // A motor-driven unit does not tick the countdown here — that is at the top of this method
-            // — so this is the only place in this class that touches the impact path.
-            Unit?.SweepPropImpacts();
-
-            // AS3 `Trap.step` (`Trap.as:147-161`) runs from the trap object's own step, which this port
-            // does not have — so the unit sweeps for spike traps itself, exactly as it does for prop
-            // impacts above, and for the same reason: `attKorp` reads `dy`, which this motor is what
-            // settles.
-            //
-            // This call MUST live here as well as in `UnitController.StepUnit`. A motor-driven unit never
-            // runs `StepUnit` — that is the whole point of `_hasTilePhysics` — and
+            // One call rather than two, because the sequence is written once in UnitController and a
+            // sweep added there must not be forgettable here: a motor-driven unit never runs
+            // `UnitController.StepUnit` — that is the whole point of `_hasTilePhysics` — and
             // `PfeDebugSettings.UnitMotor` is on, so the player and every spawned unit are motor-driven.
             // A trap sweep added only to `StepUnit` is therefore dead code on the live path, which is
-            // precisely how "the spike trap deals no damage" shipped. `MotorGroundStateLintTests`
-            // .MotorDriver_RunsEveryImpactSweepTheUnitStepRuns makes that omission fail.
-            Unit?.SweepTrapImpacts();
+            // precisely how "the spike trap deals no damage" shipped.
+            Unit?.RunPostMoveLifecyclePasses();
             }
         }
 
