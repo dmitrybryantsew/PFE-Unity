@@ -139,10 +139,10 @@ namespace PFE.Systems.Physics
         /// </summary>
         private void RegisterSimDrive()
         {
-            UnitWorld world = MotorWorld;
-            if (world != null)
+            MotorWorld store = MotorStore;
+            if (store != null)
             {
-                EnsureMotorSlot(world);
+                EnsureMotorSlot(store);
             }
 
             UnitDriveLanes drives = simLoop.UnitDrives;
@@ -374,13 +374,13 @@ namespace PFE.Systems.Physics
         /// boundary / prop-sweep arithmetic still reads and writes exactly the same names — no
         /// expression was rewritten. Phase 1.5 made the record a pure <c>PFE.Sim.State</c> value
         /// type rather than 22 private MonoBehaviour fields; Phase 2 moved the record's storage
-        /// into the pushed <see cref="PFE.Sim.Units.UnitWorld"/> (thread J's store), so this class
-        /// is a projector twice over: <see cref="SyncUnityPosition"/> applies <c>Px/Py</c> to the
+        /// into <see cref="PFE.Sim.Units.MotorWorld"/> (thread J's store), so this class is a
+        /// projector twice over: <see cref="SyncUnityPosition"/> applies <c>Px/Py</c> to the
         /// Transform, and <see cref="MotorState"/> exposes the record to a snapshot or a host
         /// correction.</para>
         ///
-        /// <para><b>Where the bytes sit.</b> The record lives in the world slot
-        /// <see cref="_motorHandle"/> names when the loop carries a world, and in the
+        /// <para><b>Where the bytes sit.</b> The record lives in the store slot
+        /// <see cref="_motorHandle"/> names when the loop carries a store, and in the
         /// <see cref="_localMotor"/> fallback otherwise — every offline fixture's situation. Both
         /// paths start at <see cref="SimMotorState.Default"/> (the old <c>facingDirection = 1</c>
         /// and <c>gravityScale = 1f</c> initializers, now the record's own factory), so the two
@@ -390,20 +390,20 @@ namespace PFE.Systems.Physics
         /// former <c>[SerializeField]</c> state fields anyway, so dropping their serialization
         /// changes no authored data.</para>
         /// </summary>
-        [LocalOnly(Note = "UnitWorld slot handle; names host-local sim storage, never replicated")]
-        private UnitHandle _motorHandle;
+        [LocalOnly(Note = "MotorWorld slot handle; names host-local sim storage, never replicated")]
+        private MotorHandle _motorHandle;
 
         /// <summary>
         /// The fallback copy of the motor record for a motor whose loop carries no
-        /// <see cref="PFE.Sim.Units.UnitWorld"/> — every offline fixture's situation. Initialised
+        /// <see cref="PFE.Sim.Units.MotorWorld"/> — every offline fixture's situation. Initialised
         /// to the same <see cref="SimMotorState.Default"/> a fresh world slot starts at, so the two
         /// storage paths are indistinguishable through the property surface.
         /// </summary>
-        [LocalOnly(Note = "Fixture fallback store for the motor domain; see PFE.Core.SimLoop.UnitWorld")]
+        [LocalOnly(Note = "Fixture fallback store for the motor domain; see PFE.Core.SimLoop.MotorWorld")]
         private SimMotorState _localMotor = SimMotorState.Default;
 
         /// <summary>
-        /// The read/write view of this motor's record — the world slot when one is pushed, the
+        /// The read/write view of this motor's record — the store slot when one is injected, the
         /// local fallback otherwise. <b>Borrowed, not stored:</b> callers hold the ref for one
         /// mutation block and re-acquire it on the next access, so nothing can hold a ref past a
         /// release.
@@ -412,29 +412,30 @@ namespace PFE.Systems.Physics
         {
             get
             {
-                UnitWorld world = MotorWorld;
-                if (world == null)
+                MotorWorld store = MotorStore;
+                if (store == null)
                 {
                     return ref _localMotor;
                 }
 
-                EnsureMotorSlot(world);
-                return ref world.AccessMotor(_motorHandle);
+                EnsureMotorSlot(store);
+                return ref store.Access(_motorHandle);
             }
         }
 
-        /// <summary>The world this motor's slot lives in — the same pushed seam the drive lanes
-        /// travel on, so a motor and its state are always in the same place.</summary>
-        private UnitWorld MotorWorld => simLoop != null ? simLoop.UnitWorld : null;
+        /// <summary>The store this motor's slot lives in — the same seam the drive lanes travel on,
+        /// so a motor and its state are always in the same place. Named <c>MotorStore</c> rather
+        /// than <c>MotorWorld</c> because the latter is now the type.</summary>
+        private MotorWorld MotorStore => simLoop != null ? simLoop.MotorWorld : null;
 
         /// <summary>Idempotent acquire of the motor slot. Called from drive registration so the
         /// slot exists before the first tick, and defensively from the data accessor so a motor
-        /// whose world arrived after its registration still lands in a slot.</summary>
-        private void EnsureMotorSlot(UnitWorld world)
+        /// that reached the store without going through registration still lands in a slot.</summary>
+        private void EnsureMotorSlot(MotorWorld store)
         {
             if (!_motorHandle.IsValid)
             {
-                _motorHandle = world.Acquire();
+                _motorHandle = store.Acquire();
             }
         }
 
@@ -443,10 +444,10 @@ namespace PFE.Systems.Physics
         /// that matters, and the fallback copy needs no cleanup.</summary>
         private void ReleaseMotorSlot()
         {
-            UnitWorld world = MotorWorld;
-            if (world != null && _motorHandle.IsValid)
+            MotorWorld store = MotorStore;
+            if (store != null && _motorHandle.IsValid)
             {
-                world.Release(ref _motorHandle);
+                store.Release(ref _motorHandle);
             }
         }
 

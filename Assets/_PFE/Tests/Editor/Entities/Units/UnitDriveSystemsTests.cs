@@ -78,7 +78,7 @@ namespace PFE.Tests.Editor.Entities.Units
         // ── Construction helpers ─────────────────────────────────────────────
 
         private static SimLoop MakeLoop(UnitDriveLanes lanes = null) =>
-            new SimLoop(new SimClock(30), null, null, null, lanes, null);
+            new SimLoop(new SimClock(30), null, null, null, lanes, null, null);
 
         private static UnitDriveLanes MakeLanes()
         {

@@ -11,10 +11,11 @@ namespace PFE.Sim.Units
     /// architecture report's <c>UnitWorld</c> sketch promises: one dense slot array per domain
     /// block, keyed by <see cref="UnitHandle"/>, owned by nobody but the sim. The migrated domains
     /// are the stealth/noise/suspicion block (<see cref="UnitStealthData"/>), the corpse lifecycle
-    /// (<see cref="UnitCorpseData"/>), the movement motor record (<see cref="SimMotorState"/>) and
-    /// the replicated unit record (<see cref="SimUnitState"/>) — the pieces
-    /// <c>UnitController</c> and <c>TilePhysicsController</c> used to hold as loose fields; further
-    /// domains (effects) land beside them as their migrations arrive, not before.
+    /// (<see cref="UnitCorpseData"/>) and the replicated unit record (<see cref="SimUnitState"/>) —
+    /// the pieces <c>UnitController</c> used to hold as loose fields; further domains (effects) land
+    /// beside them as their migrations arrive, not before. The movement motor record
+    /// (<see cref="SimMotorState"/>) deliberately did <i>not</i> stay here: see
+    /// <see cref="MotorWorld"/>.
     ///
     /// <para><b>Why a store, and why now.</b> Phase 2 step 1 batched the <i>ticking</i> (one drive
     /// lane per order bucket); this is the matching batching of the <i>state</i>. As soon as a
@@ -27,20 +28,17 @@ namespace PFE.Sim.Units
     /// <para><b>Authority: the store is sim truth; the unit record is the replicated part of it.</b>
     /// The stealth and corpse blocks were <c>[Authoritative("…host-owned Sim truth (F-02)")]</c> on
     /// the controller and stay host-only — they join the wire only when their owning system is
-    /// extracted. The motor record is <c>[ClientPredicted]</c> in the same pre-wire position: the
-    /// projector still emits <c>Motors = Array.Empty&lt;SimMotorState&gt;()</c>, so nothing on the
-    /// motor array approaches the wire. The unit record is the exception: it IS the payload the
-    /// snapshot projector emits each tick, and its view-derived fields (position, avatar extras,
-    /// room attribution) are stamped at <see cref="PFE.Core.SimTickOrder.ViewAligned"/> by the
-    /// view sync (<c>UnitRecordSyncSystem</c>) — the wire read itself never touches a view.</para>
+    /// extracted. The unit record is the exception: it IS the payload the snapshot projector emits
+    /// each tick, and its view-derived fields (position, avatar extras, room attribution) are
+    /// stamped at <see cref="PFE.Core.SimTickOrder.ViewAligned"/> by the view sync
+    /// (<c>UnitRecordSyncSystem</c>) — the wire read itself never touches a view.</para>
     ///
-    /// <para><b>Who acquires which slot.</b> The stealth/corpse/unit-record triple is acquired by
-    /// <c>UnitController</c> and the motor record by <c>TilePhysicsController</c> — separate
-    /// components with separate drive lifecycles, so a motored unit normally occupies two slots:
-    /// its controller names one (all three controller-owned blocks in lockstep) and its motor
-    /// names the other. Every <see cref="Acquire"/> initialises <i>all four</i> of a slot's
-    /// records to their defaults, so a tenant never reads the previous occupant's numbers in a
-    /// domain it does not own.</para>
+    /// <para><b>One slot per unit, and that is the invariant.</b> All three blocks belong to one
+    /// drive lifecycle — one controller, one slot, released once. The motor record used to be a
+    /// fourth array here with its own tenants, which meant a motored unit occupied two slots and
+    /// half of every array was empty; it now lives in <see cref="MotorWorld"/>, whose tenants are
+    /// the motors. Every <see cref="Acquire"/> initialises <i>all three</i> of a slot's records to
+    /// their defaults, so a tenant never reads the previous occupant's numbers.</para>
     ///
     /// <para><b>Threading: none.</b> Like <c>ParticleWorld</c>, the store is touched from the
     /// <c>SimLoop</c> thread only — no locks, no atomics. A handle obtained on one loop is not
@@ -57,12 +55,6 @@ namespace PFE.Sim.Units
         // stealth and corpse records always live in the same slot of both arrays, so a domain can
         // never point at another unit's numbers.
         private UnitCorpseData[] _corpseSlots;
-
-        // The movement-motor record (SimMotorState), parallel to _slots. Unlike stealth/corpse this
-        // domain is acquired by the TilePhysicsController, a separate component with its own drive
-        // lifecycle, so a motored unit occupies one controller slot plus one motor slot — the two
-        // arrays' tenants are different populations, never the same slot under two names.
-        private SimMotorState[] _motorSlots;
 
         // The replicated unit record (SimUnitState) and its room attribution, parallel to _slots
         // and keyed by the same handle as stealth/corpse: one controller's three blocks always
@@ -102,7 +94,6 @@ namespace PFE.Sim.Units
 
             _slots = new UnitStealthData[capacity];
             _corpseSlots = new UnitCorpseData[capacity];
-            _motorSlots = new SimMotorState[capacity];
             _unitSlots = new SimUnitState[capacity];
             _roomKeys = new ulong[capacity];
             _liveSlots = new int[capacity];
@@ -149,7 +140,6 @@ namespace PFE.Sim.Units
 
             _slots[slot] = UnitStealthData.Default;
             _corpseSlots[slot] = UnitCorpseData.Default;
-            _motorSlots[slot] = SimMotorState.Default;
             _unitSlots[slot] = SimUnitState.Default;
             _roomKeys[slot] = 0UL;
             _liveSlots[_liveCount] = slot;
@@ -180,7 +170,6 @@ namespace PFE.Sim.Units
             _generations[handle.Slot]++;
             _slots[handle.Slot] = default;
             _corpseSlots[handle.Slot] = default;
-            _motorSlots[handle.Slot] = default;
             _unitSlots[handle.Slot] = default;
             _roomKeys[handle.Slot] = 0UL;
 
@@ -257,34 +246,6 @@ namespace PFE.Sim.Units
         }
 
         /// <summary>
-        /// The read/write view of the slot's motor record — the motor-domain twin of
-        /// <see cref="Access(in UnitHandle)"/>: same borrowed-ref contract, same strict validation
-        /// (a stale or foreign handle throws, because a silently-swallowed access would read
-        /// another motor's position and velocity, which presents as "the unit teleports", not an
-        /// exception). The slot is acquired by the <c>TilePhysicsController</c>, not the unit
-        /// controller — see the class doc's "who acquires which slot".
-        /// </summary>
-        public ref SimMotorState AccessMotor(in UnitHandle handle)
-        {
-            Validate(handle, nameof(AccessMotor));
-            return ref _motorSlots[handle.Slot];
-        }
-
-        /// <summary>The non-throwing read of a slot's motor record — the twin of
-        /// <see cref="TryGetCorpse(in UnitHandle, out UnitCorpseData)"/>.</summary>
-        public bool TryGetMotor(in UnitHandle handle, out SimMotorState data)
-        {
-            if (handle.IsValid && handle.Slot < _nextSlot && _generations[handle.Slot] == handle.Generation)
-            {
-                data = _motorSlots[handle.Slot];
-                return true;
-            }
-
-            data = default;
-            return false;
-        }
-
-        /// <summary>
         /// The read/write view of the slot's unit record — the unit-domain twin of
         /// <see cref="Access(in UnitHandle)"/>: same borrowed-ref contract, same strict validation
         /// (a stale or foreign handle throws, because a silently-swallowed access would read
@@ -299,7 +260,7 @@ namespace PFE.Sim.Units
         }
 
         /// <summary>The non-throwing read of a slot's unit record — the twin of
-        /// <see cref="TryGetMotor(in UnitHandle, out SimMotorState)"/>.</summary>
+        /// <see cref="TryGetCorpse(in UnitHandle, out UnitCorpseData)"/>.</summary>
         public bool TryGetUnit(in UnitHandle handle, out SimUnitState data)
         {
             if (handle.IsValid && handle.Slot < _nextSlot && _generations[handle.Slot] == handle.Generation)
@@ -370,7 +331,6 @@ namespace PFE.Sim.Units
 
             Array.Clear(_slots, 0, _slots.Length);
             Array.Clear(_corpseSlots, 0, _corpseSlots.Length);
-            Array.Clear(_motorSlots, 0, _motorSlots.Length);
             Array.Clear(_unitSlots, 0, _unitSlots.Length);
             Array.Clear(_roomKeys, 0, _roomKeys.Length);
             _freeCount = 0;
@@ -409,7 +369,6 @@ namespace PFE.Sim.Units
             int newCapacity = _slots.Length * 2;
             Array.Resize(ref _slots, newCapacity);
             Array.Resize(ref _corpseSlots, newCapacity);
-            Array.Resize(ref _motorSlots, newCapacity);
             Array.Resize(ref _unitSlots, newCapacity);
             Array.Resize(ref _roomKeys, newCapacity);
             Array.Resize(ref _liveSlots, newCapacity);

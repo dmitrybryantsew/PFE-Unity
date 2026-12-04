@@ -111,14 +111,15 @@ namespace PFE.Core
         private GameObject _overlayObject;
         private SimDebugOverlay _overlay;
 
-        // The four collaborators every tick reads, in dependency order. All are nullable on purpose:
+        // The five collaborators every tick reads, in dependency order. All are nullable on purpose:
         // a bare `new SimLoop(clock, settings)` — every fixture and offline harness — runs with all
-        // four null, and each consumer documents the fallback for that case. The container supplies
+        // of them null, and each consumer documents the fallback for that case. The container supplies
         // the singletons through the [Inject] constructor below; nothing pushes into a built loop.
         private readonly InterfacePauseGate _worldGate;
         private readonly RuntimeEntityIdService _entityIds;
         private readonly UnitDriveLanes _unitDrives;
         private readonly UnitWorld _unitWorld;
+        private readonly MotorWorld _motorWorld;
 
         /// <summary>
         /// The container's constructor: every collaborator is resolved at construction time, so a
@@ -134,7 +135,8 @@ namespace PFE.Core
             InterfacePauseGate worldGate,
             RuntimeEntityIdService entityIds,
             UnitDriveLanes unitDrives,
-            UnitWorld unitWorld)
+            UnitWorld unitWorld,
+            MotorWorld motorWorld)
         {
             _clock = clock;
             _debugSettings = debugSettings;
@@ -142,16 +144,17 @@ namespace PFE.Core
             _entityIds = entityIds;
             _unitDrives = unitDrives;
             _unitWorld = unitWorld;
+            _motorWorld = motorWorld;
         }
 
         /// <summary>
-        /// The fixture constructor: no gate, no id service, no lanes, no world. Each of those is a
+        /// The fixture constructor: no gate, no id service, no lanes, no worlds. Each of those is a
         /// hard <c>null</c> with a documented fallback — nothing is ever paused, ids come from the
-        /// ambient <see cref="RuntimeEntityIdContext"/>, and units keep their records in local fields
-        /// instead of slots. This is what keeps the offline call sites unchanged.
+        /// ambient <see cref="RuntimeEntityIdContext"/>, and units and motors keep their records in
+        /// local fields instead of slots. This is what keeps the offline call sites unchanged.
         /// </summary>
         public SimLoop(SimClock clock, PfeDebugSettings debugSettings)
-            : this(clock, debugSettings, null, null, null, null)
+            : this(clock, debugSettings, null, null, null, null, null)
         {
         }
 
@@ -187,17 +190,26 @@ namespace PFE.Core
         /// <summary>
         /// The unit sim-state store (thread J, Phase 2), or null off-container. When set, units
         /// keep their migrated domain blocks — today the stealth/noise/suspicion record
-        /// (<see cref="PFE.Sim.Units.UnitStealthData"/>) and the corpse lifecycle
-        /// (<see cref="PFE.Sim.Units.UnitCorpseData"/>) on the slot a unit's controller acquires,
-        /// and the movement motor record (<see cref="PFE.Sim.State.SimMotorState"/>) on the slot its
-        /// <c>TilePhysicsController</c> acquires, more as their systems are extracted — in dense
-        /// slot arrays here instead of in fields on the components, keyed by the
-        /// <see cref="PFE.Sim.Units.UnitHandle"/> each registers its drive under. When null, the
-        /// same units keep a local copy of the record and behave exactly as they did before the
-        /// migration; that fallback is what keeps every bare
+        /// (<see cref="PFE.Sim.Units.UnitStealthData"/>), the corpse lifecycle
+        /// (<see cref="PFE.Sim.Units.UnitCorpseData"/>) and the replicated unit record
+        /// (<see cref="PFE.Sim.State.SimUnitState"/>) on the slot a unit's controller acquires, more
+        /// as their systems are extracted — in dense slot arrays here instead of in fields on the
+        /// components, keyed by the <see cref="PFE.Sim.Units.UnitHandle"/> each registers its drive
+        /// under. When null, the same units keep a local copy of the record and behave exactly as
+        /// they did before the migration; that fallback is what keeps every bare
         /// <c>new SimLoop</c> fixture working unchanged.
         /// </summary>
         public UnitWorld UnitWorld => _unitWorld;
+
+        /// <summary>
+        /// The motor sim-state store (thread J, Phase 2), or null off-container. The movement record
+        /// (<see cref="PFE.Sim.State.SimMotorState"/>) lives here rather than in
+        /// <see cref="UnitWorld"/> because its tenants are a different population — a
+        /// <c>TilePhysicsController</c> acquires from this store, a <c>UnitController</c> from that
+        /// one — so keeping them apart makes each store's slots 1:1 with their owners. When null, a
+        /// motor keeps its record in a local field, which is what every offline fixture does.
+        /// </summary>
+        public MotorWorld MotorWorld => _motorWorld;
 
         /// <summary>
         /// The interface pause gate — the port of <c>World.allStat</c> (<c>World.as:1385</c>). While a

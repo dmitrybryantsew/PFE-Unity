@@ -482,7 +482,7 @@ namespace PFE.Tests.Editor.Core
         /// </summary>
         private static SimLoop MakeLoopWithoutSettings(int ticksPerSecond = 30, InterfacePauseGate gate = null)
         {
-            return new SimLoop(new SimClock(ticksPerSecond), null, gate, null, null, null);
+            return new SimLoop(new SimClock(ticksPerSecond), null, gate, null, null, null, null);
         }
 
         /// <summary>

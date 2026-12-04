@@ -233,7 +233,7 @@ namespace PFE.Tests.Editor.Core.Units
         private static SimClock MakeClock(out SimLoop loop, UnitWorld world = null)
         {
             var clock = new SimClock(30);
-            loop = new SimLoop(clock, null, null, null, null, world);
+            loop = new SimLoop(clock, null, null, null, null, world, null);
             return clock;
         }
 

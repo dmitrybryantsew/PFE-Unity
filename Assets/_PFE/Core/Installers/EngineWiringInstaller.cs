@@ -233,6 +233,12 @@ internal static class EngineWiringInstaller
         // starting (the LootVendorItemSource registration above records the same trap).
         builder.Register<PFE.Sim.Units.UnitWorld>(_ => new PFE.Sim.Units.UnitWorld(), Lifetime.Singleton);
 
+        // The motor store (thread J, Phase 2): the movement record's own slot array, separate from
+        // UnitWorld because its tenants are the TilePhysicsControllers rather than the controllers.
+        // Registered through an explicit factory for the same reason as UnitWorld above — the class
+        // has a `()` and an `(int capacity)` constructor and VContainer would try to resolve `int`.
+        builder.Register<PFE.Sim.Units.MotorWorld>(_ => new PFE.Sim.Units.MotorWorld(), Lifetime.Singleton);
+
         // The lanes and the store reach the entities with the loop: units, brains and motors are built
         // with AddComponent and reach the loop only through AttachSimulation(clock, loop), so both are
         // constructor parameters of SimLoop and travel with it. When a loop is built without a
