@@ -1,3 +1,4 @@
+﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
 using PFE.Core;
@@ -69,6 +70,7 @@ namespace PFE.Systems.Weapons.Controllers
         // ── State ─────────────────────────────────────────────────────────────
 
         public WeaponRuntimeState State { get; }
+        public Action<string> Log { get; set; }
         private readonly IWeaponStats _def;
 
         /// <summary>
@@ -254,9 +256,8 @@ namespace PFE.Systems.Weapons.Controllers
             // holding the trigger does nothing, frame after frame. See HitAvoidance.CanCastSpells.
             if (!CanCastSpells())
             {
-                if (Debug.isDebugBuild)
-                    Debug.Log($"[MagicWeaponController] Refused: no spell casting available " +
-                              $"(spellsPoss == 0) for '{_def.weaponId}'.");
+                Log?.Invoke($"[MagicWeaponController] Refused: no spell casting available " +
+                            $"(spellsPoss == 0) for '{_def.weaponId}'.");
                 return;
             }
 
@@ -265,9 +266,8 @@ namespace PFE.Systems.Weapons.Controllers
             // prep charge, so a refused cast leaves no trace beyond the refusal itself.
             if (!CheckAvail())
             {
-                if (Debug.isDebugBuild)
-                    Debug.Log($"[MagicWeaponController] Refused: owner skill tier {OwnerWeaponSkillLevel} " +
-                              $"is more than 2 below weaponLevel {_def.weaponLevel} for '{_def.weaponId}'.");
+                Log?.Invoke($"[MagicWeaponController] Refused: owner skill tier {OwnerWeaponSkillLevel} " +
+                            $"is more than 2 below weaponLevel {_def.weaponLevel} for '{_def.weaponId}'.");
                 return;
             }
 
@@ -290,8 +290,7 @@ namespace PFE.Systems.Weapons.Controllers
                 if (OrganCost > 0f && OrganCost > _mana.ManaHp)
                 {
                     State.TRel = State.TPrep * 3;
-                    if (Debug.isDebugBuild)
-                        Debug.Log("[MagicWeaponController] No mana HP — locked out.");
+                    Log?.Invoke("[MagicWeaponController] No mana HP — locked out.");
                     return;
                 }
 
@@ -301,8 +300,7 @@ namespace PFE.Systems.Weapons.Controllers
                 if (!hasEnoughMana)
                 {
                     State.TRel = State.TPrep * 3;
-                    if (Debug.isDebugBuild)
-                        Debug.Log("[MagicWeaponController] Not enough mana — locked out.");
+                    Log?.Invoke("[MagicWeaponController] Not enough mana — locked out.");
                     return;
                 }
             }
@@ -359,7 +357,7 @@ namespace PFE.Systems.Weapons.Controllers
             if (State.IsBroken) return;
 
             // Build damage context and cues.
-            DamageContext damCtx = DamageContext.FromWeapon(_def, null, State.OwnerFaction);
+            DamageContext damCtx = DamageContext.FromWeapon(_def, State.OwnerFaction);
 
             ShotCues cues = new ShotCues(
                 playShootSound:   !string.IsNullOrEmpty(_def.soundShoot),

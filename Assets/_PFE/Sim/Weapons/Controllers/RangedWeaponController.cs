@@ -1,3 +1,4 @@
+﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
 using PFE.Core;
@@ -30,6 +31,7 @@ namespace PFE.Systems.Weapons.Controllers
         // ── State ─────────────────────────────────────────────────────────────
 
         public WeaponRuntimeState State { get; }
+        public Action<string> Log { get; set; }
         private readonly IWeaponStats _def;
         private readonly IWeaponDiagnosticSettings _debugSettings;
 
@@ -243,7 +245,7 @@ namespace PFE.Systems.Weapons.Controllers
             _attackJustPressed = true;
 
             if (_debugSettings?.LogWeaponControllerDiagnostics == true)
-                Debug.Log($"[RangedWeaponController] BeginAttack weapon='{_def.weaponId}' ammo={State.CurrentAmmo}.");
+                Log?.Invoke($"[RangedWeaponController] BeginAttack weapon='{_def.weaponId}' ammo={State.CurrentAmmo}.");
         }
 
         public void EndAttack()
@@ -251,7 +253,7 @@ namespace PFE.Systems.Weapons.Controllers
             _attackHeld = false;
 
             if (_debugSettings?.LogWeaponControllerDiagnostics == true)
-                Debug.Log($"[RangedWeaponController] EndAttack weapon='{_def.weaponId}' ammo={State.CurrentAmmo}.");
+                Log?.Invoke($"[RangedWeaponController] EndAttack weapon='{_def.weaponId}' ammo={State.CurrentAmmo}.");
         }
 
         public void StartReload()
@@ -272,7 +274,7 @@ namespace PFE.Systems.Weapons.Controllers
             if (_debugSettings?.LogWeaponControllerDiagnostics == true &&
                 (_attackJustPressed || _attackHeld || State.TAttack > 0 || State.TReload > 0 || State.TPrep > 0))
             {
-                Debug.Log(
+                Log?.Invoke(
                     $"[RangedWeaponController] Tick weapon='{_def.weaponId}' dt={dt:0.###} frames={frames} accum={_frameAccum:0.###} " +
                     $"attackHeld={_attackHeld} justPressed={_attackJustPressed} ammo={State.CurrentAmmo} " +
                     $"tAttack={State.TAttack} tReload={State.TReload} tPrep={State.TPrep}.");
@@ -403,7 +405,7 @@ namespace PFE.Systems.Weapons.Controllers
             if (!CheckAvail())
             {
                 if (_debugSettings?.LogWeaponControllerDiagnostics == true)
-                    Debug.Log($"[RangedWeaponController] RunAttack weapon='{_def.weaponId}' refused: " +
+                    Log?.Invoke($"[RangedWeaponController] RunAttack weapon='{_def.weaponId}' refused: " +
                               $"requiredLevel={_def.weaponLevel} ownerSkillTier={OwnerWeaponSkillLevel}.");
                 return;
             }
@@ -412,7 +414,7 @@ namespace PFE.Systems.Weapons.Controllers
             if (_def.magazineSize > 0 && State.CurrentAmmo < _def.ammoPerShot)
             {
                 if (_debugSettings?.LogWeaponControllerDiagnostics == true)
-                    Debug.Log($"[RangedWeaponController] RunAttack weapon='{_def.weaponId}' blocked by ammo. CurrentAmmo={State.CurrentAmmo}, ammoPerShot={_def.ammoPerShot}.");
+                    Log?.Invoke($"[RangedWeaponController] RunAttack weapon='{_def.weaponId}' blocked by ammo. CurrentAmmo={State.CurrentAmmo}, ammoPerShot={_def.ammoPerShot}.");
                 InitReload();
                 return;
             }
@@ -437,7 +439,7 @@ namespace PFE.Systems.Weapons.Controllers
 
                 if (_debugSettings?.LogWeaponControllerDiagnostics == true)
                 {
-                    Debug.Log(
+                    Log?.Invoke(
                         $"[RangedWeaponController] RunAttack armed tAttack={State.TAttack} weapon='{_def.weaponId}' " +
                         $"prep={State.TPrep}/{_def.prepFrames} burstCount={_def.burstCount}.");
                 }
@@ -490,13 +492,13 @@ namespace PFE.Systems.Weapons.Controllers
                 if (!isBurst && State.TAttack == _def.rapid)
                 {
                     if (_debugSettings?.LogWeaponControllerDiagnostics == true)
-                        Debug.Log($"[RangedWeaponController] RunActions triggering Shoot() weapon='{_def.weaponId}' tAttack={State.TAttack}.");
+                        Log?.Invoke($"[RangedWeaponController] RunActions triggering Shoot() weapon='{_def.weaponId}' tAttack={State.TAttack}.");
                     Shoot();
                 }
                 else if (isBurst && State.TAttack > _def.rapid && State.TAttack % _def.rapid == 0)
                 {
                     if (_debugSettings?.LogWeaponControllerDiagnostics == true)
-                        Debug.Log($"[RangedWeaponController] RunActions triggering burst Shoot() weapon='{_def.weaponId}' tAttack={State.TAttack}.");
+                        Log?.Invoke($"[RangedWeaponController] RunActions triggering burst Shoot() weapon='{_def.weaponId}' tAttack={State.TAttack}.");
                     Shoot();
                 }
             }
@@ -557,7 +559,7 @@ namespace PFE.Systems.Weapons.Controllers
         {
             if (_debugSettings?.LogWeaponControllerDiagnostics == true)
             {
-                Debug.Log(
+                Log?.Invoke(
                     $"[RangedWeaponController] Shoot() entered weapon='{_def.weaponId}' ammo={State.CurrentAmmo} " +
                     $"durability={State.CurrentDurability} rot={State.Rot:0.###} aim={_lastAimTarget}.");
             }
@@ -584,7 +586,7 @@ namespace PFE.Systems.Weapons.Controllers
                     State.Jammed = true;
                     InitReload();
                     if (_debugSettings?.LogWeaponControllerDiagnostics == true)
-                        Debug.Log($"[RangedWeaponController] Shoot() jammed weapon='{_def.weaponId}' breaking={breaking:0.###} rnd={rnd:0.###} jammedMult={jamMult:0.###}.");
+                        Log?.Invoke($"[RangedWeaponController] Shoot() jammed weapon='{_def.weaponId}' breaking={breaking:0.###} rnd={rnd:0.###} jammedMult={jamMult:0.###}.");
                     return;
                 }
 
@@ -593,7 +595,7 @@ namespace PFE.Systems.Weapons.Controllers
                 {
                     State.TRet = 2;
                     if (_debugSettings?.LogWeaponControllerDiagnostics == true)
-                        Debug.Log($"[RangedWeaponController] Shoot() misfire weapon='{_def.weaponId}' breaking={breaking:0.###} rnd={rnd:0.###} jammedMult={jamMult:0.###}.");
+                        Log?.Invoke($"[RangedWeaponController] Shoot() misfire weapon='{_def.weaponId}' breaking={breaking:0.###} rnd={rnd:0.###} jammedMult={jamMult:0.###}.");
                     return;
                 }
             }
@@ -602,7 +604,7 @@ namespace PFE.Systems.Weapons.Controllers
             if (_def.magazineSize > 0 && State.CurrentAmmo < _def.ammoPerShot)
             {
                 if (_debugSettings?.LogWeaponControllerDiagnostics == true)
-                    Debug.Log($"[RangedWeaponController] Shoot() aborted by ammo weapon='{_def.weaponId}' currentAmmo={State.CurrentAmmo}.");
+                    Log?.Invoke($"[RangedWeaponController] Shoot() aborted by ammo weapon='{_def.weaponId}' currentAmmo={State.CurrentAmmo}.");
                 return;
             }
 
@@ -647,7 +649,7 @@ namespace PFE.Systems.Weapons.Controllers
             // bridge; a null source answers 0 for both, which disables the procs and consumes no
             // random number — AS3's state for a unit with no Pers.
             DamageContext damCtx = DamageContext.FromWeapon(
-                _def, null, State.OwnerFaction,
+                _def, State.OwnerFaction,
                 // ── The weapon-skill channel (AS3 `_loc1_`, Weapon.as:1451-1459) ──────────────
                 //
                 // This is the base `Weapon.shoot()` path, so both halves apply here:
@@ -740,7 +742,7 @@ namespace PFE.Systems.Weapons.Controllers
 
                 if (_debugSettings?.LogWeaponControllerDiagnostics == true)
                 {
-                    Debug.Log(
+                    Log?.Invoke(
                         $"[RangedWeaponController] Added ShotPlan weapon='{_def.weaponId}' pellet={i + 1}/{pellets} " +
                         $"pos={muzzleWorld} angle={pelletAngle:0.###} speedPxPerFrame={_def.projectileSpeed:0.###}.");
                 }
@@ -779,7 +781,7 @@ namespace PFE.Systems.Weapons.Controllers
 
             if (_debugSettings?.LogWeaponControllerDiagnostics == true)
             {
-                Debug.Log(
+                Log?.Invoke(
                     $"[RangedWeaponController] Shoot() completed weapon='{_def.weaponId}' ammoNow={State.CurrentAmmo} " +
                     $"plansBuffered={_plans.Count} tAuto={State.TAuto}.");
             }
@@ -951,7 +953,7 @@ namespace PFE.Systems.Weapons.Controllers
                     _ammoSource.ConsumeAmmo(ammoType, toLoad);
 
                 if (_debugSettings?.LogWeaponControllerDiagnostics == true)
-                    Debug.Log($"[RangedWeaponController] CompleteReload weapon='{_def.weaponId}' " +
+                    Log?.Invoke($"[RangedWeaponController] CompleteReload weapon='{_def.weaponId}' " +
                               $"ammoType='{ammoType}' needed={needed} available={available} loaded={toLoad}.");
             }
 

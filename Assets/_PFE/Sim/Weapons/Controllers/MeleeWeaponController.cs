@@ -1,3 +1,4 @@
+﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
 using PFE.Core;
@@ -146,6 +147,7 @@ namespace PFE.Systems.Weapons.Controllers
         // ── State ─────────────────────────────────────────────────────────────
 
         public WeaponRuntimeState State { get; }
+        public Action<string> Log { get; set; }
         private readonly IWeaponStats _def;
 
         private float _frameAccum;
@@ -807,7 +809,7 @@ namespace PFE.Systems.Weapons.Controllers
             Vector2 tipPos    = weaponPos + new Vector2(Mathf.Cos(State.Rot), Mathf.Sin(State.Rot)) * _dlina;
 
             DamageContext baseDmg  = DamageContext.FromWeapon(
-                _def, null, State.OwnerFaction,
+                _def, State.OwnerFaction,
                 // ── The weapon-skill channel (AS3 `_loc1_`, Weapon.as:1451-1459) ──────────────
                 //
                 // WClub has no attack() override, so a swing inherits the base attack()/checkAvail()

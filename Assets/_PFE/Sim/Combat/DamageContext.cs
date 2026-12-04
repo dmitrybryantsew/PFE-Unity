@@ -1,4 +1,4 @@
-using UnityEngine;
+﻿using UnityEngine;
 using EntityId = PFE.Core.Ids.EntityId;
 using PFE.Data.Definitions;
 using PFE.Systems.Combat;
@@ -33,12 +33,6 @@ namespace PFE.Systems.Weapons
         /// Stable ID of the entity that owns this weapon.
         /// </summary>
         public readonly EntityId OwnerId;
-
-        /// <summary>
-        /// Legacy GameObject reference. Always null — DamageContext uses <see cref="OwnerId"/> and <see cref="OwnerFaction"/>.
-        /// </summary>
-        [System.Obsolete("DamageContext no longer stores GameObject references. Use OwnerId or OwnerFaction.")]
-        public GameObject Owner => null;
 
         /// <summary>
         /// Faction of the unit that owns this weapon — the attacker side of
@@ -297,62 +291,6 @@ namespace PFE.Systems.Weapons
             Desintegr         = desintegr;
             PrecisionMultiplier = precisionMultiplier;
             Ammo              = ammo;
-        }
-
-        [System.Obsolete("Pass EntityId ownerId instead of GameObject owner.")]
-        public DamageContext(
-            GameObject owner,
-            IWeaponStats weapon,
-            float baseDamage,
-            float explosionDamage,
-            float armorMultiplier,
-            float piercing,
-            float knockback,
-            Vector2 knockbackDir,
-            float critChance,
-            float critMultiplier,
-            DamageType damageType,
-            float destroyTiles,
-            float penetrationChance,
-            string dopEffect,
-            float dopDamage,
-            float dopChance,
-            FactionType ownerFaction = FactionType.Neutral,
-            float missChance = 0f,
-            float precision = 0f,
-            float antiPrecision = 0f,
-            bool isMelee = false,
-            float critInvis = 0f,
-            float desintegr = 0f,
-            float precisionMultiplier = 1f,
-            IAmmoStats ammo = null)
-            : this(
-                EntityId.Empty,
-                weapon,
-                baseDamage,
-                explosionDamage,
-                armorMultiplier,
-                piercing,
-                knockback,
-                knockbackDir,
-                critChance,
-                critMultiplier,
-                damageType,
-                destroyTiles,
-                penetrationChance,
-                dopEffect,
-                dopDamage,
-                dopChance,
-                ownerFaction,
-                missChance,
-                precision,
-                antiPrecision,
-                isMelee,
-                critInvis,
-                desintegr,
-                precisionMultiplier,
-                ammo)
-        {
         }
 
         /// <summary>
@@ -615,7 +553,7 @@ namespace PFE.Systems.Weapons
         /// <see cref="DamageContext.Ammo"/> and are applied by the damage path.
         /// </param>
         public static DamageContext FromWeapon(
-            IWeaponStats def, GameObject owner, FactionType ownerFaction = FactionType.Neutral,
+            IWeaponStats def, FactionType ownerFaction = FactionType.Neutral,
             int ownerWeaponSkillLevel = HitAvoidance.UnknownOwnerSkillLevel,
             float weaponSkillMultiplier = 1f,
             float critInvisChance = 0f,

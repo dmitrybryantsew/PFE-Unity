@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -71,7 +71,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             // null vs "igni", 0 vs 4, 1 vs 0.2. A single hardcoded constant cannot satisfy this.
             var def = MakeDef("igni", 4f, 0.2f);
 
-            DamageContext ctx = DamageContext.FromWeapon(def, null);
+            DamageContext ctx = DamageContext.FromWeapon(def);
 
             Assert.AreEqual("igni", ctx.DopEffect,
                 "the weapon's own <dop effect> must reach the shot (Weapon.as:693-697). An empty " +
@@ -90,7 +90,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             // keeps a "carry the fields" fix from turning into "always apply something".
             var def = MakeDef(null, 0f, 1f);
 
-            DamageContext ctx = DamageContext.FromWeapon(def, null);
+            DamageContext ctx = DamageContext.FromWeapon(def);
 
             Assert.IsNull(ctx.DopEffect,
                 "a weapon with no <dop> node must carry no effect, so ApplyWeaponDop skips it.");
@@ -105,7 +105,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             // hit ignite, which looks like a working feature and is the wrong one.
             var def = MakeDef("igni", 4f, 0.2f);
 
-            DamageContext ctx = DamageContext.FromWeapon(def, null);
+            DamageContext ctx = DamageContext.FromWeapon(def);
 
             Assert.Less(ctx.DopChance, 1f,
                 "0.2 must survive as a rolled chance, not be normalised to certainty.");
@@ -125,7 +125,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             def.dopEffect = "stun";
             _spawned.Add(def);
 
-            DamageContext ctx = DamageContext.FromWeapon(def, null);
+            DamageContext ctx = DamageContext.FromWeapon(def);
 
             Assert.AreEqual(1f, ctx.DopChance, 0.0001f,
                 "an absent <dop ch> is certain (Unit.as:3771: `dopCh >= 1 || Math.random() < dopCh`).");
@@ -147,7 +147,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.IsNotNull(def, "flamer.asset must exist at " + WeaponsPath + ".");
             Assert.AreEqual("flamer", def.weaponId, "control: this is the weapon under test.");
 
-            DamageContext ctx = DamageContext.FromWeapon(def, null);
+            DamageContext ctx = DamageContext.FromWeapon(def);
 
             Assert.AreEqual("igni", ctx.DopEffect,
                 "AllData.as:3147 gives the flamer `<dop effect='igni'/>`; the shot must carry it.");

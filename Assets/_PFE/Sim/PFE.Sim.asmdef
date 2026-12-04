@@ -2,7 +2,6 @@
     "name": "PFE.Sim",
     "rootNamespace": "PFE.Sim",
     "references": [
-        "Unity.Mathematics",
         "PFE.ModAPI",
         "R3.Unity"
     ],

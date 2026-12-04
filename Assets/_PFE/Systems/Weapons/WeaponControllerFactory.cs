@@ -201,6 +201,14 @@ namespace PFE.Systems.Weapons
                     break;
             }
 
+            // PFE.Sim must not name UnityEngine.Debug, so each controller writes through this delegate
+            // instead. Ranged gates every line on LogWeaponControllerDiagnostics itself; magic's four
+            // refusal lines were dev-build only, so its delegate exists only where that gate did.
+            if (!(controller is MagicWeaponController) || Debug.isDebugBuild)
+            {
+                controller.Log = Debug.Log;
+            }
+
             // Gated, not unconditional. This used to log on every Create, which was one line per equip
             // while the player was the only caller. Now that every armed NPC builds a mount at spawn, an
             // unconditional line here is one per enemy per room — the kind of noise that buries the

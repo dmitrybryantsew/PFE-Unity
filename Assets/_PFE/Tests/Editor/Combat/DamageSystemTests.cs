@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
 using MessagePipe;
@@ -216,7 +216,7 @@ namespace PFE.Tests.Editor.Combat
             Vector2 knockbackDir = default,
             string dopEffect = null)
             => new DamageContext(
-                owner: null,
+                ownerId: default,
                 weapon: null,
                 baseDamage: baseDamage,
                 explosionDamage: explosionDamage,

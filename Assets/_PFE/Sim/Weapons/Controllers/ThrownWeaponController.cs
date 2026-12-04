@@ -1,3 +1,4 @@
+﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
 using PFE.Core;
@@ -41,6 +42,7 @@ namespace PFE.Systems.Weapons.Controllers
         // ── State ─────────────────────────────────────────────────────────────
 
         public WeaponRuntimeState State { get; }
+        public Action<string> Log { get; set; }
         private readonly IWeaponStats _def;
 
         /// <summary>
@@ -354,7 +356,7 @@ namespace PFE.Systems.Weapons.Controllers
             const float skillConf = 1f;
 
             DamageContext damCtx = DamageContext.FromWeapon(
-                _def, null, State.OwnerFaction,
+                _def, State.OwnerFaction,
                 // No ownerWeaponSkillLevel / weaponSkillMultiplier: WThrow's damage shape is NOT the
                 // base one. It inlines `(damage + damAdd) * damMult * (1 + (_loc1_ - 1) * 0.5)`
                 // (:185-186) — half the skill bonus the base resultDamage() applies, and without
@@ -464,7 +466,7 @@ namespace PFE.Systems.Weapons.Controllers
                 worldPosition: new Vector2(State.X, State.Y),
                 angleRad:      0f,
                 kind:          ShotKind.Mine,
-                damage:        DamageContext.FromWeapon(_def, null, State.OwnerFaction),
+                damage:        DamageContext.FromWeapon(_def, State.OwnerFaction),
                 pelletIndex:   0,
                 totalPellets:  1,
                 cues:          ShotCues.None,

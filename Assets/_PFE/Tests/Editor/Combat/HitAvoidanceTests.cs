@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 using PFE.Core.Rng;
@@ -69,7 +69,7 @@ namespace PFE.Tests.Editor.Combat
             float antiPrecision = 0f,
             bool isMelee = false)
             => new DamageContext(
-                owner:             null,
+                ownerId:           default,
                 weapon:            null,
                 baseDamage:        10f,
                 explosionDamage:   0f,

@@ -375,7 +375,7 @@ namespace PFE.Tests.Editor.Combat
             DamageType damageType = DamageType.PhysicalBullet,
             Vector2 knockbackDir = default)
             => new DamageContext(
-                owner: null,
+                ownerId: default,
                 weapon: null,
                 baseDamage: baseDamage,
                 explosionDamage: 0f,

@@ -1,6 +1,4 @@
-using UnityEngine;
-
-namespace PFE.Systems.Physics
+﻿namespace PFE.Systems.Physics
 {
     /// <summary>
     /// AS3 <c>loc.Trap</c> (<c>fe/loc/Trap.as</c>) as pure functions — the static floor/ceiling spike

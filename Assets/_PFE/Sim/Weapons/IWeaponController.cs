@@ -23,6 +23,13 @@ namespace PFE.Systems.Weapons
         WeaponRuntimeState State { get; }
 
         /// <summary>
+        /// Where this controller writes a diagnostic line, or null for silence. The sim layer must
+        /// not name <c>UnityEngine.Debug</c>; the view owns that decision, and a controller built in
+        /// a test simply logs nowhere.
+        /// </summary>
+        Action<string> Log { get; set; }
+
+        /// <summary>
         /// Advance all frame timers and evaluate firing / reload / recharge logic.
         ///
         /// Called once per FixedUpdate (30 fps cadence matching AS3).

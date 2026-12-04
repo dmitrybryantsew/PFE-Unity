@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
 using PFE.Core;
@@ -59,6 +59,7 @@ namespace PFE.Systems.Weapons.Controllers
         // ── State ─────────────────────────────────────────────────────────────
 
         public WeaponRuntimeState State { get; }
+        public Action<string> Log { get; set; }
         private readonly IWeaponStats _def;
 
         private float _frameAccum;
@@ -339,7 +340,7 @@ namespace PFE.Systems.Weapons.Controllers
             // ── Damage (WKick.as:47-49, :66-70) ─────────────────────────────────────────────
             // AS3 stamps the two hit procs on the bullet at fire time, like any weapon.
             DamageContext baseDmg = DamageContext.FromWeapon(
-                _def, null, State.OwnerFaction,
+                _def, State.OwnerFaction,
                 critInvisChance: _statSource != null ? _statSource.CritInvis : 0f,
                 desintegrChance: _statSource != null ? _statSource.Desintegr : 0f);
 
