@@ -90,12 +90,14 @@ namespace PFE.Core.Scripting
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void EnsureRuntimeInstance()
         {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || PFE_DEV_TOOLS
             if (Instance == null && FindFirstObjectByType<DeveloperConsoleController>() == null)
             {
                 var go = new GameObject("DeveloperConsole");
                 Instance = go.AddComponent<DeveloperConsoleController>();
                 DontDestroyOnLoad(go);
             }
+#endif
         }
 
         private void Start()
@@ -117,6 +119,9 @@ namespace PFE.Core.Scripting
 
         private void Update()
         {
+            // A shipping build has no console to open: the hotkey must not be polled at all, or the
+            // tool ships as a cheat surface even though nothing spawns it.
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || PFE_DEV_TOOLS
             if (UnityEngine.Input.GetKeyDown(ToggleKey1) || UnityEngine.Input.GetKeyDown(ToggleKey2))
             {
                 if (_service != null)
@@ -128,6 +133,7 @@ namespace PFE.Core.Scripting
                     _recall.Reset();
                 }
             }
+#endif
         }
 
         public void SyncDependencies()

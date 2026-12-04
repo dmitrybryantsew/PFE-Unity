@@ -46,7 +46,7 @@ MonoBehaviour:
   unitColliderFilter: 3
   enemyAIFilter: 63
   simTickEnabled: 1
-  simTickDualRun: 1
+  simTickDualRun: 0
   simTickMotor: 1
   simTickRoom: 1
   simTickUnits: 1
@@ -54,7 +54,7 @@ MonoBehaviour:
   simTickDamage: 1
   projectilesUseLowLevelPhysics: 1
   thrownObjectsUseTileSeam: 1
-  simTickLogDivergence: 1
+  simTickLogDivergence: 0
   applyVulnerabilities: 1
   testDamage: 1
   tileQueryUnified: 1

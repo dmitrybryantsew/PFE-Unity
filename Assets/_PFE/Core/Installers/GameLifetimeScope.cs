@@ -271,9 +271,12 @@ public class GameLifetimeScope : LifetimeScope
         });
 
         // === Lua Scripting Engine & Developer Console ===
+        // The Lua engine stays unguarded: LuaTriggerBridge drives authored triggers at runtime.
         builder.Register<ILuaEngine, MoonSharpScriptEngine>(Lifetime.Singleton);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || PFE_DEV_TOOLS
         builder.Register<DeveloperConsoleService>(Lifetime.Singleton).AsSelf();
         builder.RegisterComponentOnNewGameObject<DeveloperConsoleController>(Lifetime.Singleton, "DeveloperConsole");
+#endif
 
         // === Instruments (Phase 1) ===
         // Both are built at runtime rather than authored into the scene. Neither exists in
@@ -302,7 +305,9 @@ public class GameLifetimeScope : LifetimeScope
         // player/loadout registrations below, and that is fine: ContainerBuilder.Build() completes
         // the whole registry before EmitCallbacks runs it, so registration order cannot affect what
         // is resolvable from inside a callback.
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || PFE_DEV_TOOLS
         builder.RegisterBuildCallback(container => container.Resolve<DeveloperConsoleController>());
+#endif
         builder.RegisterBuildCallback(container => container.Resolve<SaveHotkeys>());
         builder.RegisterBuildCallback(container => container.Resolve<HudBootstrapper>());
 
@@ -931,6 +936,7 @@ public class GameLifetimeScope : LifetimeScope
                 container.Resolve<LandMap>().SoundService = soundService;
             }
 
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || PFE_DEV_TOOLS
             var debugOverlay = PFE.Core.Scripting.PlayerDebugEditorOverlay.Instance != null
                 ? PFE.Core.Scripting.PlayerDebugEditorOverlay.Instance
                 : FindFirstObjectByType<PFE.Core.Scripting.PlayerDebugEditorOverlay>();
@@ -940,6 +946,7 @@ public class GameLifetimeScope : LifetimeScope
                     container.Resolve<ModLoader>(),
                     container.Resolve<ProceduralLandRegistry>());
             }
+#endif
         });
         builder.Register<RoomGenerator>(Lifetime.Singleton);
         builder.Register<WorldBuilder>(Lifetime.Singleton);

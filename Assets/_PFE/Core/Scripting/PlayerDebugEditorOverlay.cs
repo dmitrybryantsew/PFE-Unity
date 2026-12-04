@@ -575,17 +575,24 @@ namespace PFE.Core.Scripting
         private Texture2D _texBadgeBg;
         private bool _stylesInitialized;
 
+        /// <summary>True once <see cref="LoadCatalogs"/> has run. Awake no longer scans at boot; the
+        /// first open pays for the catalogue.</summary>
+        private bool _catalogsLoaded;
+
         private const KeyCode ToggleKey = KeyCode.F2;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void EnsureRuntimeInstance()
         {
+            // 23 cheat tabs and a catalog scan have no business in a shipping build.
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || PFE_DEV_TOOLS
             if (Instance == null && FindFirstObjectByType<PlayerDebugEditorOverlay>() == null)
             {
                 var go = new GameObject("PlayerDebugEditorOverlay");
                 Instance = go.AddComponent<PlayerDebugEditorOverlay>();
                 DontDestroyOnLoad(go);
             }
+#endif
         }
 
         private void Awake()
@@ -600,11 +607,18 @@ namespace PFE.Core.Scripting
             {
                 DontDestroyOnLoad(gameObject);
             }
-            LoadCatalogs();
         }
 
         private void Update()
         {
+            // The catalog scan is ~3.5 s of Resources.LoadAll at boot, paid by every player who never
+            // presses F2. Loading on first open costs the same scan only when the tool is used, and
+            // covers a programmatic open as well as the hotkey.
+            if (IsOpen && !_catalogsLoaded)
+            {
+                LoadCatalogs();
+            }
+
             // F2 is this overlay's key and nothing else's. The net replication panel is a TAB here
             // (see NetReplicationDebugPanel), not a second overlay, so there is no key to arbitrate:
             // a hotkey two Update()s both read would open two panels on one press, because legacy
@@ -744,6 +758,7 @@ namespace PFE.Core.Scripting
             // The catalogue is what the quick rows are checked against, so the check belongs here —
             // once, after the load, not on a button click.
             VerifyQuickRowsResolve();
+            _catalogsLoaded = true;
         }
 
         /// <summary>
