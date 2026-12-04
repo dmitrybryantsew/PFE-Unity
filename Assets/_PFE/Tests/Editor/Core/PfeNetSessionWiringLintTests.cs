@@ -1,4 +1,4 @@
-﻿using System;
+﻿﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.RegularExpressions;
@@ -35,6 +35,7 @@ namespace PFE.Tests.Editor.Core
         private const string SinkFile = "PfeRemoteCommandSink.cs";
         private const string ApplierFile = "PfeReplicationWorldApplier.cs";
         private const string SessionFile = "PfeReplicationSession.cs";
+        private const string OverlayFile = "PfeNetDebugOverlayRenderer.cs";
         private const string InteractSinkFile = "PfeInteractSink.cs";
         private const string BodyRulesFile = "PfeRemoteBodyRules.cs";
         private const string BodyFile = "PfeRemoteBody.cs";
@@ -60,7 +61,7 @@ namespace PFE.Tests.Editor.Core
         /// </summary>
         private static readonly string[] AdapterFiles =
         {
-            BroadcastFile, WireFile, ApplierFile, SessionFile,
+            BroadcastFile, WireFile, ApplierFile, SessionFile, OverlayFile,
             InteractSinkFile,
             BodyFile,
             WorldBroadcastFile,
@@ -95,6 +96,26 @@ namespace PFE.Tests.Editor.Core
             string stripped = SourceLint.StripCommentsAndStrings(File.ReadAllText(full));
             Assert.That(stripped, Does.Not.Contain("///"),
                 "The stripper did not strip; every assertion below could be satisfied by a comment.");
+            return stripped;
+        }
+
+        /// <summary>Task 2.3 moved the owner play-test panel out of the session. Every assertion
+        /// about a row now reads the renderer, and <see cref="SourceLint.MethodBody"/> fails loudly
+        /// on a signature it cannot find, so a stale target cannot pass as coverage.</summary>
+        private static string ReadOverlay()
+        {
+            return ReadAdapter(OverlayFile);
+        }
+
+        /// <summary>The renderer with its string literals kept, for the rows that print a label: an
+        /// identifier-only needle is satisfied by a line that mentions the field and prints nothing.</summary>
+        private static string ReadOverlayWithStrings()
+        {
+            string full = Path.Combine(AdapterDir, OverlayFile);
+            Assert.IsTrue(File.Exists(full), "Renderer source missing: " + full);
+            string stripped = SourceLint.StripCommentsKeepStrings(File.ReadAllText(full));
+            Assert.That(stripped, Does.Not.Contain("///"),
+                "The stripper did not strip; a comment could satisfy every assertion below.");
             return stripped;
         }
 
@@ -600,7 +621,7 @@ namespace PFE.Tests.Editor.Core
             AssertContains(SourceLint.MethodBody(session,
                 "private void EnsureInitialized()"), "_scope = scope;",
                 "The scope must be cached or it can never be checked after the scene load.");
-            AssertContains(SourceLint.MethodBody(session, "void PumpOverlayRows()"),
+            AssertContains(SourceLint.MethodBody(ReadOverlay(), "internal void PumpOverlayRows()"),
                 "_staleScopeFrames", "The counter is useless if the overlay never prints it.");
         }
 
@@ -610,14 +631,14 @@ namespace PFE.Tests.Editor.Core
             // Wire/host/client counters alone say "nothing wrong" for a body that was never built,
             // never driven, or never placed. Each of those has a distinct counter on PfeRemoteBody.
             string session = ReadAdapter(SessionFile);
-            string gui = SourceLint.MethodBody(session, "void PumpOverlayRows()");
+            string gui = SourceLint.MethodBody(ReadOverlay(), "internal void PumpOverlayRows()");
             AssertContains(gui, "_bodiesBuilt", "A body that was never built is otherwise invisible.");
             AssertContains(gui, "_bodyFailures", "A failed TryCreate must be counted on the panel.");
             AssertContains(gui, "_bodiesRemoved", "Teardown must be visible on the panel.");
             AssertContains(gui, "_bodyBySlot.Count",
                 "The two indexes must be shown separately: a divergence is a real defect.");
             AssertContains(gui, "_lastBodyError", "The named body failure must be printed.");
-            AssertContains(gui, "for (int i = 0; i < _bodies.Count; i++)",
+            AssertContains(gui, "for (int i = 0; i < _session._bodies.Count; i++)",
                 "Per-body rows are the only way to tell which peer is stuck.");
             AssertContains(gui, "body.AppliedCommands", "Host-side drive count is missing.");
             AssertContains(gui, "body.AppliedStates", "Client-side placement count is missing.");
@@ -629,21 +650,15 @@ namespace PFE.Tests.Editor.Core
             // (`_ = _lastBodyError;`) keeps the identifier present while printing nothing, so an
             // identifier-only needle is a guard that cannot fail. Keeping string literals is the
             // other direction of the stripper and is exactly what a printed label needs.
-            string guiWithStrings = SourceLint.MethodBody(
-                SourceLint.StripCommentsKeepStrings(
-                    File.ReadAllText(Path.Combine(AdapterDir, SessionFile))),
-                "private void OnGUI()");
+            string guiWithStrings = SourceLint.MethodBody(ReadOverlayWithStrings(), "internal void OnGUI()");
             AssertContains(guiWithStrings, "GUILayout.Label(",
                 "Positive control: the keep-strings stripper left real OnGUI code behind.");
 
             // The rows moved out of OnGUI into PumpOverlayRows (Update calls it, because OnGUI does
             // not run under -nographics), so the row assertion reads that method and the drawing
             // assertion above keeps reading OnGUI. Both are needed: this test spans the split.
-            string rowsWithStrings = SourceLint.MethodBody(
-                SourceLint.StripCommentsKeepStrings(
-                    File.ReadAllText(Path.Combine(AdapterDir, SessionFile))),
-                "void PumpOverlayRows()");
-            AssertContains(rowsWithStrings, "\"bodyError: \" + _lastBodyError",
+            string rowsWithStrings = SourceLint.MethodBody(ReadOverlayWithStrings(), "internal void PumpOverlayRows()");
+            AssertContains(rowsWithStrings, "\"bodyError: \" + _session._lastBodyError",
                 "The named body error must actually be rendered, not just referenced.");
 
             string build = SourceLint.MethodBody(session,
@@ -666,8 +681,7 @@ namespace PFE.Tests.Editor.Core
             string session = ReadAdapter(SessionFile);
             // ReadAdapter strips string literals (so a brace inside one cannot break MethodBody).
             // The overlay pin needs the literals, so use the keep-strings variant for that one line.
-            string raw = SourceLint.StripCommentsKeepStrings(
-                File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
+            string raw = ReadOverlayWithStrings();
             string build = SourceLint.MethodBody(session,
                 "private void BuildBody(byte slot, bool simulated)");
 
@@ -702,8 +716,8 @@ namespace PFE.Tests.Editor.Core
                 "Pin the expression, not the identifier: a resolver that merely reads a map but "
                 + "returns the streaming room would still leave bodies unbuildable until a door.");
 
-            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
-            AssertContains(gui, "\"room=\" + _lastRoomId + \"  source=\" + _lastRoomSource",
+            string gui = SourceLint.MethodBody(raw, "internal void PumpOverlayRows()");
+            AssertContains(gui, "\"room=\" + _session._lastRoomId + \"  source=\" + _session._lastRoomSource",
                 "Without a room/source readout the overlay cannot say WHICH lookup was dead; "
                 + "two play-tests were spent inferring it from error text alone.");
 
@@ -898,10 +912,9 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void OverlayNamesTheLaunchSourceAndThePendingBridgeValue()
         {
-            string raw = SourceLint.StripCommentsKeepStrings(
-                File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
-            AssertContains(gui, "\"source=\" + _launchSource",
+            string raw = ReadOverlayWithStrings();
+            string gui = SourceLint.MethodBody(raw, "internal void PumpOverlayRows()");
+            AssertContains(gui, "\"source=\" + _session._launchSource",
                 "Pin the expression, not the identifier: `_ = _launchSource;` would keep the name "
                 + "while printing nothing.");
             AssertContains(gui, "PfeNetLaunchData.HasPending",
@@ -1102,16 +1115,15 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void OverlayNamesTheWorldVerdictAndTheBlockedApplyCount()
         {
-            string raw = SourceLint.StripCommentsKeepStrings(
-                File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
-            AssertContains(gui, "\"world=\" + PfeWorldContractRules.Describe(_worldVerdict)",
+            string raw = ReadOverlayWithStrings();
+            string gui = SourceLint.MethodBody(raw, "internal void PumpOverlayRows()");
+            AssertContains(gui, "\"world=\" + PfeWorldContractRules.Describe(_session._worldVerdict)",
                 "Pin the expression: `_ = _worldVerdict;` would keep the identifier while printing nothing.");
-            AssertContains(gui, "\"world contract rx=\" + _worldContractsReceived",
+            AssertContains(gui, "\"world contract rx=\" + _session._worldContractsReceived",
                 "A contract that never arrived must be visible on the panel.");
-            AssertContains(gui, "\"worldReason: \" + _worldReason",
+            AssertContains(gui, "\"worldReason: \" + _session._worldReason",
                 "The named reason is the only thing that says WHICH room or campaign field diverged.");
-            AssertContains(gui, "RoomCount(_hostContract)",
+            AssertContains(gui, "RoomCount(_session._hostContract)",
                 "Room counts distinguish 'no contract' from 'empty world'.");
             AssertContains(gui, "54f + 54f",
                 "Three extra rows need their own height or the last body/row is clipped.");
@@ -1217,12 +1229,11 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void OverlayReportsProjectionIdentityAndForeignRoomReadbacks()
         {
-            string raw = SourceLint.StripCommentsKeepStrings(
-                File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
-            AssertContains(gui, "\"localPlayer=\" + _localSlot + \"  stamps=\" + _identityStamps",
+            string raw = ReadOverlayWithStrings();
+            string gui = SourceLint.MethodBody(raw, "internal void PumpOverlayRows()");
+            AssertContains(gui, "\"localPlayer=\" + _session._localSlot + \"  stamps=\" + _session._identityStamps",
                 "stamps=0 with a live player is the identity failure from the third play-test.");
-            AssertContains(gui, "\"  localProj=\" + _projectedLocalPlayers + \"  roomSkip=\" + _skippedForeignRooms",
+            AssertContains(gui, "\"  localProj=\" + _session._projectedLocalPlayers + \"  roomSkip=\" + _session._skippedForeignRooms",
                 "localProj is the only row that says the LOCAL PLAYER reached the wire.");
             AssertContains(gui, "_projector.ProjectedUnitCount",
                 "A projector that emits only NPCs still looks healthy on every transport counter.");
@@ -1230,13 +1241,13 @@ namespace PFE.Tests.Editor.Core
                 "The projector's own ownership readback belongs next to the local-hash readback.");
             AssertContains(gui, "54f + 60f",
                 "Three projection rows need their own height or the last body row is clipped.");
-            AssertContains(gui, "\"projTick=\" + (_projector != null ? _projector.ProjectionCount : 0)",
+            AssertContains(gui, "\"projTick=\" + (_session._projector != null ? _session._projector.ProjectionCount : 0)",
                 "projTick separates 'producer never ticked' from 'producer ticked and found nothing'.");
-            AssertContains(gui, "\"  stream=\" + (_projector != null && _projector.HasStreaming ? \"yes\" : \"no\")",
+            AssertContains(gui, "\"  stream=\" + (_session._projector != null && _session._projector.HasStreaming ? \"yes\" : \"no\")",
                 "stream=no is the cached-null streaming manager from the fourth play-test.");
-            AssertContains(gui, "\"  fault=\" + CurrentProjectionFault()",
+            AssertContains(gui, "\"  fault=\" + _session.CurrentProjectionFault()",
                 "Pin the expression: printing a constant would keep the label while saying nothing.");
-            AssertContains(gui, "\"  badHash=0x\" + _applier.LastUnknownRoomHash.ToString(\"X16\")",
+            AssertContains(gui, "\"  badHash=0x\" + _session._applier.LastUnknownRoomHash.ToString(\"X16\")",
                 "unknownRoom=36923 must name WHICH room the host is addressing.");
         }
 
@@ -1274,7 +1285,7 @@ namespace PFE.Tests.Editor.Core
 
             string session = ReadAdapter(SessionFile);
             string fault = SourceLint.MethodBody(session,
-                "private PfeRemoteBodyRules.ProjectionFault CurrentProjectionFault()");
+                "internal PfeRemoteBodyRules.ProjectionFault CurrentProjectionFault()");
             AssertContains(fault, "PfeRemoteBodyRules.ClassifyProjection(",
                 "Classify in one pure rule so the ORDER of the checks is testable offline.");
             AssertContains(fault, "_projector.HasStreaming",
@@ -1384,14 +1395,13 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void OverlayReportsTheRoomTransitionCounters()
         {
-            string raw = SourceLint.StripCommentsKeepStrings(
-                File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
-            AssertContains(gui, "\"roomTx sent=\" + _roomTransitionsSent",
+            string raw = ReadOverlayWithStrings();
+            string gui = SourceLint.MethodBody(raw, "internal void PumpOverlayRows()");
+            AssertContains(gui, "\"roomTx sent=\" + _session._roomTransitionsSent",
                 "sent>0 with applied=0 on the host names the broken link; a missing row hides it.");
-            AssertContains(gui, "\"  unknownRoom=\" + _roomTransitionUnknownRooms",
+            AssertContains(gui, "\"  unknownRoom=\" + _session._roomTransitionUnknownRooms",
                 "unknownRoom>0 means the declaration named a room the host map does not have.");
-            AssertContains(gui, "\"transitionError: \" + _lastTransitionError",
+            AssertContains(gui, "\"transitionError: \" + _session._lastTransitionError",
                 "The named room-resolution failure must be printable, not just counted.");
         }
 
@@ -1402,18 +1412,17 @@ namespace PFE.Tests.Editor.Core
             // the client saw nothing. Without these three counters the panel cannot separate
             // "the projector captured the round" from "the walk dropped it as anonymous" from
             // "no active room claimed it" — three different fixes.
-            string raw = SourceLint.StripCommentsKeepStrings(
-                File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
+            string raw = ReadOverlayWithStrings();
+            string gui = SourceLint.MethodBody(raw, "internal void PumpOverlayRows()");
 
             AssertContains(gui,
-                "\"projCaptured=\" + (_projector != null ? _projector.ProjectedProjectileCount : 0)",
+                "\"projCaptured=\" + (_session._projector != null ? _session._projector.ProjectedProjectileCount : 0)",
                 "captured is the existing ProjectedProjectileCount readback; the round row names it.");
             AssertContains(gui,
-                "\"  projSkippedNoId=\" + (_projector != null ? _projector.SkippedNoIdProjectileCount : 0)",
+                "\"  projSkippedNoId=\" + (_session._projector != null ? _session._projector.SkippedNoIdProjectileCount : 0)",
                 "skippedNoId>0 next to a fired weapon names the spawn-stamping seam, not the wire.");
             AssertContains(gui,
-                "\"  projSkippedNoRoom=\" + (_projector != null ? _projector.UnattributedProjectileCount : 0)",
+                "\"  projSkippedNoRoom=\" + (_session._projector != null ? _session._projector.UnattributedProjectileCount : 0)",
                 "skippedNoRoom>0 names the attribution seam: a round no active room claimed.");
             AssertContains(gui, "286f + 54f + 54f + 60f + 36f + 18f + 36f + 18f + 54f",
                 "One more row needs its own height term or the last body row is clipped off. The " +
@@ -1831,10 +1840,10 @@ namespace PFE.Tests.Editor.Core
                 "The net session must not read F2. That key is the character overlay's, and two " +
                 "readers of one press open two panels.");
 
-            string gui = SourceLint.MethodBody(session, "private void OnGUI()");
+            string gui = SourceLint.MethodBody(ReadOverlay(), "internal void OnGUI()");
             // The rebuilt rows reach the tab from PumpOverlayRows now; the box remains in OnGUI.
-            string pump = SourceLint.MethodBody(session, "void PumpOverlayRows()");
-            AssertContains(pump, "PFE.Core.Scripting.NetReplicationDebugPanel.Publish(_overlayLines);",
+            string pump = SourceLint.MethodBody(ReadOverlay(), "internal void PumpOverlayRows()");
+            AssertContains(pump, "PFE.Core.Scripting.NetReplicationDebugPanel.Publish(_lines);",
                 "The rebuilt rows must reach the tab, or the tab shows whatever it last saw.");
             AssertContains(gui, "if (!PFE.Core.Scripting.NetReplicationDebugPanel.DrawOverlay) return;",
                 "The floating box is opt-in from the tab. Drawing it unconditionally is the cost " +
@@ -2123,18 +2132,17 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void OverlayReportsProjectileDisplayCounters()
         {
-            string raw = SourceLint.StripCommentsKeepStrings(
-                File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
-            AssertContains(gui, "\"projView spawned=\" + _projectiles.Spawned",
+            string raw = ReadOverlayWithStrings();
+            string gui = SourceLint.MethodBody(raw, "internal void PumpOverlayRows()");
+            AssertContains(gui, "\"projView spawned=\" + _session._projectiles.Spawned",
                 "Pin the expression: a firefight in view must move this on the client.");
-            AssertContains(gui, "\"  updated=\" + _projectiles.Updated",
+            AssertContains(gui, "\"  updated=\" + _session._projectiles.Updated",
                 "Per-snapshot motion must be visible next to the spawn count.");
-            AssertContains(gui, "\"  destroyed=\" + _projectiles.Destroyed",
+            AssertContains(gui, "\"  destroyed=\" + _session._projectiles.Destroyed",
                 "A round that impacted on the host must move this — a missing row hides ghosts.");
-            AssertContains(gui, "\"  live=\" + _projectiles.LiveCount",
+            AssertContains(gui, "\"  live=\" + _session._projectiles.LiveCount",
                 "live>0 long after the fight ended is the ghost readback.");
-            AssertContains(gui, "\"  noDef=\" + _projectiles.UnresolvedDefinitions",
+            AssertContains(gui, "\"  noDef=\" + _session._projectiles.UnresolvedDefinitions",
                 "noDef>0 is the content-set divergence readback: the wire named a weapon this " +
                 "build does not have.");
         }
@@ -2310,33 +2318,32 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void OverlayReportsTheMirrorReconcileAndInterestReadbacks()
         {
-            string raw = SourceLint.StripCommentsKeepStrings(
-                File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
-            string gui = SourceLint.MethodBody(raw, "void PumpOverlayRows()");
+            string raw = ReadOverlayWithStrings();
+            string gui = SourceLint.MethodBody(raw, "internal void PumpOverlayRows()");
 
-            AssertContains(gui, "\"units applied=\" + _unitMirror.Applied",
+            AssertContains(gui, "\"units applied=\" + _session._unitMirror.Applied",
                 "mirroring climbing to the room's population is the feature working; without this " +
                 "row a silent mirror is indistinguishable from no mirror.");
-            AssertContains(gui, "\"  noUnit=\" + _unitMirror.SkippedNoUnit",
+            AssertContains(gui, "\"  noUnit=\" + _session._unitMirror.SkippedNoUnit",
                 "noUnit>0 means the host reports hashes this machine never spawned — a world or " +
                 "content divergence, not packet loss.");
-            AssertContains(gui, "\"  removed=\" + _unitMirror.Removed",
+            AssertContains(gui, "\"  removed=\" + _session._unitMirror.Removed",
                 "The immediate-despawn counter must be visible next to the absence counter, or a " +
                 "broken producer reads as 'nothing despawned'.");
-            AssertContains(gui, "\"  remUnknown=\" + _unitMirror.RemovedUnknown",
+            AssertContains(gui, "\"  remUnknown=\" + _session._unitMirror.RemovedUnknown",
                 "remUnknown>0 names the world mismatch from the other direction.");
-            AssertContains(gui, "\"reconcile samples=\" + _reconcileSamples",
+            AssertContains(gui, "\"reconcile samples=\" + _session._reconcileSamples",
                 "samples must climb every snapshot the player is in the host's room; a flat zero " +
                 "means the correction never ran.");
-            AssertContains(gui, "\"  snaps=\" + _reconcileSnaps",
+            AssertContains(gui, "\"  snaps=\" + _session._reconcileSnaps",
                 "snaps should be ~0 in steady play and 1 per room transition; a climbing count is " +
                 "a real teleport, not a tuning choice.");
-            AssertContains(gui, "\"interest rooms=\" + _interestRoomsDeclared",
+            AssertContains(gui, "\"interest rooms=\" + _session._interestRoomsDeclared",
                 "The declared interest set size is the only readback that proves the narrowing " +
                 "happened; without it 'bandwidth is unchanged' is unfalsifiable.");
-            AssertContains(gui, "\"  builds=\" + _interestBuilds",
+            AssertContains(gui, "\"  builds=\" + _session._interestBuilds",
                 "builds climbing in a quiet room means the graph is being rebuilt per tick.");
-            AssertContains(gui, "\"  projRemoved=\" + (_projector != null ? _projector.RemovedUnitCount : 0)",
+            AssertContains(gui, "\"  projRemoved=\" + (_session._projector != null ? _session._projector.RemovedUnitCount : 0)",
                 "The producer's despawn count must sit next to the client's, so a despawn that " +
                 "never left the host is distinguishable from one that never arrived.");
         }
@@ -2483,9 +2490,9 @@ namespace PFE.Tests.Editor.Core
             // ReadSource, not ReadAdapter: the needle is a string LITERAL, and ReadAdapter strips
             // literals (that is what makes it safe to pin code). Using it here would make this fixture
             // unsatisfiable — a guard that cannot pass is as useless as one that cannot fail.
-            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+            string overlay = ReadSource(Path.Combine(AdapterDir, OverlayFile));
 
-            AssertContains(session, "\"  peerPlayer=\" + _unitMirror.SkippedRemotePlayer",
+            AssertContains(overlay, "\"  peerPlayer=\" + _session._unitMirror.SkippedRemotePlayer",
                 "`noUnit` without `peerPlayer` next to it is ambiguous: the reader cannot tell a unit " +
                 "this machine should have had from a player record it never should have mirrored.");
         }
@@ -2599,13 +2606,13 @@ namespace PFE.Tests.Editor.Core
         public void TheAimPairAndTheFrameCountAreReadable()
         {
             // Both are string literals, so ReadSource rather than ReadAdapter.
-            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+            string overlay = ReadSource(Path.Combine(AdapterDir, OverlayFile));
 
-            AssertContains(session, "\" aimCmd=\"", "Without `aimCmd` the reader cannot tell a peer " +
+            AssertContains(overlay, "\" aimCmd=\"", "Without `aimCmd` the reader cannot tell a peer " +
                 "that never aimed left from a mount that ignored it.");
-            AssertContains(session, "\" aimUse=\"", "Without `aimUse` beside `aimCmd`, an aim that " +
+            AssertContains(overlay, "\" aimUse=\"", "Without `aimUse` beside `aimCmd`, an aim that " +
                 "arrived and was then dropped by the mount is invisible.");
-            AssertContains(session, "\" frames=\"",
+            AssertContains(overlay, "\" frames=\"",
                 "`anim` counts poses that took, which one frozen frame also does. `frames` is the " +
                 "only readback that says the avatar actually moves.");
         }
@@ -2732,12 +2739,12 @@ namespace PFE.Tests.Editor.Core
         public void ThePanelShowsTheFacingAndTheSampleCount()
         {
             // Both are string literals, so ReadSource rather than ReadAdapter.
-            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+            string overlay = ReadSource(Path.Combine(AdapterDir, OverlayFile));
 
-            AssertContains(session, "\" samples=\"",
+            AssertContains(overlay, "\" samples=\"",
                 "Without `samples` a host peer body's `state=0` cannot be told apart from a silent " +
                 "channel, because that counter can never move on a simulated body.");
-            AssertContains(session, "\" face=\"",
+            AssertContains(overlay, "\" face=\"",
                 "`face` compares the drawn facing against the recorded one: equal and wrong names " +
                 "the rule, drawn 1 beside recorded -1 names the mirror, and 0 names a body that " +
                 "never got a facing at all.");
@@ -2754,11 +2761,11 @@ namespace PFE.Tests.Editor.Core
         public void TheFacingReadbackSaysWhenThereIsNoUnitToRead()
         {
             string body = ReadSource(Path.Combine(AdapterDir, BodyFile));
-            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+            string overlay = ReadSource(Path.Combine(AdapterDir, OverlayFile));
 
             AssertContains(body, "public bool HasUnit => Unit != null;",
                 "The panel must be able to tell 'facing 0' from 'there is no record to read'.");
-            AssertContains(session, "\"(no unit)\"",
+            AssertContains(overlay, "\"(no unit)\"",
                 "Printing the absent record's 0 without saying so is the exact lie that cost a " +
                 "diagnosis: `face=-1/0` on a view body means nothing about the wire.");
         }
@@ -2796,13 +2803,13 @@ namespace PFE.Tests.Editor.Core
         {
             string projector = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Systems", "Replication",
                 "SimProjectileSnapshotProjector.cs"));
-            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
+            string overlay = ReadSource(Path.Combine(AdapterDir, OverlayFile));
 
             AssertContains(projector, "public ulong UnattributedUnitHash => _lastUnattributedUnitHash;",
                 "A count of unattributed units cannot answer 'is the missing one the peer body?'.");
             AssertContains(projector, "public int UnattributedUnitSlot => _lastUnattributedUnitSlot;",
                 "The slot is the field that decides it: -1 means the missing unit is not a player.");
-            AssertContains(session, "\" slot=\"",
+            AssertContains(overlay, "\" slot=\"",
                 "The identity must reach the panel, or the next dump still cannot answer the question.");
         }
 
@@ -2989,7 +2996,7 @@ namespace PFE.Tests.Editor.Core
 
             AssertContains(mirror, "FacingContested++;",
                 "The contest must be counted, not logged: a line per unit per snapshot would be the " +
-                "loudest thing in the session.");
+                "loudest thing in the overlay.");
             AssertContains(mirror, "if (entry.LastFacing != 0 && observed != entry.LastFacing)",
                 "The comparison must skip the first record, when there is no previous write to " +
                 "compare against — otherwise every unit is 'contested' once on arrival.");
@@ -3005,10 +3012,10 @@ namespace PFE.Tests.Editor.Core
             // ReadSource, not ReadAdapter: the assertions below are on panel LITERALS, and
             // ReadAdapter strips string literals — an assertion on one there can never match, and an
             // absent match reads exactly like a missing feature.
-            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
-            AssertContains(session, "\"  facingContest=\"",
+            string overlay = ReadSource(Path.Combine(AdapterDir, OverlayFile));
+            AssertContains(overlay, "\"  facingContest=\"",
                 "A counter the panel never prints is a counter nobody reads.");
-            AssertContains(session, "\"  motor=\"",
+            AssertContains(overlay, "\"  motor=\"",
                 "`mirroring=N` with `motor=0` is the flicker, and the pair has to be readable side by " +
                 "side or the reader has to guess which of the two numbers is the missing one.");
         }
@@ -3097,17 +3104,17 @@ namespace PFE.Tests.Editor.Core
                 "being drawn, which is a different fault from a missing signal.");
 
             // ReadSource: these are panel literals and ReadAdapter strips literals.
-            string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
-            AssertContains(session, "\" fire=\"",
+            string overlay = ReadSource(Path.Combine(AdapterDir, OverlayFile));
+            AssertContains(overlay, "\" fire=\"",
                 "The gun's own count has to be on the panel.");
-            AssertContains(session, "\" shoot=\"",
+            AssertContains(overlay, "\" shoot=\"",
                 "And so does the clip remaining, or `fire` alone cannot separate 'not told' from " +
                 "'not drawn'.");
-            AssertContains(session, "\"  routed=\"",
+            AssertContains(overlay, "\"  routed=\"",
                 "Rounds that resolved to a peer body — the client's half of the chain.");
-            AssertContains(session, "\"  unowned=\"",
+            AssertContains(overlay, "\"  unowned=\"",
                 "Rounds with no launcher at all: a producer with no damage context.");
-            AssertContains(session, "\"  unknown=\"",
+            AssertContains(overlay, "\"  unknown=\"",
                 "Rounds whose launcher names no body here: an NPC, or a hash divergence. Both look " +
                 "identical on screen to a missing signal.");
         }

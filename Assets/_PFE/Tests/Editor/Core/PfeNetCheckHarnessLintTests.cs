@@ -35,6 +35,12 @@ namespace PFE.Tests.Editor.Core
         // through Read(). It is the authority on what the panel rows actually contain.
         private const string SessionRel = "Assets/PfeNet/PfeReplicationSession.cs";
 
+        /// <summary>Task 2.3 moved the panel's rows out of the session. The publish site, the row
+        /// labels and the pump live here now; the session keeps a one-line delegation because Unity
+        /// only calls <c>OnGUI</c> on the <c>MonoBehaviour</c>. Named NetPanel, not Overlay: the
+        /// character debug overlay already owns that name in this fixture.</summary>
+        private const string NetPanelRel = "Assets/PfeNet/PfeNetDebugOverlayRenderer.cs";
+
         private static string Root => SourceLint.ProjectRoot();
 
         private static string Read(string relative)
@@ -59,6 +65,16 @@ namespace PFE.Tests.Editor.Core
         private static string ReadSession()
         {
             string full = Path.Combine(Root, SessionRel.Replace('/', Path.DirectorySeparatorChar));
+            Assert.IsTrue(File.Exists(full), "Lint target missing: " + full);
+            string stripped = SourceLint.StripCommentsKeepStrings(File.ReadAllText(full));
+            Assert.That(stripped, Does.Not.Contain("///"),
+                "The stripper did not strip; a comment could satisfy every assertion below.");
+            return stripped;
+        }
+
+        private static string ReadOverlay()
+        {
+            string full = Path.Combine(Root, NetPanelRel.Replace('/', Path.DirectorySeparatorChar));
             Assert.IsTrue(File.Exists(full), "Lint target missing: " + full);
             string stripped = SourceLint.StripCommentsKeepStrings(File.ReadAllText(full));
             Assert.That(stripped, Does.Not.Contain("///"),
@@ -362,28 +378,35 @@ namespace PFE.Tests.Editor.Core
             // live inside it, so a headless player published zero rows, every readback stayed at its
             // -1 sentinel, and the phase machine timed out against a session that was working.
             string session = ReadSession();
-            string pump = SourceLint.MethodBody(session, "void PumpOverlayRows()");
+            string overlay = ReadOverlay();
+            string pump = SourceLint.MethodBody(overlay, "internal void PumpOverlayRows()");
 
             Assert.That(pump, Does.Contain("NetReplicationDebugPanel.Publish("),
                 "Publish must happen in PumpOverlayRows, which Update calls.");
 
             Assert.That(SourceLint.MethodBody(session, "private void Update()"),
-                Does.Contain("PumpOverlayRows();"),
+                Does.Contain("Overlay.PumpOverlayRows();"),
                 "Update is the only per-frame callback that runs headless; without this call a " +
                 "batchmode player publishes nothing at all.");
 
             Assert.That(SourceLint.MethodBody(session, "private void OnGUI()"),
-                Does.Contain("PumpOverlayRows();"),
+                Does.Contain("Overlay.OnGUI();"),
                 "OnGUI must go through the same pump, or an interactive player and a headless one " +
                 "would publish from two different implementations.");
+            Assert.That(SourceLint.MethodBody(overlay, "internal void OnGUI()"),
+                Does.Contain("PumpOverlayRows();"),
+                "The renderer's OnGUI must pump too: it is the only caller left on the drawing side.");
 
             // And nothing else may publish: a second Publish site would be a second definition of
             // what the panel says.
             int publishes = Regex.Matches(
-                SourceLint.StripCommentsAndStrings(session),
+                SourceLint.StripCommentsAndStrings(overlay),
                 Regex.Escape("NetReplicationDebugPanel.Publish(")).Count;
             Assert.AreEqual(1, publishes,
                 "Exactly one site may publish the rows. Found " + publishes + ".");
+            Assert.That(SourceLint.StripCommentsAndStrings(session),
+                Does.Not.Contain("NetReplicationDebugPanel.Publish("),
+                "Absent control: the session must delegate rather than keep a second publisher.");
         }
 
         [Test]
@@ -488,8 +511,7 @@ namespace PFE.Tests.Editor.Core
             // The generic guard for the whole class of bug: a required `row.*` key that no build
             // publishes. `row.message` was on the client list because the synthetic fixture emitted
             // it, so the checker and the fixture agreed with each other and disagreed with the player.
-            string session = ReadSession();
-            string pump = SourceLint.MethodBody(session, "void PumpOverlayRows()");
+            string pump = SourceLint.MethodBody(ReadOverlay(), "internal void PumpOverlayRows()");
             var emitted = EmittedKeys(pump);
 
             Assert.That(emitted.Count, Is.GreaterThan(40),
