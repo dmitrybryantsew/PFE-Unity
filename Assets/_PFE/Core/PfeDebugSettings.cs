@@ -1,4 +1,4 @@
-using UnityEngine;
+﻿using UnityEngine;
 
 namespace PFE.Core
 {
@@ -219,10 +219,6 @@ namespace PFE.Core
         // a facade over it, which is what SimLoop and SimDebugOverlay still read.
 
         [SerializeField]
-        [Tooltip("Stage B dual-run harness: runs the legacy and sim paths side by side and compares state. Behaviour toggle, NOT gated by runtimeLoggingEnabled. Must be off in a shipped build.")]
-        private bool simTickDualRun = false;
-
-        [SerializeField]
         [Tooltip("Drives TilePhysicsController from SimLoop at the configured tick rate instead of Unity's FixedUpdate. OFF = legacy path, byte-identical to the pre-P1 behaviour (which runs ~2x fast). Turn ON to feel the tick fix. Behaviour toggle, NOT gated by runtimeLoggingEnabled.")]
         private bool simTickMotor = false;
 
@@ -262,10 +258,6 @@ namespace PFE.Core
                  "The formula is armour-aware in BOTH modes; this flag chooses only WHEN it runs. With no unit carrying armour the two modes give identical numbers, so it is safe to flip while play-testing. " +
                  "Ignored (falls back to immediate) while SimTickEnabled is off, because nothing would drain the queue. Behaviour toggle, NOT gated by runtimeLoggingEnabled.")]
         private bool simTickDamage = false;
-
-        [SerializeField]
-        [Tooltip("Logs each field-level divergence found by the dual-run harness, with tick index. Very noisy — opt in only while diffing Stage B.")]
-        private bool simTickLogDivergence = false;
 
         // ── Damage Formula ───────────────────────────────────────────────────
 
@@ -480,7 +472,6 @@ namespace PFE.Core
         /// </summary>
         public bool SimTickOverlayEnabled                        => IsOverlayEnabled(DebugOverlayChannel.Clock);
 
-        public bool SimTickDualRun                               => simTickDualRun;
         public bool SimTickMotor                                 => simTickMotor;
         public bool SimTickRoom                                  => simTickRoom;
 
@@ -526,9 +517,6 @@ namespace PFE.Core
         /// taken.
         /// </summary>
         public bool TestDamage                                   => testDamage;
-
-        /// <summary>Divergence logging is a log, so it does respect the master toggle.</summary>
-        public bool SimTickLogDivergence                         => runtimeLoggingEnabled && simTickLogDivergence;
 
         // RNG & Entity ID flags (P3)
         [Header("RNG & Entity IDs (P3)")]

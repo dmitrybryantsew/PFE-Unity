@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -156,7 +156,7 @@ namespace PFE.Tests.EditMode.Systems.Map.Rendering
         }
 
         /// <summary>
-        /// The CPU composite must stay, and stay reachable. It is the rollback (<c>BackdropMode.Cpu</c>) and
+        /// The CPU composite must stay, and stay reachable. It is the rollback and
         /// the only honest A/B reference for the shader — deleting it would leave the shader with nothing
         /// to be compared against, which is the failure doc 09 §9.5 names for `TileCompositor`.
         /// </summary>
@@ -168,7 +168,7 @@ namespace PFE.Tests.EditMode.Systems.Map.Rendering
 
             Assert.That(body, Does.Contain("CreateDecorationCompositeSprite"),
                 "CreateBackgroundSprite no longer composites on the CPU. That method is the rollback and " +
-                "the A/B reference for the decoration shader; if it is gone, `BackdropMode.Cpu` silently " +
+                "the A/B reference for the decoration shader; if it is gone, a shader that cannot be built " +
                 "draws nothing and the two paths can no longer be compared.");
         }
 

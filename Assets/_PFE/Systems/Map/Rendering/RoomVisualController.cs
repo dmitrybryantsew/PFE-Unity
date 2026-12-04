@@ -30,8 +30,7 @@ namespace PFE.Systems.Map.Rendering
         [SerializeField] private MaterialRenderDatabase materialRenderDb = null;
 
         /// <summary>
-        /// The art the quarter terrain renderer needs, when <see cref="PfeDebugSettings.QuadRoomTerrain"/>
-        /// is on.
+        /// The art the quarter terrain renderer needs.
         ///
         /// <para><b>Optional, and that is deliberate.</b> It is resolved through
         /// <see cref="RoomTerrainWiring.ResolveArt"/>, which falls back to the editor's asset database at

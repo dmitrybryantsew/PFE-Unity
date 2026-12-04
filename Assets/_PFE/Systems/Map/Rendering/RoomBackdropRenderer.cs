@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
 using Profiler = PFE.Core.Profiling.PfeProfiler;
@@ -143,33 +143,6 @@ namespace PFE.Systems.Map.Rendering
         /// <see cref="GetReadableDecorationSprite"/>. Cached because a room places the same id many times.
         /// </summary>
         private readonly Dictionary<Sprite, Sprite> _readableDecorationSprites = new Dictionary<Sprite, Sprite>();
-
-        /// <summary>
-        /// Which implementation composites the backdrop wall. <b>Orphaned.</b> The GPU path is the
-        /// only runtime path since the per-pixel CPU composite was removed, so neither <see cref="Auto"/>,
-        /// <see cref="Cpu"/> nor <see cref="Gpu"/> selects anything anymore. Left declared — and still
-        /// settable — so the flag's removal lands in one later change (with PfeDebugSettings, which a
-        /// later thread owns) instead of half a change here.
-        /// </summary>
-        public enum BackdropMode
-        {
-            /// <summary>Formerly "the shader, unless the room configures a sharpen pass". Now no-op.</summary>
-            Auto = 0,
-
-            /// <summary>Formerly the pre-S2 per-pixel compositor. The compositor is gone; no-op.</summary>
-            Cpu = 1,
-
-            /// <summary>Formerly "always the shader". Now no-op — the shader is simply the only path.</summary>
-            Gpu = 2,
-        }
-
-        /// <summary>
-        /// Process-wide selection of the backdrop implementation. <b>Orphaned:</b> nothing reads it
-        /// since the CPU compositor was removed — the wall is always composited by
-        /// <c>PFE_BackdropMultiply</c>. Kept (and still settable) so the later thread that owns the
-        /// debug-settings surface can retire the flag without touching this renderer.
-        /// </summary>
-        public static BackdropMode Mode { get; set; } = BackdropMode.Auto;
 
         public bool FogOfWarDisabled => _fogOfWarDisabled;
 
@@ -1235,10 +1208,10 @@ namespace PFE.Systems.Map.Rendering
             }
             Color tint = ResolveBackdropColor();
 
-            // The shader path is the only path. The per-pixel CPU composite and the BackdropMode.Cpu
-            // fallback went together: the mode no longer selects anything, and a sharpened room no
-            // longer keeps the slow path — the 5-tap convolution was part of the CPU compositor, so a
-            // configured sharpen strength is reported below and not applied.
+            // The shader path is the only path. The per-pixel CPU composite and the mode that
+            // selected it went together: a sharpened room no longer keeps the slow path — the 5-tap
+            // convolution was part of the CPU compositor, so a configured sharpen strength is
+            // reported below and not applied.
             if (_backdropSharpenStrength > 0.001f && !_backdropShaderWarned)
             {
                 _backdropShaderWarned = true;
@@ -1270,7 +1243,7 @@ namespace PFE.Systems.Map.Rendering
         ///
         /// <para>Returns false — never a partial backdrop — when an input is missing. The caller treats
         /// that as "this room has no wall": the CPU compositor that used to be the fallback was removed
-        /// when <see cref="BackdropMode.Cpu"/> stopped selecting anything.</para>
+        /// with the mode that selected it.</para>
         /// </summary>
         private bool TryCreateRoomBackdropQuads(
             Texture2D sourceTexture,
@@ -1384,8 +1357,9 @@ namespace PFE.Systems.Map.Rendering
             if (shader == null)
             {
                 // Once per room, not once per frame. The shader is the only path now: the CPU
-                // compositor that used to answer a missing shader was removed with BackdropMode.Cpu,
-                // so this room visibly has no wall — which is why it is an error and not a note.
+                // compositor that used to answer a missing shader was removed with the mode that
+                // selected it, so this room visibly has no wall — which is why it is an error and
+                // not a note.
                 Debug.LogError(
                     $"[RoomBackdrop] Shader '{BackdropShaderName}' not found (expected at " +
                     $"Resources/{BackdropShaderResourcePath}). The backdrop wall is not drawn.");
@@ -1642,10 +1616,9 @@ namespace PFE.Systems.Map.Rendering
             HashSet<string> spawnedKeys = new HashSet<string>();
 
             // Built once for the whole room: every decoration differs only in its sprite, and the
-            // composite's inputs are the room's, not the placement's. The shader is the only path
-            // (BackdropMode.Cpu no longer selects anything); when it cannot be built — shader
-            // missing — CreateBackgroundSprite composites on the CPU instead, which is the rollback
-            // and the A/B reference for the decoration shader.
+            // composite's inputs are the room's, not the placement's. The shader is the only path;
+            // when it cannot be built — shader missing — CreateBackgroundSprite composites on the CPU
+            // instead, which is the rollback and the A/B reference for the decoration shader.
             Material decorationMaterial;
             using (Profiler.Region("backdrop.decorations.material", "boot: the shared decoration material — shadow upload only"))
             {
