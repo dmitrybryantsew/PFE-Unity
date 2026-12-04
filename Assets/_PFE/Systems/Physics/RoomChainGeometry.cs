@@ -4,10 +4,9 @@ using UnityEngine.LowLevelPhysics2D;
 using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
 
-// The project declares its own `PFE.Systems.Physics.PhysicsBody : MonoBehaviour` (PhysicsBody.cs).
-// Because this file lives in that same namespace, an unqualified `PhysicsBody` binds to the
-// MonoBehaviour, not to the engine's Box2D body struct. Everything below therefore goes through
-// this alias. Do not remove it.
+// This namespace once declared its own `PhysicsBody : MonoBehaviour`, which shadowed the engine's
+// Box2D body struct for every file in PFE.Systems.Physics. That class is gone, but the alias stays:
+// `PhysicsBody` alone is ambiguous to a reader here, and the engine type is what this file means.
 using Llp2dBody = UnityEngine.LowLevelPhysics2D.PhysicsBody;
 
 namespace PFE.Systems.Physics

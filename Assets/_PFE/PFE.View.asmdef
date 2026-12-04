@@ -3,8 +3,6 @@
     "rootNamespace": "PFE",
     "references": [
         "Unity.InputSystem",
-        "Unity.ResourceManager",
-        "Unity.Addressables",
         "VContainer",
         "UniTask",
         "UniTask.Linq",
