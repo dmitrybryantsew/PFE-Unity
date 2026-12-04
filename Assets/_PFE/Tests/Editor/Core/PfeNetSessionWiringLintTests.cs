@@ -38,6 +38,7 @@ namespace PFE.Tests.Editor.Core
         private const string OverlayFile = "PfeNetDebugOverlayRenderer.cs";
         private const string InterestGraphFile = "PfeRoomInterestGraphBuilder.cs";
         private const string WorldCoordinatorFile = "PfeWorldContractCoordinator.cs";
+        private const string ReconcilerFile = "PfeLocalPlayerReconciler.cs";
         private const string InteractSinkFile = "PfeInteractSink.cs";
         private const string BodyRulesFile = "PfeRemoteBodyRules.cs";
         private const string BodyFile = "PfeRemoteBody.cs";
@@ -64,7 +65,7 @@ namespace PFE.Tests.Editor.Core
         private static readonly string[] AdapterFiles =
         {
             BroadcastFile, WireFile, ApplierFile, SessionFile, OverlayFile,
-            InterestGraphFile, WorldCoordinatorFile,
+            InterestGraphFile, WorldCoordinatorFile, ReconcilerFile,
             InteractSinkFile,
             BodyFile,
             WorldBroadcastFile,

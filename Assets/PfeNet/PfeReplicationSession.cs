@@ -109,7 +109,7 @@ namespace PFE.Net
         /// reused the old one would be refused as a duplicate connection for the rest of the session.
         /// </summary>
         private ulong _clientNonce;
-        private SimLoop _loop;
+        internal SimLoop _loop;
         private MapBridge _mapBridge;
         private RoomVisualController _visualController;
         internal PFE.Core.Rng.IWorldSeed _worldSeed;
@@ -147,7 +147,14 @@ namespace PFE.Net
         // The client's own player is simulated locally and simulated again on the host. Recording
         // predicted positions per command tick lets reconciliation compare host truth at
         // AckedCommandTick against the client's historical state instead of RTT-offset present state.
-        private readonly SimPredictionHistory _predictionHistory = new SimPredictionHistory();
+        internal readonly SimPredictionHistory _predictionHistory = new SimPredictionHistory();
+        /// <summary>Created on first use: a field initialiser cannot name <c>this</c>, and this
+        /// class has no constructor to put it in.</summary>
+        private PfeLocalPlayerReconciler _reconciler;
+
+        private PfeLocalPlayerReconciler Reconciler =>
+            _reconciler ?? (_reconciler = new PfeLocalPlayerReconciler(this));
+
         internal int _reconcileSamples;
         internal int _reconcileSmooth;
         internal int _reconcileSnaps;
@@ -155,10 +162,10 @@ namespace PFE.Net
         internal float _reconcileErrorPixels;
 
         // ── WAN adaptive interpolation & session health ──────────────────────────────────────
-        private float _baseInterpolationWindow = PfeRemoteInterpolationRules.DefaultWindowSeconds;
-        private float _lastSnapshotArrivalTime = -1f;
-        private float _emaSnapshotInterval;
-        private float _emaSnapshotJitter;
+        internal float _baseInterpolationWindow = PfeRemoteInterpolationRules.DefaultWindowSeconds;
+        internal float _lastSnapshotArrivalTime = -1f;
+        internal float _emaSnapshotInterval;
+        internal float _emaSnapshotJitter;
         private const long HostPeerTimeoutSnapshots = 225; // ~15s at 15 Hz snapshot ticks
         private const int ClientHeartbeatIntervalTicks = 30; // 1 Hz at 30 Hz sim ticks
         private const float MaxTakeDropReachPixels = 250f;
@@ -1411,135 +1418,10 @@ namespace PFE.Net
             _roundsFromUnknownLauncher++;
         }
 
-        /// <summary>
-        /// Client only: correct the local player against the host's copy of it, and mirror its health.
-        ///
-        /// <para><b>Why this exists.</b> A client drives its own player locally so input has no
-        /// round-trip latency, and the host simulates the same body from the commands it receives.
-        /// Those are two copies of one entity. Without a correction step they drift apart
-        /// permanently, and the other player shoots at the host's copy — so "I was behind the wall on
-        /// my screen" is true on one machine and false on the other. This is the correction step:
-        /// <c>SimPlayerReconcileRules</c> decides how hard, this method applies it.</para>
-        ///
-        /// <para><b>Why the record has to come from the local room.</b> <c>SimUnitState.Px/Py</c> are
-        /// positions in the space the projector read them from, and a record from another room is a
-        /// different coordinate frame. Applying one would move the player to a plausible-looking but
-        /// wrong place, which is worse than not correcting at all.</para>
-        ///
-        /// <para><b>Why health is mirrored and position is not.</b> Health has no client prediction
-        /// worth keeping: the host owns every damage event, and a client that predicted its own death
-        /// would either die early or survive a killing blow. Position is the opposite — the whole
-        /// point of local prediction is that the local answer is the responsive one, so it is
-        /// corrected with an error budget rather than replaced.</para>
-        /// </summary>
-        private void ReconcileLocalPlayer(in SimSnapshot snapshot)
-        {
-            if (_config == null || _config.IsHost || _client == null || !_client.IsJoined) return;
-            if (snapshot.Rooms == null || snapshot.Rooms.Length == 0) return;
-
-            PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
-            if (player == null) return;
-
-            ulong playerHash = PfeRemoteBodyRules.LocalPlayerHash(_localSlot);
-            ulong localRoomHash = CurrentRoomHash();
-            if (playerHash == 0UL || localRoomHash == 0UL) return;
-
-            SimUnitState record = default;
-            bool found = false;
-            for (int r = 0; r < snapshot.Rooms.Length && !found; r++)
-            {
-                if (snapshot.Rooms[r].RoomHash != localRoomHash) continue;
-                SimUnitState[] units = snapshot.Rooms[r].Units;
-                if (units == null) break;
-
-                for (int u = 0; u < units.Length; u++)
-                {
-                    if (units[u].EntityHash != playerHash) continue;
-                    record = units[u];
-                    found = true;
-                    break;
-                }
-            }
-
-            if (!found) return;
-
-            if (!SimPlayerReconcileRules.CanCorrect(
-                    record.IsDead, record.Generation, player.UnitState.Generation))
-            {
-                return;
-            }
-
-            player.ApplyMirroredVitals(record);
-
-            // The same space the producer reads (UnitController.SyncUnitRecordForProjection:
-            // localPosition -> UnityToPixel), so a round trip through this method is an identity when
-            // the two copies already agree.
-            Vector2 localPixels = WorldCoordinates.UnityToPixel(player.transform.localPosition);
-            float dt = _loop != null && _loop.Clock != null ? _loop.Clock.SimDt : 1f / 30f;
-            float fraction = SimPlayerReconcileRules.FractionFor(dt);
-
-            // Tick-aligned WAN reconciliation: when the host reports AckedCommandTick and we have
-            // our recorded prediction at that tick, compare host truth against our historical
-            // position rather than our RTT-advanced current position, eliminating rubberbanding.
-            SimReconcileCorrection correction;
-            float appliedDx = 0f;
-            float appliedDy = 0f;
-            bool usedHistory = false;
-            float histPx, histPy;
-            if (snapshot.AckedCommandTick > 0
-                && _predictionHistory.TryGet(snapshot.AckedCommandTick, localRoomHash, out histPx, out histPy))
-            {
-                usedHistory = true;
-                correction = SimPlayerReconcileRules.EvaluateHistorical(
-                    localPixels.x, localPixels.y, histPx, histPy, record.Px, record.Py, fraction,
-                    out appliedDx, out appliedDy);
-            }
-            else
-            {
-                correction = SimPlayerReconcileRules.Evaluate(
-                    localPixels.x, localPixels.y, record.Px, record.Py, fraction);
-            }
-
-            _reconcileSamples++;
-            _reconcileErrorPixels = correction.ErrorPixels;
-
-            switch (correction.Action)
-            {
-                case SimReconcileAction.Ignore:
-                    _reconcileIgnored++;
-                    return;
-                case SimReconcileAction.None:
-                    return;
-                case SimReconcileAction.Snap:
-                    _reconcileSnaps++;
-                    break;
-                default:
-                    _reconcileSmooth++;
-                    break;
-            }
-
-            // Write through IMovementMotor (TilePhysicsController) so authoritative MotorData.Px/Py
-            // moves with the transform instead of slamming the avatar back on the next 30 Hz SimTick.
-            Vector3 correctedLocal = WorldCoordinates.PixelToUnity(new Vector2(correction.Px, correction.Py));
-            Vector3 correctedWorld = player.transform.parent != null
-                ? player.transform.parent.TransformPoint(correctedLocal)
-                : correctedLocal;
-
-            IMovementMotor motor = player.GetComponent<IMovementMotor>();
-            if (motor != null)
-            {
-                motor.SetUnityPosition(correctedWorld);
-            }
-            else
-            {
-                player.transform.localPosition = correctedLocal;
-            }
-
-            if (usedHistory)
-            {
-                _predictionHistory.ApplyDeltaFrom(snapshot.AckedCommandTick, localRoomHash, appliedDx, appliedDy);
-            }
-        }
+        /// <summary>Client only: correct the local player against the host's copy of it, and mirror
+        /// its health. The correction itself lives in
+        /// <see cref="PfeLocalPlayerReconciler"/>.</summary>
+        private void ReconcileLocalPlayer(in SimSnapshot snapshot) => Reconciler.Reconcile(snapshot);
 
         /// <summary>Destroy exactly the body owned by a peer that stopped, and drop it from BOTH
         /// indexes. A body left in <c>_bodies</c> keeps receiving <c>Drive</c>/<c>ApplyState</c>
@@ -2044,32 +1926,7 @@ namespace PFE.Net
             }
         }
 
-        private void UpdateAdaptiveInterpolation()
-        {
-            float now = Time.unscaledTime;
-            if (_lastSnapshotArrivalTime > 0f)
-            {
-                float dt = now - _lastSnapshotArrivalTime;
-                if (dt > 0.001f && dt < 0.5f)
-                {
-                    if (_emaSnapshotInterval <= 0f)
-                    {
-                        _emaSnapshotInterval = dt;
-                    }
-                    else
-                    {
-                        float diff = Mathf.Abs(dt - _emaSnapshotInterval);
-                        _emaSnapshotInterval = Mathf.Lerp(_emaSnapshotInterval, dt, 0.1f);
-                        _emaSnapshotJitter = Mathf.Lerp(_emaSnapshotJitter, diff, 0.15f);
-                    }
-
-                    PfeRemoteInterpolationRules.Configure(
-                        PfeRemoteInterpolationRules.ComputeAdaptiveWindow(
-                            _emaSnapshotInterval, _emaSnapshotJitter, _baseInterpolationWindow));
-                }
-            }
-            _lastSnapshotArrivalTime = now;
-        }
+        private void UpdateAdaptiveInterpolation() => Reconciler.UpdateAdaptiveInterpolation();
 
         // ── Host world/campaign contract (P2) ───────────────────────────────────────────
 
@@ -2366,7 +2223,7 @@ namespace PFE.Net
             return room;
         }
 
-        private ulong CurrentRoomHash()
+        internal ulong CurrentRoomHash()
         {
             RoomInstance room = CurrentRoomInstance();
             return room != null && !string.IsNullOrEmpty(room.id)
