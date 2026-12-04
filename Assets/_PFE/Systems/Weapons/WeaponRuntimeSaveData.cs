@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 
 namespace PFE.Systems.Weapons
 {
@@ -69,7 +69,7 @@ namespace PFE.Systems.Weapons
             state.TAuto = tAuto;
             state.Pow = pow;
             state.RotUp = rotUp;
-            state.SyncReactive();
+            state.NotifyChanged();
         }
     }
 }

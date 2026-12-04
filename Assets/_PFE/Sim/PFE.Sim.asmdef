@@ -2,8 +2,7 @@
     "name": "PFE.Sim",
     "rootNamespace": "PFE.Sim",
     "references": [
-        "PFE.ModAPI",
-        "R3.Unity"
+        "PFE.ModAPI"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

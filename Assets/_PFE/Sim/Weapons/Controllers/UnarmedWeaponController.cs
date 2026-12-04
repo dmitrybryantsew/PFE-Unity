@@ -190,7 +190,7 @@ namespace PFE.Systems.Weapons.Controllers
                 TickOneFlashFrame(holdPoint, aimTarget);
 
             _attackJustPressed = false;
-            State.SyncReactive();
+            State.NotifyChanged();
         }
 
         public IReadOnlyList<ShotPlan> FlushShotPlans()

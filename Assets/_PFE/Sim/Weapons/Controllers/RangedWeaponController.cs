@@ -196,7 +196,7 @@ namespace PFE.Systems.Weapons.Controllers
             ? _statSource.WeaponSkillMultiplier(_def.skillLevel)
             : 1f;
 
-        // Total frames at reload start — used to compute ReloadProgressRP each tick.
+        // Total frames at reload start — used to compute ReloadProgress each tick.
         private int _reloadTotal;
 
         // Shot plan accumulator — filled during flash frames, flushed by FlushShotPlans.
@@ -287,7 +287,7 @@ namespace PFE.Systems.Weapons.Controllers
             _attackJustPressed = false;
 
             // Sync reactive props to current state.
-            State.SyncReactive();
+            State.NotifyChanged();
         }
 
         public IReadOnlyList<ShotPlan> FlushShotPlans()
@@ -540,7 +540,7 @@ namespace PFE.Systems.Weapons.Controllers
                 // Update progress 0→1 over the reload duration so WeaponPresenter
                 // can map to the correct reload animation frame.
                 if (_reloadTotal > 0)
-                    State.ReloadProgressRP.Value = 1f - (float)State.TReload / _reloadTotal;
+                    State.SetReloadProgress(1f - (float)State.TReload / _reloadTotal);
             }
 
             // Reload completes at 10 frames remaining (AS3: t_reload == round(10 * reloadMult)).
@@ -753,7 +753,7 @@ namespace PFE.Systems.Weapons.Controllers
             if (_def.magazineSize > 0 && !RoundIsRecycled())
                 State.CurrentAmmo = Mathf.Max(0, State.CurrentAmmo - _def.ammoPerShot);
 
-            State.IsReloadingRP.Value = false; // not reloading if just fired
+            State.SetReloadState(false, State.ReloadProgress); // not reloading if just fired
 
             // Consume durability (AS3: hp -= 1 + ammoHP, skipped in training/alicorn mode).
             // `ammoHP` is the `det` attribute — the round's extra wear, imported into
@@ -907,8 +907,7 @@ namespace PFE.Systems.Weapons.Controllers
             {
                 _reloadTotal                 = Mathf.RoundToInt(_def.reloadTime * ReloadMult);
                 State.TReload                = _reloadTotal;
-                State.IsReloadingRP.Value    = true;
-                State.ReloadProgressRP.Value = 0f;
+                State.SetReloadState(true, 0f);
                 // Presenter will play reload animation from TReload > 0 check.
             }
             else
@@ -960,8 +959,7 @@ namespace PFE.Systems.Weapons.Controllers
             State.CurrentAmmo           += toLoad;
             State.TReload                = 0;
             State.Jammed                 = false;
-            State.IsReloadingRP.Value    = false;
-            State.ReloadProgressRP.Value = 1f;
+            State.SetReloadState(false, 1f);
         }
     }
 }

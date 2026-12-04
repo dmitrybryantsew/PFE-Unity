@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using R3;
 using UnityEngine;
 using VContainer;
@@ -530,6 +530,8 @@ namespace PFE.Systems.Weapons
                 return;
             }
 
+            BindState(_current.State);
+
             // Wire MeleeHitVolume to the controller when it's a melee weapon.
             if (_current is MeleeWeaponController meleeCtrl)
             {
@@ -878,13 +880,46 @@ namespace PFE.Systems.Weapons
             _current?.StartReload();
         }
 
-        // ── Reactive state accessors for HUD ──────────────────────────────────
+        // ── Reactive state for the HUD ────────────────────────────────────────
         // R3 uses ReactiveProperty<T> directly (no IReadOnlyReactiveProperty interface like UniRx).
+        //
+        // These live here rather than on WeaponRuntimeState: PFE.Sim must not reference R3, and one
+        // property per loadout keeps the HUD's subscription valid across a weapon swap instead of
+        // pointing at the retired weapon's state.
 
-        public ReactiveProperty<int>   CurrentAmmo       => _current?.State.CurrentAmmoRP;
-        public ReactiveProperty<bool>  IsReloading       => _current?.State.IsReloadingRP;
-        public ReactiveProperty<float> ReloadProgress    => _current?.State.ReloadProgressRP;
-        public ReactiveProperty<int>   CurrentDurability => _current?.State.CurrentDurabilityRP;
+        private readonly ReactiveProperty<int>   _currentAmmo       = new ReactiveProperty<int>(0);
+        private readonly ReactiveProperty<bool>  _isReloading       = new ReactiveProperty<bool>(false);
+        private readonly ReactiveProperty<float> _reloadProgress    = new ReactiveProperty<float>(0f);
+        private readonly ReactiveProperty<int>   _currentDurability = new ReactiveProperty<int>(0);
+
+        public ReactiveProperty<int>   CurrentAmmo       => _currentAmmo;
+        public ReactiveProperty<bool>  IsReloading       => _isReloading;
+        public ReactiveProperty<float> ReloadProgress    => _reloadProgress;
+        public ReactiveProperty<int>   CurrentDurability => _currentDurability;
+
+        private WeaponRuntimeState _mirroredState;
+
+        /// <summary>Mirror the equipped weapon's state into the HUD properties, and stop mirroring
+        /// the previous weapon.</summary>
+        private void BindState(WeaponRuntimeState state)
+        {
+            if (_mirroredState != null) _mirroredState.StateChanged -= PushState;
+            _mirroredState = state;
+            if (_mirroredState == null) return;
+            _mirroredState.StateChanged += PushState;
+            PushState();
+        }
+
+        private void PushState()
+        {
+            WeaponRuntimeState state = _mirroredState;
+            if (state == null) return;
+
+            _currentAmmo.Value       = state.CurrentAmmo;
+            _currentDurability.Value = state.CurrentDurability;
+            _isReloading.Value       = state.IsReloading;
+            _reloadProgress.Value    = state.ReloadProgress;
+        }
 
         // ── Unity lifecycle ───────────────────────────────────────────────────
 
@@ -1120,7 +1155,7 @@ namespace PFE.Systems.Weapons
             TickPrepSound();
 
             // ── Reload sound — fires once on the frame reload begins ──────────
-            bool nowReloading = _current.State.IsReloadingRP.Value;
+            bool nowReloading = _current.State.IsReloading;
             if (_soundService != null && nowReloading && !_wasReloading)
             {
                 var rSnd = _current.State.Def.soundReload;

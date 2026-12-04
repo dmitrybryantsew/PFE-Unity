@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using UnityEngine;
 using PFE.Core;
 using PFE.Data.Definitions;
@@ -304,7 +304,7 @@ namespace PFE.Systems.Weapons
             {
                 // Reload progress: 0 = just started, 1 = done.
                 // Map directly to frame offset so the clip plays forward.
-                float prog      = Mathf.Clamp01(_state.ReloadProgressRP.Value);
+                float prog      = Mathf.Clamp01(_state.ReloadProgress);
                 int frameOffset = Mathf.FloorToInt(prog * _visual.reloadFrameCount);
                 _spriteRenderer.sprite = _visual.GetReloadFrame(frameOffset);
                 return;

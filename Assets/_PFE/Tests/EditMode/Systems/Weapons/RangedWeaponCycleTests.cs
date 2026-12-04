@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using NUnit.Framework;
 using R3;
 using UnityEngine;
@@ -282,7 +282,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
 
             Assert.AreEqual(30, rig.State.CurrentAmmo, "Should start with a full magazine.");
             Assert.AreEqual(100, rig.State.CurrentDurability, "Should start at full durability.");
-            Assert.IsFalse(rig.State.IsReloadingRP.Value, "Should not start mid-reload.");
+            Assert.IsFalse(rig.State.IsReloading, "Should not start mid-reload.");
             Assert.IsFalse(rig.State.NeedsReload, "A full magazine does not need a reload.");
             Assert.IsFalse(rig.State.IsBroken, "A new weapon is not broken.");
         }
@@ -579,12 +579,12 @@ namespace PFE.Tests.EditMode.Systems.Weapons
 
             TickFrames(rig, 159);
             Assert.AreEqual(21, rig.State.TReload, "One frame short of the scaled completion threshold.");
-            Assert.IsTrue(rig.State.IsReloadingRP.Value,
+            Assert.IsTrue(rig.State.IsReloading,
                 "Still reloading at t_reload 21 — the unscaled threshold of 10 is not where it ends.");
 
             TickFrames(rig, 1);
             Assert.AreEqual(0, rig.State.TReload, "round(10 * 2) = 20 is where the reload lands.");
-            Assert.IsFalse(rig.State.IsReloadingRP.Value);
+            Assert.IsFalse(rig.State.IsReloading);
         }
 
         [Test]
@@ -760,7 +760,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             HoldFor(rig, 12);
 
             Assert.AreEqual(0, rig.State.TReload, "The refusal comes first, so no reload is started.");
-            Assert.IsFalse(rig.State.IsReloadingRP.Value);
+            Assert.IsFalse(rig.State.IsReloading);
         }
 
         [Test]
@@ -879,7 +879,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             rig.Ctrl.StartReload();
 
             Assert.AreEqual(0, rig.State.TReload, "A full magazine must not start a reload.");
-            Assert.IsFalse(rig.State.IsReloadingRP.Value);
+            Assert.IsFalse(rig.State.IsReloading);
         }
 
         [Test]
@@ -893,8 +893,8 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             rig.Ctrl.StartReload();
 
             Assert.AreEqual(10, rig.State.CurrentAmmo, "reloadTime 0 refills within the same call.");
-            Assert.IsFalse(rig.State.IsReloadingRP.Value, "An instant reload must not leave the flag set.");
-            Assert.AreEqual(1f, rig.State.ReloadProgressRP.Value,
+            Assert.IsFalse(rig.State.IsReloading, "An instant reload must not leave the flag set.");
+            Assert.AreEqual(1f, rig.State.ReloadProgress,
                 "A finished reload reports progress 1, not 0 — the legacy path reset it to 0.");
         }
 
@@ -911,20 +911,20 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             rig.Ctrl.StartReload();
 
             Assert.AreEqual(90, rig.State.TReload, "The reload countdown is reloadTime frames.");
-            Assert.IsTrue(rig.State.IsReloadingRP.Value, "Starting a reload must raise the flag.");
-            Assert.AreEqual(0f, rig.State.ReloadProgressRP.Value, "Progress starts at 0.");
+            Assert.IsTrue(rig.State.IsReloading, "Starting a reload must raise the flag.");
+            Assert.AreEqual(0f, rig.State.ReloadProgress, "Progress starts at 0.");
 
             TickFrames(rig, 40);
 
-            Assert.IsTrue(rig.State.IsReloadingRP.Value, "Halfway through, the weapon is still reloading.");
-            Assert.That(rig.State.ReloadProgressRP.Value, Is.InRange(0.3f, 0.7f),
+            Assert.IsTrue(rig.State.IsReloading, "Halfway through, the weapon is still reloading.");
+            Assert.That(rig.State.ReloadProgress, Is.InRange(0.3f, 0.7f),
                 "Progress must advance with the countdown, so the presenter can pick the right frame.");
 
             TickFrames(rig, 40);
 
             Assert.AreEqual(10, rig.State.CurrentAmmo, "The magazine is full when the reload completes.");
-            Assert.IsFalse(rig.State.IsReloadingRP.Value, "Completing a reload must clear the flag.");
-            Assert.AreEqual(1f, rig.State.ReloadProgressRP.Value, "Progress ends at 1.");
+            Assert.IsFalse(rig.State.IsReloading, "Completing a reload must clear the flag.");
+            Assert.AreEqual(1f, rig.State.ReloadProgress, "Progress ends at 1.");
         }
 
         [Test]
@@ -999,13 +999,12 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         {
             using var rig = new Rig(MakeDef(magazineSize: 30));
             var seen = new List<int>();
-            var sub  = rig.State.CurrentAmmoRP.Subscribe(seen.Add);
+            rig.State.StateChanged += () => seen.Add(rig.State.CurrentAmmo);
 
             PressOnce(rig);
 
             Assert.IsTrue(seen.Contains(29),
-                "The ammo ReactiveProperty must publish the new count — the HUD reads nothing else.");
-            sub.Dispose();
+                "The state must announce the new ammo count — the HUD reads nothing else.");
         }
 
         [Test]
@@ -1013,12 +1012,11 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         {
             using var rig = new Rig(MakeDef(maxDurability: 100));
             var seen = new List<int>();
-            var sub  = rig.State.CurrentDurabilityRP.Subscribe(seen.Add);
+            rig.State.StateChanged += () => seen.Add(rig.State.CurrentDurability);
 
             PressOnce(rig);
 
-            Assert.IsTrue(seen.Contains(99), "The durability ReactiveProperty must publish the new value.");
-            sub.Dispose();
+            Assert.IsTrue(seen.Contains(99), "The state must announce the new durability.");
         }
     }
 }

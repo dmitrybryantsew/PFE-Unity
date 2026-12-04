@@ -455,7 +455,7 @@ namespace PFE.Systems.Weapons.Controllers
             for (int i = 0; i < frames; i++)
                 TickOneFlashFrame(holdPoint, aimTarget);
 
-            State.SyncReactive();
+            State.NotifyChanged();
         }
 
         public IReadOnlyList<ShotPlan> FlushShotPlans()

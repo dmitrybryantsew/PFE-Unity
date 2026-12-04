@@ -1,4 +1,4 @@
-using R3;
+﻿using System;
 using PFE.Data.Definitions;
 using PFE.Systems.Combat;
 
@@ -228,11 +228,23 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public FactionType OwnerFaction = FactionType.Neutral;
 
-        // ── Reactive properties for UI (HUD ammo counter, reload bar) ─────────
-        public readonly ReactiveProperty<int>   CurrentAmmoRP;
-        public readonly ReactiveProperty<int>   CurrentDurabilityRP;
-        public readonly ReactiveProperty<bool>  IsReloadingRP;
-        public readonly ReactiveProperty<float> ReloadProgressRP;
+        // ── Observable state for the view ─────────────────────────────────────
+        //
+        // Plain values, not R3 ReactiveProperty<T>: PFE.Sim must not reference R3.Unity, and the
+        // HUD's reactive surface belongs to the view that renders it. The view mirrors this state
+        // through StateChanged.
+
+        /// <summary>True while the reload sequence is running.</summary>
+        public bool IsReloading { get; private set; }
+
+        /// <summary>0–1 progress through the reload, for the HUD bar.</summary>
+        public float ReloadProgress { get; private set; }
+
+        /// <summary>
+        /// Raised whenever ammo, durability or the reload state moves. One event rather than four
+        /// properties: every consumer reads the whole snapshot anyway.
+        /// </summary>
+        public event Action StateChanged;
 
         // ── Constructor ────────────────────────────────────────────────────────
 
@@ -246,20 +258,28 @@ namespace PFE.Systems.Weapons
             // Self-recharge weapons start full.
             if (def.rechargeFrames > 0)
                 CurrentAmmo = def.magazineSize;
-
-            CurrentAmmoRP        = new ReactiveProperty<int>(CurrentAmmo);
-            CurrentDurabilityRP  = new ReactiveProperty<int>(CurrentDurability);
-            IsReloadingRP        = new ReactiveProperty<bool>(false);
-            ReloadProgressRP     = new ReactiveProperty<float>(0f);
         }
 
         // ── Helpers called by controllers ──────────────────────────────────────
 
-        /// <summary>Push reactive props to match internal fields. Call after mutating ammo/durability.</summary>
-        public void SyncReactive()
+        /// <summary>Announce that ammo or durability moved. Call after mutating either field.</summary>
+        public void NotifyChanged() => StateChanged?.Invoke();
+
+        /// <summary>Set both reload values and announce them. The bar and the sound cue read one event.</summary>
+        public void SetReloadState(bool isReloading, float progress)
         {
-            CurrentAmmoRP.Value       = CurrentAmmo;
-            CurrentDurabilityRP.Value = CurrentDurability;
+            IsReloading = isReloading;
+            ReloadProgress = progress;
+            StateChanged?.Invoke();
+        }
+
+        /// <summary>Advance the reload bar without changing whether a reload is running. Silent when
+        /// the value did not move, so a tick that recomputes the same fraction wakes nobody.</summary>
+        public void SetReloadProgress(float progress)
+        {
+            if (ReloadProgress == progress) return;
+            ReloadProgress = progress;
+            StateChanged?.Invoke();
         }
 
         /// <summary>
@@ -277,12 +297,7 @@ namespace PFE.Systems.Weapons
         /// <summary>True when the weapon is fully broken.</summary>
         public bool IsBroken => CurrentDurability <= 0;
 
-        public void Dispose()
-        {
-            CurrentAmmoRP.Dispose();
-            CurrentDurabilityRP.Dispose();
-            IsReloadingRP.Dispose();
-            ReloadProgressRP.Dispose();
-        }
+        /// <summary>Drop every subscriber: a retired weapon must not push into a HUD that moved on.</summary>
+        public void Dispose() => StateChanged = null;
     }
 }

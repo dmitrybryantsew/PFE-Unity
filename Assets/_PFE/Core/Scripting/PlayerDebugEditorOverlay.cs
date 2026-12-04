@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -5551,7 +5551,7 @@ namespace PFE.Core.Scripting
                 if (curController?.State != null)
                 {
                     curController.State.CurrentAmmo = curDef.magazineSize;
-                    curController.State.SyncReactive();
+                    curController.State.NotifyChanged();
                 }
             }
             if (GUILayout.Button("Repair 100%", GUILayout.Width(95)))
@@ -5559,7 +5559,7 @@ namespace PFE.Core.Scripting
                 if (curController?.State != null)
                 {
                     curController.State.CurrentDurability = 1000;
-                    curController.State.SyncReactive();
+                    curController.State.NotifyChanged();
                 }
             }
             if (GUILayout.Button("Unequip", GUILayout.Width(75)))

@@ -1,4 +1,4 @@
-using UnityEngine;
+﻿using UnityEngine;
 using R3;
 using PFE.Systems.Weapons;
 using PFE.Entities.Units;
@@ -356,7 +356,7 @@ namespace PFE.UI.HUD
         /// <c>ReadOnlyReactiveProperty&lt;T&gt;</c>: it returns <i>the source object itself</i>.
         /// <c>ReactiveProperty&lt;T&gt;</c> derives from that type, so <b>every</b> property this class
         /// binds — <c>UnitStats.CurrentHp</c>/<c>MaxHp</c>/<c>Mana</c>/<c>ArmourIntegrity</c>/<c>HasArmour</c>,
-        /// <c>WeaponRuntimeState.CurrentAmmoRP</c>/<c>IsReloadingRP</c>/<c>ReloadProgressRP</c> — takes
+        /// <c>PlayerWeaponLoadout.CurrentAmmo</c>/<c>IsReloading</c>/<c>ReloadProgress</c> — takes
         /// that path. Adding the result to <see cref="_disposables"/> therefore hands the <i>game's own</i>
         /// live property to the ViewModel, and <see cref="Rebind"/> (which runs on every weapon swap)
         /// disposes it. The player's vitals and the weapon's state then throw

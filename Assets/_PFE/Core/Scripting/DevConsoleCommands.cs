@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Text;
 using MessagePipe;
 using PFE.Core.Messages;
@@ -237,7 +237,7 @@ namespace PFE.Core.Scripting
             if (state == null) return "[player] No weapon equipped.";
 
             state.CurrentAmmo = state.Def.magazineSize;
-            state.SyncReactive();
+            state.NotifyChanged();
             return $"[player] Ammo refilled to {state.CurrentAmmo}/{state.Def.magazineSize}.";
         }
 
