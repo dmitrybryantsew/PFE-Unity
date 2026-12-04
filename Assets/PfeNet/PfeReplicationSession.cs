@@ -110,14 +110,14 @@ namespace PFE.Net
         /// </summary>
         private ulong _clientNonce;
         internal SimLoop _loop;
-        private MapBridge _mapBridge;
+        internal MapBridge _mapBridge;
         private RoomVisualController _visualController;
         internal PFE.Core.Rng.IWorldSeed _worldSeed;
 
         internal readonly List<PfeRemoteBody> _bodies = new List<PfeRemoteBody>(4);
         internal readonly Dictionary<byte, PfeRemoteBody> _bodyBySlot = new Dictionary<byte, PfeRemoteBody>();
         private readonly Dictionary<byte, uint> _peerIdBySlot = new Dictionary<byte, uint>();
-        private readonly HashSet<RoomInstance> _hostBackgroundRooms = new HashSet<RoomInstance>();
+        internal readonly HashSet<RoomInstance> _hostBackgroundRooms = new HashSet<RoomInstance>();
         private readonly List<RoomInstance> _hostBackgroundDropScratch = new List<RoomInstance>(4);
         private readonly List<uint> _timedOutPeerScratch = new List<uint>(4);
 
@@ -168,16 +168,22 @@ namespace PFE.Net
         internal float _emaSnapshotJitter;
         private const long HostPeerTimeoutSnapshots = 225; // ~15s at 15 Hz snapshot ticks
         private const int ClientHeartbeatIntervalTicks = 30; // 1 Hz at 30 Hz sim ticks
-        private const float MaxTakeDropReachPixels = 250f;
-        private int _lootGrantsSent;
-        private int _lootTakeRefused;
-        private int _lootDropsSpawned;
-        private int _lootGrantsApplied;
+        internal const float MaxTakeDropReachPixels = 250f;
+        internal int _lootGrantsSent;
+        /// <summary>Created on first use: a field initialiser cannot name <c>this</c>.</summary>
+        private PfeLootAndLandReplicationHandler _loot;
+
+        private PfeLootAndLandReplicationHandler Loot =>
+            _loot ?? (_loot = new PfeLootAndLandReplicationHandler(this));
+
+        internal int _lootTakeRefused;
+        internal int _lootDropsSpawned;
+        internal int _lootGrantsApplied;
 
         /// <summary>Grants this machine could not accept (full inventory) and asked the host to
         /// re-drop. Non-zero means the "item vanished on pickup" symptom is being repaired rather
         /// than silently deleting loot.</summary>
-        private int _lootGrantsRefused;
+        internal int _lootGrantsRefused;
 
         // Each peer's own room declaration (SimReplicationMessageKind.PeerRoomTransition), kept as
         // the room ID string and re-resolved against the live map at every use: a land rebuild
@@ -192,7 +198,7 @@ namespace PFE.Net
         internal int _roomTransitionUnknownRooms;
         internal int _roomTransitionRefused;
         internal int _roomTransitionsSent;
-        private string _declaredTransitionRoomId;
+        internal string _declaredTransitionRoomId;
 
         internal byte _localSlot;
         internal int _bodiesBuilt;
@@ -1051,7 +1057,7 @@ namespace PFE.Net
         /// client's command targets) name a room by <c>SimSnapshotProjectionRules.RoomKey</c>, the same
         /// key the projector stamps into every delta. Resolved per request — container opens are rare,
         /// and the live-world rule is the same one the id lookup follows.</summary>
-        private RoomInstance FindRoomByHash(ulong roomHash)
+        internal RoomInstance FindRoomByHash(ulong roomHash)
         {
             if (roomHash == 0UL) return null;
 
@@ -1086,7 +1092,7 @@ namespace PFE.Net
 
         /// <summary>The interact sink's body lookup: the simulated host body for a slot, or null when
         /// none exists (the peer has not joined or its body was never built).</summary>
-        private PfeRemoteBody LookupBodyBySlot(byte slot)
+        internal PfeRemoteBody LookupBodyBySlot(byte slot)
         {
             PfeRemoteBody body;
             return _bodyBySlot.TryGetValue(slot, out body) ? body : null;
@@ -1286,7 +1292,7 @@ namespace PFE.Net
         /// <c>ApplyRoomPresence</c> is anchored to the one identity a remote packet cannot move.
         /// Falls back to <see cref="CurrentRoomInstance"/> until the player binds at boot.
         /// </summary>
-        private RoomInstance HostPresentationRoom()
+        internal RoomInstance HostPresentationRoom()
         {
             if (_boundPlayer != null && _boundPlayer.Room != null)
                 return _boundPlayer.Room;
@@ -1470,186 +1476,32 @@ namespace PFE.Net
 
         // ── Host-authoritative loot (TakeDrop / DropItem / GrantItem) ───────────────────
 
-        public void OnTakeDrop(uint peerId, byte slot, in SimTakeDropRequest request)
-        {
-            if (_config == null || !_config.IsHost || _host == null) return;
+        /// <summary>The loot and land handlers live in
+        /// <see cref="PfeLootAndLandReplicationHandler"/>. These delegations stay because four of
+        /// them are wired as method groups from <c>EnsureInitialized</c>, two implement
+        /// <see cref="ISimLootSink"/>, and two are called from the reliable-event pump below.</summary>
+        public void OnTakeDrop(uint peerId, byte slot, in SimTakeDropRequest request) =>
+            Loot.OnTakeDrop(peerId, slot, request);
 
-            RoomInstance room = FindRoomByHash(request.RoomHash);
-            PfeRemoteBody body = LookupBodyBySlot(slot);
-            if (room == null || body == null || !body.IsSimulated || !ReferenceEquals(body.Room, room))
-            {
-                _lootTakeRefused++;
-                return;
-            }
+        public void OnDropItem(uint peerId, byte slot, in SimDropItemRequest request) =>
+            Loot.OnDropItem(peerId, slot, request);
 
-            List<DroppedItemInstance> drops = room.droppedItems;
-            if (drops == null || drops.Count == 0)
-            {
-                _lootTakeRefused++;
-                return;
-            }
-
-            DroppedItemInstance target = null;
-            for (int i = 0; i < drops.Count; i++)
-            {
-                DroppedItemInstance candidate = drops[i];
-                if (candidate != null && candidate.entityHash == request.DropEntityHash)
-                {
-                    target = candidate;
-                    break;
-                }
-            }
-
-            if (target == null)
-            {
-                // Already taken by another player — atomic first-come-first-served prevents duplication.
-                _lootTakeRefused++;
-                return;
-            }
-
-            // Reach check in room-local pixels (generous margin for auto-pickup magnet & RTT lag).
-            if (body.Unit != null)
-            {
-                Vector2 bodyLocalPx = WorldCoordinates.UnityToPixel(body.Unit.transform.position)
-                    - WorldCoordinates.RoomOriginPixel(room);
-                float dx = bodyLocalPx.x - target.position.x;
-                float dy = bodyLocalPx.y - target.position.y;
-                if (dx * dx + dy * dy > MaxTakeDropReachPixels * MaxTakeDropReachPixels)
-                {
-                    _lootTakeRefused++;
-                    return;
-                }
-            }
-
-            var grant = new SimGrantItem
-            {
-                RoomHash = request.RoomHash,
-                DropEntityHash = target.entityHash,
-                ItemId = target.itemId,
-                IsWeapon = target.isWeapon,
-                Quantity = Math.Max(1, target.quantity),
-                Variant = target.variant,
-                Condition = target.condition,
-            };
-
-            // Atomically remove on host before sending grant so no second peer can also claim it.
-            WorldItemPickup liveView;
-            if (WorldItemPickup.TryGetLiveView(target, out liveView) && liveView != null)
-            {
-                liveView.Despawn();
-            }
-            else
-            {
-                room.RemoveDroppedItem(target);
-            }
-
-            if (_host.SendGrantItem(peerId, in grant))
-            {
-                _lootGrantsSent++;
-            }
-        }
-
-        public void OnDropItem(uint peerId, byte slot, in SimDropItemRequest request)
-        {
-            if (_config == null || !_config.IsHost) return;
-
-            RoomInstance room = FindRoomByHash(request.RoomHash);
-            PfeRemoteBody body = LookupBodyBySlot(slot);
-            if (room == null || body == null || !body.IsSimulated || !ReferenceEquals(body.Room, room))
-            {
-                _lootTakeRefused++;
-                return;
-            }
-
-            // Reach check, mirroring the pickup path. Without it a peer could name any world pixel
-            // in a room it stands in and spawn loot at the far wall — the same authority hole the
-            // pickup side already closes. The item's identity and quantity are still the client's
-            // word; host-side inventories are the real fix and are recorded as owed.
-            if (body.Unit != null)
-            {
-                Vector2 bodyLocalPx = WorldCoordinates.UnityToPixel(body.Unit.transform.position)
-                    - WorldCoordinates.RoomOriginPixel(room);
-                Vector2 dropLocalPx = new Vector2(request.WorldPixelX, request.WorldPixelY)
-                    - WorldCoordinates.RoomOriginPixel(room);
-                float ddx = bodyLocalPx.x - dropLocalPx.x;
-                float ddy = bodyLocalPx.y - dropLocalPx.y;
-                if (ddx * ddx + ddy * ddy > MaxTakeDropReachPixels * MaxTakeDropReachPixels)
-                {
-                    _lootTakeRefused++;
-                    return;
-                }
-            }
-
-            Vector3 worldPos = WorldCoordinates.PixelToUnity(new Vector2(request.WorldPixelX, request.WorldPixelY));
-            RoomInstance hostPresentation = HostPresentationRoom();
-            bool spawnVisual = ReferenceEquals(room, hostPresentation);
-
-            if (spawnVisual)
-            {
-                if (request.IsWeapon)
-                {
-                    WeaponDefinition wdef = WorldItemPickup.WeaponDefinitionResolver?.Invoke(request.ItemId);
-                    if (wdef != null)
-                    {
-                        WorldItemPickup.Spawn(wdef, Math.Max(1, request.Quantity), worldPos,
-                            autoCollect: false, variant: request.Variant, condition: request.Condition,
-                            jump: true, room: room);
-                        _lootDropsSpawned++;
-                        return;
-                    }
-                }
-                else
-                {
-                    ItemDefinition idef = WorldItemPickup.ItemDefinitionResolver?.Invoke(request.ItemId);
-                    if (idef != null)
-                    {
-                        WorldItemPickup.Spawn(idef, request.Quantity, worldPos,
-                            autoCollect: false, jump: true, room: room);
-                        _lootDropsSpawned++;
-                        return;
-                    }
-                }
-            }
-
-            // Peer is in a non-presentation room (or definition lacked a visual): add directly to
-            // room.droppedItems so AddDroppedItem mints the entityHash and the next snapshot replicates it.
-            Vector2 localPx = new Vector2(request.WorldPixelX, request.WorldPixelY)
-                - WorldCoordinates.RoomOriginPixel(room);
-            room.AddDroppedItem(new DroppedItemInstance
-            {
-                itemId = request.ItemId,
-                isWeapon = request.IsWeapon,
-                quantity = request.Quantity,
-                variant = request.Variant,
-                condition = request.Condition,
-                autoCollect = false,
-                position = localPx,
-            });
-            _lootDropsSpawned++;
-        }
-
-        // ── Client loot & world coordination handlers ───────────────────────────────────
-
-        private void HandleClientReplicatedPickupRequested(RoomInstance room, DroppedItemInstance record)
-        {
-            if (_config == null || _config.IsHost || _client == null || !_client.IsJoined) return;
-            if (room == null || string.IsNullOrEmpty(room.id) || record == null || record.entityHash == 0UL) return;
-
-            ulong roomHash = SimSnapshotProjectionRules.RoomKey(room.id);
-            _client.SendTakeDropRequest(roomHash, record.entityHash);
-        }
+        private void HandleClientReplicatedPickupRequested(RoomInstance room, DroppedItemInstance record) =>
+            Loot.HandleClientReplicatedPickupRequested(room, record);
 
         private bool HandleClientReplicatedDropRequested(
-            string itemId, bool isWeapon, int quantity, int variant, float condition, Vector3 worldPos)
-        {
-            if (_config == null || _config.IsHost || _client == null || !_client.IsJoined) return false;
-            ulong roomHash = CurrentRoomHash();
-            if (roomHash == 0UL) return false;
+            string itemId, bool isWeapon, int quantity, int variant, float condition, Vector3 worldPos) =>
+            Loot.HandleClientReplicatedDropRequested(itemId, isWeapon, quantity, variant, condition, worldPos);
 
-            Vector2 worldPx = WorldCoordinates.UnityToPixel(worldPos);
-            return _client.SendDropItemRequest(
-                roomHash, itemId, isWeapon, quantity, variant, condition, worldPx.x, worldPx.y);
-        }
+        private void ApplyGrantedItem(in SimGrantItem grant) => Loot.ApplyGrantedItem(grant);
+
+        private void ApplyHostLandTransition(in SimLandTransition tx) => Loot.ApplyHostLandTransition(tx);
+
+        private void HandleHostLandExpanded(string landId, Vector2Int triggerPos, Vector2Int minBounds, Vector2Int maxBounds) =>
+            Loot.HandleHostLandExpanded(landId, triggerPos, minBounds, maxBounds);
+
+        private void HandleHostLandTransitionStarted(string targetLand, Vector3Int? entry) =>
+            Loot.HandleHostLandTransitionStarted(targetLand, entry);
 
         /// <summary>
         /// Build a fresh client endpoint after a transport drop.
@@ -1717,146 +1569,6 @@ namespace PFE.Net
             }
         }
 
-        /// <summary>
-        /// Ask the host to put a grant this machine could not accept back on the floor.
-        ///
-        /// <para><b>The bug this repairs.</b> A pickup is atomic on the host: the floor drop is
-        /// despawned before the grant is sent, so a second peer can never claim it. That is right for
-        /// duplication and wrong for a full inventory — the client's inventory refuses the grant,
-        /// and the item existed in neither place. Re-issuing it as a DROP request is the cheapest
-        /// correct repair: it reuses the path that already knows how to spawn loot in a peer's room,
-        /// and the host validates the room and the reach exactly as it does for a voluntary drop.</para>
-        /// </summary>
-        private void RequestReplacementDrop(in SimGrantItem grant)
-        {
-            if (_client == null || !_client.IsJoined || string.IsNullOrEmpty(grant.ItemId)) return;
-
-            PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
-            if (player == null) return;
-
-            ulong roomHash = CurrentRoomHash();
-            if (roomHash == 0UL) return;
-
-            Vector2 worldPx = WorldCoordinates.UnityToPixel(player.transform.localPosition);
-            _client.SendDropItemRequest(roomHash, grant.ItemId, grant.IsWeapon,
-                Math.Max(1, grant.Quantity), grant.Variant, grant.Condition, worldPx.x, worldPx.y);
-        }
-
-        private void ApplyGrantedItem(in SimGrantItem grant)
-        {
-            PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
-            if (player == null) return;
-
-            PlayerInventory inventory = player.GetComponent<PlayerInventory>();
-            if (inventory == null) return;
-
-            InventoryCommandResult result = grant.IsWeapon
-                ? inventory.Submit(InventoryCommand.AddWeapon(grant.ItemId, grant.Variant, grant.Condition))
-                : inventory.Submit(InventoryCommand.AddItem(grant.ItemId, grant.Quantity));
-
-            if (!result.Applied)
-            {
-                // The host already despawned the floor drop, so refusing the grant here used to
-                // DELETE the item: gone from the world, never in an inventory. Ask the host to put
-                // it back at this player's feet instead. The request is the same one a voluntary
-                // drop uses, so the host's room/reach validation applies unchanged.
-                Debug.LogWarning($"[PfeNet] Failed to apply granted '{grant.ItemId}' x{grant.Quantity}: {result.Reason}");
-                _lootGrantsRefused++;
-                RequestReplacementDrop(in grant);
-                return;
-            }
-
-            _lootGrantsApplied++;
-
-            // Play the same pickup feedback (corner log + rising label) as a local pickup.
-            ItemDefinition itemDef = grant.IsWeapon ? null : WorldItemPickup.ItemDefinitionResolver?.Invoke(grant.ItemId);
-            WeaponDefinition weaponDef = grant.IsWeapon ? WorldItemPickup.WeaponDefinitionResolver?.Invoke(grant.ItemId) : null;
-            string displayName = grant.IsWeapon
-                ? (weaponDef != null ? WorldItemPickup.WeaponName(PFE.UI.Common.PfeTextTableProvider.Shared, weaponDef, grant.Variant) : grant.ItemId)
-                : (itemDef != null ? WorldItemPickup.ItemName(PFE.UI.Common.PfeTextTableProvider.Shared, itemDef) : grant.ItemId);
-
-            ItemPickedUpMessage message = ItemPickupFeedback.Build(
-                grant.ItemId,
-                displayName,
-                grant.IsWeapon ? "weapon" : itemDef?.legacyTip,
-                hasSkillRows: itemDef != null && !string.IsNullOrEmpty(itemDef.skillRowsSource),
-                isMoney: string.Equals(grant.ItemId, "money", StringComparison.Ordinal),
-                quantity: grant.Quantity,
-                conditionPercent: grant.IsWeapon ? Mathf.RoundToInt(grant.Condition * 100f) : 100,
-                forcedColour: -1,
-                playerPosition: player.transform.position);
-            ItemPickupFeedback.Publish(message);
-        }
-
-        private void ApplyHostLandTransition(in SimLandTransition tx)
-        {
-            CurrentMap();
-            if (_mapBridge == null || string.IsNullOrEmpty(tx.LandId)) return;
-
-            CampaignManager campaign = CampaignManager.Current;
-            if (campaign != null)
-            {
-                LandRuntimeState state = campaign.LandStates.Get(tx.LandId);
-                state.landStage = tx.LandStage;
-                state.visited = tx.LandVisited;
-            }
-
-            _predictionHistory.Clear();
-            _declaredTransitionRoomId = null;
-            _interest.Invalidate();
-            _interestRetries = 0;
-
-            Vector3Int? entry = tx.HasEntryCoord
-                ? new Vector3Int(tx.EntryX, tx.EntryY, tx.EntryZ)
-                : (Vector3Int?)null;
-            _mapBridge.StartCoroutine(_mapBridge.PerformLandTransition(tx.LandId, entry));
-        }
-
-        private void HandleHostLandExpanded(string landId, Vector2Int triggerPos, Vector2Int minBounds, Vector2Int maxBounds)
-        {
-            if (_config == null || !_config.IsHost || _host == null) return;
-            _host.BroadcastLandExpansion(new SimLandExpansion
-            {
-                LandId = landId,
-                TriggerX = triggerPos.x,
-                TriggerY = triggerPos.y,
-                MinX = minBounds.x,
-                MinY = minBounds.y,
-                MaxX = maxBounds.x,
-                MaxY = maxBounds.y,
-            });
-        }
-
-        private void HandleHostLandTransitionStarted(string targetLand, Vector3Int? entry)
-        {
-            if (_config == null || !_config.IsHost || _host == null || string.IsNullOrEmpty(targetLand)) return;
-
-            CampaignManager campaign = CampaignManager.Current;
-            int landStage = 0;
-            bool landVisited = false;
-            bool landMbaseVisited = false;
-            if (campaign != null)
-            {
-                LandRuntimeState state = campaign.LandStates.Get(targetLand);
-                landStage = state.landStage;
-                landVisited = state.visited;
-                landMbaseVisited = campaign.GetTrigger("mbase_visited").IsGreaterThanZero();
-            }
-
-            _hostBackgroundRooms.Clear();
-            _host.BroadcastLandTransition(new SimLandTransition
-            {
-                LandId = targetLand,
-                WorldSeed = _worldSeed != null ? _worldSeed.Value : 0UL,
-                LandStage = landStage,
-                LandVisited = landVisited,
-                LandMbaseVisited = landMbaseVisited,
-                HasEntryCoord = entry.HasValue,
-                EntryX = entry.HasValue ? entry.Value.x : 0,
-                EntryY = entry.HasValue ? entry.Value.y : 0,
-                EntryZ = entry.HasValue ? entry.Value.z : 0,
-            });
-        }
 
         /// <summary>
         /// Drop peers that stopped sending. Removing the endpoint alone was not enough: the peer's

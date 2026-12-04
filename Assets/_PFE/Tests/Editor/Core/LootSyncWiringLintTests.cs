@@ -207,7 +207,7 @@ namespace PFE.Tests.Editor.Core
                 "the edge — every chest stays closed on both screens. Without the loot sink (the " +
                 "fifth argument) a TakeDropRequest is parsed and discarded, so nothing is ever " +
                 "granted.");
-            AssertContains(source, "private RoomInstance FindRoomByHash(ulong roomHash)",
+            AssertContains(source, "internal RoomInstance FindRoomByHash(ulong roomHash)",
                 "The hash resolver covers the land map AND the prob sessions, like FindRoomById.");
         }
 

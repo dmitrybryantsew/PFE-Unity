@@ -39,6 +39,7 @@ namespace PFE.Tests.Editor.Core
         private const string InterestGraphFile = "PfeRoomInterestGraphBuilder.cs";
         private const string WorldCoordinatorFile = "PfeWorldContractCoordinator.cs";
         private const string ReconcilerFile = "PfeLocalPlayerReconciler.cs";
+        private const string LootHandlerFile = "PfeLootAndLandReplicationHandler.cs";
         private const string InteractSinkFile = "PfeInteractSink.cs";
         private const string BodyRulesFile = "PfeRemoteBodyRules.cs";
         private const string BodyFile = "PfeRemoteBody.cs";
@@ -65,7 +66,7 @@ namespace PFE.Tests.Editor.Core
         private static readonly string[] AdapterFiles =
         {
             BroadcastFile, WireFile, ApplierFile, SessionFile, OverlayFile,
-            InterestGraphFile, WorldCoordinatorFile, ReconcilerFile,
+            InterestGraphFile, WorldCoordinatorFile, ReconcilerFile, LootHandlerFile,
             InteractSinkFile,
             BodyFile,
             WorldBroadcastFile,
@@ -1459,7 +1460,7 @@ namespace PFE.Tests.Editor.Core
             string presence = SourceLint.MethodBody(session, "private void ApplyHostRoomPresence()");
             if (!presence.Contains("RoomInstance localRoom = HostPresentationRoom();")) return false;
 
-            string anchor = SourceLint.MethodBody(session, "private RoomInstance HostPresentationRoom()");
+            string anchor = SourceLint.MethodBody(session, "internal RoomInstance HostPresentationRoom()");
             return anchor.Contains("_boundPlayer.Room")
                    && anchor.Contains("return CurrentRoomInstance();");
         }
