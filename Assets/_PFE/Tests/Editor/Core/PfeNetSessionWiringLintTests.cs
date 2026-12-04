@@ -37,6 +37,7 @@ namespace PFE.Tests.Editor.Core
         private const string SessionFile = "PfeReplicationSession.cs";
         private const string OverlayFile = "PfeNetDebugOverlayRenderer.cs";
         private const string InterestGraphFile = "PfeRoomInterestGraphBuilder.cs";
+        private const string WorldCoordinatorFile = "PfeWorldContractCoordinator.cs";
         private const string InteractSinkFile = "PfeInteractSink.cs";
         private const string BodyRulesFile = "PfeRemoteBodyRules.cs";
         private const string BodyFile = "PfeRemoteBody.cs";
@@ -63,7 +64,7 @@ namespace PFE.Tests.Editor.Core
         private static readonly string[] AdapterFiles =
         {
             BroadcastFile, WireFile, ApplierFile, SessionFile, OverlayFile,
-            InterestGraphFile,
+            InterestGraphFile, WorldCoordinatorFile,
             InteractSinkFile,
             BodyFile,
             WorldBroadcastFile,
@@ -107,6 +108,18 @@ namespace PFE.Tests.Editor.Core
         private static string ReadOverlay()
         {
             return ReadAdapter(OverlayFile);
+        }
+
+        /// <summary>The world/campaign handshake, which task 2.3 moved out of the session. Reads
+        /// with literals kept because its assertions pin expressions and campaign lookups.</summary>
+        private static string ReadWorld()
+        {
+            string full = Path.Combine(AdapterDir, WorldCoordinatorFile);
+            Assert.IsTrue(File.Exists(full), "Coordinator source missing: " + full);
+            string stripped = SourceLint.StripCommentsKeepStrings(File.ReadAllText(full));
+            Assert.That(stripped, Does.Not.Contain("///"),
+                "The stripper did not strip; a comment could satisfy every assertion below.");
+            return stripped;
         }
 
         /// <summary>The renderer with its string literals kept, for the rows that print a label: an
@@ -1004,15 +1017,15 @@ namespace PFE.Tests.Editor.Core
                 "PfeWorldContractBroadcastSerializers.Register();",
                 "Configuring only the envelope serializer leaves the world contract undeliverable.");
 
-            string publish = SourceLint.MethodBody(session, "private void PublishPendingWorldContracts()");
+            string publish = SourceLint.MethodBody(ReadWorld(), "internal void PublishPending()");
             AssertContains(publish, "requireAuthenticated: false",
                 "FishNet's Broadcast is requireAuthenticated (RegisterBroadcast is requireAuthentication). "
                 + "The default true drops the packet when there is no authenticator.");
-            AssertContains(publish, "_manager.ServerManager.Broadcast(peer,",
+            AssertContains(publish, "_session._manager.ServerManager.Broadcast(peer,",
                 "The contract must be addressed to the peer that just joined.");
-            AssertContains(publish, "PfeWorldContractRules.ShouldPublish(_config.IsHost, published, _localContract)",
+            AssertContains(publish, "PfeWorldContractRules.ShouldPublish(_session._config.IsHost, published, _local)",
                 "Pin the expression: a host-only, once-per-peer gate is the whole publication rule.");
-            AssertContains(publish, "_contractSentConnectionIds.Add(connectionId)",
+            AssertContains(publish, "_session._contractSentConnectionIds.Add(connectionId)",
                 "Without remembering the peer, every tick would re-send the same contract.");
         }
 
@@ -1020,7 +1033,7 @@ namespace PFE.Tests.Editor.Core
         public void HostCapturesItsLiveWorldFromTheCanonicalRoomKeyAndCampaignState()
         {
             string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
-            string capture = SourceLint.MethodBody(session, "private PfeWorldContract CaptureLocalContract()");
+            string capture = SourceLint.MethodBody(ReadWorld(), "internal PfeWorldContract Capture()");
             AssertContains(capture, "SimSnapshotProjectionRules.RoomKey(room.id)",
                 "Pin the expression: the contract must name rooms exactly as every SimRoomDelta does.");
             AssertContains(capture, "CampaignManager.Current",
@@ -1035,7 +1048,7 @@ namespace PFE.Tests.Editor.Core
             AssertContains(capture, "PfeWorldContractRules.RoomSetSignature(normalized)",
                 "Protocol v2 ships the fold, not the set: without this the contract would carry a "
                 + "room count and no way to tell two different maps apart.");
-            AssertContains(capture, "_worldSeed != null ? _worldSeed.Value : 0UL",
+            AssertContains(capture, "_session._worldSeed != null ? _session._worldSeed.Value : 0UL",
                 "The seed is the CAUSE of any map difference and the first thing the gate names; a "
                 + "contract that always reports 0 would make every peer look like a mismatch.");
             AssertContains(capture, "campaign.Catalog.GetLand(landId)",
@@ -1067,22 +1080,22 @@ namespace PFE.Tests.Editor.Core
         public void ClientComparesBeforeItAppliesAndDisconnectResetsTheVerdict()
         {
             string session = ReadSource(Path.Combine(AdapterDir, SessionFile));
-            string recv = SourceLint.MethodBody(session,
-                "private void OnClientWorldContract(PfeWorldContractBroadcast message, Channel channel)");
+            string recv = SourceLint.MethodBody(ReadWorld(),
+                "internal void OnClientContract(PfeWorldContractBroadcast message, Channel channel)");
             AssertContains(recv, "PfeWorldContractCodec.TryDeserialize(message.Bytes, out contract, out reason)",
                 "A raw byte[] must be bounds-checked before it is trusted.");
-            AssertContains(recv, "_hostContract = contract;", "The received contract must be retained.");
-            AssertContains(recv, "RefreshWorldVerdict();", "Receiving without comparing verifies nothing.");
+            AssertContains(recv, "_host = contract;", "The received contract must be retained.");
+            AssertContains(recv, "Refresh();", "Receiving without comparing verifies nothing.");
 
-            string compare = SourceLint.MethodBody(session, "private void RefreshWorldVerdict()");
-            AssertContains(compare, "PfeWorldContractRules.Compare(_hostContract, _localContract, out _worldReason)",
+            string compare = SourceLint.MethodBody(ReadWorld(), "internal void Refresh()");
+            AssertContains(compare, "PfeWorldContractRules.Compare(_host, _local, out _reason)",
                 "Pin the expression, not the identifier: `_ = _hostContract;` would keep the name.");
 
             string apply = SourceLint.MethodBody(session,
                 "private void OnClientBroadcast(PfeReplicationBroadcast message, Channel channel)");
-            AssertContains(apply, "PfeWorldContractRules.CanApplyHostState(_worldVerdict)",
+            AssertContains(apply, "PfeWorldContractRules.CanApplyHostState(World.Verdict)",
                 "A foreign map must never receive RoomHash-addressed tile/loot/unit state.");
-            AssertContains(apply, "_worldAppliesSkipped++",
+            AssertContains(apply, "World.NoteApplySkipped();",
                 "A silent block is indistinguishable from 'no snapshots arrived'.");
             int gate = apply.IndexOf("CanApplyHostState", StringComparison.Ordinal);
             int applier = apply.IndexOf("_applier.Apply(snapshot)", StringComparison.Ordinal);
@@ -1091,14 +1104,14 @@ namespace PFE.Tests.Editor.Core
                 "The gate must run BEFORE the applier, not after it.");
 
             AssertContains(SourceLint.MethodBody(session, "public void SimTick(int tickIndex)"),
-                "PfeWorldContractRules.ShouldRetryLocalCapture(_worldVerdict, _tickCount)",
+                "PfeWorldContractRules.ShouldRetryLocalCapture(World.Verdict, _tickCount)",
                 "A contract arriving before the local world build must not stay 'no local world' forever.");
 
             string stopped = SourceLint.MethodBody(session,
                 "private void OnClientConnectionState(ClientConnectionStateArgs args)");
-            AssertContains(stopped, "_hostContract = null;",
+            AssertContains(stopped, "World.ResetForNewHost();",
                 "The verdict belongs to the dead host.");
-            AssertContains(stopped, "_worldVerdict = PfeWorldVerdict.Unknown;",
+            AssertContains(stopped, "World.ResetForNewHost();",
                 "A WorldMismatch from a dead host would block every snapshot from the next one.");
 
             string disconnect = SourceLint.MethodBody(session,
@@ -1119,13 +1132,13 @@ namespace PFE.Tests.Editor.Core
         {
             string raw = ReadOverlayWithStrings();
             string gui = SourceLint.MethodBody(raw, "internal void PumpOverlayRows()");
-            AssertContains(gui, "\"world=\" + PfeWorldContractRules.Describe(_session._worldVerdict)",
+            AssertContains(gui, "\"world=\" + PfeWorldContractRules.Describe(_session.World.Verdict)",
                 "Pin the expression: `_ = _worldVerdict;` would keep the identifier while printing nothing.");
-            AssertContains(gui, "\"world contract rx=\" + _session._worldContractsReceived",
+            AssertContains(gui, "\"world contract rx=\" + _session.World.ContractsReceived",
                 "A contract that never arrived must be visible on the panel.");
-            AssertContains(gui, "\"worldReason: \" + _session._worldReason",
+            AssertContains(gui, "\"worldReason: \" + _session.World.Reason",
                 "The named reason is the only thing that says WHICH room or campaign field diverged.");
-            AssertContains(gui, "RoomCount(_session._hostContract)",
+            AssertContains(gui, "RoomCount(_session.World.HostContract)",
                 "Room counts distinguish 'no contract' from 'empty world'.");
             AssertContains(gui, "54f + 54f",
                 "Three extra rows need their own height or the last body/row is clipped.");
@@ -2116,7 +2129,7 @@ namespace PFE.Tests.Editor.Core
                 "private void OnClientBroadcast(PfeReplicationBroadcast message, Channel channel)");
             AssertContains(recv, "_projectiles.Apply(snapshot, CurrentRoomHash());",
                 "The transient set must reach the display spawner on every accepted snapshot.");
-            int gate = recv.IndexOf("CanApplyHostState(_worldVerdict)", StringComparison.Ordinal);
+            int gate = recv.IndexOf("CanApplyHostState(World.Verdict)", StringComparison.Ordinal);
             int bodies = recv.IndexOf("ApplyBodyStates(snapshot);", StringComparison.Ordinal);
             int projectiles = recv.IndexOf("_projectiles.Apply(snapshot", StringComparison.Ordinal);
             Assert.That(gate, Is.GreaterThanOrEqualTo(0));

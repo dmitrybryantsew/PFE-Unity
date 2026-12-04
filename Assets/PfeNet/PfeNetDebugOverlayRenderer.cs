@@ -436,13 +436,13 @@ namespace PFE.Net
 
             // The contract is the only thing that can say "these two processes are in different
             // worlds". Wire and host counters stay healthy in exactly that case.
-            _lines.Add("world=" + PfeWorldContractRules.Describe(_session._worldVerdict) +
-                "  localRooms=" + PfeReplicationSession.RoomCount(_session._localContract) +
-                "  hostRooms=" + PfeReplicationSession.RoomCount(_session._hostContract));
-            _lines.Add("world contract rx=" + _session._worldContractsReceived +
-                "  tx=" + _session._worldContractsSent + "  bad=" + _session._worldContractErrors +
-                "  blocked=" + _session._worldAppliesSkipped);
-            _lines.Add("worldReason: " + _session._worldReason);
+            _lines.Add("world=" + PfeWorldContractRules.Describe(_session.World.Verdict) +
+                "  localRooms=" + PfeReplicationSession.RoomCount(_session.World.LocalContract) +
+                "  hostRooms=" + PfeReplicationSession.RoomCount(_session.World.HostContract));
+            _lines.Add("world contract rx=" + _session.World.ContractsReceived +
+                "  tx=" + _session.World.ContractsSent + "  bad=" + _session.World.ContractErrors +
+                "  blocked=" + _session.World.AppliesSkipped);
+            _lines.Add("worldReason: " + _session.World.Reason);
 
             _lines.Add("decodeFail=" + _session._decodeFailures + "  recvFail=" + _session._receiveFailures +
                 "  recvRefused=" + _session._receiveRefusals);

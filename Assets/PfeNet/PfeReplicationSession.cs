@@ -92,7 +92,7 @@ namespace PFE.Net
         }
 
         internal PfeNetConfig _config;
-        private NetworkManager _manager;
+        internal NetworkManager _manager;
         private PfeReplicationRouter _router;
         internal PfeFishNetWire _wire;
         internal PfeRemoteCommandSink _sink;
@@ -112,7 +112,7 @@ namespace PFE.Net
         private SimLoop _loop;
         private MapBridge _mapBridge;
         private RoomVisualController _visualController;
-        private PFE.Core.Rng.IWorldSeed _worldSeed;
+        internal PFE.Core.Rng.IWorldSeed _worldSeed;
 
         internal readonly List<PfeRemoteBody> _bodies = new List<PfeRemoteBody>(4);
         internal readonly Dictionary<byte, PfeRemoteBody> _bodyBySlot = new Dictionary<byte, PfeRemoteBody>();
@@ -266,16 +266,15 @@ namespace PFE.Net
         // ── Host world/campaign contract (P2) ───────────────────────────────────────────
         // The client builds a world of its own before the first packet arrives. Until the host names
         // its room set, every RoomHash-addressable delta is being applied to an unverified map.
-        internal PfeWorldContract _localContract;
-        internal PfeWorldContract _hostContract;
-        internal PfeWorldVerdict _worldVerdict = PfeWorldVerdict.Unknown;
-        internal string _worldReason = "none";
-        internal int _worldContractsSent;
-        internal int _worldContractsReceived;
-        internal int _worldContractErrors;
-        internal int _worldAppliesSkipped;
-        private readonly List<NetworkConnection> _pendingContractPeers = new List<NetworkConnection>(4);
-        private readonly HashSet<int> _contractSentConnectionIds = new HashSet<int>();
+        /// <summary>The contract objects, the verdict and its counters. Created on first use: a
+        /// field initialiser cannot name <c>this</c>, and this class has no constructor to put it
+        /// in.</summary>
+        private PfeWorldContractCoordinator _worldState;
+
+        internal PfeWorldContractCoordinator World =>
+            _worldState ?? (_worldState = new PfeWorldContractCoordinator(this));
+        internal readonly List<NetworkConnection> _pendingContractPeers = new List<NetworkConnection>(4);
+        internal readonly HashSet<int> _contractSentConnectionIds = new HashSet<int>();
 
         internal bool _initialized;
         internal bool _started;
@@ -654,8 +653,8 @@ namespace PFE.Net
 
             // The contract can arrive before the local world build finishes. Re-capture periodically
             // while the last comparison said "no local world", so the verdict does not stay stale.
-            if (_hostContract != null
-                && PfeWorldContractRules.ShouldRetryLocalCapture(_worldVerdict, _tickCount))
+            if (World.HostContract != null
+                && PfeWorldContractRules.ShouldRetryLocalCapture(World.Verdict, _tickCount))
             {
                 RefreshWorldVerdict();
             }
@@ -2074,170 +2073,21 @@ namespace PFE.Net
 
         // ── Host world/campaign contract (P2) ───────────────────────────────────────────
 
-        /// <summary>
-        /// Read this process's generated world and campaign identity. Null means "not built yet", which
-        /// is a legitimate state: the world build is asynchronous and a client can receive its first
-        /// contract before it has a single room.
-        ///
-        /// <para>Room keys come from the SAME helper the projector and the tile journal use to name a
-        /// room in every delta. Inventing a second key would produce a contract that matches nothing
-        /// even on two identical maps — and the symptom looks exactly like a lost packet.</para>
-        /// </summary>
-        private PfeWorldContract CaptureLocalContract()
-        {
-            LandMap map = CurrentMap();
-            if (map == null) return null;
+        /// <summary>Read this process's generated world and campaign identity. The handshake lives
+        /// in <see cref="PfeWorldContractCoordinator"/>; this session supplies the live map and
+        /// campaign, which only it can see.</summary>
+        private PfeWorldContract CaptureLocalContract() => World.Capture();
 
-            var keys = new List<ulong>(64);
-            foreach (RoomInstance room in map.GetAllRooms())
-            {
-                if (room == null || string.IsNullOrEmpty(room.id)) continue;
-                keys.Add(SimSnapshotProjectionRules.RoomKey(room.id));
-            }
-            if (keys.Count == 0) return null;
+        private void PublishPendingWorldContracts() => World.PublishPending();
 
-            CampaignManager campaign = CampaignManager.Current;
-            string landId = campaign != null
-                ? campaign.CurrentLandId.CurrentValue ?? string.Empty : string.Empty;
-            string missionId = campaign != null
-                ? campaign.MissionId ?? string.Empty : string.Empty;
-            bool hasCheckpoint = campaign != null && campaign.CurrentCheckpoint.HasValue;
-            string checkpointCode = hasCheckpoint
-                ? campaign.CurrentCheckpoint.Value.code ?? string.Empty : string.Empty;
+        private void OnClientWorldContract(PfeWorldContractBroadcast message, Channel channel) =>
+            World.OnClientContract(message, channel);
 
-            // Land layout inputs — exactly what the procedural build read (MapBridge →
-            // WorldBuilder.BuildLand: state.landStage, state.visited, mbase_visited). Authored
-            // layouts ignore all three, so they publish the (0,false,false) sentinel and can never
-            // mismatch on a flag that did not shape their map.
-            int landStage = 0;
-            bool landVisited = false;
-            bool landMbaseVisited = false;
-            LandDefinition landDef = campaign != null && campaign.Catalog != null
-                ? campaign.Catalog.GetLand(landId) : null;
-            if (landDef != null && landDef.isProcedural)
-            {
-                LandRuntimeState landState = campaign.LandStates.Get(landId);
-                landStage = landState.landStage;
-                landVisited = landState.visited;
-                landMbaseVisited = campaign.GetTrigger("mbase_visited").IsGreaterThanZero();
-            }
+        private void RefreshWorldVerdict() => World.Refresh();
 
-            // Protocol v2 does not ship the set. Both sides derive it from (world seed, landId,
-            // landStage), so the contract carries the seed — the CAUSE of any difference — and the
-            // fold of the set — the EFFECT. The fold still goes through NormalizeRoomKeys, so a
-            // re-ordered enumeration cannot move it and a duplicated key cannot cancel itself out.
-            ulong[] normalized = PfeWorldContractRules.NormalizeRoomKeys(keys.ToArray());
-
-            return new PfeWorldContract
-            {
-                Version = PfeWorldContractCodec.CurrentVersion,
-                WorldSeed = _worldSeed != null ? _worldSeed.Value : 0UL,
-                RoomCount = normalized.Length,
-                RoomSetHash = PfeWorldContractRules.RoomSetSignature(normalized),
-                LandId = landId,
-                MissionId = missionId,
-                HasCheckpoint = hasCheckpoint,
-                CheckpointCode = checkpointCode,
-                Difficulty = GlobalDifficulty.Value,
-                LandStage = landStage,
-                LandVisited = landVisited,
-                LandMbaseVisited = landMbaseVisited,
-            };
-        }
-
-        /// <summary>Send one contract per newly bound peer, on the reliable channel. The peer is queued
-        /// at join and served on a later tick so a half-built world cannot be published.</summary>
-        private void PublishPendingWorldContracts()
-        {
-            if (_pendingContractPeers.Count == 0) return;
-
-            _localContract = CaptureLocalContract();
-            if (!PfeWorldContractRules.IsWorldReady(_localContract)) return;
-
-            byte[] bytes;
-            string reason;
-            if (!PfeWorldContractCodec.TrySerialize(_localContract, out bytes, out reason))
-            {
-                _worldContractErrors++;
-                _lastError = "world contract refused: " + reason;
-                return;
-            }
-
-            for (int i = _pendingContractPeers.Count - 1; i >= 0; i--)
-            {
-                NetworkConnection peer = _pendingContractPeers[i];
-                if (peer == null)
-                {
-                    _pendingContractPeers.RemoveAt(i);
-                    continue;
-                }
-
-                int connectionId = peer.ClientId;
-                bool published = _contractSentConnectionIds.Contains(connectionId);
-                if (!PfeWorldContractRules.ShouldPublish(_config.IsHost, published, _localContract))
-                {
-                    _pendingContractPeers.RemoveAt(i);
-                    continue;
-                }
-
-                // requireAuthenticated (FishNet's spellings DIFFER: RegisterBroadcast takes
-                // requireAuthentication) MUST be false: this bootstrap installs no authenticator, so
-                // the default true would drop the packet and the client would wait forever.
-                _manager.ServerManager.Broadcast(peer,
-                    new PfeWorldContractBroadcast { Bytes = bytes },
-                    requireAuthenticated: false, channel: Channel.Reliable);
-                _contractSentConnectionIds.Add(connectionId);
-                _worldContractsSent++;
-                _pendingContractPeers.RemoveAt(i);
-            }
-        }
-
-        private void OnClientWorldContract(PfeWorldContractBroadcast message, Channel channel)
-        {
-            if (_config == null || _config.IsHost) return;
-            _worldContractsReceived++;
-
-            PfeWorldContract contract;
-            string reason;
-            if (!PfeWorldContractCodec.TryDeserialize(message.Bytes, out contract, out reason))
-            {
-                // Network input never throws out of FishNet's receive loop.
-                _worldContractErrors++;
-                _lastError = "world contract refused: " + reason;
-                return;
-            }
-
-            _hostContract = contract;
-            RefreshWorldVerdict();
-        }
-
-        private void RefreshWorldVerdict()
-        {
-            _localContract = CaptureLocalContract();
-            _worldVerdict = PfeWorldContractRules.Compare(_hostContract, _localContract, out _worldReason);
-
-            // The first line of any dump: two processes in different worlds explain almost every
-            // other symptom at once, and no counter on the panel says so as plainly as this event.
-            // Only on a CHANGE: this method is retried while the local world is still building, and
-            // one event per retry would fill the ring with the same verdict.
-            int verdict = (int)_worldVerdict;
-            if (verdict != _recordedWorldVerdict)
-            {
-                _recordedWorldVerdict = verdict;
-                NetForensics.Mark(NetForensicsLink.WorldVerdict, Time.unscaledTime, 0UL, 0UL,
-                    verdict, PfeWorldContractRules.Describe(_worldVerdict));
-            }
-
-            if (_worldVerdict == PfeWorldVerdict.WorldMismatch)
-            {
-                _lastError = "host world mismatch: " + _worldReason + "; host state not applied";
-            }
-        }
-
-        internal static int RoomCount(PfeWorldContract contract)
-        {
-            return contract != null ? contract.RoomCount : 0;
-        }
+        /// <summary>Kept as a forwarder so the panel's call site reads the same as before.</summary>
+        internal static int RoomCount(PfeWorldContract contract) =>
+            PfeWorldContractCoordinator.RoomCount(contract);
 
         // ── FishNet callbacks ─────────────────────────────────────────────────────────────
 
@@ -2333,9 +2183,9 @@ namespace PFE.Net
                 // RoomHash addresses a room this client may not have. Every other verdict (no contract
                 // yet, local world still building, campaign diverged) must still apply, or a healthy
                 // session would freeze at startup.
-                if (!PfeWorldContractRules.CanApplyHostState(_worldVerdict))
+                if (!PfeWorldContractRules.CanApplyHostState(World.Verdict))
                 {
-                    _worldAppliesSkipped++;
+                    World.NoteApplySkipped();
                     // Counter only: this fires every snapshot while the verdict is bad, and the
                     // event ring is reserved for things that happen once (see NetForensics.Bump).
                     NetForensics.Bump(NetForensicsLink.SnapshotRefused);
@@ -2455,15 +2305,12 @@ namespace PFE.Net
 
             // The verdict belongs to the DEAD host. Keeping a WorldMismatch from it would block every
             // snapshot from the next host we connect to.
-            _hostContract = null;
-            _localContract = null;
-            _worldVerdict = PfeWorldVerdict.Unknown;
-            _worldReason = "no host yet";
+            World.ResetForNewHost();
         }
 
         // ── World lookups ─────────────────────────────────────────────────────────────────
 
-        private LandMap CurrentMap()
+        internal LandMap CurrentMap()
         {
             if (_mapBridge == null) _mapBridge = UnityEngine.Object.FindFirstObjectByType<MapBridge>();
             return _mapBridge != null ? _mapBridge.CurrentLandMap : null;
