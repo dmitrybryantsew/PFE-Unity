@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
@@ -214,7 +214,7 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void Bootstrap_PushesTheHostPeerRole()
         {
-            string scope = SourceLint.ReadStripped(ScopeFile);
+            string scope = SourceLint.ReadCompositionRoot();
 
             Assert.That(scope, Does.Contain("SimAuthorityContext.SetPeerRole(SimPeerRole.Host)"),
                 "The ambient context must come from a peer role pushed at bootstrap, not from a " +

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using NUnit.Framework;
 using PFE.Tests.Editor.Common;
@@ -93,7 +93,7 @@ namespace PFE.Tests.Editor.Combat
             // The other half of the identity claim: there must actually BE a container singleton.
             // Without this registration VContainer fails at build time, or a future reader "fixes"
             // the crash by restoring a local construction.
-            string scope = SourceLint.ReadStripped(ScopePath);
+            string scope = SourceLint.ReadCompositionRoot();
             Assert.IsTrue(
                 scope.Contains("builder.Register<PFE.Systems.Combat.Sats.SatsController>(Lifetime.Singleton);"),
                 "GameLifetimeScope no longer registers SatsController as a singleton. The four " +

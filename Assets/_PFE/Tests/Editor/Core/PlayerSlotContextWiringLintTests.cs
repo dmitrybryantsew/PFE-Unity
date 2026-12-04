@@ -45,7 +45,11 @@ namespace PFE.Tests.Editor.Core
         /// </summary>
         private static readonly string[] ContextRoutedFiles =
         {
-            "Core/Installers/GameLifetimeScope.cs",
+            // The composition root's registrations now live in six installer files; these are the two
+            // that resolve the player. The orchestrator itself holds no registrations, so it is no
+            // longer a target — a list entry pointing at it would pass on an empty file.
+            "Core/Installers/SimulationInstaller.cs",
+            "Core/Installers/CampaignAndScriptingInstaller.cs",
             "Entities/Units/UnitController.cs",
             "Entities/Units/UnitNPCController.cs",
             "Entities/Enemies/Archetypes/ZombieBrain.cs",

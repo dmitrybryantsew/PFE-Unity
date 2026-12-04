@@ -1,4 +1,4 @@
-using NUnit.Framework;
+﻿using NUnit.Framework;
 using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.Editor.Core
@@ -243,7 +243,7 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void Projector_IsRegisteredAsATick()
         {
-            string scope = Read(ScopePath);
+            string scope = SourceLint.ReadCompositionRoot();
 
             int registration = scope.IndexOf("SimProjectileSnapshotProjector>(Lifetime.Singleton)", System.StringComparison.Ordinal);
             Assert.GreaterOrEqual(registration, 0,
@@ -323,7 +323,7 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void DefinitionId_IsInternedAndStampedOnBothEntityKinds()
         {
-            string scope = Read(ScopePath);
+            string scope = SourceLint.ReadCompositionRoot();
             AssertContains(scope, "ContentInternContext.SetSources(",
                 "The tables must be pushed from the real content registry, or every key is Uninterned.");
 

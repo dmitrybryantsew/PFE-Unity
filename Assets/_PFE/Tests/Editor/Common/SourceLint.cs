@@ -94,6 +94,55 @@ namespace PFE.Tests.Editor.Common
         }
 
         /// <summary>
+        /// The whole composition root as one stripped string: the orchestrator plus the six installers
+        /// its <c>Configure</c> calls, concatenated in <b>boot order</b>.
+        ///
+        /// <para><b>Why a lint cannot read <c>GameLifetimeScope.cs</c> alone any more.</b> The 1,000-line
+        /// <c>Configure</c> body was split into six contiguous installer files, so every registration a
+        /// lint asserts on now lives somewhere else. A fixture still pointed at the orchestrator would
+        /// pass on nothing at all — green, and checking an empty file.</para>
+        ///
+        /// <para><b>The list is explicit and guarded.</b> Boot order is the contract (a
+        /// <c>WithParameter</c> lambda resolves eagerly), so the concatenation follows the calls rather
+        /// than the alphabet. A seventh installer that nobody adds here fails the guard below instead of
+        /// quietly escaping every lint in the project.</para>
+        /// </summary>
+        internal static string ReadCompositionRoot()
+        {
+            string[] bootOrder =
+            {
+                "Core/Installers/GameLifetimeScope.cs",
+                "Core/Installers/MessageBrokersInstaller.cs",
+                "Core/Installers/SimulationInstaller.cs",
+                "Core/Installers/UiAndHudInstaller.cs",
+                "Core/Installers/CampaignAndScriptingInstaller.cs",
+                "Core/Installers/EngineWiringInstaller.cs",
+                "Core/Installers/WorldAndPresentationInstaller.cs",
+            };
+
+            string dir = Path.Combine(ProjectRoot(), "Assets", "_PFE", "Core", "Installers");
+            Assert.IsTrue(Directory.Exists(dir), "The installer directory moved: " + dir);
+
+            foreach (string file in Directory.GetFiles(dir, "*Installer.cs", SearchOption.TopDirectoryOnly))
+            {
+                string name = Path.GetFileName(file);
+                bool listed = false;
+                foreach (string path in bootOrder)
+                {
+                    if (path.EndsWith("/" + name, StringComparison.Ordinal)) listed = true;
+                }
+
+                Assert.IsTrue(listed,
+                    "Installer not in the boot-order list of ReadCompositionRoot: " + name +
+                    ". Add it in the position its Configure call sits, or the lints stop seeing it.");
+            }
+
+            var text = new System.Text.StringBuilder();
+            foreach (string path in bootOrder) text.Append(ReadStripped(path)).Append('\n');
+            return text.ToString();
+        }
+
+        /// <summary>
         /// The body of a method, brace-matched from its signature — so an assertion about one method
         /// cannot be satisfied by the same call appearing in a different one.
         /// </summary>

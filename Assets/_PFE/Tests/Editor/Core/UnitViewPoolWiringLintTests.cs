@@ -1,4 +1,4 @@
-using NUnit.Framework;
+﻿using NUnit.Framework;
 using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.Editor.Core
@@ -105,7 +105,7 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void Pool_IsRegisteredAndFlagGated()
         {
-            AssertContains(Read(ScopePath), "UnitViewPool",
+            AssertContains(SourceLint.ReadCompositionRoot(), "UnitViewPool",
                 "the container owns the one session pool");
             AssertContains(Read(SettingsPath), "PooledUnitViews",
                 "the A/B flag exists");

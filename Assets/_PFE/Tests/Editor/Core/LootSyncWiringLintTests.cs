@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using NUnit.Framework;
 using PFE.Tests.Editor.Common;
@@ -299,7 +299,7 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void Scope_PublishesTheLootHashCatalogSources()
         {
-            string source = Read(ScopePath);
+            string source = SourceLint.ReadCompositionRoot();
             AssertContains(source, "SimLootHashContext.SetSources(",
                 "Without the publish every replicated drop fails the hash → id step.");
             AssertBefore(source, "ContentInternContext.SetSources(",

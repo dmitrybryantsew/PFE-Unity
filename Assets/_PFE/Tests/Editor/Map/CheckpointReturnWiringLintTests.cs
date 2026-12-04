@@ -1,4 +1,4 @@
-using NUnit.Framework;
+﻿using NUnit.Framework;
 using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.Editor.Map
@@ -180,9 +180,8 @@ namespace PFE.Tests.Editor.Map
         [Test]
         public void CheckpointRestoreBonus_IsProducedOnFreshActivation_AndDeliveredToThePlayer()
         {
-            const string scopePath = "Core/Installers/GameLifetimeScope.cs";
             string campaign = SourceLint.ReadStripped(CampaignPath);
-            string scope = SourceLint.ReadStripped(scopePath);
+            string scope = SourceLint.ReadCompositionRoot();
 
             // ── Producer: called from a SUCCESSFUL fresh activation only. ───────────────────────
             string activate = SourceLint.MethodBody(campaign, "public bool ActivateCheckpoint(");

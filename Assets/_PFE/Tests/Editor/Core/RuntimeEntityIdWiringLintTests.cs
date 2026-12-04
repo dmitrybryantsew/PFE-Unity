@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using NUnit.Framework;
 using PFE.Tests.Editor.Common;
 
@@ -115,7 +115,7 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void LifetimeScope_PushesTheDIRegistryIntoTheAmbientContext()
         {
-            string source = Read(ScopePath);
+            string source = SourceLint.ReadCompositionRoot();
 
             Assert.That(source, Does.Contain("RuntimeEntityIdContext.Configure("));
             Assert.That(source, Does.Contain("container.Resolve<IEntityRegistry>()"),
