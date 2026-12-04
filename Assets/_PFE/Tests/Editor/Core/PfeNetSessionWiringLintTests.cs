@@ -36,6 +36,7 @@ namespace PFE.Tests.Editor.Core
         private const string ApplierFile = "PfeReplicationWorldApplier.cs";
         private const string SessionFile = "PfeReplicationSession.cs";
         private const string OverlayFile = "PfeNetDebugOverlayRenderer.cs";
+        private const string InterestGraphFile = "PfeRoomInterestGraphBuilder.cs";
         private const string InteractSinkFile = "PfeInteractSink.cs";
         private const string BodyRulesFile = "PfeRemoteBodyRules.cs";
         private const string BodyFile = "PfeRemoteBody.cs";
@@ -62,6 +63,7 @@ namespace PFE.Tests.Editor.Core
         private static readonly string[] AdapterFiles =
         {
             BroadcastFile, WireFile, ApplierFile, SessionFile, OverlayFile,
+            InterestGraphFile,
             InteractSinkFile,
             BodyFile,
             WorldBroadcastFile,
@@ -2338,10 +2340,10 @@ namespace PFE.Tests.Editor.Core
             AssertContains(gui, "\"  snaps=\" + _session._reconcileSnaps",
                 "snaps should be ~0 in steady play and 1 per room transition; a climbing count is " +
                 "a real teleport, not a tuning choice.");
-            AssertContains(gui, "\"interest rooms=\" + _session._interestRoomsDeclared",
+            AssertContains(gui, "\"interest rooms=\" + _session._interest.RoomsDeclared",
                 "The declared interest set size is the only readback that proves the narrowing " +
                 "happened; without it 'bandwidth is unchanged' is unfalsifiable.");
-            AssertContains(gui, "\"  builds=\" + _session._interestBuilds",
+            AssertContains(gui, "\"  builds=\" + _session._interest.Builds",
                 "builds climbing in a quiet room means the graph is being rebuilt per tick.");
             AssertContains(gui, "\"  projRemoved=\" + (_session._projector != null ? _session._projector.RemovedUnitCount : 0)",
                 "The producer's despawn count must sit next to the client's, so a despawn that " +

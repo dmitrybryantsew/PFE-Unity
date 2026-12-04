@@ -310,8 +310,8 @@ namespace PFE.Net
                     "  snaps=" + _session._reconcileSnaps +
                     "  ignored=" + _session._reconcileIgnored +
                     "  err=" + _session._reconcileErrorPixels.ToString("F1") + "px");
-                _lines.Add("interest rooms=" + _session._interestRoomsDeclared +
-                    "  builds=" + _session._interestBuilds +
+                _lines.Add("interest rooms=" + _session._interest.RoomsDeclared +
+                    "  builds=" + _session._interest.Builds +
                     "  retries=" + _session._interestRetries);
                 _lines.Add("rejects env=" + _session._client.RejectedEnvelopeCount +
                     "  snap=" + _session._client.RejectedSnapshotCount +
