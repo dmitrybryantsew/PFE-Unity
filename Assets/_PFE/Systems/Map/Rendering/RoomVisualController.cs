@@ -971,8 +971,10 @@ namespace PFE.Systems.Map.Rendering
                 _activePhysObjectsGroup = physGroupGo.transform;
 
                 roomObjectVisualManager = new RoomObjectVisualManager(room, _activeBgObjectsGroup, _activePhysObjectsGroup, areaTriggerSystem, ResolveSoundService());
-                roomObjectVisualManager.RefreshAll();
-                Profiler.Mark("room.objects.refreshAll");
+                using (Profiler.Region("room.objects.refreshAll", "boot/transition: instantiate and refresh all room object visuals"))
+                {
+                    roomObjectVisualManager.RefreshAll();
+                }
 
                 // Units share the physical-object parent: they are bodies in the world, not backdrop.
                 // This is the producer the unit layer was missing — until now room.units had readers
@@ -992,8 +994,10 @@ namespace PFE.Systems.Map.Rendering
                     unitViewPool: debugSettings != null && debugSettings.PooledUnitViews
                         ? ResolveUnitViewPool()
                         : null);
-                roomUnitSpawner.RefreshAll();
-                Profiler.Mark("room.units.refreshAll");
+                using (Profiler.Region("room.units.refreshAll", "boot/transition: instantiate and wire all room unit visuals & controllers"))
+                {
+                    roomUnitSpawner.RefreshAll();
+                }
             }
 
             // ...and the floor loot, which is the one thing in this room that is NOT rebuilt from the
@@ -1219,9 +1223,15 @@ namespace PFE.Systems.Map.Rendering
                 GameObject doorGo = existing != null ? existing.gameObject : new GameObject(doorName);
                 doorGo.transform.SetParent(doorParent, false);
 
-                // Convert tile position to room local Unity space
+                // Convert tile position to room local Unity space.
+                // Top/Bottom doors open a 2-tile-wide shaft [tilePosition.x, tilePosition.x + 1];
+                // center the trigger across both columns so entering either side triggers transition.
+                bool isVertical = door.side == DoorSide.Left || door.side == DoorSide.Right;
                 Vector2 tilePixel = WorldCoordinates.TileToPixel(door.tilePosition);
-                Vector3 localUnityPos = WorldCoordinates.PixelToUnity(tilePixel + new Vector2(WorldConstants.TILE_SIZE * 0.5f, WorldConstants.TILE_SIZE * 0.5f));
+                Vector2 centerOffset = isVertical
+                    ? new Vector2(WorldConstants.TILE_SIZE * 0.5f, WorldConstants.TILE_SIZE * 0.5f)
+                    : new Vector2(WorldConstants.TILE_SIZE, WorldConstants.TILE_SIZE * 0.5f);
+                Vector3 localUnityPos = WorldCoordinates.PixelToUnity(tilePixel + centerOffset);
                 doorGo.transform.localPosition = localUnityPos;
 
                 BoxCollider2D collider = doorGo.GetComponent<BoxCollider2D>();
@@ -1232,8 +1242,7 @@ namespace PFE.Systems.Map.Rendering
                 collider.isTrigger = true;
 
                 // Size collider depending on horizontal or vertical door
-                bool isVertical = door.side == DoorSide.Left || door.side == DoorSide.Right;
-                float w = isVertical ? 0.20f : 0.40f;
+                float w = isVertical ? 0.20f : 0.80f;
                 float h = isVertical ? 0.40f : 0.20f;
                 collider.size = new Vector2(w, h);
                 collider.offset = Vector2.zero;

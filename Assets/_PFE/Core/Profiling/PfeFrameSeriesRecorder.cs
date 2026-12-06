@@ -62,22 +62,28 @@ namespace PFE.Core.Profiling
 
         const string EnableArg = "-pfe-frameseries";
         const string ScenarioArg = "-pfe-scenario";          // companion mode trigger
+        const string PerfArg = "-pfe-perf";                  // perf scenario companion trigger
         const string FramesArg = "-pfe-frameseries-frames";
         const string WarmupArg = "-pfe-frameseries-warmup";
         const string TagArg = "-pfe-frameseries-tag";
+        const string DirArg = "-pfe-frameseries-dir";
         const string ScenarioFramesArg = "-pfe-scenario-frames";
         const string ScenarioWarmupArg = "-pfe-scenario-warmup";
         const string ScenarioTagArg = "-pfe-scenario-tag";
+        const string ScenarioDirArg = "-pfe-scenario-dir";
+        const string PerfTagArg = "-pfe-perf-tag";
+        const string PerfDirArg = "-pfe-perf-dir";
 
         const int DefaultFrames = 600;
         const int DefaultWarmup = 120;
-        const int MaxFrames = 20000;
+        const int MaxFrames = 30000;
         const int RendererSampleInterval = 60;
 
         // ── Recorder set ─────────────────────────────────────────────────────────────
-        // All capacity 1: only CurrentValue (cumulative) is ever read, and only the first
-        // difference of that series is meaningful. The smoke test proved per-frame sample Counts
-        // unusable, so no wide recorder is kept.
+        // Timing & GC markers use SumAllSamplesInFrame | CollectOnlyOnCurrentThread: their
+        // CurrentValue is cumulative from StartNew, so per-frame cost is the first difference.
+        // Render counters ("Batches Count", "SetPass Calls Count", "Draw Calls Count") use Unity 6's
+        // default ProfilerRecorder options and report per-frame values directly via LastValue.
 
         const ProfilerRecorderOptions Opts =
             ProfilerRecorderOptions.SumAllSamplesInFrame |
@@ -85,8 +91,9 @@ namespace PFE.Core.Profiling
 
         ProfilerRecorder _mainThreadRec;   // ProfilerCategory.Internal, "Main Thread"
         ProfilerRecorder _gcAllocRec;      // ProfilerCategory.Internal, "GC.Alloc"
-        ProfilerRecorder _batchesRec;      // ProfilerCategory.Render, "Batches"
-        ProfilerRecorder _setPassRec;      // ProfilerCategory.Render, "SetPass Calls"
+        ProfilerRecorder _batchesRec;      // ProfilerCategory.Render, "Batches Count"
+        ProfilerRecorder _setPassRec;      // ProfilerCategory.Render, "SetPass Calls Count"
+        ProfilerRecorder _drawCallsRec;    // ProfilerCategory.Render, "Draw Calls Count"
         ProfilerRecorder _roomVisualsRec;
         ProfilerRecorder _objectVisualsRec;
         ProfilerRecorder _fogMaskRec;
@@ -96,22 +103,25 @@ namespace PFE.Core.Profiling
 
         // ── State ────────────────────────────────────────────────────────────────────
 
+        static PfeFrameSeriesRecorder _instance;
+
         SimLoop _simLoop;
         bool _tickCostsEnabled;
 
         int _measuredFrames;
         int _warmupFrames;
         int _totalFrames;
+        int _steadyStateFrame = -1;          // set by NotifySteadyStateStart() when perf warmup ends
         string _tag;
-        bool _ownsProcessExit;               // false in scenario-companion mode
+        string _dirOverride;
+        bool _ownsProcessExit;               // false in scenario/perf companion mode
         bool _scenarioPresent;
+        bool _perfPresent;
 
         // Raw CUMULATIVE series (first-differenced in the report) — preallocated so the per-frame
         // path allocates nothing; otherwise the harness would own part of the GC column.
         double[] _cpuMainMs;
         double[] _gcAllocBytes;
-        double[] _batches;
-        double[] _setPass;
         double[] _simFrameMs;
         double[] _simTickMs;
         double[] _simTickSelfMs;
@@ -121,19 +131,24 @@ namespace PFE.Core.Profiling
         double[] _viewCameraNs;
         double[] _viewHudNs;
         double[] _viewNpcAnimNs;
+
+        // Per-frame direct series (NOT cumulative — stored directly as sampled).
+        double[] _wallFrameMs;
+        long[] _batches;
+        long[] _setPass;
+        long[] _drawCalls;
         int[] _tickIndex;
         int[] _droppedTicks;                 // cumulative counter as seen that frame
         int[] _tickableCount;
         int[] _renderers;
         int[] _unityFrame;
-        int[] _phase;                        // 0 settle / 1 hold / 2 release (scenario mode only)
+        int[] _phase;                        // 0/1/2 legacy, or PfePerfScenario phase 20..28
+        float[] _posX;
+        float[] _posY;
 
         // FrameTimingManager per-frame values (NOT cumulative — one struct per completed frame).
-        // Authoritative CPU numbers for this recorder: the "Main Thread" ProfilerRecorder came
-        // back flat-zero in the first baseline run (all 2400 frames, valid=true, value constant),
-        // while FrameTimingManager was enabled and is a second independent source (the smoke test
-        // already proved it produces numbers headless). Both are recorded so a disagreement is
-        // visible instead of silently choosing one.
+        // Authoritative CPU/GPU breakdown, but lags the calling frame by ~4 frames (documented in
+        // Perf_HeadlessProfileHarness_Feasibility.md §9.12); wallFrame_ms provides zero-lag timing.
         double[] _ftCpuMainMs;
         double[] _ftCpuFrameMs;
         double[] _ftGpuMs;
@@ -146,11 +161,12 @@ namespace PFE.Core.Profiling
         string _lastException = "(none)";
         bool _finished;
         bool _frameTimingEnabled;
+        long _prevFrameTimestamp;
         readonly System.Diagnostics.Stopwatch _wall = new System.Diagnostics.Stopwatch();
 
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
-        // ── Entry hook ───────────────────────────────────────────────────────────────
+        // ── Entry hook & companion coordination ──────────────────────────────────────
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Hook()
@@ -158,12 +174,42 @@ namespace PFE.Core.Profiling
             string[] args = System.Environment.GetCommandLineArgs();
             bool frameseries = HasArg(args, EnableArg);
             bool scenario = HasArg(args, ScenarioArg);
-            if (!frameseries && !scenario) return;
+            bool perf = HasArg(args, PerfArg);
+            if (!frameseries && !scenario && !perf) return;
 
             var go = new GameObject("[PfeFrameSeriesRecorder]");
             Object.DontDestroyOnLoad(go);
             var rec = go.AddComponent<PfeFrameSeriesRecorder>();
-            rec.Configure(args, frameseries, scenario);
+            rec.Configure(args, frameseries, scenario, perf);
+        }
+
+        /// <summary>
+        /// Called by <see cref="PfePerfScenario"/> when boot + room-teleport + warmup finish.
+        /// Marks the first steady-state frame and resets <see cref="TickableCostTable"/> so
+        /// percentiles and tickable rankings reflect steady-state gameplay rather than startup noise.
+        /// PfeProfiler itself is NOT reset because cumulative regions are first-differenced per frame.
+        /// </summary>
+        public static void NotifySteadyStateStart()
+        {
+            if (_instance == null || _instance._finished) return;
+            _instance._steadyStateFrame = _instance._frame;
+            _instance.ResolveSimLoop();
+            if (_instance._simLoop != null)
+            {
+                _instance._simLoop.TickableCosts.Enabled = true;
+                _instance._simLoop.TickableCosts.Reset();
+            }
+            Debug.Log($"[FrameSeries] steady-state window started at frame {_instance._frame}");
+        }
+
+        /// <summary>
+        /// Flush the CSV and summary immediately before a companion scenario calls
+        /// <see cref="Application.Quit"/>. Idempotent.
+        /// </summary>
+        public static void FlushNow()
+        {
+            if (_instance == null || _instance._finished) return;
+            _instance.Finish(fromExternalFlush: true);
         }
 
         static bool HasArg(string[] args, string name)
@@ -201,30 +247,55 @@ namespace PFE.Core.Profiling
             return fallback;
         }
 
-        void Configure(string[] args, bool frameseries, bool scenario)
+        void Configure(string[] args, bool frameseries, bool scenario, bool perf)
         {
+            _instance = this;
             _scenarioPresent = scenario;
-            // Companion mode adopts the scenario's budget so both finish on the same frame and the
-            // CSV aligns row-for-row with scenario_<tag>.csv; standalone mode uses its own args.
-            int framesFallback = scenario ? IntArg(args, ScenarioFramesArg, 180) : DefaultFrames;
-            int warmupFallback = scenario ? IntArg(args, ScenarioWarmupArg, 60) : DefaultWarmup;
-            string tagFallback = scenario ? StringArg(args, ScenarioTagArg, "scenario") : "frames";
+            _perfPresent = perf;
 
-            _measuredFrames = Mathf.Clamp(IntArg(args, FramesArg, framesFallback), 1, MaxFrames);
-            _warmupFrames = Mathf.Clamp(IntArg(args, WarmupArg, warmupFallback), 0, MaxFrames);
-            _tag = Sanitize(StringArg(args, TagArg, tagFallback));
+            // Output directory: explicit -pfe-frameseries-dir wins, then companion -pfe-perf-dir or
+            // -pfe-scenario-dir, else persistentDataPath/ProfilerCaptures.
+            _dirOverride = StringArg(args, DirArg, null);
+            if (string.IsNullOrEmpty(_dirOverride) && perf) _dirOverride = StringArg(args, PerfDirArg, null);
+            if (string.IsNullOrEmpty(_dirOverride) && scenario) _dirOverride = StringArg(args, ScenarioDirArg, null);
 
-            // Who quits: the scenario harness owns process exit when present (it may run longer
-            // watchdog tails); standalone, this recorder must quit itself or run forever.
-            _ownsProcessExit = !scenario || frameseries;
-            if (scenario && frameseries) _ownsProcessExit = false; // both present: scenario quits
+            if (perf)
+            {
+                string tagFallback = StringArg(args, PerfTagArg, "perf");
+                _tag = Sanitize(StringArg(args, TagArg, tagFallback));
+                _warmupFrames = 0;
+                _measuredFrames = Mathf.Clamp(
+                    IntArg(args, FramesArg, PfePerfScenario.EstimateMaxFrames(args)),
+                    1, MaxFrames);
+                _totalFrames = _measuredFrames;
+                _ownsProcessExit = false;
+            }
+            else
+            {
+                // Companion mode adopts the scenario's budget so both finish on the same frame and the
+                // CSV aligns row-for-row with scenario_<tag>.csv; standalone mode uses its own args.
+                int framesFallback = scenario ? IntArg(args, ScenarioFramesArg, 180) : DefaultFrames;
+                int warmupFallback = scenario ? IntArg(args, ScenarioWarmupArg, 60) : DefaultWarmup;
+                string tagFallback = scenario ? StringArg(args, ScenarioTagArg, "scenario") : "frames";
 
-            _totalFrames = _warmupFrames + _measuredFrames;
+                _measuredFrames = Mathf.Clamp(IntArg(args, FramesArg, framesFallback), 1, MaxFrames);
+                _warmupFrames = Mathf.Clamp(IntArg(args, WarmupArg, warmupFallback), 0, MaxFrames);
+                _tag = Sanitize(StringArg(args, TagArg, tagFallback));
+
+                // Who quits: the scenario harness owns process exit when present (it may run longer
+                // watchdog tails); standalone, this recorder must quit itself or run forever.
+                _ownsProcessExit = !scenario || frameseries;
+                if (scenario && frameseries) _ownsProcessExit = false; // both present: scenario quits
+
+                _totalFrames = _warmupFrames + _measuredFrames;
+            }
 
             _cpuMainMs = new double[_totalFrames];
             _gcAllocBytes = new double[_totalFrames];
-            _batches = new double[_totalFrames];
-            _setPass = new double[_totalFrames];
+            _wallFrameMs = new double[_totalFrames];
+            _batches = new long[_totalFrames];
+            _setPass = new long[_totalFrames];
+            _drawCalls = new long[_totalFrames];
             _simFrameMs = new double[_totalFrames];
             _simTickMs = new double[_totalFrames];
             _simTickSelfMs = new double[_totalFrames];
@@ -240,6 +311,8 @@ namespace PFE.Core.Profiling
             _renderers = new int[_totalFrames];
             _unityFrame = new int[_totalFrames];
             _phase = new int[_totalFrames];
+            _posX = new float[_totalFrames];
+            _posY = new float[_totalFrames];
             _ftCpuMainMs = new double[_totalFrames];
             _ftCpuFrameMs = new double[_totalFrames];
             _ftGpuMs = new double[_totalFrames];
@@ -247,8 +320,10 @@ namespace PFE.Core.Profiling
 
             _mainThreadRec = ProfilerRecorder.StartNew(ProfilerCategory.Internal, "Main Thread", 1, Opts);
             _gcAllocRec = ProfilerRecorder.StartNew(ProfilerCategory.Internal, "GC.Alloc", 1, Opts);
-            _batchesRec = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Batches", 1, Opts);
-            _setPassRec = ProfilerRecorder.StartNew(ProfilerCategory.Render, "SetPass Calls", 1, Opts);
+            // Unity 6 render counters: default options, per-frame values read via LastValue.
+            _batchesRec = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Batches Count");
+            _setPassRec = ProfilerRecorder.StartNew(ProfilerCategory.Render, "SetPass Calls Count");
+            _drawCallsRec = ProfilerRecorder.StartNew(ProfilerCategory.Render, "Draw Calls Count");
             _roomVisualsRec = ProfilerRecorder.StartNew(PfeViewMarkers.RoomVisualsLateUpdate, 1, Opts);
             _objectVisualsRec = ProfilerRecorder.StartNew(PfeViewMarkers.ObjectVisuals, 1, Opts);
             _fogMaskRec = ProfilerRecorder.StartNew(PfeViewMarkers.FogVisibilityMask, 1, Opts);
@@ -263,7 +338,8 @@ namespace PFE.Core.Profiling
             _wall.Start();
             _frameTimingEnabled = FrameTimingManager.IsFeatureEnabled();
 
-            Debug.Log($"[FrameSeries] start tag={_tag} warmup={_warmupFrames} frames={_measuredFrames} " +
+            Debug.Log($"[FrameSeries] start tag={_tag} dir={DumpDirectory()} warmup={_warmupFrames} " +
+                      $"frames={_measuredFrames} perfCompanion={_perfPresent} " +
                       $"scenarioCompanion={_scenarioPresent} ownsExit={_ownsProcessExit} " +
                       $"isDebugBuild={Debug.isDebugBuild} frameTiming={_frameTimingEnabled}");
         }
@@ -280,7 +356,7 @@ namespace PFE.Core.Profiling
             // HARD WATCHDOG — see the header. Nothing may skip this increment or this check.
             if (_updates > _totalFrames + 120)
             {
-                Finish();
+                Finish(fromExternalFlush: false);
                 return;
             }
 
@@ -299,22 +375,42 @@ namespace PFE.Core.Profiling
             }
         }
 
+        void OnDestroy()
+        {
+            // Flush if a companion scenario (PfePerfScenario or PfeScenarioTest/netcheck) exits
+            // before our preallocated frame cap is reached. Without this, early-exit runs lose
+            // their entire frame series.
+            if (!_finished && _frame > 0)
+            {
+                Finish(fromExternalFlush: true);
+            }
+            if (_instance == this) _instance = null;
+        }
+
         void Tick()
         {
             if (_frame >= _totalFrames)
             {
-                Finish();
+                Finish(fromExternalFlush: false);
                 return;
             }
 
-            // All samples are read at the TOP of Update: every recorder's CurrentValue then covers
-            // exactly the previously COMPLETED frame, so the first difference computed in the
-            // report attributes last frame's cost to last frame's row. Reading later in the frame
-            // would mix "frame N-1 complete" (render) with "frame N partial" (scripts) per recorder.
+            // Zero-lag wall frame time: Stopwatch across consecutive Updates avoids
+            // FrameTimingManager's 4-frame lag and pairs directly with simFrame_ms and ticksDelta.
+            long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
+            _wallFrameMs[_frame] = _prevFrameTimestamp != 0
+                ? (nowTs - _prevFrameTimestamp) * 1000.0 / System.Diagnostics.Stopwatch.Frequency
+                : 0.0;
+            _prevFrameTimestamp = nowTs;
+
+            // Timing & GC recorders are cumulative (SumAllSamplesInFrame) and differenced in
+            // BuildCsv/BuildSummary. Render counters ("Batches Count", "SetPass Calls Count",
+            // "Draw Calls Count") use Unity 6's default options and return per-frame LastValue.
             _cpuMainMs[_frame] = _mainThreadRec.CurrentValue * 1e-6;           // ns -> ms
             _gcAllocBytes[_frame] = _gcAllocRec.CurrentValue;
-            _batches[_frame] = _batchesRec.CurrentValue;
-            _setPass[_frame] = _setPassRec.CurrentValue;
+            _batches[_frame] = _batchesRec.Valid ? _batchesRec.LastValue : 0L;
+            _setPass[_frame] = _setPassRec.Valid ? _setPassRec.LastValue : 0L;
+            _drawCalls[_frame] = _drawCallsRec.Valid ? _drawCallsRec.LastValue : 0L;
             _viewRoomVisualsNs[_frame] = _roomVisualsRec.CurrentValue;
             _viewObjectVisualsNs[_frame] = _objectVisualsRec.CurrentValue;
             _viewFogMaskNs[_frame] = _fogMaskRec.CurrentValue;
@@ -367,9 +463,20 @@ namespace PFE.Core.Profiling
                     _ftGpuMs[_frame] = _timings[0].gpuFrameTime;
                 }
             }
-            _phase[_frame] = _frame < _warmupFrames
-                ? 0
-                : (_frame < _warmupFrames + _measuredFrames / 2 ? 1 : 2);
+
+            if (_perfPresent && PfePerfScenario.IsActive)
+            {
+                _phase[_frame] = PfePerfScenario.CurrentPhase;
+                Vector2 pos = PfePerfScenario.CurrentPlayerPos;
+                _posX[_frame] = pos.x;
+                _posY[_frame] = pos.y;
+            }
+            else
+            {
+                _phase[_frame] = _frame < _warmupFrames
+                    ? 0
+                    : (_frame < _warmupFrames + _measuredFrames / 2 ? 1 : 2);
+            }
 
             _frame++;
         }
@@ -399,7 +506,7 @@ namespace PFE.Core.Profiling
 
         // ── Report ───────────────────────────────────────────────────────────────────
 
-        void Finish()
+        void Finish(bool fromExternalFlush)
         {
             if (_finished) return;
             _finished = true;
@@ -407,15 +514,24 @@ namespace PFE.Core.Profiling
 
             // Snapshot recorder validity BEFORE Dispose — Valid is false after disposal, which
             // made the first smoke run's diagnostic useless (documented in ProfilerRecorderSmokeTest).
+            bool mainThreadValid = _mainThreadRec.Valid;
+            bool gcAllocValid = _gcAllocRec.Valid;
+            bool batchesValid = _batchesRec.Valid;
+            bool setPassValid = _setPassRec.Valid;
+            bool drawCallsValid = _drawCallsRec.Valid;
+            bool roomVisualsValid = _roomVisualsRec.Valid;
+            bool fogMaskValid = _fogMaskRec.Valid;
+
             string recorderDiag =
-                $"mainThread={_mainThreadRec.Valid} gcAlloc={_gcAllocRec.Valid} " +
-                $"batches={_batchesRec.Valid} setPass={_setPassRec.Valid} " +
-                $"roomVisuals={_roomVisualsRec.Valid} fogMask={_fogMaskRec.Valid}";
+                $"mainThread={mainThreadValid} gcAlloc={gcAllocValid} " +
+                $"batches={batchesValid} setPass={setPassValid} drawCalls={drawCallsValid} " +
+                $"roomVisuals={roomVisualsValid} fogMask={fogMaskValid}";
 
             _mainThreadRec.Dispose();
             _gcAllocRec.Dispose();
             _batchesRec.Dispose();
             _setPassRec.Dispose();
+            _drawCallsRec.Dispose();
             _roomVisualsRec.Dispose();
             _objectVisualsRec.Dispose();
             _fogMaskRec.Dispose();
@@ -431,7 +547,9 @@ namespace PFE.Core.Profiling
             {
                 Directory.CreateDirectory(dir);
                 File.WriteAllText(Path.Combine(dir, baseName + ".csv"), BuildCsv());
-                string summary = BuildSummary(recorderDiag);
+                string summary = BuildSummary(
+                    recorderDiag, mainThreadValid, gcAllocValid, batchesValid,
+                    setPassValid, drawCallsValid, roomVisualsValid, fogMaskValid);
                 File.WriteAllText(Path.Combine(dir, baseName + ".txt"), summary);
                 Debug.Log(summary);
             }
@@ -440,19 +558,25 @@ namespace PFE.Core.Profiling
                 Debug.LogError($"[FrameSeries] could not write report: {e.Message}");
             }
 
-            if (_ownsProcessExit)
+            if (_ownsProcessExit && !fromExternalFlush)
             {
                 // A player has no command-line way to exit itself (-quit is Editor-only).
                 Application.Quit();
             }
         }
 
+        int MeasuredStartFrame()
+        {
+            int start = _steadyStateFrame >= 0 ? _steadyStateFrame : _warmupFrames;
+            return Mathf.Clamp(start, 0, _frame);
+        }
+
         string BuildCsv()
         {
-            double[] cpu = DeltasMs(_cpuMainMs);
+            // _cpuMainMs is already stored in ms (converted from ns on read), so use Deltas(), NOT
+            // a second 1e-6 scale.
+            double[] cpu = Deltas(_cpuMainMs);
             double[] gc = Deltas(_gcAllocBytes);
-            double[] bat = Deltas(_batches);
-            double[] sp = Deltas(_setPass);
             double[] simFrame = Deltas(_simFrameMs);
             double[] simTick = Deltas(_simTickMs);
             double[] simTickSelf = Deltas(_simTickSelfMs);
@@ -463,12 +587,12 @@ namespace PFE.Core.Profiling
             double[] hud = DeltasNsToMs(_viewHudNs);
             double[] npc = DeltasNsToMs(_viewNpcAnimNs);
 
-            var sb = new StringBuilder(_totalFrames * 96);
-            sb.AppendLine("frame,unityFrame,phase,sampledRenderer,cpuMainThread_ms,ftCpuMain_ms,ftCpuFrame_ms,ftGpu_ms,gcAlloc_bytes," +
-                          "batches,setPassCalls,simFrame_ms,simTick_ms,simTickSelf_ms," +
+            var sb = new StringBuilder(_frame * 128);
+            sb.AppendLine("frame,unityFrame,phase,sampledRenderer,wallFrame_ms,cpuMainThread_ms,ftCpuMain_ms,ftCpuFrame_ms,ftGpu_ms,gcAlloc_bytes," +
+                          "batches,setPassCalls,drawCalls,simFrame_ms,simTick_ms,simTickSelf_ms," +
                           "viewRoomVisualsLate_ms,viewObjectVisuals_ms,viewFogMask_ms," +
                           "viewCameraLate_ms,viewHud_ms,viewNpcAnim_ms," +
-                          "ticksDelta,tickIndex,droppedTicks,tickableCount,renderers");
+                          "ticksDelta,tickIndex,droppedTicks,tickableCount,renderers,posX,posY");
             for (int i = 0; i < _frame; i++)
             {
                 int ticksDelta = i > 0 ? _tickIndex[i] - _tickIndex[i - 1] : 0;
@@ -477,13 +601,15 @@ namespace PFE.Core.Profiling
                   .Append(_unityFrame[i].ToString(Inv)).Append(',')
                   .Append(_phase[i].ToString(Inv)).Append(',')
                   .Append(sampledRenderer ? '1' : '0').Append(',')
+                  .Append(_wallFrameMs[i].ToString("F3", Inv)).Append(',')
                   .Append(cpu[i].ToString("F3", Inv)).Append(',')
                   .Append(_ftCpuMainMs[i].ToString("F3", Inv)).Append(',')
                   .Append(_ftCpuFrameMs[i].ToString("F3", Inv)).Append(',')
                   .Append(_ftGpuMs[i].ToString("F3", Inv)).Append(',')
                   .Append(gc[i].ToString("F0", Inv)).Append(',')
-                  .Append(bat[i].ToString("F0", Inv)).Append(',')
-                  .Append(sp[i].ToString("F0", Inv)).Append(',')
+                  .Append(_batches[i].ToString(Inv)).Append(',')
+                  .Append(_setPass[i].ToString(Inv)).Append(',')
+                  .Append(_drawCalls[i].ToString(Inv)).Append(',')
                   .Append(simFrame[i].ToString("F3", Inv)).Append(',')
                   .Append(simTick[i].ToString("F3", Inv)).Append(',')
                   .Append(simTickSelf[i].ToString("F3", Inv)).Append(',')
@@ -497,20 +623,33 @@ namespace PFE.Core.Profiling
                   .Append(_tickIndex[i].ToString(Inv)).Append(',')
                   .Append(_droppedTicks[i].ToString(Inv)).Append(',')
                   .Append(_tickableCount[i].ToString(Inv)).Append(',')
-                  .Append(_renderers[i].ToString(Inv)).Append('\n');
+                  .Append(_renderers[i].ToString(Inv)).Append(',')
+                  .Append(_posX[i].ToString("F4", Inv)).Append(',')
+                  .Append(_posY[i].ToString("F4", Inv)).Append('\n');
             }
             return sb.ToString();
         }
 
-        string BuildSummary(string recorderDiag)
+        string BuildSummary(
+            string recorderDiag,
+            bool mainThreadValid,
+            bool gcAllocValid,
+            bool batchesValid,
+            bool setPassValid,
+            bool drawCallsValid,
+            bool roomVisualsValid,
+            bool fogMaskValid)
         {
+            int start = MeasuredStartFrame();
+            int measuredCount = _frame - start;
+
             var lines = new List<string>();
             lines.Add("===== PFE FRAME SERIES =====");
             lines.Add($"tag                : {_tag}");
             lines.Add($"isDebugBuild       : {Debug.isDebugBuild}   (False makes every custom marker a silent zero)");
             lines.Add($"unityVersion       : {Application.unityVersion}");
             lines.Add($"batchmode          : {Application.isBatchMode}");
-            lines.Add($"warmup / measured  : {_warmupFrames} / {_measuredFrames}");
+            lines.Add($"warmup / measured  : {start} / {measuredCount}");
             lines.Add($"frames recorded    : {_frame}");
             lines.Add($"ticks / exceptions : {_updates} / {_exceptions}   last={_lastException}");
             lines.Add($"probe wall time    : {_wall.Elapsed.TotalSeconds:F2} s for {_updates} ticks " +
@@ -528,35 +667,44 @@ namespace PFE.Core.Profiling
                 lines.Add("");
             }
 
-            double[] cpu = DeltasMs(_cpuMainMs);
+            double[] cpu = Deltas(_cpuMainMs);
             double[] simFrame = Deltas(_simFrameMs);
             double[] simTick = Deltas(_simTickMs);
             double[] simTickSelf = Deltas(_simTickSelfMs);
+            double[] batchesD = ToDouble(_batches);
+            double[] setPassD = ToDouble(_setPass);
+            double[] drawCallsD = ToDouble(_drawCalls);
 
-            // The authoritative per-frame CPU number. The "Main Thread" ProfilerRecorder read
-            // flat-zero through the whole first baseline run (valid but constant), so when its
-            // delta series is dead flat and FrameTiming has data, FrameTiming's
-            // cpuMainThreadFrameTime is used instead — and the substitution is printed, because
-            // a silently swapped instrument is how wrong numbers become folklore.
-            bool mainThreadFlat = Max(cpu) < 0.01;
-            double[] cpuUse = mainThreadFlat && Max(_ftCpuMainMs) > 0.0 ? _ftCpuMainMs : cpu;
-            string cpuSource = ReferenceEquals(cpuUse, cpu) ? "ProfilerRecorder Main Thread" : "FrameTiming cpuMainThreadFrameTime (Main Thread recorder was flat-zero)";
+            // Authoritative per-frame CPU number: prefer FrameTiming cpuMainThreadFrameTime when
+            // available, else Main Thread ProfilerRecorder, else zero-lag wallFrame_ms.
+            bool mainThreadFlat = Max(cpu, start) < 0.01;
+            double[] cpuUse = !mainThreadFlat
+                ? cpu
+                : (Max(_ftCpuMainMs, start) > 0.0 ? _ftCpuMainMs : _wallFrameMs);
+            string cpuSource = ReferenceEquals(cpuUse, cpu)
+                ? "ProfilerRecorder Main Thread"
+                : (ReferenceEquals(cpuUse, _ftCpuMainMs)
+                    ? "FrameTiming cpuMainThreadFrameTime (Main Thread recorder was flat-zero)"
+                    : "Stopwatch wallFrame_ms (both Main Thread recorder and FrameTiming were zero)");
 
             // ── Cardinal triage (guide §1): sim saturation + sim vs render share ──
             lines.Add("--- triage: sim vs render ---");
-            double meanTicks = MeanDelta(_tickIndex);
+            double meanTicks = MeanDelta(_tickIndex, start);
+            int droppedDelta = _frame > 0 && start < _frame
+                ? _droppedTicks[_frame - 1] - (start > 0 ? _droppedTicks[start - 1] : _droppedTicks[0])
+                : 0;
             lines.Add($"ticks/frame (mean) : {meanTicks:F2}   (MaxCatchupTicks={SimClock.MaxCatchupTicks}; " +
                       $"approaching it = catch-up spiral)");
-            lines.Add($"droppedTicks (cum) : {(MeanDelta(_droppedTicks) > 0 ? "INCREASING — spiral guard firing" : "0 (steady)")}");
+            lines.Add($"droppedTicks (win) : {(droppedDelta > 0 ? $"{droppedDelta} — spiral guard firing" : "0 (steady)")}");
 
-            double meanCpu = Mean(cpuUse);
-            double meanSimFrame = Mean(simFrame);
-            double meanSimTick = Mean(simTick);
+            double meanCpu = Mean(cpuUse, start);
+            double meanSimFrame = Mean(simFrame, start);
+            double meanSimTick = Mean(simTick, start);
             double meanRender = meanCpu - meanSimFrame;
             lines.Add($"cpu source           : {cpuSource}");
-            lines.Add($"cpu main (ms/frame): mean={meanCpu:F2}  p95={Percentile(cpuUse, 0.95):F2}  max={Max(cpuUse):F2}");
+            lines.Add($"cpu main (ms/frame): mean={meanCpu:F2}  p95={Percentile(cpuUse, start, 0.95):F2}  max={Max(cpuUse, start):F2}");
             lines.Add($"sim frame (ms)     : mean={meanSimFrame:F2}   sim.tick inside it: mean={meanSimTick:F2} " +
-                      $"(self {Mean(simTickSelf):F2})");
+                      $"(self {Mean(simTickSelf, start):F2})");
             lines.Add($"render+rest (ms)   : mean={meanRender:F2}   = cpu main - sim frame");
             string owner = meanSimFrame > 8.0
                 ? "SIM dominates (>8 ms/frame) — drill into sim.tick: TickableCostTable below"
@@ -566,26 +714,42 @@ namespace PFE.Core.Profiling
             lines.Add($"verdict            : {owner}");
             lines.Add("");
 
-            // ── Percentiles for every delta column ──
+            // ── Tick frames vs idle frames (zero-lag wallFrame_ms) ──
+            double[] ticksDeltaSeries = IntDeltas(_tickIndex);
+            var tickFrames = new List<double>();
+            var idleFrames = new List<double>();
+            for (int i = start; i < _frame; i++)
+            {
+                if (ticksDeltaSeries[i] > 0.0) tickFrames.Add(_wallFrameMs[i]);
+                else idleFrames.Add(_wallFrameMs[i]);
+            }
+            lines.Add("--- tick frames vs idle frames (zero-lag wallFrame_ms) ---");
+            lines.Add($"idle frames (0 ticks): n={idleFrames.Count}  p50={ListPercentile(idleFrames, 0.50):F2} ms  p95={ListPercentile(idleFrames, 0.95):F2} ms");
+            lines.Add($"tick frames (>0 ticks): n={tickFrames.Count}  p50={ListPercentile(tickFrames, 0.50):F2} ms  p95={ListPercentile(tickFrames, 0.95):F2} ms");
+            lines.Add("");
+
+            // ── Percentiles for every column ──
             lines.Add("--- measured-window percentiles (warmup excluded) ---");
             lines.Add("column                       n   nonzero      p50        p95        p99        max");
-            AppendPercentiles(lines, "cpuMainThread_ms", cpu);
-            AppendPercentiles(lines, "ftCpuMain_ms", _ftCpuMainMs);
-            AppendPercentiles(lines, "ftCpuFrame_ms", _ftCpuFrameMs);
-            AppendPercentiles(lines, "ftGpu_ms", _ftGpuMs);
-            AppendPercentiles(lines, "gcAlloc_bytes", Deltas(_gcAllocBytes));
-            AppendPercentiles(lines, "batches", Deltas(_batches));
-            AppendPercentiles(lines, "setPassCalls", Deltas(_setPass));
-            AppendPercentiles(lines, "simFrame_ms", simFrame);
-            AppendPercentiles(lines, "simTick_ms", simTick);
-            AppendPercentiles(lines, "simTickSelf_ms", simTickSelf);
-            AppendPercentiles(lines, "viewRoomVisualsLate_ms", DeltasNsToMs(_viewRoomVisualsNs));
-            AppendPercentiles(lines, "viewObjectVisuals_ms", DeltasNsToMs(_viewObjectVisualsNs));
-            AppendPercentiles(lines, "viewFogMask_ms", DeltasNsToMs(_viewFogMaskNs));
-            AppendPercentiles(lines, "viewCameraLate_ms", DeltasNsToMs(_viewCameraNs));
-            AppendPercentiles(lines, "viewHud_ms", DeltasNsToMs(_viewHudNs));
-            AppendPercentiles(lines, "viewNpcAnim_ms", DeltasNsToMs(_viewNpcAnimNs));
-            AppendPercentiles(lines, "ticksDelta", IntDeltas(_tickIndex));
+            AppendPercentiles(lines, "wallFrame_ms", _wallFrameMs, start);
+            AppendPercentiles(lines, "cpuMainThread_ms", cpu, start);
+            AppendPercentiles(lines, "ftCpuMain_ms", _ftCpuMainMs, start);
+            AppendPercentiles(lines, "ftCpuFrame_ms", _ftCpuFrameMs, start);
+            AppendPercentiles(lines, "ftGpu_ms", _ftGpuMs, start);
+            AppendPercentiles(lines, "gcAlloc_bytes", Deltas(_gcAllocBytes), start);
+            AppendPercentiles(lines, "batches", batchesD, start);
+            AppendPercentiles(lines, "setPassCalls", setPassD, start);
+            AppendPercentiles(lines, "drawCalls", drawCallsD, start);
+            AppendPercentiles(lines, "simFrame_ms", simFrame, start);
+            AppendPercentiles(lines, "simTick_ms", simTick, start);
+            AppendPercentiles(lines, "simTickSelf_ms", simTickSelf, start);
+            AppendPercentiles(lines, "viewRoomVisualsLate_ms", DeltasNsToMs(_viewRoomVisualsNs), start);
+            AppendPercentiles(lines, "viewObjectVisuals_ms", DeltasNsToMs(_viewObjectVisualsNs), start);
+            AppendPercentiles(lines, "viewFogMask_ms", DeltasNsToMs(_viewFogMaskNs), start);
+            AppendPercentiles(lines, "viewCameraLate_ms", DeltasNsToMs(_viewCameraNs), start);
+            AppendPercentiles(lines, "viewHud_ms", DeltasNsToMs(_viewHudNs), start);
+            AppendPercentiles(lines, "viewNpcAnim_ms", DeltasNsToMs(_viewNpcAnimNs), start);
+            AppendPercentiles(lines, "ticksDelta", ticksDeltaSeries, start);
             lines.Add("");
 
             // ── Spike flags ──
@@ -594,8 +758,7 @@ namespace PFE.Core.Profiling
             double gcTotal = 0, gcPeak = 0;
             int gcPeakFrame = -1;
             double[] gcDelta = Deltas(_gcAllocBytes);
-            double[] ticksDeltaSeries = IntDeltas(_tickIndex);
-            for (int i = _warmupFrames; i < _frame; i++)
+            for (int i = start; i < _frame; i++)
             {
                 if (cpuUse[i] > 16.6) slowFrames++;
                 double g = gcDelta[i];
@@ -607,7 +770,7 @@ namespace PFE.Core.Profiling
                 }
                 if (ticksDeltaSeries[i] >= SimClock.MaxCatchupTicks) maxTickFrames++;
             }
-            lines.Add($"frames cpuMainThread>16.6ms : {slowFrames}/{_frame - _warmupFrames}");
+            lines.Add($"frames cpuMainThread>16.6ms : {slowFrames}/{measuredCount}");
             lines.Add($"frames with GC.Alloc > 0    : {gcFrames}   total={gcTotal / 1024.0:F1} KiB " +
                       $"peak={gcPeak / 1024.0:F1} KiB at frame {gcPeakFrame}");
             lines.Add($"frames at MaxCatchupTicks   : {maxTickFrames}");
@@ -618,9 +781,9 @@ namespace PFE.Core.Profiling
 
             // ── Reconciliation: how much of the mean frame is attributed ──
             double viewSum =
-                Mean(DeltasNsToMs(_viewRoomVisualsNs)) +
-                Mean(DeltasNsToMs(_viewCameraNs)) +
-                Mean(DeltasNsToMs(_viewHudNs));
+                Mean(DeltasNsToMs(_viewRoomVisualsNs), start) +
+                Mean(DeltasNsToMs(_viewCameraNs), start) +
+                Mean(DeltasNsToMs(_viewHudNs), start);
             double accounted = meanSimFrame + viewSum;
             lines.Add("--- reconciliation (means, ms/frame) ---");
             lines.Add($"sim.frame {meanSimFrame:F2} + roomVisuals/camera/hud {viewSum:F2} " +
@@ -629,13 +792,14 @@ namespace PFE.Core.Profiling
             lines.Add("");
 
             // ── Tickable cost table: what inside sim.tick owns the time ──
+            List<TickableCostTable.Entry> tickableRows = null;
             if (_simLoop != null)
             {
-                List<TickableCostTable.Entry> rows = _simLoop.TickableCosts.Snapshot();
-                lines.Add("--- tickables (cumulative since TickableCosts enabled; whole run incl. warmup) ---");
+                tickableRows = _simLoop.TickableCosts.Snapshot();
+                lines.Add("--- tickables (steady-state if reset after warmup; else whole run) ---");
                 lines.Add("type                                inst   calls      total        avg        max");
                 int shown = 0;
-                foreach (TickableCostTable.Entry e in rows)
+                foreach (TickableCostTable.Entry e in tickableRows)
                 {
                     if (shown >= 15) break;
                     if (e.TotalMs < 0.5) break;
@@ -654,6 +818,54 @@ namespace PFE.Core.Profiling
             {
                 lines.Add("--- tickables: SimLoop never resolved — no per-tickable data ---");
             }
+            lines.Add("");
+
+            // ── Machine-readable scalars + tickables TSV (read by tools/perfcheck/perfcheck.py) ──
+            // Unconditional key=value block so the checker never scrapes prose above.
+            lines.Add("-- scalars --");
+            lines.Add("scalar.frameseries_schema = 1");
+            lines.Add("scalar.tag = " + _tag);
+            lines.Add("scalar.is_debug_build = " + (Debug.isDebugBuild ? "1" : "0"));
+            lines.Add("scalar.batchmode = " + (Application.isBatchMode ? "1" : "0"));
+            lines.Add("scalar.frames_recorded = " + _frame.ToString(Inv));
+            lines.Add("scalar.steady_state_frame = " + start.ToString(Inv));
+            lines.Add("scalar.measured_frames = " + measuredCount.ToString(Inv));
+            lines.Add("scalar.updates = " + _updates.ToString(Inv));
+            lines.Add("scalar.exceptions = " + _exceptions.ToString(Inv));
+            lines.Add("scalar.frame_timing_enabled = " + (_frameTimingEnabled ? "1" : "0"));
+            lines.Add("scalar.rec_main_thread = " + (mainThreadValid ? "1" : "0"));
+            lines.Add("scalar.rec_gc_alloc = " + (gcAllocValid ? "1" : "0"));
+            lines.Add("scalar.rec_batches = " + (batchesValid ? "1" : "0"));
+            lines.Add("scalar.rec_set_pass = " + (setPassValid ? "1" : "0"));
+            lines.Add("scalar.rec_draw_calls = " + (drawCallsValid ? "1" : "0"));
+            lines.Add("scalar.rec_room_visuals = " + (roomVisualsValid ? "1" : "0"));
+            lines.Add("scalar.rec_fog_mask = " + (fogMaskValid ? "1" : "0"));
+            lines.Add("scalar.simloop_resolved = " + (_simLoop != null ? "1" : "0"));
+            lines.Add("scalar.tickable_count = " + (_simLoop != null ? _simLoop.TickableCount : 0).ToString(Inv));
+            lines.Add("scalar.tickables_calls = " + (_simLoop != null ? _simLoop.TickableCosts.Calls : 0).ToString(Inv));
+            lines.Add("scalar.tickables_invalidated = " + (_simLoop != null && _simLoop.TickableCosts.InvalidatedSinceReset ? "1" : "0"));
+            lines.Add("scalar.dropped_ticks_measured = " + droppedDelta.ToString(Inv));
+            lines.Add("scalar.renderers_last = " + rendererLast.ToString(Inv));
+            lines.Add("scalar.wall_seconds = " + _wall.Elapsed.TotalSeconds.ToString("F3", Inv));
+            lines.Add("-- end scalars --");
+            lines.Add("");
+
+            lines.Add("-- tickables_tsv --");
+            lines.Add("type\tinstances\tcalls\ttotal_ms\tavg_ms\tmax_ms");
+            if (tickableRows != null)
+            {
+                foreach (TickableCostTable.Entry e in tickableRows)
+                {
+                    lines.Add(
+                        e.Name + "\t" +
+                        e.Instances.ToString(Inv) + "\t" +
+                        e.Calls.ToString(Inv) + "\t" +
+                        e.TotalMs.ToString("F3", Inv) + "\t" +
+                        e.AverageMs.ToString("F4", Inv) + "\t" +
+                        e.MaxMs.ToString("F3", Inv));
+                }
+            }
+            lines.Add("-- end tickables_tsv --");
             lines.Add("");
 
             lines.Add("read the CSV deltas, not the raw columns: CurrentValue is cumulative from");
@@ -682,74 +894,80 @@ namespace PFE.Core.Profiling
         /// <summary>First difference of a cumulative series; index 0 is 0 (no predecessor).</summary>
         double[] Deltas(double[] series)
         {
-            var d = new double[_totalFrames];
-            for (int i = 1; i < _totalFrames; i++) d[i] = series[i] - series[i - 1];
+            var d = new double[_frame];
+            for (int i = 1; i < _frame; i++) d[i] = series[i] - series[i - 1];
             return d;
         }
 
         /// <summary>First difference where the raw series is stored in nanoseconds.</summary>
         double[] DeltasNsToMs(double[] seriesNs)
         {
-            var d = new double[_totalFrames];
-            for (int i = 1; i < _totalFrames; i++) d[i] = (seriesNs[i] - seriesNs[i - 1]) * 1e-6;
-            return d;
-        }
-
-        /// <summary>The main-thread counter reads in ns; convert the differenced series to ms.</summary>
-        double[] DeltasMs(double[] seriesNs)
-        {
-            var d = new double[_totalFrames];
-            for (int i = 1; i < _totalFrames; i++) d[i] = (seriesNs[i] - seriesNs[i - 1]) * 1e-6;
+            var d = new double[_frame];
+            for (int i = 1; i < _frame; i++) d[i] = (seriesNs[i] - seriesNs[i - 1]) * 1e-6;
             return d;
         }
 
         double[] IntDeltas(int[] series)
         {
-            var d = new double[_totalFrames];
-            for (int i = 1; i < _totalFrames; i++) d[i] = series[i] - series[i - 1];
+            var d = new double[_frame];
+            for (int i = 1; i < _frame; i++) d[i] = series[i] - series[i - 1];
             return d;
         }
 
-        double Mean(double[] d)
+        double[] ToDouble(long[] series)
+        {
+            var d = new double[_frame];
+            for (int i = 0; i < _frame; i++) d[i] = series[i];
+            return d;
+        }
+
+        double Mean(double[] d, int start)
         {
             int n = 0;
             double sum = 0;
-            for (int i = _warmupFrames; i < _frame; i++) { sum += d[i]; n++; }
+            for (int i = start; i < _frame; i++) { sum += d[i]; n++; }
             return n > 0 ? sum / n : 0.0;
         }
 
-        double MeanDelta(int[] series) => Mean(IntDeltas(series));
+        double MeanDelta(int[] series, int start) => Mean(IntDeltas(series), start);
 
-        double Max(double[] d)
+        double Max(double[] d, int start)
         {
             double m = double.MinValue;
-            for (int i = _warmupFrames; i < _frame; i++) if (d[i] > m) m = d[i];
+            for (int i = start; i < _frame; i++) if (d[i] > m) m = d[i];
             return m == double.MinValue ? 0.0 : m;
         }
 
-        double Percentile(double[] series, double p)
+        double Percentile(double[] series, int start, double p)
         {
-            var window = new List<double>(_frame - _warmupFrames);
-            for (int i = _warmupFrames; i < _frame; i++) window.Add(series[i]);
-            if (window.Count == 0) return 0.0;
+            int count = _frame - start;
+            if (count <= 0) return 0.0;
+            var window = new List<double>(count);
+            for (int i = start; i < _frame; i++) window.Add(series[i]);
+            return ListPercentile(window, p);
+        }
+
+        static double ListPercentile(List<double> window, double p)
+        {
+            if (window == null || window.Count == 0) return 0.0;
             window.Sort();
             int idx = Mathf.Clamp((int)System.Math.Ceiling(p * window.Count) - 1, 0, window.Count - 1);
             return window[idx];
         }
 
-        void AppendPercentiles(List<string> lines, string label, double[] series)
+        void AppendPercentiles(List<string> lines, string label, double[] series, int start)
         {
-            int n = _frame - _warmupFrames;
+            int n = _frame - start;
             if (n <= 0) return;
             int nonzero = 0;
-            for (int i = _warmupFrames; i < _frame; i++) if (series[i] != 0.0) nonzero++;
+            for (int i = start; i < _frame; i++) if (series[i] != 0.0) nonzero++;
             lines.Add(label.PadRight(26)
                 + n.ToString(Inv).PadLeft(5)
                 + nonzero.ToString(Inv).PadLeft(9)
-                + Percentile(series, 0.50).ToString("F3", Inv).PadLeft(11)
-                + Percentile(series, 0.95).ToString("F3", Inv).PadLeft(11)
-                + Percentile(series, 0.99).ToString("F3", Inv).PadLeft(11)
-                + Max(series).ToString("F3", Inv).PadLeft(11));
+                + Percentile(series, start, 0.50).ToString("F3", Inv).PadLeft(11)
+                + Percentile(series, start, 0.95).ToString("F3", Inv).PadLeft(11)
+                + Percentile(series, start, 0.99).ToString("F3", Inv).PadLeft(11)
+                + Max(series, start).ToString("F3", Inv).PadLeft(11));
         }
 
         // ── Output location & hygiene ────────────────────────────────────────────────
@@ -765,8 +983,9 @@ namespace PFE.Core.Profiling
             return sb.ToString();
         }
 
-        static string DumpDirectory()
+        string DumpDirectory()
         {
+            if (!string.IsNullOrEmpty(_dirOverride)) return _dirOverride;
 #if UNITY_EDITOR
             return Path.Combine(Application.dataPath, "..", "ProfilerCaptures");
 #else
