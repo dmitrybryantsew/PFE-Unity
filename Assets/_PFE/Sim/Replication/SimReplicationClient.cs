@@ -104,6 +104,7 @@ namespace PFE.Sim.Replication
         public int RejectedRoomTransitionSendCount { get; private set; }
         public int TakeDropRequestsSent { get; private set; }
         public int DropItemRequestsSent { get; private set; }
+        public int LoadoutsSent { get; private set; }
         public int GrantsReceived { get; private set; }
         public int LandExpansionsReceived { get; private set; }
         public int LandTransitionsReceived { get; private set; }
@@ -334,6 +335,25 @@ namespace PFE.Sim.Replication
                     WorldPixelY = worldPixelY,
                 }));
             DropItemRequestsSent++;
+            return true;
+        }
+
+        /// <summary>
+        /// Announce this peer's character — stats, perks, gear and what they own — so the host can
+        /// simulate the body with the real sheet instead of <c>new UnitStats()</c>.
+        ///
+        /// <para><b>Refuses an impossible sheet locally</b> rather than letting the host count a
+        /// malformed loadout: the reader rejects <c>Level &lt; 1</c> or a non-positive <c>MaxHp</c>, and
+        /// a sender that produced one has a bug on this side of the wire, not a lossy link.</para>
+        /// </summary>
+        public bool SendPeerLoadout(in SimPeerLoadout loadout)
+        {
+            if (!_isJoined) return false;
+            if (loadout.Level < 1 || loadout.MaxHp <= 0f) return false;
+
+            SendClient(SimReplicationMessageKind.PeerLoadout, _sessionId, _peerId,
+                SimReplicationPayloadSerializer.Serialize(loadout));
+            LoadoutsSent++;
             return true;
         }
 

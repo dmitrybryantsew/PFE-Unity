@@ -109,6 +109,11 @@ namespace PFE.Net
             if (_session._host.SendGrantItem(peerId, in grant))
             {
                 _session._lootGrantsSent++;
+
+                // The floor drop is already gone at this point, so the host's mirror is now the only
+                // record that this peer holds the item. Not crediting it would make their next drop of
+                // the same item look like a duplication and be refused.
+                _session._loadoutApplier?.CreditGrant(slot, grant.ItemId, grant.IsWeapon, grant.Quantity);
             }
         }
 
@@ -126,8 +131,27 @@ namespace PFE.Net
 
             // Reach check, mirroring the pickup path. Without it a peer could name any world pixel
             // in a room it stands in and spawn loot at the far wall — the same authority hole the
-            // pickup side already closes. The item's identity and quantity are still the client's
-            // word; host-side inventories are the real fix and are recorded as owed.
+            // pickup side already closes.
+            //
+            // Identity and quantity used to be "the client's word" (this comment said so, and recorded
+            // host-side inventories as the fix). They no longer are: the drop is now paid for out of
+            // the host's mirror of what that peer announced they own. A peer who never announced has
+            // no mirror to check against, so the drop is allowed but counted as UNVALIDATED — never
+            // silently counted as checked.
+            PfePeerInventoryMirror mirror = _session._loadoutApplier?.MirrorFor(slot);
+            if (mirror != null && mirror.Revision != 0U)
+            {
+                if (!_session._loadoutApplier.TryConsumeDrop(slot, request.ItemId, request.IsWeapon,
+                        Math.Max(1, request.Quantity)))
+                {
+                    _session._lootDropsRefused++;
+                    return;
+                }
+            }
+            else
+            {
+                _session._lootDropsUnvalidated++;
+            }
             if (body.Unit != null)
             {
                 Vector2 bodyLocalPx = WorldCoordinates.UnityToPixel(body.Unit.transform.position)
@@ -306,7 +330,12 @@ namespace PFE.Net
             Vector3Int? entry = tx.HasEntryCoord
                 ? new Vector3Int(tx.EntryX, tx.EntryY, tx.EntryZ)
                 : (Vector3Int?)null;
-            _session._mapBridge.StartCoroutine(_session._mapBridge.PerformLandTransition(tx.LandId, entry));
+
+            // Build at the host's difficulty, not ours. Passing it explicitly (rather than setting a
+            // field the build might read later) is what makes the rule true even if two transitions
+            // overlap: the value travels with the call.
+            _session._mapBridge.StartCoroutine(
+                _session._mapBridge.PerformLandTransition(tx.LandId, entry, tx.RunDifficulty));
         }
 
         internal void HandleHostLandExpanded(string landId, Vector2Int triggerPos, Vector2Int minBounds, Vector2Int maxBounds)
@@ -352,6 +381,10 @@ namespace PFE.Net
                 EntryX = entry.HasValue ? entry.Value.x : 0,
                 EntryY = entry.HasValue ? entry.Value.y : 0,
                 EntryZ = entry.HasValue ? entry.Value.z : 0,
+                // The host's own param3, resolved here because the announcement goes out before the
+                // build. Same helper the build uses, so the number sent is the number built.
+                RunDifficulty = PFE.Systems.Map.LandSessionService.ResolveRunDifficulty(
+                    campaign, MapBridge.LocalPlayerLevel),
             });
         }
     }

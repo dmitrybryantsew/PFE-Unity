@@ -298,6 +298,28 @@ namespace PFE.Systems.Weapons.Controllers
             return result;
         }
 
+        /// <summary>
+        /// <see cref="FlushShotPlans()"/> without the per-call allocation — appends into
+        /// <paramref name="destination"/> and clears the accumulator.
+        ///
+        /// <para><b>Why the interface method allocates and this one does not.</b>
+        /// <see cref="IWeaponController.FlushShotPlans"/> returns a list, so a caller that wants to keep
+        /// the plans has to copy them somewhere. A caller that already owns a list — the enemy mount,
+        /// which reuses one buffer per mount — can hand it over instead. The allocating overload stays
+        /// for the player path and the tests, which read the result once and drop it.</para>
+        /// </summary>
+        public void FlushShotPlans(List<ShotPlan> destination)
+        {
+            if (destination == null)
+            {
+                _plans.Clear();
+                return;
+            }
+
+            destination.AddRange(_plans);
+            _plans.Clear();
+        }
+
         public void Dispose() => State.Dispose();
 
         // ── Core per-flash-frame logic ────────────────────────────────────────

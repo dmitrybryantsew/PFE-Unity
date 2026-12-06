@@ -78,6 +78,12 @@ namespace PFE.Sim.Replication
             public uint LastGlobalSequenceConsumed;
             public uint GlobalAckedSequence;
 
+            /// <summary>The newest loadout revision this peer has announced, and whether it ever has.
+            /// Held so a retransmit cannot roll the host back to an older sheet — see
+            /// <c>HandlePeerLoadout</c>.</summary>
+            public uint LoadoutRevision;
+            public bool HasLoadout;
+
             /// <summary>Last client command tick processed by the host for this peer (stamped into
             /// outgoing snapshots for tick-aligned prediction reconciliation).</summary>
             public long LastProcessedCommandTick;
@@ -105,6 +111,7 @@ namespace PFE.Sim.Replication
         private readonly SimCommandIngress _commands;
         private readonly ISimRoomTransitionSink _roomTransitions;
         private readonly ISimLootSink _lootSink;
+        private readonly ISimPeerLoadoutSink _loadoutSink;
 
         private readonly Dictionary<uint, PeerState> _peers = new Dictionary<uint, PeerState>();
         private readonly Dictionary<ulong, uint> _peerByNonce = new Dictionary<ulong, uint>();
@@ -134,10 +141,15 @@ namespace PFE.Sim.Replication
         /// as the two sinks above: a host that admits intent but cannot act on the container half
         /// leaves every chest closed on both screens while the client believes it pressed the key.</param>
         /// <param name="lootSink">Optional host-side consumer of client pickup and drop requests.</param>
+        /// <param name="loadoutSink">Optional host-side consumer of an announced peer loadout. Null
+        /// refuses the kind and counts the refusal rather than dropping it silently: a host that
+        /// admits peers but never learns their stats simulates every one of them as a 100-hp body
+        /// with no perks, which is a wrong answer that looks like a healthy session.</param>
         public SimReplicationHost(ulong sessionId, ISimReplicationSnapshotSource source,
             ISimReplicationWire wire, int chunkSize, int commandWindow = 0,
             ISimCommandSink commandSink = null, ISimRoomTransitionSink roomTransitionSink = null,
-            ISimInteractSink interactSink = null, ISimLootSink lootSink = null)
+            ISimInteractSink interactSink = null, ISimLootSink lootSink = null,
+            ISimPeerLoadoutSink loadoutSink = null)
         {
             if (sessionId == 0UL) throw new ArgumentException("A host session id must be non-zero.", nameof(sessionId));
             if (source == null) throw new ArgumentNullException(nameof(source));
@@ -151,6 +163,7 @@ namespace PFE.Sim.Replication
             _chunkSize = chunkSize;
             _roomTransitions = roomTransitionSink;
             _lootSink = lootSink;
+            _loadoutSink = loadoutSink;
 
             if (commandWindow > 0)
             {
@@ -177,6 +190,18 @@ namespace PFE.Sim.Replication
         public int RemovedPeerCount { get; private set; }
         public int AcceptedLootRequestCount { get; private set; }
         public int RejectedLootRequestCount { get; private set; }
+
+        /// <summary>Loadouts admitted and applied by the sink. Zero with joined peers means the host is
+        /// simulating every body from a default <c>UnitStats</c>.</summary>
+        public int AcceptedLoadoutCount { get; private set; }
+
+        /// <summary>Loadouts refused for malformed bytes or a peer with no controller slot.</summary>
+        public int RejectedLoadoutCount { get; private set; }
+
+        /// <summary>Loadouts delivered in order but older than the revision the host already holds.
+        /// Non-zero on a healthy link means the sender is re-announcing an old sheet, not that the
+        /// link is lossy.</summary>
+        public int StaleLoadoutCount { get; private set; }
         public long HostTick => _hostTick;
 
         /// <summary>
@@ -452,6 +477,10 @@ namespace PFE.Sim.Replication
 
                     case SimReplicationMessageKind.Heartbeat:
                         HandleHeartbeat(envelope);
+                        break;
+
+                    case SimReplicationMessageKind.PeerLoadout:
+                        HandlePeerLoadout(envelope);
                         break;
 
                     default:
@@ -752,6 +781,67 @@ namespace PFE.Sim.Replication
 
             _lootSink.OnTakeDrop(envelope.PeerId, slot, in request);
             AcceptedLootRequestCount++;
+        }
+
+        /// <summary>
+        /// Admit a peer's announced loadout. Reliable and ordered like the loot uplink, because a
+        /// loadout is a whole-character statement rather than an increment: a reordered pair would
+        /// leave the host simulating an older sheet until the next change.
+        ///
+        /// <para><b>Revision, not just sequence.</b> The envelope sequence proves delivery order; the
+        /// loadout's own <c>Revision</c> proves freshness. A retransmitted or duplicated loadout is
+        /// still <i>in order</i>, so it passes the watermark and must then be refused on revision —
+        /// otherwise a stale retransmit arriving after a fresh change would roll the host back, and the
+        /// symptom would be "my perks stopped working a second after I spent the point".</para>
+        /// </summary>
+        private void HandlePeerLoadout(SimReplicationEnvelope envelope)
+        {
+            PeerState peer;
+            if (!_peers.TryGetValue(envelope.PeerId, out peer)) { RejectedEnvelopeCount++; return; }
+
+            if (!SimReplicationProtocolRules.AcceptEnvelope(envelope.Sequence, peer.ClientEnvelopeSequence))
+            {
+                RejectedEnvelopeCount++;
+                return;
+            }
+
+            if (_loadoutSink == null) { RejectedEnvelopeCount++; return; }
+
+            SimPeerLoadout loadout;
+            try
+            {
+                loadout = SimReplicationPayloadSerializer.ReadPeerLoadout(envelope.Payload);
+            }
+            catch (Exception e) when (IsMalformedPayload(e))
+            {
+                RejectedLoadoutCount++;
+                return;
+            }
+
+            byte slot;
+            if (!SimCommandAdmissionRules.TrySlotForPeer(envelope.PeerId, out slot))
+            {
+                RejectedLoadoutCount++;
+                return;
+            }
+
+            // The watermark advances for a delivered envelope even when the content is stale: the
+            // stream really did carry it, and refusing to advance would make the *next* message look
+            // out of order and be dropped too.
+            peer.ClientEnvelopeSequence = envelope.Sequence;
+            peer.LastHeardTick = _hostTick;
+
+            if (peer.HasLoadout && !State.SimStalenessRules.IsNewer(loadout.Revision, peer.LoadoutRevision))
+            {
+                StaleLoadoutCount++;
+                return;
+            }
+
+            peer.HasLoadout = true;
+            peer.LoadoutRevision = loadout.Revision;
+
+            _loadoutSink.OnPeerLoadout(envelope.PeerId, slot, in loadout);
+            AcceptedLoadoutCount++;
         }
 
         private void HandleDropItemRequest(SimReplicationEnvelope envelope)

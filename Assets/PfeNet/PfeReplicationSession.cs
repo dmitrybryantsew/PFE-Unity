@@ -186,6 +186,18 @@ namespace PFE.Net
         internal int _lootDropsSpawned;
         internal int _lootGrantsApplied;
 
+        /// <summary>Drops refused because the peer's announced inventory did not contain the item.
+        /// Each one is a duplication the host used to spawn on the client's word alone.</summary>
+        internal int _lootDropsRefused;
+
+        /// <summary>Drops the host could not validate because that peer has never announced a
+        /// loadout. Counted separately from refusals so "unvalidated" never reads as "checked and
+        /// allowed".</summary>
+        internal int _lootDropsUnvalidated;
+
+        /// <summary>Host-side consumer of announced peer loadouts. Null on a client.</summary>
+        internal PfePeerLoadoutApplier _loadoutApplier;
+
         /// <summary>Grants this machine could not accept (full inventory) and asked the host to
         /// re-drop. Non-zero means the "item vanished on pickup" symptom is being repaired rather
         /// than silently deleting loot.</summary>
@@ -405,6 +417,93 @@ namespace PFE.Net
         private ISimReplicationWire Wire =>
             _wireFault != null ? (ISimReplicationWire)_wireFault : _wire;
 
+        // ── The local character's announcement ───────────────────────────────────────────────
+        //
+        // How often the sheet is re-described to the host. Half a second is well inside the time a
+        // player takes to notice their own numbers, and cheap enough to be a poll: the payload is a
+        // few hundred bytes and the builder walks one inventory.
+        private const float LoadoutPollSeconds = 0.5f;
+        private float _nextLoadoutPoll;
+        private byte[] _lastLoadoutBytes;
+        private uint _loadoutRevision;
+
+        /// <summary>Sheets this machine refused to build (no player, no stats, impossible values).
+        /// Non-zero means the host is simulating a stale character because the client could not
+        /// describe the current one.</summary>
+        internal int _loadoutsRefused;
+
+        /// <summary>
+        /// Announce the local character to the host whenever it differs from the last announcement.
+        ///
+        /// <para><b>Why a poll and not subscriptions.</b> The sheet changes through the inventory's
+        /// seven events, but also through paths that raise none of them — a perk spent, a level gained,
+        /// an equipped weapon swapped by the loadout. Subscribing to the events would cover the easy
+        /// half and miss the half that actually changes combat numbers, and the failure mode is silent:
+        /// the host keeps simulating the previous character.
+        /// </para>
+        /// </summary>
+        private void PumpLocalLoadout()
+        {
+            if (_config == null || _config.IsHost || _client == null || !_client.IsJoined) return;
+
+            float now = Time.unscaledTime;
+            if (now < _nextLoadoutPoll) return;
+            _nextLoadoutPoll = now + LoadoutPollSeconds;
+
+            PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+            if (player == null) return;
+
+            // Build with revision 0 for the comparison, and stamp the real one only once the content
+            // is known to have changed.
+            //
+            // `Revision` is the FIRST field the encoder writes, so building with `_loadoutRevision + 1`
+            // made every poll's bytes differ by construction: the "unchanged" branch below could never
+            // be taken and the whole sheet went out twice a second for the life of the session. That
+            // is not just bandwidth — each accepted announcement replaces the host's mirror
+            // (`PfePeerInventoryMirror`) and re-loads the peer's RPG sheet, so it wiped the host-side
+            // ammo/drop deductions and overwrote head/torso/leg/blood/mana HP with the client's
+            // notion of them, every half second, mid-fight.
+            //
+            // Comparing on a fixed revision makes the comparison about CONTENT, which is what the
+            // docstring on this method promises. The bytes stored for the next compare carry the same
+            // zero revision, so the two sides of the comparison stay in the same frame of reference.
+            if (!PfePeerLoadoutBuilder.TryBuild(player, 0u, out SimPeerLoadout loadout))
+            {
+                _loadoutsRefused++;
+                return;
+            }
+
+            byte[] bytes = SimReplicationPayloadSerializer.Serialize(loadout);
+
+            // Compare the ENCODED bytes, not the struct. The loadout owns arrays, so a field-by-field
+            // compare would need a hand-written equality that silently stops covering any field added
+            // later; the bytes are exactly what would be sent, so "unchanged" means "sending it again
+            // would be the same message".
+            if (_lastLoadoutBytes != null && SameBytes(_lastLoadoutBytes, bytes)) return;
+
+            // The revision is a monotonic counter the host logs and uses to spot reordering; it is
+            // advanced only for an announcement that is actually sent, so a refusal or a dropped send
+            // leaves it alone and the next successful one still names the next revision.
+            uint revision = _loadoutRevision + 1U;
+            loadout.Revision = revision;
+
+            if (!_client.SendPeerLoadout(in loadout)) return;
+
+            _loadoutRevision = revision;
+            _lastLoadoutBytes = bytes;
+        }
+
+        private static bool SameBytes(byte[] a, byte[] b)
+        {
+            if (a == null || b == null) return ReferenceEquals(a, b);
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i]) return false;
+            }
+            return true;
+        }
+
         private void Update()
         {
             // With no config this is a dormant watcher, not a session. In a built player with no
@@ -437,6 +536,13 @@ namespace PFE.Net
             // parking a body exactly on its last target is harmless even past a dead game scope.
             TickDisplayBodyVisuals();
 
+            // Tell the host who we are, when that has changed. Deliberately a poll rather than
+            // subscriptions to the inventory's seven change events: the sheet also changes through
+            // paths that raise none of them (a perk spent, a level gained, an equipped weapon swapped),
+            // and a missed notification would leave the host simulating an older character with no
+            // symptom except numbers that quietly disagree.
+            PumpLocalLoadout();
+
             // _scope is a LifetimeScope (MonoBehaviour), so Unity's overloaded == null reports a
             // destroyed one. Count frames rather than latching a flag: a flag cleared at the end of
             // its producer's tick is unreadable on the next one, and a reset flag needs an explicit
@@ -451,8 +557,7 @@ namespace PFE.Net
         }
 
         /// <summary>
-        /// Consume the menu's one-shot bridge value and turn it into a real session. On a refusal the
-        /// watcher STAYS ARMED: the user can correct the field and start again, and <c>_lastError</c>
+        /// Consume the menu's one-shot bridge value and turn it into a real session. On a refusal the        /// watcher STAYS ARMED: the user can correct the field and start again, and <c>_lastError</c>
         /// names the seam on the overlay instead of the button silently doing nothing.
         /// </summary>
         private void PollMenuLaunch()
@@ -558,8 +663,12 @@ namespace PFE.Net
                 // `this` is both the room-transition sink and the loot sink (host-authoritative
                 // pickup/drop with independent per-player inventories).
                 _interactSink = new PfeInteractSink(FindRoomByHash, LookupBodyBySlot);
+                // Host-side mirror of each peer's character. Created before the host so the host's
+                // ctor can take it: a loadout that arrives during the join handshake must not be
+                // dropped for want of a sink.
+                _loadoutApplier = new PfePeerLoadoutApplier(LookupBodyBySlot);
                 _host = new SimReplicationHost(sessionId, projector, Wire, _config.ChunkSize,
-                    _config.CommandWindow, _sink, this, _interactSink, this);
+                    _config.CommandWindow, _sink, this, _interactSink, this, _loadoutApplier);
                 // WAN MTU hygiene: always send players and changed NPCs immediately while staggering
                 // unchanged idle NPCs every 6 snapshots (well below PfeUnitMirror's 30-snapshot window).
                 _host.UnitHeartbeatInterval = 6;
@@ -874,6 +983,15 @@ namespace PFE.Net
             _bodyBySlot[slot] = body;
             _bodiesBuilt++;
             NetForensics.Mark(NetForensicsLink.BodyBuilt, Time.unscaledTime, body.BodyHash, 0UL, slot);
+
+            // A loadout that arrived before this body did is still the truth about this peer. Without
+            // this, the late body ran on `new UnitStats()` and drew the local rig's colours: the
+            // announcement had been accepted, counted and then dropped on the floor, and the only
+            // symptom was a peer with 100 hp and the host's coat.
+            if (_loadoutApplier != null)
+            {
+                _loadoutApplier.ReapplyForSlot(slot);
+            }
 
             // The overlay reports the LAST failure, not the current state. Without this, a body that
             // finally builds after a room transition still shows the stale "no current room" error —
@@ -1552,6 +1670,12 @@ namespace PFE.Net
 
             _client = new SimReplicationClient(_clientNonce, Wire);
             _joinSent = false;
+
+            // The new session knows nothing about this character, so the "unchanged since last send"
+            // cache must be dropped or the rejoin would stay silent: the pump would compare against a
+            // sheet the OLD session received and conclude there is nothing to say. The revision keeps
+            // climbing, so the host's staleness guard still accepts it.
+            _lastLoadoutBytes = null;
         }
 
         private void DrainClientReliableEvents()

@@ -1038,12 +1038,16 @@ namespace PFE.Tests.EditMode.Core
         // ── Protocol v5 / v6 / v7 / v8 / v9 ─────────────────────────────────────
 
         [Test]
-        public void ProtocolV11_CommandKindAndVersionArePinnedByLiterals()
+        public void ProtocolV14_CommandKindAndVersionArePinnedByLiterals()
         {
-            Assert.AreEqual(11u, SimSnapshotSerializer.CurrentProtocolVersion,
+            Assert.AreEqual(14u, SimSnapshotSerializer.CurrentProtocolVersion,
                 "The literal, not the symbol: a symbol compared against itself cannot see a rollback. " +
-                "v11 added AckedCommandTick to SimSnapshot for tick-aligned WAN reconciliation plus " +
-                "reliable loot pickup/drop/grant, land expansion/transition, peer departure, and heartbeat kinds.");
+                "v12 added the PeerLoadout kind (17) so the host can simulate a peer's body with the " +
+                "peer's own stats, perks and gear instead of a default UnitStats. v13 added " +
+                "SimLandTransition.RunDifficulty so a client builds the host's land difficulty rather " +
+                "than one derived from its own level. v14 added SimPeerLoadout.DisplayName and " +
+                ".Appearance so a remote body is drawn as the peer's character instead of as a copy " +
+                "of the local rig.");
             Assert.AreEqual(SimSnapshotSerializer.CurrentProtocolVersion,
                 SimReplicationProtocolRules.CurrentProtocolVersion,
                 "The handshake must share the codec version, not maintain a second number.");
@@ -1051,8 +1055,14 @@ namespace PFE.Tests.EditMode.Core
                 "The first intent-carrying kind must have a stable wire value.");
             Assert.AreEqual(9, (int)SimReplicationMessageKind.PeerRoomTransition,
                 "The room-transition kind must have a stable wire value.");
-            Assert.AreEqual(17, Enum.GetValues(typeof(SimReplicationMessageKind)).Length,
-                "None plus sixteen real kinds; a dead or skipped value is a protocol defect.");
+            Assert.AreEqual(17, (int)SimReplicationMessageKind.PeerLoadout,
+                "The loadout kind must have a stable wire value: it is what makes a peer's stats real.");
+            Assert.AreEqual(SimReplicationMessageKind.PeerLoadout,
+                SimReplicationProtocolRules.HighestKnownKind,
+                "HighestKnownKind is the transport boundary's admission ceiling; a kind above it is " +
+                "silently dropped by the adapter while the pure endpoint believes it is legal.");
+            Assert.AreEqual(18, Enum.GetValues(typeof(SimReplicationMessageKind)).Length,
+                "None plus seventeen real kinds; a dead or skipped value is a protocol defect.");
         }
 
         [Test]

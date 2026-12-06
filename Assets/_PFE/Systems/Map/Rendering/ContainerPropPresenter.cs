@@ -292,11 +292,22 @@ namespace PFE.Systems.Map.Rendering
         /// branches simply do not fire for remote opens; recorded as a slice-1 gap). Returns whether
         /// the open ran, so the sink's applied/refused counters stay honest.</para>
         /// </summary>
-        public bool InteractHost()
+        /// <summary>
+        /// Open this container on behalf of a REMOTE peer, with that peer's own sheet.
+        ///
+        /// <para><b>Why the user is passed instead of null.</b> The host used to open with no user,
+        /// because a peer's inventory and perks live on another machine — so every perk- and
+        /// skill-dependent branch (the lock roll, the mine defusal) fell back to
+        /// <c>SecurityRuntime.ReadActor(null)</c>'s unknown-actor defaults. Once the peer announces a
+        /// loadout the host builds a real <c>CharacterStats</c> on their body, and passing it makes
+        /// those rolls use the character who actually pressed the key. A null user still means "no
+        /// sheet", which is the old behaviour and remains correct for a peer who never announced.</para>
+        /// </summary>
+        public bool InteractHost(GameObject user = null)
         {
             if (!Admits(IsContainer, IsLooted)) return false;
 
-            PerformOpen(null);
+            PerformOpen(user);
             return true;
         }
 

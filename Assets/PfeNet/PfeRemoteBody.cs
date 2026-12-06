@@ -7,9 +7,11 @@ using PFE.Core.Scripting;
 using PFE.Data.Definitions;
 using PFE.Entities.Player;
 using PFE.Entities.Units;
+using PFE.Sim.Replication;
 using PFE.Sim.State;
 using PFE.Systems.Combat;
 using PFE.Systems.Effects;
+using PFE.Systems.Inventory;
 using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Particles.Adapters;
@@ -124,6 +126,21 @@ namespace PFE.Net
         private bool _mountArmRetried;
         private EntityId _id;
 
+        /// <summary>
+        /// The peer's real character sheet, once they have announced one. Null until then, and null
+        /// forever for a peer that never sends a loadout — which is why every consumer must treat
+        /// "no sheet" as "simulate a default body" rather than as an error.
+        /// </summary>
+        private PFE.Systems.RPG.CharacterStats _characterStats;
+
+        /// <summary>
+        /// The peer's inventory mirror, handed to the weapon mount so it spends real rounds. Null
+        /// keeps the mount in its documented training state (infinite ammo, identity multipliers).
+        /// </summary>
+        private IAmmoSource _ammoSource;
+        private IWeaponStatSource _statSource;
+        private IManaSource _manaSource;
+
         // Display-only interpolation buffer (F-12 Wave 2A): the newest usable snapshot is the
         // target, the position the viewer last saw is the origin, and TickVisual eases between
         // them every render frame. Simulated host bodies never touch these — their motor owns
@@ -166,6 +183,88 @@ namespace PFE.Net
         public PlayerLocomotionController Locomotion { get; }
         public ulong BodyHash => _id.Hash;
         public bool IsSimulated => _simulated;
+
+        /// <summary>The peer's announced character sheet, or null when they have never sent one.</summary>
+        public PFE.Systems.RPG.CharacterStats CharacterStats => _characterStats;
+
+        /// <summary>Whether the host is simulating this body with the peer's real stats. False means
+        /// the body is a 100-hp default, which is the defect the loadout kind exists to remove.</summary>
+        public bool HasCharacterSheet => _characterStats != null;
+
+        /// <summary>How many loadouts have been applied to this body. Zero with a joined peer means
+        /// the announcement never arrived or never matched a slot.</summary>
+        public int LoadoutsApplied { get; private set; }
+
+        /// <summary>Count one applied loadout. Called by the applier after the sheet and the weapon
+        /// economy both landed, so the counter means "this body is now the peer's character" rather
+        /// than "a message arrived".</summary>
+        public void NoteLoadoutApplied() => LoadoutsApplied++;
+
+        /// <summary>
+        /// Create and bind the peer's <c>CharacterStats</c> on this body, or return the existing one.
+        ///
+        /// <para><b>Why the host needs a real <c>CharacterStats</c> rather than a bag of floats.</b>
+        /// Everything that reads a peer's combat numbers — the weapon's stat source, damage resolution,
+        /// armour, organ damage — reads <c>CharacterStats</c> or the <c>UnitStats</c> it binds. Building
+        /// the same component the player builds and feeding it the peer's <c>RPGSaveData</c> means the
+        /// host derives every number with the same <c>RecalculateStats</c> the client used, so the two
+        /// cannot disagree about what a perk means.</para>
+        /// </summary>
+        public PFE.Systems.RPG.CharacterStats EnsureCharacterSheet()
+        {
+            if (!_simulated || Unit == null)
+            {
+                // A client's ghost body has no simulation to feed; only the host's simulated body
+                // takes a sheet.
+                return null;
+            }
+
+            if (_characterStats != null)
+            {
+                return _characterStats;
+            }
+
+            _characterStats = Unit.GetComponent<PFE.Systems.RPG.CharacterStats>()
+                              ?? Unit.gameObject.AddComponent<PFE.Systems.RPG.CharacterStats>();
+
+            // Bind BEFORE any data lands: BindUnitStats is what writes MaxHp onto the body's UnitStats,
+            // and RecalculateStats preserves the current/max fraction — so an unbound sheet would
+            // recalculate against a null pool and leave the body at whatever it was born with.
+            //
+            // `UnitStats`, not `Stats`: on a UnitController `Stats` is the UnitDefinition (the content
+            // row), and the live pool is the separately-named property. Passing the definition here
+            // compiles as "wrong type" and would be an obvious error — but the same mix-up inside a
+            // method that took an object would not.
+            if (Unit.UnitStats != null)
+            {
+                _characterStats.BindUnitStats(Unit.UnitStats);
+            }
+
+            return _characterStats;
+        }
+
+        /// <summary>
+        /// Give the weapon mount the peer's economy: their inventory (ammo), their stat multipliers
+        /// (damage/reload/recoil perks) and their mana. Re-arms immediately so the change is not
+        /// deferred until the peer happens to fire again.
+        /// </summary>
+        public void AttachWeaponEconomy(IAmmoSource ammo, IWeaponStatSource stats, IManaSource mana)
+        {
+            _ammoSource = ammo;
+            _statSource = stats;
+            _manaSource = mana;
+
+            if (!_simulated || _weaponMount == null) return;
+
+            // Re-arm through the same path a weapon change takes, so there is exactly one place that
+            // builds a controller. The retry latch is cleared because this is a NEW reason to arm, not
+            // a repeat of the last failed attempt.
+            if (_mountedWeaponHash != 0UL)
+            {
+                _mountArmRetried = false;
+                TryArmMount(_mountedWeaponHash);
+            }
+        }
 
         /// <summary>
         /// How many state samples ever reached <see cref="ApplyState"/> — counted on ENTRY, before the
@@ -237,6 +336,48 @@ namespace PFE.Net
         public float LastMountedAimDegrees { get; private set; }
 
         private ushort _lastAppliedPoseFrame;
+
+        /// <summary>The peer's character name as last announced, or empty for a peer that never
+        /// established one. Cosmetic to the sim; read by diagnostics that have to say WHICH peer a
+        /// body is when both are the same prefab.</summary>
+        public string DisplayName { get; private set; } = string.Empty;
+
+        /// <summary>How many times this body has been redrawn in the peer's own colours. Zero with a
+        /// loadout applied is the "the sheet arrived but the body is still the local rig's pony" case,
+        /// which used to be every session.</summary>
+        public int AppearanceAppliedCount { get; private set; }
+
+        /// <summary>
+        /// Draw this body as the peer's character rather than as a copy of the local rig.
+        ///
+        /// <para><b>What this replaces.</b> <see cref="AttachVisual"/> builds the rig from the LOCAL
+        /// player's assembler, including its appearance, because at build time nothing has described
+        /// the peer yet. The loadout arrives after the body exists, so the correction has to be a
+        /// second write — and <c>CharacterQuadAssembler.Appearance</c> is built for exactly that: its
+        /// setter re-applies the tint when the rig is already assembled.</para>
+        ///
+        /// <para><b>Why it is not part of the context.</b> A context is consumed once, at creation. The
+        /// appearance is per-character and re-announced whenever the player changes it, so it belongs
+        /// to the same stream as the sheet — one code path for "the peer is this character now".</para>
+        /// </summary>
+        public void ApplyAppearance(in SimPeerAppearance appearance, string displayName)
+        {
+            if (displayName != null)
+            {
+                DisplayName = displayName;
+            }
+
+            if (_assembler == null)
+            {
+                // A body built without a visual source (no local rig to copy from) has nothing to
+                // tint. Not an error: the sim half of the body is unaffected, and the counter stays
+                // zero so the overlay can say why the peer is invisible.
+                return;
+            }
+
+            _assembler.Appearance = PfePeerAppearanceCodec.FromWire(in appearance);
+            AppearanceAppliedCount++;
+        }
 
         /// <summary>How many applied poses carried a frame this body had not shown yet. This is the
         /// number that separates "the pose took" from "the avatar moves": a still image applies one
@@ -649,7 +790,12 @@ namespace PFE.Net
                 armable ? def : null,
                 FactionType.Player,
                 armable ? _projectileFactory : null,
-                _resolver, _sound, _debug, _rng);
+                _resolver, _sound, _debug, _rng,
+                // The peer's own economy. All three are null until a loadout arrives, which is the
+                // mount's documented training state — the same behaviour every body had before the
+                // loadout kind existed, so an old peer or a failed announcement degrades rather than
+                // breaks.
+                _ammoSource, _statSource, _manaSource);
             _weaponMount.SetHeldVisualVisible(false);
 
             // The play-test readback: "the peer fired and nothing came out" is invisible without

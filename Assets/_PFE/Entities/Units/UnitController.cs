@@ -4661,6 +4661,23 @@ namespace PFE.Entities.Units
             _instanceFaction ?? (_stats != null ? _stats.fraction : FactionType.Neutral);
 
         /// <summary>
+        /// Whether a <c>IWeaponHoldPointSource</c> may be attached to <b>this unit's own
+        /// GameObject</b> rather than to a child node. Default <c>false</c>.
+        ///
+        /// <para><b>Why the mount has to ask instead of just looking.</b> A child part is found by a
+        /// recursive search that the mount caches against the owner's <c>childCount</c> — adding a child
+        /// moves that number, so the cache invalidates itself. A part added to the unit <i>itself</i>
+        /// does not, so the mount needs a separate, cheap way to know it is worth re-checking. Every
+        /// armed unit in the game would otherwise pay a native <c>TryGetComponent</c> per tick for a
+        /// part only one class in the project ever attaches.</para>
+        ///
+        /// <para>The one class that does is <c>BossAlicornController</c> (the animated bone table,
+        /// <c>UnitBossAlicorn.setWeaponPos</c>). A new self-attaching part must override this, or it
+        /// will be found once at spawn and never re-checked.</para>
+        /// </summary>
+        public virtual bool HostsOwnWeaponHoldPoint => false;
+
+        /// <summary>
         /// Re-point this unit's faction at runtime — AS3's <c>fraction = Unit.F_PLAYER</c> inside
         /// <c>UnitTurret.hack()</c> (<c>UnitTurret.as:401</c>, <c>:410</c>).
         ///

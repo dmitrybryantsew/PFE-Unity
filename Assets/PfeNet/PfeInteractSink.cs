@@ -6,6 +6,7 @@ using PFE.Systems.Loot;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
 using PFE.Systems.Security;
+using UnityEngine;
 
 namespace PFE.Net
 {
@@ -23,10 +24,14 @@ namespace PFE.Net
     /// "the host never ran it" — a sink that silently drops everything looks like a healthy session
     /// with a broken E key.</para>
     ///
-    /// <para><b>Authority direction.</b> The open runs on the host's world state with no local user
-    /// (see <see cref="ContainerPropPresenter.InteractHost"/>): the peer's inventory and perks live on
-    /// the client's machine, so perk-dependent roll branches do not fire for remote opens — recorded as
-    /// a slice-1 gap, not papered over with the host player's stats.</para>
+    /// <para><b>Authority direction.</b> The open runs on the host's world state with the PEER's own
+    /// body as the acting user (see <see cref="ContainerPropPresenter.InteractHost"/>): once that peer
+    /// has announced a loadout the host has a real <c>CharacterStats</c> for them, so the lock, trap and
+    /// perk-dependent branches roll against the character who actually pressed the key. Before the
+    /// loadout kind existed this passed no user at all and every one of those branches silently fell
+    /// back to the unknown-actor defaults — recorded then as a slice-1 gap, closed here. A peer who
+    /// never announces still gets the old behaviour, because inventing a user would let one player's
+    /// skills act for another.</para>
     /// </summary>
     public sealed class PfeInteractSink : ISimInteractSink
     {
@@ -115,7 +120,7 @@ namespace PFE.Net
                 return;
             }
 
-            if (presenter.InteractHost())
+            if (presenter.InteractHost(RemoteActorFor(body)))
             {
                 AppliedOpens++;
                 LastRefusal = "none";
@@ -157,7 +162,7 @@ namespace PFE.Net
                 return;
             }
 
-            if (door.InteractHost())
+            if (door.InteractHost(RemoteActorFor(body)))
             {
                 AppliedDoorToggles++;
                 LastRefusal = "none";
@@ -172,6 +177,22 @@ namespace PFE.Net
                               " (room 0x" + request.RoomHash.ToString("X16") +
                               ", object " + request.ObjectIndex + ", peer " + peerId + ")";
             }
+        }
+
+        /// <summary>
+        /// The GameObject whose sheet the lock/trap roll should read for this peer — their body once a
+        /// loadout has given it a <c>CharacterStats</c>, otherwise null.
+        ///
+        /// <para><b>Null is a real answer, not a placeholder.</b> A peer who has never announced a
+        /// loadout has no sheet on this machine, and <c>SecurityRuntime.ReadActor(null)</c> resolves
+        /// AS3's unknown-actor defaults. Passing some other player's body instead would make one
+        /// player's lockpicking skill open another player's doors — the exact substitution the
+        /// original comment refused to make.</para>
+        /// </summary>
+        private static GameObject RemoteActorFor(PfeRemoteBody body)
+        {
+            if (body == null || !body.HasCharacterSheet) return null;
+            return body.Unit != null ? body.Unit.gameObject : null;
         }
 
         private static ObjectInstance FindBySpawnIndex(RoomInstance room, int spawnIndex)

@@ -44,6 +44,16 @@ namespace PFE.Sim.Replication
         PeerLeft = 15,
         /// <summary>Client → host (unreliable): lightweight liveness ping so idle/paused WAN peers don't time out.</summary>
         Heartbeat = 16,
+        /// <summary>
+        /// Client → host (reliable): the peer's character as the host must simulate it — level, xp, the
+        /// organ ceilings, skills, perks, and what they own.
+        ///
+        /// <para>Without it a peer body on the host is <c>new UnitStats()</c>: 100 hp, no armour, no
+        /// perks, and a weapon mount that cannot spend ammo because the ammo lives on another machine.
+        /// Sent on join and again whenever the sheet changes; see <see cref="SimPeerLoadout"/> for why
+        /// it carries inputs rather than derived stats.</para>
+        /// </summary>
+        PeerLoadout = 17,
     }
 
     /// <summary>Why a join was refused. There is deliberately no "accepted anyway" member.</summary>
@@ -90,7 +100,7 @@ namespace PFE.Sim.Replication
         /// touching the enum and this line — and the enum's last member <i>is</i> this line, so the
         /// two cannot disagree.</para>
         /// </summary>
-        public const SimReplicationMessageKind HighestKnownKind = SimReplicationMessageKind.Heartbeat;
+        public const SimReplicationMessageKind HighestKnownKind = SimReplicationMessageKind.PeerLoadout;
 
         /// <summary>Whether a kind is one this build defines. Used by the transport boundary
         /// before a payload is interpreted.</summary>

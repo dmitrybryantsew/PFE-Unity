@@ -115,8 +115,26 @@ namespace PFE.Sim.State
         /// <c>AckedCommandTick</c> in its header for tick-aligned prediction reconciliation, and the
         /// replication envelope gained reliable messages for authoritative loot pickup/drop/grant,
         /// procedural land expansion, coordinated land transitions, peer departure, and heartbeats.</para>
+        /// <para>v12 (2026-12-06, peer loadout): the envelope gained <c>PeerLoadout</c> (kind 17), the
+        /// client's character as the host must simulate it. It is admitted on the reliable uplink, so a
+        /// v11 host would refuse it as an unknown kind while still believing the session is healthy —
+        /// exactly the "silently ignores the kind" case the version guard exists for. The snapshot
+        /// record itself is unchanged; the bump is the kind's, and the two numbers must move together
+        /// or a v12 peer would pass the handshake and then have its loadout dropped.</para>
+        /// <para>v13 (2026-12-06, host-owned land difficulty): <c>SimLandTransition</c> gained
+        /// <c>RunDifficulty</c>, the host's resolved <c>param3</c>. It is an <c>int</c> in the middle of
+        /// the record, so a v12 reader would take the following field's bytes as part of it — not a
+        /// dropped message but a silently different world. The client now builds at the host's
+        /// difficulty instead of deriving one from its own level.</para>
+        /// <para>v14 (2026-12-06, peer appearance): <c>SimPeerLoadout</c> gained <c>DisplayName</c> and
+        /// <c>Appearance</c>, appended after the equipped ids. A remote body was assembled from the
+        /// local rig, so both machines drew two copies of the host's pony and the character picker was
+        /// invisible to the other side. The fields are appended rather than inserted, so the bump is
+        /// about the guard and not about reframing: a v13 host would have read a complete v13 record
+        /// and then found trailing bytes, which the strict decoder refuses — a counted malformed
+        /// loadout rather than a silently default-coloured peer.</para>
         /// </remarks>
-        public const uint CurrentProtocolVersion = 11;
+        public const uint CurrentProtocolVersion = 14;
 
         /// <summary>"PFES" — PFE Snapshot. Rejects a payload that is not a snapshot at all before the
         /// version is even read.</summary>

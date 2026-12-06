@@ -633,6 +633,22 @@ namespace PFE.Sim.Replication
         public int EntryY;
         public int EntryZ;
 
+        /// <summary>
+        /// AS3 <c>param3</c> — the run difficulty the host built this land at
+        /// (<c>DifficultyRules.RunDifficulty</c>).
+        ///
+        /// <para><b>Why the client must not compute this itself.</b> The value is
+        /// <c>max(1, pers.level - 1)</c> after the first land, so a client that derived it from its own
+        /// character would build every room at a different enemy level and loot cap than the host —
+        /// two machines in one world, disagreeing about what the world is. Sending the host's resolved
+        /// number makes the rule structural rather than a convention: dungeon difficulty belongs to the
+        /// session owner, and a lower-level client gets the consequences.</para>
+        ///
+        /// <para>Added in protocol v13. It is an <c>int</c> in the middle of the record, so a v12 peer
+        /// would misread every field after it — which is why the version bump is not optional.</para>
+        /// </summary>
+        public int RunDifficulty;
+
         public readonly void WriteTo(BinaryWriter writer)
         {
             writer.Write(LandId ?? string.Empty);
@@ -644,6 +660,7 @@ namespace PFE.Sim.Replication
             writer.Write(EntryX);
             writer.Write(EntryY);
             writer.Write(EntryZ);
+            writer.Write(RunDifficulty);
         }
 
         public static SimLandTransition ReadFrom(BinaryReader reader)
@@ -657,8 +674,11 @@ namespace PFE.Sim.Replication
             int ex = reader.ReadInt32();
             int ey = reader.ReadInt32();
             int ez = reader.ReadInt32();
+            int runDifficulty = reader.ReadInt32();
             if (string.IsNullOrEmpty(landId) || landId.Length > SimPeerRoomTransition.MaxRoomIdLength)
                 throw new InvalidDataException("LandTransition names no land or an absurd one.");
+            if (runDifficulty < 0 || runDifficulty > 100)
+                throw new InvalidDataException("LandTransition carries an impossible run difficulty.");
             return new SimLandTransition
             {
                 LandId = landId,
@@ -670,6 +690,7 @@ namespace PFE.Sim.Replication
                 EntryX = ex,
                 EntryY = ey,
                 EntryZ = ez,
+                RunDifficulty = runDifficulty,
             };
         }
 
@@ -678,7 +699,8 @@ namespace PFE.Sim.Replication
             && WorldSeed == other.WorldSeed && LandStage == other.LandStage
             && LandVisited == other.LandVisited && LandMbaseVisited == other.LandMbaseVisited
             && HasEntryCoord == other.HasEntryCoord
-            && EntryX == other.EntryX && EntryY == other.EntryY && EntryZ == other.EntryZ;
+            && EntryX == other.EntryX && EntryY == other.EntryY && EntryZ == other.EntryZ
+            && RunDifficulty == other.RunDifficulty;
         public override readonly bool Equals(object obj) => obj is SimLandTransition other && Equals(other);
         public override readonly int GetHashCode() =>
             unchecked((LandId?.GetHashCode() ?? 0) * 397 ^ WorldSeed.GetHashCode());
@@ -719,6 +741,435 @@ namespace PFE.Sim.Replication
         void OnDropItem(uint peerId, byte slot, in SimDropItemRequest request);
     }
 
+    // ── Peer loadout: who the peer is, in the host's terms ──────────────────────────────────────
+
+    /// <summary>One skill row on the wire: content id plus the trained level.</summary>
+    [Serializable]
+    public struct SimPeerSkill : IEquatable<SimPeerSkill>
+    {
+        public string Id;
+        public int Level;
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            writer.Write(Id ?? string.Empty);
+            writer.Write(Level);
+        }
+
+        public static SimPeerSkill ReadFrom(BinaryReader reader)
+        {
+            string id = reader.ReadString();
+            int level = reader.ReadInt32();
+            if (string.IsNullOrEmpty(id) || id.Length > SimPeerLoadout.MaxContentIdLength)
+                throw new InvalidDataException("PeerLoadout carries an invalid skill id.");
+            return new SimPeerSkill { Id = id, Level = level };
+        }
+
+        public readonly bool Equals(SimPeerSkill other) => Id == other.Id && Level == other.Level;
+        public override readonly bool Equals(object obj) => obj is SimPeerSkill other && Equals(other);
+        public override readonly int GetHashCode() => unchecked(((Id?.GetHashCode() ?? 0) * 397) ^ Level);
+    }
+
+    /// <summary>One perk row on the wire: content id plus the rank taken.</summary>
+    [Serializable]
+    public struct SimPeerPerk : IEquatable<SimPeerPerk>
+    {
+        public string Id;
+        public int Rank;
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            writer.Write(Id ?? string.Empty);
+            writer.Write(Rank);
+        }
+
+        public static SimPeerPerk ReadFrom(BinaryReader reader)
+        {
+            string id = reader.ReadString();
+            int rank = reader.ReadInt32();
+            if (string.IsNullOrEmpty(id) || id.Length > SimPeerLoadout.MaxContentIdLength)
+                throw new InvalidDataException("PeerLoadout carries an invalid perk id.");
+            return new SimPeerPerk { Id = id, Rank = rank };
+        }
+
+        public readonly bool Equals(SimPeerPerk other) => Id == other.Id && Rank == other.Rank;
+        public override readonly bool Equals(object obj) => obj is SimPeerPerk other && Equals(other);
+        public override readonly int GetHashCode() => unchecked(((Id?.GetHashCode() ?? 0) * 397) ^ Rank);
+    }
+
+    /// <summary>
+    /// One owned stack on the wire — the flat form of a <c>GameItemSaveData</c> /
+    /// <c>GameWeaponSaveData</c> / <c>GameArmorSaveData</c> row.
+    ///
+    /// <para><b>Why one struct for all three.</b> The host only ever asks two questions of a row: "does
+    /// this peer have it, and how many" (validation) and "what condition/variant" (the grant it sends
+    /// back). Three shapes would triple the codec for no extra answer. The kind of row is carried by
+    /// which array it arrived in, which is also how the host keeps weapons and armour distinguishable
+    /// from ammo.</para>
+    /// </summary>
+    [Serializable]
+    public struct SimPeerItemStack : IEquatable<SimPeerItemStack>
+    {
+        public string Id;
+        public int Quantity;
+        public int Variant;
+        public float Condition;
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            writer.Write(Id ?? string.Empty);
+            writer.Write(Quantity);
+            writer.Write(Variant);
+            writer.Write(Condition);
+        }
+
+        public static SimPeerItemStack ReadFrom(BinaryReader reader)
+        {
+            string id = reader.ReadString();
+            int quantity = reader.ReadInt32();
+            int variant = reader.ReadInt32();
+            float condition = reader.ReadSingle();
+
+            if (string.IsNullOrEmpty(id) || id.Length > SimPeerLoadout.MaxContentIdLength)
+                throw new InvalidDataException("PeerLoadout carries an invalid item id.");
+            if (quantity <= 0 || quantity > SimPeerLoadout.MaxStackQuantity)
+                throw new InvalidDataException("PeerLoadout carries an implausible stack quantity.");
+            if (float.IsNaN(condition) || float.IsInfinity(condition))
+                throw new InvalidDataException("PeerLoadout carries a non-finite condition.");
+
+            return new SimPeerItemStack
+            {
+                Id = id,
+                Quantity = quantity,
+                Variant = variant,
+                Condition = condition,
+            };
+        }
+
+        public readonly bool Equals(SimPeerItemStack other) =>
+            Id == other.Id && Quantity == other.Quantity && Variant == other.Variant
+            && Condition.Equals(other.Condition);
+        public override readonly bool Equals(object obj) => obj is SimPeerItemStack other && Equals(other);
+        public override readonly int GetHashCode() =>
+            unchecked(((Id?.GetHashCode() ?? 0) * 397) ^ Quantity ^ Variant);
+    }
+
+    /// <summary>
+    /// One tint channel as the renderer consumes it: four bytes, because every value in
+    /// <c>CharacterAppearance</c> is authored as a <c>Color32</c> and re-quantising to a byte on the
+    /// wire loses nothing a player can see.
+    /// </summary>
+    [Serializable]
+    public struct SimPeerColor : IEquatable<SimPeerColor>
+    {
+        public byte R;
+        public byte G;
+        public byte B;
+        public byte A;
+
+        public SimPeerColor(byte r, byte g, byte b, byte a)
+        {
+            R = r;
+            G = g;
+            B = b;
+            A = a;
+        }
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            writer.Write(R);
+            writer.Write(G);
+            writer.Write(B);
+            writer.Write(A);
+        }
+
+        public static SimPeerColor ReadFrom(BinaryReader reader) =>
+            new SimPeerColor(reader.ReadByte(), reader.ReadByte(), reader.ReadByte(), reader.ReadByte());
+
+        public readonly bool Equals(SimPeerColor other) =>
+            R == other.R && G == other.G && B == other.B && A == other.A;
+        public override readonly bool Equals(object obj) => obj is SimPeerColor other && Equals(other);
+        public override readonly int GetHashCode() => (R << 24) | (G << 16) | (B << 8) | A;
+    }
+
+    /// <summary>
+    /// A peer's body as the OTHER machine has to draw it — the five tint channels and the two style
+    /// indices of <c>CharacterAppearance</c>, in the same order.
+    ///
+    /// <para><b>Why this is on the loadout and not derived.</b> A remote body used to be assembled from
+    /// the LOCAL player's rig (<c>PfeRemoteBody.AttachVisual</c> copied
+    /// <c>ctx.VisualSource.Appearance</c>), so on a two-machine session each side drew two identical
+    /// ponies — the host's colour — and the character picker changed nothing anyone else could see.
+    /// Appearance is a property of the character, so it travels with the character.</para>
+    ///
+    /// <para><b>Kept as bytes, not as a <c>CharacterAppearance</c>.</b> This file has no
+    /// <c>UnityEngine</c> reference, which is what lets the offline fixture compile and execute it.
+    /// A field of the runtime type would drag the whole engine assembly into the pure layer for the
+    /// sake of twenty bytes.</para>
+    /// </summary>
+    [Serializable]
+    public struct SimPeerAppearance : IEquatable<SimPeerAppearance>
+    {
+        /// <summary>The style indices are <c>[Range(1, 10)]</c> in the runtime model, and the assembler
+        /// indexes sprite tables by them. A value outside the range is a corrupt or older record, so
+        /// it is clamped on read rather than refused: a mane index is not worth dropping a character
+        /// sheet over, and an out-of-range index would throw inside the renderer.</summary>
+        public const byte MinStyle = 1;
+        public const byte MaxStyle = 10;
+
+        public SimPeerColor Fur;
+        public SimPeerColor PrimaryHair;
+        public SimPeerColor SecondaryHair;
+        public SimPeerColor Eye;
+        public SimPeerColor Magic;
+
+        public byte HairStyle;
+        public byte EyeStyle;
+        public bool ShowSecondaryHair;
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            Fur.WriteTo(writer);
+            PrimaryHair.WriteTo(writer);
+            SecondaryHair.WriteTo(writer);
+            Eye.WriteTo(writer);
+            Magic.WriteTo(writer);
+            writer.Write(HairStyle);
+            writer.Write(EyeStyle);
+            writer.Write(ShowSecondaryHair);
+        }
+
+        public static SimPeerAppearance ReadFrom(BinaryReader reader)
+        {
+            return new SimPeerAppearance
+            {
+                Fur = SimPeerColor.ReadFrom(reader),
+                PrimaryHair = SimPeerColor.ReadFrom(reader),
+                SecondaryHair = SimPeerColor.ReadFrom(reader),
+                Eye = SimPeerColor.ReadFrom(reader),
+                Magic = SimPeerColor.ReadFrom(reader),
+                HairStyle = ClampStyle(reader.ReadByte()),
+                EyeStyle = ClampStyle(reader.ReadByte()),
+                ShowSecondaryHair = reader.ReadBoolean(),
+            };
+        }
+
+        private static byte ClampStyle(byte value) =>
+            value < MinStyle ? MinStyle : (value > MaxStyle ? MaxStyle : value);
+
+        public readonly bool Equals(SimPeerAppearance other) =>
+            Fur.Equals(other.Fur) && PrimaryHair.Equals(other.PrimaryHair)
+            && SecondaryHair.Equals(other.SecondaryHair) && Eye.Equals(other.Eye)
+            && Magic.Equals(other.Magic) && HairStyle == other.HairStyle
+            && EyeStyle == other.EyeStyle && ShowSecondaryHair == other.ShowSecondaryHair;
+        public override readonly bool Equals(object obj) =>
+            obj is SimPeerAppearance other && Equals(other);
+        public override readonly int GetHashCode() =>
+            unchecked(Fur.GetHashCode() * 397 ^ HairStyle * 31 ^ EyeStyle);
+    }
+
+    /// <summary>
+    /// Client → host, reliable: everything the host needs to simulate this peer's body honestly.
+    ///
+    /// <para><b>The defect this closes.</b> A peer body on the host is built with
+    /// <c>new UnitStats()</c> — 100 hp, 100 mana, no armour, no perks — because the host has never been
+    /// told anything else. So a level-10 character took damage like a level-1, a damage perk added
+    /// nothing to the rounds the host fired on their behalf, and the mount could not spend ammo that
+    /// lived on another machine. Three separate source comments recorded that as owed; this is the
+    /// message that pays it.</para>
+    ///
+    /// <para><b>Inputs, not outputs.</b> The payload carries what the character sheet <i>is</i> —
+    /// level, xp, the organ ceilings, skills, perks, and what they own — not the forty derived floats
+    /// (<c>damage</c>, <c>armor</c>, <c>crit</c>, <c>vulner</c>) those produce. The host rebuilds the
+    /// derived layer with the same <c>CharacterStats.RecalculateStats()</c> the client uses, so the two
+    /// machines cannot disagree about what a perk means; sending the outputs would freeze one build's
+    /// arithmetic into the wire and drift silently the first time a perk formula changed.</para>
+    ///
+    /// <para><b>Revision, not sequence.</b> <see cref="Revision"/> is the peer's own counter for
+    /// "which version of my loadout this is". The envelope sequence already orders delivery; this one
+    /// lets the host refuse a loadout older than the one it holds even if it arrives on a retransmit,
+    /// and lets it report "stale loadout" as a distinct fault from "malformed".</para>
+    /// </summary>
+    [Serializable]
+    public struct SimPeerLoadout
+    {
+        /// <summary>Matches <c>SimDropItemRequest.MaxItemIdLength</c>: one id length for the whole wire.</summary>
+        public const int MaxContentIdLength = SimDropItemRequest.MaxItemIdLength;
+
+        /// <summary>Ceilings on every array. A forged length prefix must not allocate without bound.</summary>
+        public const int MaxSkills = 64;
+        public const int MaxPerks = 128;
+        public const int MaxStacks = 512;
+
+        /// <summary>A stack larger than this is a forged or corrupt row, not a player's backpack.</summary>
+        public const int MaxStackQuantity = 1_000_000;
+
+        /// <summary>A display name is a label, not a paragraph: 32 is the width the roster's own names
+        /// fit in twice over. A longer one is refused rather than truncated, because a truncated name
+        /// is a different character's name.</summary>
+        public const int MaxDisplayNameLength = 32;
+
+        public uint Revision;
+
+        // The RPGSaveData scalars. Same fields, same meanings, flat on the wire.
+        public int Level;
+        public int Xp;
+        public float MaxHp;
+        public float MaxMana;
+        public float OrganMaxHp;
+        public float HeadHp;
+        public float TorsHp;
+        public float LegsHp;
+        public float BloodHp;
+        public float ManaHp;
+
+        public SimPeerSkill[] Skills;
+        public SimPeerPerk[] Perks;
+
+        /// <summary>Consumables and ammo. Ammo is an item row here exactly as it is in the inventory.</summary>
+        public SimPeerItemStack[] Items;
+        public SimPeerItemStack[] Weapons;
+        public SimPeerItemStack[] Armors;
+
+        public string EquippedWeaponId;
+        public string EquippedArmorId;
+
+        /// <summary>The peer's character name, as the roster spells it. Cosmetic to the sim and
+        /// load-bearing to every diagnostic that has to say which peer a body is.</summary>
+        public string DisplayName;
+
+        /// <summary>How the peer's body is drawn on the OTHER machine. See <see cref="SimPeerAppearance"/>
+        /// for why this travels with the loadout.</summary>
+        public SimPeerAppearance Appearance;
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            writer.Write(Revision);
+            writer.Write(Level);
+            writer.Write(Xp);
+            writer.Write(MaxHp);
+            writer.Write(MaxMana);
+            writer.Write(OrganMaxHp);
+            writer.Write(HeadHp);
+            writer.Write(TorsHp);
+            writer.Write(LegsHp);
+            writer.Write(BloodHp);
+            writer.Write(ManaHp);
+
+            WriteSkillRows(writer, Skills);
+            WritePerkRows(writer, Perks);
+            WriteStackRows(writer, Items);
+            WriteStackRows(writer, Weapons);
+            WriteStackRows(writer, Armors);
+
+            writer.Write(EquippedWeaponId ?? string.Empty);
+            writer.Write(EquippedArmorId ?? string.Empty);
+
+            // Appended, not inserted: v14 is the version that knows these fields, so the guard rejects
+            // a v13 peer before a byte is interpreted either way. Appending keeps the encoder readable
+            // as a diff against v13 for anyone bisecting a wire dump.
+            writer.Write(DisplayName ?? string.Empty);
+            Appearance.WriteTo(writer);
+        }
+
+        private static void WriteSkillRows(BinaryWriter writer, SimPeerSkill[] rows)
+        {
+            int count = rows?.Length ?? 0;
+            writer.Write(count);
+            for (int i = 0; i < count; i++) rows[i].WriteTo(writer);
+        }
+
+        private static void WritePerkRows(BinaryWriter writer, SimPeerPerk[] rows)
+        {
+            int count = rows?.Length ?? 0;
+            writer.Write(count);
+            for (int i = 0; i < count; i++) rows[i].WriteTo(writer);
+        }
+
+        private static void WriteStackRows(BinaryWriter writer, SimPeerItemStack[] rows)
+        {
+            int count = rows?.Length ?? 0;
+            writer.Write(count);
+            for (int i = 0; i < count; i++) rows[i].WriteTo(writer);
+        }
+
+        public static SimPeerLoadout ReadFrom(BinaryReader reader)
+        {
+            var value = new SimPeerLoadout
+            {
+                Revision = reader.ReadUInt32(),
+                Level = reader.ReadInt32(),
+                Xp = reader.ReadInt32(),
+                MaxHp = ReadFinite(reader, "MaxHp"),
+                MaxMana = ReadFinite(reader, "MaxMana"),
+                OrganMaxHp = ReadFinite(reader, "OrganMaxHp"),
+                HeadHp = ReadFinite(reader, "HeadHp"),
+                TorsHp = ReadFinite(reader, "TorsHp"),
+                LegsHp = ReadFinite(reader, "LegsHp"),
+                BloodHp = ReadFinite(reader, "BloodHp"),
+                ManaHp = ReadFinite(reader, "ManaHp"),
+            };
+
+            value.Skills = ReadRows(reader, MaxSkills, SimPeerSkill.ReadFrom);
+            value.Perks = ReadRows(reader, MaxPerks, SimPeerPerk.ReadFrom);
+            value.Items = ReadRows(reader, MaxStacks, SimPeerItemStack.ReadFrom);
+            value.Weapons = ReadRows(reader, MaxStacks, SimPeerItemStack.ReadFrom);
+            value.Armors = ReadRows(reader, MaxStacks, SimPeerItemStack.ReadFrom);
+
+            string weaponId = reader.ReadString();
+            string armorId = reader.ReadString();
+            if (weaponId.Length > MaxContentIdLength || armorId.Length > MaxContentIdLength)
+                throw new InvalidDataException("PeerLoadout carries an over-long equipped id.");
+
+            value.EquippedWeaponId = weaponId;
+            value.EquippedArmorId = armorId;
+
+            string displayName = reader.ReadString();
+            if (displayName.Length > MaxDisplayNameLength)
+                throw new InvalidDataException("PeerLoadout carries an over-long display name.");
+
+            value.DisplayName = displayName;
+            value.Appearance = SimPeerAppearance.ReadFrom(reader);
+
+            // A level below 1 is not a character; it is a truncated or forged record. Refusing here
+            // rather than clamping keeps "the host silently believes a broken sheet" out of the fault
+            // space — the sender can only produce >= 1.
+            //
+            // The three ceilings are checked too, because they are what <c>RPGSaveData.Validate</c>
+            // refuses: a loadout the host's own loader would reject must be a counted wire refusal,
+            // not an error log from deep inside the RPG model on a machine with no user watching.
+            if (value.Level < 1 || value.MaxHp <= 0f || value.MaxMana <= 0f || value.OrganMaxHp <= 0f)
+                throw new InvalidDataException("PeerLoadout carries an impossible character sheet.");
+
+            return value;
+        }
+
+        private static T[] ReadRows<T>(BinaryReader reader, int max, Func<BinaryReader, T> readRow)
+        {
+            int count = reader.ReadInt32();
+            if (count < 0 || count > max)
+                throw new InvalidDataException("PeerLoadout declares an absurd row count.");
+
+            var rows = new T[count];
+            for (int i = 0; i < count; i++) rows[i] = readRow(reader);
+            return rows;
+        }
+
+        private static float ReadFinite(BinaryReader reader, string field)
+        {
+            float value = reader.ReadSingle();
+            if (float.IsNaN(value) || float.IsInfinity(value))
+                throw new InvalidDataException($"PeerLoadout carries a non-finite {field}.");
+            return value;
+        }
+    }
+
+    /// <summary>Host-side consumer of an announced peer loadout.</summary>
+    public interface ISimPeerLoadoutSink
+    {
+        void OnPeerLoadout(uint peerId, byte slot, in SimPeerLoadout loadout);
+    }
+
     /// <summary>Strict single-payload codecs. Each refuses trailing bytes, so a corrupted kind cannot
     /// be read as a shorter message that happens to parse.</summary>
     public static class SimReplicationPayloadSerializer
@@ -737,6 +1188,7 @@ namespace PFE.Sim.Replication
         public static byte[] Serialize(SimLandExpansion value) => Write(w => value.WriteTo(w));
         public static byte[] Serialize(SimLandTransition value) => Write(w => value.WriteTo(w));
         public static byte[] Serialize(SimPeerLeft value) => Write(w => value.WriteTo(w));
+        public static byte[] Serialize(SimPeerLoadout value) => Write(w => value.WriteTo(w));
 
         private static byte[] Write(Action<BinaryWriter> body)
         {
@@ -777,6 +1229,8 @@ namespace PFE.Sim.Replication
             Read(SimLandTransition.ReadFrom, bytes);
         public static SimPeerLeft ReadPeerLeft(byte[] bytes) =>
             Read(SimPeerLeft.ReadFrom, bytes);
+        public static SimPeerLoadout ReadPeerLoadout(byte[] bytes) =>
+            Read(SimPeerLoadout.ReadFrom, bytes);
 
         private static T Read<T>(Func<BinaryReader, T> body, byte[] bytes)
         {

@@ -1048,12 +1048,20 @@ namespace PFE.Systems.Map.Rendering
         /// papered over with the host player's skills. Returns whether the toggle ran, so the sink's
         /// counters stay honest.</para>
         /// </summary>
-        public bool InteractHost()
+        /// <summary>
+        /// Toggle this door on behalf of a REMOTE peer, with that peer's own sheet.
+        ///
+        /// <para>The door's own lock and trap rolls read the actor's skills; passing the peer's body
+        /// lets them use the character who pressed the key instead of
+        /// <c>SecurityRuntime.ReadActor(null)</c>'s unknown-actor defaults. A null user keeps the
+        /// previous behaviour and is still correct for a peer who never announced a loadout.</para>
+        /// </summary>
+        public bool InteractHost(GameObject user = null)
         {
             if (!IsInteractableDoor) return false;
             if (IsDestroyed) return false;
 
-            RunActOsn(null);
+            RunActOsn(user);
             return true;
         }
 

@@ -53,6 +53,9 @@ namespace PFE.Tests.Editor.Core
         private const string ProjectileViewFile = "PfeRemoteProjectileView.cs";
         private const string ProjectileDisplayFile = "PfeRemoteProjectileDisplay.cs";
         private const string MirrorFile = "PfeUnitMirror.cs";
+        private const string LoadoutBuilderFile = "PfePeerLoadoutBuilder.cs";
+        private const string LoadoutApplierFile = "PfePeerLoadoutApplier.cs";
+        private const string PeerInventoryMirrorFile = "PfePeerInventoryMirror.cs";
 
         private const string CoreBridgeFile = "PfeNetLaunchData.cs";
         private const string MenuManagerFile = "MainMenuManager.cs";
@@ -73,6 +76,7 @@ namespace PFE.Tests.Editor.Core
             WeaponCatalogFile, WeaponViewFile,
             ProjectileViewFile, ProjectileDisplayFile,
             MirrorFile,
+            LoadoutBuilderFile, LoadoutApplierFile,
         };
 
         private static string Root => SourceLint.ProjectRoot();
@@ -91,6 +95,13 @@ namespace PFE.Tests.Editor.Core
         {
             CodecFile, SinkFile, BodyRulesFile, InterpolationRulesFile, ResolverFile, WorldContractFile,
             ProjectileRulesFile,
+            // Added 2026-12-06. Both were in the folder and in the csproj but not in this list, so
+            // EveryAdapterSourceIsRegisteredInItsAssemblyCsproj was comparing 10 files against 7 and
+            // had been red since the fault-injector round — a permanently-red guard is worse than no
+            // guard, because it makes every mutant aimed at it look killed.
+            "PfeReplicationDeliveryRules.cs",
+            "PfeFaultInjectingWire.cs",
+            PeerInventoryMirrorFile,
         };
 
         private static string ReadAdapter(string file)

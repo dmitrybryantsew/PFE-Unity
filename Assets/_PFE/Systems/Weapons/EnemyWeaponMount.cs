@@ -6,6 +6,7 @@ using PFE.Entities.Units;
 using PFE.Entities.Weapons;
 using PFE.Systems.Audio;
 using PFE.Systems.Combat;
+using PFE.Systems.Inventory;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Weapons.Controllers;
 using UnityEngine;
@@ -104,8 +105,18 @@ namespace PFE.Systems.Weapons
         /// </summary>
         private IWeaponHoldPointSource _holdSource;
 
-        /// <summary>True once <see cref="_holdSource"/> has been searched for, so a hit is not re-searched.</summary>
+        /// <summary>
+        /// True once the recursive <b>child</b> search has run at least once, so a miss on a hierarchy
+        /// that has not changed is not walked again. A hit is cached separately and permanently, in
+        /// <see cref="_holdSource"/>. See <see cref="ResolveHoldSource"/>.
+        /// </summary>
         private bool _holdSourceResolved;
+
+        /// <summary>
+        /// The owner's child count at the last search, so a <b>miss</b> can be cached without freezing
+        /// it forever. See <see cref="ResolveHoldSource"/>.
+        /// </summary>
+        private int _holdSourceChildCount = -1;
 
         /// <summary>
         /// Which <c>setWeaponPos</c> override the owner runs — set by the controller that equips this
@@ -207,7 +218,10 @@ namespace PFE.Systems.Weapons
             IObjectResolver resolver = null,
             ISoundService sound = null,
             PfeDebugSettings debug = null,
-            PFE.Core.Rng.IRngService rng = null)
+            PFE.Core.Rng.IRngService rng = null,
+            IAmmoSource ammoSource = null,
+            IWeaponStatSource statSource = null,
+            IManaSource manaSource = null)
         {
             _owner = GetComponentInParent<UnitController>();
             _def   = def;
@@ -228,22 +242,31 @@ namespace PFE.Systems.Weapons
                 return;
             }
 
-            // Ammo and mana are deliberately null: an NPC has no inventory and no mana pool in this
-            // port. That is the documented "training / no tracking" state rather than a silent
-            // downgrade — every ammo multiplier stays at its identity, which is AS3's own answer for a
-            // unit whose `invent` has no matching round.
+            // Ammo and mana are null for an NPC: it has no inventory and no mana pool in this port.
+            // That is the documented "training / no tracking" state rather than a silent downgrade —
+            // every ammo multiplier stays at its identity, which is AS3's own answer for a unit whose
+            // `invent` has no matching round.
             //
-            // `npcOwner: true` is NOT decoration: it selects AS3's non-player half of
-            // `WThrow.getAmmo()` (the unit's own four-round `kolAmmo` counter). Without it a thrown
-            // weapon fell into the port's *training* branch and an enemy grenade thrower never ran out.
+            // A MULTIPLAYER PEER is the exception, and it is the caller's to declare: the host
+            // simulates a peer body with that peer's own inventory mirror, so the mount spends real
+            // rounds and stops firing when they run out. That is why the three sources are optional
+            // parameters instead of hard-coded nulls — the NPC path still passes nothing.
+            //
+            // `npcOwner` follows the ammo source, and the two halves are genuinely different rules:
+            // AS3 branches on `owner.player` in `WThrow.getAmmo()` (`WThrow.as:268-280`) — the player's
+            // inventory item versus the NPC's own four-round counter. Without `npcOwner: true` a thrown
+            // weapon fell into the port's *training* branch and an enemy grenade thrower never ran out;
+            // with it set for a peer that DOES have an inventory, the peer's rounds would be ignored.
+            bool npcOwner = ammoSource == null;
+
             var factoryBuilder = new WeaponControllerFactory(
                 debugSettings: debug,
-                ammoSource: null,
+                ammoSource: ammoSource,
                 rng: rng,
-                statSource: null,
+                statSource: statSource,
                 ammoResolver: null,
-                manaSource: null,
-                npcOwner: true);
+                manaSource: manaSource,
+                npcOwner: npcOwner);
 
             _controller = factoryBuilder.Create(def, ownerFaction);
             if (_controller == null)
@@ -649,7 +672,17 @@ namespace PFE.Systems.Weapons
                 clampStep:      false);
         }
 
-        public Vector2 ResolveHoldPoint()
+        public Vector2 ResolveHoldPoint() => ResolveHoldPoint(ResolveHoldSource());
+
+        /// <summary>
+        /// <see cref="ResolveHoldPoint()"/> with the hold source already resolved.
+        ///
+        /// <para><b>The overload exists so a tick resolves the source once.</b>
+        /// <see cref="Tick"/> needs the source for the aim push and then again for the hold point, and
+        /// the no-argument form searches for it on both calls. Handing the first answer to the second
+        /// call makes the search once per mount per tick rather than twice.</para>
+        /// </summary>
+        private Vector2 ResolveHoldPoint(IWeaponHoldPointSource holdSource)
         {
             if (CustomHoldProvider != null)
             {
@@ -664,7 +697,7 @@ namespace PFE.Systems.Weapons
             // not compute a position at all, it reads `arm.emit` through the arm's own transform
             // (`UnitMerc.as:104-108`). The body rules below are the inherited `Unit.setWeaponPos` and
             // are only reachable for a unit that has no such override.
-            if (ResolveHoldSource() != null && _holdSource.TryResolveHoldPoint(out Vector2 bonePoint))
+            if (holdSource != null && holdSource.TryResolveHoldPoint(out Vector2 bonePoint))
             {
                 return bonePoint;
             }
@@ -709,10 +742,28 @@ namespace PFE.Systems.Weapons
         /// under the unit root, because it belongs to the body (a griffin's arm is drawn with the body
         /// and mirrors with it), while the mount owns only the weapon. A search from here would never
         /// find a sibling.</para>
+        ///
+        /// <para><b>A MISS is cached too, and that is the whole cost of this method.</b>
+        /// <c>GetComponentInChildren&lt;T&gt;(true)</c> is a recursive walk of the owner's entire
+        /// transform tree with a type test per component — on a griffin that is the arm hierarchy, and
+        /// it was being paid <i>twice per mount per tick</i> (once for the aim push, once inside
+        /// <see cref="ResolveHoldPoint"/>) for the ~all armed units in the game that have no such part
+        /// at all. The negative result used to be re-searched every tick because
+        /// <c>_holdSourceResolved</c> was only set on a hit.</para>
+        ///
+        /// <para><b>The two parts are found two different ways, because they are attached two
+        /// different ways.</b> <see cref="AlicornBossHoldPoint"/> is <c>AddComponent</c>ed to the
+        /// <i>owner itself</i> (<c>BossController.Initialize</c>, after the weapons), so a change in the
+        /// owner's child count says nothing about it — a self <c>TryGetComponent</c> finds it, gated on
+        /// <see cref="UnitController.HostsOwnWeaponHoldPoint"/> so that only the one class which
+        /// self-attaches pays for the check. <see cref="GriffinArmRig"/> lives on an <c>Arm</c> node
+        /// parented directly to the owner, so its arrival <i>does</i> move the child count, and that is
+        /// the signal the recursive walk is re-armed on.</para>
         /// </summary>
         private IWeaponHoldPointSource ResolveHoldSource()
         {
-            if (_holdSourceResolved)
+            // A hit is final: neither part is ever removed or replaced.
+            if (_holdSource != null)
             {
                 return _holdSource;
             }
@@ -723,15 +774,46 @@ namespace PFE.Systems.Weapons
                 return null;
             }
 
-            _holdSource = _owner.GetComponentInChildren<IWeaponHoldPointSource>(true);
-            _holdSourceResolved = _holdSource != null;
+            // The self case — the alicorn boss's animated anchor. Gated on the owner's own capability
+            // flag, because this is a native `TryGetComponent` and every armed unit in the game would
+            // otherwise pay it every tick for a part that exactly one class ever attaches to itself.
+            // A child part does not need this: adding a child moves `childCount`, which re-arms the
+            // search below on its own.
+            if (_owner.HostsOwnWeaponHoldPoint &&
+                _owner.TryGetComponent(out IWeaponHoldPointSource onSelf))
+            {
+                BindHoldSource(onSelf);
+                return _holdSource;
+            }
 
-            if (_holdSource != null && _controller != null)
+            // The child case — a griffin's arm. Only re-walked when the owner's hierarchy changed.
+            int childCount = _owner.transform.childCount;
+            if (_holdSourceResolved && childCount == _holdSourceChildCount)
+            {
+                return null;
+            }
+
+            _holdSourceResolved = true;
+            _holdSourceChildCount = childCount;
+
+            BindHoldSource(_owner.GetComponentInChildren<IWeaponHoldPointSource>(true));
+            return _holdSource;
+        }
+
+        /// <summary>Store the found part and hand it the weapon it must pose itself against.</summary>
+        private void BindHoldSource(IWeaponHoldPointSource source)
+        {
+            if (source == null)
+            {
+                return;
+            }
+
+            _holdSource = source;
+
+            if (_controller != null)
             {
                 _holdSource.BindWeapon(_controller.State);
             }
-
-            return _holdSource;
         }
 
         /// <summary>
@@ -783,10 +865,14 @@ namespace PFE.Systems.Weapons
             // the picture. A brain that never calls SetAimTarget still gets the fallback, so the raider
             // path is unchanged.
             Vector2 aim = _hasAimTarget ? _aimTarget : ResolveIdleAimTarget();
-            ResolveHoldSource()?.SetAimWorldPoint(aim);
+
+            // Resolved once and handed to both consumers: the aim push below and the hold point. The
+            // no-argument `ResolveHoldPoint()` would search for it a second time on every tick.
+            IWeaponHoldPointSource holdSource = ResolveHoldSource();
+            holdSource?.SetAimWorldPoint(aim);
             _presenter?.SetAimTarget(aim);
 
-            Vector2 hold = ResolveHoldPoint();
+            Vector2 hold = ResolveHoldPoint(holdSource);
 
             if (_controller is RangedWeaponController ranged)
             {
@@ -838,7 +924,14 @@ namespace PFE.Systems.Weapons
             _controller.Tick(dt, hold, hold, aim);
 
             _plans.Clear();
-            _plans.AddRange(_controller.FlushShotPlans());
+
+            // The ranged controller — the only one that fires in bursts — can append straight into
+            // `_plans`. `FlushShotPlans()` allocates a fresh `List<ShotPlan>` per call, which for a
+            // 50-brain room firing on the same tick is 50 short-lived lists per tick and a steady GC
+            // floor. The other controllers return an empty array on the common path anyway.
+            if (_controller is RangedWeaponController flushRanged) flushRanged.FlushShotPlans(_plans);
+            else                                                       _plans.AddRange(_controller.FlushShotPlans());
+
             if (_plans.Count == 0) return;
 
             // Counted here rather than at the spawner call: a plan batch IS the shot, and a spawner
