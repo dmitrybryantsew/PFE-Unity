@@ -47,6 +47,19 @@ namespace PFE.Entities.Player
         CharacterQuadAssembler _assembler;
         CharacterVisualContext   _context = CharacterVisualContext.Default;
 
+        /// <summary>
+        /// An appearance pushed in from outside (the player's character, a loaded save) that must win
+        /// over the boot hand-off.
+        ///
+        /// <para><b>Why it is held instead of only being written to the assembler.</b>
+        /// <c>CharacterQuadAssembler.Setup</c> assigns its own <c>_appearance</c> unconditionally, so a
+        /// push that lands <i>before</i> this component's <c>Awake</c> would be overwritten a frame
+        /// later and the character would silently revert. Keeping the value here makes the push
+        /// order-independent, which is what lets a spawner hand the character over at any point in the
+        /// load sequence.</para>
+        /// </summary>
+        CharacterAppearance _appearanceOverride;
+
         UnitStats _stats;
         CompositeDisposable _disposables;
 
@@ -93,8 +106,13 @@ namespace PFE.Entities.Player
             // Read appearance from the new-game boot data (set in main menu).
             // PeekPendingNewGame does NOT consume the settings — the game-scene bootstrapper
             // (or save system) is responsible for consuming them.
+            //
+            // A character pushed in from outside wins over the hand-off: PlayerController owns who is
+            // being played (the menu's settings are only the seed for the first character, and a
+            // loaded save must beat them), and this component runs before the controller's Awake.
             CharacterAppearance appearance =
-                GameBootData.PeekPendingNewGame()?.appearance
+                _appearanceOverride
+                ?? GameBootData.PeekPendingNewGame()?.appearance
                 ?? CharacterAppearance.CreateDefault();
 
             _assembler.Setup(_definition, _styleData, appearance, _context);
@@ -250,10 +268,28 @@ namespace PFE.Entities.Player
             SetHideMane(item != null && item.HideMane);
         }
 
-        /// <summary>Replace the player's visual appearance (e.g. after loading a save).</summary>
+        /// <summary>
+        /// Replace the player's visual appearance (e.g. after loading a save, or when the character is
+        /// established by <c>PlayerController.ApplyCharacter</c>).
+        ///
+        /// <para>Safe to call before <c>Awake</c> — an inactive or not-yet-awoken rig would otherwise
+        /// dereference a null assembler — and safe to call before the rig is assembled, because the
+        /// value is remembered and <c>Setup</c> reads it.</para>
+        /// </summary>
         public void ApplyAppearance(CharacterAppearance appearance)
         {
             if (appearance == null) return;
+
+            _appearanceOverride = appearance.Clone();
+
+            if (_assembler == null)
+            {
+                _assembler = GetComponent<CharacterQuadAssembler>();
+            }
+
+            if (_assembler == null) return;
+
+            // Stored by the assembler when it is not assembled yet, re-drawn when it is.
             _assembler.Appearance = appearance.Clone();
         }
 

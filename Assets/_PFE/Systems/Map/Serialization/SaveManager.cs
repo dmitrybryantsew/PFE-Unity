@@ -248,6 +248,16 @@ namespace PFE.Systems.Map.Serialization
                 Debug.Log($"[SaveManager] restored globalDif = " +
                           $"{PFE.Systems.Campaign.GlobalDifficulty.Value} (saved dif = {saveData.dif}).");
 
+                // A load is not a new game, so the menu's new-game hand-off must stop seeding identity.
+                //
+                // MapBridge.SpawnPlayer seeds the character from GameBootData.PeekPendingNewGame() on
+                // every land load, and that static is never consumed anywhere in production — so
+                // without this, starting (and abandoning) a new game and then loading a save in the
+                // same session would dress the loaded pony in the abandoned draft's name and body.
+                // Cleared BEFORE the player state is restored, so the save is the only writer that can
+                // win; difficulty is unaffected, it is seeded from the save directly above.
+                PFE.Core.GameBootData.ClearPendingNewGame();
+
                 // Restore player state
                 RestorePlayerState(saveData.player);
 
@@ -634,6 +644,18 @@ namespace PFE.Systems.Map.Serialization
                 {
                     snapshot.pets = player.Pets.CreateSaveData();
                 }
+
+                // Identity. Until this existed, a save carried position, hp, progression, gear and the
+                // pet — everything except who the player was: the name lived only in the menu's boot
+                // hand-off (which a load does not have) and the appearance was never written at all,
+                // so every load drew the default body under a fallback name. Written only when the
+                // player really has a character, so a save from a rig with none stays honest instead
+                // of recording a default as if it were a choice.
+                if (player.HasCharacter)
+                {
+                    snapshot.characterName = player.Character.DisplayName;
+                    snapshot.appearance = player.Character.Appearance?.ToSaveData();
+                }
             }
 
             return snapshot;
@@ -736,6 +758,28 @@ namespace PFE.Systems.Map.Serialization
                 {
                     player.Pets.RestoreFromSaveData(playerState.pets);
                 }
+
+                // Identity. Last, because the push re-draws the rig and anything that re-creates the
+                // body afterwards would undo it — the same ordering trap the pet above documents.
+                //
+                // `overwrite: true` is deliberate: on a load the save IS the authority, and the spawn
+                // path may already have seeded a character from the menu's hand-off, so the first-
+                // writer-wins rule that protects a loaded character from a land change would here
+                // protect the seed from the save. The two halves are tested separately because a save
+                // written before this landed carries a name and no appearance (or neither) and must
+                // not have a default stamped over the live body.
+                if (!string.IsNullOrEmpty(playerState.characterName) || playerState.appearance != null)
+                {
+                    var character = PFE.Character.CharacterProfile.CreateDefault();
+                    character.DisplayName = playerState.characterName ?? string.Empty;
+
+                    if (playerState.appearance != null)
+                    {
+                        character.Appearance.LoadFromSaveData(playerState.appearance);
+                    }
+
+                    player.ApplyCharacter(character, overwrite: true);
+                }
             }
 
             // Report what the player actually has, not just what the snapshot asked for. The
@@ -748,11 +792,24 @@ namespace PFE.Systems.Map.Serialization
                 ? $"{restoredStats.CurrentHp.Value}/{restoredStats.MaxHp.Value}"
                 : "n/a";
 
+            // Read the character back off the player, for the same reason as the position: echoing
+            // the snapshot cannot tell "restored" from "silently dropped", and a wrong-looking pony is
+            // otherwise indistinguishable from a save that never carried one.
+            string actualCharacter = "none";
+            if (restored != null && restored.HasCharacter)
+            {
+                var restoredCharacter = restored.Character;
+                actualCharacter =
+                    $"{restoredCharacter.DisplayNameOrFallback()} " +
+                    $"hair={restoredCharacter.Appearance.hairStyle} " +
+                    $"eyes={restoredCharacter.Appearance.eyeStyle}";
+            }
+
             Debug.Log(
                 $"Player state restore: saved pos=({playerState.posX}, {playerState.posY}) " +
                 $"room=({playerState.roomX}, {playerState.roomY}, {playerState.roomZ}) " +
                 $"hp={playerState.health}/{playerState.maxHealth} -> " +
-                $"actual pos={actualPos} hp={actualHp}");
+                $"actual pos={actualPos} hp={actualHp} character={actualCharacter}");
         }
     }
 }

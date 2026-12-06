@@ -472,6 +472,40 @@ namespace PFE.Entities.Player
         public CharacterStats CharacterStats => _characterStats;
 
         /// <summary>
+        /// Who the player is — the name and the body chosen in the main menu, or read back from a
+        /// save. <c>null</c> until something writes one; see <see cref="ApplyCharacter"/>.
+        ///
+        /// <para><b>Why [LocalOnly].</b> The accepted design is a roster of characters stored on the
+        /// client, one per peer, and the host simulates whichever body a peer sent stats for. Identity
+        /// is therefore per-peer by construction: it must never ride a snapshot, or every client would
+        /// be drawn as the host's pony.</para>
+        /// </summary>
+        [LocalOnly(Note = "Per-peer identity (roster is client-side); never replicated")]
+        private CharacterProfile _character;
+
+        /// <summary>
+        /// The rig that draws the character. Resolved on the first push rather than in <c>Awake</c>,
+        /// because this controller's <c>Awake</c> (order 0) runs <i>after</i> the visual's
+        /// (order -150) — the visual exists by then, but a rig-less harness must not be a hard
+        /// dependency.
+        /// </summary>
+        [LocalOnly(Note = "Wiring reference; view component, never replicated")]
+        private PlayerCharacterVisual _characterVisual;
+
+        /// <summary>
+        /// Whether this body has already been given its preset's starting sheet and bag.
+        ///
+        /// <para><b>Why the latch is on the body and not on the spawn path.</b> <c>SpawnPlayer</c> runs
+        /// on every land load, and a seed that ran with it would add fifty of every potion again each
+        /// time the player walked through a door. <c>ApplyCharacter</c>'s first-writer-wins rule covers
+        /// identity but not the bag: a re-entry to the same body keeps the character and would still
+        /// re-grant the items. This is the smallest state that makes "apply the starting condition
+        /// exactly once per body" true regardless of how many times spawn runs.</para>
+        /// </summary>
+        [LocalOnly(Note = "Per-body one-shot latch; never replicated")]
+        private bool _characterSeedApplied;
+
+        /// <summary>
         /// The room resolver this controller installed on <c>WorldItemPickup.RoomProvider</c>, kept so
         /// <see cref="OnDestroy"/> can tell "still mine" from "already replaced" before clearing it.
         /// </summary>
@@ -1508,6 +1542,128 @@ namespace PFE.Entities.Player
         /// keeps the shared <c>UnitDefinition</c> asset untouched.
         /// </summary>
         public override PFE.Data.Definitions.FactionType Faction => PFE.Data.Definitions.FactionType.Player;
+
+        /// <summary>
+        /// The character this player is playing — name plus appearance. <c>null</c> until somebody
+        /// writes one, which is the honest state both for a save that predates identity and for a
+        /// headless test rig.
+        /// </summary>
+        public CharacterProfile Character => _character;
+
+        /// <summary>
+        /// Whether a character has been established — the latch <see cref="ApplyCharacter"/> honours.
+        /// </summary>
+        public bool HasCharacter => _character != null;
+
+        /// <summary>
+        /// Establish or replace the player's character, and push its appearance onto the rig.
+        ///
+        /// <para><b>First writer wins by default.</b> Two systems legitimately want to set this: the
+        /// new-game hand-off (the menu's chosen name and body) and the save loader (what was stored).
+        /// Both fire on a load — loading a map re-runs the spawn path, and the save restores
+        /// afterwards — so an unconditional write would let the later, emptier one win and turn a
+        /// loaded pony back into the default grey one. Refusing the second write makes the order
+        /// irrelevant; <paramref name="overwrite"/> is the explicit opt-in for a genuine replacement
+        /// (a roster swap, or re-entering the customisation dialog mid-session).</para>
+        ///
+        /// <para><b>Why the appearance is pushed from here rather than read by the view.</b>
+        /// <c>PlayerCharacterVisual</c> runs at execution order -150 and sets the rig up in its own
+        /// <c>Awake</c> — i.e. <i>before</i> this controller's <c>Awake</c> (order 0) has created
+        /// anything. It therefore cannot ask for a character that does not exist yet, and the
+        /// controller has to hand it one afterwards. <see cref="PlayerCharacterVisual.ApplyAppearance"/>
+        /// had no caller at all before this, which is exactly why a loaded save drew the default
+        /// body.</para>
+        /// </summary>
+        /// <returns>True when the profile was applied; false when it was refused or null.</returns>
+        public bool ApplyCharacter(CharacterProfile profile, bool overwrite = false)
+        {
+            if (profile == null)
+            {
+                return false;
+            }
+
+            if (_character != null && !overwrite)
+            {
+                return false;
+            }
+
+            if (_character == null)
+            {
+                // Clone, not the reference: the caller keeps its own instance (the roster, or a save
+                // held in memory) and a later edit there must not retroactively restyle the character
+                // that is already in play.
+                _character = profile.Clone();
+            }
+            else
+            {
+                // Overwrite in place so anything holding the reference sees the change.
+                _character.CopyFrom(profile);
+            }
+
+            // The same name, in the one place dialogue reads it: AS3's `World.w.pers.persName`,
+            // substituted for `@lp` in a line (Res.as:310). Ten shipped lines address the player that
+            // way, and the static was documented as "can be overwritten once a save is loaded" while
+            // nothing ever wrote it — so every NPC called the player Littlepip whatever the menu or the
+            // save said. Written here rather than at each of the three entry points because this method
+            // is the single writer for identity.
+            PFE.Systems.Units.ReplicCatalog.PlayerName = _character.DisplayNameOrFallback();
+
+            PushCharacterToVisual();
+            return true;
+        }
+
+        /// <summary>
+        /// Claim the one-shot right to apply this body's starting sheet and bag.
+        ///
+        /// <para><b>Returns false on every call after the first.</b> The caller uses it as a gate rather
+        /// than a flag so the check and the claim cannot be separated: a caller that read a property and
+        /// then set it would be correct only until two spawn paths ran in the same frame, which is
+        /// exactly what a scene load plus a land restore can do.</para>
+        /// </summary>
+        public bool TryMarkCharacterSeeded()
+        {
+            if (_characterSeedApplied)
+            {
+                return false;
+            }
+
+            _characterSeedApplied = true;
+            return true;
+        }
+
+        /// <summary>Whether this body has already been seeded (read-only view of the latch).</summary>
+        public bool CharacterSeedApplied => _characterSeedApplied;
+
+        /// <summary>
+        /// Hand the current appearance to the rig. Resolved lazily and allowed to be missing: the
+        /// harnesses drive this controller with no visual at all, and a missing sprite is not a reason
+        /// to fail a spawn.
+        /// </summary>
+        void PushCharacterToVisual()
+        {
+            if (_character == null)
+            {
+                return;
+            }
+
+            if (_characterVisual == null)
+            {
+                // includeInactive: a spawner that builds the body disabled and enables it later still
+                // has a visual to push onto, and the visual keeps the value for its own Awake.
+                _characterVisual = GetComponentInChildren<PlayerCharacterVisual>(true);
+            }
+
+            if (_characterVisual == null)
+            {
+                Debug.LogWarning(
+                    "[PlayerController] No PlayerCharacterVisual under the player, so the chosen " +
+                    "appearance cannot be shown. The character is still stored — only the sprite is " +
+                    "affected.", this);
+                return;
+            }
+
+            _characterVisual.ApplyAppearance(_character.Appearance);
+        }
 
         /// <summary>
         /// AS3 <c>UnitPlayer.levit &gt; 0</c> (<c>unit/UnitPlayer.as:1113-1116</c>) — levitation is one of

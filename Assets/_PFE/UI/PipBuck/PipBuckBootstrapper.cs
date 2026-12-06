@@ -84,8 +84,8 @@ namespace PFE.UI.PipBuck
         private float _nextRescanTime;
 
         /// <summary>
-        /// The character sheet's name row, read once from <c>GameBootData</c>.
-        /// <see cref="ResolvePlayerName"/> explains the cache.
+        /// The character sheet's name row, cached from the <c>GameBootData</c> seed.
+        /// <see cref="ResolvePlayerName"/> explains why only the seed is cached.
         /// </summary>
         private string _playerName = string.Empty;
         private bool _nameResolved;
@@ -1097,20 +1097,34 @@ namespace PFE.UI.PipBuck
         }
 
         /// <summary>
-        /// The name given at new-game time, from <c>GameBootData</c>.
+        /// The player's name: the <b>live character</b> first, the new-game hand-off only as a seed.
         ///
-        /// <para><b>Read once and cached, because the getter clones.</b>
-        /// <c>GameBootData.PeekPendingNewGame()</c> returns a fresh <c>Clone()</c> of the whole settings
-        /// object — appearance included — on every call, and the sheet rebuilds on every sub-tab press
-        /// and every scroll step. The settings are written in the main menu before the game scene loads
-        /// and never change afterwards, so one read is enough.</para>
+        /// <para><b>Why the character comes first.</b> <c>GameBootData.PeekPendingNewGame()</c> is the
+        /// main menu's hand-off and it exists only for a new game — a load has none, and
+        /// <c>MapBridge</c> consumes nothing. Reading it alone is why a loaded game showed the
+        /// fallback name no matter what the save said: the character sheet was reporting the menu's
+        /// abandoned draft rather than the pony being played. It also could not see a name chosen
+        /// after the fact — a roster swap, or a second visit to the customisation dialog.</para>
         ///
-        /// <para>The cache latches only once settings actually appear, so a boot order that puts this
-        /// bootstrapper first is not fatal — it just leaves the row empty until they do, which is what
-        /// the Oracle shows before a name has been given.</para>
+        /// <para><b>The live read is not cached, the hand-off is.</b> Reading the character is a field
+        /// read on a component already resolved, so it stays correct across a load; the hand-off
+        /// getter clones the whole settings object — appearance included — and the sheet rebuilds on
+        /// every sub-tab press and every scroll step, so it is read once. The cache latches only once
+        /// settings actually appear, so a boot order that puts this bootstrapper first is not fatal —
+        /// it just leaves the row empty until they do, which is what the Oracle shows before a name
+        /// has been given.</para>
         /// </summary>
         private string ResolvePlayerName()
         {
+            PlayerController live = ResolvePlayer();
+            if (live != null && live.HasCharacter)
+            {
+                // DisplayNameOrFallback, not DisplayName: an empty name is legal in the menu, and a
+                // blank line in the sheet (and inside a note's "— <name>" attribution) reads as a bug
+                // rather than as "unnamed".
+                return live.Character.DisplayNameOrFallback();
+            }
+
             if (_nameResolved) return _playerName;
 
             NewGameSettings settings = GameBootData.PeekPendingNewGame();

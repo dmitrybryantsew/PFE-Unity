@@ -332,6 +332,33 @@ namespace PFE.Systems.Map.Serialization
         public PFE.Entities.Pets.PetSaveData pets;
 
         /// <summary>
+        /// The name the player was given. Added after format v3, so a save written before this has no
+        /// key and the loader sees <c>null</c> — which it must treat as "this save knows no name",
+        /// not as "the name is empty".
+        ///
+        /// <para><b>Why a string and not part of <c>rpgStats</c>.</b> The name is not progression: it
+        /// never changes with a level, it belongs to the character rather than to the run, and the
+        /// roster split will move it into its own file. Keeping it at the snapshot's top level is the
+        /// shape that survives that move.</para>
+        /// </summary>
+        public string characterName;
+
+        /// <summary>
+        /// The body the player chose. <c>null</c> means the save predates identity (or the character
+        /// was never customised), and the loader must leave the live appearance alone rather than
+        /// stamping a default over a pony the player is already wearing.
+        ///
+        /// <para><b>These two fields do NOT bump <c>SaveMigrationChain.CurrentFormatVersion</c>.</b>
+        /// Saves are <c>JsonUtility</c>, which leaves an absent key at its type default, so a v3 save
+        /// loads with both fields null and the loader reads that as "no identity recorded" — exactly
+        /// the state a migrator would have produced. Bumping the version instead would require a
+        /// <c>V3ToV4</c> migrator that does nothing, and <c>SaveMigrationChain.Migrate</c> <i>throws</i>
+        /// on a version with no registered migrator, so an unregistered bump turns every existing save
+        /// into a load failure.</para>
+        /// </summary>
+        public PFE.Character.CharacterAppearanceSaveData appearance;
+
+        /// <summary>
         /// Create snapshot from player controller.
         /// TODO: Implement when player controller exists.
         /// </summary>
