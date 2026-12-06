@@ -53,6 +53,21 @@ namespace PFE.Entities.Enemies
         private readonly Dictionary<string, EnemyWeaponMount> _weaponMounts =
             new Dictionary<string, EnemyWeaponMount>(System.StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// The same mounts as <see cref="_weaponMounts"/>, in add order, for the per-tick broadcasts.
+        ///
+        /// <para><b>Why a second container.</b> Every per-tick operation on this controller is "all
+        /// mounts" — tick, aim, fire, cease-fire — and four of them walk the dictionary's bucket array
+        /// through a <c>KeyValuePair</c> enumerator to reach values the caller never asked for by key.
+        /// A plain list makes those four a straight index loop. Only <see cref="GetWeaponMount"/> and
+        /// <see cref="EquipWeapon"/>'s idempotence check need the key, and they keep the dictionary.</para>
+        ///
+        /// <para>Kept in sync at the only two mutation points — <see cref="ClearWeaponMounts"/> and the
+        /// add in <see cref="EquipWeapon"/> — so the two can never disagree about which weapons a unit
+        /// has.</para>
+        /// </summary>
+        private readonly List<EnemyWeaponMount> _weaponMountOrder = new List<EnemyWeaponMount>();
+
         /// <summary>True once the spawner has handed the weapon services over.</summary>
         public bool HasWeaponServices => _projectileFactory != null;
 
@@ -203,11 +218,13 @@ namespace PFE.Entities.Enemies
         /// </remarks>
         public void TickWeaponMounts(float dt)
         {
-            if (_weaponMounts.Count == 0) return;
+            if (_weaponMountOrder.Count == 0) return;
 
-            foreach (KeyValuePair<string, EnemyWeaponMount> pair in _weaponMounts)
+            // Index loop over the order list, not a bucket walk over the dictionary: this runs for
+            // every armed unit every tick and the key is never read.
+            for (int i = 0; i < _weaponMountOrder.Count; i++)
             {
-                pair.Value?.Tick(dt);
+                _weaponMountOrder[i]?.Tick(dt);
             }
         }
 
@@ -226,11 +243,11 @@ namespace PFE.Entities.Enemies
         /// </remarks>
         public void SetWeaponAimPoint(Vector2 worldPoint)
         {
-            if (_weaponMounts.Count == 0) return;
+            if (_weaponMountOrder.Count == 0) return;
 
-            foreach (KeyValuePair<string, EnemyWeaponMount> pair in _weaponMounts)
+            for (int i = 0; i < _weaponMountOrder.Count; i++)
             {
-                pair.Value?.SetAimTarget(worldPoint);
+                _weaponMountOrder[i]?.SetAimTarget(worldPoint);
             }
         }
 
@@ -254,15 +271,17 @@ namespace PFE.Entities.Enemies
         {
             if (_weaponMounts.Count == 0) return;
 
-            foreach (KeyValuePair<string, EnemyWeaponMount> pair in _weaponMounts)
+            for (int i = 0; i < _weaponMountOrder.Count; i++)
             {
-                if (pair.Value != null)
+                EnemyWeaponMount mount = _weaponMountOrder[i];
+                if (mount != null)
                 {
-                    Destroy(pair.Value.gameObject);
+                    Destroy(mount.gameObject);
                 }
             }
 
             _weaponMounts.Clear();
+            _weaponMountOrder.Clear();
         }
 
         /// <summary>
@@ -371,11 +390,13 @@ namespace PFE.Entities.Enemies
         /// </summary>
         void MultiplyMountedWeaponDamage(float multiplier)
         {
-            if (_weaponMounts.Count == 0) return;
+            if (_weaponMountOrder.Count == 0) return;
 
-            foreach (KeyValuePair<string, EnemyWeaponMount> pair in _weaponMounts)
+            for (int i = 0; i < _weaponMountOrder.Count; i++)
             {
-                IWeaponController controller = pair.Value != null ? pair.Value.Controller : null;
+                IWeaponController controller = _weaponMountOrder[i] != null
+                    ? _weaponMountOrder[i].Controller
+                    : null;
                 if (controller != null)
                 {
                     controller.State.DamageScale *= multiplier;
@@ -535,6 +556,7 @@ namespace PFE.Entities.Enemies
             }
 
             _weaponMounts[weaponId] = mount;
+            _weaponMountOrder.Add(mount);
             return mount;
         }
 

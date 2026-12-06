@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using PFE.Core;
+using PFE.Core.Profiling;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
 using PFE.Sim.Units;
@@ -79,6 +80,71 @@ namespace PFE.Entities.Enemies
         public EnemyAIState CurrentState => _currentState;
         public EnemyBlackboard Blackboard => _blackboard;
         public EnemySensors Sensors => _sensors;
+
+        /// <summary>
+        /// The unit this brain drives, or null before it has resolved one. Read-only: the brain is the
+        /// only writer, and a brain-to-brain query (an alicorn's <c>telepat</c>) has to read a
+        /// neighbour's faction and liveness through it rather than re-deriving them.
+        /// </summary>
+        public UnitController Controller => _controller;
+
+        /// <summary>
+        /// Assign this brain's slot in the perception cycle, so the room does not sample on one tick
+        /// and idle on the next nine.
+        ///
+        /// <para>Called by <see cref="UnitBrainDriveSystem"/> at registration with the brain's index on
+        /// the lane, which is deterministic in spawn order — the same seed produces the same assignment
+        /// on host and client, so a replay or a snapshot comparison stays stable. A brain that never
+        /// reaches the lane keeps stagger <c>0</c>, i.e. the pre-existing global phase.</para>
+        /// </summary>
+        public void SetPerceptionStagger(int index)
+        {
+            int interval = _sensors.RaycastThrottleInterval;
+            if (interval <= 0)
+            {
+                _sensors.RaycastStagger = 0;
+                return;
+            }
+
+            int stagger = index % interval;
+            _sensors.RaycastStagger = stagger < 0 ? stagger + interval : stagger;
+        }
+
+        /// <summary>
+        /// Every live enemy brain in the session — the brain lane's list, not a scene scan.
+        ///
+        /// <para><b>Why this exists.</b> <c>EnemyBrain.Budilo</c> and an alicorn's <c>alarma</c> /
+        /// <c>telepat</c> each walked <c>FindObjectsByType&lt;EnemyBrain&gt;</c>. Those are not per-tick,
+        /// but they are not rare either: <c>Budilo</c> fires on every aggro and every death, and an
+        /// engaged alicorn's <c>telepat</c> fires every 30 ticks — so a twenty-unit fight ran twenty
+        /// native object sweeps inside one or two ticks, which is exactly the shape of a frame spike
+        /// that no per-region profiler row explains.</para>
+        ///
+        /// <para><see cref="UnitBrainDriveSystem"/> is the same population: a brain registers from
+        /// <c>OnEnable</c> and leaves from <c>OnDisable</c>, which is the active-and-enabled set the
+        /// scene scan returns. A brain with no sim loop, or a fixture, still gets the scan.</para>
+        /// </summary>
+        protected IReadOnlyList<EnemyBrain> LiveBrains()
+        {
+            UnitDriveLanes drives = _simLoop != null ? _simLoop.UnitDrives : null;
+            UnitBrainDriveSystem lane = drives != null ? drives.Brains : null;
+
+            return lane != null ? lane.All : FindObjectsByType<EnemyBrain>(FindObjectsSortMode.None);
+        }
+
+        /// <summary>
+        /// Every live unit in the session — the view registry's list, not a scene scan. The unit-side
+        /// twin of <see cref="LiveBrains"/>, for a query that needs controllers rather than brains
+        /// (a zombie's radiation heal, the necromancer's player lookup).
+        /// </summary>
+        protected IReadOnlyList<UnitController> LiveUnits()
+        {
+            UnitViewRegistry registry = _controller != null ? _controller.ViewRegistry : null;
+
+            return registry != null
+                ? registry.Live
+                : FindObjectsByType<UnitController>(FindObjectsSortMode.None);
+        }
 
         /// <summary>
         /// The coarse external alert status, derived from <see cref="CurrentState"/> by the single
@@ -641,8 +707,8 @@ namespace PFE.Entities.Enemies
             FactionType faction = _controller.Faction;
             Vector2 selfPx = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel;
 
-            var brains = FindObjectsByType<EnemyBrain>(FindObjectsSortMode.None);
-            for (int i = 0; i < brains.Length; i++)
+            IReadOnlyList<EnemyBrain> brains = LiveBrains();
+            for (int i = 0; i < brains.Count; i++)
             {
                 EnemyBrain neighbour = brains[i];
                 if (neighbour == null || neighbour == this || neighbour._controller == null)
@@ -790,7 +856,13 @@ namespace PFE.Entities.Enemies
                 // sequence is three separate rows — `die`, then `death` while airborne, then `fall` once
                 // the body lands. Returning without a draw freezes the corpse on whatever walking frame
                 // it died on, which is the visible half of "the zombie has no animation".
-                UpdateAnimation();
+                using (PfeProfiler.Region("brain.corpse",
+                           "dead: the draw half only. A corpse still animates and nothing else runs, " +
+                           "so this row is what a corpse population costs per tick."))
+                {
+                    UpdateAnimation();
+                }
+
                 return;
             }
 
@@ -817,7 +889,13 @@ namespace PFE.Entities.Enemies
             // overriding is not a guard; the lane registration is the one that cannot be.
             if (_replicatedMirror)
             {
-                UpdateAnimation();
+                using (PfeProfiler.Region("brain.mirror",
+                           "client mirror: the decision half is skipped, the draw half still runs. " +
+                           "This is what a peer's NPC population costs on the client."))
+                {
+                    UpdateAnimation();
+                }
+
                 return;
             }
 
@@ -841,53 +919,69 @@ namespace PFE.Entities.Enemies
             //     left off rather than restarting it.
             if (EnemyActivity.IsFrozen)
             {
-                UpdateAnimation();
-                TickWeapons();
+                using (PfeProfiler.Region("brain.frozen",
+                           "AS3 World.w.enemyAct <= 0: draw + weapons keep running, the decision half " +
+                           "does not. A frozen population should cost only this row."))
+                {
+                    UpdateAnimation();
+                    TickWeapons();
+                }
+
                 return;
             }
 
             // The perception half, hoisted out so a subclass that replaces the state machine can still
             // acquire a target. See UpdatePerception.
-            UpdatePerception(tickIndex);
+            using (PfeProfiler.Region("brain.perception",
+                       "timers, the grounded mirror, candidate targets and EnemySensors.Evaluate. The " +
+                       "prime suspect: it walks the unit population once per brain per tick."))
+            {
+                UpdatePerception(tickIndex);
+            }
 
             // Execute state tick
-            switch (_currentState)
+            using (PfeProfiler.Region("brain.state",
+                       "the per-archetype state tick: one virtual call per brain. Everything the AI " +
+                       "decides this tick is inside this row, including every subclass override."))
             {
-                case EnemyAIState.Idle:
-                    TickIdle(tickIndex);
-                    break;
+                switch (_currentState)
+                {
+                    case EnemyAIState.Idle:
+                        TickIdle(tickIndex);
+                        break;
 
-                case EnemyAIState.Patrol:
-                    TickPatrol(tickIndex);
-                    break;
+                    case EnemyAIState.Patrol:
+                        TickPatrol(tickIndex);
+                        break;
 
-                case EnemyAIState.Alert:
-                    TickAlert(tickIndex);
-                    break;
+                    case EnemyAIState.Alert:
+                        TickAlert(tickIndex);
+                        break;
 
-                case EnemyAIState.CombatChase:
-                    TickCombatChase(tickIndex);
-                    break;
+                    case EnemyAIState.CombatChase:
+                        TickCombatChase(tickIndex);
+                        break;
 
-                case EnemyAIState.Attack:
-                    TickAttack(tickIndex);
-                    break;
+                    case EnemyAIState.Attack:
+                        TickAttack(tickIndex);
+                        break;
 
-                case EnemyAIState.Buried:
-                    TickBuried(tickIndex);
-                    break;
+                    case EnemyAIState.Buried:
+                        TickBuried(tickIndex);
+                        break;
 
-                case EnemyAIState.Digging:
-                    TickDigging(tickIndex);
-                    break;
+                    case EnemyAIState.Digging:
+                        TickDigging(tickIndex);
+                        break;
 
-                case EnemyAIState.PrepareSuper:
-                    TickPrepareSuper(tickIndex);
-                    break;
+                    case EnemyAIState.PrepareSuper:
+                        TickPrepareSuper(tickIndex);
+                        break;
 
-                case EnemyAIState.SuperAttack:
-                    TickSuperAttack(tickIndex);
-                    break;
+                    case EnemyAIState.SuperAttack:
+                        TickSuperAttack(tickIndex);
+                        break;
+                }
             }
 
             // The port-only `Attack` state's one and only entry point.
@@ -899,23 +993,38 @@ namespace PFE.Entities.Enemies
             // `EnemyFamiliesAndBossesTests.StopsToAttack_FollowsArchetypeRules` passed, because it
             // asserts the property's VALUE and not that anything reads it. A property no code path reads
             // is dead code whatever it returns.
-            TryEnterAttackState();
+            using (PfeProfiler.Region("brain.postState",
+                       "attack-state entry + door push. Two probes that were always here; one row so " +
+                       "the accounting closes without two near-zero lines."))
+            {
+                TryEnterAttackState();
 
-            // A body pressed against a door pushes it open — AS3's `pumpObj` (`Unit.as:2129`, consumed
-            // at `UnitRaider.as:1378-1387` / `UnitAIRobot.as:452-461`). After the state tick, because
-            // the facing it probes with is the one the tick just set.
-            TryPushDoorOpen();
+                // A body pressed against a door pushes it open — AS3's `pumpObj` (`Unit.as:2129`, consumed
+                // at `UnitRaider.as:1378-1387` / `UnitAIRobot.as:452-461`). After the state tick, because
+                // the facing it probes with is the one the tick just set.
+                TryPushDoorOpen();
+            }
 
             // ...and draw, which the oracle also does last. `UnitZombie.animate()` runs after
             // `control()` in the same frame, and the state it picks is a function of the decision
             // `control()` just made — including the speed this tick commanded.
-            UpdateAnimation();
+            using (PfeProfiler.Region("brain.animate",
+                       "the draw half: frame selection + the sprite write. Runs for every live unit " +
+                       "every tick, which is why it is measured separately from the decision half."))
+            {
+                UpdateAnimation();
+            }
 
             // Advance the unit's weapons, so a mount that was told to fire this tick actually produces
             // a projectile. Last in the tick on purpose: the state tick above is what sets the facing
             // and the aim point, and the weapon has to consume this tick's values rather than the
             // previous tick's.
-            TickWeapons();
+            using (PfeProfiler.Region("brain.weapons",
+                       "TickWeapons: advances every mount the brain owns. A no-op for an unarmed unit, " +
+                       "so a large row here means armed units are paying for something else."))
+            {
+                TickWeapons();
+            }
         }
 
         /// <summary>
@@ -982,8 +1091,26 @@ namespace PFE.Entities.Enemies
         /// </summary>
         protected virtual void UpdateSenses(int tickIndex)
         {
+            // ── The cadence gate. One tick in ten, staggered per brain. ──────────────────────────
+            //
+            // This is where `brain.perception` (722 ms, 42.5 % of the whole brain lane on
+            // 2026-12-06) actually comes from: the candidate sweep walks every live unit in the room
+            // and reads several world slots off each one, and it ran 30 times a second for every
+            // brain. The oracle runs `findCel()` at `aiTCh % 10 == 1` — 3 Hz, per unit — so
+            // throttling is both the cheaper answer and the closer one: suspicion used to accumulate
+            // ten times faster here than in AS3, which is why a player standing in the open was
+            // spotted almost instantly.
+            //
+            // Timers and the grounded mirror are NOT inside this gate — they live in
+            // `UpdatePerception` above it, because a stunned unit's clocks keep draining in the
+            // oracle whether or not it looked that tick.
+            if (!_sensors.ShouldSampleOn(tickIndex))
+            {
+                return;
+            }
+
             // Update candidate targets (find living players)
-            RefreshTargetCandidates();
+            RefreshTargetCandidates(tickIndex);
 
             // The occlusion walk's own origin, which the oracle keeps separate from the eye that the
             // range is measured from. Handed over with the rest of the call state rather than derived
@@ -2161,7 +2288,7 @@ namespace PFE.Entities.Enemies
             return candidate != null && FactionPermitsTargeting(candidate.Faction, ownFaction);
         }
 
-        protected virtual void RefreshTargetCandidates()
+        protected virtual void RefreshTargetCandidates(int tickIndex = -1)
         {
             _targetCandidates.Clear();
 
@@ -2193,17 +2320,26 @@ namespace PFE.Entities.Enemies
             // dominant line of the whole sim tick). Membership is active-only, which is exactly what
             // FindObjectsByType returned. Thread E made the registry an instance handed down the
             // spawn chain; a fixture unit with no registry attached simply sees no pool.
-            IReadOnlyList<UnitController> units = _controller != null ? _controller.ViewRegistry?.Live : null;
-            int unitCount = units?.Count ?? 0;
+            // `TargetViewsForTick` samples the five filter fields ONCE per simulation tick and shares
+            // the result across every brain, so this loop is a faction compare over plain structs
+            // instead of five `StealthData`/`SimData` slot walks per unit per brain. It also performs
+            // the once-per-tick prune. A caller with no tick to offer (a fixture) gets a projection
+            // rebuilt on every call — correct, just not cached.
+            UnitViewRegistry registry = _controller != null ? _controller.ViewRegistry : null;
+            IReadOnlyList<UnitTargetView> pool = registry == null
+                ? null
+                : registry.TargetViewsForTick(tickIndex);
+            int unitCount = pool?.Count ?? 0;
             for (int i = 0; i < unitCount; i++)
             {
-                UnitController candidate = units[i];
+                UnitTargetView entry = pool[i];
+                UnitController candidate = entry.Unit;
                 if (candidate == null || ReferenceEquals(candidate, _controller))
                 {
                     continue;
                 }
 
-                if (!candidate.IsAlive || candidate.IsNonLiving)
+                if (!entry.Alive || entry.NonLiving)
                 {
                     continue;
                 }
@@ -2223,12 +2359,14 @@ namespace PFE.Entities.Enemies
                 // itself would also hide an invulnerable *unit* from every other unit's candidate list,
                 // which the oracle does not do: `UnitNPC.findCel` (`:444-460`) and `UnitTurret.findCel`
                 // (`:541-559`) carry their own skip lists and neither mentions `invulner`.
-                if (candidate.IsPlayer && candidate.IsInvulnerable)
+                if (entry.IsPlayer && entry.Invulnerable)
                 {
                     continue;
                 }
 
-                if (IsValidTarget(candidate, ownFaction))
+                // `entry.Faction` rather than `candidate.Faction`: the whole point of the projection is
+                // that the faction was read once, at sample time.
+                if (FactionPermitsTargeting(entry.Faction, ownFaction))
                 {
                     _targetCandidates.Add(candidate);
                 }

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Player;
@@ -1794,11 +1795,11 @@ namespace PFE.Entities.Enemies.Archetypes
             float radius = _radRadius;
             float heal = _radHeal;
 
-            var zombies = FindObjectsByType<ZombieController>(FindObjectsSortMode.None);
-            for (int i = 0; i < zombies.Length; i++)
+            IReadOnlyList<UnitController> units = LiveUnits();
+            for (int i = 0; i < units.Count; i++)
             {
-                ZombieController other = zombies[i];
-                if (other == null || !other.IsAlive || other.Stats == null) continue;
+                if (!(units[i] is ZombieController other)) continue;
+                if (!other.IsAlive || other.Stats == null) continue;
 
                 float distance = Vector2.Distance((Vector2)other.transform.position * 100f, selfPx);
                 float amount = ZombieSuperMath.RadiationHeal(heal, radius, distance);

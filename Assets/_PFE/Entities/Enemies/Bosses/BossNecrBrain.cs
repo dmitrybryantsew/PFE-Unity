@@ -1001,8 +1001,8 @@ namespace PFE.Entities.Enemies.Bosses
             if (_player != null && _player.IsAlive) return _player;
 
             _player = null;
-            var units = FindObjectsByType<UnitController>(FindObjectsSortMode.None);
-            for (int i = 0; i < units.Length; i++)
+            IReadOnlyList<UnitController> units = LiveUnits();
+            for (int i = 0; i < units.Count; i++)
             {
                 if (units[i] != null && units[i].IsPlayer)
                 {

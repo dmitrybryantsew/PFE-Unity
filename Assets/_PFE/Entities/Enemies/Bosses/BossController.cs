@@ -1074,6 +1074,13 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         protected override WeaponHoldRule ResolveHoldRule() => WeaponHoldRule.WPosTable;
 
+        /// <summary>
+        /// <see cref="AlicornBossHoldPoint"/> is added to this unit's own GameObject
+        /// (<see cref="Initialize"/> below), not to a child — so the weapon mount has to be told that a
+        /// self-held part is possible here. See <see cref="UnitController.HostsOwnWeaponHoldPoint"/>.
+        /// </summary>
+        public override bool HostsOwnWeaponHoldPoint => true;
+
         public override void Initialize(UnitDefinition definition, UnitStats stats)
         {
             base.Initialize(definition, stats);

@@ -365,7 +365,7 @@ namespace PFE.Entities.Pets
             // ── target acquisition (`:745-771`) ───────────────────────────────────────────────────
             if (PetRules.ShouldAcquireTarget(_aiState, _aiTCh, _oduplenie))
             {
-                if (FindTarget(self, room, roomHeightPixels))
+                if (FindTarget(self, room, roomHeightPixels, tickIndex))
                 {
                     _aiState = 2;
                 }
@@ -375,7 +375,7 @@ namespace PFE.Entities.Pets
             {
                 if (!(_target != null && _target.IsAlive && VisibleTarget(_target)))
                 {
-                    if (!FindTarget(self, room, roomHeightPixels))
+                    if (!FindTarget(self, room, roomHeightPixels, tickIndex))
                     {
                         _aiState = 1;
                     }
@@ -722,9 +722,9 @@ namespace PFE.Entities.Pets
         /// invulnerable player), so this only adds the pet's own skip list. Re-implementing the pool
         /// would be a second copy of a rule that has already been wrong once.</para>
         /// </summary>
-        bool FindTarget(Vector2 self, RoomInstance room, float roomHeightPixels)
+        bool FindTarget(Vector2 self, RoomInstance room, float roomHeightPixels, int tickIndex)
         {
-            RefreshTargetCandidates();
+            RefreshTargetCandidates(tickIndex);
 
             UnitController best = null;
             float bestDistance = float.MaxValue;

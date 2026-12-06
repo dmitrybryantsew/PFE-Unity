@@ -268,6 +268,44 @@ namespace PFE.Entities.Enemies
         public const int RaycastPhase = 1;
 
         /// <summary>
+        /// This observer's offset within the <see cref="RaycastThrottleInterval"/>-tick cycle,
+        /// <c>0</c>…<c>interval − 1</c>. Set once at spawn, deterministic in spawn order.
+        ///
+        /// <para><b>Why the offset exists at all.</b> The oracle gates perception on a <i>per-unit</i>
+        /// counter (<c>aiTCh % 10 == 1</c>), so its units naturally sample on ten different ticks. The
+        /// port gates on the <i>global</i> tick index instead, which put every brain in the room on the
+        /// same phase — so all of them ran the candidate sweep and cast their rays on the same tick and
+        /// none of them did anything on the other nine. That is a <c>simFrame_ms_p95</c> spike by
+        /// construction: the measured 2026-12-06 run was 14.53 ms p95 against 6.16 ms p50, and a
+        /// ten-phase round robin spreads the same total work across ten ticks instead of one.</para>
+        ///
+        /// <para><b>Zero is the old behaviour</b>, so a fixture that constructs a sensor directly keeps
+        /// sampling on <see cref="RaycastPhase"/> and every existing perception test still holds.</para>
+        /// </summary>
+        public int RaycastStagger;
+
+        /// <summary>
+        /// Whether this observer's perception pass belongs on <paramref name="tickIndex"/>.
+        ///
+        /// <para>One predicate for two decisions that must agree: the brain uses it to skip the whole
+        /// candidate sweep, and <see cref="Evaluate"/> uses it to decide whether to cast the occlusion
+        /// ray. If they disagreed the unit would evaluate with the ray skipped every time and never
+        /// establish line of sight — silently.</para>
+        /// </summary>
+        public bool ShouldSampleOn(int tickIndex)
+        {
+            if (RaycastThrottleInterval <= 1)
+            {
+                return true;
+            }
+
+            int phase = tickIndex + RaycastStagger;
+            if (phase < 0) phase = 0;
+
+            return phase % RaycastThrottleInterval == RaycastPhase;
+        }
+
+        /// <summary>
         /// Whether the facing cone is skipped — AS3 <c>look(param1, param2)</c>'s <c>param2</c>
         /// (<c>unit/Unit.as:4560</c>).
         /// </summary>
@@ -557,8 +595,22 @@ namespace PFE.Entities.Enemies
                 return VisionRangePixels;
             }
 
-            StealthMath.StealthState stealth = target.Stealth;
+            return EffectiveSightRangePixels(target.Stealth);
+        }
 
+        /// <summary>
+        /// <see cref="EffectiveSightRangePixels(UnitController)"/> for a candidate whose stealth record
+        /// the caller has already read.
+        ///
+        /// <para><b>Why this overload exists.</b> <see cref="UnitController.Stealth"/> is not a field
+        /// read: it walks <c>StealthData</c>, which checks for a pushed <see cref="UnitWorld"/>,
+        /// ensures the slot and indexes the dense array. The sensor loop wants three fields out of the
+        /// same record — the range product's three terms, <c>detecting</c>, and (for the winner) the
+        /// suspicion inputs — so reading it once per candidate and passing the copy is three lookups
+        /// fewer per candidate per brain per tick. The struct is a handful of ints and floats.</para>
+        /// </summary>
+        public float EffectiveSightRangePixels(StealthMath.StealthState stealth)
+        {
             return StealthMath.EffectiveSightRangePixels(
                 VisionRangePixels,
                 stealth.Visibility,
@@ -729,11 +781,17 @@ namespace PFE.Entities.Enemies
                 return;
             }
 
-            // Oracle AS3 gates raycast checks on `aiTCh % 10 == 1`
-            bool shouldRaycast = (tickIndex % RaycastThrottleInterval == RaycastPhase);
+            // The same predicate the brain throttles its whole sweep with, so the two cannot disagree.
+            bool shouldRaycast = ShouldSampleOn(tickIndex);
 
             UnitController seenCandidate = null;
             float seenIntensity = 0f;
+
+            // The winner's stealth record, captured with the sighting. The commit block below needs
+            // three of its fields for the suspicion contribution, and re-reading
+            // `seenCandidate.Stealth` there would be a second walk of the same slot.
+            StealthMath.StealthState seenStealth = default;
+
             UnitController heardCandidate = null;
             float heardIntensity = 0f;
             Vector2 heardCenterPx = Vector2.zero;
@@ -760,6 +818,11 @@ namespace PFE.Entities.Enemies
                     Vector2 diff = targetCenterPx - eyePosPx;
                     float distSq = diff.sqrMagnitude;
 
+                    // One read of the target's stealth record for all four consumers below — the range
+                    // product, `detecting`, the suspicion inputs, and the winner capture. Each read is
+                    // a `UnitWorld` slot walk, not a field.
+                    StealthMath.StealthState stealth = candidate.Stealth;
+
                     // ── Hearing, BEFORE the range pre-cull. ──────────────────────────────────────
                     //
                     // AS3's `listen()` is not gated on the vision range. The old loop started with
@@ -782,7 +845,7 @@ namespace PFE.Entities.Enemies
                     // multiply, so a muzzle flash survives a cloak. A target with the neutral state
                     // yields exactly VisionRangePixels, which is why this changed no enemy's range until
                     // something authored stealth.
-                    float effectiveRange = EffectiveSightRangePixels(candidate);
+                    float effectiveRange = EffectiveSightRangePixels(stealth);
 
                     // `look():4589-4592` — a plain half-plane observer that is not overlooking halves its
                     // range for a target more than 45° below it, tapering back to full at 45°. Before the
@@ -813,6 +876,23 @@ namespace PFE.Entities.Enemies
                         continue;
                     }
 
+                    // ── A candidate that cannot win does not get a ray. ────────────────────────────
+                    //
+                    // The commit below is `los && distSq < closestDistSq`, so once a CLOSER candidate
+                    // has already been seen, this one's ray cannot change the outcome. Neither can
+                    // skipping it lose a refusal: `closestDistSq` is only finite when
+                    // `seenCandidate != null`, and both remaining exits — `ObservationMeter` and
+                    // `Committed` — overwrite `LastRejection` unconditionally.
+                    //
+                    // This is the difference between "one ray per candidate per raycast tick" and "one
+                    // ray per brain per raycast tick" for a unit that already has its target, which is
+                    // every unit in a firefight. See the 2026-12-06 profile: `brain.perception` was
+                    // 722 ms of a 2.5 s sim tick, and the raycast walk was the bulk of it.
+                    if (distSq >= closestDistSq)
+                    {
+                        continue;
+                    }
+
                     bool los = blackboard.HasLineOfSight;
                     if (shouldRaycast)
                     {
@@ -820,20 +900,21 @@ namespace PFE.Entities.Enemies
                             eyePosPx, targetCenterPx, tileQuery, effectiveRange, rayOriginPx);
                     }
 
-                    if (los && distSq < closestDistSq)
+                    if (los)
                     {
                         closestDistSq = distSq;
                         seenCandidate = candidate;
                         bestTargetCenterPx = targetCenterPx;
+                        seenStealth = stealth;
 
                         // The point-blank band is the TARGET's `detecting` (unit/Unit.as:4632), not the
                         // observer's CloseProximityPixels — which is why a lurking or cloaked target
                         // (detecting == 0) loses it entirely, while the observer's own bubble survives
                         // for the behind-gate at :4598. The two are the same number only by default.
                         seenIntensity = NoiseMath.VisionIntensity(
-                            distSq, candidate.Detecting, effectiveRange);
+                            distSq, stealth.Detecting, effectiveRange);
                     }
-                    else if (!los)
+                    else
                     {
                         NoteRefusal(RejectionReason.LineOfSight, distSq, ref nearestReason, ref nearestDistanceSq);
                     }
@@ -860,7 +941,7 @@ namespace PFE.Entities.Enemies
                 //
                 // `sneak` is the oracle's own dead field: `UnitPlayer.sneak` is read here and assigned
                 // nowhere in the whole oracle, so it is 0 by construction and not merely by omission.
-                StealthMath.StealthState stealth = seenCandidate.Stealth;
+                StealthMath.StealthState stealth = seenStealth;
                 seenCandidate.AddSuspicion(NoiseMath.ObservationInput(
                     seenIntensity,
                     ObservationPower,

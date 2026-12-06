@@ -87,7 +87,7 @@ namespace PFE.Core.Profiling
             {
                 RegionInfo region = GetOrCreate(id, null, file, line);
                 region.Calls++;
-                region.SeenSites.Add(SiteKey(file, line));
+                NoteSite(region, file, line);
 
                 if (Timeline.Count < MaxTimelineEntries)
                 {
@@ -515,6 +515,40 @@ namespace PFE.Core.Profiling
 
         static string SiteKey(string file, int line) => file + ":" + line;
 
+        /// <summary>
+        /// Records a call site without allocating on the hot path.
+        ///
+        /// <para><see cref="SiteKey"/> builds <c>file + ":" + line</c>, which allocates a ~200-byte
+        /// string — once per region CALL. That was invisible while the profiler instrumented a few
+        /// dozen regions per tick, and stopped being invisible when the eight <c>brain.*</c> regions
+        /// landed: they add roughly 250 region calls per tick, and the harness measured per-tick GC
+        /// go from 51.7 KiB to 75.3 KiB between the build without them and the build with them
+        /// (same room, same walk, 2026-12-06). A profiler that changes the number it is measuring is
+        /// worse than no profiler, and it makes every future GC A/B against a pre-instrumentation
+        /// baseline read as a regression.</para>
+        ///
+        /// <para>The common case is "same site as the previous call", and the caller-file argument
+        /// is an interned literal, so a reference compare answers it without touching the heap. A
+        /// region genuinely called from several sites still allocates for the sites that are not the
+        /// primary one — that is the rare case, and it is the price of keeping the site list exact
+        /// (the report's "+N more" and the JSON <c>sites</c> count both read it).</para>
+        /// </summary>
+        static void NoteSite(RegionInfo region, string file, int line)
+        {
+            if (region.SeenSites.Count == 0)
+            {
+                region.SeenSites.Add(SiteKey(file, line));
+                return;
+            }
+
+            if (ReferenceEquals(region.File, file) && region.Line == line)
+            {
+                return;
+            }
+
+            region.SeenSites.Add(SiteKey(file, line));
+        }
+
         static RegionInfo GetOrCreate(string id, string reason, string file, int line)
         {
             if (Regions.TryGetValue(id, out RegionInfo existing)) return existing;
@@ -543,7 +577,7 @@ namespace PFE.Core.Profiling
                 // worker threads during boot (asset loading, async scene setup).
                 RegionInfo region = GetOrCreate(id, reason, file, line);
                 region.Calls++;
-                region.SeenSites.Add(SiteKey(file, line));
+                NoteSite(region, file, line);
 
                 // Exclusive-time accounting: charge the parent for the time it ran since it last
                 // became the top of the stack, before this child took over.

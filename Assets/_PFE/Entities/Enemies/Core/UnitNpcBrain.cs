@@ -345,6 +345,19 @@ namespace PFE.Entities.Enemies
             npc.SetWeaponTrigger(firing);
         }
 
+        /// <summary>
+        /// Master switch for the two NPC diagnostics below. <b>Off by default.</b>
+        ///
+        /// <para><b>Why they are gated now.</b> They are throttled to one line per 60–90 ticks, which
+        /// reads as free — but <c>Debug.Log</c> in a development build captures a managed stack trace,
+        /// and that is a millisecond-class cost paid per NPC. A room of eight NPCs mid-fight produced a
+        /// log every few hundred milliseconds, which lands exactly on the frame the player notices.
+        /// The lines are still the fastest way to answer "he sees them and does not shoot", so they are
+        /// kept behind a flag rather than deleted: set this to <c>true</c> from the console or a test
+        /// when you need them.</para>
+        /// </summary>
+        public static bool DiagnosticsEnabled;
+
         /// <summary>Tick <see cref="LogPerceptionDiagnostic"/> last printed on, or -1 if never.</summary>
         int _diagnoseTick = -1;
 
@@ -364,6 +377,11 @@ namespace PFE.Entities.Enemies
         /// </remarks>
         void LogPerceptionDiagnostic(int tickIndex)
         {
+            if (!DiagnosticsEnabled)
+            {
+                return;
+            }
+
             if (_blackboard.TargetUnit != null)
             {
                 return;
@@ -430,6 +448,11 @@ namespace PFE.Entities.Enemies
         /// </remarks>
         void LogFireChainDiagnostic(int tickIndex)
         {
+            if (!DiagnosticsEnabled)
+            {
+                return;
+            }
+
             if (_blackboard.TargetUnit == null)
             {
                 return;

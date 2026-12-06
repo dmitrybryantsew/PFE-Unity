@@ -311,9 +311,11 @@ namespace PFE.Entities.Enemies.Archetypes
         // AS3 too, and throttling them would make a stun last ten times longer.
         protected override void UpdateSenses(int tickIndex)
         {
-            int cadence = _sensors.RaycastThrottleInterval;
-
-            _lookedThisTick = cadence <= 1 || tickIndex % cadence == EnemySensors.RaycastPhase;
+            // The stagger lives in the sensor, not here: this override used to restate the phase as
+            // `tickIndex % cadence == RaycastPhase`, which ignores `RaycastStagger` — and a staggered
+            // trap would then have set `_lookedThisTick` on a tick the base class skips, so it would
+            // report "I looked" while sampling nothing, forever. One predicate, two readers.
+            _lookedThisTick = _sensors.ShouldSampleOn(tickIndex);
 
             if (!_lookedThisTick)
             {

@@ -121,16 +121,44 @@ namespace PFE.Systems.Map.TileQuery
             if (Room == null) return null;
 
             Vector2 origin = OriginPixel;
+            Vector2 step = direction.normalized * WorldConstants.TILE_SIZE * 0.25f;
+
+            // ── Hoisted, and it is the single biggest line in the cast ────────────────────────────
+            //
+            // `step` is constant for the whole walk, so `step.magnitude` is too — but it was being
+            // recomputed inside the loop, i.e. one square root per 10 px sample. A sight ray is culled
+            // at four times the range (`NoiseMath.VisionMaxDistancePixels`), so a 2000 px vision range
+            // is an ~8000 px walk and ~800 sqrts, once per candidate per raycasting brain, on the same
+            // tick for every brain in the room. Same arithmetic, evaluated once.
+            float stepLength = step.magnitude;
+
             float distance = 0f;
             Vector2 currentPos = originPx;
-            Vector2 step = direction.normalized * WorldConstants.TILE_SIZE * 0.25f;
+
+            // ── One tile lookup per tile, not per sample ──────────────────────────────────────────
+            //
+            // The step is a quarter of a tile, so four consecutive samples land in the same cell and
+            // three of the four lookups re-ask for a tile the previous sample already fetched. Cached
+            // by coordinate: `Room.tiles` cannot change during a single cast, and `GetTileAtCoord` is
+            // a bounds check plus an array index, so a coordinate compare is strictly cheaper. The
+            // per-sample part that must stay per-sample is the `localPos` box test below, because a
+            // half-height wall only occludes the samples that fall inside its own box.
+            Vector2Int lastCoord = new Vector2Int(int.MinValue, int.MinValue);
+            TileData lastTile = null;
 
             while (distance < maxDistancePx)
             {
                 // Convert world pixel coordinates to room-local tile coordinates
                 Vector2 localPos = new Vector2(currentPos.x - origin.x, currentPos.y - origin.y);
                 Vector2Int tileCoord = WorldCoordinates.PixelToTile(localPos);
-                TileData tile = Room.GetTileAtCoord(tileCoord);
+
+                if (tileCoord.x != lastCoord.x || tileCoord.y != lastCoord.y)
+                {
+                    lastCoord = tileCoord;
+                    lastTile = Room.GetTileAtCoord(tileCoord);
+                }
+
+                TileData tile = lastTile;
 
                 // AS3 `if(_loc15_.phis == 1 && ...bounds...) return 0;` (Unit.as:4626) — a wall stops
                 // sight outright…
@@ -149,7 +177,7 @@ namespace PFE.Systems.Map.TileQuery
                 }
 
                 currentPos += step;
-                distance += step.magnitude;
+                distance += stepLength;
             }
 
             return null;

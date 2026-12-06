@@ -444,6 +444,44 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(body, Does.Contain("AlicornBossHoldPoint.Attach(this)"),
                 "`this.wPos = BlitAnim.wPosAlicornBoss` (:122) — without the attach every weapon " +
                 "falls back to WeaponHoldRule.Base and fires from the belly");
+
+            // The attach puts the anchor on the unit's OWN GameObject, which the mount cannot detect
+            // by watching `childCount`. It re-checks the self slot only when the owner declares the
+            // capability, so dropping this flag makes the anchor invisible after the first tick —
+            // silently, with the boss firing from the body again.
+            Assert.That(slice, Does.Contain("HostsOwnWeaponHoldPoint => true"),
+                "BossAlicornController must declare UnitController.HostsOwnWeaponHoldPoint: the mount " +
+                "only polls its own GameObject for a hold point when the owner says one can be there");
+        }
+
+        /// <summary>
+        /// The mount must <b>ask</b> before it polls its own GameObject.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>This is the guard on a performance fix that can silently un-fix the boss.</b>
+        /// <c>EnemyWeaponMount.ResolveHoldSource</c> polls <c>TryGetComponent</c> on the owner to find
+        /// the alicorn's anchor, which is a native call per tick per armed unit. Gating it on
+        /// <see cref="UnitController.HostsOwnWeaponHoldPoint"/> is what makes every ordinary raider,
+        /// robot, turret and NPC skip it — but an unconditional poll would also "work", so nothing
+        /// fails if the gate is removed. What fails is the frame time.</para>
+        /// </remarks>
+        [Test]
+        public void EnemyWeaponMount_GatesTheSelfHoldPointProbeOnTheOwnerFlag()
+        {
+            string mount = SourceLint.ReadStripped("Systems/Weapons/EnemyWeaponMount.cs");
+            string body = SourceLint.MethodBody(mount, "private IWeaponHoldPointSource ResolveHoldSource()");
+
+            Assert.That(body, Does.Contain("GetComponentInChildren<IWeaponHoldPointSource>"),
+                "positive control: this has to be ResolveHoldSource' real body");
+
+            int probe = body.IndexOf("TryGetComponent", System.StringComparison.Ordinal);
+            Assert.That(probe, Is.GreaterThanOrEqualTo(0),
+                "the self probe is how the alicorn's anchor is found at all — it must stay");
+
+            string before = body.Substring(0, probe);
+            Assert.That(before, Does.Contain("HostsOwnWeaponHoldPoint"),
+                "the self probe must sit behind `_owner.HostsOwnWeaponHoldPoint`, or every armed unit " +
+                "in the game pays a native TryGetComponent per tick for a part one boss attaches");
         }
 
         /// <summary>

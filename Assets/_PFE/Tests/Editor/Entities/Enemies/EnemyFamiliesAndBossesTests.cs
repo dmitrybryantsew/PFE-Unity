@@ -748,12 +748,51 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var sensors = new EnemySensors();
             Assert.AreEqual(10, sensors.RaycastThrottleInterval, "Raycast throttle interval must be 10");
 
-            // Verify AS3 parity aiTCh % 10 == 1
+            // Verify AS3 parity aiTCh % 10 == 1. The default stagger is 0, so the predicate has to be
+            // the bare global phase — this is the assertion that keeps a fixture on the old cadence.
             for (int t = 0; t < 30; t++)
             {
                 bool expected = (t % 10 == 1);
-                bool actual = (t % sensors.RaycastThrottleInterval == 1);
-                Assert.AreEqual(expected, actual, $"Tick {t} raycast trigger mismatch");
+                Assert.AreEqual(expected, sensors.ShouldSampleOn(t),
+                    $"Tick {t}: a sensor with no stagger must sample exactly on aiTCh % 10 == 1");
+            }
+        }
+
+        [Test]
+        public void Sensors_RaycastStagger_DealsEveryBrainADistinctPhase()
+        {
+            const int Interval = 10;
+            const int Brains = 50;
+
+            // A 50-brain room must spread across all ten phases, five brains each. Before the stagger
+            // existed every brain sampled on the same tick and the other nine were idle, which is the
+            // simFrame p95 spike this exists to remove.
+            var perTick = new int[Interval];
+
+            for (int brain = 0; brain < Brains; brain++)
+            {
+                var sensors = new EnemySensors();
+                int interval = sensors.RaycastThrottleInterval;
+                int stagger = brain % interval;
+                sensors.RaycastStagger = stagger;
+
+                int sampled = 0;
+                for (int t = 0; t < Interval; t++)
+                {
+                    if (!sensors.ShouldSampleOn(t)) continue;
+
+                    sampled++;
+                    perTick[t]++;
+                }
+
+                Assert.AreEqual(1, sampled,
+                    $"Brain {brain} (stagger {stagger}) must sample exactly once per {Interval} ticks");
+            }
+
+            for (int t = 0; t < Interval; t++)
+            {
+                Assert.AreEqual(Brains / Interval, perTick[t],
+                    $"tick {t}: the room must sample evenly, not all on one tick");
             }
         }
 

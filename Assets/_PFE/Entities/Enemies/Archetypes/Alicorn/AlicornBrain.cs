@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
@@ -621,21 +622,21 @@ namespace PFE.Entities.Enemies.Archetypes
                                            out float shoutX, out float shoutY);
 
             FactionType faction = _controller.Faction;
-            EnemyController[] allies = FindObjectsByType<EnemyController>(FindObjectsSortMode.None);
-            for (int i = 0; i < allies.Length; i++)
+            IReadOnlyList<EnemyBrain> allies = LiveBrains();
+            for (int i = 0; i < allies.Count; i++)
             {
-                EnemyController ally = allies[i];
-                if (ally == null || ally.Brain == null) continue;
+                EnemyBrain ally = allies[i];
+                if (ally == null || ally.Controller == null) continue;
 
                 if (!AlicornPackRules.AlarmEligible(
-                        isSelf: ally.Brain == this,
-                        sameFaction: ally.Faction == faction,
-                        isAlive: ally.IsAlive))
+                        isSelf: ally == this,
+                        sameFaction: ally.Controller.Faction == faction,
+                        isAlive: ally.Controller.IsAlive))
                 {
                     continue;
                 }
 
-                ally.Brain.Alarma(shoutX, shoutY);
+                ally.Alarma(shoutX, shoutY);
             }
         }
 
@@ -697,22 +698,22 @@ namespace PFE.Entities.Enemies.Archetypes
                 : (Vector2)target.transform.position * TileQueryConstants.UnitToPixel;
 
             FactionType faction = _controller.Faction;
-            EnemyController[] allies = FindObjectsByType<EnemyController>(FindObjectsSortMode.None);
-            for (int i = 0; i < allies.Length; i++)
+            IReadOnlyList<EnemyBrain> allies = LiveBrains();
+            for (int i = 0; i < allies.Count; i++)
             {
-                EnemyController ally = allies[i];
-                if (ally == null || ally.Brain == null) continue;
+                EnemyBrain ally = allies[i];
+                if (ally == null || ally.Controller == null) continue;
 
                 if (!AlicornPackRules.CanReceiveTelepathy(
-                        isSelf: ally.Brain == this,
-                        sameFaction: ally.Faction == faction,
-                        isAlive: ally.IsAlive,
-                        alreadyHasTarget: ally.Brain.Blackboard.TargetUnit != null))
+                        isSelf: ally == this,
+                        sameFaction: ally.Controller.Faction == faction,
+                        isAlive: ally.Controller.IsAlive,
+                        alreadyHasTarget: ally.Blackboard.TargetUnit != null))
                 {
                     continue;
                 }
 
-                ally.Brain.ShareTarget(target, aim);
+                ally.ShareTarget(target, aim);
             }
         }
 
