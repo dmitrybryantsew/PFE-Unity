@@ -95,6 +95,12 @@ namespace PFE.Net
         internal NetworkManager _manager;
         private PfeReplicationRouter _router;
         internal PfeFishNetWire _wire;
+        /// <summary>
+        /// The simulated WAN, or <c>null</c> when the run asked for none. Kept beside the transport
+        /// rather than replacing it: the transport owns the counters, the decode and the channel
+        /// routing, and the injector is only a stand-in network in front of them.
+        /// </summary>
+        internal PfeFaultInjectingWire _wireFault;
         internal PfeRemoteCommandSink _sink;
         internal PfeReplicationWorldApplier _applier;
         internal PfeInteractSink _interactSink;
@@ -391,6 +397,14 @@ namespace PFE.Net
             }
         }
 
+        /// <summary>
+        /// The wire the replication loops talk to: the transport itself, or the simulated WAN in front
+        /// of it. One expression, so a new loop cannot be constructed against the transport directly
+        /// and silently bypass the fault the run asked for.
+        /// </summary>
+        private ISimReplicationWire Wire =>
+            _wireFault != null ? (ISimReplicationWire)_wireFault : _wire;
+
         private void Update()
         {
             // With no config this is a dormant watcher, not a session. In a built player with no
@@ -400,6 +414,12 @@ namespace PFE.Net
                 PollMenuLaunch();
                 return;
             }
+
+            // Deliver what the simulated network owes. This is also what advances the clock the
+            // queue is measured against, so it runs before the tick that produces new envelopes:
+            // flushing afterwards would hold every packet for one extra frame, which at 60 Hz is a
+            // 16 ms latency nobody asked for.
+            if (_wireFault != null) _wireFault.Flush(Time.unscaledTime);
 
             if (!_initialized)
             {
@@ -498,6 +518,15 @@ namespace PFE.Net
             _projector = projector;
             _router = new PfeReplicationRouter();
             _wire = new PfeFishNetWire(_manager, _config.IsHost, _router);
+            // Simulated WAN, opt-in per run. Built from the process command line rather than from
+            // PfeNetConfig because it is a property of the RUN, not of the session: the same build
+            // serves a LAN check and a 120 ms / 1% loss check, and the flag must not have to travel
+            // through every config constructor to get here.
+            //
+            // `Create` returns null when no fault is requested, so an ordinary run installs nothing
+            // and pays nothing per packet. That is the whole reason it is a factory and not a
+            // constructor call with three zeroes.
+            _wireFault = PfeFaultInjectingWire.Create(_wire, System.Environment.GetCommandLineArgs());
             _sink = new PfeRemoteCommandSink();
             _applier = new PfeReplicationWorldApplier();
             // Slice 3: the client-side display spawner for the transient set the projector already
@@ -529,7 +558,7 @@ namespace PFE.Net
                 // `this` is both the room-transition sink and the loot sink (host-authoritative
                 // pickup/drop with independent per-player inventories).
                 _interactSink = new PfeInteractSink(FindRoomByHash, LookupBodyBySlot);
-                _host = new SimReplicationHost(sessionId, projector, _wire, _config.ChunkSize,
+                _host = new SimReplicationHost(sessionId, projector, Wire, _config.ChunkSize,
                     _config.CommandWindow, _sink, this, _interactSink, this);
                 // WAN MTU hygiene: always send players and changed NPCs immediately while staggering
                 // unchanged idle NPCs every 6 snapshots (well below PfeUnitMirror's 30-snapshot window).
@@ -560,7 +589,7 @@ namespace PFE.Net
                 _clientNonce = _config.ClientNonce != 0UL
                     ? _config.ClientNonce
                     : (ulong)System.Diagnostics.Process.GetCurrentProcess().Id + 1UL;
-                _client = new SimReplicationClient(_clientNonce, _wire);
+                _client = new SimReplicationClient(_clientNonce, Wire);
 
                 // Wire client-side loot pickup/drop & host-driven world expansion hooks.
                 WorldItemPickup.OnReplicatedPickupRequested = HandleClientReplicatedPickupRequested;
@@ -1521,7 +1550,7 @@ namespace PFE.Net
             _clientNonce = unchecked(_clientNonce + 1UL);
             if (_clientNonce == 0UL) _clientNonce = 1UL;
 
-            _client = new SimReplicationClient(_clientNonce, _wire);
+            _client = new SimReplicationClient(_clientNonce, Wire);
             _joinSent = false;
         }
 

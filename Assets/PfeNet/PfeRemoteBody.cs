@@ -205,6 +205,22 @@ namespace PFE.Net
         /// where the host's snapshot says.</summary>
         public RoomInstance Room => _simulated && _motor != null ? _motor.CurrentRoom : null;
 
+        /// <summary>
+        /// Where this machine draws the peer, in Unity WORLD units — the same space the scenario CSV's
+        /// <c>posX</c>/<c>posY</c> columns already use for the local player.
+        ///
+        /// <para>The space is not a detail. Game pixel space is 100 px to the unit, so a value
+        /// published in pixels beside a CSV column in units differs by two orders of magnitude, and
+        /// an assertion written against the wrong one passes on a threshold a hundred times too
+        /// small. Publishing in the CSV's space means the two numbers a movement assertion compares
+        /// are directly comparable.</para>
+        ///
+        /// <para>Zero when there is no root: a body with nothing to draw has no position, and the
+        /// caller must treat that as absent (<c>HasPeer</c>) rather than as "the peer is at the
+        /// origin" — which would read as a four-hundred-pixel jump on the first snapshot.</para>
+        /// </summary>
+        public Vector3 WorldPosition => _root == null ? Vector3.zero : _root.position;
+
         public int AppliedCommands { get; private set; }
         public int AppliedStates { get; private set; }
         public int SkippedStaleCommands { get; private set; }

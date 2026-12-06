@@ -125,6 +125,27 @@ namespace PFE.Entities.Player
         /// </summary>
         public bool ControlActive => ScriptControlEnabled && !ModalInputBlocked;
 
+        /// <summary>
+        /// Whether the world is frozen by an interface, published for the same reason
+        /// <see cref="ControlActive"/> is: it is the <b>other</b> gate that zeroes the move vector
+        /// (<c>LocalPlayerInputSampler.SampleFrame</c> ANDs it with the control lock), and a caller
+        /// that can only see one of the two cannot tell "the player may not move" from "the player
+        /// may move but the world is stopped".
+        /// </summary>
+        public bool WorldPaused => IsWorldPaused;
+
+        /// <summary>
+        /// True once the fixed-step simulation owns this body — i.e. after
+        /// <see cref="AttachSimulation"/>. Before that there is no motor store to write into and no
+        /// drive registered, so a body that receives input still cannot walk.
+        ///
+        /// <para><b>Why this is public.</b> The map spawns the player into the room ~11 s after boot
+        /// (<c>map.spawnPlayer</c>), and every walk measured before that point reads as "input never
+        /// arrived" when the truth is "there is no body to move yet". A harness needs to be able to
+        /// ask which of the two it is looking at.</para>
+        /// </summary>
+        public bool SimulationAttached => SimDriven;
+
         // Dependencies (injected via VContainer)
         [LocalOnly(Note = "Wiring reference; injected input service, never replicated")]
         private InputReader _input;

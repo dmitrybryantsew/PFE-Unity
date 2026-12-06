@@ -168,6 +168,61 @@ namespace PFE.Tests.Editor.Common
         }
 
         /// <summary>
+        /// The body of a Python function, matched by INDENTATION from its <c>def</c> line.
+        ///
+        /// <para><b>Why not <see cref="MethodBody"/>.</b> That one brace-matches, and Python has no
+        /// braces: it would run from the <c>def</c> to the next <c>{</c> anywhere later in the file -
+        /// a dict literal in a different function - and then balance to some arbitrary <c>}</c>. The
+        /// result is a slice that looks like a body and contains the wrong code, which is worse than
+        /// no slice at all: an assertion satisfied by a neighbouring function's text passes and says
+        /// nothing. Python's own structure is the indentation, so the extractor uses it.</para>
+        ///
+        /// <para>Blank lines are kept (they carry no meaning and dropping them would make an offset
+        /// comparison against the original impossible); the block ends at the first non-blank line
+        /// indented no deeper than the <c>def</c>.</para>
+        /// </summary>
+        internal static string PythonBody(string source, string defLine)
+        {
+            int at = source.IndexOf(defLine, StringComparison.Ordinal);
+            Assert.IsTrue(at >= 0,
+                $"Lint target not found: {defLine}. A rename must update the lint that asserts on it " +
+                "rather than quietly drop the method from coverage.");
+
+            int lineStart = source.LastIndexOf('\n', at) + 1;
+            int indent = 0;
+            while (lineStart + indent < source.Length && source[lineStart + indent] == ' ') indent++;
+
+            int lineEnd = source.IndexOf('\n', at);
+            if (lineEnd < 0) return string.Empty;
+
+            var sb = new System.Text.StringBuilder();
+            int cursor = lineEnd + 1;
+            while (cursor < source.Length)
+            {
+                int next = source.IndexOf('\n', cursor);
+                if (next < 0) next = source.Length;
+
+                string line = source.Substring(cursor, next - cursor);
+                if (line.Trim().Length == 0)
+                {
+                    sb.Append(line).Append('\n');
+                    cursor = next + 1;
+                    continue;
+                }
+
+                int lineIndent = 0;
+                while (lineIndent < line.Length && line[lineIndent] == ' ') lineIndent++;
+                if (lineIndent <= indent) break;
+
+                sb.Append(line).Append('\n');
+                cursor = next + 1;
+            }
+
+            Assert.IsTrue(sb.Length > 0, "Empty Python body after " + defLine);
+            return sb.ToString();
+        }
+
+        /// <summary>
         /// Replace every <b>comment</b> with spaces, but keep string and char literals <b>verbatim</b> —
         /// the mirror of <see cref="StripCommentsAndStrings"/>, for the lints that need to read the
         /// literals rather than merely prove they are gone.

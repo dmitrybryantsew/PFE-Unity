@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using FishNet.Connection;
 using FishNet.Managing;
 using FishNet.Managing.Object;
@@ -126,8 +127,12 @@ namespace PFE.Net
 
             // Summary rows + three world-contract rows + three projection rows + two transition
             // rows + one projectile row + one row per live body. A fixed box would clip the last
-            // body exactly when there are several peers.
-            _height = 286f + 54f + 54f + 60f + 36f + 18f + 36f + 18f + 54f + _session._bodies.Count * 18f;
+            // body exactly when there are several peers. The simulated-WAN row only exists when a
+            // fault was requested, so it gets its own 18 px rather than making every run's panel a
+            // line taller than its content.
+            _height = 286f + 54f + 54f + 60f + 36f + 18f + 36f + 18f + 54f
+                + (_session._wireFault != null ? 18f : 0f)
+                + _session._bodies.Count * 18f;
             _lines.Add("<b>PFE replication</b>  ·  protocol v" +
                 SimReplicationProtocolRules.CurrentProtocolVersion);
             _lines.Add(_session._config.IsHost
@@ -203,6 +208,20 @@ namespace PFE.Net
             if (_session._wire != null)
                 _lines.Add("wire sent=" + _session._wire.SentCount + "  undelivered=" + _session._wire.UndeliveredCount +
                     "  last=" + (_session._wire.LastUndeliveredKind ?? "-"));
+
+            // Present only when a fault was requested. `sent` above counts what reached the transport,
+            // so with a simulated WAN the two rows are read together: `sent` is what the network
+            // accepted and `dropped` is what it never carried. `queued` is the one number that says
+            // the flush is actually pumping — a queue that only grows is a session that looks idle
+            // and a fault that never happened.
+            if (_session._wireFault != null)
+            {
+                _lines.Add("wireFault lag=" + _session._wireFault.LagMs.ToString("0", CultureInfo.InvariantCulture) +
+                    " jitter=" + _session._wireFault.JitterMs.ToString("0", CultureInfo.InvariantCulture) +
+                    " loss=" + _session._wireFault.LossPct.ToString("0.#", CultureInfo.InvariantCulture) +
+                    " dropped=" + _session._wireFault.DroppedCount +
+                    " queued=" + _session._wireFault.QueuedCount);
+            }
 
             if (_session._config.IsHost && _session._host != null)
             {
@@ -341,6 +360,14 @@ namespace PFE.Net
                     // means the mirror never ran, and `(no unit)` means there is no record to read —
                     // a VIEW body has none, and printing its absent 0 as a facing was a lie.
                     " samples=" + body.StateSamples +
+                    // Where this machine DRAWS the peer, in Unity world units - the same space the
+                    // scenario CSV's posX/posY columns use for the local player, so a movement
+                    // assertion can compare them without a conversion nobody would remember to do.
+                    // Until this token existed the panel could say a body was built, driven and
+                    // animating while saying nothing about whether it was in the right PLACE, and
+                    // "the peer's body never moves here" was unanswerable from every artifact.
+                    " peerX=" + body.WorldPosition.x.ToString("F2", CultureInfo.InvariantCulture) +
+                    " peerY=" + body.WorldPosition.y.ToString("F2", CultureInfo.InvariantCulture) +
                     " face=" + body.RootFacing + "/" + body.RecordFacing +
                     (body.HasUnit ? "" : "(no unit)") +
                     (body.WeaponView != null

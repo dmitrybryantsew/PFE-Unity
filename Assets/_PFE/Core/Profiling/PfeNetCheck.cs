@@ -8,12 +8,12 @@
 //
 // So this file does the two things a harness needs and nothing else:
 //
-//   1. ARM AT PROCESS START. -pfe-net-forensics <tag> calls NetForensics.Enable() from
+//   1. ARM AT PROCESS START. -pfe-forensics <tag> calls NetForensics.Enable() from
 //      AfterSceneLoad, which runs BEFORE SampleScene loads and therefore before the session's first
 //      snapshot, room delta or unit record. NetForensics.Enable() also calls Reset(), so this single
 //      call is the whole of "start from a clean slate, before anything interesting happens".
 //
-//   2. DUMP ON A FRAME BUDGET. -pfe-net-forensics-frames N writes the report N frames later, plus one
+//   2. DUMP ON A FRAME BUDGET. -pfe-forensics-frames N writes the report N frames later, plus one
 //      last dump at OnDestroy. No button, no human, and the file lands in a directory the caller names
 //      so host and client dumps cannot collide.
 //
@@ -26,12 +26,20 @@
 //
 // WHY IT DOES NOT DEPEND ON PfeScenarioTest
 // The phase machine lives in PfeScenarioTest because that class already owns injection, the watchdog
-// and the CSV. This class must keep working when no scenario ran at all (`-pfe-net-forensics` alone is
-// a legitimate diagnostic), so it owns its own clock, its own quit and its own output directory.
+// and the CSV. This class must keep working when no scenario ran at all (`-pfe-forensics` alone is a
+// legitimate diagnostic), so it owns its own clock, its own quit and its own output directory.
+//
+// WHY THE FLAGS ARE NOT -pfe-net-*
+// PfeNetCommandLine claims that whole prefix: it returns false for any -pfe-net-* argument it does not
+// recognise, and Bootstrap() then disables the network session entirely. Naming these flags
+// -pfe-net-forensics therefore made every harness run refuse to start, with the only evidence a
+// "[PfeNet] invalid -pfe-net-* arguments" line in the player log. The parser's strictness is worth
+// keeping - it is what catches a mistyped -pfe-net-adress - so the harness keeps out of its namespace
+// instead. -pfe-forensics* for this recorder, -pfe-scenario-* for the phase machine.
 //
 //   PFE_Unity.exe -batchmode -logFile <abs> -pfe-autostart \
 //     -pfe-net-host | -pfe-net-client -pfe-net-address 127.0.0.1 -pfe-net-port 7770 \
-//     -pfe-net-forensics host -pfe-net-forensics-frames 900 -pfe-net-forensics-dir <abs>
+//     -pfe-forensics host -pfe-forensics-frames 900 -pfe-forensics-dir <abs>
 //
 // tools/netcheck/Run-NetCheck.ps1 writes exactly that line for both sides and runs the checker.
 
@@ -51,10 +59,12 @@ namespace PFE.Core.Profiling
     {
         // ── Command line ─────────────────────────────────────────────────────────────
 
-        const string EnableArg = "-pfe-net-forensics";
-        const string FramesArg = "-pfe-net-forensics-frames";
-        const string DirArg = "-pfe-net-forensics-dir";
-        const string QuitArg = "-pfe-net-forensics-quit";
+        // NOT -pfe-net-*: see the header. That prefix belongs to PfeNetCommandLine, which rejects
+        // anything in it that it does not recognise and disables the session.
+        const string EnableArg = "-pfe-forensics";
+        const string FramesArg = "-pfe-forensics-frames";
+        const string DirArg = "-pfe-forensics-dir";
+        const string QuitArg = "-pfe-forensics-quit";
 
         const int DefaultFrames = 900;
         const int MaxFrames = 200000;
@@ -356,6 +366,13 @@ namespace PFE.Core.Profiling
             var text = new StringBuilder(1024);
             text.AppendLine("# PFE netcheck status — written by PfeNetCheck. key = value, no prose.");
             text.AppendLine("schema = 1");
+            // The PHASE NUMBERING this player writes, which is not the artifact schema above. Bumped
+            // when the suite phases were inserted before `hold`: 14 and 15 used to mean hold and done
+            // and now mean move and fire, so an older player's CSV is not misread as a newer one's.
+            // A checker cannot tell "phase 15" from "phase 15" - only the writer can say which
+            // numbering it used, and guessing produced a confident "the run ended in the fire phase"
+            // about a run that finished perfectly.
+            text.AppendLine("phase_schema = 2");
             text.AppendLine("tag = " + _tag);
             text.AppendLine("reason = " + reason);
             text.AppendLine("role = " + RoleName(NetForensics.Role));
@@ -388,16 +405,61 @@ namespace PFE.Core.Profiling
             {
                 string row = rows[i];
                 if (string.IsNullOrEmpty(row)) continue;
+
+                string clean = StripTags(row);
+
+                // The reason rows use `name: text`, not `name=value`, because they are prose: "the
+                // door was refused because the room is unknown" is not a number, and flattening it
+                // into key=value would throw the sentence away. Republished as `reason.<name>` so a
+                // red verdict can say WHY it is red without a human opening two sidecars - the
+                // checker's triage footer has nothing else to go on.
+                AppendReason(text, clean);
+
                 if (row.IndexOf('=') < 0) continue;
 
                 // Row 1 and 2 are the title and the role line; everything from row 4 on is key=value
                 // readbacks. Skipping by shape rather than by index is deliberate: the session has
                 // added rows before, and a harness pinned to an index breaks on a row nobody meant to
                 // break it.
-                AppendRowKeys(text, StripTags(row), seen);
+                AppendRowKeys(text, clean, seen);
             }
 
             return text.ToString();
+        }
+
+        /// <summary>
+        /// The prose reasons the session publishes, in the order a reader wants them: what broke, why
+        /// the body did not mount, why the room move was refused, why the worlds disagree, and why an
+        /// interaction was turned away. All five are printed unconditionally by the panel, with
+        /// <c>none</c> as the healthy value, which is what makes them readable here at all.
+        /// </summary>
+        static readonly string[] ReasonRowNames =
+        {
+            "error", "bodyError", "transitionError", "worldReason", "interactRefusal",
+        };
+
+        /// <summary>
+        /// One row → <c>reason.&lt;name&gt; = &lt;text&gt;</c> when the row is one of the prose reasons.
+        ///
+        /// <para>The match is anchored to a word boundary because <c>bodyError: …</c> contains
+        /// <c>error: …</c>: a plain substring search publishes every body failure under <c>error</c>
+        /// as well, and the triage footer then prints the same sentence twice under two names.</para>
+        /// </summary>
+        static void AppendReason(StringBuilder text, string row)
+        {
+            foreach (string name in ReasonRowNames)
+            {
+                string head = name + ": ";
+                int at = row.IndexOf(head, System.StringComparison.Ordinal);
+                if (at < 0) continue;
+                if (at > 0 && row[at - 1] != ' ' && row[at - 1] != '|') continue;
+
+                string value = row.Substring(at + head.Length).Trim();
+                if (value.Length == 0) continue;
+
+                text.AppendLine("reason." + name + " = " + value);
+                return;
+            }
         }
 
         /// <summary>

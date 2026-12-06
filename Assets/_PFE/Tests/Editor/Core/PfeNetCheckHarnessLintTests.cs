@@ -1,3 +1,4 @@
+﻿using System.Collections.Generic;
 using System.IO;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
@@ -228,12 +229,468 @@ namespace PFE.Tests.Editor.Core
                 "A throw unwinds past the CSV writer in Finish() and leaves no artifact at all.");
 
             // Which phases exist and what number each carries is a contract with netcheck.py, which
-            // reads the CSV's last phase column and names the step. The numbers are pinned rather than
-            // range-checked because they are the only thing distinguishing a netcheck CSV from a move
-            // CSV, and a collision would make the two unattributable.
-            Assert.That(scenario, Does.Contain("const int PhaseNetWait = 10;"));
-            Assert.That(scenario, Does.Contain("const int PhaseNetDone = 15;"));
-            Assert.That(scenario, Does.Contain("const int PhaseNetFailed = 16;"));
+            // reads the CSV's last phase column and names the step.
+            //
+            // These were three pinned literals, and pinning is the wrong shape for this check: the
+            // numbers move whenever a phase is inserted before `hold` (the suite steps did exactly
+            // that), so a pin fails on a CORRECT renumber while proving nothing that
+            // Checker_AgreesWithTheScenarioOnPhaseNumbers does not already prove - it compares these
+            // same constants against netcheck.py's. What is left for this lint is the property a
+            // renumber can actually break: two phases sharing a number, which would make "the run
+            // finished" and "the run stalled in step N" the same row.
+            int wait = PhaseValue(scenario, "PhaseNetWait");
+            int done = PhaseValue(scenario, "PhaseNetDone");
+            int failed = PhaseValue(scenario, "PhaseNetFailed");
+
+            Assert.That(wait, Is.GreaterThan(2),
+                "The net phases must start above the move scenario's 0-2, or a netcheck CSV and a " +
+                "move CSV cannot be told apart by their phase column.");
+            Assert.That(done, Is.Not.EqualTo(failed),
+                "A done phase and a failed phase cannot share a number: the checker reads 'the run " +
+                "finished' and 'the run stopped' from that one column.");
+
+            var numbers = new List<int>();
+            foreach (Match m in Regex.Matches(scenario, @"const int (PhaseNet[A-Za-z]+) = (\d+);"))
+            {
+                numbers.Add(int.Parse(m.Groups[2].Value,
+                    System.Globalization.CultureInfo.InvariantCulture));
+            }
+            Assert.That(numbers.Count, Is.GreaterThanOrEqualTo(6),
+                "Expected the net phase block to declare at least six phases (wait, baseline, room, " +
+                "enemies, hold, done). Found " + numbers.Count + " - the regex or the block changed.");
+            Assert.That(new HashSet<int>(numbers).Count, Is.EqualTo(numbers.Count),
+                "Two net phases share a number. The phase column is the only thing that says where a " +
+                "run stopped, so a collision makes a stalled run indistinguishable from a finished one.");
+        }
+
+        [Test]
+        public void Suite_RejectsAnUnknownStepInsteadOfIgnoringIt()
+        {
+            string scenario = Read(ScenarioRel);
+            string parse = SourceLint.MethodBody(scenario, "void ParseNetSuite(string suite)");
+            string tick = SourceLint.MethodBody(scenario, "void NetCheckTick()");
+
+            // A typo in a suite string must not produce a run that quietly tested less than it was
+            // asked to. The parser records the error; the tick reports it.
+            Assert.That(parse, Does.Contain("_netSuiteError ="),
+                "An unrecognised suite step must be recorded, not skipped: a run that silently tests " +
+                "fewer steps than requested still reports a verdict, and the verdict is a lie.");
+            Assert.That(parse, Does.Contain("unknown suite step"),
+                "The recorded error must name the offending token, or the operator cannot tell which " +
+                "word in the list was wrong.");
+            Assert.That(tick, Does.Contain("_netSuiteError != null"),
+                "The suite error has to be raised on the first tick: ParseNetSuite runs during " +
+                "Configure, where Fail() would write a phase before the CSV is sized.");
+            Assert.That(tick, Does.Contain("Fail(\"suite\""),
+                "A bad suite string is a run-level failure, and it must carry its own step name so " +
+                "the artifact says 'suite' rather than blaming a phase the run never reached.");
+
+            // The accepted words live in NetStepTable now, not in the parser. Asserting on the table
+            // rather than on this method is deliberate: the parser no longer names a step at all, so
+            // a lint that looked for `"move"` here would pass on a parser that had quietly stopped
+            // accepting it - it would be pinning the shape of the old code, not the behaviour.
+            Assert.That(scenario, Does.Contain("new NetStepDef(\"move\","),
+                "`move` must be a row in NetStepTable.");
+            Assert.That(scenario, Does.Contain("new NetStepDef(\"fire\","),
+                "`fire` must be a row in NetStepTable.");
+        }
+
+        [Test]
+        public void Suite_AllIsDerivedFromTheStepTable()
+        {
+            string scenario = Read(ScenarioRel);
+            string parse = SourceLint.MethodBody(scenario, "void ParseNetSuite(string suite)");
+
+            // `all` must LOOP the table. Written as one AddStep per step it silently stops covering a
+            // step added later: `-Suite all` then runs fewer steps than it names, and the run still
+            // produces a verdict - a green that cannot fail.
+            //
+            // Pinned by expression, not by identifier: `AddStep(NetStep` is a prefix of BOTH the loop
+            // body and a literal call, so a substring check on it would be satisfied by the very
+            // mutant it is meant to catch.
+            Assert.That(parse, Does.Contain("AddStep(NetStepTable[s].Id)"),
+                "`all` must expand by looping NetStepTable, so a step added to the table is covered " +
+                "without a second edit.");
+            Assert.That(parse, Does.Contain("NetStepTable.Length"),
+                "`all`'s expansion must be bounded by the table's length, not by a literal count.");
+
+            Assert.That(parse, Does.Not.Contain("AddStep(NetStepMove);"),
+                "`all` must not enumerate steps by hand: a hand-written expansion silently stops " +
+                "covering a step added later, and `-Suite all` then tests less than all.");
+            Assert.That(parse, Does.Not.Contain("AddStep(NetStepFire);"),
+                "`all` must not enumerate steps by hand (fire).");
+        }
+
+        [Test]
+        public void Suite_StepIdentityComesFromTheTable()
+        {
+            string scenario = Read(ScenarioRel);
+            string next = SourceLint.MethodBody(scenario, "void NextStep()");
+            string list = SourceLint.MethodBody(scenario, "string SuiteList()");
+
+            // Id -> phase and id -> name must both be table lookups. The previous shape was a ternary
+            // on `== NetStepMove`, which sends every OTHER id down the `fire` branch: a third step
+            // would have run in fire's phase and been reported under fire's name, and nothing in the
+            // artifacts would have said so.
+            Assert.That(next, Does.Not.Contain("== NetStepMove"),
+                "NextStep must look the phase up in NetStepTable, not choose between two steps: a " +
+                "two-way ternary routes every id but one into the same phase.");
+            Assert.That(next, Does.Contain("StepPhase("),
+                "NextStep must resolve the phase through StepPhase().");
+
+            Assert.That(list, Does.Not.Contain("== NetStepMove"),
+                "SuiteList must name steps from the table, not from a two-way ternary.");
+            Assert.That(list, Does.Contain("StepName("),
+                "SuiteList must resolve names through StepName().");
+        }
+
+        [Test]
+        public void Suite_VocabularyAgreesAcrossTheHarness()
+        {
+            // Three parsers accept the same words: the player (NetStepTable), the orchestrator
+            // ($stepWindows) and the checker (KNOWN_SUITE_STEPS). They are deliberately separate
+            // copies - a checker that imported the player's list would agree with a player that had
+            // forgotten a step - so the agreement has to be asserted rather than assumed.
+            //
+            // Both directions of drift are silent without this: a step the orchestrator does not know
+            // is rejected before launch (loud, at least), but a step the PLAYER knows and the CHECKER
+            // does not reports "not requested" and passes without testing anything.
+            string scenario = Read(ScenarioRel);
+            string ps1 = ReadTool("Run-NetCheck.ps1");
+            string py = ReadTool("netcheck.py");
+
+            List<string> player = PlayerSteps(scenario);
+            Assert.IsNotEmpty(player, "NetStepTable declared no steps; this comparison would be vacuous.");
+
+            CollectionAssert.AreEquivalent(player, OrchestratorSteps(ps1),
+                "Run-NetCheck.ps1 and PfeScenarioTest.NetStepTable must accept the same steps: a step " +
+                "the orchestrator does not know is rejected before launch, and a step the player does " +
+                "not know is accepted there and then ignored here.");
+
+            CollectionAssert.AreEquivalent(player, CheckerSteps(py),
+                "netcheck.py and PfeScenarioTest.NetStepTable must accept the same steps: a step the " +
+                "checker does not know reports 'not requested' and passes without testing anything.");
+        }
+
+        // ── The suite steps' evidence chain ───────────────────────────────────────────────────────
+        //
+        // Every lint below pins something a step needs in order to be MEASURABLE. Each of the bugs
+        // they guard was found in review rather than by a run, because none of them can be seen
+        // without two players on a socket - which is exactly the class this fixture exists for.
+
+        [Test]
+        public void Move_RecordsTheLocalPositionInTheNetcheckCsv()
+        {
+            string scenario = Read(ScenarioRel);
+            string tick = SourceLint.MethodBody(scenario, "void NetCheckTick()");
+
+            // A netcheck run never executes Tick(), which is where the legacy move scenario records
+            // posX/posY. So every netcheck CSV row carried posX=0.0000 - and move/peer-followed
+            // measures the walk from these two columns, so it was guaranteed to fail with "the walk
+            // itself never happened" while the walk was in fact happening.
+            Assert.That(tick, Does.Contain("_posX[_frame] = localPosition.x;"),
+                "NetCheckTick must record the local player's position: the move assertion measures the " +
+                "walk from posX/posY, and a netcheck run has no other writer for them.");
+            Assert.That(tick, Does.Contain("_posY[_frame] = localPosition.y;"),
+                "NetCheckTick must record the local Y as well.");
+        }
+
+        [Test]
+        public void Fire_DrivesAttackThroughAMouseButton()
+        {
+            string scenario = Read(ScenarioRel);
+            string inject = SourceLint.MethodBody(scenario, "void InjectAttack(bool pressed)");
+
+            // Attack is <Mouse>/leftButton in InputReader, not a key. Key.Enter is what Unity's
+            // unused default .inputactions template maps to Attack, and this game never reads that
+            // asset - so pressing Enter fired nothing and the step reported a replication fault.
+            Assert.That(scenario, Does.Not.Contain("FireKeys"),
+                "The fire step must not press a keyboard key: Attack is bound to <Mouse>/leftButton.");
+            Assert.That(scenario, Does.Not.Contain("Key.Enter"),
+                "Key.Enter is not Attack's binding in this game; pressing it proves nothing.");
+
+            Assert.That(inject, Does.Contain("WithButton(MouseButton.Left"),
+                "InjectAttack must set the left button on a MouseState.");
+            Assert.That(inject, Does.Contain("QueueStateEvent(mouse"),
+                "InjectAttack must queue the state at the DEVICE, or the action callbacks never run.");
+
+            string fire = SourceLint.MethodBody(scenario, "void AdvanceNetCheck(NetReadbacks rb)");
+            Assert.That(fire, Does.Contain("InjectAttack(true)"),
+                "The fire phase must actually press Attack.");
+        }
+
+        [Test]
+        public void Fire_EvidenceSurvivesTheDisconnect()
+        {
+            string scenario = Read(ScenarioRel);
+
+            // The host outlives the client; the client's departure destroys the peer body; the panel
+            // the sidecar is harvested from then has no row left to carry `shots=`. So the evidence
+            // has to live in the CSV series, which keeps the frames before the disconnect.
+            Assert.That(scenario, Does.Contain("peerShots,peerFire,peerProjectiles"),
+                "The netcheck CSV must carry the peer's fire evidence as columns: the sidecar's row is " +
+                "gone by the time the host dumps.");
+            Assert.That(scenario, Does.Contain("_netPeerShots[_frame] = rb.HasPeer ? rb.PeerShots : -1;"),
+                "The peer's shots must be recorded per frame, with -1 for 'no body row'.");
+            Assert.That(scenario, Does.Contain("_netPeerFire[_frame] = rb.HasPeer ? rb.PeerFire : -1;"),
+                "The peer's fire clips must be recorded per frame.");
+        }
+
+        [Test]
+        public void Fire_ReadsEvidenceThatCanOnlyComeFromThePeer()
+        {
+            string py = ReadTool("netcheck.py");
+            string fire = SourceLint.PythonBody(py, "def check_fire(self):");
+
+            // Pinned as CALLS, not as bare words: this method's own prose names both tokens it must
+            // not use, so a substring check on the identifier would be red on correct code.
+            Assert.That(fire, Does.Not.Contain("s(\"row.shots\")"),
+                "check_fire must not read the sidecar's shots row: the row is destroyed when the peer " +
+                "leaves, so the read is absent on every healthy host dump.");
+            Assert.That(fire, Does.Not.Contain("s(\"row.projCaptured\")"),
+                "projCaptured is the LOCAL projector's count - on the client it counts this machine's " +
+                "own projection, not rounds that arrived from the host.");
+
+            Assert.That(fire, Does.Contain("max_of(\"peerShots\")"),
+                "The host's evidence must come from the CSV series, where it survives the disconnect.");
+            Assert.That(fire, Does.Contain("r(\"counter.ProjectileAccepted\")"),
+                "The client's independent evidence must be ProjectileAccepted, which the remote " +
+                "projectile display bumps when a round off the wire is applied.");
+        }
+
+        [Test]
+        public void Orchestrator_DerivesTheBudgetsFromThePhaseList()
+        {
+            string ps1 = ReadTool("Run-NetCheck.ps1");
+
+            // A fixed default cannot fit every suite: the base chain needs 108 s and -Suite all needs
+            // 175, so 150 refused to start the very suite the steps exist for.
+            Assert.That(ps1, Does.Contain("[int]$ClientTotalSeconds = 0,"),
+                "-ClientTotalSeconds must default to 0 (derive), not to a number smaller than a suite.");
+            Assert.That(ps1, Does.Contain("[int]$HostTotalSeconds = 0,"),
+                "-HostTotalSeconds must default to 0 (derive).");
+            Assert.That(ps1, Does.Contain("if ($ClientTotalSeconds -le 0)"),
+                "0 must mean 'derive from the phase budget'.");
+            Assert.That(ps1, Does.Contain("$ClientTotalSeconds = $phaseBudget"),
+                "The derived client budget must be the phase budget, or the run ends mid-phase.");
+            Assert.That(ps1, Does.Contain("elseif ($ClientTotalSeconds -lt $phaseBudget)"),
+                "An EXPLICIT value that is too small must still be rejected: deriving must not " +
+                "silently discard a caller's deliberate budget.");
+        }
+
+        [Test]
+        public void Steps_WaitForThePeerBodyInsteadOfFailing()
+        {
+            string scenario = Read(ScenarioRel);
+            string advance = SourceLint.MethodBody(scenario, "void AdvanceNetCheck(NetReadbacks rb)");
+
+            // The peer's body is built by the enemy phase's last few frames, and the panel rebuilds at
+            // 4 Hz, so its absence on a step's first tick is timing, not fault. Failing there aborted
+            // the step at frame 0 with no evidence; waiting lets the phase timeout be the failure.
+            //
+            // Scoped to each `case` block, not to AdvanceNetCheck as a whole: the two step phases
+            // carry the SAME guard, so a body-wide `Does.Contain` is satisfied by whichever one still
+            // has it. A mutant that regressed only the move phase survived exactly that way.
+            string move = SourceLint.MethodBody(scenario, "case PhaseNetMove:");
+            string fire = SourceLint.MethodBody(scenario, "case PhaseNetFire:");
+
+            Assert.That(move, Does.Contain("if (!rb.HasPeer)"),
+                "The move step must break out of the tick until the peer's body appears.");
+            Assert.That(fire, Does.Contain("if (!rb.HasPeer)"),
+                "The fire step must break out of the tick until the peer's body appears.");
+
+            // ...and the wait must be BOUNDED by the phase's own budget. A bare `break` defers the
+            // failure to the run-level cap: the run then burns its whole budget and reports a cap
+            // that names neither the step nor the missing body, which is the least useful red verdict
+            // this harness can produce. `_netXSeconds + _netEnemySeconds` is the phase's own window
+            // plus the allowance the enemy phase is given to build the body.
+            //
+            // Extracted from inside each case, so the sibling phase's timeout cannot satisfy it, and
+            // scoped to the guard block itself, so a `Fail("move"` from the local-player check a few
+            // lines above cannot satisfy the step-name half either.
+            string moveGuard = SourceLint.MethodBody(move, "if (!rb.HasPeer)");
+            string fireGuard = SourceLint.MethodBody(fire, "if (!rb.HasPeer)");
+
+            Assert.That(moveGuard, Does.Contain("waited > _netMoveSeconds + _netEnemySeconds"),
+                "The move step's wait must time out on its own phase budget plus the enemy allowance, " +
+                "or a missing body is only ever reported by the run-level cap.");
+            Assert.That(moveGuard, Does.Contain("Fail(\"move\""),
+                "The move step's timeout must fail as `move`, so the report names the step that could " +
+                "not proceed instead of the run as a whole.");
+            Assert.That(fireGuard, Does.Contain("waited > _netFireSeconds + _netEnemySeconds"),
+                "The fire step's wait must time out on its own phase budget plus the enemy allowance.");
+            Assert.That(fireGuard, Does.Contain("Fail(\"fire\""),
+                "The fire step's timeout must fail as `fire`.");
+
+            Assert.That(advance, Does.Not.Contain("no body row carried peerX/peerY"),
+                "The move step must not fail on a missing body: that is timing, not a fault.");
+            Assert.That(advance, Does.Not.Contain("no body row to read"),
+                "The fire step must not fail on a missing body either.");
+        }
+
+        /// <summary>Step names from the player's table rows.</summary>
+        private static List<string> PlayerSteps(string scenario)        {
+            var names = new List<string>();
+            foreach (Match m in Regex.Matches(scenario, "new NetStepDef\\(\"([a-z]+)\","))
+                names.Add(m.Groups[1].Value);
+            return names;
+        }
+
+        /// <summary>Step names from the orchestrator's step-window table.</summary>
+        private static List<string> OrchestratorSteps(string ps1)
+        {
+            // Exactly one declaration, or the lint could be reading a copy quoted in a comment.
+            MatchCollection decls = Regex.Matches(ps1, "\\$stepWindows = \\[ordered\\]@\\{([^}]*)\\}");
+            Assert.AreEqual(1, decls.Count,
+                "Run-NetCheck.ps1 must declare $stepWindows exactly once: the lint compares the " +
+                "vocabulary, and it cannot tell a declaration from a comment quoting one.");
+
+            var names = new List<string>();
+            foreach (Match k in Regex.Matches(decls[0].Groups[1].Value, "([a-z]+)\\s*="))
+                names.Add(k.Groups[1].Value);
+            return names;
+        }
+
+        /// <summary>Step names from the checker's vocabulary tuple.</summary>
+        private static List<string> CheckerSteps(string py)
+        {
+            MatchCollection decls = Regex.Matches(py, "KNOWN_SUITE_STEPS = \\(([^)]*)\\)");
+            Assert.AreEqual(1, decls.Count,
+                "netcheck.py must declare KNOWN_SUITE_STEPS exactly once, for the same reason.");
+
+            var names = new List<string>();
+            foreach (Match q in Regex.Matches(decls[0].Groups[1].Value, "\"([a-z]+)\""))
+                names.Add(q.Groups[1].Value);
+            return names;
+        }
+
+        [Test]
+        public void Suite_StepsRunAfterEnemiesAndReachHoldThroughOneChain()
+        {
+            string scenario = Read(ScenarioRel);
+            string advance = SourceLint.MethodBody(scenario, "void AdvanceNetCheck(NetReadbacks rb)");
+
+            // The enemy phase must hand off to the step chain. If it jumps straight to Hold, the
+            // steps never run - and a run with -Suite move would report a clean verdict having
+            // tested nothing, which is the failure mode this whole harness exists to remove.
+            //
+            // Scoped to the ENEMY case, not to AdvanceNetCheck as a whole: the step phases call
+            // NextStep() themselves, so a body-wide "contains NextStep()" is satisfied by the very
+            // code that would still be there after the enemies hand-off had been deleted. The first
+            // version of this assertion was body-wide and its mutant survived for exactly that.
+            int enemiesCase = advance.IndexOf("case PhaseNetEnemies:", System.StringComparison.Ordinal);
+            int moveCase = advance.IndexOf("case PhaseNetMove:", System.StringComparison.Ordinal);
+            Assert.That(enemiesCase, Is.GreaterThanOrEqualTo(0), "case PhaseNetEnemies not found.");
+            Assert.That(moveCase, Is.GreaterThan(enemiesCase), "case PhaseNetMove must follow enemies.");
+            Assert.That(advance.Substring(enemiesCase, moveCase - enemiesCase), Does.Contain("NextStep();"),
+                "PhaseNetEnemies must advance through NextStep(), not jump to Hold: the steps are " +
+                "the only reason the suite exists.");
+
+            string next = SourceLint.MethodBody(scenario, "void NextStep()");
+            Assert.That(next, Does.Contain("_netStepIndex++"),
+                "NextStep must advance the index, or the same step runs forever.");
+            Assert.That(next, Does.Contain("_netSteps.Count"),
+                "NextStep must fall through to Hold when the list is exhausted, or a run with no " +
+                "suite never leaves the step chain.");
+            Assert.That(next, Does.Contain("PhaseNetHold"),
+                "The end of the chain is the hold phase, which is what lets the host wait for its peer.");
+
+            // Enter() is the single place the chain's phases are entered, so the step reset belongs
+            // there rather than in each case.
+            string enter = SourceLint.MethodBody(scenario, "void Enter(int phase)");
+            Assert.That(enter, Does.Contain("_netStepSampled = false;"),
+                "Enter must clear the step baseline flag: a second step would otherwise inherit the " +
+                "first step's baselines and 'the peer moved' would be measured from before the " +
+                "previous step had finished moving it.");
+        }
+
+        [Test]
+        public void Suite_StepsReleaseTheKeyboardOnExit()
+        {
+            string scenario = Read(ScenarioRel);
+            string enter = SourceLint.MethodBody(scenario, "void Enter(int phase)");
+
+            // The Input System device holds its state until it is changed, so a walk that is never
+            // released keeps walking through every later phase. That is not cosmetic: the hold phase
+            // would sample positions that are still moving, and the next run's baselines would be
+            // taken from a player mid-stride.
+            //
+            // Pinned as the whole guard, `)` included, because the exemption list is the part that
+            // keeps going stale: it used to exempt BOTH steps, which meant the walk stayed pressed
+            // through fire. Fire presses a mouse button now, so D held across it is not the fire
+            // step's input - it is the move step outliving itself, and the fire phase's evidence
+            // would then be read off a body that is still walking.
+            Assert.That(enter, Does.Contain("if (_netKeysHeld && phase != PhaseNetMove)"),
+                "Enter must release the keys on the way out of MOVE, so the walk cannot leak into the " +
+                "phases after it - fire included, which drives the mouse, not the keyboard.");
+            Assert.That(enter, Does.Contain("InjectKeys(NoKeys)"),
+                "The release is an empty keyboard state queued at the device - the only thing that " +
+                "reaches the action callbacks.");
+
+            // The mouse is a separate device and needs its own release. Left held, Attack stays down
+            // through the hold phase and the local player keeps firing rounds no assertion accounts
+            // for; on the client the extra rounds would be attributed to a step that had finished.
+            Assert.That(enter, Does.Contain("if (_netMouseHeld && phase != PhaseNetFire)"),
+                "Enter must release the mouse button on the way out of FIRE, for the same reason the " +
+                "keyboard is released on the way out of MOVE.");
+            Assert.That(enter, Does.Contain("InjectAttack(false)"),
+                "The mouse release is the button going up at the device, not a flag the harness " +
+                "keeps for itself.");
+        }
+
+        [Test]
+        public void PhaseSchema_IsPublishedByThePlayerAndRequiredByTheChecker()
+        {
+            string check = Read(CheckRel);
+            string checker = ReadTool("netcheck.py");
+
+            // The suite phases were inserted BEFORE `hold`, so 14/15 changed meaning. Only the writer
+            // can say which numbering it used; a checker that guessed reported "the run ended in the
+            // fire phase" about a run that finished perfectly.
+            Assert.That(check, Does.Contain("phase_schema"),
+                "PfeNetCheck must publish the phase numbering it writes, or a stale player's CSV is " +
+                "read with the new numbering's meanings.");
+            Assert.That(checker, Does.Contain("PHASE_SCHEMA"),
+                "netcheck.py must state the numbering it reads, so the two can be compared.");
+            Assert.That(checker, Does.Contain("phase_schema"),
+                "The checker must READ the published schema; defining PHASE_SCHEMA without comparing " +
+                "it to the player's is a constant nobody consults.");
+
+            string phases = SourceLint.PythonBody(checker, "def check_phases(self):");
+            Assert.That(phases, Does.Contain("phase_schema"),
+                "The schema comparison has to live in the assertion that reads the phase column, so " +
+                "it runs before any phase number is interpreted.");
+            Assert.That(phases.IndexOf("phase_schema", System.StringComparison.Ordinal),
+                        Is.LessThan(phases.IndexOf("last_phase", System.StringComparison.Ordinal)),
+                "The numbering must be verified BEFORE the last phase is read: checking it afterwards " +
+                "still lets a stale player's numbers decide the verdict first.");
+        }
+
+        [Test]
+        public void PeerPosition_IsReadOnlyFromABodyRow()
+        {
+            string scenario = Read(ScenarioRel);
+            string readbacks = SourceLint.MethodBody(scenario, "NetReadbacks ReadNetReadbacks()");
+            // Comments stripped, literals KEPT: the `peerX=` token this lint looks for is a string
+            // literal in the panel, so the strings-stripped reader would report it missing on a
+            // panel that publishes it.
+            string panel = ReadOverlay();
+
+            // `peerX`/`peerY` describe the peer's BODY. Read from any row, they would be absent - and
+            // an absent position read as the origin is a four-hundred-pixel "movement" on the first
+            // snapshot, which makes every move assertion pass for the wrong reason.
+            Assert.That(readbacks, Does.Contain("row.StartsWith(\"  slot \""),
+                "peerX/peerY must be scoped to the per-body row, which is the only row that carries " +
+                "a position.");
+            Assert.That(readbacks, Does.Contain("rb.HasPeer"),
+                "The readback must record whether a body row was seen at all: (0,0) is a real " +
+                "position and 'no body' is not.");
+
+            Assert.That(panel, Does.Contain("\" peerX=\""),
+                "The panel must publish the peer's position, or the readback has nothing to read.");
+            Assert.That(panel, Does.Contain("body.WorldPosition"),
+                "The position must come from the body, in world units - the same space the CSV's " +
+                "posX/posY use for the local player.");
         }
 
         [Test]
@@ -357,13 +814,114 @@ namespace PFE.Tests.Editor.Core
 
             Assert.That(script, Does.Contain("'-pfe-scenario', 'netcheck'"),
                 "Without the scenario hook there is no CSV, no phase verdict and no watchdog exit.");
-            Assert.That(script, Does.Contain("'-pfe-net-forensics'"),
+            Assert.That(script, Does.Contain("'-pfe-forensics'"),
                 "Without the arming hook the recorder is never enabled and every dump would be empty.");
+            AssertAbsent(script, "'-pfe-net-forensics'",
+                "The recorder's flags must not sit in the session's -pfe-net-* namespace: " +
+                "PfeNetCommandLine rejects anything it does not recognise and disables the session.");
             Assert.That(script, Does.Contain("WaitForExit"),
                 "A player left running holds the port for the next run and the harness loses its exit.");
             Assert.That(script, Does.Contain("$SkipStaleCheck"),
                 "Running against a build older than the source is the one failure mode that produces " +
                 "a confident green about code that no longer exists; it must be an explicit override.");
+        }
+
+        [Test]
+        public void HarnessFlags_StayOutOfTheSessionNamespace()
+        {
+            // PfeNetCommandLine claims the whole -pfe-net-* prefix: TryParse returns false for any
+            // argument in it that it does not recognise, and Bootstrap() then disables the session
+            // outright. Naming the recorder's flags -pfe-net-forensics therefore meant that EVERY
+            // harness run started no session at all; the phase machine then reported
+            // "connect: no session tick after 20.0s", which names the symptom and not the cause, and
+            // the actual reason was one "[PfeNet] invalid -pfe-net-* arguments" line in the player log.
+            //
+            // The allow-list is DERIVED from the parser rather than copied into this fixture, so
+            // adding a session switch cannot silently widen what the harness may squat on.
+            string parserPath = Path.Combine(Root, "Assets", "PfeNet", "Core", "PfeReplicationCodec.cs");
+            Assert.IsTrue(File.Exists(parserPath), "Lint target missing: " + parserPath);
+            string parser = SourceLint.StripCommentsKeepStrings(File.ReadAllText(parserPath));
+
+            var known = new HashSet<string>();
+            foreach (Match m in Regex.Matches(parser, "\"(-pfe-net-[a-z-]+)\""))
+            {
+                known.Add(m.Groups[1].Value);
+            }
+            Assert.That(known.Count, Is.GreaterThanOrEqualTo(5),
+                "No -pfe-net-* switches found in the parser: the extraction broke, and an empty " +
+                "allow-list would make every argument below fail for the wrong reason.");
+
+            string script = ReadTool("Run-NetCheck.ps1");
+            var passed = new List<string>();
+            foreach (Match m in Regex.Matches(script, "'(-pfe-net-[a-z-]+)'"))
+            {
+                passed.Add(m.Groups[1].Value);
+            }
+            Assert.That(passed.Count, Is.GreaterThan(0),
+                "The orchestrator passes no -pfe-net-* switch, so it starts no session to test.");
+
+            foreach (string arg in passed)
+            {
+                Assert.That(known, Does.Contain(arg),
+                    "The orchestrator passes " + arg + ", which PfeNetCommandLine does not recognise. " +
+                    "TryParse then returns false and Bootstrap() disables the session for the whole " +
+                    "run - so the harness tests nothing and reports it as a connect timeout.");
+            }
+
+            // Fixing the script is not enough on its own: a class that still DECLARES a flag in that
+            // namespace would read a name the orchestrator can never pass it.
+            AssertAbsent(Read(CheckRel), "\"-pfe-net-",
+                "A recorder flag in the session's namespace disables the session before it starts.");
+        }
+
+        [Test]
+        public void Checker_ReadsThePlayerLogsTheOrchestratorWrites()
+        {
+            // The one assertion that explains a session which never started lives in the player log,
+            // and it is a cross-language path contract: the orchestrator names the file, the checker
+            // guesses where it is. Both halves have to agree or the assertion reads an empty string
+            // and passes for the same reason a missing file would - which is how a run that tested
+            // nothing keeps reporting "no session tick" as if the client were merely slow.
+            string checker = ReadTool("netcheck.py");
+            Assert.That(checker, Does.Contain("os.path.join(os.path.dirname(side_root), name + \".log\")"),
+                "The checker must look beside the side directory, where Run-NetCheck.ps1 writes.");
+            Assert.That(checker, Does.Contain("(\"harness/session-not-refused\", self.check_logs, \"control/log-refused\")"),
+                "and the log assertion has to be registered, or it is dead code with a control id.");
+            Assert.That(checker, Does.Contain("if seen == 0:"),
+                "An absent log must fail the assertion: a check satisfied by an empty string cannot " +
+                "fail, and a control that cannot fail is not a control.");
+
+            string script = ReadTool("Run-NetCheck.ps1");
+            Assert.That(script, Does.Contain("Join-Path $RunDir 'host.log'"),
+                "The orchestrator must write the log where the checker looks for it.");
+            Assert.That(script, Does.Contain("Join-Path $RunDir 'client.log'"),
+                "Same for the client side.");
+        }
+
+        [Test]
+        public void RoomCommand_FailsOnItsOwnVerdict()
+        {
+            // TeleportToRoom has three failure replies, all starting "[player] " ("No player in
+            // scene.", "LandMap not available.", "No room at (x, y).") and exactly one success reply
+            // ("Teleported to room (x, y) at ..."). Waiting for a transition that cannot happen turned
+            // a one-line refusal into a 30-second timeout on BOTH sides, and the timeout's own message
+            // ("applied=1 (before 1)") described a counter rather than the reason nothing moved.
+            string advance = SourceLint.MethodBody(Read(ScenarioRel), "void AdvanceNetCheck(NetReadbacks rb)");
+
+            Assert.That(advance, Does.Contain("reply.IndexOf(\"Teleported to room\", System.StringComparison.Ordinal) < 0"),
+                "The request must be judged by the command's own reply, and only the success reply " +
+                "may continue the phase. Fully qualified: this file cannot import System (it writes " +
+                "Object for UnityEngine.Object).");
+            Assert.That(advance, Does.Contain("the room command did not teleport"),
+                "and a refusal must be a named failure that quotes the reply.");
+
+            int request = advance.IndexOf("ExecuteConsole($\"room {_netRoomX} {_netRoomY}\")",
+                System.StringComparison.Ordinal);
+            int verdict = advance.IndexOf("Teleported to room", System.StringComparison.Ordinal);
+            Assert.IsTrue(request >= 0 && verdict >= 0, "Both the request and its verdict must exist.");
+            Assert.Greater(verdict, request,
+                "The reply can only be judged after the command ran; a check placed before the call " +
+                "reads a previous phase's string.");
         }
 
         // ── The seam the first version of this harness got wrong ────────────────────────────────
@@ -1021,6 +1579,375 @@ namespace PFE.Tests.Editor.Core
         private static void AssertAbsent(string source, string needle, string why)
         {
             Assert.That(source, Does.Not.Contain(needle), why);
+        }
+
+        // ── Simulated WAN ───────────────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// A shipping file outside <c>Assets/_PFE</c>, with comments AND string literals stripped.
+        ///
+        /// <para>Both strippings matter here. Comments, because every one of these files explains the
+        /// unreliable-kind rule in prose and a lint that read the prose would be satisfied by a
+        /// comment describing code that no longer exists. Literals, because the assertion below is
+        /// that a <i>kind name</i> appears in a table, and a log string mentioning
+        /// <c>SimReplicationMessageKind.Snapshot</c> is not a table entry.</para>
+        /// </summary>
+        private static string ReadShipping(string relative)
+        {
+            string full = Path.Combine(Root, relative.Replace('/', Path.DirectorySeparatorChar));
+            Assert.IsTrue(File.Exists(full), "Lint target missing: " + full);
+            string stripped = SourceLint.StripCommentsAndStrings(File.ReadAllText(full));
+            Assert.That(stripped, Does.Not.Contain("///"),
+                "The stripper did not strip; a comment could satisfy every assertion below.");
+            return stripped;
+        }
+
+        /// <summary>The kind names a block of code mentions, sorted, so two tables compare as sets.</summary>
+        private static List<string> KindsNamedIn(string body)
+        {
+            var names = new List<string>();
+            foreach (Match m in Regex.Matches(body, "SimReplicationMessageKind\\.([A-Za-z]+)"))
+            {
+                string name = m.Groups[1].Value;
+                if (!names.Contains(name)) names.Add(name);
+            }
+            names.Sort(System.StringComparer.Ordinal);
+            return names;
+        }
+
+        [Test]
+        public void Wire_FaultInjectionDropsOnlyTheLossTolerantKinds()
+        {
+            string transport = ReadShipping("Assets/PfeNet/PfeFishNetWire.cs");
+            string rules = ReadShipping("Assets/PfeNet/Core/PfeReplicationDeliveryRules.cs");
+            string injector = ReadShipping("Assets/PfeNet/Core/PfeFaultInjectingWire.cs");
+
+            // The set is stated TWICE, and that is deliberate. The transport's table is private and
+            // lives in an assembly that only compiles when FISHNET is defined; the injector is plain
+            // C# in PFE.Net.Core so it can be unit-tested without a transport. Importing one from the
+            // other would either drag FishNet into the offline wall or force a public API onto the
+            // adapter for a test's benefit - so the two are compared instead, the same arrangement the
+            // three netcheck step vocabularies use.
+            string transportTable = SourceLint.MethodBody(transport,
+                "private static bool RidesUnreliable(SimReplicationMessageKind kind)");
+            string rulesTable = SourceLint.MethodBody(rules,
+                "public static bool RidesUnreliable(SimReplicationMessageKind kind)");
+
+            List<string> transportKinds = KindsNamedIn(transportTable);
+            List<string> ruleKinds = KindsNamedIn(rulesTable);
+
+            Assert.That(transportKinds, Is.Not.Empty,
+                "The transport's unreliable table names no kind at all; the extractor broke, and an " +
+                "empty set would agree with any other empty set below.");
+            CollectionAssert.AreEqual(transportKinds, ruleKinds,
+                "The fault injector and the transport disagree about which kinds may be lost. A kind " +
+                "the transport sends reliably but the injector drops is a session that dies for a " +
+                "reason the verdict blames on the game.");
+
+            // ...and the injector must READ the table rather than keep its own copy. Without this,
+            // the two lists could agree today and drift the first time one of them is edited.
+            string send = SourceLint.MethodBody(injector,
+                "public void Send(SimReplicationEnvelope envelope)");
+            Assert.That(send, Does.Contain("PfeReplicationDeliveryRules.RidesUnreliable(envelope.Kind)"),
+                "The drop decision must come from the shared rules table, not from a condition " +
+                "inlined in Send.");
+            CollectionAssert.IsEmpty(KindsNamedIn(send),
+                "Send names a message kind directly, so it carries a second copy of the unreliable " +
+                "set - the copy that will not be edited when the first one is.");
+        }
+
+        // ── Review recording ───────────────────────────────────────────────────────────────────
+
+        [Test]
+        public void Record_CapturesInsideTheWindowAndPublishesWhatItCaptured()
+        {
+            string scenario = Read(ScenarioRel);
+            string ps1 = ReadTool("Run-NetCheck.ps1");
+
+            string loop = SourceLint.MethodBody(scenario, "IEnumerator RecordLoop()");
+
+            // The API contract, not a style preference: CaptureScreenshotIntoRenderTexture fills the
+            // target at the end of the frame it was called in. Called from Update, the read either
+            // returns the previous frame or a target the GPU is still writing - a torn image that
+            // looks like a rendering bug in the game.
+            Assert.That(loop, Does.Contain("WaitForEndOfFrame"),
+                "The recorder must capture after the frame has finished rendering, which is what " +
+                "WaitForEndOfFrame is for.");
+
+            // The window. Recording the connect phase spends the frame budget on a loading screen;
+            // recording the teardown ends the clip on a black window.
+            Assert.That(loop, Does.Contain("_netPhase < PhaseNetBaseline"),
+                "The clip must not start before the first snapshot arrived.");
+            Assert.That(loop, Does.Contain("_netPhase >= PhaseNetDone"),
+                "The clip must stop at the verdict, not run into the teardown.");
+
+            // The stride is derived from the requested rate, so "10 fps" means the same thing on a
+            // machine running at 30 as on one running at 200.
+            Assert.That(loop, Does.Contain("_frame % _recordStride"),
+                "The capture cadence must be a stride over frames, not every frame.");
+
+            string capture = SourceLint.MethodBody(scenario, "void CaptureRecordFrame()");
+            Assert.That(capture, Does.Contain("ScreenCapture.CaptureScreenshotIntoRenderTexture(_recordRt)"),
+                "The capture must go through the URP-safe render-target path; Camera.Render is not " +
+                "supported under SRP and CaptureScreenshot reads the back buffer.");
+            Assert.That(capture, Does.Not.Contain("EncodeToPNG"),
+                "The capture must not read the target back in the same frame it was filled; the " +
+                "write belongs to the next iteration, which is why it is a separate method.");
+
+            string write = SourceLint.MethodBody(scenario, "void WriteRecordFrame()");
+            Assert.That(write, Does.Contain("EncodeToPNG"),
+                "The deferred step is what actually writes the PNG.");
+            Assert.That(write, Does.Contain("_recordManifest.Add"),
+                "Every written frame must also be recorded in the manifest, or the stitched video " +
+                "cannot be aligned with the CSV row that explains what is on screen.");
+
+            // Release is not optional: a RenderTexture left alive holds GPU memory until the process
+            // dies, and the run directory of a repeated harness is exactly where that accumulates.
+            string finish = SourceLint.MethodBody(scenario, "void Finish()");
+            Assert.That(finish, Does.Contain("_recordRt.Release()"),
+                "Finish must release the recording target.");
+            Assert.That(finish, Does.Contain("WriteRecordManifest()"),
+                "Finish must write the manifest, or the last frames are written but unlisted.");
+
+            // The summary is the only place "no video" can be told apart from "no video asked for".
+            string net = SourceLint.MethodBody(scenario, "void AppendNetCheckSection(List<string> lines)");
+            Assert.That(net, Does.Contain("record_frames = "),
+                "The summary must publish how many frames were recorded, as a greppable key rather " +
+                "than aligned prose - the one line in that section a tool is meant to read.");
+
+            // ── orchestrator ──
+            // BOTH headless flags mean "do not render", and only one of them is named that way.
+            // -nographics is the obvious one; -batchmode is documented as "do not display anything"
+            // and was MEASURED on this build to write uniformly black frames even with the graphics
+            // device initialised (2/2 captures, mean=0.00 std=0.00, versus 4/4 non-blank windowed).
+            //
+            // So the assertion is the BRANCH, not the absence of the flags: both must be added inside
+            // `if (-not $Record)` and neither may reappear in the recording branch. Pinning the pair
+            // as a forbidden substring was the previous shape and it forbade the only correct place
+            // to put them - a lint that has to be deleted to fix a bug is not a guard.
+            string headless = SourceLint.MethodBody(ps1, "if (-not $Record)");
+            Assert.That(headless, Does.Contain("'-batchmode'"),
+                "A non-recording run must stay in -batchmode; it is what keeps it cheap.");
+            Assert.That(headless, Does.Contain("'-nographics'"),
+                "A non-recording run must stay headless.");
+
+            // The recording branch, taken as text: from the recorder's own flag to the start of the
+            // shared argument list. If either headless flag is reintroduced anywhere in it, the run
+            // renders nothing and every captured frame is black.
+            int recFlag = ps1.IndexOf("'-pfe-scenario-record-fps'");
+            int sharedArgs = ps1.IndexOf("'-pfe-autostart'");
+            Assert.That(recFlag, Is.GreaterThan(0), "The recorder's frame-rate flag must be passed.");
+            Assert.That(sharedArgs, Is.GreaterThan(recFlag), "The shared argument list must follow it.");
+            string recordBranch = ps1.Substring(recFlag, sharedArgs - recFlag);
+            Assert.That(recordBranch, Does.Not.Contain("-batchmode"),
+                "A recording run must not be launched with -batchmode: it writes black frames.");
+            Assert.That(recordBranch, Does.Not.Contain("-nographics"),
+                "A recording run must not be launched with -nographics: it renders nothing.");
+            Assert.That(ps1, Does.Contain("'-pfe-scenario-record-fps', \"$RecordFps\""),
+                "The frame rate must actually reach the player. A -Record that passes no rate leaves " +
+                "the recorder switched off, and the run then reports a video that was never captured.");
+            Assert.That(ps1, Does.Contain("'-screen-width'"),
+                "The window size must be pinned: two sides rendering at different sizes give hstack " +
+                "nothing to stack, and the encoder fails at the end of a run that already passed.");
+            Assert.That(ps1, Does.Contain("Join-ReviewVideo"),
+                "The orchestrator must stitch the two series, or the frames are an artifact nobody " +
+                "can watch.");
+            Assert.That(ps1, Does.Contain("hstack=inputs=2"),
+                "Side by side is the whole point: two separate videos cannot show a desync.");
+        }
+
+        // ── The input gate ─────────────────────────────────────────────────────────────────────
+
+        [Test]
+        public void Steps_DismissThePopupThatBlocksInputInsteadOfWaitingItOut()
+        {
+            string scenario = Read(ScenarioRel);
+            string input = Read("Core/Input/InputReader.cs");
+            string move = SourceLint.MethodBody(scenario, "case PhaseNetMove:");
+
+            // The important-message popup sets ModalInputBlocked while it is up, ControlActive folds
+            // that in, and LocalPlayerInputSampler zeroes the move vector when ControlActive is false.
+            // So a headless walk cannot start until something presses a key - the popup's own
+            // dismissal rule (ImpMessView.AnyPressThisFrame: any key, or any mouse button).
+            Assert.That(scenario, Does.Contain("const Key DismissKey = Key.F7"),
+                "The nudge must use F7: F1-F6 and F8-F10 are debug overlays, F11 is fullscreen, and " +
+                "the rest of the keyboard is bound by InputReader.");
+            Assert.That(input, Does.Not.Contain("/f7"),
+                "F7 must stay unbound in InputReader, or the nudge would also trigger a game action.");
+            Assert.That(scenario, Does.Contain("_holdKeysWithNudge = new Key[_holdKeys.Length + 1]"),
+                "The nudge state must be built ONCE from the held keys: the move phase measures " +
+                "timing, so it cannot allocate per frame.");
+
+            // Scoped to the move phase. The fire phase presses a MOUSE button, which the popup also
+            // accepts, so it needs no nudge - and a body-wide assertion would be satisfied by
+            // whichever phase happened to carry it.
+            Assert.That(move, Does.Contain("InjectKeys(_holdKeysWithNudge)"),
+                "The move phase must be able to press the dismissal key.");
+            Assert.That(move, Does.Contain("!_player.ControlActive"),
+                "The nudge must be gated on the player NOT being in control. Sent unconditionally it " +
+                "would fire F7 into every healthy run, and a key that is pressed for no reason is a " +
+                "second variable in the one phase that measures movement.");
+            Assert.That(move, Does.Contain("(_frame & 1) == 0"),
+                "It must ALTERNATE. The popup dismisses on a press EDGE, so a key held down is one " +
+                "edge and then silence - a popup that appears later would never be dismissed.");
+
+            // The readback, so a blocked run says which gate it was rather than "nothing moved".
+            // It lives in BuildSummary, not AppendNetCheckSection: the gate is a property of the
+            // player, not of the netcheck phases, and it is printed for every scenario mode.
+            string summary = SourceLint.MethodBody(scenario, "string BuildSummary()");
+            Assert.That(summary, Does.Contain("input gate"),
+                "The summary must publish the gate state: a walk that happened with the gate shut " +
+                "and a walk that never happened produce the same numbers.");
+            Assert.That(scenario, Does.Contain("ScriptControl={_player.ScriptControlEnabled}"),
+                "The gate line must name both operands: a closed gate is a cutscene or the popup, " +
+                "and only one of them can be dismissed with a key.");
+        }
+
+        // ── Review frames and the motor slot ────────────────────────────────────────────────────
+
+        [Test]
+        public void Record_FramesAreStoredTheRightWayUp()
+        {
+            string scenario = Read(ScenarioRel);
+            string write = SourceLint.MethodBody(scenario, "void WriteRecordFrame()");
+            string finish = SourceLint.MethodBody(scenario, "void Finish()");
+
+            // CaptureScreenshotIntoRenderTexture hands back the frame bottom-row-first, and
+            // ReadPixels copies it out without turning it over. So the capture has to be flipped
+            // before it is encoded - measured 2026-12-06 against the same build's file path: the RT
+            // frame carried the HUD along the top and the dialogue bar along the bottom, and a
+            // FLIP_TOP_BOTTOM of it matched the file capture pixel for pixel.
+            Assert.That(write, Does.Contain("new Vector2(1f, -1f), new Vector2(0f, 1f)"),
+                "The capture must be blitted with a negative Y scale, or every recorded frame is " +
+                "upside down.");
+            Assert.That(write, Does.Contain("RenderTexture.active = _recordFlipRt"),
+                "The read must come from the flipped target.");
+            Assert.That(write, Does.Not.Contain("RenderTexture.active = _recordRt"),
+                "Reading the raw capture is the bug itself: bottom-row-first pixels written as a PNG.");
+            Assert.That(finish, Does.Contain("_recordFlipRt.Release()"),
+                "The flip target is a RenderTexture too; leaving it alive holds GPU memory until exit.");
+        }
+
+        [Test]
+        public void MotorSlot_IsSeededFromTheFallbackWhenItIsAcquired()
+        {
+            string motor = Read("Systems/Physics/TilePhysicsController.cs");
+            string ensure = SourceLint.MethodBody(motor, "void EnsureMotorSlot(MotorWorld store)");
+
+            // Everything written before the simulation attaches goes into `_localMotor`, because
+            // MotorStore is null until AttachSimulation sets simLoop. MapBridge.SpawnPlayer is
+            // exactly that order - SetPixelPosition(spawn), then AttachSimulation - so an empty slot
+            // discarded the spawn and the player started at (0,0): the room's corner, in the wall.
+            Assert.That(ensure, Does.Contain("store.Acquire()"),
+                "The slot must still be acquired here.");
+            Assert.That(ensure, Does.Contain("store.Access(_motorHandle)"),
+                "Acquiring without reaching the record would leave nothing to seed.");
+            Assert.That(ensure, Does.Contain("seeded = _localMotor"),
+                "The acquired slot must be seeded from the pre-attach copy: Acquire returns a CLEARED " +
+                "record, and the position the motor was last told lives in _localMotor.");
+            Assert.That(ensure, Does.Contain("if (!_motorHandle.IsValid)"),
+                "Seeding belongs to the acquire. Run unconditionally it would overwrite live sim " +
+                "state on every access, because MotorData calls this on each read.");
+        }
+
+        // ── The step's precondition, the raw axis, and the client's fire evidence ────────────────
+
+        [Test]
+        public void Steps_DoNotTimeAWalkAgainstABodyThatCannotWalkYet()
+        {
+            string scenario = Read(ScenarioRel);
+            string player = Read("Entities/Player/PlayerController.cs");
+            string move = SourceLint.MethodBody(scenario, "case PhaseNetMove:");
+            string enter = SourceLint.MethodBody(scenario, "void Enter(int phase)");
+
+            // `map.spawnPlayer` runs ~11 s after boot; the move phase starts ~1 s after it. Measured
+            // 2026-12-06: both sides sat at exactly posX=8.4000 for ~600 frames and then moved the
+            // instant the spawn landed, and the walk that DID happen in the last 2 s was reported as
+            // "the walk itself never happened". A step cannot time a body that does not exist.
+            Assert.That(player, Does.Contain("public bool SimulationAttached => SimDriven;"),
+                "The player must be able to say whether the sim owns it: before AttachSimulation " +
+                "there is no motor store and no drive, so input cannot move the body at all.");
+            Assert.That(move, Does.Contain("_player.SimulationAttached"),
+                "The move phase must wait for a simulated body before sampling its baselines.");
+            Assert.That(move, Does.Contain("_netPhaseStartTime = UnityEngine.Time.unscaledTime"),
+                "The phase clock must be RE-ARMED when the body appears: the walk's budget starts " +
+                "then, not at boot, or 10 s of 'not spawned yet' is charged to 'input broken'.");
+            Assert.That(move, Does.Contain("_netStepArmed = true"),
+                "The wait must latch: re-checking every tick without a latch would re-arm the clock " +
+                "on every frame and the phase could never time out.");
+            Assert.That(enter, Does.Contain("_netStepArmed = false"),
+                "Every phase must clear the latch, so each step waits on its own preconditions.");
+        }
+
+        [Test]
+        public void Fire_TheClientCountsAStreamRoundAsWellAsAClip()
+        {
+            string scenario = Read(ScenarioRel);
+            string fire = SourceLint.MethodBody(scenario, "case PhaseNetFire:");
+
+            // Measured 2026-12-06 on a healthy wire: the client's `peerFire` was 0 for the whole run
+            // while 701 projectile views were spawned from the host's stream and
+            // counter.ProjectileAccepted reached 1338. The fire CLIP is an animation event on a
+            // display body; gating the step on it alone made the client's fire step unsatisfiable.
+            Assert.That(fire,
+                Does.Contain("rb.PeerFire > _netPeerFire0 || rb.PeerProjectiles > _netPeerProjectiles0"),
+                "The client's evidence must be the clip OR a round displayed from the stream. Pin " +
+                "the expression, not the identifiers: two separate comparisons would satisfy an " +
+                "assertion that never ORed them.");
+            Assert.That(fire, Does.Contain("rb.PeerShots > _netPeerShots0"),
+                "The host's evidence is still the rounds its simulated peer body fired.");
+        }
+
+        [Test]
+        public void NetRows_CarryTheRawAxisAndBothGatesThatCanZeroIt()
+        {
+            string scenario = Read(ScenarioRel);
+            string player = Read("Entities/Player/PlayerController.cs");
+            string tick = SourceLint.MethodBody(scenario, "void NetCheckTick()");
+            string csv = SourceLint.MethodBody(scenario, "string BuildCsv()");
+
+            // A netcheck run never executes Tick(), which is where inputX used to be filled. Every
+            // netcheck row of every run therefore carried inputX=0.000, and the only conclusion
+            // available from it - "the key never arrived" - was the one conclusion the column could
+            // not support.
+            Assert.That(tick, Does.Contain("_inputX[_frame] = live.x"),
+                "The netcheck tick must record the RAW move axis, or no run can say whether the key " +
+                "reached the action.");
+            Assert.That(tick, Does.Contain("_netControl[_frame] = _player.ControlActive ? 1 : 0"),
+                "The control lock must be recorded per frame: it is one of the two gates that zero " +
+                "the axis, and the summary's gate line is only the state at the END of the run.");
+            Assert.That(tick, Does.Contain("_netPaused[_frame] = _player.WorldPaused ? 1 : 0"),
+                "The interface pause gate must be recorded too. It zeroes the axis without touching " +
+                "ControlActive, so a world held frozen by the PipBuck reads as 'in control'.");
+            Assert.That(player, Does.Contain("public bool WorldPaused => IsWorldPaused;"),
+                "The player must publish the pause gate: it is private, and the harness cannot ask " +
+                "a question the property does not answer.");
+            Assert.That(csv, Does.Contain("\"control,paused,\""),
+                "The two gate columns must be in the header.");
+            Assert.That(csv, Does.Contain("_netControl[i]"),
+                "And written per row, not only declared.");
+            Assert.That(csv, Does.Contain("_netPaused[i]"),
+                "And written per row, not only declared.");
+        }
+
+        [Test]
+        public void ProjectileReadback_CountsStreamViewsNotTheLocalProjector()
+        {
+            string scenario = Read(ScenarioRel);
+            string readbacks = SourceLint.MethodBody(scenario, "NetReadbacks ReadNetReadbacks()");
+
+            // `projCaptured` is the LOCAL projector: on a client it counts what this machine
+            // projected, so it reads 0 while remote rounds are arriving fine. The projectile-view
+            // row is the opposite number - views built FOR stream projectiles.
+            Assert.That(readbacks, Does.Contain("row.StartsWith(\"projView \", System.StringComparison.Ordinal)"),
+                "The readback must be scoped to the projectile-view row: `spawned=` is also published " +
+                "by the door-drop list, and a last-wins scan would read that one.");
+            Assert.That(readbacks, Does.Contain("Pick(row, \"spawned\", rb.PeerProjectiles)"),
+                "PeerProjectiles must come from the view row's `spawned`.");
+            // Pinned as a CALL, not as the identifier: the comment above names `projCaptured` to
+            // explain why it was dropped, and a bare Does.Not.Contain would forbid its own prose.
+            Assert.That(readbacks, Does.Not.Contain("Pick(row, \"projCaptured\""),
+                "The local projector's counter must not feed the peer-round readback.");
         }
 
         // ── Positive control ────────────────────────────────────────────────────────────────────
