@@ -103,6 +103,23 @@ namespace PFE.ModAPI
         /// <summary>The room canvas height in tiles. 0 means the host default. See <see cref="Width"/>.</summary>
         public int Height;
 
+        /// <summary>
+        /// Keep this room off the land's minimap — AS3 <c>Location.noMap</c> (<c>Land.as:402</c>).
+        ///
+        /// <para><b>What it is for.</b> The minimap is keyed on <c>x</c>/<c>y</c> only, so two rooms that
+        /// share a cell's coordinates draw over each other and the winner is whichever the dictionary
+        /// yielded last. Any land that stacks rooms on one <c>(x, y)</c> — an authored cell's interior, or a
+        /// banded district's upper bands — must flag the ones that are not the street view. A provider that
+        /// never sets it keeps every room on the map, which is the correct answer for a flat land.</para>
+        ///
+        /// <para><b>It does <i>not</i> mean "already finished".</b> In <c>RoomSetup</c> the same flag also
+        /// skips finalisation, because AS3 builds a cell's interior itself and never runs <c>setDoor()</c> on
+        /// it. That skip cannot bite a provider: a procedural land is assembled by
+        /// <c>ProceduralLandBuilder.ApplyBuildResult</c>, which bypasses <c>WorldBuilder.BuildLand</c> and so
+        /// never reaches <c>RoomSetup.FinalizeAllRooms</c> at all.</para>
+        /// </summary>
+        public bool NoMap;
+
         public List<ProceduralObjectSpawn> Objects = new List<ProceduralObjectSpawn>();
         public bool HasPlayerSpawn;
         public Vector2Int As3PlayerSpawn;

@@ -128,7 +128,8 @@ namespace PFE.Mods.RandomRooms.Unity
                 return "trap";
             }
 
-            if (objectId.StartsWith("door") || objectId == "stdoor" ||
+            if (objectId.StartsWith("door") || objectId == "stdoor" || objectId == "basedoor" ||
+                objectId == "grate" || objectId == "hgrate" || objectId == "septum" ||
                 objectId.StartsWith("hatch") || objectId.StartsWith("window"))
             {
                 return "door";

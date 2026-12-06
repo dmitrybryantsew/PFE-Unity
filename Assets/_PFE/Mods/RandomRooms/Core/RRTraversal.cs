@@ -51,10 +51,12 @@ namespace PFE.Mods.RandomRooms.Core
 
             foreach (var window in plan.windows)
             {
-                int wi = window.y * W + window.x;
-                if (wi >= 0 && wi < TotalCells) flags[wi] |= FlagSolid;
-                int wiUp = (window.y - 1) * W + window.x;
-                if (wiUp >= 0 && wiUp < TotalCells) flags[wiUp] |= FlagSolid;
+                int wh = RRScene.WindowHeight(window.id);
+                for (int dy = 0; dy < wh; dy++)
+                {
+                    int wi = (window.y - dy) * W + window.x;
+                    if (wi >= 0 && wi < TotalCells) flags[wi] |= FlagSolid;
+                }
             }
 
             bool[] clear = new bool[TotalCells];

@@ -65,8 +65,8 @@ namespace PFE.Mods.RandomRooms.Core
                         bias = 0.65,
                         light = "light4",
                         hatches = new[] { "hatch1", "hatch1", "hatch2" },
-                        windows = new[] { "window1" },
-                        windowMax = 1
+                        windows = new[] { "window1", "grate" },
+                        windowMax = 2
                     };
                 case "stable":
                     return new SceneProfile
@@ -95,8 +95,8 @@ namespace PFE.Mods.RandomRooms.Core
                         bias = 0.22,
                         light = "light1",
                         hatches = new[] { "hatch1", "hatch1", "hatch2" },
-                        windows = new[] { "window1" },
-                        windowMax = 1
+                        windows = new[] { "grate", "grate", "window1" },
+                        windowMax = 2
                     };
                 case "mane":
                     return new SceneProfile
@@ -110,7 +110,7 @@ namespace PFE.Mods.RandomRooms.Core
                         bias = 0.55,
                         light = "light3",
                         hatches = new[] { "hatch1", "hatch2" },
-                        windows = new[] { "window1", "window1", "window2" },
+                        windows = new[] { "window1", "window1", "window2", "septum" },
                         windowMax = 5
                     };
                 default:
@@ -188,22 +188,47 @@ namespace PFE.Mods.RandomRooms.Core
             return a[(int)(random() * a.Length)];
         }
 
-        public static string Door(string id, string a, string b, Func<double> random)
+        public static int DoorHeight(string id)
+        {
+            return (id == "stdoor" || id == "door3" || id == "basedoor" || id == "door4") ? 3 : 2;
+        }
+
+        public static int WindowHeight(string id)
+        {
+            return (id == "grate" || id == "septum") ? 3 : 2;
+        }
+
+        public static string Door(string id, string a, string b, Func<double> random, int salt = 0)
         {
             if (a == "street" || b == "street" || a == "roof" || b == "roof") return "door1";
+            int bucket = (int)(((uint)(salt * 2654435761u)) % 10u);
             if (id == "stable")
             {
-                return (a == "service" || b == "service") ? "door1b" :
-                    ((a == "control" || b == "control") ? "door2" : "stdoor");
+                if (a == "service" || b == "service") return "door1b";
+                if (a == "control" || b == "control")
+                {
+                    return bucket < 4 ? "door2" : (bucket < 8 ? "door2a" : "basedoor");
+                }
+                return "stdoor";
             }
             if (id == "sewer")
             {
-                return (a == "control" || b == "control") ? "door3" : "door1";
+                if (a == "control" || b == "control") return bucket < 7 ? "door3" : "basedoor";
+                return "door1";
             }
             if (id == "plant")
             {
-                return (a == "control" || b == "control") ? "door2" :
-                    (((a == "workshop" || b == "workshop") && random() < 0.2) ? "door3" : "door1");
+                if (a == "control" || b == "control")
+                {
+                    return bucket < 4 ? "door2" : (bucket < 8 ? "door2a" : "basedoor");
+                }
+                if (a == "workshop" || b == "workshop")
+                {
+                    double roll = random();
+                    if (roll < 0.14) return "door3";
+                    if (roll < 0.22) return "basedoor";
+                }
+                return "door1";
             }
             if (id == "mane")
             {

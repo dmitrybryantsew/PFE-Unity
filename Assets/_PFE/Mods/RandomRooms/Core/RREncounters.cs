@@ -53,7 +53,7 @@ namespace PFE.Mods.RandomRooms.Core
 
             foreach (var d in p.doors)
             {
-                int doorH = d.id == "stdoor" || d.id == "door3" ? 2 : 1;
+                int doorH = RRScene.DoorHeight(d.id) - 1;
                 for (int y = d.y - doorH; y <= d.y; y++)
                 {
                     int idx = y * W + d.x;
@@ -118,6 +118,15 @@ namespace PFE.Mods.RandomRooms.Core
                             queue[tail++] = next;
                         }
                     }
+                }
+
+                // On large compound canvases many rooms connected by open ladders/archways merge
+                // into one sector with thousands of nodes. Keep the exact authored limit for
+                // normal-sized sectors (<= 250 nodes), and scale proportionally above that; local
+                // density is still bounded by the 7-tile radius check and per-zone z.limit.
+                if (sector.nodes > 250)
+                {
+                    sector.limit = limit * (sector.nodes / 250.0);
                 }
             }
         }
@@ -220,7 +229,7 @@ namespace PFE.Mods.RandomRooms.Core
                 return false;
             }
 
-            if (sectors[sector].pressure + cost > limit + 0.0001)
+            if (sectors[sector].pressure + cost > sectors[sector].limit + 0.0001)
             {
                 rejected++;
                 return false;

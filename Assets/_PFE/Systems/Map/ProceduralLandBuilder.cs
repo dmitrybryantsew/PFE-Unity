@@ -61,33 +61,47 @@ namespace PFE.Systems.Map
                     RoomInstance room = CreateRoomInstance(template, bp.Position, roomGenerator, resolvedFormDb, bp.DifficultyOffset);
                     if (room == null) continue;
 
+                    // Before AddRoom, because AddRoom is what makes the room reachable by coordinate and a
+                    // banded land's upper bands are reachable the moment they are registered. See
+                    // ProceduralRoomBlueprint.NoMap.
+                    room.noMap = bp.NoMap;
+
                     landMap.AddRoom(room, bp.Position);
                     templateMap[bp.Position] = template;
                     builtRooms[bp.Position] = room;
                 }
             }
 
-            // Link symmetric doors between adjacent grid cells
-            for (int x = result.BoundsMin.x; x < result.BoundsMax.x; x++)
+            // Link symmetric doors between adjacent grid cells.
+            //
+            // The z loop is the outer one and there is deliberately no z *link* inside it: the host's 22
+            // door slots are anchored to a room's own walls, so two rooms on different bands of one cell
+            // would be carved through the floor and ceiling — geometry the lattice cannot express and AS3
+            // never carved. A band change is a prop the player interacts with (`comein` + `zstep`), not an
+            // edge they walk through, which is why the loop only ever tests `(x±1, y, z)` and `(x, y±1, z)`.
+            for (int z = result.BoundsMin.z; z < result.BoundsMax.z; z++)
             {
-                for (int y = result.BoundsMin.y; y < result.BoundsMax.y; y++)
+                for (int x = result.BoundsMin.x; x < result.BoundsMax.x; x++)
                 {
-                    var pos = new Vector3Int(x, y, 0);
-                    if (!builtRooms.TryGetValue(pos, out RoomInstance currentRoom)) continue;
-                    if (!templateMap.TryGetValue(pos, out RoomTemplate currentTemplate)) continue;
-
-                    var rightPos = new Vector3Int(x + 1, y, 0);
-                    if (builtRooms.TryGetValue(rightPos, out RoomInstance rightRoom) &&
-                        templateMap.TryGetValue(rightPos, out RoomTemplate rightTemplate))
+                    for (int y = result.BoundsMin.y; y < result.BoundsMax.y; y++)
                     {
-                        LinkRooms(currentRoom, rightRoom, currentTemplate, rightTemplate, vertical: false);
-                    }
+                        var pos = new Vector3Int(x, y, z);
+                        if (!builtRooms.TryGetValue(pos, out RoomInstance currentRoom)) continue;
+                        if (!templateMap.TryGetValue(pos, out RoomTemplate currentTemplate)) continue;
 
-                    var downPos = new Vector3Int(x, y + 1, 0);
-                    if (builtRooms.TryGetValue(downPos, out RoomInstance downRoom) &&
-                        templateMap.TryGetValue(downPos, out RoomTemplate downTemplate))
-                    {
-                        LinkRooms(currentRoom, downRoom, currentTemplate, downTemplate, vertical: true);
+                        var rightPos = new Vector3Int(x + 1, y, z);
+                        if (builtRooms.TryGetValue(rightPos, out RoomInstance rightRoom) &&
+                            templateMap.TryGetValue(rightPos, out RoomTemplate rightTemplate))
+                        {
+                            LinkRooms(currentRoom, rightRoom, currentTemplate, rightTemplate, vertical: false);
+                        }
+
+                        var downPos = new Vector3Int(x, y + 1, z);
+                        if (builtRooms.TryGetValue(downPos, out RoomInstance downRoom) &&
+                            templateMap.TryGetValue(downPos, out RoomTemplate downTemplate))
+                        {
+                            LinkRooms(currentRoom, downRoom, currentTemplate, downTemplate, vertical: true);
+                        }
                     }
                 }
             }
@@ -148,6 +162,8 @@ namespace PFE.Systems.Map
                 RoomTemplate template = ToRoomTemplate(bp, lookLand, objectDefinitions);
                 RoomInstance room = CreateRoomInstance(template, bp.Position, roomGenerator, resolvedFormDb, bp.DifficultyOffset);
                 if (room == null) continue;
+
+                room.noMap = bp.NoMap;
 
                 landMap.AddRoom(room, bp.Position);
                 templateMap[bp.Position] = template;
@@ -234,7 +250,11 @@ namespace PFE.Systems.Map
             var template = ScriptableObject.CreateInstance<RoomTemplate>();
             string roomName = !string.IsNullOrEmpty(bp.RoomId)
                 ? bp.RoomId
-                : $"mod_{bp.Archetype}_{bp.Position.x}_{bp.Position.y}";
+                // `z` belongs in the fallback. A banded provider stacks several rooms on one (x, y), and
+                // omitting z makes every band of a cell resolve to the same id — duplicate `room.id`, one
+                // RoomKey for four rooms. A provider that sets RoomId hides this; one that does not would
+                // have had its upper bands silently overwrite the lower ones.
+                : $"mod_{bp.Archetype}_{bp.Position.x}_{bp.Position.y}_{bp.Position.z}";
             template.id = roomName;
             template.name = roomName;
             template.type = !string.IsNullOrEmpty(bp.Archetype) ? bp.Archetype : "pass";

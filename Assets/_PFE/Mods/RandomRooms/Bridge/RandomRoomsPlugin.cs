@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using PFE.ModAPI;
+using PFE.Mods.RandomRooms.Core.RR3D;
 
 [assembly: PfeModPlugin(typeof(PFE.Mods.RandomRooms.Unity.RandomRoomsPlugin))]
 
@@ -160,6 +161,89 @@ namespace PFE.Mods.RandomRooms.Unity
                     DefaultValue = RandomRoomsLandProvider.DefaultProfileHeight.ToString(),
                     MinValue = RandomRoomsLandProvider.MinRoomHeight,
                     MaxValue = RandomRoomsLandProvider.MaxRoomHeight
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RR3DLandProvider.SettingCanvas,
+                    DisplayName = "District canvas",
+                    Description = "Tile canvas of each cell in the banded district ('rr_3d'). Every cell " +
+                                  "of one district must share a canvas, because the host's 22 door slots " +
+                                  "sit at absolute tile positions and two neighbours only line up when " +
+                                  "their walls coincide. Compact 96x48 is the measured baseline; " +
+                                  "Building 144x72 and Mega 180x84 cost roughly quadratically more.",
+                    Type = ModSettingType.Choice,
+                    DefaultValue = RR3DCatalog.DefaultSize,
+                    Options = new[] { "Compact", "Building", "Mega" }
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RR3DLandProvider.SettingDistrictWidth,
+                    DisplayName = "District width (cells)",
+                    Description = "How many cells wide the banded district is. Keep this at 1 for now: " +
+                                  "the perimeter pass carves each boundary slot's approach but does not " +
+                                  "yet build the vertical spine that makes every gallery reachable, so a " +
+                                  "multi-cell district can leave a cell the player cannot leave.",
+                    Type = ModSettingType.Int,
+                    DefaultValue = RR3DLandProvider.DefaultDistrictWidth.ToString(),
+                    MinValue = 1,
+                    MaxValue = RR3DLandProvider.MaxDistrictSide
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RR3DLandProvider.SettingDistrictHeight,
+                    DisplayName = "District height (cells)",
+                    Description = "How many cells tall the banded district is. See District width — the " +
+                                  "same caveat applies.",
+                    Type = ModSettingType.Int,
+                    DefaultValue = RR3DLandProvider.DefaultDistrictHeight.ToString(),
+                    MinValue = 1,
+                    MaxValue = RR3DLandProvider.MaxDistrictSide
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RR3DLandProvider.SettingDepth,
+                    DisplayName = "District bands (0 = rolled)",
+                    Description = "How many z bands each cell stacks on one (x, y). 0 lets the seed decide " +
+                                  "(2, 3 or 4). One depth is drawn per district and shared by every cell: " +
+                                  "bands are addressed by z, so two cells with different depths would " +
+                                  "leave z=3 absent in one of them and a zstep door there would be refused.",
+                    Type = ModSettingType.Int,
+                    DefaultValue = "0",
+                    MinValue = 0,
+                    MaxValue = 5
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RR3DLandProvider.SettingAbove,
+                    DisplayName = "District floors above (-1 = rolled)",
+                    Description = "Floors above the ground datum in each cell. -1 lets the vertical " +
+                                  "resolver roll one per seed. 0 is a real instruction, not 'unset': it " +
+                                  "builds the underground stack (no street, no roof, no fire escape).",
+                    Type = ModSettingType.Int,
+                    DefaultValue = "-1",
+                    MinValue = -1,
+                    MaxValue = 8
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RR3DLandProvider.SettingBelow,
+                    DisplayName = "District basements (-1 = rolled)",
+                    Description = "Basements below the ground datum in each cell. -1 lets the vertical " +
+                                  "resolver roll one per seed.",
+                    Type = ModSettingType.Int,
+                    DefaultValue = "-1",
+                    MinValue = -1,
+                    MaxValue = 4
+                },
+                new ModSettingDescriptor
+                {
+                    Key = RR3DLandProvider.SettingArchetype,
+                    DisplayName = "District archetype",
+                    Description = "Force one of the biome's archetypes instead of letting the seed pick " +
+                                  "one. An id that does not belong to the biome is ignored, so a stale " +
+                                  "value costs a flavour rather than a build.",
+                    Type = ModSettingType.String,
+                    DefaultValue = "auto"
                 }
             };
         }
@@ -171,6 +255,11 @@ namespace PFE.Mods.RandomRooms.Unity
             var provider = new RandomRoomsLandProvider(host.Settings);
             host.RegisterProceduralLandProvider(provider);
             host.RegisterConsoleCommands("rr", new RandomRoomsConsole(provider));
+
+            // A second provider, not a fifth LandId on the first: the banded land changes the cell model,
+            // the growth rules and the canvas contract at once, so sharing one class would put two
+            // incompatible models behind one `if`. The registry dispatches on HandlesLand.
+            host.RegisterProceduralLandProvider(new RR3DLandProvider(host.Settings));
         }
     }
 }

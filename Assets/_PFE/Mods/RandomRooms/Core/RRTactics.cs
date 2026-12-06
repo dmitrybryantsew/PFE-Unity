@@ -117,10 +117,12 @@ namespace PFE.Mods.RandomRooms.Core
 
             foreach (var window in p.windows)
             {
-                int wi = window.y * W + window.x;
-                if (wi >= 0 && wi < TotalCells) hard[wi] = true;
-                int wiUp = (window.y - 1) * W + window.x;
-                if (wiUp >= 0 && wiUp < TotalCells) hard[wiUp] = true;
+                int wh = RRScene.WindowHeight(window.id);
+                for (int dy = 0; dy < wh; dy++)
+                {
+                    int wi = (window.y - dy) * W + window.x;
+                    if (wi >= 0 && wi < TotalCells) hard[wi] = true;
+                }
             }
 
             for (int y = 1; y < H; y++)

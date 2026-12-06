@@ -55,6 +55,7 @@
   <Project Path="Unity.PerformanceTesting.csproj" />
   <Project Path="Unity.2D.Tilemap.Extras.Editor.csproj" />
   <Project Path="PFE.ModAPI.csproj" />
+  <Project Path="PFE.Mods.RandomRooms.csproj" />
   <Project Path="Unity.TextMeshPro.csproj" />
   <Project Path="com.flipbookgames.scriptinspector3.csproj" />
   <Project Path="UniTask.Linq.csproj" />
@@ -93,7 +94,6 @@
   <Project Path="MessagePipe.VContainer.csproj" />
   <Project Path="Unity.Mathematics.Editor.csproj" />
   <Project Path="Unity.VisualScripting.SettingsProvider.Editor.csproj" />
-  <Project Path="PFE.Mods.RandomRooms.csproj" />
   <Project Path="UnityEditor.UI.Analytics.csproj" />
   <Project Path="UniTask.TextMeshPro.csproj" />
   <Project Path="Unity.2D.Common.Runtime.csproj" />

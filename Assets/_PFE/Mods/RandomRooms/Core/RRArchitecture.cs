@@ -339,7 +339,7 @@ namespace PFE.Mods.RandomRooms.Core
 
             foreach (var fixture in doors)
             {
-                int doorH = fixture.id == "stdoor" || fixture.id == "door3" ? 3 : 2;
+                int doorH = RRScene.DoorHeight(fixture.id);
                 if (!Support(fixture.x, fixture.y) || !Solid(fixture.x, fixture.y - doorH))
                 {
                     throw new InvalidOperationException("Unsupported door frame after circulation");
@@ -1430,8 +1430,8 @@ namespace PFE.Mods.RandomRooms.Core
 
         private void Door(int x, int floor, string bg, string a, string b, int lintelX0 = -1, int lintelX1 = -1)
         {
-            string id = RRScene.Door(theme, a, b, rnd);
-            int h = id == "stdoor" || id == "door3" ? 3 : 2;
+            string id = RRScene.Door(theme, a, b, rnd, x * 31 + floor * 17 + doors.Count * 7);
+            int h = RRScene.DoorHeight(id);
             int lx0 = lintelX0 >= 0 ? Math.Min(lintelX0, x) : x;
             int lx1 = lintelX1 >= 0 ? Math.Max(lintelX1, x) : x;
             for (int lx = lx0; lx <= lx1; lx++)
@@ -1587,6 +1587,16 @@ namespace PFE.Mods.RandomRooms.Core
                 }
             }
 
+            string fallback2Tile = null;
+            foreach (string wId in scene.windows)
+            {
+                if (RRScene.WindowHeight(wId) == 2)
+                {
+                    fallback2Tile = wId;
+                    break;
+                }
+            }
+
             Shuffle(candidates);
             int target = Pick(0, scene.windowMax);
             foreach (var p in candidates)
@@ -1594,10 +1604,28 @@ namespace PFE.Mods.RandomRooms.Core
                 if (windows.Count >= target) break;
                 if (reserved.Contains((p.y - 1, p.x)) || reserved.Contains((p.y, p.x))) continue;
 
-                p.id = scene.windows[Pick(0, scene.windows.Length - 1)];
-                Open(p.x, p.y - 1, p.x, p.y, backgrounds[0]);
+                string winId = scene.windows[Pick(0, scene.windows.Length - 1)];
+                int h = RRScene.WindowHeight(winId);
+                if (h == 3)
+                {
+                    bool fits3 = p.y - 3 >= 1 &&
+                        Solid(p.x, p.y - 3) &&
+                        Solid(p.x, p.y - 2) &&
+                        !reserved.Contains((p.y - 2, p.x)) &&
+                        !Solid(p.x - 1, p.y - 2) &&
+                        !Solid(p.x + 1, p.y - 2);
+                    if (!fits3)
+                    {
+                        if (fallback2Tile == null) continue;
+                        winId = fallback2Tile;
+                        h = 2;
+                    }
+                }
+
+                p.id = winId;
+                Open(p.x, p.y - h + 1, p.x, p.y, backgrounds[0]);
                 windows.Add(p);
-                Reserve(p.x - 1, p.y - 2, p.x + 1, p.y + 1);
+                Reserve(p.x - 1, p.y - h, p.x + 1, p.y + 1);
             }
         }
 
