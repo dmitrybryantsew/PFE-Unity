@@ -431,11 +431,26 @@ namespace PFE.Systems.Physics
         /// <summary>Idempotent acquire of the motor slot. Called from drive registration so the
         /// slot exists before the first tick, and defensively from the data accessor so a motor
         /// that reached the store without going through registration still lands in a slot.</summary>
+        /// <remarks>
+        /// <b>The slot is seeded from the fallback copy, not left at zero.</b> Everything written
+        /// before the simulation attaches goes into <c>_localMotor</c>, because <see cref="MotorStore"/>
+        /// is null until <c>AttachSimulation</c> sets <c>simLoop</c>. <c>MapBridge.SpawnPlayer</c> is
+        /// exactly that order — <c>SetPixelPosition(spawn)</c> and then <c>AttachSimulation</c> — so an
+        /// empty slot discarded the spawn and the player started at (0,0): the room's bottom-left
+        /// corner, inside the wall. Measured 2026-12-06: the transform never left (0.0000, 0.0000)
+        /// for a 2700-frame run while the injected input read 1.000, and the recorded frame showed the
+        /// player embedded in the corner geometry.
+        /// </remarks>
         private void EnsureMotorSlot(MotorWorld store)
         {
             if (!_motorHandle.IsValid)
             {
                 _motorHandle = store.Acquire();
+
+                // Copy after the acquire: Acquire hands back a cleared record, and the position it
+                // must start from is whatever the motor was last told before the loop existed.
+                ref SimMotorState seeded = ref store.Access(_motorHandle);
+                seeded = _localMotor;
             }
         }
 
