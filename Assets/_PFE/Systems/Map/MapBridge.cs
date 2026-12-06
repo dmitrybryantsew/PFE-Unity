@@ -1126,7 +1126,8 @@ public class MapBridge : MonoBehaviour
             collectionName = $"mod:{targetLand}";
             resolvedLandDef = campaign?.Catalog?.GetLand(targetLand);
             isRandomLand = true;
-            firstVisit = campaign == null || !campaign.LandStates.Get(targetLand).visited;
+            bool landVisited = campaign != null && campaign.LandStates.Get(targetLand).visited;
+            firstVisit = PFE.Sim.Campaign.CheckpointRules.IsFirstVisit(isRandomLand, landVisited);
 
             campaign?.ClearCheckpointForRebuild();
 
@@ -1146,20 +1147,20 @@ public class MapBridge : MonoBehaviour
                 };
             }
 
-            // A mod land is described by its provider, not by the campaign catalogue, so `resolvedLandDef`
-            // is null here — and the `fon` below then had no id to draw and fell back to `fonDefault`, a
-            // flat grey. The look of a biome is not the mod's to invent either: the authored
-            // `random_<biome>` land already carries it (fon, backwall, music, darkness, visibility). So
-            // resolve that land as this land's LOOK — the mod names a biome, the game says what a biome
-            // looks like, and a biome that is not authored yet (a future `canter`) needs a land asset
-            // rather than a code change in either direction. Null stays valid: the fon keeps its fallback.
-            if (resolvedLandDef == null && !string.IsNullOrEmpty(launchRequest.Biome))
+            // A mod land registers a synthetic LandDefinition stub (`isModProcedural == true`) with
+            // default difficulty 0, biome 0, stage 1 and empty look fields so the Travel UI can list it.
+            // Resolve the authored `random_<biome>` land whenever the catalogue returned null OR that
+            // synthetic stub, so the mod land inherits the biome's true difficulty floor, stage, biomeId,
+            // configId, fon backdrop and default backwall.
+            if ((resolvedLandDef == null || resolvedLandDef.isModProcedural) && !string.IsNullOrEmpty(launchRequest.Biome))
             {
-                resolvedLandDef = campaign?.Catalog?.GetBiomeLand(launchRequest.Biome);
-                if (resolvedLandDef != null)
+                PFE.Data.Definitions.Campaign.LandDefinition biomeLand = campaign?.Catalog?.GetBiomeLand(launchRequest.Biome);
+                if (biomeLand != null)
                 {
-                    Debug.Log($"[MapBridge] Mod land '{targetLand}' takes its look from " +
+                    resolvedLandDef = biomeLand;
+                    Debug.Log($"[MapBridge] Mod land '{targetLand}' takes its look & difficulty from " +
                               $"'{resolvedLandDef.landId}' (biome '{launchRequest.Biome}'): " +
+                              $"baseDif {resolvedLandDef.baseDifficulty}, stage {resolvedLandDef.stage}, " +
                               $"fon '{resolvedLandDef.backdropId}', backwall '{resolvedLandDef.backwallTexture}'.");
                 }
                 else
@@ -1170,36 +1171,30 @@ public class MapBridge : MonoBehaviour
                 }
             }
 
-            PFE.ModAPI.ProceduralLandBuildResult buildResult = modProvider.BuildInitialLand(launchRequest);
             _activeProceduralLookLand = resolvedLandDef;
 
-            // A mod land is a Land like any other: AS3's constructor runs for it before the first room
-            // exists (`Land.as:118-140`), and `Location` reads the land's biome, config and
-            // `locDifLevel` when it is constructed — not when it is populated. Without this the shared
-            // RoomGenerator kept whatever context the PREVIOUS land left on it, so a RandomRooms Mane
-            // land spawned every enemy at level 0 with the wrong `tipEnemy` family (and a different
-            // roster depending on which land the player had come from).
-            //
-            // The row that supplies those facts is the same authored `random_<biome>` land that
-            // supplies the look: `biomeId`, `configId` and `baseDifficulty` are exactly what the
-            // context wants, and a biome that is not authored yet degrades to None rather than
-            // inventing a difficulty. The mod still names only a biome; the game still owns what a
-            // biome is.
+            int playerLevel = playerController != null && playerController.CharacterStats != null
+                ? playerController.CharacterStats.Level
+                : 1;
+
+            // Configure the land context BEFORE both BuildInitialLand and ApplyBuildResult so the mod
+            // receives the floored LandDifficulty and RoomGenerator receives biome, config, and
+            // landDifLevel before any room is constructed.
+            LocationBuildContext modContext = LocationBuildContext.None;
             if (worldBuilder != null && _roomGenerator != null)
             {
                 LandRuntimeState modLandState = campaign?.LandStates.Get(targetLand);
+                bool firstRoomSeen = (campaign != null && campaign.GetTrigger("firstroom").IsGreaterThanZero()) || playerLevel > 1;
                 int runDifficulty = DifficultyRules.RunDifficulty(
-                    firstRoomSeen: campaign != null && campaign.GetTrigger("firstroom").IsGreaterThanZero(),
-                    playerLevel: playerController != null && playerController.CharacterStats != null
-                        ? playerController.CharacterStats.Level
-                        : 1);
+                    firstRoomSeen: firstRoomSeen,
+                    playerLevel: playerLevel);
 
-                LocationBuildContext modContext = worldBuilder.BeginExternalLand(
+                modContext = worldBuilder.BeginExternalLand(
                     resolvedLandDef, targetLand, modLandState?.landStage ?? 0, runDifficulty);
 
                 Debug.Log($"[MapBridge] Mod land '{targetLand}' built with biome {modContext.Biome}, " +
                           $"config {modContext.LandConfig}, landDifLevel {modContext.LandDifLevel:0.#} " +
-                          $"(run difficulty {runDifficulty}, from " +
+                          $"(run difficulty {runDifficulty}, playerLevel {playerLevel}, from " +
                           $"{(resolvedLandDef != null ? resolvedLandDef.landId : "no authored row")}).");
             }
             else
@@ -1213,13 +1208,25 @@ public class MapBridge : MonoBehaviour
                     "RoomGenerator, or level 0 if none has been built.");
             }
 
-            built = ProceduralLandBuilder.ApplyBuildResult(
-                landMap,
-                buildResult,
-                _roomGenerator,
-                _roomGenerator != null ? _roomGenerator.FormDatabase : null,
-                _activeProceduralTemplates,
-                lookLand: resolvedLandDef);
+            launchRequest.PlayerLevel = playerLevel;
+            launchRequest.LandDifficulty = modContext.LandDifLevel;
+
+            PFE.ModAPI.ProceduralLandBuildResult buildResult;
+            using (PFE.Core.Profiling.PfeProfiler.Region("land.mod.buildInitial", "transition: modProvider.BuildInitialLand (procedural room synthesis + blueprint)"))
+            {
+                buildResult = modProvider.BuildInitialLand(launchRequest);
+            }
+
+            using (PFE.Core.Profiling.PfeProfiler.Region("land.mod.applyResult", "transition: ProceduralLandBuilder.ApplyBuildResult (TileDecoder + RoomPopulator)"))
+            {
+                built = ProceduralLandBuilder.ApplyBuildResult(
+                    landMap,
+                    buildResult,
+                    _roomGenerator,
+                    _roomGenerator != null ? _roomGenerator.FormDatabase : null,
+                    _activeProceduralTemplates,
+                    lookLand: resolvedLandDef);
+            }
 
             if (built)
             {
@@ -1323,8 +1330,14 @@ public class MapBridge : MonoBehaviour
         var currentRoom = landMap.currentRoom;
         if (currentRoom != null)
         {
-            _presentation.InitializeRoom(currentRoom);
-            SpawnPlayer(currentRoom);
+            using (PFE.Core.Profiling.PfeProfiler.Region("land.transition.initVisuals", "transition: InitializeRoom (terrain + backdrop + objects + units)"))
+            {
+                _presentation.InitializeRoom(currentRoom);
+            }
+            using (PFE.Core.Profiling.PfeProfiler.Region("land.transition.spawnPlayer", "transition: SpawnPlayer"))
+            {
+                SpawnPlayer(currentRoom);
+            }
 
             // AS3 `Location.createCheck(true)` ends with `this.cp.activate(true)`
             // (Location.as:2105-2108) — the entry checkpoint is activated by the BUILD, not by the
@@ -1345,7 +1358,10 @@ public class MapBridge : MonoBehaviour
                 // Drop the streaming manager's record of whatever was active BEFORE activating the new
                 // room so activation is unconditional and idempotent.
                 rsm.ResetStreaming();
-                rsm.ActivateRoom(currentRoom);
+                using (PFE.Core.Profiling.PfeProfiler.Region("land.transition.activateRoom", "transition: RoomStreamingManager.ActivateRoom (includes PhysicsWorldService.BuildRoomGeometry)"))
+                {
+                    rsm.ActivateRoom(currentRoom);
+                }
             }
         }
 

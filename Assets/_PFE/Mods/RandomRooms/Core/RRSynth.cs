@@ -25,6 +25,7 @@ namespace PFE.Mods.RandomRooms.Core
         public string sceneForm;
         public int attempts;
         public int danger;
+        public float difficultyOffset;
         public int value;
         public int ecologyType;
         public int width = RRSynth.GRID_W;
@@ -203,7 +204,11 @@ namespace PFE.Mods.RandomRooms.Core
 
                 if (popObj.turn != 0) synthObj.attrs["turn"] = popObj.turn.ToString();
                 if (!string.IsNullOrEmpty(popObj.vis)) synthObj.attrs["vis"] = popObj.vis;
-                if (!string.IsNullOrEmpty(popObj.unlockTarget)) synthObj.attrs["unlockTarget"] = popObj.unlockTarget;
+                if (!string.IsNullOrEmpty(popObj.unlockTarget))
+                {
+                    synthObj.attrs["unlockTarget"] = popObj.unlockTarget;
+                    synthObj.attrs["allid"] = popObj.unlockTarget;
+                }
                 if (popObj.cacheFace.HasValue) synthObj.attrs["cacheFace"] = popObj.cacheFace.Value.ToString();
 
                 result.objects.Add(synthObj);

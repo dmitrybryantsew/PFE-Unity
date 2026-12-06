@@ -143,14 +143,38 @@ namespace PFE.Mods.RandomRooms.Core
             int layoutVisits = 0;
             int largest = 0, smallest = int.MaxValue;
 
+            // Build explicit suite boundaries so interior seam walls can nudge off active outer ports
+            // instead of slicing through a port opening and dropping it.
+            int[] seamXs = new int[nx + 1];
+            seamXs[0] = 0;
+            for (int sx = 1; sx < nx; sx++) seamXs[sx] = sx * (suiteW + 1);
+            seamXs[nx] = W - 1;
+
+            int[] seamYs = new int[ny + 1];
+            seamYs[0] = 0;
+            for (int sy = 1; sy < ny; sy++) seamYs[sy] = sy * (suiteH + 1);
+            seamYs[ny] = H - 1;
+
+            if (ports != null)
+            {
+                for (int sx = 1; sx < nx; sx++)
+                {
+                    seamXs[sx] = AvoidPortSeam(seamXs[sx], seamXs[sx - 1] + MinSuiteW, seamXs[sx + 1] - MinSuiteW, ports, verticalSeam: true);
+                }
+                for (int sy = 1; sy < ny; sy++)
+                {
+                    seamYs[sy] = AvoidPortSeam(seamYs[sy], seamYs[sy - 1] + MinSuiteH, seamYs[sy + 1] - MinSuiteH, ports, verticalSeam: false);
+                }
+            }
+
             for (int sy = 0; sy < ny; sy++)
             {
                 for (int sx = 0; sx < nx; sx++)
                 {
-                    int x0 = 1 + sx * (suiteW + 1);
-                    int x1 = sx == nx - 1 ? W - 2 : x0 + suiteW - 1;
-                    int y0 = 1 + sy * (suiteH + 1);
-                    int y1 = sy == ny - 1 ? H - 2 : y0 + suiteH - 1;
+                    int x0 = seamXs[sx] + 1;
+                    int x1 = seamXs[sx + 1] - 1;
+                    int y0 = seamYs[sy] + 1;
+                    int y1 = seamYs[sy + 1] - 1;
 
                     var box = new PartitionRegion { x0 = x0, top = y0, x1 = x1, floor = y1 };
 
@@ -193,7 +217,7 @@ namespace PFE.Mods.RandomRooms.Core
                     {
                         // Every layout refused this suite. A plain grid always fits and keeps the
                         // room-size promise, so the canvas still reads as a building.
-                        part = GridFallback(box, theme, localForm);
+                        part = GridFallback(box, theme, localForm, local);
                         suiteInfo = null;
                         compound.fallbacks++;
                     }
@@ -239,10 +263,40 @@ namespace PFE.Mods.RandomRooms.Core
             return volumes;
         }
 
+        private int AvoidPortSeam(int seam, int minSeam, int maxSeam, int[] ports, bool verticalSeam)
+        {
+            if (minSeam > maxSeam) return seam;
+            if (!HitsPort(seam, ports, verticalSeam)) return seam;
+            for (int d = 1; d <= 5; d++)
+            {
+                if (seam + d <= maxSeam && !HitsPort(seam + d, ports, verticalSeam)) return seam + d;
+                if (seam - d >= minSeam && !HitsPort(seam - d, ports, verticalSeam)) return seam - d;
+            }
+            return seam;
+        }
+
+        private bool HitsPort(int coord, int[] ports, bool verticalSeam)
+        {
+            for (int p = 0; p < 22 && p < ports.Length; p++)
+            {
+                if (ports[p] < 2) continue;
+                bool pVert = RRPorts.Vertical(p);
+                if (verticalSeam != pVert) continue;
+                PortRect b = RRPorts.Rect(p, ports[p], W, H);
+                if (verticalSeam)
+                {
+                    if (coord >= b.x0 - 1 && coord <= b.x1 + 1) return true;
+                }
+                else
+                {
+                    if (coord >= b.y0 - 1 && coord <= b.y1 + 1) return true;
+                }
+            }
+            return false;
+        }
+
         /// <summary>
-        /// Keep only the sockets whose opening lies inside <paramref name="box"/>. A socket that
-        /// straddles a suite seam is dropped: the host still carves it, and the seam wall is where a
-        /// circulation link lands anyway.
+        /// Keep only the sockets whose opening lies inside <paramref name="box"/>.
         /// </summary>
         private int[] FilterPorts(int[] ports, PartitionRegion box)
         {
@@ -252,9 +306,21 @@ namespace PFE.Mods.RandomRooms.Core
             {
                 if (ports[p] < 2) continue;
                 PortRect b = RRPorts.Rect(p, ports[p], W, H);
-                if (b.x0 >= box.x0 - 1 && b.x1 <= box.x1 + 1 && b.y0 >= box.top - 1 && b.y1 <= box.floor + 1)
+                if (RRPorts.Vertical(p))
                 {
-                    local[p] = ports[p];
+                    bool touchesEdge = (p >= 17 && box.top == 1) || (p < 11 && box.floor == H - 2);
+                    if (touchesEdge && b.x0 >= box.x0 && b.x1 <= box.x1)
+                    {
+                        local[p] = ports[p];
+                    }
+                }
+                else
+                {
+                    bool touchesEdge = (p >= 11 && box.x0 == 1) || (p < 6 && box.x1 == W - 2);
+                    if (touchesEdge && b.y0 >= box.top && b.y1 <= box.floor)
+                    {
+                        local[p] = ports[p];
+                    }
                 }
             }
             return local;
@@ -290,18 +356,38 @@ namespace PFE.Mods.RandomRooms.Core
 
         /// <summary>
         /// Last-resort suite plan: a jittered grid of rooms. Always fits, keeps the room-size promise
-        /// (no cell larger than ~22x10), and is only reached when the demand solver refuses a suite.
+        /// (no cell larger than ~22x10), respects local boundary ports, and is only reached when the
+        /// demand solver refuses a suite.
         /// </summary>
-        private List<PartitionRegion> GridFallback(PartitionRegion box, string theme, string form)
+        private List<PartitionRegion> GridFallback(PartitionRegion box, string theme, string form, int[] localPorts)
         {
             var outList = new List<PartitionRegion>();
             int cols = Math.Max(2, box.Width / 18);
             int rows = Math.Max(2, box.Height / 7);
             var xs = new List<int> { box.x0 };
-            for (int i = 1; i < cols; i++) xs.Add(box.x0 + i * (box.Width + 1) / cols);
+            for (int i = 1; i < cols; i++)
+            {
+                int split = box.x0 + i * (box.Width + 1) / cols;
+                // Wall sits at split - 1; avoid slicing through vertical ports on this suite's edge.
+                if (localPorts != null)
+                {
+                    int wallX = AvoidPortSeam(split - 1, box.x0 + 4, box.x1 - 4, localPorts, verticalSeam: true);
+                    split = wallX + 1;
+                }
+                if (split > xs[xs.Count - 1] + 5 && split < box.x1 - 4) xs.Add(split);
+            }
             xs.Add(box.x1 + 1);
             var ys = new List<int> { box.top };
-            for (int i = 1; i < rows; i++) ys.Add(box.top + i * (box.Height + 1) / rows);
+            for (int i = 1; i < rows; i++)
+            {
+                int split = box.top + i * (box.Height + 1) / rows;
+                if (localPorts != null)
+                {
+                    int wallY = AvoidPortSeam(split - 1, box.top + 3, box.floor - 3, localPorts, verticalSeam: false);
+                    split = wallY + 1;
+                }
+                if (split > ys[ys.Count - 1] + 3 && split < box.floor - 2) ys.Add(split);
+            }
             ys.Add(box.floor + 1);
 
             string[] roles = theme == "plant" ? new[] { "workshop", "store", "control", "service" } :

@@ -199,9 +199,14 @@ namespace PFE.Mods.RandomRooms.Core
                     }
                 }
 
-                p.hiddenCells.Clear();
-                RRTraversal.Check(p);
-                if (p.pools.Count > 0) RRTraversal.Check(p, true);
+                // Only re-run traversal when a sealed cache wall was actually opened above;
+                // otherwise the grid and hiddenCells are identical to the pass that just succeeded.
+                if (saved.Count > 0 || p.hiddenCells.Count > 0)
+                {
+                    p.hiddenCells.Clear();
+                    RRTraversal.Check(p);
+                    if (p.pools.Count > 0) RRTraversal.Check(p, true);
+                }
                 good = true;
             }
             catch

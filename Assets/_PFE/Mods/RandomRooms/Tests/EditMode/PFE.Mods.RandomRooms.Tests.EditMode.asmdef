@@ -5,6 +5,7 @@
         "PFE.Mods.RandomRooms",
         "PFE.ModAPI",
         "PFE.Data",
+        "PFE.Sim",
         "PFE.View",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"

@@ -7,8 +7,8 @@ namespace PFE.Mods.RandomRooms.Unity
 {
     /// <summary>
     /// Translates SynthesizedRoom PCG data into a pure-data <see cref="ProceduralRoomBlueprint"/>.
-    /// Coordinates stay in canonical AS3 row space (top-down); the host's ProceduralLandBuilder
-    /// performs the Unity Y-up conversion when it materialises the blueprint.
+    /// Coordinates stay in canonical AS3 row space (top-down); runtime consumers (RoomPopulator,
+    /// RoomSetup, RoomBackdropRenderer) perform the single Unity Y-up conversion.
     /// </summary>
     public static class RandomRoomsBlueprintBuilder
     {
@@ -22,6 +22,7 @@ namespace PFE.Mods.RandomRooms.Unity
                 RoomId = !string.IsNullOrEmpty(synth.name) ? synth.name : $"rr_{synth.archetype}_{position.x}_{position.y}",
                 Archetype = !string.IsNullOrEmpty(synth.archetype) ? synth.archetype : "pass",
                 Danger = Mathf.Clamp(synth.danger, 0, 20),
+                DifficultyOffset = synth.difficultyOffset,
                 Width = synth.width > 0 ? synth.width : RRSynth.GRID_W,
                 Height = synth.height > 0 ? synth.height : RRSynth.GRID_H,
                 TileDataString = synth.tileDataString ?? string.Join("\n", synth.rows),
@@ -72,9 +73,19 @@ namespace PFE.Mods.RandomRooms.Unity
             {
                 environment.MusicTrack = synth.options.music ?? "music_0";
                 environment.ColorScheme = synth.options.color ?? "";
-                environment.BackgroundWall = synth.options.backwall ?? "";
+                if (string.Equals(synth.options.backwall, "sky", StringComparison.OrdinalIgnoreCase))
+                {
+                    environment.HasSky = true;
+                    environment.BackgroundWall = "";
+                }
+                else
+                {
+                    environment.HasSky = false;
+                    environment.BackgroundWall = synth.options.backwall ?? "";
+                }
                 environment.WaterType = synth.options.wtip;
-                environment.Radiation = synth.options.wrad;
+                // wrad is water radiation (not room-wide air radiation).
+                environment.WaterRadiation = synth.options.wrad;
                 environment.VisibilityMultiplier = synth.options.vis > 0 ? synth.options.vis : 1f;
                 environment.Darkness = synth.options.darkness;
             }
@@ -87,17 +98,56 @@ namespace PFE.Mods.RandomRooms.Unity
         {
             if (string.IsNullOrEmpty(objectId)) return "obj";
             if (objectId == "player") return "player";
-            if (objectId.StartsWith("tarakan") || objectId == "unit" || objectId.StartsWith("enemy") ||
-                objectId.StartsWith("turret") || objectId.StartsWith("mine") || objectId.StartsWith("boss") ||
-                objectId.StartsWith("bloat") || objectId.StartsWith("slime") || objectId.StartsWith("ant") ||
-                objectId.StartsWith("rat") || objectId.StartsWith("zombie") || objectId.StartsWith("robot") ||
-                objectId.StartsWith("raider")) return "unit";
-            if (objectId.StartsWith("door")) return "door";
+
+            // Units, turrets, robotic enemies, and AS3 unit-backed mines/triggers/damagers
+            if (objectId == "unit" || objectId == "enemy" || objectId == "boss" ||
+                objectId == "raider" || objectId == "slaver" || objectId == "merc" ||
+                objectId == "alicorn" || objectId == "zebra" || objectId == "zombie" ||
+                objectId == "hellhound" || objectId == "necros" || objectId == "robot" ||
+                objectId == "protect" || objectId == "gutsy" || objectId == "eqd" ||
+                objectId == "bloat" || objectId == "tarakan" || objectId == "rat" ||
+                objectId == "ant" || objectId == "molerat" || objectId == "scorp" ||
+                objectId == "slime" || objectId == "bloodwing" || objectId == "fish" ||
+                objectId == "roller" || objectId == "spritebot" || objectId == "msp" ||
+                objectId == "vortex" || objectId == "turret" || objectId == "landturret" ||
+                objectId == "armturret" || objectId == "hturret" || objectId == "wturret" ||
+                objectId == "cturret" || objectId == "mine" || objectId == "trap" ||
+                objectId == "trplate" || objectId == "trridge" || objectId == "trlaser" ||
+                objectId == "trcans" || objectId == "damshot" || objectId == "damgren" ||
+                objectId == "transm" || objectId == "expl1" ||
+                objectId.StartsWith("tarakan") || objectId.StartsWith("enemy") ||
+                objectId.StartsWith("turret") || objectId.StartsWith("boss") ||
+                objectId.StartsWith("raider"))
+            {
+                return "unit";
+            }
+
+            if (objectId == "spikes" || objectId == "fspikes" ||
+                objectId == "moln1" || objectId == "radbarrel" || objectId == "radbigbarrel")
+            {
+                return "trap";
+            }
+
+            if (objectId.StartsWith("door") || objectId == "stdoor" ||
+                objectId.StartsWith("hatch") || objectId.StartsWith("window"))
+            {
+                return "door";
+            }
+
             if (objectId.StartsWith("box") || objectId.StartsWith("chest") || objectId.StartsWith("bigbox") ||
                 objectId.StartsWith("woodbox") || objectId.StartsWith("medbox") || objectId.StartsWith("case") ||
-                objectId.StartsWith("wallcab")) return "box";
+                objectId.StartsWith("wallcab") || objectId == "wcup" || objectId == "wallsafe" ||
+                objectId == "safe" || objectId == "ammobox" || objectId == "explbox" ||
+                objectId == "bigexpl" || objectId == "weapbox" || objectId == "weapcase" ||
+                objectId == "basechest" || objectId == "bigmed" || objectId == "bookcase" ||
+                objectId == "locker" || objectId == "cryocap" || objectId == "robocell" ||
+                objectId == "alarm" || objectId == "elpanel" ||
+                objectId.StartsWith("term") || objectId.StartsWith("knop"))
+            {
+                return "box";
+            }
+
             if (objectId.StartsWith("checkpoint")) return "checkpoint";
-            if (objectId.StartsWith("trap")) return "trap";
             if (objectId.StartsWith("bonus") || objectId == "xp") return "bonus";
             if (objectId.StartsWith("area")) return "area";
             return "obj";

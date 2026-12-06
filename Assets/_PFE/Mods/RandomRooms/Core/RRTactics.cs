@@ -51,131 +51,181 @@ namespace PFE.Mods.RandomRooms.Core
         public bool[] stand;
         public bool[] clear;
         private readonly RRArchitecture p;
+        private readonly bool[] _solid;
+        private readonly int _w;
+        private readonly int _h;
+
+        private const double MaxTurretEngageRange = 24.0;
+        private const double MaxTurretEngageRangeSq = MaxTurretEngageRange * MaxTurretEngageRange;
+        private static readonly double[] BodyOffsetsX = { 0.2, 1.0, 1.8 };
+        private static readonly double[] BodyOffsetsY = { -0.8, 0.1, 0.8 };
 
         public RRTactics(RRArchitecture plan)
         {
             p = plan;
             int W = p.W;
             int H = p.H;
+            _w = W;
+            _h = H;
             int TotalCells = W * H;
 
             edges = new List<int>[TotalCells];
             stand = new bool[TotalCells];
             clear = new bool[TotalCells];
+            _solid = new bool[TotalCells];
 
             bool[] climb = new bool[TotalCells];
             bool[] slope = new bool[TotalCells];
-            int[] direction = new int[TotalCells];
+            sbyte[] direction = new sbyte[TotalCells];
             bool[] hard = new bool[TotalCells];
-            var glass = new HashSet<int>();
+            byte[] flags = new byte[TotalCells];
 
-            foreach (var window in p.windows)
-            {
-                glass.Add(window.y * W + window.x);
-                glass.Add((window.y - 1) * W + window.x);
-            }
+            const byte FWaterOrSlopeMod = 1;
+            const byte FLadder = 2;
+            const byte FPlatform = 4;
+            const byte FStairUp = 8;
+            const byte FStairDown = 16;
 
             for (int y = 0; y < H; y++)
             {
+                int rowOff = y * W;
                 for (int x = 0; x < W; x++)
                 {
-                    hard[y * W + x] = p.Solid(x, y) || glass.Contains(y * W + x);
+                    int idx = rowOff + x;
+                    string code = p.grid[y, x];
+                    bool isSol = false;
+                    byte f = 0;
+                    if (code != null && code.Length > 0)
+                    {
+                        char c0 = code[0];
+                        if (c0 >= 'A' && c0 <= 'T') isSol = true;
+                        for (int k = 1; k < code.Length; k++)
+                        {
+                            char ck = code[k];
+                            if (ck == '*' || ck == ',' || ck == ';') f |= FWaterOrSlopeMod;
+                            else if (ck == 'А') f |= FLadder;
+                            else if (ck == '-') f |= FPlatform;
+                            else if (ck == 'В') f |= FStairUp;
+                            else if (ck == 'Г') f |= FStairDown;
+                        }
+                    }
+                    _solid[idx] = isSol;
+                    hard[idx] = isSol;
+                    flags[idx] = f;
                 }
+            }
+
+            foreach (var window in p.windows)
+            {
+                int wi = window.y * W + window.x;
+                if (wi >= 0 && wi < TotalCells) hard[wi] = true;
+                int wiUp = (window.y - 1) * W + window.x;
+                if (wiUp >= 0 && wiUp < TotalCells) hard[wiUp] = true;
             }
 
             for (int y = 1; y < H; y++)
             {
+                int rowOff = y * W;
+                int prevRowOff = rowOff - W;
+                int nextRowOff = rowOff + W;
+                bool hasBelow = y < H - 1;
+
                 for (int x = 0; x < W - 1; x++)
                 {
-                    int i = y * W + x;
-                    clear[i] = !hard[i] && !hard[i + 1] && !hard[i - W] && !hard[i - W + 1];
-
-                    for (int yy = y - 1; yy <= y; yy++)
+                    int i = rowOff + x;
+                    if (hard[i] || hard[i + 1] || hard[prevRowOff + x] || hard[prevRowOff + x + 1]) continue;
+                    if (((flags[i] | flags[i + 1] | flags[prevRowOff + x] | flags[prevRowOff + x + 1]) & FWaterOrSlopeMod) != 0)
                     {
-                        for (int xx = x; xx <= x + 1; xx++)
-                        {
-                            string cell = p.grid[yy, xx];
-                            if (cell.Contains("*") || cell.Contains(",") || cell.Contains(";"))
-                            {
-                                clear[i] = false;
-                            }
-                        }
+                        continue;
                     }
 
-                    if (!clear[i]) continue;
+                    clear[i] = true;
+                    edges[i] = new List<int>(4);
+                    climb[i] = (flags[i + 1] & FLadder) != 0;
 
-                    edges[i] = new List<int>();
-                    climb[i] = p.grid[y, x + 1].Contains("А");
-                    stand[i] = false;
-
-                    for (int sy = y; sy <= Math.Min(p.H - 1, y + 1); sy++)
+                    bool isSlope = false;
+                    sbyte sDir = 0;
+                    int syMax = hasBelow ? y + 1 : y;
+                    for (int sy = y; sy <= syMax; sy++)
                     {
+                        int sOff = sy * W;
                         for (int sx = x; sx <= x + 1; sx++)
                         {
-                            string cell = p.grid[sy, sx];
-                            if (cell.Contains("В") || cell.Contains("Г"))
+                            byte sf = flags[sOff + sx];
+                            if ((sf & (FStairUp | FStairDown)) != 0)
                             {
-                                slope[i] = true;
-                                direction[i] = cell.Contains("Г") ? 1 : -1;
+                                isSlope = true;
+                                sDir = (sf & FStairDown) != 0 ? (sbyte)1 : (sbyte)-1;
                             }
                         }
                     }
+                    slope[i] = isSlope;
+                    direction[i] = sDir;
 
-                    if (y < p.H - 1)
+                    bool canStand = isSlope;
+                    if (!canStand && hasBelow)
                     {
-                        for (int xx = x; xx <= x + 1; xx++)
+                        int b0 = nextRowOff + x;
+                        if (hard[b0] || (flags[b0] & FPlatform) != 0 || ((flags[b0] & FLadder) != 0 && (flags[i] & FLadder) == 0))
                         {
-                            string cellBelow = p.grid[y + 1, xx];
-                            string cellCurrent = p.grid[y, xx];
-                            if (hard[(y + 1) * W + xx] || cellBelow.Contains("-") ||
-                                (cellBelow.Contains("А") && !cellCurrent.Contains("А")))
+                            canStand = true;
+                        }
+                        else
+                        {
+                            int b1 = b0 + 1;
+                            if (hard[b1] || (flags[b1] & FPlatform) != 0 || ((flags[b1] & FLadder) != 0 && (flags[i + 1] & FLadder) == 0))
                             {
-                                stand[i] = true;
+                                canStand = true;
                             }
                         }
                     }
-
-                    if (slope[i]) stand[i] = true;
+                    stand[i] = canStand;
                 }
             }
 
             for (int y = 1; y < H; y++)
             {
+                int rowOff = y * W;
                 for (int x = 0; x < W - 1; x++)
                 {
-                    int i = y * W + x;
+                    int i = rowOff + x;
                     if (!clear[i]) continue;
 
-                    int[] dxs = { -1, 1 };
-                    foreach (int dx in dxs)
+                    List<int> edgeList = edges[i];
+                    bool standI = stand[i];
+                    bool climbI = climb[i];
+                    bool slopeI = slope[i];
+                    int dirI = direction[i];
+
+                    for (int dx = -1; dx <= 1; dx += 2)
                     {
+                        int nx = x + dx;
+                        if (nx < 0 || nx >= W - 1) continue;
                         int n = i + dx;
-                        if (x + dx < 0 || x + dx >= W - 1) continue;
-                        if (clear[n] && (stand[i] || stand[n] || climb[i] || climb[n]))
+                        if (clear[n] && (standI || stand[n] || climbI || climb[n]))
                         {
-                            edges[i].Add(n);
+                            edgeList.Add(n);
                         }
 
-                        int[] dys = { -1, 1 };
-                        foreach (int dy in dys)
+                        for (int dy = -1; dy <= 1; dy += 2)
                         {
                             int d = n + dy * W;
-                            if (d >= 0 && d < TotalCells && clear[d] && (slope[i] || slope[d]) &&
-                                dy == dx * (slope[i] ? direction[i] : direction[d]) &&
+                            if (d >= 0 && d < TotalCells && clear[d] && (slopeI || slope[d]) &&
+                                dy == dx * (slopeI ? dirI : direction[d]) &&
                                 (clear[n] || (i + dy * W >= 0 && i + dy * W < TotalCells && clear[i + dy * W])))
                             {
-                                edges[i].Add(d);
+                                edgeList.Add(d);
                             }
                         }
                     }
 
-                    if (i - W >= 0 && clear[i - W] && (climb[i] || climb[i - W]))
+                    if (i - W >= 0 && clear[i - W] && (climbI || climb[i - W]))
                     {
-                        edges[i].Add(i - W);
+                        edgeList.Add(i - W);
                     }
                     if (i + W < TotalCells && clear[i + W])
                     {
-                        edges[i].Add(i + W);
+                        edgeList.Add(i + W);
                     }
                 }
             }
@@ -200,12 +250,25 @@ namespace PFE.Mods.RandomRooms.Core
 
         public bool Line(double ax, double ay, double bx, double by)
         {
-            int steps = (int)Math.Ceiling(Math.Max(Math.Abs(ax - bx), Math.Abs(ay - by)) * 5.0);
+            double dx = bx - ax;
+            double dy = by - ay;
+            int steps = (int)Math.Ceiling(Math.Max(Math.Abs(dx), Math.Abs(dy)) * 5.0);
+            if (steps <= 1) return true;
+            double invSteps = 1.0 / steps;
+            double stepX = dx * invSteps;
+            double stepY = dy * invSteps;
+            double cx = ax;
+            double cy = ay;
+            int w = _w;
+            int h = _h;
+            bool[] solid = _solid;
             for (int i = 1; i < steps; i++)
             {
-                int xx = (int)(ax + (bx - ax) * i / steps);
-                int yy = (int)(ay + (by - ay) * i / steps);
-                if (p.Solid(xx, yy)) return false;
+                cx += stepX;
+                cy += stepY;
+                int xx = (int)cx;
+                int yy = (int)cy;
+                if (xx < 0 || xx >= w || yy < 0 || yy >= h || solid[yy * w + xx]) return false;
             }
             return true;
         }
@@ -214,7 +277,7 @@ namespace PFE.Mods.RandomRooms.Core
         {
             double dx = x - t.ox;
             double dy = y - t.oy;
-            double angle = Math.Atan2(dy, dx) * 180.0 / Math.PI;
+            double angle = Math.Atan2(dy, dx) * (180.0 / Math.PI);
 
             if (t.mount == "ceiling" && angle > -150 && angle < -30) return false;
             if (t.id == "armturret" && (t.turn > 0 ? Math.Abs(angle) > 30 : Math.Abs(angle) < 150)) return false;
@@ -224,14 +287,12 @@ namespace PFE.Mods.RandomRooms.Core
 
         public bool BodyExposed(TurretTacticsInfo t, int x, int y)
         {
-            double[] pxs = { x + 0.2, x + 1.0, x + 1.8 };
-            double[] pys = { y - 0.8, y + 0.1, y + 0.8 };
-
-            foreach (double px in pxs)
+            for (int ix = 0; ix < 3; ix++)
             {
-                foreach (double py in pys)
+                double px = x + BodyOffsetsX[ix];
+                for (int iy = 0; iy < 3; iy++)
                 {
-                    if (Exposed(t, px, py)) return true;
+                    if (Exposed(t, px, y + BodyOffsetsY[iy])) return true;
                 }
             }
             return false;
@@ -239,7 +300,7 @@ namespace PFE.Mods.RandomRooms.Core
 
         public bool ProtectsEntry(TurretTacticsInfo t)
         {
-            int W = p.W;
+            int W = _w;
             foreach (var e in entries)
             {
                 for (int dx = -1; dx <= 1; dx++)
@@ -259,18 +320,33 @@ namespace PFE.Mods.RandomRooms.Core
 
         public HashSet<int> BlockedBy(List<TurretTacticsInfo> turrets)
         {
-            int W = p.W;
+            int W = _w;
+            int H = _h;
             var blocked = new HashSet<int>();
-            for (int i = 0; i < clear.Length; i++)
+            int r = (int)MaxTurretEngageRange;
+
+            for (int ti = 0; ti < turrets.Count; ti++)
             {
-                if (clear[i])
+                TurretTacticsInfo t = turrets[ti];
+                int x0 = Math.Max(0, t.x - r);
+                int x1 = Math.Min(W - 2, t.x + r);
+                int y0 = Math.Max(1, t.y - r);
+                int y1 = Math.Min(H - 1, t.y + r);
+
+                for (int y = y0; y <= y1; y++)
                 {
-                    foreach (var t in turrets)
+                    int rowOff = y * W;
+                    double dy = (y + 0.1) - t.oy;
+                    double dySq = dy * dy;
+                    for (int x = x0; x <= x1; x++)
                     {
-                        if (BodyExposed(t, i % W, i / W))
+                        int i = rowOff + x;
+                        if (!clear[i] || blocked.Contains(i)) continue;
+                        double dx = (x + 1.0) - t.ox;
+                        if (dx * dx + dySq > MaxTurretEngageRangeSq) continue;
+                        if (BodyExposed(t, x, y))
                         {
                             blocked.Add(i);
-                            break;
                         }
                     }
                 }

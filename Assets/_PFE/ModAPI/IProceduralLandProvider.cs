@@ -32,6 +32,8 @@ namespace PFE.ModAPI
         public string LandId;
         public string Biome;
         public uint? Seed;
+        public float LandDifficulty;
+        public int PlayerLevel;
     }
 
     /// <summary>
@@ -65,8 +67,10 @@ namespace PFE.ModAPI
         public string MusicTrack = "music_0";
         public string ColorScheme = "";
         public string BackgroundWall = "";
+        public bool HasSky;
         public int WaterType;
         public float Radiation;
+        public float WaterRadiation;
         public float VisibilityMultiplier = 1f;
         public int Darkness;
         public int BorderType;
@@ -84,6 +88,7 @@ namespace PFE.ModAPI
         public string RoomId;
         public string Archetype = "pass";
         public int Danger;
+        public float DifficultyOffset;
         public string TileDataString;
         public int[] DoorPorts = Array.Empty<int>();
 

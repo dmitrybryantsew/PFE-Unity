@@ -36,6 +36,59 @@ namespace PFE.Mods.RandomRooms.Core
         }
 
         /// <summary>
+        /// Allocation-free equivalent of <c>Fork(x + "," + y).Next()</c> — bit-for-bit identical
+        /// without allocating a string or child <see cref="RRSeed"/>.
+        /// </summary>
+        public double NextAt(int x, int y)
+        {
+            uint h = seed ^ 0x9E3779B9u;
+            h = FeedInt(h, x);
+            h = FeedChar(h, ',');
+            h = FeedInt(h, y);
+            uint s = (h == 0) ? 1u : h;
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            return (double)s / 4294967296.0;
+        }
+
+        private static uint FeedChar(uint h, char c)
+        {
+            h ^= (uint)c;
+            h ^= h << 13;
+            h ^= h >> 17;
+            h ^= h << 5;
+            return h;
+        }
+
+        private static uint FeedInt(uint h, int v)
+        {
+            if (v < 0)
+            {
+                h = FeedChar(h, '-');
+                v = -v;
+            }
+            if (v >= 10)
+            {
+                if (v >= 100)
+                {
+                    if (v >= 1000)
+                    {
+                        string s = v.ToString();
+                        for (int i = 0; i < s.Length; i++) h = FeedChar(h, s[i]);
+                        return h;
+                    }
+                    h = FeedChar(h, (char)('0' + (v / 100)));
+                    h = FeedChar(h, (char)('0' + ((v / 10) % 10)));
+                    return FeedChar(h, (char)('0' + (v % 10)));
+                }
+                h = FeedChar(h, (char)('0' + (v / 10)));
+                return FeedChar(h, (char)('0' + (v % 10)));
+            }
+            return FeedChar(h, (char)('0' + v));
+        }
+
+        /// <summary>
         /// Next pseudo-random double in range [0, 1).
         /// </summary>
         public double Next()

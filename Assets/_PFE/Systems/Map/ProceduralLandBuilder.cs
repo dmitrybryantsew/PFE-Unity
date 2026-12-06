@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using PFE.ModAPI;
 using PFE.Core.Rng;
+using PFE.Data.Definitions;
 
 namespace PFE.Systems.Map
 {
@@ -21,7 +22,8 @@ namespace PFE.Systems.Map
             TileFormDatabase formDatabase,
             Dictionary<Vector3Int, RoomTemplate> outTemplateMap = null,
             IRngService rng = null,
-            PFE.Data.Definitions.Campaign.LandDefinition lookLand = null)
+            PFE.Data.Definitions.Campaign.LandDefinition lookLand = null,
+            IObjectDefinitionProvider objectDefinitions = null)
         {
             if (landMap == null || result == null || !result.Success)
             {
@@ -55,8 +57,8 @@ namespace PFE.Systems.Map
                     ProceduralRoomBlueprint bp = result.Rooms[i];
                     if (bp == null) continue;
 
-                    RoomTemplate template = ToRoomTemplate(bp, lookLand);
-                    RoomInstance room = CreateRoomInstance(template, bp.Position, roomGenerator, resolvedFormDb);
+                    RoomTemplate template = ToRoomTemplate(bp, lookLand, objectDefinitions);
+                    RoomInstance room = CreateRoomInstance(template, bp.Position, roomGenerator, resolvedFormDb, bp.DifficultyOffset);
                     if (room == null) continue;
 
                     landMap.AddRoom(room, bp.Position);
@@ -94,7 +96,8 @@ namespace PFE.Systems.Map
             {
                 if (templateMap.TryGetValue(kvp.Key, out RoomTemplate template))
                 {
-                    RoomPopulator.PopulateRoom(kvp.Value, template, kvp.Value.difficulty, rng);
+                    RoomPopulator.PopulateRoom(kvp.Value, template, kvp.Value.difficulty, rng,
+                        objectDefinitions: objectDefinitions);
                 }
             }
 
@@ -121,7 +124,8 @@ namespace PFE.Systems.Map
             TileFormDatabase formDatabase,
             Dictionary<Vector3Int, RoomTemplate> templateMap,
             IRngService rng = null,
-            PFE.Data.Definitions.Campaign.LandDefinition lookLand = null)
+            PFE.Data.Definitions.Campaign.LandDefinition lookLand = null,
+            IObjectDefinitionProvider objectDefinitions = null)
         {
             if (landMap == null || expansion == null || !expansion.Expanded || templateMap == null)
             {
@@ -141,8 +145,8 @@ namespace PFE.Systems.Map
                 ProceduralRoomBlueprint bp = expansion.NewRooms[i];
                 if (bp == null || landMap.HasRoom(bp.Position)) continue;
 
-                RoomTemplate template = ToRoomTemplate(bp, lookLand);
-                RoomInstance room = CreateRoomInstance(template, bp.Position, roomGenerator, resolvedFormDb);
+                RoomTemplate template = ToRoomTemplate(bp, lookLand, objectDefinitions);
+                RoomInstance room = CreateRoomInstance(template, bp.Position, roomGenerator, resolvedFormDb, bp.DifficultyOffset);
                 if (room == null) continue;
 
                 landMap.AddRoom(room, bp.Position);
@@ -191,7 +195,8 @@ namespace PFE.Systems.Map
 
             for (int i = 0; i < newlyBuilt.Count; i++)
             {
-                RoomPopulator.PopulateRoom(newlyBuilt[i].room, newlyBuilt[i].template, newlyBuilt[i].room.difficulty, rng);
+                RoomPopulator.PopulateRoom(newlyBuilt[i].room, newlyBuilt[i].template, newlyBuilt[i].room.difficulty, rng,
+                    objectDefinitions: objectDefinitions);
             }
 
             landMap.minBounds = expansion.NewBoundsMin;
@@ -212,11 +217,19 @@ namespace PFE.Systems.Map
         /// biome's windows and holes were authored against. A value the provider sets always wins, which
         /// is what keeps a mod free to override one room without re-declaring the biome.
         /// </param>
+        /// <param name="objectDefinitions">
+        /// Optional lookup to resolve each <see cref="ObjectSpawnData.definition"/>; defaults to
+        /// <see cref="ResourcesObjectDefinitionProvider.Shared"/> so every mod-placed prop, wall fixture,
+        /// door, hatch, trap, and enemy receives its canonical size, wall flag, and placement bucket.
+        /// </param>
         public static RoomTemplate ToRoomTemplate(
             ProceduralRoomBlueprint bp,
-            PFE.Data.Definitions.Campaign.LandDefinition lookLand = null)
+            PFE.Data.Definitions.Campaign.LandDefinition lookLand = null,
+            IObjectDefinitionProvider objectDefinitions = null)
         {
             if (bp == null) throw new ArgumentNullException(nameof(bp));
+
+            IObjectDefinitionProvider objDefs = objectDefinitions ?? ResourcesObjectDefinitionProvider.Shared;
 
             var template = ScriptableObject.CreateInstance<RoomTemplate>();
             string roomName = !string.IsNullOrEmpty(bp.RoomId)
@@ -247,6 +260,10 @@ namespace PFE.Systems.Map
                 }
             }
 
+            // RoomTemplate stores objects, spawnPoints, and backgroundDecorations in canonical AS3
+            // top-down row space (0 = ceiling), matching AS3ToUnityConverter and base-game .asset
+            // rooms. Every downstream consumer (RoomPopulator, RoomSetup/SpawnPoint, RoomBackdropRenderer)
+            // performs the single AS3 -> Unity Y-up flip at runtime.
             template.objects = new List<ObjectSpawnData>();
             if (bp.Objects != null)
             {
@@ -254,12 +271,13 @@ namespace PFE.Systems.Map
                 {
                     ProceduralObjectSpawn obj = bp.Objects[i];
                     if (obj == null) continue;
-                    int unityY = WorldCoordinates.As3RowToUnityRow(obj.As3TileCoord.y, roomHeight);
+                    objDefs.TryGetObject(obj.Id, out MapObjectDefinition def);
                     template.objects.Add(new ObjectSpawnData
                     {
                         id = obj.Id,
                         type = obj.Type,
-                        tileCoord = new Vector2Int(obj.As3TileCoord.x, unityY),
+                        definition = def,
+                        tileCoord = obj.As3TileCoord,
                         parameters = obj.Parameters ?? string.Empty
                     });
                 }
@@ -268,10 +286,9 @@ namespace PFE.Systems.Map
             template.spawnPoints = new List<SpawnPointData>();
             if (bp.HasPlayerSpawn)
             {
-                int unitySpawnY = WorldCoordinates.As3RowToUnityRow(bp.As3PlayerSpawn.y, roomHeight);
                 template.spawnPoints.Add(new SpawnPointData
                 {
-                    tileCoord = new Vector2Int(bp.As3PlayerSpawn.x, unitySpawnY),
+                    tileCoord = bp.As3PlayerSpawn,
                     type = SpawnType.Player
                 });
             }
@@ -279,7 +296,7 @@ namespace PFE.Systems.Map
             {
                 template.spawnPoints.Add(new SpawnPointData
                 {
-                    tileCoord = new Vector2Int(4, WorldCoordinates.As3RowToUnityRow(roomHeight - 5, roomHeight)),
+                    tileCoord = new Vector2Int(4, roomHeight - 5),
                     type = SpawnType.Player
                 });
             }
@@ -291,11 +308,10 @@ namespace PFE.Systems.Map
                 {
                     ProceduralBackDecoration back = bp.BackgroundDecorations[i];
                     if (back == null) continue;
-                    int unityBackY = WorldCoordinates.As3RowToUnityRow(back.As3TileCoord.y, roomHeight);
                     template.backgroundDecorations.Add(new BackgroundDecorationData
                     {
                         id = back.Id,
-                        tileCoord = new Vector2Int(back.As3TileCoord.x, unityBackY)
+                        tileCoord = back.As3TileCoord
                     });
                 }
             }
@@ -306,19 +322,21 @@ namespace PFE.Systems.Map
                 template.environment.borderType = bp.Environment.BorderType;
                 template.environment.musicTrack = bp.Environment.MusicTrack ?? "music_0";
                 template.environment.colorScheme = bp.Environment.ColorScheme ?? string.Empty;
+                template.environment.hasSky = bp.Environment.HasSky;
 
                 // Empty means "the biome decides", not "no wall": `RoomBackdropRenderer` treats an empty
                 // name as `getObj("")` == null and falls back to `tBackWall` (Grafon.as:735-739), which is
                 // an opaque concrete wall — the wrong wall for a biome whose backwall is, say, a window
                 // wall you are meant to see the land's `fon` through. See ToRoomTemplate's `lookLand`.
                 string backwall = bp.Environment.BackgroundWall;
-                if (string.IsNullOrEmpty(backwall) && lookLand != null)
+                if (string.IsNullOrEmpty(backwall) && lookLand != null && !bp.Environment.HasSky)
                 {
                     backwall = lookLand.backwallTexture;
                 }
                 template.environment.backgroundWall = backwall ?? string.Empty;
                 template.environment.waterType = bp.Environment.WaterType;
                 template.environment.radiation = bp.Environment.Radiation;
+                template.environment.waterRadiation = bp.Environment.WaterRadiation;
                 template.environment.visibilityMultiplier = bp.Environment.VisibilityMultiplier > 0f
                     ? bp.Environment.VisibilityMultiplier
                     : 1f;
@@ -332,11 +350,23 @@ namespace PFE.Systems.Map
             RoomTemplate template,
             Vector3Int position,
             RoomGenerator roomGenerator,
-            TileFormDatabase formDatabase)
+            TileFormDatabase formDatabase,
+            float difficultyOffset = 0f)
         {
             if (roomGenerator != null && roomGenerator.FormDatabase != null)
             {
-                return roomGenerator.GenerateRoom(template, position);
+                LocationBuildContext? cellContext = null;
+                if (difficultyOffset != 0f)
+                {
+                    LocationBuildContext baseCtx = roomGenerator.BuildContext;
+                    cellContext = new LocationBuildContext(
+                        biome: baseCtx.Biome,
+                        landConfig: baseCtx.LandConfig,
+                        landDifLevel: baseCtx.LandDifLevel,
+                        difficultyOffset: baseCtx.DifficultyOffset + difficultyOffset,
+                        noHolesPlace: baseCtx.NoHolesPlace);
+                }
+                return roomGenerator.GenerateRoom(template, position, cellContext);
             }
 
             var generator = new RoomGenerator(formDatabase);

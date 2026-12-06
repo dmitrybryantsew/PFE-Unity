@@ -85,7 +85,9 @@ namespace PFE.Mods.RandomRooms.Core
             prefix = "rrp_" + n + "_";
             stage = Math.Max(0, depth);
 
-            double dif = 8 + 2 * stage;
+            double dif = (ctx != null && ctx.landDifficulty.HasValue && ctx.landDifficulty.Value > 0)
+                ? ctx.landDifficulty.Value + stage
+                : (8 + 2 * stage);
             int parity = n;
             ecology = new RREcology(p.theme, dif, parity, rnd);
 
@@ -144,7 +146,7 @@ namespace PFE.Mods.RandomRooms.Core
                     {
                         return false;
                     }
-                    if (code.Contains("-") || code.Contains("А") || code.Contains("Г")) return false;
+                    if (code.Contains("-") || code.Contains("А") || code.Contains("В") || code.Contains("Г")) return false;
                     if (mount != "swim" && (code.Contains("*") || code.Contains(",") || code.Contains(";"))) return false;
                 }
             }

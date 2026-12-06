@@ -47,6 +47,8 @@ namespace PFE.Mods.RandomRooms.Core
         private readonly Func<double> rnd;
         private readonly HashSet<(int y, int x)> occupied = new();
         private readonly HashSet<(int f, int x)> backUsed = new();
+        private readonly HashSet<(int y, int x)> backCells = new();
+        private readonly HashSet<(int y, int x)> fixtureCells = new();
 
         public static readonly Dictionary<string, int[]> OBJECTS = new()
         {
@@ -58,19 +60,47 @@ namespace PFE.Mods.RandomRooms.Core
             { "woodbox", new[] { 2, 2, 0 } }, { "mcrate2", new[] { 2, 2, 0 } }, { "tumba1", new[] { 1, 1, 0 } }, { "tumba2", new[] { 1, 1, 0 } }
         };
 
+        // Actual rendered tile footprints (Ceil(px / 40)) verified against RoomBackgroundLookup.asset.
         public static readonly Dictionary<string, int[]> BACKS = new()
         {
             { "stwindow", new[] { 4, 2 } }, { "bwindow", new[] { 4, 2 } }, { "stlight3", new[] { 2, 1 } }, { "stlight4", new[] { 2, 1 } },
             { "light2", new[] { 2, 1 } }, { "light3", new[] { 2, 1 } }, { "light4", new[] { 2, 1 } }, { "wires1", new[] { 1, 2 } }, { "wires2", new[] { 1, 2 } },
-            { "pult", new[] { 2, 1 } }, { "monitor", new[] { 2, 1 } }, { "zavod2", new[] { 3, 2 } }, { "pipe3", new[] { 2, 1 } }, { "pipe4", new[] { 1, 2 } },
-            { "potek", new[] { 10, 2 } }, { "vent", new[] { 1, 1 } }, { "bvent", new[] { 4, 2 } }, { "depot", new[] { 2, 3 } }, { "storage", new[] { 4, 3 } },
-            { "electro", new[] { 3, 4 } }, { "clock", new[] { 1, 1 } }, { "poster", new[] { 2, 2 } }, { "stillage", new[] { 3, 3 } },
-            { "fwindow", new[] { 6, 6 } }, { "stabledoor", new[] { 3, 3 } }, { "stlight1", new[] { 1, 1 } }, { "light1", new[] { 1, 1 } },
-            { "konstr", new[] { 1, 4 } }, { "vkonstr", new[] { 2, 3 } }, { "hkonstr", new[] { 6, 2 } }, { "railing", new[] { 4, 1 } },
-            { "pipe1", new[] { 10, 2 } }, { "pipe2", new[] { 12, 3 } }, { "pipes", new[] { 3, 3 } }, { "stok", new[] { 3, 3 } }, { "stok2", new[] { 2, 2 } },
-            { "plesen", new[] { 10, 2 } }, { "moss", new[] { 10, 2 } }, { "zavod1", new[] { 4, 3 } }, { "fuse", new[] { 4, 3 } },
-            { "heap1", new[] { 6, 3 } }, { "heap2", new[] { 6, 2 } }, { "heap3", new[] { 3, 1 } }, { "swindow", new[] { 2, 1 } }, { "hole", new[] { 10, 10 } }
+            { "pult", new[] { 2, 1 } }, { "monitor", new[] { 2, 1 } }, { "zavod2", new[] { 4, 3 } }, { "pipe3", new[] { 2, 1 } }, { "pipe4", new[] { 1, 2 } },
+            { "potek", new[] { 10, 2 } }, { "vent", new[] { 2, 2 } }, { "bvent", new[] { 5, 2 } }, { "depot", new[] { 2, 3 } }, { "storage", new[] { 4, 3 } },
+            { "electro", new[] { 3, 4 } }, { "clock", new[] { 2, 2 } }, { "poster", new[] { 2, 2 } }, { "stillage", new[] { 3, 3 } },
+            { "fwindow", new[] { 7, 6 } }, { "stabledoor", new[] { 3, 3 } }, { "stlight1", new[] { 1, 1 } }, { "light1", new[] { 1, 1 } },
+            { "konstr", new[] { 1, 4 } }, { "vkonstr", new[] { 2, 3 } }, { "hkonstr", new[] { 6, 3 } }, { "railing", new[] { 4, 1 } },
+            { "pipe1", new[] { 10, 2 } }, { "pipe2", new[] { 12, 3 } }, { "pipes", new[] { 3, 3 } }, { "stok", new[] { 3, 4 } }, { "stok2", new[] { 2, 3 } },
+            { "plesen", new[] { 10, 2 } }, { "moss", new[] { 10, 2 } }, { "zavod1", new[] { 5, 4 } }, { "fuse", new[] { 4, 3 } },
+            { "heap1", new[] { 6, 4 } }, { "heap2", new[] { 6, 3 } }, { "heap3", new[] { 3, 2 } }, { "swindow", new[] { 2, 2 } }, { "hole", new[] { 14, 13 } }
         };
+
+        // Extra downward visual bleed in tiles caused by negative Y pixelOffset in RoomBackgroundLookup.asset
+        // (konstr: -89 px => 3 tiles, pipe2: -40 px => 1 tile).
+        private static int BackDownBleed(string id)
+        {
+            if (id == "konstr") return 3;
+            if (id == "pipe2") return 1;
+            return 0;
+        }
+
+        private static bool IsCeilingMount(string id)
+        {
+            return id == "light1" || id == "light2" || id == "light3" || id == "light4" ||
+                   id == "stlight1" || id == "stlight3" || id == "stlight4" || id == "hkonstr";
+        }
+
+        private static bool IsFloorMount(string id)
+        {
+            return id == "stabledoor" || id == "zavod1" || id == "zavod2" || id == "storage" ||
+                   id == "depot" || id == "stillage" || id == "electro" || id == "fuse" ||
+                   id == "heap1" || id == "heap2" || id == "heap3" || id == "railing";
+        }
+
+        private static bool NeedsBackingWall(string id)
+        {
+            return !IsFloorMount(id) && id != "konstr" && id != "vkonstr" && id != "hkonstr";
+        }
 
         public RRFurnish(RRArchitecture p, Func<double> random)
         {
@@ -93,8 +123,8 @@ namespace PFE.Mods.RandomRooms.Core
 
             if (role == "street" || role == "roof")
             {
-                return compact ? Group(3, 2, Array.Empty<(string, int, int)>(), new[] { ("heap3", 0, 0) }) :
-                    Group(7, 3, Array.Empty<(string, int, int)>(), new[] { ("heap3", 0, 0), ("railing", 3, 0) });
+                return compact ? Group(3, 2, Array.Empty<(string, int, int)>(), new[] { ("heap3", 0, -1) }) :
+                    Group(7, 3, Array.Empty<(string, int, int)>(), new[] { ("heap3", 0, -1), ("railing", 3, 0) });
             }
 
             if (theme == "sewer")
@@ -106,7 +136,7 @@ namespace PFE.Mods.RandomRooms.Core
                 if (compact)
                 {
                     return role == "store" ? Group(2, 3, new[] { ("locker", 0, 0) }, Array.Empty<(string, int, int)>()) :
-                        Group(2, 2, new[] { ("instr1", 0, 0) }, new[] { ("vent", 0, -2) });
+                        Group(2, 2, new[] { ("instr1", 0, 0) }, new[] { ("vent", 0, -3) });
                 }
                 if (role == "control")
                 {
@@ -132,11 +162,11 @@ namespace PFE.Mods.RandomRooms.Core
                 }
                 if (role == "office")
                 {
-                    return Group(3, 2, new[] { (theme == "stable" ? "table2" : "table", 0, 0), ("filecab", 2, 0) }, new[] { ("clock", 0, -2) });
+                    return Group(3, 2, new[] { (theme == "stable" ? "table2" : "table", 0, 0), ("filecab", 2, 0) }, new[] { ("clock", 0, -3) });
                 }
                 if (role == "kitchen")
                 {
-                    return Group(3, 2, new[] { ("ccup", 0, 0), ("tap", 1, 0), ("fridge", 2, 0) }, new[] { ("vent", 1, -2) });
+                    return Group(3, 2, new[] { ("ccup", 0, 0), ("tap", 1, 0), ("fridge", 2, 0) }, new[] { ("vent", 1, -3) });
                 }
                 if (role == "medical")
                 {
@@ -199,7 +229,7 @@ namespace PFE.Mods.RandomRooms.Core
                 if (theme == "plant" && role == "workshop")
                 {
                     return Group(9, 5, new[] { ("instr1", 5, 0), ("box", 7, 0) },
-                        new[] { ("zavod1", 0, -2), ("pult", 5, -2), ("light4", 3, -5), ("konstr", 8, -4) });
+                        new[] { ("zavod1", 0, -3), ("pult", 5, -2), ("light4", 3, -5) });
                 }
                 if (role == "control")
                 {
@@ -248,7 +278,7 @@ namespace PFE.Mods.RandomRooms.Core
                         return false;
                     }
                     string code = plan.grid[yy, xx];
-                    if (code.Contains("-") || code.Contains("А") || code.Contains("Г")) return false;
+                    if (code.Contains("-") || code.Contains("А") || code.Contains("В") || code.Contains("Г")) return false;
                 }
             }
 
@@ -274,35 +304,85 @@ namespace PFE.Mods.RandomRooms.Core
             }
         }
 
-        private bool FitsBack(string id, int x, int y)
+        private bool HasBackingWall(PartitionRegion r)
+        {
+            if (r == null) return plan.sceneForm != "rooftops";
+            if (r.role == "roof" || r.role == "street") return false;
+            if (plan.theme == "mane" && plan.sceneForm == "rooftops") return false;
+            return true;
+        }
+
+        private bool FitsBack(string id, int x, int y, PartitionRegion r)
         {
             if (!BACKS.TryGetValue(id, out var d)) return false;
-            for (int yy = y; yy < y + d[1]; yy++)
+            int w = d[0];
+            int h = d[1];
+            int bleed = BackDownBleed(id);
+            int yEnd = y + h - 1 + bleed;
+
+            if (r != null)
             {
-                for (int xx = x; xx < x + d[0]; xx++)
+                if (x < r.x0 || y < r.top || x + w - 1 > r.x1 || yEnd > r.floor) return false;
+            }
+            else
+            {
+                if (x < 1 || y < 1 || x + w - 1 > plan.W - 2 || yEnd > plan.H - 2) return false;
+            }
+
+            if (NeedsBackingWall(id) && !HasBackingWall(r)) return false;
+
+            // Ceiling lights and ceiling beams must sit directly under a solid ceiling slab (not in mid-air or over a top shaft).
+            if (IsCeilingMount(id))
+            {
+                for (int xx = x; xx < x + w; xx++)
                 {
-                    if (plan.Solid(xx, yy)) return false;
+                    if (!plan.Solid(xx, y - 1)) return false;
+                }
+            }
+
+            // Floor-standing decorations must stand on continuous floor support (never floating over ladder shafts or holes).
+            if (IsFloorMount(id))
+            {
+                int floorRow = y + h - 1;
+                for (int xx = x; xx < x + w; xx++)
+                {
+                    if (!plan.Support(xx, floorRow)) return false;
+                }
+            }
+
+            for (int yy = y; yy <= yEnd; yy++)
+            {
+                for (int xx = x; xx < x + w; xx++)
+                {
+                    if (plan.Solid(xx, yy) || backCells.Contains((yy, xx)) || fixtureCells.Contains((yy, xx)))
+                    {
+                        return false;
+                    }
+                    string code = plan.grid[yy, xx];
+                    if (code.Contains("А") || code.Contains("В") || code.Contains("Г")) return false;
                 }
             }
             return true;
         }
 
-        private bool Facility(string id, int x, int y, PartitionRegion r)
+        private void MarkBack(string id, int x, int y)
         {
-            if (!BACKS.TryGetValue(id, out var d) || x < r.x0 || y < r.top || x + d[0] - 1 > r.x1 || y + d[1] - 1 > r.floor)
-            {
-                return false;
-            }
-
-            for (int yy = y; yy < y + d[1]; yy++)
+            if (!BACKS.TryGetValue(id, out var d)) return;
+            int yEnd = y + d[1] - 1 + BackDownBleed(id);
+            for (int yy = y; yy <= yEnd; yy++)
             {
                 for (int xx = x; xx < x + d[0]; xx++)
                 {
-                    if (plan.Solid(xx, yy)) return false;
+                    backCells.Add((yy, xx));
                 }
             }
+        }
 
+        private bool Facility(string id, int x, int y, PartitionRegion r)
+        {
+            if (!FitsBack(id, x, y, r)) return false;
             backs.Add(new BackDecoration { id = id, x = x, y = y });
+            MarkBack(id, x, y);
             return true;
         }
 
@@ -310,6 +390,10 @@ namespace PFE.Mods.RandomRooms.Core
         {
             foreach (var r in plan.regions)
             {
+                // Skip galleries and canal_walk sub-regions (id < 0): they sit inside their parent region,
+                // which already receives its facilities pass.
+                if (r.id < 0 || r.role == "shaft") continue;
+
                 int h = r.floor - r.top + 1;
                 int w = r.x1 - r.x0 + 1;
 
@@ -333,8 +417,8 @@ namespace PFE.Mods.RandomRooms.Core
                             foreach (var basin in plan.pools)
                             {
                                 if (basin.x0 < r.x0 || basin.x1 > r.x1 || basin.bottom != r.floor) continue;
-                                Facility("stok", basin.x0, basin.top - 2, r);
-                                if (basin.x1 - basin.x0 > 13) Facility("stok2", basin.x1 - 2, basin.top - 1, r);
+                                Facility("stok", basin.x0, basin.top - 3, r);
+                                if (basin.x1 - basin.x0 > 13) Facility("stok2", basin.x1 - 2, basin.top - 2, r);
                                 for (int x = basin.x0; x + 3 <= basin.x1; x += 4) Facility("railing", x, basin.deck - 1, r);
                                 for (int x = r.x0; x + 9 <= r.x1; x += 10) Facility("moss", x, basin.top - 1, r);
                             }
@@ -346,22 +430,25 @@ namespace PFE.Mods.RandomRooms.Core
                 {
                     if (r.role == "workshop" || r.role == "warehouse")
                     {
-                        if (h >= 9) for (int x = r.x0 + 2; x + 5 <= r.x1; x += 9) Facility("fwindow", x, r.top + 1, r);
+                        if (h >= 9) for (int x = r.x0 + 2; x + 6 <= r.x1; x += 9) Facility("fwindow", x, r.top + 1, r);
                         for (int x = r.x0; x <= r.x1; x += Math.Max(12, w - 1))
                         {
-                            for (int y = r.top; y + 3 <= r.floor; y += 4) Facility("konstr", x, y, r);
+                            // konstr has -89px (-2.225 tile) downward offset, so only place when y+6 <= r.floor.
+                            for (int y = r.top; y + 6 <= r.floor; y += 4) Facility("konstr", x, y, r);
                         }
                         for (int x = r.x0; x + 5 <= r.x1; x += 6) Facility("hkonstr", x, r.top, r);
-                        for (int x = r.x0 + 2; x + 3 <= r.x1; x += plan.modern ? 6 + (int)(rnd() * 5) : 7)
+                        for (int x = r.x0 + 2; x + 4 <= r.x1; x += plan.modern ? 6 + (int)(rnd() * 5) : 7)
                         {
-                            Facility(r.role == "warehouse" ? "storage" : "zavod1", x, r.floor - 2, r);
+                            string id = r.role == "warehouse" ? "storage" : "zavod1";
+                            int decH = BACKS[id][1];
+                            Facility(id, x, r.floor - decH + 1, r);
                         }
                     }
                     Facility("light4", r.x0 + w / 2 - 1, r.top, r);
                 }
                 else if (plan.theme == "stable")
                 {
-                    for (int y = r.top; y + 3 <= r.floor; y += 4) Facility("konstr", r.x0, y, r);
+                    for (int y = r.top; y + 6 <= r.floor; y += 4) Facility("konstr", r.x0, y, r);
                     if (h >= 5 && w >= 7 && r.role != "control") Facility("stabledoor", r.x1 - 3, r.floor - 2, r);
                     if (r.role == "hall")
                     {
@@ -375,20 +462,24 @@ namespace PFE.Mods.RandomRooms.Core
                     if (r.role == "street" || r.role == "roof")
                     {
                         for (int x = r.x0 + 1; x + 3 <= r.x1; x += 7) Facility("railing", x, r.floor, r);
-                        if (w >= 8) Facility("heap2", r.x0 + 1, r.floor - 1, r);
+                        if (w >= 8) Facility("heap2", r.x0 + 1, r.floor - 2, r);
                     }
                     else
                     {
-                        for (int x = r.x0 + 2; x + 1 <= r.x1; x += 5) Facility("swindow", x, r.top + 2, r);
-                        if (w >= 10 && h >= 10) Facility("hole", r.x0, r.top, r);
-                        Facility("heap3", r.x1 - 2, r.floor, r);
+                        // swindow is 2x2: require at least 1 row of clearance above the floor (h >= 5) so it never sits on the floor slab.
+                        if (h >= 5)
+                        {
+                            for (int x = r.x0 + 2; x + 1 <= r.x1; x += 5) Facility("swindow", x, r.top + 2, r);
+                        }
+                        if (w >= 14 && h >= 13) Facility("hole", r.x0, r.top, r);
+                        Facility("heap3", r.x1 - 2, r.floor - 1, r);
                         Facility("light3", r.x0 + w / 2 - 1, r.top, r);
                     }
                 }
             }
         }
 
-        private bool Place(FurnishKitGroup g, int x, int f)
+        private bool Place(FurnishKitGroup g, int x, int f, PartitionRegion r)
         {
             var extra = new HashSet<(int, int)>();
             var objList = new List<(string id, int x, int y)>(g.obj);
@@ -431,17 +522,57 @@ namespace PFE.Mods.RandomRooms.Core
 
             foreach (var a in backList)
             {
-                if (FitsBack(a.id, x + a.x, f + a.y))
+                int bx = x + a.x;
+                // Anchor ceiling lights to the actual room ceiling (r.top) instead of floor - 3..5 so they never float in tall rooms.
+                int by = IsCeilingMount(a.id) && r != null ? r.top : (f + a.y);
+                if (FitsBack(a.id, bx, by, r))
                 {
-                    backs.Add(new BackDecoration { id = a.id, x = x + a.x, y = f + a.y });
+                    backs.Add(new BackDecoration { id = a.id, x = bx, y = by });
+                    MarkBack(a.id, bx, by);
                 }
             }
 
             return true;
         }
 
+        private void CollectFixtureCells()
+        {
+            fixtureCells.Clear();
+            foreach (var d in plan.doors)
+            {
+                int h = d.id == "stdoor" || d.id == "door3" ? 3 : 2;
+                for (int y = d.y - h + 1; y <= d.y; y++) fixtureCells.Add((y, d.x));
+            }
+            foreach (var h in plan.hatches)
+            {
+                fixtureCells.Add((h.y, h.x));
+                fixtureCells.Add((h.y, h.x + 1));
+            }
+            foreach (var w in plan.windows)
+            {
+                fixtureCells.Add((w.y - 1, w.x));
+                fixtureCells.Add((w.y, w.x));
+            }
+            for (int slot = 0; slot < 22; slot++)
+            {
+                if (plan.ports[slot] >= 2)
+                {
+                    PortRect b = RRPorts.Rect(slot, plan.ports[slot], plan.W, plan.H);
+                    for (int y = b.y0; y <= b.y1; y++)
+                    {
+                        for (int x = b.x0; x <= b.x1; x++)
+                        {
+                            fixtureCells.Add((y, x));
+                        }
+                    }
+                }
+            }
+        }
+
         public void Build()
         {
+            CollectFixtureCells();
+
             objects.Add(new FurnishObject { id = "player", x = plan.spawn.x, y = plan.spawn.y });
 
             foreach (var d in plan.doors)
@@ -479,7 +610,7 @@ namespace PFE.Mods.RandomRooms.Core
                         var g = Kit(r.role);
                         if (g.w > width || g.h > r.floor - r.top) continue;
                         int x = r.x0 + (int)(rnd() * (width - g.w + 1));
-                        placed = Place(g, x, r.floor);
+                        placed = Place(g, x, r.floor, r);
                     }
 
                     if (!placed && width >= 3)
@@ -492,7 +623,7 @@ namespace PFE.Mods.RandomRooms.Core
                             int start = (int)(rnd() * slots);
                             for (int trial = 0; trial < slots && !placed; trial++)
                             {
-                                placed = Place(g, r.x0 + (start + trial) % slots, r.floor);
+                                placed = Place(g, r.x0 + (start + trial) % slots, r.floor, r);
                             }
                         }
                     }

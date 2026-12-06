@@ -28,8 +28,10 @@ namespace PFE.Mods.RandomRooms.Core
     {
         public List<EncounterSector> sectors = new();
         public int rejected = 0;
-        private readonly Dictionary<int, int> nodes = new();
-        private readonly HashSet<int> gates = new();
+        private readonly int[] _nodeSector;
+        private readonly bool[] _isGate;
+        private readonly int _w;
+        private readonly int _h;
         private readonly RRArchitecture p;
         private readonly RRTactics tactics;
         private readonly List<PlacedActor> placed = new();
@@ -40,85 +42,80 @@ namespace PFE.Mods.RandomRooms.Core
             p = plan;
             tactics = model;
             limit = 2.8 + 2.2 * danger / 100.0;
-            const int W = 48;
+            _w = p.W;
+            _h = p.H;
+            int W = _w;
+            int totalCells = W * _h;
+
+            _isGate = new bool[totalCells];
+            _nodeSector = new int[totalCells];
+            for (int i = 0; i < totalCells; i++) _nodeSector[i] = -1;
 
             foreach (var d in p.doors)
             {
                 int doorH = d.id == "stdoor" || d.id == "door3" ? 2 : 1;
                 for (int y = d.y - doorH; y <= d.y; y++)
                 {
-                    gates.Add(y * W + d.x);
+                    int idx = y * W + d.x;
+                    if (idx >= 0 && idx < totalCells) _isGate[idx] = true;
                 }
             }
 
             foreach (var d in p.hatches)
             {
-                gates.Add(d.y * W + d.x);
-                gates.Add(d.y * W + d.x + 1);
+                int idx0 = d.y * W + d.x;
+                if (idx0 >= 0 && idx0 < totalCells) _isGate[idx0] = true;
+                int idx1 = idx0 + 1;
+                if (idx1 >= 0 && idx1 < totalCells) _isGate[idx1] = true;
             }
 
-            var blocked = new HashSet<int>();
-            var adj = new Dictionary<int, List<int>>();
-
-            for (int i = 0; i < tactics.clear.Length; i++)
+            bool[] active = new bool[totalCells];
+            bool[] clearArr = tactics.clear;
+            for (int i = 0; i < clearArr.Length && i < totalCells; i++)
             {
-                if (tactics.clear[i])
+                if (!clearArr[i]) continue;
+                bool touchesGate = _isGate[i] ||
+                    (i + 1 < totalCells && _isGate[i + 1]) ||
+                    (i - W >= 0 && _isGate[i - W]) ||
+                    (i - W + 1 >= 0 && i - W + 1 < totalCells && _isGate[i - W + 1]);
+                if (!touchesGate)
                 {
-                    if (gates.Contains(i) || gates.Contains(i + 1) || gates.Contains(i - W) || gates.Contains(i - W + 1))
-                    {
-                        blocked.Add(i);
-                    }
-                    else
-                    {
-                        adj[i] = new List<int>();
-                    }
+                    active[i] = true;
                 }
             }
 
-            for (int i = 0; i < tactics.edges.Length; i++)
+            int[] queue = new int[totalCells];
+            List<int>[] edgesArr = tactics.edges;
+            for (int i = 0; i < totalCells; i++)
             {
-                if (adj.ContainsKey(i) && tactics.edges[i] != null)
-                {
-                    foreach (int next in tactics.edges[i])
-                    {
-                        if (adj.ContainsKey(next))
-                        {
-                            adj[i].Add(next);
-                        }
-                    }
-                }
-            }
+                if (!active[i] || _nodeSector[i] >= 0) continue;
 
-            foreach (var kvp in adj)
-            {
-                int key = kvp.Key;
-                if (!nodes.ContainsKey(key))
+                var sector = new EncounterSector
                 {
-                    var sector = new EncounterSector
-                    {
-                        id = sectors.Count,
-                        pressure = 0,
-                        limit = limit,
-                        nodes = 0
-                    };
-                    var queue = new List<int> { key };
-                    nodes[key] = sector.id;
-                    sectors.Add(sector);
+                    id = sectors.Count,
+                    pressure = 0,
+                    limit = limit,
+                    nodes = 0
+                };
+                sectors.Add(sector);
 
-                    for (int at = 0; at < queue.Count; at++)
+                int head = 0, tail = 0;
+                _nodeSector[i] = sector.id;
+                queue[tail++] = i;
+
+                while (head < tail)
+                {
+                    int curr = queue[head++];
+                    sector.nodes++;
+                    List<int> neighbors = edgesArr[curr];
+                    if (neighbors == null) continue;
+                    for (int k = 0; k < neighbors.Count; k++)
                     {
-                        int curr = queue[at];
-                        sector.nodes++;
-                        if (adj.TryGetValue(curr, out var neighbors))
+                        int next = neighbors[k];
+                        if (next >= 0 && next < totalCells && active[next] && _nodeSector[next] < 0)
                         {
-                            foreach (int next in neighbors)
-                            {
-                                if (!nodes.ContainsKey(next))
-                                {
-                                    nodes[next] = sector.id;
-                                    queue.Add(next);
-                                }
-                            }
+                            _nodeSector[next] = sector.id;
+                            queue[tail++] = next;
                         }
                     }
                 }
@@ -127,44 +124,67 @@ namespace PFE.Mods.RandomRooms.Core
 
         public int SectorAt(double ax, double ay)
         {
-            const int W = 48;
-            int n = (int)ay * W + (int)ax;
-            int[] deltas = { 0, -1, 1, -W, W };
-            foreach (int delta in deltas)
-            {
-                if (nodes.TryGetValue(n + delta, out int sectorId)) return sectorId;
-            }
+            int W = _w;
+            int H = _h;
+            int totalCells = _nodeSector.Length;
+            int ix = (int)ax;
+            int iy = (int)ay;
+            int n = iy * W + ix;
 
+            if (n >= 0 && n < totalCells)
+            {
+                int s = _nodeSector[n];
+                if (s >= 0) return s;
+            }
+            if (n - 1 >= 0 && n - 1 < totalCells && _nodeSector[n - 1] >= 0) return _nodeSector[n - 1];
+            if (n + 1 >= 0 && n + 1 < totalCells && _nodeSector[n + 1] >= 0) return _nodeSector[n + 1];
+            if (n - W >= 0 && n - W < totalCells && _nodeSector[n - W] >= 0) return _nodeSector[n - W];
+            if (n + W >= 0 && n + W < totalCells && _nodeSector[n + W] >= 0) return _nodeSector[n + W];
+
+            // Fallback: search expanding local radius around (ix, iy) before scanning further out.
             int nearest = -1;
             double best = 1e9;
+            int maxR = Math.Min(Math.Max(W, H), 16);
+            int y0 = Math.Max(0, iy - maxR);
+            int y1 = Math.Min(H - 1, iy + maxR);
+            int x0 = Math.Max(0, ix - maxR);
+            int x1 = Math.Min(W - 1, ix + maxR);
 
-            foreach (var kvp in nodes)
+            for (int ny = y0; ny <= y1; ny++)
             {
-                int node = kvp.Key;
-                double x = node % W + 1.0;
-                double y = node / W + 0.2;
-                double dx = x - ax - 0.5;
-                double dy = y - ay - 0.5;
-                double d = dx * dx + dy * dy;
+                int rowOff = ny * W;
+                double dy = (ny + 0.2) - ay - 0.5;
+                double dySq = dy * dy;
+                if (dySq >= best) continue;
 
-                if (d >= best) continue;
-
-                bool clear = true;
-                int steps = (int)Math.Ceiling(Math.Max(Math.Abs(dx), Math.Abs(dy)) * 5.0);
-                for (int i = 0; i <= steps; i++)
+                for (int nx = x0; nx <= x1; nx++)
                 {
-                    int xx = (int)(ax + 0.5 + dx * i / Math.Max(1, steps));
-                    int yy = (int)(ay + 0.5 + dy * i / Math.Max(1, steps));
-                    if (p.Solid(xx, yy) || gates.Contains(yy * W + xx))
+                    int sid = _nodeSector[rowOff + nx];
+                    if (sid < 0) continue;
+
+                    double dx = (nx + 1.0) - ax - 0.5;
+                    double d = dx * dx + dySq;
+                    if (d >= best) continue;
+
+                    bool clear = true;
+                    int steps = (int)Math.Ceiling(Math.Max(Math.Abs(dx), Math.Abs(dy)) * 5.0);
+                    int denom = Math.Max(1, steps);
+                    for (int step = 0; step <= steps; step++)
                     {
-                        clear = false;
-                        break;
+                        int xx = (int)(ax + 0.5 + dx * step / denom);
+                        int yy = (int)(ay + 0.5 + dy * step / denom);
+                        int gi = yy * W + xx;
+                        if (p.Solid(xx, yy) || (gi >= 0 && gi < totalCells && _isGate[gi]))
+                        {
+                            clear = false;
+                            break;
+                        }
                     }
-                }
-                if (clear)
-                {
-                    best = d;
-                    nearest = kvp.Value;
+                    if (clear)
+                    {
+                        best = d;
+                        nearest = sid;
+                    }
                 }
             }
 
@@ -173,18 +193,21 @@ namespace PFE.Mods.RandomRooms.Core
 
         public double Separation(double ax, double ay)
         {
-            double nearest = 14.0;
-            foreach (var b in placed)
+            double nearestSq = 196.0; // 14.0^2
+            for (int i = 0; i < placed.Count; i++)
             {
-                double d = Math.Sqrt(Distance(ax, ay, b.x, b.y));
-                if (d < nearest) nearest = d;
+                PlacedActor b = placed[i];
+                double dSq = Distance(ax, ay, b.x, b.y);
+                if (dSq < nearestSq) nearestSq = dSq;
             }
-            return nearest;
+            return Math.Sqrt(nearestSq);
         }
 
         private static double Distance(double ax, double ay, double bx, double by)
         {
-            return (ax - bx) * (ax - bx) + (ay - by) * (ay - by);
+            double dx = ax - bx;
+            double dy = ay - by;
+            return dx * dx + dy * dy;
         }
 
         public bool Allows(double ax, double ay, string kind, double cost)
@@ -197,18 +220,26 @@ namespace PFE.Mods.RandomRooms.Core
                 return false;
             }
 
-            if (sector >= 0 && sectors[sector].pressure + cost > limit + 0.0001)
+            if (sectors[sector].pressure + cost > limit + 0.0001)
             {
                 rejected++;
                 return false;
             }
 
+            bool isMajor = kind == "enemy" || kind == "security";
             double near = cost;
-            foreach (var b in placed)
+            int count = placed.Count;
+            for (int i = 0; i < count; i++)
             {
-                double dist = Distance(ax, ay, b.x, b.y);
+                PlacedActor b = placed[i];
+                double dx = ax - b.x;
+                if (dx > 7.0 || dx < -7.0) continue;
+                double dy = ay - b.y;
+                if (dy > 7.0 || dy < -7.0) continue;
+
+                double dist = dx * dx + dy * dy;
                 // Major defenders must have >= 4 tiles (16 squared distance) between anchors
-                if ((kind == "enemy" || kind == "security") && (b.kind == "enemy" || b.kind == "security") && dist < 16.0)
+                if (isMajor && (b.kind == "enemy" || b.kind == "security") && dist < 16.0)
                 {
                     rejected++;
                     return false;
@@ -225,14 +256,25 @@ namespace PFE.Mods.RandomRooms.Core
                 return false;
             }
 
-            foreach (var b in placed)
+            for (int i = 0; i < count; i++)
             {
-                if (Distance(ax, ay, b.x, b.y) < 49.0)
+                PlacedActor b = placed[i];
+                double dx = ax - b.x;
+                if (dx > 7.0 || dx < -7.0) continue;
+                double dy = ay - b.y;
+                if (dy > 7.0 || dy < -7.0) continue;
+                if (dx * dx + dy * dy < 49.0)
                 {
                     near = cost + b.cost;
-                    foreach (var other in placed)
+                    for (int j = 0; j < count; j++)
                     {
-                        if (other != b && Distance(b.x, b.y, other.x, other.y) < 49.0)
+                        if (j == i) continue;
+                        PlacedActor other = placed[j];
+                        double odx = b.x - other.x;
+                        if (odx > 7.0 || odx < -7.0) continue;
+                        double ody = b.y - other.y;
+                        if (ody > 7.0 || ody < -7.0) continue;
+                        if (odx * odx + ody * ody < 49.0)
                         {
                             near += other.cost;
                         }

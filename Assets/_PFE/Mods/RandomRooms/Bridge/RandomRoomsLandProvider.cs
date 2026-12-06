@@ -172,6 +172,7 @@ namespace PFE.Mods.RandomRooms.Unity
         private readonly IModSettings _settings;
         private uint _currentSeed;
         private string _currentBiome = "plant";
+        private double _currentLandDifficulty;
         private RRMapPlan _currentPlanner;
         private int _currentSerial;
         private int _currentRoomWidth = RRSynth.GRID_W;
@@ -259,6 +260,7 @@ namespace PFE.Mods.RandomRooms.Unity
         {
             string landId = request != null && HandlesLand(request.LandId) ? request.LandId : LandId;
             ProceduralLandDescriptor descriptor = GetDescriptor(landId);
+            if (descriptor != null) landId = descriptor.LandId;
 
             _currentSeed = request != null && request.Seed.HasValue
                 ? request.Seed.Value
@@ -272,7 +274,10 @@ namespace PFE.Mods.RandomRooms.Unity
             }
             // xorshift32 degenerates at 0; the AS3 original mapped a zero seed to 1337.
             if (_currentSeed == 0) _currentSeed = 1337u;
-            _currentBiome = request != null && !string.IsNullOrEmpty(request.Biome) ? request.Biome : "plant";
+            _currentBiome = request != null && !string.IsNullOrEmpty(request.Biome) && RRScene.Valid(request.Biome.ToLowerInvariant())
+                ? request.Biome.ToLowerInvariant()
+                : "plant";
+            _currentLandDifficulty = request != null && request.LandDifficulty > 0f ? request.LandDifficulty : 0.0;
             _currentPlanner = new RRMapPlan(_currentSeed);
             _currentSerial = 0;
             _currentRoomWidth = RRSynth.GRID_W;
@@ -284,7 +289,7 @@ namespace PFE.Mods.RandomRooms.Unity
 
             // The endless dungeon's starting grid comes from the mod settings (Mods tab);
             // the showroom stays a fixed exhibit.
-            if (landId == BlockLandId)
+            if (string.Equals(landId, BlockLandId, StringComparison.OrdinalIgnoreCase))
             {
                 // One room, sized like a building. The block land exists precisely so the compound
                 // planner gets a canvas it can tile into suites, so the canvas is not rolled from the
@@ -307,7 +312,7 @@ namespace PFE.Mods.RandomRooms.Unity
 
                 LogHeavyCanvas(1, _currentRoomWidth, _currentRoomHeight);
             }
-            else if (landId == ProfileLandId)
+            else if (string.Equals(landId, ProfileLandId, StringComparison.OrdinalIgnoreCase))
             {
                 // One room, one canvas, chosen for measurement rather than play. Defaults to the
                 // canvas that is actually slow (200x100: ~1.5 s to generate, ~100 units and ~560
@@ -319,7 +324,7 @@ namespace PFE.Mods.RandomRooms.Unity
 
                 LogHeavyCanvas(1, _currentRoomWidth, _currentRoomHeight);
             }
-            else if (landId == LandId)
+            else if (string.Equals(landId, LandId, StringComparison.OrdinalIgnoreCase))
             {
                 int width = Mathf.Clamp(
                     _settings != null ? _settings.GetInt(SettingLandWidth, DefaultLandWidth) : DefaultLandWidth,
@@ -411,6 +416,9 @@ namespace PFE.Mods.RandomRooms.Unity
             string landId)
         {
             bool arrivalIsSafe = ArrivalRoomIsSafe(landId, minBounds, maxBounds);
+            bool isShowroom = string.Equals(landId, ShowroomLandId, StringComparison.OrdinalIgnoreCase);
+            bool canGrow = string.Equals(landId, LandId, StringComparison.OrdinalIgnoreCase) &&
+                           (_settings == null || _settings.GetBool(SettingEndlessGrowth, true));
             int width = maxBounds.x - minBounds.x;
             int height = maxBounds.y - minBounds.y;
 
@@ -433,9 +441,9 @@ namespace PFE.Mods.RandomRooms.Unity
                     else if (depthX == width - 1 && depthY == height - 1)
                     {
                         archetype = "end";
-                        name = landId == ShowroomLandId ? "rr_show_end" : "rr_exit";
+                        name = isShowroom ? "rr_show_end" : "rr_exit";
                     }
-                    else if (landId == ShowroomLandId)
+                    else if (isShowroom)
                     {
                         int index = (depthY * width + depthX) % ShowroomArchetypes.Length;
                         archetype = ShowroomArchetypes[index];
@@ -447,9 +455,13 @@ namespace PFE.Mods.RandomRooms.Unity
                         name = $"rr_room_{pos.x}_{pos.y}";
                     }
 
+                    bool maskRight = !canGrow && depthX == width - 1;
+                    bool maskDeeper = !canGrow && depthY == height - 1;
                     bool safe = arrivalIsSafe && depthX == 0 && depthY == 0;
                     SynthesizedRoom synthRoom = Synthesize(
-                        name, archetype, new Vector2Int(depthX, depthY), pos, safe: safe);
+                        name, archetype, new Vector2Int(depthX, depthY), pos,
+                        peaceful: isShowroom, safe: safe,
+                        maskRight: maskRight, maskDeeper: maskDeeper);
                     result.Rooms.Add(RandomRoomsBlueprintBuilder.ToBlueprint(synthRoom, pos));
                 }
             }
@@ -586,10 +598,25 @@ namespace PFE.Mods.RandomRooms.Unity
                     if (depthX < width && depthY < height) continue;
 
                     Vector3Int pos = LandPosition(depthX, depthY, newMin, newMax);
-                    SynthesizedRoom synthRoom = Synthesize(
-                        $"rr_growth_{pos.x}_{pos.y}", "pass", new Vector2Int(depthX, depthY), pos, safe: false);
-                    expansion.NewRooms.Add(RandomRoomsBlueprintBuilder.ToBlueprint(synthRoom, pos));
+                    try
+                    {
+                        SynthesizedRoom synthRoom = Synthesize(
+                            $"rr_growth_{pos.x}_{pos.y}", "pass", new Vector2Int(depthX, depthY), pos,
+                            peaceful: false, safe: false, maskRight: false, maskDeeper: false);
+                        expansion.NewRooms.Add(RandomRoomsBlueprintBuilder.ToBlueprint(synthRoom, pos));
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        Debug.LogWarning($"[RandomRooms] Growth room at {pos} failed ({ex.Message}); skipping cell.");
+                    }
                 }
+            }
+
+            if (expansion.NewRooms.Count == 0)
+            {
+                expansion.Expanded = false;
+                expansion.NewBoundsMin = currentBoundsMin;
+                expansion.NewBoundsMax = currentBoundsMax;
             }
 
             return expansion;
@@ -659,6 +686,14 @@ namespace PFE.Mods.RandomRooms.Unity
             if (int.TryParse(parts[1], out int parsedHeight)) height = Mathf.Clamp(parsedHeight, MinRoomHeight, MaxRoomHeight);
         }
 
+        private float DepthDifficultyOffset(int depthY)
+        {
+            if (depthY <= 0) return 0f;
+            if (_currentBiome == "plant") return depthY * 0.5f;
+            if (_currentBiome == "sewer") return depthY * 2.5f;
+            return depthY;
+        }
+
         /// <summary>
         /// Generate one room.
         /// </summary>
@@ -668,9 +703,29 @@ namespace PFE.Mods.RandomRooms.Unity
         /// grows in +depth, which is what keeps a seed's plan identical on either axis.
         /// </param>
         /// <param name="pos">The land cell the finished blueprint is placed at.</param>
-        private SynthesizedRoom Synthesize(string name, string archetype, Vector2Int depth, Vector3Int pos, bool safe)
+        private SynthesizedRoom Synthesize(
+            string name,
+            string archetype,
+            Vector2Int depth,
+            Vector3Int pos,
+            bool peaceful,
+            bool safe,
+            bool maskRight,
+            bool maskDeeper)
         {
             int[] ports = _currentPlanner.Ports(depth.x, depth.y);
+
+            // Seal unlinked outer edges on fixed lands (rr_block, rr_profile, rr_showroom, or
+            // random_rooms with endless growth off) so RRArchitecture.ConnectBoundary never carves
+            // open doorways into the empty void.
+            if (maskRight)
+            {
+                for (int p = 0; p < 6; p++) ports[p] = 0;
+            }
+            if (maskDeeper)
+            {
+                for (int p = 6; p < 11; p++) ports[p] = 0;
+            }
 
             // The plan declares its vertical sockets in depth space: slots 6-10 always face deeper.
             // On an Up land "deeper" is the top wall, so the two bands swap. Without this the room
@@ -681,6 +736,8 @@ namespace PFE.Mods.RandomRooms.Unity
             }
 
             uint baseSeed = _currentPlanner.Value(depth.x, depth.y, 99);
+            int serial = _currentSerial++;
+            float diffOffset = DepthDifficultyOffset(depth.y);
             var synth = new RRSynth();
 
             // The partition/ladder fit search refuses a small fraction of rooms at the larger
@@ -692,24 +749,26 @@ namespace PFE.Mods.RandomRooms.Unity
                 try
                 {
                     SynthesizedRoom synthRoom = synth.Generate(
-                        _currentSerial++,
+                        serial,
                         biome: _currentBiome,
                         rtype: archetype,
                         boundary: ports,
                         depth: depth.x + depth.y,
-                        peaceful: false,
+                        peaceful: peaceful,
                         safe: safe,
                         context: new GenerationContext
                         {
                             seed = baseSeed + (uint)attempt * 7919u,
                             partition = "rules",
-                            contentVersion = "13"
+                            contentVersion = "13",
+                            landDifficulty = _currentLandDifficulty > 0 ? _currentLandDifficulty : (double?)null
                         },
                         width: _currentRoomWidth,
                         height: _currentRoomHeight);
 
                     synthRoom.name = name;
                     synthRoom.archetype = archetype;
+                    synthRoom.difficultyOffset = diffOffset;
                     return synthRoom;
                 }
                 catch (InvalidOperationException) when (attempt < RoomSeedRetries)

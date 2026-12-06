@@ -108,13 +108,15 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
                     {
                         contentVersion = "13",
                         partition = "rules",
-                        seed = roomSeed
+                        seed = roomSeed,
+                        valueOverride = 0
                     };
                     var contextVal100 = new GenerationContext
                     {
                         contentVersion = "13",
                         partition = "rules",
-                        seed = roomSeed
+                        seed = roomSeed,
+                        valueOverride = 100
                     };
 
                     var roomVal0 = synth.Generate(roomIdx, biome, "", ports, 0, false, false, contextVal0);

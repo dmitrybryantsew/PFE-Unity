@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 namespace PFE.Mods.RandomRooms.Core
@@ -126,9 +126,9 @@ namespace PFE.Mods.RandomRooms.Core
             danger = Clamp(5 + 90 * (0.7 * baseRng.Next() + 0.3 * shared));
             value = Clamp(5 + 90 * (0.7 * baseRng.Next() + 0.3 * shared));
 
-            if (options != null && options.city != null)
+            if (options != null && options.valueOverride.HasValue)
             {
-                // Optional override if specified in context
+                value = Clamp(options.valueOverride.Value);
             }
 
             if (peaceful) danger = 0;
@@ -137,6 +137,7 @@ namespace PFE.Mods.RandomRooms.Core
             var byId = new Dictionary<string, DVZone>();
             foreach (var r in p.regions)
             {
+                if (r.id < 0) continue; // Galleries & canal walkways are assigned to nearest zone below
                 string key = "room-" + r.room;
                 if (!byId.TryGetValue(key, out var z))
                 {
@@ -260,7 +261,7 @@ namespace PFE.Mods.RandomRooms.Core
                         continue;
                     }
 
-                    a.score = r.Fork(a.x + "," + a.y).Next();
+                    a.score = r.NextAt(a.x, a.y);
                     if (kind == "enemy")
                     {
                         a.score -= Math.Min(12, encounters.Separation(a.x, a.y)) * 0.07;
@@ -388,7 +389,7 @@ namespace PFE.Mods.RandomRooms.Core
                             y = a.y,
                             id = id,
                             mount = mount,
-                            turn = a.x < 24 ? 1 : -1,
+                            turn = a.x < p.W / 2 ? 1 : -1,
                             ox = a.x + 0.5,
                             oy = a.y + (mount == "ceiling" ? 0.675 : (id == "landturret" ? -0.525 : -0.4)),
                             zone = z.id
@@ -450,7 +451,7 @@ namespace PFE.Mods.RandomRooms.Core
 
         private void SecurityTerminal()
         {
-            if (turrets.Count == 0 || Rng("terminal-chance").Next() >= 0.62) return;
+            if (turrets.Count == 0 || tactics.entries.Count == 0 || Rng("terminal-chance").Next() >= 0.62) return;
             var blocked = tactics.BlockedBy(turrets);
             var reaches = new List<TacticsReach>();
             var all = new List<TacticsReach>();

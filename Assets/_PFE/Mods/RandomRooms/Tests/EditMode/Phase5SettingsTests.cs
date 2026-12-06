@@ -43,7 +43,7 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
             IReadOnlyList<ModSettingDescriptor> schema = plugin.GetSettingsSchema();
 
             Assert.That(schema, Is.Not.Null);
-            Assert.That(schema.Count, Is.EqualTo(9));
+            Assert.That(schema.Count, Is.EqualTo(11));
             Assert.That(schema[0].Key, Is.EqualTo(RandomRoomsLandProvider.SettingLandWidth));
             Assert.That(schema[0].Type, Is.EqualTo(ModSettingType.Int));
             Assert.That(schema[0].MinValue, Is.EqualTo(RandomRoomsLandProvider.MinLandDimension));
@@ -75,20 +75,29 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
             Assert.That(schema[5].MaxValue, Is.EqualTo(RandomRoomsLandProvider.MaxRoomHeight));
             Assert.That(schema[5].DefaultValue, Is.EqualTo(RandomRoomsLandProvider.DefaultRoomHeight.ToString()));
 
+            // Single-room building block canvas.
+            Assert.That(schema[6].Key, Is.EqualTo(RandomRoomsLandProvider.SettingBlockWidth));
+            Assert.That(schema[6].Type, Is.EqualTo(ModSettingType.Int));
+            Assert.That(schema[6].DefaultValue, Is.EqualTo(RandomRoomsLandProvider.DefaultBlockWidth.ToString()));
+
+            Assert.That(schema[7].Key, Is.EqualTo(RandomRoomsLandProvider.SettingBlockHeight));
+            Assert.That(schema[7].Type, Is.EqualTo(ModSettingType.Int));
+            Assert.That(schema[7].DefaultValue, Is.EqualTo(RandomRoomsLandProvider.DefaultBlockHeight.ToString()));
+
             // The arrival-room rule and the profile room's canvas.
-            Assert.That(schema[6].Key, Is.EqualTo(RandomRoomsLandProvider.SettingPeacefulArrival));
-            Assert.That(schema[6].Type, Is.EqualTo(ModSettingType.Bool));
-            Assert.That(schema[6].DefaultValue, Is.EqualTo("false"),
+            Assert.That(schema[8].Key, Is.EqualTo(RandomRoomsLandProvider.SettingPeacefulArrival));
+            Assert.That(schema[8].Type, Is.EqualTo(ModSettingType.Bool));
+            Assert.That(schema[8].DefaultValue, Is.EqualTo("false"),
                 "The game has no entry-room branch, so a populated arrival room is the default");
 
-            Assert.That(schema[7].Key, Is.EqualTo(RandomRoomsLandProvider.SettingProfileWidth));
-            Assert.That(schema[7].Type, Is.EqualTo(ModSettingType.Int));
-            Assert.That(schema[7].DefaultValue, Is.EqualTo(RandomRoomsLandProvider.DefaultProfileWidth.ToString()));
-            Assert.That(schema[7].MinValue, Is.EqualTo(RandomRoomsLandProvider.MinRoomWidth));
-            Assert.That(schema[7].MaxValue, Is.EqualTo(RandomRoomsLandProvider.MaxRoomWidth));
+            Assert.That(schema[9].Key, Is.EqualTo(RandomRoomsLandProvider.SettingProfileWidth));
+            Assert.That(schema[9].Type, Is.EqualTo(ModSettingType.Int));
+            Assert.That(schema[9].DefaultValue, Is.EqualTo(RandomRoomsLandProvider.DefaultProfileWidth.ToString()));
+            Assert.That(schema[9].MinValue, Is.EqualTo(RandomRoomsLandProvider.MinRoomWidth));
+            Assert.That(schema[9].MaxValue, Is.EqualTo(RandomRoomsLandProvider.MaxRoomWidth));
 
-            Assert.That(schema[8].Key, Is.EqualTo(RandomRoomsLandProvider.SettingProfileHeight));
-            Assert.That(schema[8].DefaultValue, Is.EqualTo(RandomRoomsLandProvider.DefaultProfileHeight.ToString()));
+            Assert.That(schema[10].Key, Is.EqualTo(RandomRoomsLandProvider.SettingProfileHeight));
+            Assert.That(schema[10].DefaultValue, Is.EqualTo(RandomRoomsLandProvider.DefaultProfileHeight.ToString()));
         }
 
         // ── Arrival room + profile room ─────────────────────────────────────────────────────────

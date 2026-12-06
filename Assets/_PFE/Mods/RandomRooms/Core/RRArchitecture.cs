@@ -18,6 +18,12 @@ namespace PFE.Mods.RandomRooms.Core
         /// authored 48x25 output is untouched).
         /// </summary>
         public bool? compound;
+
+        /// <summary>Optional land difficulty floor supplied by the host (used by RREcology).</summary>
+        public double? landDifficulty;
+
+        /// <summary>Optional room value override [0..100] (used by deterministic value-invariance tests).</summary>
+        public int? valueOverride;
     }
 
     public class LadderFixture
@@ -232,8 +238,13 @@ namespace PFE.Mods.RandomRooms.Core
             else kinds = new[] { "damaged", "damaged", "offices", "warehouse", "atrium" };
 
             archetype = kinds[Pick(0, kinds.Length - 1)];
-            if (requested == "hall") requested = "atrium";
-            if (requested == "corridor") requested = "service";
+            if (requested == "hall" || requested == "arena") requested = "atrium";
+            else if (requested == "corridor" || requested == "beg0" || requested == "beg1") requested = "service";
+            else if (requested == "roof" || requested == "surf") requested = "damaged";
+            else if (requested == "vert") requested = "connector";
+            else if (requested == "shop") requested = "offices";
+            else if (requested == "vault" || requested == "end" || requested == "end1") requested = "warehouse";
+
             if (Array.IndexOf(new[] { "atrium", "offices", "workshop", "damaged", "service", "warehouse", "connector" }, requested) >= 0)
             {
                 archetype = requested;
@@ -870,7 +881,7 @@ namespace PFE.Mods.RandomRooms.Core
                     }
                     else if (rnd() < chance && !outdoors && Support(e.x, f))
                     {
-                        Door(e.x, f, e.a.bg, e.a.role, e.b.role);
+                        Door(e.x, f, e.a.bg, e.a.role, e.b.role, e.x0, e.x1);
                         e.kind = "door";
                     }
                     else
@@ -1012,6 +1023,8 @@ namespace PFE.Mods.RandomRooms.Core
                 LadderRoute(lx, f + 1, r.floor, r);
                 regions.Add(new PartitionRegion
                 {
+                    id = -1,
+                    room = r.room,
                     x0 = x0,
                     top = r.top,
                     x1 = x1,
@@ -1119,6 +1132,8 @@ namespace PFE.Mods.RandomRooms.Core
             Reserve(poolLo - 3, f - depth - 3, poolHi + 3, f);
             regions.Add(new PartitionRegion
             {
+                id = -1,
+                room = r.room,
                 x0 = poolLo - 2,
                 x1 = poolHi + 2,
                 top = r.top,
@@ -1413,11 +1428,16 @@ namespace PFE.Mods.RandomRooms.Core
             return false;
         }
 
-        private void Door(int x, int floor, string bg, string a, string b)
+        private void Door(int x, int floor, string bg, string a, string b, int lintelX0 = -1, int lintelX1 = -1)
         {
             string id = RRScene.Door(theme, a, b, rnd);
             int h = id == "stdoor" || id == "door3" ? 3 : 2;
-            grid[floor - h, x] = wall;
+            int lx0 = lintelX0 >= 0 ? Math.Min(lintelX0, x) : x;
+            int lx1 = lintelX1 >= 0 ? Math.Max(lintelX1, x) : x;
+            for (int lx = lx0; lx <= lx1; lx++)
+            {
+                grid[floor - h, lx] = wall;
+            }
             Open(x, floor - h + 1, x, floor, bg);
             doors.Add(new DoorFixture { id = id, x = x, y = floor });
             Reserve(x - 1, floor - h, x + 1, floor);
@@ -1504,7 +1524,32 @@ namespace PFE.Mods.RandomRooms.Core
                     bool clear = true;
                     for (int yy = y - 2; yy <= y + 2; yy++)
                     {
-                        if (Solid(x, yy) || Solid(x + 1, yy)) clear = false;
+                        if (Solid(x, yy) || Solid(x + 1, yy))
+                        {
+                            clear = false;
+                            break;
+                        }
+                        string c0 = grid[yy, x];
+                        string c1 = grid[yy, x + 1];
+                        if (c0.Contains("*") || c1.Contains("*") ||
+                            c0.Contains("-") || c1.Contains("-") ||
+                            c0.Contains("В") || c1.Contains("В") ||
+                            c0.Contains("Г") || c1.Contains("Г"))
+                        {
+                            clear = false;
+                            break;
+                        }
+                    }
+                    if (clear)
+                    {
+                        foreach (var d in doors)
+                        {
+                            if (d.x >= x - 1 && d.x <= x + 2 && Math.Abs(d.y - y) <= 3)
+                            {
+                                clear = false;
+                                break;
+                            }
+                        }
                     }
                     if (clear) candidates.Add(new HatchFixture { x = x, y = y });
                 }
@@ -1594,7 +1639,11 @@ namespace PFE.Mods.RandomRooms.Core
 
         public bool Solid(int x, int y)
         {
-            return x < 0 || x >= W || y < 0 || y >= H || (grid[y, x].Length > 0 && WALL_CHARS.IndexOf(grid[y, x][0]) >= 0);
+            if (x < 0 || x >= W || y < 0 || y >= H) return true;
+            string code = grid[y, x];
+            if (string.IsNullOrEmpty(code)) return false;
+            char c = code[0];
+            return c >= 'A' && c <= 'T';
         }
 
         public bool Support(int x, int y)
