@@ -247,7 +247,31 @@ if (-not $SkipStaleCheck) {
                "   Rebuild Development player first, or pass -SkipStaleCheck to profile the existing build."
         Fail $msg
     }
-    if ($newest) { Note "staleness : ok (player is not older than $($newest.Name))" }
+
+    # ── The player can pass the check above and still be the wrong binary ────────────────────
+    #
+    # The four files above are the HARNESS's own source: if they are newer than the player, the
+    # harness is measuring itself wrong. That says nothing about the GAME, and the difference cost
+    # a run on 2026-12-06: a player built at 17:07 passed this check ("ok") while the tree already
+    # carried a 17:47 scripting fix, so the run reported the OLD control gate as if it were the new
+    # behaviour — and the obvious conclusion ("the fix did not work") was wrong by forty minutes.
+    #
+    # A warning rather than a failure, and deliberately NOT a curated file list: a hand-kept list of
+    # "files the harness depends on" is exactly the kind of list that silently stops covering a file
+    # added later. One recursive scan over Assets/_PFE costs ~0.4 s against 1500 files.
+    $gameSource = Get-ChildItem (Join-Path $root 'Assets/_PFE') -Recurse -Filter '*.cs' -File -ErrorAction SilentlyContinue |
+                  Sort-Object LastWriteTime -Descending
+    $builtAt = (Get-Item $viewDll).LastWriteTime
+    $newer = @($gameSource | Where-Object { $_.LastWriteTime -gt $builtAt })
+    if ($newer.Count -gt 0) {
+        $first = $newer[0]
+        Note ("staleness : WARNING " + $newer.Count + " source file(s) are newer than the player, " +
+              "newest " + $first.Name + " (" + $first.LastWriteTime.ToString('HH:mm:ss') + " vs " +
+              $builtAt.ToString('HH:mm:ss') + ") - this run measures the OLD code")
+        Note ("            newest source: " + $first.FullName)
+    } elseif ($newest) {
+        Note "staleness : ok (player is not older than $($newest.Name))"
+    }
 }
 
 # ── 2. Checker self-test ─────────────────────────────────────────────────────────────────────

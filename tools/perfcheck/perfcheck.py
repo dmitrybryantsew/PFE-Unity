@@ -996,6 +996,53 @@ def self_test():
             {"status_overrides": {"batchmode": "0"}},
             {"status_overrides": {"batchmode": "1"}, "gpu_ms": 0.0},
         )
+
+        # Baseline-usability controls. The defect these pin: a red baseline used to copy its own
+        # failing assertions into the current run, so a healthy build reported `move_peak_px=696.1
+        # PASS` and `FAIL` on the same line, and the timing delta was silently skipped.
+        controls += 1
+        red_base = os.path.join(tmp, "bl_red_base")
+        red_cur = os.path.join(tmp, "bl_red_cur")
+        _write_fixture(red_base, status_overrides={"move_peak_px": "0.00"})
+        _write_fixture(red_cur)
+        cur_run = PerfRun(red_cur)
+        cur_res = validate_run(cur_run)
+        comp_res, comp_rows = apply_baseline(cur_run, cur_res, PerfRun(red_base))
+        by_name = {n: ok for n, ok, _ in cur_res.assertions}
+        if by_name.get("baseline/usable", True):
+            failures.append(
+                "bl_red: a red baseline must be reported as 'baseline/usable' FAIL, got "
+                + str(by_name.get("baseline/usable"))
+            )
+        if not by_name.get("scenario/move-happened", False):
+            failures.append("bl_red: this run's own move assertion was overwritten by the baseline")
+        failing = sorted(n for n, ok, _ in cur_res.assertions if not ok)
+        if failing != ["baseline/usable"]:
+            failures.append(
+                "bl_red: the baseline must contribute exactly one line, got failing=" + str(failing)
+            )
+        if comp_res is not None or comp_rows is not None:
+            failures.append("bl_red: a red baseline must not be diffed (its world differs)")
+
+        # Positive control: the same path with a healthy baseline must diff and must NOT add any
+        # assertion of its own - otherwise 'baseline/usable' would be emitted unconditionally and
+        # the control above would prove nothing.
+        controls += 1
+        ok_base = os.path.join(tmp, "bl_ok_base")
+        ok_cur = os.path.join(tmp, "bl_ok_cur")
+        _write_fixture(ok_base)
+        _write_fixture(ok_cur)
+        cur_run = PerfRun(ok_cur)
+        cur_res = validate_run(cur_run)
+        comp_res, comp_rows = apply_baseline(cur_run, cur_res, PerfRun(ok_base))
+        if comp_res is None or not comp_res.passed:
+            failures.append("bl_ok: a healthy baseline must diff and pass")
+        if comp_rows is None:
+            failures.append("bl_ok: a healthy baseline must produce the delta rows")
+        if not cur_res.passed:
+            failures.append("bl_ok: a healthy baseline must not touch this run's own assertions")
+        if any(n == "baseline/usable" for n, _, _ in cur_res.assertions):
+            failures.append("bl_ok: 'baseline/usable' was emitted for a healthy baseline")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1006,6 +1053,57 @@ def self_test():
         return 1
     print(f"self-test: PASS ({controls}/{controls} controls verified)")
     return 0
+
+
+# ── Baseline A/B ──────────────────────────────────────────────────────────────────────────────
+
+
+def apply_baseline(cur, cur_res, base, expected_suite=None, max_pct=15.0, max_gc_pct=20.0,
+                   max_render_pct=15.0):
+    """Validate the baseline, then either diff against it or record why no diff happened.
+
+    Returns (comparison_result, rows) - (None, None) when no timing delta could be computed.
+
+    Why the baseline's failures are NOT copied into this run: the previous form did that
+    (`cur_res.add(name, False, detail)` for every red baseline assertion), and two defects followed.
+
+    (1) A red baseline condemned a healthy run. On 2026-12-06 the post-fix run reported
+        `scenario/move-happened move_peak_px=696.1` PASS *and* FAIL on the same name, because the
+        pre-fix baseline had `move_peak_px=0.0`. A reader cannot tell which run the verdict is about.
+    (2) It also skipped `compare_runs`, so the timing delta table silently disappeared exactly when
+        it was most wanted: the baseline you most need is the one taken before the fix, and that one
+        is necessarily red.
+
+    A red baseline still must not be diffed - its numbers describe a different world (a frozen
+    player reveals no rooms, so batch counts and fog cost are not comparable) - so the comparison is
+    refused, but under its own assertion name and with the reason spelled out. The exit code still
+    fails: an A/B that was asked for and could not be performed must not read as "no regression
+    found".
+    """
+    base_res = validate_run(base, expected_suite=expected_suite, prefix="baseline")
+    if not base_res.passed:
+        red = [f"{name} ({detail})" for name, ok, detail in base_res.assertions if not ok]
+        cur_res.add(
+            "baseline/usable",
+            False,
+            "baseline is red, so no timing delta was computed: " + "; ".join(red),
+        )
+        cur_res.warn(
+            "baseline is red - timing deltas skipped. Re-record the baseline from a healthy run; "
+            "this run's own assertions above are unaffected."
+        )
+        return None, None
+
+    if not cur_res.passed:
+        return None, None
+
+    return compare_runs(
+        base,
+        cur,
+        max_pct=max_pct,
+        max_gc_pct=max_gc_pct,
+        max_render_pct=max_render_pct,
+    )
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────────────────────
@@ -1035,20 +1133,15 @@ def main(argv=None):
     comp_res = None
     comp_rows = None
     if args.baseline:
-        base = PerfRun(args.baseline)
-        base_res = validate_run(base, expected_suite=expected, prefix="baseline")
-        if not base_res.passed:
-            for name, ok, detail in base_res.assertions:
-                if not ok:
-                    cur_res.add(name, False, detail)
-        elif cur_res.passed:
-            comp_res, comp_rows = compare_runs(
-                base,
-                cur,
-                max_pct=args.max_pct,
-                max_gc_pct=args.max_gc_pct,
-                max_render_pct=args.max_render_pct,
-            )
+        comp_res, comp_rows = apply_baseline(
+            cur,
+            cur_res,
+            PerfRun(args.baseline),
+            expected,
+            max_pct=args.max_pct,
+            max_gc_pct=args.max_gc_pct,
+            max_render_pct=args.max_render_pct,
+        )
 
     print(format_run_report(cur, cur_res, comp_res, comp_rows))
     ok = cur_res.passed and (comp_res is None or comp_res.passed)

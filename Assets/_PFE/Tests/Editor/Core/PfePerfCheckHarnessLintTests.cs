@@ -225,6 +225,31 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
+        public void RunPerfCheckPs1_WarnsWhenThePlayerPredatesTheGameSource()
+        {
+            string ps1 = ReadTool("Run-PerfCheck.ps1");
+
+            // The hard staleness gate above watches only the harness's OWN four files. That is the
+            // right rule for "is the harness measuring itself wrong", and the wrong rule for "is this
+            // the binary I think it is": on 2026-12-06 a player built at 17:07 passed the gate while
+            // the tree carried a 17:47 scripting fix, so a perf run reported the OLD control gate
+            // (move_peak_px=0, control=False) and the obvious conclusion — "the fix did not work" —
+            // was wrong by forty minutes. The guard has to cover the GAME source, and it has to say
+            // so out loud, because a silent stale run reads exactly like a green one.
+            Assert.That(ps1, Does.Contain("source file(s) are newer than the player"),
+                "The runner must count how far behind the player is, not just name one file: a "
+                + "single name understates a build that trails dozens of edits.");
+            Assert.That(ps1, Does.Contain("measures the OLD code"),
+                "A stale run must state that it is measuring different code — that is the whole "
+                + "reason the warning exists rather than a bare timestamp.");
+            Assert.That(ps1, Does.Contain("-Recurse -Filter '*.cs'"),
+                "The scan must walk the tree. A curated list of 'files the harness depends on' is "
+                + "exactly the list that silently stops covering a file added later.");
+            Assert.That(ps1, Does.Contain("Assets/_PFE"),
+                "The scan must cover the game source, not the harness's own directory.");
+        }
+
+        [Test]
         public void ReviewRecording_IsOptInAndWiredAcrossCSharpAndPowerShellForWebmAndGif()
         {
             string cs = Read(PerfScenarioRel);
