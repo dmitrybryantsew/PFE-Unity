@@ -418,13 +418,15 @@ namespace PFE.Tests.Editor.Map
             Assert.NotNull(left);
             Assert.NotNull(top);
             Assert.AreEqual(DoorSide.Bottom, bottom.side);
-            Assert.AreEqual(new Vector2Int(4, 0), bottom.tilePosition);
+            // AS3 baseCol = (6 - 6) * 9 + 4 = 4; DoorCarver carves [baseCol+1, baseCol+2] = [5, 6]
+            // for quality 2, so tilePosition sits on the first carved column (5) rather than the wall (4).
+            Assert.AreEqual(new Vector2Int(5, 0), bottom.tilePosition);
             Assert.AreEqual(DoorSide.Left, left.side);
             // AS3 Location.setDoor(): left row = (index - 11) * 4 + 3 = 3, counted from the TOP,
             // so the Unity row is ROOM_HEIGHT - 1 - 3 = 21 (was 23 while ROOM_HEIGHT was still 27).
             Assert.AreEqual(new Vector2Int(0, 21), left.tilePosition);
             Assert.AreEqual(DoorSide.Top, top.side);
-            Assert.AreEqual(new Vector2Int(4, WorldConstants.ROOM_HEIGHT - 1), top.tilePosition);
+            Assert.AreEqual(new Vector2Int(5, WorldConstants.ROOM_HEIGHT - 1), top.tilePosition);
         }
 
         [Test]

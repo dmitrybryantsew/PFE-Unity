@@ -255,7 +255,7 @@ namespace PFE.Systems.Map
         }
 
         /// <summary>
-        /// Carve a tile to air (create door hole). AS3 <c>Tile.hole()</c> (<c>Tile.as:260-268</c>).
+        /// Carve a tile to air (create door hole). AS3 <c>Tile.hole()</c> (<c>Tile.as:260-269</c>).
         /// </summary>
         private static void CarveTile(RoomInstance room, int x, int y)
         {
@@ -263,6 +263,25 @@ namespace PFE.Systems.Map
 
             var tile = room.tiles[x, y];
             if (tile == null) return;
+
+            // AS3 `Tile.hole()` (Tile.as:260-269) only ever rewrites `phis`; it never touches `vid` or
+            // `front`. For a tile that is not solid it is therefore a complete no-op, and the value it
+            // returns — which is what gates `addSignPost` — is false. This body does MORE than
+            // `phis = 0`: it clears `visualId` and the front graphic. So it must not run on a tile the
+            // oracle would have skipped.
+            //
+            // `Wall` is the port's encoding of `phis > 0` (see `TileData.IsDamageable`, which is
+            // literally `physicsType == Wall`). A ladder (`Stair` + `stairType != 0`) and a catwalk
+            // (`Platform`) are `phis == 0` in the oracle — see the remarks on `TilePhysicsType` — which
+            // is why carving a vertical port across authored climbable geometry has to preserve them
+            // rather than punch a hole through the only thing holding the player up.
+            //
+            // There is deliberately no "destructible" clause: destructibility is `indestructible` /
+            // `hitPoints`, not a physics type, so a destructible wall is already `Wall` here.
+            if (tile.physicsType != TilePhysicsType.Wall)
+            {
+                return;
+            }
 
             tile.physicsType = TilePhysicsType.Air;
             tile.hitPoints = 0;
@@ -274,13 +293,18 @@ namespace PFE.Systems.Map
         }
 
         /// <summary>
-        /// Open the tile behind a door — AS3 calls <c>hole()</c> on it too (<c>Location.as:817-818</c>), and
-        /// <c>hole()</c> is unconditional (<c>Tile.as:260-268</c>).
+        /// Open the tile behind a door — AS3 calls <c>hole()</c> on it too (<c>Location.as:817-818</c>).
         ///
         /// <para><b>This used to be conditional and it broke doors.</b> The old body refused to open a tile
         /// marked <c>indestructible</c> — and <see cref="ApplyMainFrame"/> marks every framed border tile
         /// exactly that. A door carved into a framed wall therefore left the tile behind it solid: an
-        /// opening that opens onto a wall. Matching AS3 means opening it whatever its previous state.</para>
+        /// opening that opens onto a wall.</para>
+        ///
+        /// <para><b>The gate that replaced it is not the same condition.</b> <see cref="CarveTile"/> now
+        /// asks <c>physicsType == Wall</c>, which is AS3's own <c>phis &gt; 0</c> test
+        /// (<c>Tile.as:262</c>) — so a framed border tile, which is <c>Wall</c> <i>and</i>
+        /// <c>indestructible</c>, is still opened and the old bug cannot come back. What the gate skips is
+        /// the phis == 0 case, where <c>hole()</c> is a no-op in the oracle as well.</para>
         /// </summary>
         private static void Hole(RoomInstance room, int x, int y)
         {

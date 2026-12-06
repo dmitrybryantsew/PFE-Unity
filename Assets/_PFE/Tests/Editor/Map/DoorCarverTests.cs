@@ -65,6 +65,48 @@ namespace PFE.Tests.Editor.Map
             Assert.AreEqual(TilePhysicsType.Wall, room.tiles[6, WorldConstants.ROOM_HEIGHT - 1].physicsType);
         }
 
+        // ── CarveTile only rewrites a tile the oracle calls solid (AS3 Tile.hole) ───────────────────
+        //
+        // `Tile.hole()` (Tile.as:260-269) is `if (phis > 0) { phis = 0; return true; } phis = 0;
+        // return false;` — it touches `phis` and nothing else, so for a tile the oracle considers
+        // non-solid it is a complete no-op on `vid` and `front`. A ladder and a catwalk are phis == 0
+        // here too (they are the port's `Stair` / `Platform` split of the phis == 0 case — see the
+        // remarks on TilePhysicsType), so carving a port across authored climbable geometry has to
+        // leave them intact: the port's body does more than `phis = 0`, it clears the visual.
+
+        [Test]
+        public void CarveDoor_LeavesAuthoredClimbableGeometryInTheInnerColumnAlone()
+        {
+            RoomInstance room = CreateAirRoom();
+            DoorCarver.ApplyBorder(room, 1);
+
+            int rightCol = WorldConstants.ROOM_WIDTH - 1;
+            int innerCol = rightCol - 1;
+            int row0 = WorldConstants.ROOM_HEIGHT - 1 - 3; // right door 0 -> AS3 row 3
+            int row1 = row0 + 1;
+
+            room.tiles[innerCol, row0].physicsType = TilePhysicsType.Stair;
+            room.tiles[innerCol, row0].stairType = 1;
+            room.tiles[innerCol, row0].SetFrontGraphic("ladder");
+            room.tiles[innerCol, row1].physicsType = TilePhysicsType.Platform;
+
+            DoorCarver.CarveDoor(room, 0, (int)DoorQuality.Narrow);
+
+            // Positive control: the solid border cells must still be carved, or the assertions below
+            // would be measuring a carve that never ran.
+            Assert.AreEqual(TilePhysicsType.Air, room.tiles[rightCol, row0].physicsType,
+                "the border wall cells must still be carved");
+            Assert.AreEqual(TilePhysicsType.Air, room.tiles[rightCol, row1].physicsType);
+
+            Assert.AreEqual(TilePhysicsType.Stair, room.tiles[innerCol, row0].physicsType,
+                "a ladder across the port must survive the carve");
+            Assert.AreEqual(1, room.tiles[innerCol, row0].stairType);
+            Assert.AreEqual("ladder", room.tiles[innerCol, row0].GetFrontGraphic(),
+                "AS3 Tile.hole() never touches `front`, so the port must not clear it");
+            Assert.AreEqual(TilePhysicsType.Platform, room.tiles[innerCol, row1].physicsType,
+                "a catwalk across the port must survive the carve");
+        }
+
         [Test]
         public void ApplyBorder_MainFramesExistingSolidEdges_WhenRamkaIsZero()
         {

@@ -811,8 +811,8 @@ namespace PFE.Systems.Map
             }
             else if (doorIndex >= 6 && doorIndex <= 10)
             {
-                // BOTTOM side: AS3 formula = (index - 6) * 9 + 4
-                int x = (doorIndex - 6) * 9 + 4;
+                // BOTTOM side: DoorCarver carves [baseCol+1, baseCol+2] for quality 2
+                int x = (doorIndex - 6) * 9 + 5;
                 return new Vector2Int(x, 0);
             }
             else if (doorIndex >= 11 && doorIndex <= 16)
@@ -823,8 +823,8 @@ namespace PFE.Systems.Map
             }
             else if (doorIndex >= 17 && doorIndex <= 21)
             {
-                // TOP side: AS3 formula = (index - 17) * 9 + 4
-                int x = (doorIndex - 17) * 9 + 4;
+                // TOP side: DoorCarver carves [baseCol+1, baseCol+2] for quality 2
+                int x = (doorIndex - 17) * 9 + 5;
                 return new Vector2Int(x, height - 1);
             }
 
