@@ -273,6 +273,62 @@ namespace PFE.Systems.Physics
         }
 
         /// <summary>
+        /// Is this motor substep a rest on a solid tile — no vertical motion of its own, no carry from a
+        /// support, and a solid tile one pixel under the feet?
+        ///
+        /// <para><b>The case this exists for.</b> A grounded unit's <c>y</c> sits exactly on its floor's
+        /// top edge, and <see cref="CheckGroundCollisionAt"/> is a point test <i>inside a cell</i>:
+        /// <c>FloorToInt((y - origin) / TILE_SIZE)</c> at the boundary resolves to the cell <i>above</i>
+        /// the floor, so the probe there finds air and reports "no ground". Execution then falls through
+        /// to the shelf-prop scan, which walks every shelf in the room to discover that the thing under
+        /// the feet is a tile. That is the whole cost this predicate removes; see
+        /// <c>TilePhysicsController.MoveSingleStep</c> for the measured numbers.</para>
+        ///
+        /// <para><b>Why one pixel lower is the same answer.</b> At <c>y - 1</c> the cell is the floor's
+        /// own, so <see cref="CheckGroundCollisionAt"/> answers for the tile the unit is standing on —
+        /// the same probe the end of a substep already used to re-assert groundedness. Nothing about the
+        /// surface changes; only which cell the point lands in.</para>
+        ///
+        /// <para><b>Why all three motion terms.</b> <c>moveY == 0</c> alone is not "at rest": it also
+        /// holds when <c>dy</c> and the carry cancel exactly, in which case the unit is moving under a
+        /// moving support and must still be tested against props. <c>carryY == 0</c> removes that case.
+        /// The <c>|dy|</c> tolerance is the same 0.5 px/frame one the end-of-step re-assert uses; it is
+        /// <i>redundant</i> for the motor's own call — <c>moveY</c> is derived from <c>dy</c>, so
+        /// <c>moveY == 0 &amp;&amp; carryY == 0</c> already implies <c>dy == 0</c> — and is kept as a
+        /// term of this method's own contract, so a caller that passes a hand-computed <c>moveY</c>
+        /// cannot skip the prop scan while the unit is drifting.</para>
+        ///
+        /// <para><b><paramref name="hitPlatform"/> is not optional.</b> This predicate delegates to
+        /// <see cref="CheckGroundCollisionAt"/>, which reports platform-tile contact as a side channel
+        /// the motor stores in <c>isOnPlatform</c>. A catwalk's top edge is a cell boundary too, so the
+        /// feet probe misses it for the same reason it misses a wall — meaning this path <i>does</i>
+        /// reach platform tiles, and dropping the flag would leave a unit standing on a catwalk that
+        /// does not know it is on one.</para>
+        /// </summary>
+        public static bool IsRestingOnSolidTile(
+            RoomInstance room,
+            float x, float y, float hw,
+            float roomWorldPixelX, float roomWorldPixelY,
+            float platformThreshold,
+            bool canFallThrough,
+            float moveY, float carryY, float dy,
+            out bool hitPlatform)
+        {
+            hitPlatform = false;
+
+            if (moveY != 0f || carryY != 0f || Mathf.Abs(dy) >= 0.5f)
+            {
+                return false;
+            }
+
+            return CheckGroundCollisionAt(
+                room, x, y - 1f, hw,
+                roomWorldPixelX, roomWorldPixelY,
+                platformThreshold, canFallThrough,
+                out hitPlatform);
+        }
+
+        /// <summary>
         /// Check ceiling collision above head.
         /// Extracted from TilePhysicsController.CheckCeilingCollisionAt.
         /// </summary>

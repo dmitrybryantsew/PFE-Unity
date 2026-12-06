@@ -199,20 +199,69 @@ namespace PFE.Systems.Map
         // the props are not moving either, so a list that is one tick old is still the right list. A
         // lazily-stamped rebuild keyed on `_tickCount` would instead go stale *forever* on a room whose
         // prop layer never ticks -- the failure would be "crates stop hurting units", with nothing red.
-        readonly List<ObjectInstance> _shelfCandidates = new List<ObjectInstance>();
+        //
+        // <b>Why a flat struct array and not a List&lt;ObjectInstance&gt;.</b> The two shelf queries used
+        // to walk a list of instances and, per candidate, call `IsDestroyed()`, `runtimeState`,
+        // `GetCachedPixelSize()` (a Dictionary hash lookup) and `GetApproximateBoundsWithSize` — which
+        // allocates a Rect and re-reads the position — in order to reject most candidates on one float
+        // comparison. Measured in the camp: `phys.prop.surfaceUnder` self 1,041.8 ms over 31,855 calls,
+        // i.e. ~130 ns per candidate, for work that is three float compares. The struct below is the
+        // same information resolved once per rebuild, so the per-call loop is field reads and compares.
+        //
+        // <b>What is cached and what is not.</b> Size, `shelf` and the state object are cached: a prop's
+        // size and its definition cannot change while it falls. The <i>position</i> is read live through
+        // `Obj.position` (see the geometry properties below) because `TryFindShelfSurface` runs inside
+        // the prop-stepping loop, where a support earlier in the list has already moved this tick —
+        // caching positions would make a falling crate land on where its support was last tick.
+        PropCandidate[] _propCandidates = new PropCandidate[0];
+        int _propCandidateCount;
+
+        /// <summary>How many of <see cref="_propCandidates"/> passed `Obj.shelf` at the last rebuild.</summary>
+        int _shelfCandidateCount;
+
         readonly List<ImpactCandidate> _impactCandidates = new List<ImpactCandidate>();
 
-        // Resolved per-prop pixel size for this tick. `GetApproximatePixelSize` is the string-parsing
-        // half of `GetApproximateBounds` (scx/scy -> GetAttribute -> float.TryParse with a culture), and
-        // both queries were paying it once per candidate per call. The size cannot change while a prop
-        // falls, so it is resolved once per prop per tick and the rect is then built from the prop's
-        // live position -- see ObjectInstance.GetApproximateBoundsWithSize.
-        readonly Dictionary<ObjectInstance, Vector2> _pixelSizeByProp =
-            new Dictionary<ObjectInstance, Vector2>();
+        /// <summary>
+        /// One tracked prop, with the unit-independent half of both shelf filters resolved.
+        ///
+        /// <para><b>Everything the old per-candidate loop did before the first comparison, minus the
+        /// parts that can change mid-tick.</b> `isActive`, `runtimeState.isDestroyed` and
+        /// `isHeldByTelekinesis` stay LIVE in the query loop — a prop grabbed or destroyed between the
+        /// rebuild and a later query must stop being a floor immediately, which is the `!levit` half of
+        /// <c>Unit.as:2719</c>. `shelf` is cached because it is a definition/attribute question
+        /// (<see cref="ObjectInstance.IsShelf"/>) that no runtime state can flip.</para>
+        /// </summary>
+        struct PropCandidate
+        {
+            public ObjectInstance Obj;
+            public MapObjectRuntimeStateData Runtime;
+            public MapObjectDynamicStateData State;
+            public float SizeX;
+            public float SizeY;
+            public bool IsShelf;
+
+            public PropCandidate(ObjectInstance obj, MapObjectRuntimeStateData runtime,
+                                 MapObjectDynamicStateData state, float sizeX, float sizeY, bool isShelf)
+            {
+                Obj = obj;
+                Runtime = runtime;
+                State = state;
+                SizeX = sizeX;
+                SizeY = sizeY;
+                IsShelf = isShelf;
+            }
+
+            // `GetApproximateBounds` with the size already resolved: the rect is centred on X and has
+            // its bottom at `position.y` (ObjectInstance.GetApproximateBoundsWithSize).
+            public float XMin => Obj.position.x - SizeX * 0.5f;
+            public float XMax => Obj.position.x + SizeX * 0.5f;
+            public float Top => Obj.position.y + SizeY;
+        }
 
         /// <summary>
-        /// Set whenever the candidate lists could be out of date: the tracked set changed, the props
-        /// moved, or the layer was cleared. Starts true so an untouched layer is still correct.
+        /// Set whenever the candidate arrays could be out of date: the tracked set changed, a prop
+        /// started or stopped moving, or the layer was cleared. Starts true so an untouched layer is
+        /// still correct.
         ///
         /// <para><b>Why a dirty flag and not a rebuild inside <see cref="Update(RoomInstance, float)"/>.</b>
         /// These queries are public API and the fixtures drive them directly — construct a layer,
@@ -221,21 +270,67 @@ namespace PFE.Systems.Map
         /// while the game looked fine. Building on demand removes that whole class of divergence, and
         /// it also removes the stale-forever case: a room whose prop layer stops ticking still answers
         /// from a list that any mutation marks dirty.</para>
+        ///
+        /// <para><b>Why it is no longer marked every tick.</b> `Update` used to mark it unconditionally,
+        /// so a room where nothing moves rebuilt both lists — and re-parsed `shelf` for every prop
+        /// (<c>MapObjectDefinition.IsShelf</c> scans the legacy attributes four times) — 515 times in
+        /// the profiled run, for 276 ms of `phys.prop.candidates`. Nothing in this array depends on the
+        /// tick: the geometry is read live, `shelf` is immutable, and the flags are re-tested per call.
+        /// It is now marked only when the <i>tracked set</i> changes, which is the only thing that can
+        /// alter its membership.</para>
         /// </summary>
         bool _queryCandidatesDirty = true;
 
-        /// <summary>Invalidate the per-tick candidate lists; they are rebuilt on the next query.</summary>
+        /// <summary>
+        /// Set whenever <see cref="_impactCandidates"/> could be out of date.
+        ///
+        /// <para><b>Deliberately NOT the same flag as <see cref="_queryCandidatesDirty"/>.</b> The two
+        /// lists have different membership rules and different change triggers, and sharing one flag
+        /// was a real defect: the shelf array only cares about the tracked set, while the impact list
+        /// only cares about <c>velocity != 0</c> — and velocity is written from <i>outside</i> this
+        /// layer. <c>TilePhysicsController.RegisterSupportProp</c> sets it when a unit lands on a prop
+        /// (the momentum share), and a save restore writes it wholesale. The old edge-trigger compared
+        /// velocity across <c>StepDynamicObject</c> only, so a prop pushed from rest by a landing unit
+        /// went 0 → non-zero with no edge observed: it stayed <b>absent from the impact list</b>, and
+        /// therefore harmless, until it stopped and started again.</para>
+        ///
+        /// <para><b>Why rebuilding it every tick is cheap.</b> Membership is one null check and two
+        /// float compares per prop — no <c>IsShelf()</c> parse, no pixel size, no rect. The 276 ms the
+        /// per-tick rebuild used to cost was entirely the shelf half. Rebuilding this list at the end of
+        /// every <see cref="Update(RoomInstance, float)"/> is the same O(N) walk that was already there,
+        /// and it makes the list impossible to drift out of sync with the velocity it describes.</para>
+        /// </summary>
+        bool _impactCandidatesDirty = true;
+
+        /// <summary>Invalidate both candidate lists; they are rebuilt on the next query (or tick).</summary>
         void MarkQueryCandidatesDirty()
         {
             _queryCandidatesDirty = true;
+            _impactCandidatesDirty = true;
         }
 
-        /// <summary>Rebuild the candidate lists if anything has changed since they were last built.</summary>
+        /// <summary>Rebuild the shelf candidate array if anything has changed since it was last built.</summary>
         void EnsureQueryCandidates()
         {
             if (_queryCandidatesDirty)
             {
                 RebuildQueryCandidates();
+            }
+        }
+
+        /// <summary>
+        /// Rebuild the impact list if it is stale.
+        ///
+        /// <para>Demand-driven for the same reason as <see cref="EnsureQueryCandidates"/>: the fixtures
+        /// <c>Register</c> a prop, set its velocity and query without ever ticking the layer. The game
+        /// does not rely on this — <see cref="Update(RoomInstance, float)"/> refreshes the list
+        /// unconditionally at the end of every tick, which is what closes the outside-write hole.</para>
+        /// </summary>
+        void EnsureImpactCandidates()
+        {
+            if (_impactCandidatesDirty)
+            {
+                RebuildImpactCandidates();
             }
         }
 
@@ -261,21 +356,6 @@ namespace PFE.Systems.Map
                 Obj = obj;
                 State = state;
             }
-        }
-
-        /// <summary>
-        /// The resolved pixel size for <paramref name="obj"/> this tick, computed at most once.
-        /// </summary>
-        Vector2 GetCachedPixelSize(ObjectInstance obj)
-        {
-            if (_pixelSizeByProp.TryGetValue(obj, out Vector2 size))
-            {
-                return size;
-            }
-
-            size = obj.GetApproximatePixelSize();
-            _pixelSizeByProp[obj] = size;
-            return size;
         }
 
         // ── Heartbeat instrumentation ────────────────────────────────────────────────────────────
@@ -307,8 +387,22 @@ namespace PFE.Systems.Map
         /// </summary>
         public int TrackedDynamicObjectCount => _dynamicObjects.Count;
 
-        /// <summary>Props that could be a surface this tick (the unit-independent half of Unit.checkShelf).</summary>
-        public int ShelfCandidateCount => _shelfCandidates.Count;
+        /// <summary>
+        /// Props that could be a surface — the unit-independent half of <c>Unit.checkShelf</c>, as of
+        /// the last rebuild.
+        ///
+        /// <para>Rebuilds first if the arrays are dirty: this is a diagnostic read (the <c>phys</c>
+        /// dev-console line), and a count that is one stale tick behind is a number that answers a
+        /// different question than the one it is printed beside.</para>
+        /// </summary>
+        public int ShelfCandidateCount
+        {
+            get
+            {
+                EnsureQueryCandidates();
+                return _shelfCandidateCount;
+            }
+        }
 
         /// <summary>
         /// Non-dynamic props registered as surfaces — the `platform2`/`platform3` family. Read beside
@@ -317,8 +411,25 @@ namespace PFE.Systems.Map
         /// </summary>
         public int StaticShelfCount => _staticShelfObjects.Count;
 
-        /// <summary>Props that moved this tick — the list the impact sweep now walks.</summary>
-        public int ImpactCandidateCount => _impactCandidates.Count;
+        /// <summary>
+        /// Props that moved this tick — the list the impact sweep walks.
+        ///
+        /// <para><b>This rebuilds unconditionally, unlike <see cref="ShelfCandidateCount"/>.</b> The
+        /// shelf array is a function of the <i>tracked set</i>, which only this layer changes, so a
+        /// dirty flag for it is exact. This list is a function of <c>velocity</c>, which is written from
+        /// outside the layer — a landing unit's momentum share in
+        /// <c>TilePhysicsController.RegisterSupportProp</c>, or a save restore — and no flag can observe
+        /// those writes. Since this is a dev-console diagnostic rather than a hot path, paying one O(N)
+        /// walk of two float compares per read is cheaper than printing last tick's answer.</para>
+        /// </summary>
+        public int ImpactCandidateCount
+        {
+            get
+            {
+                RebuildImpactCandidates();
+                return _impactCandidates.Count;
+            }
+        }
 
         /// <summary>The step passed to the most recent <see cref="Update(RoomInstance, float)"/>.</summary>
         public float LastTickDeltaTime => _lastTickDeltaTime;
@@ -638,7 +749,7 @@ namespace PFE.Systems.Map
         ///
         /// <list type="number">
         /// <item><description><b>Not already dynamic.</b> A crate is integrated by this layer and
-        /// enters <see cref="_shelfCandidates"/> through <see cref="_dynamicObjects"/>; adding it here
+        /// enters <see cref="_propCandidates"/> through <see cref="_dynamicObjects"/>; adding it here
         /// as well would put it in the same query twice.</description></item>
         /// <item><description><b>Physically present.</b> <see cref="MapObjectPhysicalCapability.None"/>
         /// is the classifier's answer for areas, checkpoints, spawn markers, bonuses and unit rows
@@ -736,6 +847,11 @@ namespace PFE.Systems.Map
             state.isGrounded = false;
             state.isThrown = treatAsThrow && obj.CanBeThrown();
             state.throwGraceTicks = state.isThrown ? Mathf.Max(0, throwGraceTicks) : 0;
+
+            // The prop just started moving outside Update, so the impact list would never see it: the
+            // per-tick trigger only fires on a zero-velocity boundary crossed *inside* the step loop.
+            // Press/release edges are rare, so this costs one rebuild per throw.
+            MarkQueryCandidatesDirty();
             return true;
         }
 
@@ -885,6 +1001,10 @@ namespace PFE.Systems.Map
             // being picked up, not a precondition for it. Kept because it is real oracle state (a
             // future HUD hint reads it, GUI.as:1326) and because the object is no longer at rest.
             state.stay = false;
+
+            // A grab zeroes the prop's velocity outside the step loop, so the impact list's
+            // zero-velocity boundary is crossed here rather than in Update. See TryApplyImpulse.
+            MarkQueryCandidatesDirty();
             return true;
         }
 
@@ -912,6 +1032,10 @@ namespace PFE.Systems.Map
             state.isThrown = treatAsThrow && obj.CanBeThrown();
             state.throwGraceTicks = state.isThrown ? Mathf.Max(0, throwGraceTicks) : 0;
             state.isGrounded = false;
+
+            // The release is a throw: velocity goes from zero to non-zero outside the step loop, so the
+            // impact list must be rebuilt or the thrown crate is invisible to the sweep. See TryApplyImpulse.
+            MarkQueryCandidatesDirty();
             return true;
         }
 
@@ -950,6 +1074,7 @@ namespace PFE.Systems.Map
             }
 
             float dt = Mathf.Max(0.0001f, deltaTime);
+
             using (PFE.Core.Profiling.PfeProfiler.Region("phys.objects.step",
                 "physics: integrate every dynamic prop this tick. calls == ticks; total/calls == ms per tick for ALL props."))
             {
@@ -976,17 +1101,29 @@ namespace PFE.Systems.Map
                 }
             }
 
-            // The props just moved, so the candidate lists are stale. Marked rather than rebuilt here:
-            // these queries are public API and the fixtures drive them without ticking the layer, so the
-            // build has to happen on demand. See _queryCandidatesDirty.
-            MarkQueryCandidatesDirty();
+            // The impact list is rebuilt unconditionally, and it is the only thing that is.
+            //
+            // It used to be edge-triggered — "mark dirty if a prop crossed the zero-velocity boundary
+            // during StepDynamicObject" — which is wrong for a prop whose velocity is written from
+            // OUTSIDE this loop: `TilePhysicsController.RegisterSupportProp` sets it when a unit lands
+            // (the momentum share), and a save restore sets it wholesale. Neither produces an edge the
+            // step loop can see, so the prop went missing from the impact sweep while it was moving.
+            // Rebuilding is O(N) of two float compares — no `IsShelf()` parse — so the trigger buys
+            // nothing worth that risk. See _impactCandidatesDirty.
+            RebuildImpactCandidates();
+        }
+
+        /// <summary>Is this prop moving at all — the impact list's membership test.</summary>
+        static bool IsMoving(Vector2 velocity)
+        {
+            return velocity.x != 0f || velocity.y != 0f;
         }
 
         void ClearQueryCandidates()
         {
-            _shelfCandidates.Clear();
+            _propCandidateCount = 0;
+            _shelfCandidateCount = 0;
             _impactCandidates.Clear();
-            _pixelSizeByProp.Clear();
 
             // Clearing without marking dirty would let the next query read an empty list and answer
             // "nothing here" — the silent-empty-report failure. Marking it forces a rebuild from
@@ -995,66 +1132,84 @@ namespace PFE.Systems.Map
         }
 
         /// <summary>
-        /// Recompute the two per-tick candidate lists: the props that could be a surface
-        /// (<c>Unit.checkShelf</c>) and the props that could deal an impact (<c>Box.attDrop</c>).
+        /// Recompute the two candidate arrays: the props that could be a surface
+        /// (<c>Unit.checkShelf</c>, <c>Box.checkShelf</c>, <c>Loot.checkShelf</c>) and the props that
+        /// could deal an impact (<c>Box.attDrop</c>).
         ///
-        /// <para>Everything decided here is <b>unit-independent and tick-stable</b> — the prop's
-        /// own flags, whether it is a shelf (a definition/attribute question, so it cannot change while
-        /// a prop falls), and the two velocity gates. The per-call loops re-test the flags that a
+        /// <para>Everything decided here is <b>unit-independent and tick-stable</b> — whether a prop is
+        /// a shelf (a definition/attribute question, so it cannot change while a prop falls), its
+        /// resolved pixel size, and the two velocity gates. The per-call loops re-test the flags that a
         /// telekinesis grab or a destruction can flip mid-tick; see the field block.</para>
+        ///
+        /// <para><b>Why it is no longer once per tick.</b> This used to run on every prop-layer tick, so
+        /// <see cref="ObjectInstance.IsShelf"/> — which scans the legacy attributes four times and
+        /// parses three numbers — ran for every prop, every tick: 515 rebuilds and 338 `IsShelf` calls
+        /// per tick in the profiled run, 276 ms of `phys.prop.candidates` for a room where nothing had
+        /// moved. See <see cref="_queryCandidatesDirty"/> for what now triggers it.</para>
         /// </summary>
         void RebuildQueryCandidates()
         {
             using (PFE.Core.Profiling.PfeProfiler.Region("phys.prop.candidates",
-                "physics: rebuild the per-tick shelf + impact candidate lists (the unit-independent half of both filters)."))
+                "physics: rebuild the shelf + impact candidate arrays (the unit-independent half of both filters). Now rebuild-on-change, not per tick."))
             {
                 ClearQueryCandidates();
 
+                int count = 0;
                 for (int i = 0; i < _dynamicObjects.Count; i++)
                 {
                     ObjectInstance candidate = _dynamicObjects[i];
-                    if (candidate == null || !candidate.isActive || candidate.IsDestroyed())
+                    if (candidate == null)
                     {
                         continue;
                     }
 
-                    MapObjectDynamicStateData candidateState = candidate.runtimeState?.dynamicState;
-                    if (candidateState == null || candidateState.isHeldByTelekinesis)
-                    {
-                        continue;
-                    }
+                    // One EnsureStructuredData per prop per rebuild. The query loops below read
+                    // `runtimeState` and `dynamicState` directly, which is only safe because every
+                    // entry here was structured once — that is the cost this array exists to stop
+                    // paying per candidate per call.
+                    candidate.EnsureStructuredData();
+                    MapObjectDynamicStateData candidateState = candidate.runtimeState.dynamicState;
 
                     // Unit.as:2719 — `_loc4_.shelf && !_loc4_.levit`. NOTE: no `stay`, unlike
                     // Box.checkShelf; a unit may land on a crate that is still settling and push it down.
-                    if (candidate.IsShelf())
+                    //
+                    // `levit` is NOT baked in: it is re-tested per call, because a prop grabbed between
+                    // this rebuild and a later query must stop being a floor immediately. `shelf` IS
+                    // baked in, because no runtime state can flip it.
+                    bool isShelf = candidate.IsShelf();
+
+                    if (count == _propCandidates.Length)
                     {
-                        _shelfCandidates.Add(candidate);
+                        System.Array.Resize(ref _propCandidates,
+                            Mathf.Max(8, _propCandidates.Length * 2));
                     }
 
-                    // The ONE pre-filter the impact sweep gets, and it is deliberately weaker than the
-                    // oracle's gates: keep only props that are actually moving.
-                    //
-                    // `IsMovingFastEnoughToSweep` reads `state.velocity`, so a prop at rest cannot pass
-                    // `Box.as:630` (`|d| > 5`) or either gate below it — which means nothing the old
-                    // per-unit loop accepted is excluded by this. It also means a prop carried by a
-                    // moving support (`FollowSupport` moves it by displacement, leaving velocity zero)
-                    // is correctly absent: the old loop rejected it too.
-                    //
-                    // In a room where nothing is falling — most rooms, most of the time — this collapses
-                    // the per-unit scan to an empty list, which is the whole point.
-                    Vector2 resting = candidateState.velocity;
-                    if (resting.x == 0f && resting.y == 0f)
+                    Vector2 size = candidate.GetApproximatePixelSize();
+                    _propCandidates[count] = new PropCandidate(
+                        candidate, candidate.runtimeState, candidateState, size.x, size.y, isShelf);
+                    count++;
+
+                    if (isShelf)
                     {
-                        continue;
+                        _shelfCandidateCount++;
                     }
 
-                    _impactCandidates.Add(new ImpactCandidate(candidate, candidateState));
+                    // The impact list is built by RebuildImpactCandidates, NOT here. Its membership is
+                    // velocity-only, and velocity can change outside this layer, so tying it to this
+                    // rebuild (which is driven by the tracked set) is what let it drift. See
+                    // _impactCandidatesDirty.
                 }
 
-                // The non-dynamic half of `Unit.checkShelf` — see _staticShelfObjects. Appended AFTER
-                // the dynamic props so the scan order still matches `loc.objs`' insertion order for
-                // everything that was already in it; a room's platforms are typically placed among the
-                // crates, so the first-match answer can differ from the oracle's when two shelves
+                _propCandidateCount = count;
+
+                // The non-dynamic half of `Unit.checkShelf` — see _staticShelfObjects. Deliberately NOT
+                // part of `_propCandidates`: `MovingPlatformSystem.BindMove` writes their positions in
+                // `LateUpdate`, outside this layer's tick, so their geometry must be read live rather
+                // than frozen at a rebuild. There are at most four of them in the whole catalog.
+                //
+                // Scanned AFTER the dynamic props so the order still matches `loc.objs`' insertion order
+                // for everything that was already in it; a room's platforms are typically placed among
+                // the crates, so the first-match answer can differ from the oracle's when two shelves
                 // overlap. That difference is a tie-break, not a rule: both are legitimate supports and
                 // the caller uses the first it finds.
                 for (int i = 0; i < _staticShelfObjects.Count; i++)
@@ -1074,10 +1229,60 @@ namespace PFE.Systems.Map
                         continue;
                     }
 
-                    _shelfCandidates.Add(candidate);
+                    _shelfCandidateCount++;
                 }
 
                 _queryCandidatesDirty = false;
+            }
+        }
+
+        /// <summary>
+        /// Rebuild <see cref="_impactCandidates"/> — the props that are moving, which is the list the
+        /// impact sweep walks (<c>Box.attDrop</c>).
+        ///
+        /// <para><b>Its own pass, on purpose.</b> This used to be the tail of
+        /// <see cref="RebuildQueryCandidates"/>, sharing one dirty flag with the shelf array. That
+        /// coupled a velocity test to a tracked-set trigger, and velocity is written from outside this
+        /// layer — so a prop pushed from rest by a landing unit never entered the list. Separating it
+        /// costs one O(N) walk of two float compares and removes the coupling entirely.</para>
+        ///
+        /// <para><b>Why the pre-filter is weaker than the oracle's gates.</b> `Box.as:632` / `:918` are
+        /// re-evaluated per call from live velocity, so this list only has to be a superset of what they
+        /// could accept. A prop at rest cannot pass either gate, and a prop carried by a moving support
+        /// (`FollowSupport` moves it by displacement, leaving velocity zero) is correctly absent — the
+        /// old per-unit loop rejected it too. In a room where nothing is falling, this list is empty,
+        /// which is what turns a per-unit scan of every prop into a scan of nothing.</para>
+        /// </summary>
+        void RebuildImpactCandidates()
+        {
+            using (PFE.Core.Profiling.PfeProfiler.Region("phys.prop.impactCandidates",
+                "physics: rebuild the moving-prop list the impact sweep walks. Once per tick, two float compares per prop."))
+            {
+                _impactCandidates.Clear();
+
+                for (int i = 0; i < _dynamicObjects.Count; i++)
+                {
+                    ObjectInstance candidate = _dynamicObjects[i];
+                    if (candidate == null)
+                    {
+                        continue;
+                    }
+
+                    MapObjectDynamicStateData candidateState = candidate.runtimeState?.dynamicState;
+                    if (candidateState == null || candidateState.isHeldByTelekinesis)
+                    {
+                        continue;
+                    }
+
+                    if (!IsMoving(candidateState.velocity))
+                    {
+                        continue;
+                    }
+
+                    _impactCandidates.Add(new ImpactCandidate(candidate, candidateState));
+                }
+
+                _impactCandidatesDirty = false;
             }
         }
 
@@ -1643,13 +1848,12 @@ namespace PFE.Systems.Map
             out float surfaceY,
             float carryPixels = 0f)
         {
-            // The shared scan behind both shelf queries: one pass over EVERY tracked dynamic prop,
-            // per call. Its self time is the per-candidate cost (IsShelf + GetApproximateBounds, the
-            // latter re-parsing `scx`/`scy` per call), and total/calls is what one query costs. With
-            // its call count from the two wrappers above, this is the region that answers
-            // "is this O(units x objects), and how much per candidate".
+            // The shared scan behind both shelf queries. Its self time is the per-candidate cost —
+            // which is now three float compares and three flag reads, because `shelf` and the pixel
+            // size were resolved once in RebuildQueryCandidates. Measured before this change:
+            // 1,041.8 ms of self time over 31,855 calls, ~130 ns per candidate.
             using (PFE.Core.Profiling.PfeProfiler.Region("phys.prop.surfaceUnder",
-                "physics: the one scan behind groundQuery + crossedQuery — walks only props that can be a shelf; see phys.prop.candidates."))
+                "physics: the one scan behind groundQuery + crossedQuery — walks the flat shelf candidates; see phys.prop.candidates."))
             {
             support = null;
             surfaceY = 0f;
@@ -1658,7 +1862,7 @@ namespace PFE.Systems.Map
             // layer — see the same list the game does. See _queryCandidatesDirty.
             EnsureQueryCandidates();
 
-            if (_shelfCandidates.Count == 0)
+            if (_shelfCandidateCount == 0)
             {
                 return false;
             }
@@ -1667,31 +1871,33 @@ namespace PFE.Systems.Map
             float myLeft = feetBoundsRoomLocalPixels.xMin;
             float myRight = feetBoundsRoomLocalPixels.xMax;
 
-            // `_shelfCandidates` already applied the unit-independent half of this filter once this
-            // tick — null/active/destroyed, `shelf` (Unit.as:2719) and `!levit`. Re-tested here is what
-            // a telekinesis grab or a destruction can flip between the rebuild and now, plus the three
-            // comparisons that depend on the unit asking. See the candidate-list field block.
+            // `_propCandidates` already applied the unit-independent half of this filter — `shelf`
+            // (Unit.as:2719). Re-tested here is what a telekinesis grab or a destruction can flip
+            // between the rebuild and now, plus the three comparisons that depend on the unit asking.
             //
-            // The list preserves `_dynamicObjects` order (static shelves are appended after them), so
-            // the FIRST match is the same prop this loop returned before for every prop that was
-            // already tracked — the result is identical, not merely equivalent.
-            for (int i = 0; i < _shelfCandidates.Count; i++)
+            // The array preserves `_dynamicObjects` order (static shelves are scanned after it), so the
+            // FIRST match is the same prop this loop returned before — the result is identical, not
+            // merely equivalent.
+            for (int i = 0; i < _propCandidateCount; i++)
             {
-                ObjectInstance candidate = _shelfCandidates[i];
-                if (candidate == null || !candidate.isActive || candidate.IsDestroyed())
+                ref PropCandidate entry = ref _propCandidates[i];
+                if (!entry.IsShelf)
                 {
                     continue;
                 }
 
-                MapObjectDynamicStateData candidateState = candidate.runtimeState?.dynamicState;
-                if (candidateState == null || candidateState.isHeldByTelekinesis)
+                ObjectInstance candidate = entry.Obj;
+                if (candidate == null || !candidate.isActive || entry.Runtime.isDestroyed)
                 {
                     continue;
                 }
 
-                // The size was resolved once for this prop this tick; only the position is read fresh.
-                Rect candidateBounds = candidate.GetApproximateBoundsWithSize(GetCachedPixelSize(candidate));
-                float candidateTop = candidateBounds.yMax;
+                if (entry.State.isHeldByTelekinesis)
+                {
+                    continue;
+                }
+
+                float candidateTop = entry.Top;
 
                 // The surface has to be at or below the feet (it is a floor, not a lid)...
                 if (candidateTop > feetY)
@@ -1708,7 +1914,42 @@ namespace PFE.Systems.Map
                 }
 
                 // Full overlap, not centre-in-span — the unit-side rule.
-                if (myRight <= candidateBounds.xMin || myLeft >= candidateBounds.xMax)
+                float candidateLeft = entry.XMin;
+                if (myRight <= candidateLeft || myLeft >= candidateLeft + entry.SizeX)
+                {
+                    continue;
+                }
+
+                support = candidate;
+                surfaceY = candidateTop;
+                return true;
+            }
+
+            // The non-dynamic shelves last, with live geometry — their positions are written by
+            // MovingPlatformSystem in LateUpdate, outside this layer's rebuild. See _staticShelfObjects.
+            for (int i = 0; i < _staticShelfObjects.Count; i++)
+            {
+                ObjectInstance candidate = _staticShelfObjects[i];
+                if (candidate == null || !candidate.isActive || candidate.IsDestroyed())
+                {
+                    continue;
+                }
+
+                MapObjectDynamicStateData candidateState = candidate.runtimeState?.dynamicState;
+                if (candidateState == null || candidateState.isHeldByTelekinesis)
+                {
+                    continue;
+                }
+
+                Vector2 size = candidate.GetApproximatePixelSize();
+                float candidateTop = candidate.position.y + size.y;
+                if (candidateTop > feetY || candidateTop < lowestAcceptedSurfaceRoomLocalY)
+                {
+                    continue;
+                }
+
+                float candidateLeft = candidate.position.x - size.x * 0.5f;
+                if (myRight <= candidateLeft || myLeft >= candidateLeft + size.x)
                 {
                     continue;
                 }
@@ -1806,10 +2047,13 @@ namespace PFE.Systems.Map
         private bool TryFindShelfSurface(float centreX, float bottom, float deltaY, ObjectInstance exclude,
                                          out ObjectInstance support, out float surfaceY)
         {
-            // Prop-side shelf search (Box.checkShelf / Loot.checkShelf) — a full pass over tracked props
-            // per falling object per substep. Separate from phys.prop.surfaceUnder because this one is
-            // asked BY the prop layer's own stepping loop and by the loot fall, so its cost lands inside
-            // phys.objects.step rather than a state query.
+            // Prop-side shelf search (Box.checkShelf / Loot.checkShelf). Separate from
+            // phys.prop.surfaceUnder because this one is asked BY the prop layer's own stepping loop and
+            // by the loot fall, so its cost lands inside phys.objects.step rather than a state query.
+            //
+            // This used to call `IsShelf()` per candidate per substep — 374.7 ms of self time over 827
+            // calls in the profiled run, almost all of it re-parsing the legacy attributes — which is
+            // why it now walks the same pre-resolved array the unit queries do.
             using (PFE.Core.Profiling.PfeProfiler.Region("phys.prop.supportQuery",
                 "physics: prop-side shelf search (Box/Loot.checkShelf) — per falling object, per substep."))
             {
@@ -1821,33 +2065,37 @@ namespace PFE.Systems.Map
                 return false;
             }
 
-            for (int i = 0; i < _dynamicObjects.Count; i++)
+            // The array is what carries the resolved `shelf` flag; without this the fixtures that
+            // never tick the layer would scan an empty array.
+            EnsureQueryCandidates();
+
+            for (int i = 0; i < _propCandidateCount; i++)
             {
-                ObjectInstance candidate = _dynamicObjects[i];
+                ref PropCandidate entry = ref _propCandidates[i];
+                if (!entry.IsShelf)
+                {
+                    continue;
+                }
+
+                ObjectInstance candidate = entry.Obj;
                 if (candidate == null || ReferenceEquals(candidate, exclude))
                 {
                     continue;
                 }
 
-                if (!candidate.isActive || candidate.IsDestroyed())
+                if (!candidate.isActive || entry.Runtime.isDestroyed)
                 {
                     continue;
                 }
 
-                if (!candidate.IsShelf())
+                if (!entry.State.stay || entry.State.isHeldByTelekinesis)
                 {
                     continue;
                 }
 
-                MapObjectDynamicStateData candidateState = candidate.runtimeState?.dynamicState;
-                if (candidateState == null || !candidateState.stay || candidateState.isHeldByTelekinesis)
-                {
-                    continue;
-                }
-
-                Rect candidateBounds = candidate.GetApproximateBounds();
-
-                if (centreX < candidateBounds.xMin || centreX > candidateBounds.xMax)
+                float candidateTop = entry.Top;
+                float candidateLeft = entry.XMin;
+                if (centreX < candidateLeft || centreX > candidateLeft + entry.SizeX)
                 {
                     continue;
                 }
@@ -1865,22 +2113,27 @@ namespace PFE.Systems.Map
                 // across untranslated inverts the whole test and the search then never finds anything:
                 // which is exactly how this was written the first time, and what
                 // `FallingProp_FindsAShelfPropBelowIt` caught.
-                if (bottom < candidateBounds.yMax)
+                if (bottom < candidateTop)
                 {
                     continue;
                 }
 
                 // This substep does not reach its top, so it is not a landing. (`!(Y2 + dy > box.Y1)`)
-                if (bottom + deltaY >= candidateBounds.yMax)
+                if (bottom + deltaY >= candidateTop)
                 {
                     continue;
                 }
 
                 support = candidate;
-                surfaceY = candidateBounds.yMax;
+                surfaceY = candidateTop;
                 return true;
             }
 
+            // NOT the non-dynamic shelves. The oracle's `Box.checkShelf` does walk `loc.objs`
+            // (`fe/loc/Box.as:1195`) and a `platform2` is a `Box` there, so a crate arguably should land
+            // on a platform — but this port has never done that, and adding it here would be a gameplay
+            // change hidden inside a performance patch. Recorded as a separate finding instead. The
+            // unit-side query DOES include them (it always has); only this prop-side one does not.
             return false;
             }
         }
@@ -1974,8 +2227,11 @@ namespace PFE.Systems.Map
             float hardestVelocitySquared = -1f;
 
             // Demand-driven, so the fixtures — which Register a prop, set its velocity and query without
-            // ever ticking the layer — see the same list the game does. See _queryCandidatesDirty.
+            // ever ticking the layer — see the same list the game does. Both lists are ensured
+            // separately: they have different triggers, and the impact one can be stale while the shelf
+            // array is not. See _impactCandidatesDirty.
             EnsureQueryCandidates();
+            EnsureImpactCandidates();
 
             // `_impactCandidates` holds only the props that MOVED this tick (see the field block), so a
             // room with nothing falling makes this loop empty — which is what turns a per-unit scan of
@@ -2031,8 +2287,11 @@ namespace PFE.Systems.Map
                     continue;
                 }
 
-                // The size was resolved once for this prop this tick; only the position is read fresh.
-                Rect candidateBounds = candidate.GetApproximateBoundsWithSize(GetCachedPixelSize(candidate));
+                // The size is cached on the instance (ObjectInstance.GetApproximatePixelSize keys its
+                // cache on the attribute list, the definition and the object type); only the position
+                // is read fresh. This list holds only the props that are moving, so it is short.
+                Rect candidateBounds = candidate.GetApproximateBoundsWithSize(
+                    candidate.GetApproximatePixelSize());
 
                 // AS3 `Box.as:926` — `X1 > X2 || X2 < X1 || Y1 > Y2 || Y2 < Y1`, an AABB separation
                 // test. Any overlap at all counts; a unit half under a crate is hit.

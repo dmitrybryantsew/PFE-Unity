@@ -1846,6 +1846,41 @@ namespace PFE.Systems.Physics
                     dy = 0;
                     isGrounded = true;
                 }
+                else if (IsRestingOnSolidTile(hw, moveY, carryY))
+                {
+                    // ── THE RESTING FAST PATH ────────────────────────────────────────────────────
+                    //
+                    // A unit standing still on an ordinary solid tile has `posY` exactly on the floor's
+                    // top edge, so `FloorToInt((y - origin) / 40)` in CheckGroundCollisionAt resolves to
+                    // the AIR cell above the floor and the probe one line up returns false. Execution
+                    // then fell into the shelf-prop scan below, which walks every shelf in the room —
+                    // ~250 candidates — to discover that the thing under the feet is a tile.
+                    //
+                    // That is where the motor's cost went: 39,727 `motor.moveCollision` calls produced
+                    // 31,855 `phys.prop.crossedQuery` calls (~80%), 2.59 ms/tick, ~75% of the motor lane.
+                    //
+                    // <b>Asking one pixel lower is the oracle's own order.</b> AS3's downward ground
+                    // search runs the tile loop first and `checkShelf` last (Unit.as:2317-2340), and it
+                    // does not run either of them when `dy == 0`: neither vertical branch of `run()`
+                    // executes, so a unit at rest simply keeps its Y (Unit.as:2404-2434). This is the
+                    // same answer by a cheaper route — and it is a tile answer, so a unit standing on a
+                    // crate is unaffected: its feet are above the floor, the probe one pixel down is
+                    // still air, and the prop scan runs exactly as before.
+                    //
+                    // <b>The exact set of props this skips, and why it is empty in practice.</b> At rest
+                    // the crossing window is a single point: `TryFindPropCrossedThisStep` accepts
+                    // `candidateTop &lt;= feetY` (feetY = the feet before the step) and
+                    // `candidateTop &gt;= feetAfter`, and at rest those two are the same number. So the
+                    // only prop the old code could ever register for a resting unit is one whose top
+                    // equals its feet exactly. Since this arm has already established that the feet sit
+                    // one pixel above a solid tile, that prop's top equals the TILE's top — which needs
+                    // the prop buried exactly one tile into the floor. A prop standing on the floor has
+                    // its top 40 px above it (`Top = position.y + SizeY`, and `position` is the bottom
+                    // left), so authored props never land in that set. Recorded rather than guarded:
+                    // a per-substep query to defend a float-exact burial would cost more than the scan
+                    // it replaces, and would be untestable — there is no offline tile+prop fixture.
+                    isGrounded = true;
+                }
                 else if (!CanFallThroughPlatformsNow
                     && TryLandOnShelfProp(posY, newY, carryY, out ObjectInstance prop, out float surfaceWorldPixelY))
                 {
@@ -1898,6 +1933,34 @@ namespace PFE.Systems.Physics
             {
                 isGrounded = true;
             }
+        }
+
+        /// <summary>
+        /// The motor's binding of <see cref="TileCollisionMath.IsRestingOnSolidTile"/>: supplies the live
+        /// motor state and keeps the one side effect that matters.
+        ///
+        /// <para>The predicate lives in the math class so it can be executed offline — a
+        /// <see cref="MonoBehaviour"/> cannot be constructed outside the Editor, and a hot-path decision
+        /// that only the owner can run is a decision nobody has seen fail. <c>hitPlatform</c> is
+        /// forwarded to <c>isOnPlatform</c> exactly as <see cref="CheckGroundCollisionAt"/> does it,
+        /// because a catwalk's top edge is a cell boundary too and this path is the one that reaches it.</para>
+        /// </summary>
+        private bool IsRestingOnSolidTile(float hw, float moveY, float carryY)
+        {
+            bool resting = TileCollisionMath.IsRestingOnSolidTile(
+                currentRoom, posX, posY, hw,
+                roomWorldPixelX, roomWorldPixelY,
+                platformThreshold,
+                CanFallThroughPlatformsNow,
+                moveY, carryY, dy,
+                out bool hitPlatform);
+
+            if (hitPlatform)
+            {
+                isOnPlatform = true;
+            }
+
+            return resting;
         }
 
         /// <summary>
