@@ -92,6 +92,25 @@ namespace PFE.UI.MainMenu
         Text _customizationHintText;
         readonly List<CustomizationChannelRow> _customizationRows = new();
 
+        // ── Character selection ──────────────────────────────────────────────────────────────────
+        // The picker is one screen reachable from both New Game and Connect. `_settings.characterId`
+        // is the single source of truth: both panels print it and both start paths copy it into the
+        // boot hand-off, so a character picked in one place cannot disagree with the other.
+        Button _customizeButton;
+        Text _newGameCharacterText;
+        Text _connectCharacterText;
+        Text _characterHintText;
+        readonly List<CharacterRowView> _characterRows = new();
+        bool _characterChoiceMade;
+
+        sealed class CharacterRowView
+        {
+            public string Id;
+            public Image Background;
+            public Text Name;
+            public Text Summary;
+        }
+
         public ModLoader ModLoader => EnsureModLoader();
         public ContentRegistry ModContentRegistry => EnsureModContentRegistry();
         public CampaignCatalog ModCampaignCatalog => EnsureModCampaignCatalog();
@@ -219,6 +238,7 @@ namespace PFE.UI.MainMenu
             CanvasGroup modsPanel = BuildModsPanel(overlayRoot);
             CanvasGroup aboutPanel = BuildAboutPanel(overlayRoot);
             CanvasGroup connectPanel = BuildConnectPanel(overlayRoot);
+            CanvasGroup characterPanel = BuildCharacterPanel(overlayRoot);
 
             _menuManager.ConfigureRuntimeScreens(
                 new Dictionary<MainMenuScreen, CanvasGroup>
@@ -228,7 +248,8 @@ namespace PFE.UI.MainMenu
                     { MainMenuScreen.Options, optionsPanel },
                     { MainMenuScreen.Mods, modsPanel },
                     { MainMenuScreen.About, aboutPanel },
-                    { MainMenuScreen.Connect, connectPanel }
+                    { MainMenuScreen.Connect, connectPanel },
+                    { MainMenuScreen.Character, characterPanel }
                 },
                 MainMenuScreen.Title);
 
@@ -237,6 +258,9 @@ namespace PFE.UI.MainMenu
             HandleScreenChanged(_menuManager.CurrentScreen);
 
             RefreshSummary();
+            // Populate the character labels/rows once the panels exist. Before this the picker's rows
+            // are empty and the two "Character" lines are blank, which reads as "no characters".
+            RefreshCharacterSelection();
         }
 
         void BuildBackground(RectTransform parent)
@@ -286,6 +310,15 @@ namespace PFE.UI.MainMenu
             _newGameContentGroup = content.gameObject.AddComponent<CanvasGroup>();
             MakeText("Title", content, "New game", 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 250f), new Vector2(320f, 24f), Center, Center, Center);
 
+            // Who this run is played as. Deliberately beside the difficulty column rather than inside
+            // the name/preview stack: a preset owns the name and the body, so the two controls it
+            // overrides live together and the picker is one click from both.
+            _newGameCharacterText = MakeText("CharacterLabel", content, string.Empty, 14, PanelText,
+                TextAnchor.UpperLeft, new Vector2(-250f, 268f), new Vector2(250f, 40f),
+                Center, Center, Center);
+            MakeActionButton(content, "Choose character", new Vector2(-250f, 232f), new Vector2(220f, 30f),
+                () => _menuManager.ShowCharacter());
+
             RectTransform difficultyRoot = MakeRect("DifficultyRoot", content, Center, Center, Center, new Vector2(270f, 320f), new Vector2(-215f, 54f));
             ToggleGroup difficultyGroup = difficultyRoot.gameObject.AddComponent<ToggleGroup>();
             float difficultyY = 120f;
@@ -309,7 +342,7 @@ namespace PFE.UI.MainMenu
             MakeImage("PreviewBacking", preview, null, new Color(0f, 0f, 0f, 0.35f), Vector2.zero, Vector2.one, Center, Vector2.zero, Vector2.zero);
             _newGamePreviewPresenter = BuildCharacterPreview(preview, _settings.appearance, 28);
 
-            MakeActionButton(content, "Customize appearance", new Vector2(30f, -126f), new Vector2(220f, 40f), OpenCustomizationPanel);
+            _customizeButton = MakeActionButton(content, "Customize appearance", new Vector2(30f, -126f), new Vector2(220f, 40f), OpenCustomizationPanel);
 
             RectTransform rules = MakeRect("Rules", content, Center, Center, Center, new Vector2(250f, 250f), new Vector2(265f, 78f));
             float ruleY = 110f;
@@ -692,6 +725,17 @@ namespace PFE.UI.MainMenu
                 "7770", "PortInput");
             _connectPortInput.text = PfeNetLaunchRules.DefaultPort.ToString(CultureInfo.InvariantCulture);
 
+            // Who joins as. Hosting defaults to Blackjack and joining to Glory, so a two-machine test
+            // starts with two distinguishable bodies — white coat on the authoritative side, grey on
+            // the other — without anybody touching this control.
+            MakeText("CharacterCaption", rect, "Character", 15, PanelText, TextAnchor.MiddleCenter,
+                new Vector2(268f, 78f), new Vector2(180f, 20f), Center, Center, Center);
+            _connectCharacterText = MakeText("CharacterName", rect, string.Empty, 16, Accent,
+                TextAnchor.MiddleCenter, new Vector2(268f, 50f), new Vector2(180f, 26f),
+                Center, Center, Center);
+            MakeActionButton(rect, "Change", new Vector2(268f, 14f), new Vector2(150f, 28f),
+                () => _menuManager.ShowCharacter());
+
             MakeText("Hint", rect,
                 "Host binds 0.0.0.0 on this port. Join needs the host's LAN IPv4 (e.g. 192.168.1.23).\n" +
                 "Both machines need the same build and UDP reachable on this port.\n" +
@@ -713,6 +757,180 @@ namespace PFE.UI.MainMenu
             MakeActionButton(rect, "Start", new Vector2(104f, -204f), new Vector2(168f, 44f),
                 OnConnectStartPressed);
             return panel;
+        }
+
+        CanvasGroup BuildCharacterPanel(RectTransform parent)
+        {
+            CanvasGroup panel = MakePanel("CharacterPanel", parent, new Vector2(760f, 520f));
+            RectTransform rect = (RectTransform)panel.transform;
+
+            MakeText("Title", rect, "Choose character", 20, Accent, TextAnchor.MiddleCenter,
+                new Vector2(0f, 228f), new Vector2(420f, 24f), Center, Center, Center);
+
+            CharacterPreset[] presets = CharacterRoster.All;
+            float y = 150f;
+            for (int i = 0; i < presets.Length; i++)
+            {
+                MakeCharacterRow(rect, presets[i].Id, presets[i].DisplayName, presets[i].Summary, y);
+                y -= 78f;
+            }
+
+            MakeCharacterRow(rect, CharacterRoster.CustomId, "Custom character",
+                "Type a name and design a body; starts at level 1 with an empty bag.", y);
+
+            _characterHintText = MakeText("Hint", rect, string.Empty, 14, Version,
+                TextAnchor.MiddleCenter, new Vector2(0f, -186f), new Vector2(680f, 40f),
+                Center, Center, Center);
+
+            MakeActionButton(rect, "Back", new Vector2(0f, -222f), new Vector2(180f, 44f),
+                () => _menuManager.Back());
+            return panel;
+        }
+
+        void MakeCharacterRow(RectTransform parent, string id, string name, string summary, float y)
+        {
+            RectTransform row = MakeRect(
+                "Row_" + (string.IsNullOrEmpty(id) ? "custom" : id),
+                parent, Center, Center, Center, new Vector2(620f, 64f), new Vector2(0f, y));
+
+            Image background = row.gameObject.AddComponent<Image>();
+            background.color = new Color(0f, 0f, 0f, 0.45f);
+
+            Button button = row.gameObject.AddComponent<Button>();
+            button.targetGraphic = background;
+            ColorBlock colors = button.colors;
+            colors.normalColor = new Color(1f, 1f, 1f, 0.92f);
+            colors.highlightedColor = Color.white;
+            colors.pressedColor = new Color(0.9f, 0.9f, 0.9f, 1f);
+            colors.fadeDuration = 0.08f;
+            button.colors = colors;
+
+            // Left-anchored, not centred: a centred 560-wide label on a 620-wide row would start
+            // outside the panel at x = -286 - 280.
+            Text nameText = MakeText("Name", row, name, 18, Accent, TextAnchor.MiddleLeft,
+                new Vector2(22f, 12f), new Vector2(560f, 24f),
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f));
+            Text summaryText = MakeText("Summary", row, summary, 14, PanelText, TextAnchor.MiddleLeft,
+                new Vector2(22f, -13f), new Vector2(576f, 20f),
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f));
+
+            string captured = id;
+            button.onClick.AddListener(() =>
+            {
+                // A click is an explicit choice: from here on the Connect screen stops substituting a
+                // role default, including when the choice was "Custom".
+                _characterChoiceMade = true;
+                SelectCharacter(captured);
+            });
+
+            _characterRows.Add(new CharacterRowView
+            {
+                Id = id,
+                Background = background,
+                Name = nameText,
+                Summary = summaryText,
+            });
+        }
+
+        /// <summary>
+        /// Make <paramref name="id"/> the character this session will use. A preset brings its name and
+        /// body with it; Custom keeps whatever the New game screen already holds.
+        /// </summary>
+        void SelectCharacter(string id)
+        {
+            CharacterPreset preset = CharacterRoster.TryGet(id);
+            _settings.characterId = preset != null ? preset.Id : CharacterRoster.CustomId;
+
+            if (preset != null)
+            {
+                _settings.playerName = preset.DisplayName;
+                _settings.appearance = preset.Appearance.Clone();
+                if (_nameInput != null)
+                {
+                    // Fires the field's own listener, which re-trims and stores the same name — the
+                    // assignment is for the visible text, not for the value.
+                    _nameInput.text = preset.DisplayName;
+                }
+            }
+
+            RefreshCharacterSelection();
+        }
+
+        /// <summary>
+        /// Push the current selection into every control that shows it. Called on selection and on every
+        /// screen change, so a pick made in one panel cannot leave the other printing a stale name.
+        /// </summary>
+        void RefreshCharacterSelection()
+        {
+            CharacterPreset preset = CharacterRoster.TryGet(_settings.characterId);
+            bool custom = preset == null;
+
+            // A preset owns the name and the body, so the two editors that would desync it are locked.
+            if (_nameInput != null) _nameInput.interactable = custom;
+            if (_customizeButton != null) _customizeButton.interactable = custom;
+
+            _newGamePreviewPresenter?.SetAppearance(_settings.appearance);
+            _customizationPreviewPresenter?.SetAppearance(_settings.appearance);
+
+            if (_newGameCharacterText != null)
+            {
+                _newGameCharacterText.text = custom
+                    ? "Character\nCustom"
+                    : "Character\n" + preset.DisplayName + " · " + preset.Summary;
+            }
+
+            if (_connectCharacterText != null)
+            {
+                _connectCharacterText.text = CharacterRoster.LabelFor(_settings.characterId);
+            }
+
+            for (int i = 0; i < _characterRows.Count; i++)
+            {
+                CharacterRowView row = _characterRows[i];
+                bool selected = string.Equals(row.Id, _settings.characterId, StringComparison.Ordinal);
+
+                if (row.Background != null)
+                {
+                    row.Background.color = selected
+                        ? new Color(0.05f, 0.42f, 0.32f, 0.95f)
+                        : new Color(0f, 0f, 0f, 0.45f);
+                }
+
+                if (row.Name != null)
+                {
+                    row.Name.color = selected ? Color.white : Accent;
+                }
+            }
+
+            if (_characterHintText != null)
+            {
+                _characterHintText.text = custom
+                    ? "Custom: type a name on the New game screen and design the body. Starts at level 1."
+                    : "A preset fixes the name, body, level, skills and kit. Choose Custom to design your own.";
+            }
+
+            RefreshSummary();
+        }
+
+        /// <summary>
+        /// Default the selection by role, unless the player has already picked one.
+        ///
+        /// <para>Host Blackjack, client Glory. Only a default: flipping the role back and forth keeps an
+        /// explicit pick, because a test that cannot run host=Glory cannot tell a role mix-up from a
+        /// preset mix-up.</para>
+        /// </summary>
+        void ApplyRoleDefaultCharacter(PfeNetLaunchRole role)
+        {
+            if (_characterChoiceMade)
+            {
+                return;
+            }
+
+            CharacterPreset preset = CharacterRoster.DefaultFor(role);
+            if (preset != null)
+            {
+                SelectCharacter(preset.Id);
+            }
         }
 
         void MakeConnectModeToggle(RectTransform parent, ToggleGroup group, string label,
@@ -740,7 +958,11 @@ namespace PFE.UI.MainMenu
             {
                 on.enabled = value;
                 text.color = value ? Accent : PanelText;
-                if (value) _connectRole = role;
+                if (value)
+                {
+                    _connectRole = role;
+                    ApplyRoleDefaultCharacter(role);
+                }
             });
         }
 
@@ -1357,6 +1579,19 @@ namespace PFE.UI.MainMenu
             if (screen != MainMenuScreen.NewGame && _customizationSession != null)
             {
                 CloseCustomizationPanel(false);
+            }
+
+            if (screen == MainMenuScreen.Character)
+            {
+                RefreshCharacterSelection();
+            }
+            else if (screen == MainMenuScreen.Connect
+                     && !_characterChoiceMade
+                     && _settings.characterId == CharacterRoster.CustomId)
+            {
+                // First visit to Connect: start from the role's preset so a two-machine run is
+                // distinguishable out of the box. A later visit keeps whatever is selected.
+                ApplyRoleDefaultCharacter(_connectRole);
             }
         }
 

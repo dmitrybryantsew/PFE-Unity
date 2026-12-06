@@ -14,7 +14,8 @@ namespace PFE.UI.MainMenu
         About,
         // Appended, never inserted: these values are serialized on the inspector fields, so
         // inserting in the middle would silently renumber every existing screen.
-        Connect
+        Connect,
+        Character
     }
 
     /// <summary>
@@ -114,6 +115,15 @@ namespace PFE.UI.MainMenu
         public void ShowConnect()
         {
             OpenScreen(MainMenuScreen.Connect);
+        }
+
+        /// <summary>
+        /// The character picker. Reached from both New Game and Connect, and <see cref="Back"/> returns
+        /// to whichever opened it because the history stack, not a hard-coded parent, decides.
+        /// </summary>
+        public void ShowCharacter()
+        {
+            OpenScreen(MainMenuScreen.Character);
         }
 
         public void Back()

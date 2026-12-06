@@ -37,6 +37,21 @@ namespace PFE.UI.MainMenu
         public NewGameRuleFlags ruleFlags = NewGameRuleFlags.None;
         public CharacterAppearance appearance = CharacterAppearance.CreateDefault();
 
+        /// <summary>
+        /// The roster entry this run was started with, or <see cref="CharacterRoster.CustomId"/> for the
+        /// free-form path.
+        ///
+        /// <para><b>Why an id and not the preset itself.</b> This object is a static hand-off that
+        /// crosses the scene boundary; carrying a live <see cref="CharacterPreset"/> would make the
+        /// boot data the owner of a roster entry, and a later edit to the roster would then reach back
+        /// into a run already in progress. An id is a lookup, and the spawn path resolves it once.</para>
+        ///
+        /// <para><b>Not persisted.</b> The save stores the character's name and appearance, which is
+        /// what a load needs; the starting bag and level were already applied and saved with the rest of
+        /// the progression. Writing the id into the save would invite a load to re-seed.</para>
+        /// </summary>
+        public string characterId = CharacterRoster.CustomId;
+
         public bool HasFlag(NewGameRuleFlags flag)
         {
             return (ruleFlags & flag) == flag;
@@ -61,7 +76,8 @@ namespace PFE.UI.MainMenu
                 playerName = playerName,
                 difficulty = difficulty,
                 ruleFlags = ruleFlags,
-                appearance = appearance?.Clone() ?? CharacterAppearance.CreateDefault()
+                appearance = appearance?.Clone() ?? CharacterAppearance.CreateDefault(),
+                characterId = characterId
             };
         }
 

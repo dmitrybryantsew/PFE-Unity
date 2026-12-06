@@ -722,6 +722,61 @@ public class MapBridge : MonoBehaviour
             player.AttachSimulation(_simClock, _simLoop);
         }
 
+        // Who this body is — the name and the appearance the main menu captured.
+        //
+        // Until this existed, `NewGameSettings.playerName` / `.appearance` stopped at the scene
+        // boundary: PlayerCharacterVisual.Awake reads the boot hand-off directly, so a *new game*
+        // looked right by luck, and every other entry — a load, a land change — had no seed at all.
+        // Seeding through the controller instead makes one owner of identity, which is what gives the
+        // save loader something to override and the PipBuck a live name to print.
+        //
+        // First writer wins (ApplyCharacter's default), so this runs on every land load without
+        // resetting a character a save restore or a roster swap already established. A null hand-off
+        // — every load, and any launch straight into a scene — is a no-op rather than a default pony,
+        // because FromNewGameSettings returns null precisely so "nothing pending" cannot be mistaken
+        // for "the player chose the defaults".
+        if (player != null && !player.HasCharacter)
+        {
+            PFE.UI.MainMenu.NewGameSettings pending = GameBootData.PeekPendingNewGame();
+            PFE.Character.CharacterProfile seeded =
+                PFE.Character.CharacterProfile.FromNewGameSettings(pending);
+
+            if (seeded != null)
+            {
+                player.ApplyCharacter(seeded);
+                if (_debugSettings?.LogMapBridgeLifecycle == true)
+                {
+                    Debug.Log(
+                        "[MapBridge] Character seeded: " + seeded.DisplayNameOrFallback() +
+                        " (hair " + seeded.Appearance.hairStyle +
+                        ", eyes " + seeded.Appearance.eyeStyle +
+                        ", preset '" + (pending?.characterId ?? string.Empty) + "')");
+                }
+
+                // The starting sheet and bag, exactly once per body.
+                //
+                // A preset is a character with a progression, not just a body: without this, choosing
+                // Blackjack would spawn a level-1 pony carrying nothing while the menu advertised
+                // level 17 and an anti-materiel rifle. The latch is per-body because this method runs
+                // on every land load — see PlayerController.TryMarkCharacterSeeded.
+                ApplyPresetSeed(player, pending);
+            }
+        }
+
+        // Publish the local player so `LocalPlayerLevel` can answer from the live controller.
+        //
+        // The level is deliberately NOT copied into a field: a level gained while standing in a land
+        // never returns here, so a copy would go stale the moment it mattered. The fallback is only
+        // for the no-controller case (a harness rig, or a read before the first spawn).
+        if (player != null)
+        {
+            _localPlayer = player;
+            if (player.CharacterStats != null)
+            {
+                _localPlayerLevelFallback = player.CharacterStats.Level;
+            }
+        }
+
         // Hand the telekinesis controller the LandMap — not the room.
         //
         // The component is created by PlayerController.Awake via AddComponent, and VContainer's
@@ -764,6 +819,54 @@ public class MapBridge : MonoBehaviour
         }
 
         SetupCameraFollow();
+    }
+
+    /// <summary>
+    /// Give a freshly spawned body the starting sheet and bag of the character chosen in the menu.
+    ///
+    /// <para><b>Only when a preset was chosen.</b> A free-form new game and every load have no
+    /// <c>characterId</c>, so this is a no-op there — a load must be restored from its save, not
+    /// re-seeded from a menu choice that no longer applies.</para>
+    ///
+    /// <para><b>Failure is loud.</b> A refused seed leaves a level-1 character with an empty bag while
+    /// the menu said otherwise, and the only way that is discoverable is a log line naming the reason.
+    /// The applier already counts unresolved item ids; this adds the character name so a grep for the
+    /// name finds the whole story.</para>
+    /// </summary>
+    private void ApplyPresetSeed(
+        PFE.Entities.Player.PlayerController player,
+        PFE.UI.MainMenu.NewGameSettings pending)
+    {
+        PFE.Character.CharacterPreset preset =
+            PFE.Character.CharacterRoster.TryGet(pending?.characterId);
+        if (preset == null || preset.Seed == null)
+        {
+            return;
+        }
+
+        if (!player.TryMarkCharacterSeeded())
+        {
+            return;
+        }
+
+        var inventoryComponent = player.GetComponent<PFE.Systems.Inventory.PlayerInventory>();
+        var loadout = player.GetComponent<PFE.Systems.Weapons.PlayerWeaponLoadout>();
+
+        PFE.Character.CharacterSeedApplier.Report report = PFE.Character.CharacterSeedApplier.Apply(
+            preset.ToSeed(),
+            player.CharacterStats,
+            inventoryComponent != null ? inventoryComponent.Inventory : null,
+            loadout);
+
+        if (!report.Applied)
+        {
+            Debug.LogError(
+                "[PFE] character " + preset.DisplayName + " could not be seeded: " + report.Error +
+                ". The body spawned at its default level with an empty bag.");
+            return;
+        }
+
+        Debug.Log("[PFE] character " + preset.DisplayName + " seeded: " + report);
     }
 
     /// <summary>
@@ -860,6 +963,45 @@ public class MapBridge : MonoBehaviour
     /// <summary>Multiplayer client gate: when true, unilateral local procedural expansion is skipped
     /// and the client applies expansions broadcast by the host in exact host order.</summary>
     public static System.Func<bool> IsClientMultiplayer { get; set; }
+
+    /// <summary>
+    /// The local player's level, published so the host can resolve the run difficulty it announces.
+    ///
+    /// <para><b>Why a static.</b> The host's land-transition broadcast fires from the net layer, which
+    /// has no player object to ask — and the value is genuinely process-wide: this process has exactly
+    /// one local player.</para>
+    ///
+    /// <para><b>Why it is computed and not cached.</b> It used to be a stored field written once at
+    /// the end of <see cref="SpawnPlayer"/>. That method runs on a land LOAD, so a level gained while
+    /// standing in a land — the only time a level is ever gained — never reached it: the host then
+    /// announced the difficulty of the character it had on arrival, not the one it had when it left.
+    /// Reading the live controller makes the property the character's current level by construction,
+    /// which is also what keeps the announcement and the build in agreement: both ask this one
+    /// expression (see <see cref="LandSessionService.ResolveRunDifficulty"/>). The fallback covers the
+    /// two states with no live controller — before the first spawn, and a harness rig — where the last
+    /// known value is the only honest answer.</para>
+    /// </summary>
+    public static int LocalPlayerLevel
+    {
+        get
+        {
+            PFE.Entities.Player.PlayerController player = _localPlayer;
+            if (player != null && player.CharacterStats != null)
+            {
+                return player.CharacterStats.Level;
+            }
+
+            return _localPlayerLevelFallback;
+        }
+    }
+
+    /// <summary>The last level observed at a spawn. Only read when there is no live controller.</summary>
+    private static int _localPlayerLevelFallback = 1;
+
+    /// <summary>The local player, held for <see cref="LocalPlayerLevel"/>. A destroyed controller
+    /// compares equal to null through Unity's operator, so a stale static degrades to the fallback
+    /// rather than to an exception.</summary>
+    private static PFE.Entities.Player.PlayerController _localPlayer;
 
     /// <summary>Host callback fired whenever a procedural land expands: (landId, triggerPos, minBounds, maxBounds).</summary>
     public static System.Action<string, Vector2Int, Vector2Int, Vector2Int> OnHostLandExpanded { get; set; }
@@ -1041,7 +1183,10 @@ public class MapBridge : MonoBehaviour
     /// ignored request names the land the player is already being taken to; the honest response is to
     /// refuse it and say so.</para>
     /// </remarks>
-    public IEnumerator PerformLandTransition(string targetLand, Vector3Int? targetPosition = null)
+    public IEnumerator PerformLandTransition(
+        string targetLand,
+        Vector3Int? targetPosition = null,
+        int? hostRunDifficulty = null)
     {
         if (_transitionInFlight)
         {
@@ -1062,12 +1207,15 @@ public class MapBridge : MonoBehaviour
         // A nested coroutine that ends with `yield break` simply completes, so the flag is cleared on
         // every exit path without wrapping the body in try/finally (which cannot span a `yield` in an
         // iterator with a `catch`, and would need the whole body re-indented here).
-        yield return RunLandTransition(targetLand, targetPosition);
+        yield return RunLandTransition(targetLand, targetPosition, hostRunDifficulty);
 
         _transitionInFlight = false;
     }
 
-    private IEnumerator RunLandTransition(string targetLand, Vector3Int? targetPosition)
+    private IEnumerator RunLandTransition(
+        string targetLand,
+        Vector3Int? targetPosition,
+        int? hostRunDifficulty = null)
     {
         Debug.Log($"[MapBridge] Starting land transition to '{targetLand}'...");
 
@@ -1275,7 +1423,11 @@ public class MapBridge : MonoBehaviour
                 playerLevel: playerController != null && playerController.CharacterStats != null
                     ? playerController.CharacterStats.Level
                     : 1,
-                targetPosition: targetPosition);
+                targetPosition: targetPosition,
+                // On a client this is the host's number, not ours. Null (host, single player, or a
+                // local script transition) means "derive it from the local level", which is the same
+                // rule the host applies before broadcasting.
+                runDifficultyOverride: hostRunDifficulty);
 
             resolvedLandDef = plan.Land;
             isRandomLand = plan.LandIsRandom;

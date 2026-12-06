@@ -245,7 +245,8 @@ namespace PFE.Systems.Map
             List<RoomTemplate> templates,
             CampaignManager campaign,
             int playerLevel,
-            Vector3Int? targetPosition)
+            Vector3Int? targetPosition,
+            int? runDifficultyOverride = null)
         {
             CampaignCatalog catalog = campaign != null ? campaign.Catalog : null;
             LandDefinition land = catalog != null ? catalog.GetLand(targetLand) : null;
@@ -264,9 +265,7 @@ namespace PFE.Systems.Map
             // Read here and not inside `WorldBuilder`, because this is the one place in the port that holds
             // the campaign (the trigger table) and the player (the level) at the moment a land becomes
             // current. `WorldBuilder` is constructed outside the container and can reach neither.
-            int runDifficulty = DifficultyRules.RunDifficulty(
-                firstRoomSeen: campaign != null && campaign.GetTrigger("firstroom").IsGreaterThanZero(),
-                playerLevel: playerLevel);
+            int runDifficulty = runDifficultyOverride ?? ResolveRunDifficulty(campaign, playerLevel);
 
             // AS3 `Land.enterLand` (Land.as:1143-1186) is a three-way choice, and this is that order:
             //   1. param2 != null              — the caller named a room ("x:y")        -> use it
@@ -303,6 +302,22 @@ namespace PFE.Systems.Map
                 RunDifficulty = runDifficulty,
                 StartPos = startPos,
             };
+        }
+
+        /// <summary>
+        /// The one expression for <c>param3</c>, shared by the local build and by the host's broadcast.
+        ///
+        /// <para><b>Why it is not inlined at either site.</b> The host has to send the value <i>before</i>
+        /// it builds the land (the transition announcement goes out first), so the two computations
+        /// happen at different moments in different files. A second hand-written copy of the rule would
+        /// be the exact shape that drifts: the host would announce one difficulty and build another, and
+        /// every client would reproduce the announcement.</para>
+        /// </summary>
+        public static int ResolveRunDifficulty(CampaignManager campaign, int playerLevel)
+        {
+            return DifficultyRules.RunDifficulty(
+                firstRoomSeen: campaign != null && campaign.GetTrigger("firstroom").IsGreaterThanZero(),
+                playerLevel: playerLevel);
         }
 
         /// <summary>
