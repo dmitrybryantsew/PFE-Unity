@@ -140,6 +140,41 @@ namespace PFE.Systems.Map
         }
 
         /// <summary>
+        /// The cell <paramref name="delta"/> layers away from <paramref name="from"/> on the same
+        /// <c>(x, y)</c>, or <c>null</c> when nothing is there.
+        ///
+        /// <para><b>Why this exists next to <see cref="GetLayerToggleTarget"/> rather than replacing it.</b>
+        /// AS3's <c>locZ = 1 - locZ</c> (<c>Land.as:1330-1332</c>) is a <i>flip</i>, and a flip is only a
+        /// step when the stack is exactly two deep: at <c>D = 2</c>, <c>1 - z</c> and
+        /// <c>z + (z == 0 ? +1 : -1)</c> are the same number. A land with more than two bands cannot be
+        /// expressed as a flip at all — <c>1 - 2</c> is <c>-1</c>, not <c>3</c> — so a multi-band door has
+        /// to say how far it goes. Authored story lands keep using the flip, unchanged, which is what
+        /// keeps their behaviour pinned to the oracle.</para>
+        ///
+        /// <para><b>The step is not an adjacency either.</b> Same reasoning as the toggle: two bands of one
+        /// cell share <c>(x, y)</c> and one Unity world origin, and <see cref="GetAdjacentPositions"/> serves
+        /// <c>gotoLoc(1..4)</c> and <see cref="FindPath"/>, both of which are strictly in-plane in AS3.
+        /// Folding z into the adjacency set would make the pathfinder believe bands are connected by
+        /// walking, which they are not.</para>
+        /// </summary>
+        /// <param name="from">The cell the player is standing in.</param>
+        /// <param name="delta">
+        /// How many bands to move: negative goes towards the street, positive towards the interior.
+        /// Zero is refused — that is not a step, and returning <paramref name="from"/> would let a caller
+        /// "transition" into the room it is already in.
+        /// </param>
+        public Vector3Int? GetLayerStepTarget(Vector3Int from, int delta)
+        {
+            if (delta == 0)
+            {
+                return null;
+            }
+
+            Vector3Int target = new Vector3Int(from.x, from.y, from.z + delta);
+            return HasRoom(target) ? target : (Vector3Int?)null;
+        }
+
+        /// <summary>
         /// Switch to room at position.
         /// From AS3: Land.ativateLoc()
         /// </summary>

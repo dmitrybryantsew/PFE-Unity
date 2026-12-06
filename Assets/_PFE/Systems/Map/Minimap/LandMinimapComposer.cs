@@ -94,6 +94,19 @@ namespace PFE.Systems.Map.Minimap
             var rooms = new List<RoomInstance>();
             int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
 
+            // Which band is the map about? The room the player is standing in.
+            //
+            // This used to be "skip every noMap room", which is right for a two-layer land (draw the
+            // exterior, keep the interior off it) and wrong for a banded one: on a district, z = 1..4 are
+            // ALL noMap, so stepping through a z door made the player marker and the room outline vanish
+            // and left the street drawn as if nothing had happened. A banded land needs the interior to BE
+            // the map while you are inside it — the same rule AS3 has, where `noMap` means "not on the
+            // exterior map", not "never drawable".
+            //
+            // Slicing on the active band also fixes the original overwrite: bands never share a slice, so
+            // only one room can occupy a cell.
+            int activeZ = map.currentRoom != null ? map.currentRoom.landPosition.z : 0;
+
             foreach (RoomInstance room in map.GetAllRooms())
             {
                 if (room == null)
@@ -101,11 +114,11 @@ namespace PFE.Systems.Map.Minimap
                     continue;
                 }
 
-                // A cell's z = 1 interior shares its exterior's `x`/`y`, and this composer keys cells on
-                // `x`/`y` alone — so drawing it would overwrite the exterior with the interior. AS3 keeps it
-                // off the map for exactly this reason (`loc.noMap = true`, Land.as:402). See
-                // RoomInstance.noMap.
-                if (room.noMap)
+                Vector3Int here = room.landPosition;
+                // Bands never share a slice, so the active-z filter alone settles the overwrite that
+                // `noMap` was introduced for — and it keeps the interior drawable while the player is
+                // inside it, which `noMap` alone could not express.
+                if (here.z != activeZ)
                 {
                     continue;
                 }

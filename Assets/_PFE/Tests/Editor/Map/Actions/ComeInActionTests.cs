@@ -19,10 +19,15 @@ namespace PFE.Tests.Editor.Map.Actions
     {
         private static ObjectActionContext Context(
             GameObject user = null,
-            Vector3 worldPosition = default)
+            Vector3 worldPosition = default,
+            string zStep = null)
         {
             var obj = new ObjectInstance { objectId = "indoor2", definitionId = "indoor2" };
             obj.attributes.Add(new MapObjectAttributeData { key = "allact", value = ComeInAction.Id });
+            if (zStep != null)
+            {
+                obj.attributes.Add(new MapObjectAttributeData { key = ComeInAction.ZStepAttribute, value = zStep });
+            }
 
             var room = new RoomInstance
             {
@@ -130,6 +135,127 @@ namespace PFE.Tests.Editor.Map.Actions
 
             Assert.AreEqual(ObjectActionOutcome.Handled, dispatcher.Dispatch(Context()));
             Assert.AreEqual(1, transition.ToggleCalls);
+        }
+
+        // ---- zstep: the multi-band extension ---------------------------------------------------------
+        //
+        // AS3's stack is exactly two layers deep, so `locZ = 1 - locZ` is total and no door ever had to
+        // say where it leads. A banded procedural land stacks D bands on one (x, y); 1 - 2 is -1, not 3.
+        // These pin that an authored door is unaffected and a band door is obeyed in the direction it
+        // asked for — the second half matters because a FakeLayerTransition that ignored the delta would
+        // pass a test that only counted calls.
+
+        [Test]
+        public void WithoutZStep_TheDoorStillFlips_AndNeverAsksForAStep()
+        {
+            // The nine authored `comein` doors carry no zstep and must keep toggling. A change that made
+            // the attribute required would fail here rather than in a story land.
+            var transition = new FakeLayerTransition();
+            var action = new ComeInAction(transition);
+
+            Assert.IsTrue(action.Execute(Context()), "An authored Z door must still work with no zstep.");
+            Assert.AreEqual(1, transition.ToggleCalls);
+            Assert.AreEqual(0, transition.StepCalls);
+        }
+
+        [Test]
+        public void WithPositiveZStep_TheDoorClimbsByThatManyBands()
+        {
+            var transition = new FakeLayerTransition();
+
+            Assert.IsTrue(new ComeInAction(transition).Execute(Context(zStep: "+1")));
+
+            CollectionAssert.AreEqual(new[] { 1 }, transition.StepDeltas);
+            Assert.AreEqual(0, transition.ToggleCalls, "A band door must not also flip.");
+        }
+
+        [Test]
+        public void WithNegativeZStep_TheDoorDescendsByThatManyBands()
+        {
+            var transition = new FakeLayerTransition();
+
+            Assert.IsTrue(new ComeInAction(transition).Execute(Context(zStep: "-1")));
+
+            CollectionAssert.AreEqual(new[] { -1 }, transition.StepDeltas);
+            Assert.AreEqual(0, transition.ToggleCalls);
+        }
+
+        [Test]
+        public void WithATwoBandZStep_TheDeltaIsPassedThroughUnclamped()
+        {
+            // The transition layer decides whether the target band exists; the action must not quietly
+            // rewrite a request. Clamping here would turn "skip a floor" into "move one floor" without
+            // anyone being told.
+            var transition = new FakeLayerTransition();
+
+            Assert.IsTrue(new ComeInAction(transition).Execute(Context(zStep: "2")));
+
+            CollectionAssert.AreEqual(new[] { 2 }, transition.StepDeltas);
+        }
+
+        [Test]
+        public void WithZStep_CanExecuteMirrorsTheStepNotTheFlip()
+        {
+            // The trap: a land that has an interior above but no band beyond it. The flip is available and
+            // the step is not, so a CanExecute that consulted CanToggleLayer would report the door usable
+            // and then Execute would call StepLayer, which refuses — a door that opens and does nothing.
+            var transition = new FakeLayerTransition
+            {
+                CanToggleLayerValue = true,
+                CanStepLayerValue = false
+            };
+
+            Assert.IsFalse(new ComeInAction(transition).CanExecute(Context(zStep: "+1")));
+        }
+
+        [Test]
+        public void WithAMalformedZStep_TheDoorIsRefusedRatherThanFlipped()
+        {
+            // `zstep="up"` is an authoring bug. Flipping instead would move the player to 1 - z, which in a
+            // four-band stack is a band nobody asked for. A zero delta is what every CanStepLayer refuses.
+            var transition = new FakeLayerTransition();
+
+            Assert.IsFalse(new ComeInAction(transition).Execute(Context(zStep: "up")));
+            Assert.AreEqual(0, transition.ToggleCalls, "A typo must not silently become AS3's flip.");
+            Assert.AreEqual(0, transition.StepCalls, "The refusal comes from the zero-delta rule, not a call.");
+        }
+
+        [Test]
+        public void WithAMalformedZStep_TheRefusalDoesNotDependOnTheTransitionRejectingZero()
+        {
+            // The refusal must be the ACTION's decision. Relying on "every IRoomLayerTransition refuses a
+            // zero delta" is a documented convention, not a type guarantee — and the first version of this
+            // action did rely on it, passed, and only failed once the double was made honest. This pins the
+            // behaviour against a transition that does not have that rule.
+            var transition = new FakeLayerTransition { RefuseZeroDelta = false };
+
+            Assert.IsFalse(new ComeInAction(transition).Execute(Context(zStep: "up")));
+            Assert.AreEqual(0, transition.ToggleCalls, "A typo must not become AS3's flip.");
+            Assert.AreEqual(0, transition.StepCalls, "The action must refuse without asking the transition.");
+        }
+
+        [Test]
+        public void WithAZeroZStep_TheDoorIsRefusedRatherThanFlipped()
+        {
+            // `zstep="0"` is an explicit request to stay. It must not be read as "no zstep" — a door that
+            // says 0 and flips would move the player somewhere the author explicitly did not ask for.
+            var transition = new FakeLayerTransition();
+
+            Assert.IsFalse(new ComeInAction(transition).Execute(Context(zStep: "0")));
+            Assert.AreEqual(0, transition.ToggleCalls);
+            Assert.AreEqual(0, transition.StepCalls);
+        }
+
+        [Test]
+        public void WithAWhitespaceZStep_TheDoorFlips()
+        {
+            // Whitespace is "not set", not "malformed": an empty attribute is what a placement gets when a
+            // tool writes the key with no value, and refusing those would be a trap.
+            var transition = new FakeLayerTransition();
+
+            Assert.IsTrue(new ComeInAction(transition).Execute(Context(zStep: "   ")));
+            Assert.AreEqual(1, transition.ToggleCalls);
+            Assert.AreEqual(0, transition.StepCalls);
         }
     }
 }

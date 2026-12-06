@@ -3,8 +3,8 @@ using UnityEngine;
 namespace PFE.Systems.Map
 {
     /// <summary>
-    /// The one capability an <c>allact</c> script needs in order to move the player between a land
-    /// cell's two z layers.
+    /// The one capability an <c>allact</c> script needs in order to move the player between the z layers
+    /// of a land cell — two of them in an authored story land, up to <c>D</c> in a banded procedural one.
     ///
     /// <para><b>Why this is a seam and not a direct call to <c>RoomTransitionManager</c>.</b> The
     /// manager is a <c>MonoBehaviour</c> that runs the swap inside a coroutine, so an action that
@@ -39,5 +39,31 @@ namespace PFE.Systems.Map
         /// </param>
         /// <returns><c>false</c> when the toggle was refused and nothing changed.</returns>
         bool ToggleLayer(GameObject player, Vector3 worldPosition);
+
+        /// <summary>
+        /// Whether the player can move <paramref name="delta"/> bands on the current cell — the multi-band
+        /// form of <see cref="CanToggleLayer"/>.
+        ///
+        /// <para><b>Why a flip is not enough.</b> <see cref="CanToggleLayer"/> is AS3's <c>locZ = 1 - locZ</c>
+        /// (<c>Land.as:1330-1332</c>), which only names a place when a cell has exactly two layers. A
+        /// procedural land that stacks a district into <c>D</c> bands needs a door that says which way and
+        /// how far, because <c>1 - 2</c> is <c>-1</c> and not <c>3</c>. At <c>D = 2</c> the two agree, so an
+        /// authored land can go on using the flip and never call this.</para>
+        /// </summary>
+        /// <param name="delta">
+        /// Negative towards the street, positive towards the interior. Zero is always refused: a
+        /// zero-length step would be a transition into the room the player is already in.
+        /// </param>
+        bool CanStepLayer(int delta);
+
+        /// <summary>
+        /// Move the player <paramref name="delta"/> bands on the current cell, arriving at
+        /// <paramref name="worldPosition"/>.
+        ///
+        /// <para>Same contract as <see cref="ToggleLayer"/> in every other respect — x and y do not change,
+        /// the arrival point is the trigger's own position, and all bands share one world origin.</para>
+        /// </summary>
+        /// <returns><c>false</c> when the step was refused and nothing changed.</returns>
+        bool StepLayer(GameObject player, Vector3 worldPosition, int delta);
     }
 }

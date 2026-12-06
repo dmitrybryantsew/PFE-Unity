@@ -35,5 +35,44 @@ namespace PFE.Tests.Editor.Map.Actions
             LastWorldPosition = worldPosition;
             return ToggleResult;
         }
+
+        /// <summary>What <see cref="CanStepLayer"/> reports.</summary>
+        public bool CanStepLayerValue = true;
+
+        /// <summary>What <see cref="StepLayer"/> returns.</summary>
+        public bool StepResult = true;
+
+        /// <summary>
+        /// The deltas <see cref="StepLayer"/> was called with, in order. A list rather than a last-value
+        /// field: the assertion that matters for a band door is <i>which direction</i> it asked for, and a
+        /// single field would hide a door that asked for +1 and then -1.
+        /// </summary>
+        public readonly System.Collections.Generic.List<int> StepDeltas = new System.Collections.Generic.List<int>();
+
+        public int StepCalls => StepDeltas.Count;
+
+        /// <summary>
+        /// Whether a zero delta is refused, as <see cref="IRoomLayerTransition.CanStepLayer"/> documents.
+        /// Set this to <c>false</c> to model an implementation that ignores that rule — the only way to
+        /// observe that <c>ComeInAction</c> refuses a malformed <c>zstep</c> on its own authority rather
+        /// than delegating the refusal.
+        /// </summary>
+        public bool RefuseZeroDelta = true;
+
+        /// <summary>
+        /// Mirrors <see cref="IRoomLayerTransition.CanStepLayer"/>'s documented zero rule as well as the
+        /// switch. A double that returned <see cref="CanStepLayerValue"/> for a zero delta would let a
+        /// caller "step by 0" and report success — which is exactly how a malformed <c>zstep</c> first
+        /// slipped through as a working door.
+        /// </summary>
+        public bool CanStepLayer(int delta) => CanStepLayerValue && (!RefuseZeroDelta || delta != 0);
+
+        public bool StepLayer(GameObject player, Vector3 worldPosition, int delta)
+        {
+            StepDeltas.Add(delta);
+            LastPlayer = player;
+            LastWorldPosition = worldPosition;
+            return StepResult;
+        }
     }
 }

@@ -66,8 +66,29 @@ namespace PFE.Systems.Map.Streaming
         /// <summary>
         /// Cells whose opposite layer has already been reported as missing, so a player leaning on the
         /// interact key gets one explanation rather than one per press.
+        ///
+        /// <para>Keyed on the coordinate that was <i>wanted</i>, not the cell the player stood in. A banded
+        /// land has several doors per cell (one per direction), so keying on the cell would let the first
+        /// missing direction silence the report for every other one — including the one that is actually
+        /// broken.</para>
         /// </summary>
         private readonly HashSet<Vector3Int> _reportedMissingLayers = new HashSet<Vector3Int>();
+
+        /// <summary>
+        /// AS3's <c>loc_t</c>: a short lock after a band step, so the door the player arrives on cannot
+        /// immediately fire back.
+        ///
+        /// <para><b>Why a banded land needs this and a two-layer flip barely did.</b> Every portal is a
+        /// <i>pair</i> of doors — one per band, with opposite <c>zstep</c> — and they share a tile. Without a
+        /// lock, holding interact walks the whole stack in a second: arrive on band 1, the band-1 door is
+        /// still under the player and still says <c>-1</c>, and <c>ComeInAction</c> re-fires on the next
+        /// interaction tick. The comment on <see cref="ToggleLayer"/> already said the lock "belongs with the
+        /// interaction timer"; this is that timer, and it is checked in <see cref="CanStepLayer"/> so a
+        /// refused step costs nothing.</para>
+        /// </summary>
+        private const float LayerStepLockSeconds = 0.6f;
+
+        private float _layerStepLockUntil = float.NegativeInfinity;
 
         #region Initialization
 
@@ -272,6 +293,75 @@ namespace PFE.Systems.Map.Streaming
         }
 
         /// <summary>
+        /// Whether the player can move <paramref name="delta"/> bands on the current cell.
+        /// See <see cref="IRoomLayerTransition"/>.
+        ///
+        /// <para><b>Same guards as <see cref="CanToggleLayer"/>, one different lookup.</b> A prob room still
+        /// refuses, and for the same reason: it is not on the land grid, so there is no band above it to
+        /// find. What changes is the target — <see cref="LandMap.GetLayerStepTarget"/> instead of the
+        /// AS3 flip — because <c>1 - z</c> cannot name a band in a stack deeper than two.</para>
+        ///
+        /// <para><b>The missing-band report is deliberately not <see cref="ReportMissingOppositeLayer"/>.</b>
+        /// That message explains a two-layer cell and tells the reader to check `<options back>` on the room
+        /// template, which is exactly wrong advice for a banded land: there, the interior is a room the
+        /// provider registers on <c>z = 1..D-1</c>, and a missing band means the provider skipped one. See
+        /// <see cref="ReportMissingLayer"/>.</para>
+        /// </summary>
+        public bool CanStepLayer(int delta)
+        {
+            if (delta == 0 || isTransitioning || landMap == null || landMap.currentRoom == null)
+            {
+                return false;
+            }
+
+            // The paired door under the player's feet must go quiet for a moment, or one held key walks
+            // the entire stack. See LayerStepLockSeconds.
+            if (Time.time < _layerStepLockUntil)
+            {
+                return false;
+            }
+
+            if (!PFE.Systems.Map.Generation.ProbTransition.AdmitsGridStep(landMap.currentRoom))
+            {
+                return false;
+            }
+
+            Vector3Int here = landMap.currentRoom.landPosition;
+            if (landMap.GetLayerStepTarget(here, delta) != null)
+            {
+                return true;
+            }
+
+            ReportMissingLayer(here, delta);
+            return false;
+        }
+
+        /// <summary>
+        /// Name a band that a <c>zstep</c> door reached for and did not find, once per coordinate.
+        ///
+        /// <para><b>Why this is a separate message from <see cref="ReportMissingOppositeLayer"/>.</b> The two
+        /// failures have nothing in common except the symptom. A two-layer cell with no interior is an
+        /// <i>authoring</i> gap — the room template never declared `<options back>` — and re-importing
+        /// cannot help. A banded land with a hole in its stack is a <i>provider</i> gap: the land registered
+        /// <c>z = 0, 1, 2</c> and drew a door to <c>3</c>, or it declared <c>BoundsMax.z = 4</c> and built
+        /// only three bands. Sending that reader to look at `<options back>` would waste their afternoon.</para>
+        /// </summary>
+        private void ReportMissingLayer(Vector3Int here, int delta)
+        {
+            Vector3Int wanted = new Vector3Int(here.x, here.y, here.z + delta);
+            if (!_reportedMissingLayers.Add(wanted))
+            {
+                return;
+            }
+
+            Debug.LogWarning(
+                $"[RoomTransitionManager] A `zstep` (band door) was refused at land {here}: no room occupies " +
+                $"{wanted} (delta {delta:+0;-0}). A banded land must register a room on every band it draws a " +
+                "door towards, and its BoundsMax.z must cover the deepest band — check the provider's band " +
+                "count against the zstep values it emits.");
+        }
+
+        /// <summary>
         /// Name the cell and the coordinate that was looked for, once per cell.
         ///
         /// <para><b>Which of the two causes it is changes the fix, so it says which.</b> The previous
@@ -285,12 +375,11 @@ namespace PFE.Systems.Map.Streaming
         private void ReportMissingOppositeLayer(RoomInstance room)
         {
             Vector3Int here = room.landPosition;
-            if (!_reportedMissingLayers.Add(here))
+            Vector3Int wanted = new Vector3Int(here.x, here.y, 1 - here.z);
+            if (!_reportedMissingLayers.Add(wanted))
             {
                 return;
             }
-
-            Vector3Int wanted = new Vector3Int(here.x, here.y, 1 - here.z);
 
             if (!room.hasBackgroundLayer)
             {
@@ -358,6 +447,52 @@ namespace PFE.Systems.Map.Streaming
             }
 
             Vector3 spawnPos = new Vector3(worldPosition.x, worldPosition.y, player.transform.position.z);
+            StartCoroutine(PerformTransition(current, targetRoom, null, player, spawnPos));
+            return true;
+        }
+
+        /// <summary>
+        /// Move the player <paramref name="delta"/> bands on the current cell, arriving at
+        /// <paramref name="worldPosition"/>.
+        ///
+        /// <para><b>The multi-band form of <see cref="ToggleLayer"/>, and it exists for one reason:</b> a
+        /// banded land can stack four layers on one <c>(x, y)</c>, and AS3's flip (<c>1 - z</c>) cannot
+        /// express "one band up" in a stack that deep. Everything else is identical, including the routing
+        /// through <see cref="PerformTransition"/> — a bespoke swap here is how the "bookkeeping updated,
+        /// nothing else did" bug happened, and stacking bands makes that failure much easier to miss than
+        /// a two-layer flip does.</para>
+        ///
+        /// <para>The same <c>loc_t</c> gap documented on <see cref="ToggleLayer"/> applies, and it is worse:
+        /// a banded land puts a door on both sides of every portal, so a player who holds the interact key
+        /// can walk a whole stack in a second. The lock still belongs with the interaction timer.</para>
+        /// </summary>
+        public bool StepLayer(GameObject player, Vector3 worldPosition, int delta)
+        {
+            if (delta == 0 || isTransitioning || player == null || landMap == null)
+            {
+                return false;
+            }
+
+            RoomInstance current = landMap.currentRoom;
+            if (current == null)
+            {
+                return false;
+            }
+
+            Vector3Int? target = landMap.GetLayerStepTarget(current.landPosition, delta);
+            if (target == null)
+            {
+                return false;
+            }
+
+            RoomInstance targetRoom = landMap.GetRoom(target.Value);
+            if (targetRoom == null)
+            {
+                return false;
+            }
+
+            Vector3 spawnPos = new Vector3(worldPosition.x, worldPosition.y, player.transform.position.z);
+            _layerStepLockUntil = Time.time + LayerStepLockSeconds;
             StartCoroutine(PerformTransition(current, targetRoom, null, player, spawnPos));
             return true;
         }

@@ -148,6 +148,119 @@ namespace PFE.Tests.Editor.Map
                 "BFS must not find a path between two layers of one cell.");
         }
 
+        // ---- GetLayerStepTarget: the multi-band extension -------------------------------------------
+        //
+        // A banded procedural land stacks D rooms on one (x, y). `1 - z` is total only when D = 2, so the
+        // step is a separate operation rather than a generalisation of the flip. These pin that it moves
+        // only in z, that it refuses what is not there, and that it agrees with the flip at D = 2 — the
+        // last one is what lets an authored land keep using the flip.
+
+        [Test]
+        public void GetLayerStepTarget_MovesZAndNothingElse()
+        {
+            LandMap land = CreateTestLand();
+            for (int z = 0; z < 4; z++)
+            {
+                land.AddRoom(CreateTestRoom($"room_1_2_{z}", new Vector3Int(1, 2, z)), new Vector3Int(1, 2, z));
+            }
+
+            Vector3Int? up = land.GetLayerStepTarget(new Vector3Int(1, 2, 1), +1);
+            Assert.IsNotNull(up);
+            Assert.AreEqual(1, up.Value.x, "A band step must not move in x.");
+            Assert.AreEqual(2, up.Value.y, "A band step must not move in y.");
+            Assert.AreEqual(2, up.Value.z);
+
+            Vector3Int? down = land.GetLayerStepTarget(new Vector3Int(1, 2, 1), -1);
+            Assert.IsNotNull(down);
+            Assert.AreEqual(new Vector3Int(1, 2, 0), down.Value);
+        }
+
+        [Test]
+        public void GetLayerStepTarget_ReachesABandTheFlipCannotName()
+        {
+            // The whole reason the step exists. At z = 2 a flip computes 1 - 2 = -1, which is not band 3;
+            // an implementation that reused the flip would answer null here and the deepest bands would be
+            // sealed off.
+            LandMap land = CreateTestLand();
+            for (int z = 0; z < 4; z++)
+            {
+                land.AddRoom(CreateTestRoom($"room_1_2_{z}", new Vector3Int(1, 2, z)), new Vector3Int(1, 2, z));
+            }
+
+            Assert.IsNull(land.GetLayerToggleTarget(new Vector3Int(1, 2, 2)),
+                "The flip cannot name band 3 — that is the limitation this method exists to work around.");
+            Assert.AreEqual(new Vector3Int(1, 2, 3), land.GetLayerStepTarget(new Vector3Int(1, 2, 2), +1).Value);
+        }
+
+        [Test]
+        public void GetLayerStepTarget_IsNullPastEitherEndOfTheStack()
+        {
+            // Both probes start at a band where the flip would answer WRONG, which is the only place the
+            // two disagree at D = 2:
+            //   from z = 0 going down: the flip computes 1 - 0 = 1, which exists — it would send the
+            //     player up when they asked to go down.
+            //   from z = 1 going up: the flip computes 1 - 1 = 0, which exists — same mistake.
+            // An earlier version of this test only probed from z = 0 going up, where the flip and the step
+            // happen to agree; a mutation replacing the step with the flip left it green.
+            LandMap land = CreateTestLand();
+            land.AddRoom(CreateTestRoom("room_1_2_0", new Vector3Int(1, 2, 0)), new Vector3Int(1, 2, 0));
+            land.AddRoom(CreateTestRoom("room_1_2_1", new Vector3Int(1, 2, 1)), new Vector3Int(1, 2, 1));
+
+            Assert.IsNull(land.GetLayerStepTarget(new Vector3Int(1, 2, 0), -1), "Nothing below the street.");
+            Assert.IsNull(land.GetLayerStepTarget(new Vector3Int(1, 2, 1), +1), "No band was built above.");
+
+            // Complement: the same calls with a band present are not null, so the assertions above are
+            // about the missing band rather than about the method always returning null.
+            land.AddRoom(CreateTestRoom("room_1_2_2", new Vector3Int(1, 2, 2)), new Vector3Int(1, 2, 2));
+            Assert.IsNotNull(land.GetLayerStepTarget(new Vector3Int(1, 2, 1), +1));
+        }
+
+        [Test]
+        public void GetLayerStepTarget_RefusesAZeroStep()
+        {
+            // A zero step is not a transition, it is "stay". Returning the same cell would let a caller
+            // run a full transition into the room it is already in — re-render, motor reset and all.
+            LandMap land = CreateTestLand();
+            land.AddRoom(CreateTestRoom("room_1_2_0", new Vector3Int(1, 2, 0)), new Vector3Int(1, 2, 0));
+
+            Assert.IsNull(land.GetLayerStepTarget(new Vector3Int(1, 2, 0), 0));
+        }
+
+        [Test]
+        public void GetLayerStepTarget_AgreesWithTheFlipAtTwoBands()
+        {
+            // The compatibility argument, made executable: at D = 2 the step and the flip must name the
+            // same cell, which is why an authored story land can keep the flip and never call this.
+            LandMap land = CreateTestLand();
+            land.AddRoom(CreateTestRoom("room_1_2_0", new Vector3Int(1, 2, 0)), new Vector3Int(1, 2, 0));
+            land.AddRoom(CreateTestRoom("room_1_2_1", new Vector3Int(1, 2, 1)), new Vector3Int(1, 2, 1));
+
+            Assert.AreEqual(
+                land.GetLayerToggleTarget(new Vector3Int(1, 2, 0)).Value,
+                land.GetLayerStepTarget(new Vector3Int(1, 2, 0), +1).Value);
+            Assert.AreEqual(
+                land.GetLayerToggleTarget(new Vector3Int(1, 2, 1)).Value,
+                land.GetLayerStepTarget(new Vector3Int(1, 2, 1), -1).Value);
+        }
+
+        [Test]
+        public void GetLayerStepTarget_DoesNotMakeBandsAdjacent()
+        {
+            // Same rule as the flip: bands are reached from an object's allact, never by walking. If a band
+            // were an adjacency, FindPath would route a client through the ceiling.
+            LandMap land = CreateTestLand();
+            for (int z = 0; z < 3; z++)
+            {
+                land.AddRoom(CreateTestRoom($"room_1_2_{z}", new Vector3Int(1, 2, z)), new Vector3Int(1, 2, z));
+            }
+
+            List<Vector3Int> adjacent = land.GetAdjacentPositions(new Vector3Int(1, 2, 0));
+
+            Assert.IsFalse(adjacent.Contains(new Vector3Int(1, 2, 1)));
+            Assert.IsNull(land.FindPath(new Vector3Int(1, 2, 0), new Vector3Int(1, 2, 2)),
+                "BFS must not find a path across bands.");
+        }
+
         [Test]
         public void GetRoom_ReturnsCorrectRoom()
         {
