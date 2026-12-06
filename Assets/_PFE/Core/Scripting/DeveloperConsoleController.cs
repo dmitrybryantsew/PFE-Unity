@@ -258,7 +258,15 @@ namespace PFE.Core.Scripting
             if (_resolver != null && _resolver.TryResolve(out LandMap resolved) && resolved != null)
                 return resolved;
 
-            return null;
+            // The container does not have one, and it never will: LandMap is a plain class built by
+            // MapBridge's land load, and nothing registers it in a scope. So the lookup above is
+            // always null, and `room <x> <y>` answered "[player] LandMap not available" for every
+            // human who typed it and for every -RoomX/-RoomY harness run - which is why the whole
+            // room-transition test path could not execute. MapBridge owns the live instance and
+            // replaces it on every land load, so it is the right source; asked per call rather than
+            // cached, because a cached reference would survive the very transition it is used for.
+            MapBridge bridge = FindFirstObjectByType<MapBridge>();
+            return bridge != null ? bridge.CurrentLandMap : null;
         }
 
         private RoomVisualController GetRoomVisualController()
