@@ -403,6 +403,14 @@ namespace PFE.Systems.Map.Streaming
 
             landMap.SetCurrentRoom(room);
 
+            // A forced room restore (save load or console/mod teleport) leaves behind whatever cutscene,
+            // NPC dialogue, or tutorial popup was active in the room the player was just pulled out of.
+            // Abort all in-flight scripts and release the control lock BEFORE initializing the restored
+            // room so the new room starts unlocked and nothing from the old room can keep ticking or
+            // strand PlayerScriptControlLock locked.
+            PFE.Systems.Map.Scripting.ScriptSystem.Current?.AbortAllRunners(resetOverlay: false);
+            FindFirstObjectByType<PFE.UI.HUD.ImpMessView>()?.Dismiss();
+
             if (visualController != null)
             {
                 visualController.Initialize(room);
@@ -854,6 +862,11 @@ namespace PFE.Systems.Map.Streaming
             {
                 landMap.SetCurrentRoom(toRoom);
             }
+
+            // Release any lingering local cutscene control lock or dialogue window before entering the
+            // destination room (covers debug TransitionToRoom and co-op parked rooms whose
+            // AreaTriggerSystem stayed alive for a remote peer).
+            PFE.Systems.Map.Scripting.ScriptSystem.Current?.ReleaseControlAndDialogue();
 
             // Re-render visuals for the new room
             if (visualController != null)

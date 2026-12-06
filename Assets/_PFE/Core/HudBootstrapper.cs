@@ -144,6 +144,7 @@ namespace PFE.Core
         /// lock, so the two cannot fight. See <see cref="UpdateImportantMessage"/>.</para>
         /// </summary>
         private ImpMessView _impMess;
+        private System.IDisposable _landBuildSubscription;
 
         /// <summary>The UI sound service, when the scene has one. <c>impMess</c> plays the quest chime.</summary>
         private UiSoundService _sound;
@@ -1152,6 +1153,8 @@ namespace PFE.Core
         private void OnDestroy()
         {
             ItemPickupFeedback.Published -= OnItemPickedUp;
+            _landBuildSubscription?.Dispose();
+            _landBuildSubscription = null;
         }
 
         /// <summary>
@@ -1627,6 +1630,19 @@ namespace PFE.Core
             {
                 Debug.LogWarning("[HudBootstrapper] No ISubscriber<ScriptOverlayMessage> — `black`, `dblack` " +
                                  "and `gui off/on` will be published into nothing.");
+            }
+
+            if (_resolver.TryResolve(out ISubscriber<LandBuildRequestMessage> landBuilds))
+            {
+                _landBuildSubscription?.Dispose();
+                _landBuildSubscription = landBuilds.Subscribe(_ =>
+                {
+                    _impMess?.Dismiss();
+                    if (_player != null && _player.ModalInputBlocked)
+                    {
+                        _player.ModalInputBlocked = false;
+                    }
+                });
             }
         }
 

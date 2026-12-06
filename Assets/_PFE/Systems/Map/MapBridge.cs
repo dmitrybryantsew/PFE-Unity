@@ -92,6 +92,13 @@ public class MapBridge : MonoBehaviour
     private PFE.Systems.Campaign.CampaignManager _campaign;
 
     /// <summary>
+    /// The container's script system, resolved from <c>objectResolver</c> so land transitions can
+    /// abort any in-flight cutscene and release its control lock/overlay before building the next land.
+    /// Falls back to <see cref="PFE.Systems.Map.Scripting.ScriptSystem.Current"/> on containerless paths.
+    /// </summary>
+    private PFE.Systems.Map.Scripting.ScriptSystem _scriptSystem;
+
+    /// <summary>
     /// The presentation half of this bridge — visual-service handovers, room show/clear, the land
     /// <c>fon</c> plane. Built in <see cref="Construct"/> from the injected render bundle; never null.
     /// </summary>
@@ -186,6 +193,10 @@ public class MapBridge : MonoBehaviour
         // CampaignManager.Current so a fixture-built bridge (no container) keeps working — the static
         // is set for exactly the containerless paths this file's other lookups document.
         _campaign = campaign;
+        if (objectResolver != null && objectResolver.TryResolve(out PFE.Systems.Map.Scripting.ScriptSystem scriptSystem))
+        {
+            _scriptSystem = scriptSystem;
+        }
         _proceduralRegistry = proceduralRegistry;
         if (_proceduralRegistry != null)
         {
@@ -1096,6 +1107,15 @@ public class MapBridge : MonoBehaviour
             _visualController.ClearAllBackgroundRoomSimulations();
         }
         _presentation.ClearRoom();
+
+        // A land transition tears down the entire previous land, so any script still in flight
+        // (opening cutscene `beginBeg`, camp `rblStory`, NPC dialogue, or land item script) will never
+        // reach its matching `control on` / `gui on` / `black 0`. Abort every remaining runner and
+        // reset cutscene presentation BEFORE building or initializing the destination land so the
+        // player is never stranded locked/invulnerable, while still allowing the new land's own entry
+        // script to run cleanly afterwards.
+        (_scriptSystem ?? PFE.Systems.Map.Scripting.ScriptSystem.Current)?.AbortAllRunners(resetOverlay: true);
+        FindFirstObjectByType<PFE.UI.HUD.ImpMessView>()?.Dismiss();
 
         DetachProceduralExpansion();
 

@@ -422,9 +422,12 @@ namespace PFE.Systems.Map.Scripting
         public bool RunnerHasNoClock { get; private set; }
 
         /// <summary>
-        /// Takes this room's runner off the clock. Called from <c>RoomVisualController.ClearVisuals</c>,
-        /// because a streamed-out room must stop advancing its scripts — a cutscene that kept ticking in
-        /// a room the player has left would publish messages against a destroyed view.
+        /// Aborts any script still running for this room (releasing its control lock and dialogue
+        /// window) and takes this room's runner off the clock. Called from
+        /// <c>RoomVisualController.ClearVisuals</c>, because a streamed-out room must stop advancing
+        /// its scripts — a cutscene that kept ticking in a room the player has left would publish
+        /// messages against a destroyed view, and one torn down without aborting would strand
+        /// <c>PlayerScriptControlLock</c> locked forever.
         /// </summary>
         public void Dispose()
         {
@@ -433,6 +436,7 @@ namespace PFE.Systems.Map.Scripting
 
             if (_runner != null)
             {
+                _runner.Abort();
                 (_scriptSystem ?? ScriptSystem.Current)?.Unregister(_runner);
                 _runner = null;
             }

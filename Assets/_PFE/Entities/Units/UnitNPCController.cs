@@ -215,8 +215,48 @@ namespace PFE.Entities.Units
         /// <summary>The room's unit half of the same table.</summary>
         IUnitCommandHost _scriptUnits;
 
+        /// <summary>
+        /// Runners this NPC registered with <see cref="ScriptSystem"/> and has not yet taken back off
+        /// the clock. Pruned when new scripts start and aborted/unregistered in <see cref="OnDestroy"/>
+        /// so leaving a room mid-dialogue cannot leak a runner or strand <c>PlayerScriptControlLock</c>.
+        /// </summary>
+        readonly List<ScriptRunner> _registeredRunners = new List<ScriptRunner>();
+
         /// <summary>Whether the persona's weapon has been equipped. Idempotent, so this only gates the warning.</summary>
         bool _weaponsEquipped;
+
+        protected override void OnDestroy()
+        {
+            ScriptSystem system = ScriptSystem.Current;
+            for (int i = _registeredRunners.Count - 1; i >= 0; i--)
+            {
+                ScriptRunner runner = _registeredRunners[i];
+                runner?.Abort();
+                system?.Unregister(runner);
+            }
+
+            _registeredRunners.Clear();
+            base.OnDestroy();
+        }
+
+        void TrackRunner(ScriptSystem system, ScriptRunner runner)
+        {
+            for (int i = _registeredRunners.Count - 1; i >= 0; i--)
+            {
+                ScriptRunner existing = _registeredRunners[i];
+                if (existing == null || existing.RunningCount == 0)
+                {
+                    if (existing != null) system?.Unregister(existing);
+                    _registeredRunners.RemoveAt(i);
+                }
+            }
+
+            if (runner != null && runner.RunningCount > 0)
+            {
+                system?.Register(runner);
+                _registeredRunners.Add(runner);
+            }
+        }
 
         bool _reportedMissingPersona;
         bool _reportedNoCatalog;
@@ -2083,12 +2123,12 @@ namespace PFE.Entities.Units
             // resolvable. See SetScriptHosts for the three shipped actions that were being dropped.
             ScriptRunner runner = system.CreateRunner(
                 objects: _scriptObjects, campaign: null, units: _scriptUnits);
-            system.Register(runner);
 
             // The owner is deliberately null: an NPC is not an ObjectInstance, and the actions a
             // dialogue row actually authors against `@targ="this"` are the object-command verbs, which
             // `ScriptRunner` routes through the object host above rather than through the owner.
             runner.Run(_room, script, owner: null);
+            TrackRunner(system, runner);
         }
 
         void ReportUnwiredActivation(string key)
@@ -2404,8 +2444,8 @@ namespace PFE.Entities.Units
 
             ScriptRunner runner = system.CreateRunner(
                 objects: _scriptObjects, campaign: null, units: _scriptUnits);
-            system.Register(runner);
             runner.Run(_room, script, owner: null);
+            TrackRunner(system, runner);
         }
 
         void ReportOnce(string key, string message)

@@ -80,12 +80,106 @@ namespace PFE.Systems.Map.Scripting
         /// than once per execution.</summary>
         private readonly HashSet<string> _reportedUnhandled = new HashSet<string>(StringComparer.Ordinal);
 
+        /// <summary>
+        /// Presentation locks this runner acquired and has not yet released. Tracked here so
+        /// <see cref="Abort"/> can unwind a cutscene torn down mid-flight (room change, land transition,
+        /// teleport, or save load) without stranding the player locked or staring at a stale dialogue
+        /// box, while staying a silent no-op when a runner already finished cleanly.
+        /// </summary>
+        private bool _holdsControlLock;
+        private bool _holdsDialogue;
+        private bool _holdsBlackout;
+
         /// <summary>How many scripts are still running. Exposed so a test can watch a script finish.</summary>
         public int RunningCount => _running.Count;
+
+        /// <summary>Whether this runner currently holds the cutscene control lock (<c>control off</c> /
+        /// blocking dialogue) without having issued the matching release. For tests and diagnostics.</summary>
+        public bool HoldsControlLock => _holdsControlLock;
 
         /// <summary>The command names reported as unhandled so far — the same set the log carries, so a
         /// fixture can assert it rather than scrape output.</summary>
         public IEnumerable<string> ReportedUnhandled => _reportedUnhandled;
+
+        /// <summary>
+        /// Stops every script currently in flight on this runner and releases any cutscene presentation
+        /// lock it acquired (<c>control off</c>, open dialogue window, or mid-flight blackout) without
+        /// reaching its matching release command.
+        ///
+        /// <para><b>Safe and quiet when idle.</b> A runner that completed normally already closed its
+        /// dialogue and released its control lock, so calling <c>Abort</c> on room teardown is a no-op
+        /// and does not disturb intentional cross-room state such as <c>begin</c>'s <c>gui off</c>
+        /// between <c>beginBeg</c> and <c>beginMtn</c>.</para>
+        /// </summary>
+        public void Abort()
+        {
+            bool hadRunning = _running.Count > 0;
+            _running.Clear();
+
+            if (_holdsDialogue || hadRunning)
+            {
+                _holdsDialogue = false;
+                _presentation?.HideDialogue();
+            }
+
+            if (_holdsBlackout && hadRunning)
+            {
+                _holdsBlackout = false;
+                _presentation?.SetBlack(0f);
+            }
+
+            if (_holdsControlLock)
+            {
+                _holdsControlLock = false;
+                _presentation?.SetControlEnabled(true);
+            }
+        }
+
+        private void SetControlLock(bool enabled)
+        {
+            _holdsControlLock = !enabled;
+            _presentation?.SetControlEnabled(enabled);
+        }
+
+        private bool ShowTrackedDialogue(string dialogueId, int lineIndex, bool down, bool wait)
+        {
+            if (_presentation == null) return false;
+            bool shown = _presentation.ShowDialogue(dialogueId, lineIndex, down, wait);
+            if (shown) _holdsDialogue = true;
+            return shown;
+        }
+
+        private void ShowTrackedRawDialogue(string text, int mod, bool push, bool wait)
+        {
+            if (_presentation == null) return;
+            if (!string.IsNullOrEmpty(text)) _holdsDialogue = true;
+            _presentation.ShowRawDialogue(text, mod, push, wait);
+        }
+
+        private void ShowTrackedLandLevel(string landId)
+        {
+            if (_presentation == null) return;
+            if (!string.IsNullOrEmpty(landId)) _holdsDialogue = true;
+            _presentation.ShowLandLevel(landId);
+        }
+
+        private void HideTrackedDialogue()
+        {
+            _holdsDialogue = false;
+            _presentation?.HideDialogue();
+        }
+
+        private void SetTrackedBlack(float alpha)
+        {
+            _holdsBlackout = alpha > 0f;
+            _presentation?.SetBlack(alpha);
+        }
+
+        private void SetTrackedBlackFade(float rate)
+        {
+            if (rate > 0f) _holdsBlackout = true;
+            _presentation?.SetBlackFade(rate);
+        }
 
         public ScriptRunner(
             Func<ILandScriptHost> campaign = null,
@@ -341,13 +435,13 @@ namespace PFE.Systems.Map.Scripting
                     if (running.DialN < 0)
                     {
                         // A `dial` whose @t is not positive: the first press simply closes the box.
-                        _presentation?.HideDialogue();
+                        HideTrackedDialogue();
                         running.Wait = false;
                     }
                     else
                     {
                         running.DialN++;
-                        bool stillHasLines = _presentation != null && _presentation.ShowDialogue(
+                        bool stillHasLines = ShowTrackedDialogue(
                             running.ActObj?.val,
                             running.DialN,
                             ParseInt(running.ActObj?.opt1) > 0,
@@ -357,13 +451,13 @@ namespace PFE.Systems.Map.Scripting
                         {
                             // AS3 `World.w.ctr.active = false` + `return` — the controller stays locked
                             // and the script stays blocked on the next press.
-                            _presentation.SetControlEnabled(false);
+                            SetControlLock(false);
                             _input.ClearPresses();
                             return;
                         }
 
-                        _presentation?.HideDialogue();
-                        _presentation?.SetControlEnabled(true);
+                        HideTrackedDialogue();
+                        SetControlLock(true);
                         running.Wait = false;
                     }
 
@@ -380,7 +474,7 @@ namespace PFE.Systems.Map.Scripting
                 // lines are shown on a timer by three separate actions and nothing ever walks them off
                 // screen. Without this the third line — "I'd better get going" — stays up for the rest
                 // of the session, over the world, with the player already in control.
-                _presentation?.HideDialogue();
+                HideTrackedDialogue();
                 _running.RemoveAt(index);
                 return;
             }
@@ -482,8 +576,8 @@ namespace PFE.Systems.Map.Scripting
             switch (command)
             {
                 // ── Staging ────────────────────────────────────────────────────────────────────────
-                case "control off": _presentation?.SetControlEnabled(false); break;
-                case "control on": _presentation?.SetControlEnabled(true); break;
+                case "control off": SetControlLock(false); break;
+                case "control on": SetControlLock(true); break;
                 case "gui off": _presentation?.SetGuiEnabled(false); break;
                 case "gui on": _presentation?.SetGuiEnabled(true); break;
 
@@ -502,9 +596,9 @@ namespace PFE.Systems.Map.Scripting
                     if (_presentation == null) ReportMissing("dial");
                     else
                     {
-                        _presentation.ShowDialogue(action.val, ParseInt(action.n),
-                                                   ParseInt(action.opt1) > 0,
-                                                   running?.Wait ?? false);
+                        ShowTrackedDialogue(action.val, ParseInt(action.n),
+                                            ParseInt(action.opt1) > 0,
+                                            running?.Wait ?? false);
                     }
 
                     break;
@@ -513,7 +607,7 @@ namespace PFE.Systems.Map.Scripting
                     // Script.as:260-272 — a whole dialogue from row 0, always blocking, and only when
                     // `World.w.dialOn` (the player's "show dialogue" setting) is on.
                     if (_presentation == null) ReportMissing("dialog");
-                    else if (_presentation.ShowDialogue(action.val, 0, ParseInt(action.opt1) > 0, true))
+                    else if (ShowTrackedDialogue(action.val, 0, ParseInt(action.opt1) > 0, true))
                     {
                         if (running != null)
                         {
@@ -521,7 +615,7 @@ namespace PFE.Systems.Map.Scripting
                             running.DialN = 0;
                         }
 
-                        _presentation.SetControlEnabled(false);
+                        SetControlLock(false);
                     }
 
                     break;
@@ -534,9 +628,9 @@ namespace PFE.Systems.Map.Scripting
                     if (_presentation == null) ReportMissing("inform");
                     else
                     {
-                        _presentation.SetControlEnabled(false);
-                        _presentation.ShowRawDialogue(action.val, ParseInt(action.opt2),
-                                                      ParseInt(action.opt1) > 0, true);
+                        SetControlLock(false);
+                        ShowTrackedRawDialogue(action.val, ParseInt(action.opt2),
+                                               ParseInt(action.opt1) > 0, true);
                         if (running != null)
                         {
                             running.Wait = true;
@@ -551,8 +645,8 @@ namespace PFE.Systems.Map.Scripting
                     if (_presentation == null) ReportMissing("landlevel");
                     else
                     {
-                        _presentation.SetControlEnabled(false);
-                        _presentation.ShowLandLevel(action.val);
+                        SetControlLock(false);
+                        ShowTrackedLandLevel(action.val);
                         if (running != null)
                         {
                             running.Wait = true;
@@ -562,8 +656,8 @@ namespace PFE.Systems.Map.Scripting
 
                     break;
 
-                case "black": _presentation?.SetBlack(ParseFloat(action.val)); break;
-                case "dblack": _presentation?.SetBlackFade(ParseFloat(action.val)); break;
+                case "black": SetTrackedBlack(ParseFloat(action.val)); break;
+                case "dblack": SetTrackedBlackFade(ParseFloat(action.val)); break;
                 case "anim": _presentation?.PlayPlayerAnimation(action.val, ParseInt(action.opt1) > 0); break;
                 case "turn": _presentation?.TurnPlayer(ParseFloat(action.val) > 0f); break;
                 case "music": _presentation?.PlayMusic(action.val, ParseInt(action.n)); break;

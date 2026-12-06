@@ -138,8 +138,63 @@ namespace PFE.Systems.Map.Scripting
         public void Dispose()
         {
             if (ReferenceEquals(Current, this)) Current = null;
+            for (int i = _runners.Count - 1; i >= 0; i--)
+            {
+                _runners[i]?.Abort();
+            }
+
             _runners.Clear();
             _objectHosts.Clear();
+        }
+
+        /// <summary>
+        /// Stops every registered runner, removes them from the clock, and unconditionally releases
+        /// cutscene presentation state (<c>PlayerScriptControlLock</c>, open dialogue, and — on a land
+        /// change — the HUD bar and blackout overlay).
+        ///
+        /// <para><b>Why the unconditional release is needed alongside <see cref="ScriptRunner.Abort"/>.</b>
+        /// A room or land teardown can happen after a synchronous <c>control off</c>, after a script that
+        /// ended on <c>black 1</c> + <c>gotoland</c> (<c>endgame.asset</c>), or while an NPC/item runner
+        /// is still mid-flight. Clearing every runner and pushing the unlocked state to the presentation
+        /// host guarantees a land transition or forced room restore (teleport / save load) can never
+        /// strand the player permanently unable to move and permanently invulnerable.</para>
+        /// </summary>
+        /// <param name="resetOverlay">
+        /// True on a land transition: restores <c>gui on</c> and <c>black 0</c> so an interrupted opening
+        /// cutscene (<c>beginBeg</c>) or <c>endgame</c> cannot leave the next land pitch black or without
+        /// stat bars. False on a same-land room swap so intentional intra-land state (such as
+        /// <c>begin</c>'s <c>gui off</c> between <c>beginBeg</c> and <c>beginMtn</c>) is preserved unless
+        /// a running script itself was aborted mid-blackout.
+        /// </param>
+        public void AbortAllRunners(bool resetOverlay = false)
+        {
+            for (int i = _runners.Count - 1; i >= 0; i--)
+            {
+                ScriptRunner runner = _runners[i];
+                _runners.RemoveAt(i);
+                runner?.Abort();
+            }
+
+            _presentation?.HideDialogue();
+            _presentation?.SetControlEnabled(true);
+
+            if (resetOverlay)
+            {
+                _presentation?.SetGuiEnabled(true);
+                _presentation?.SetBlack(0f);
+            }
+        }
+
+        /// <summary>
+        /// Releases any lingering local cutscene control lock and dialogue window when the local player
+        /// leaves a room (including co-op parked rooms whose <see cref="AreaTriggerSystem"/> stays alive
+        /// for a remote peer). Does not disturb running background-room scripts or intra-land overlay
+        /// state.
+        /// </summary>
+        public void ReleaseControlAndDialogue()
+        {
+            _presentation?.HideDialogue();
+            _presentation?.SetControlEnabled(true);
         }
 
         /// <summary>

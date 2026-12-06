@@ -746,6 +746,7 @@ namespace PFE.Systems.Map.Rendering
             if (sim == null) return;
             sim.ObjectManager?.DestroyAll();
             sim.UnitSpawner?.DestroyAll();
+            sim.AreaTriggers?.Dispose();
             if (sim.Room != null) ActiveScriptSystem?.UnregisterObjectHost(sim.Room);
             if (sim.BgObjectsParent != null) DestroyObject(sim.BgObjectsParent.gameObject);
             if (sim.PhysObjectsParent != null) DestroyObject(sim.PhysObjectsParent.gameObject);
@@ -1734,6 +1735,15 @@ namespace PFE.Systems.Map.Rendering
             roomObjectVisualManager = null;
             roomUnitSpawner?.DestroyAll();
             roomUnitSpawner = null;
+            if (areaTriggerSystem != null)
+            {
+                areaTriggerSystem.Dispose();
+                areaTriggerSystem = null;
+            }
+            if (roomInstance != null && !_backgroundSims.ContainsKey(roomInstance))
+            {
+                ActiveScriptSystem?.UnregisterObjectHost(roomInstance);
+            }
             ClearAllBackgroundRoomSimulations();
             DestroyDroppedItemViews();
             visibilityRevealTargetPlayer = null;
@@ -2258,6 +2268,15 @@ namespace PFE.Systems.Map.Rendering
             if (roomInstance != null && !_backgroundSims.ContainsKey(roomInstance))
             {
                 ActiveScriptSystem?.UnregisterObjectHost(roomInstance);
+            }
+            // Dispose the leaving room's trigger system (which aborts any mid-flight script, releases
+            // its cutscene control lock/dialogue, and unregisters its runner from ScriptSystem). When
+            // ParkCurrentRoomIfStillOccupied parked this room into _backgroundSims for a co-op peer,
+            // it already nulled `areaTriggerSystem`, so parked rooms stay alive until DestroyBackgroundSim.
+            if (areaTriggerSystem != null)
+            {
+                areaTriggerSystem.Dispose();
+                areaTriggerSystem = null;
             }
             _activeBgObjectsGroup = null;
             _activePhysObjectsGroup = null;

@@ -161,9 +161,10 @@ namespace PFE.Systems.Map.Scripting
             }
 
             ScriptSystem system = _scriptSystem ?? ScriptSystem.Current;
-            if (system != null)
+            for (int i = 0; i < _registered.Count; i++)
             {
-                for (int i = 0; i < _registered.Count; i++) system.Unregister(_registered[i]);
+                _registered[i]?.Abort();
+                system?.Unregister(_registered[i]);
             }
 
             _registered.Clear();
