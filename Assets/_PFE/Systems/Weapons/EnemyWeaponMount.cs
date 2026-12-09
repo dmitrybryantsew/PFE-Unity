@@ -9,6 +9,7 @@ using PFE.Systems.Combat;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Weapons.Controllers;
+using PFE.Core.Profiling;
 using UnityEngine;
 using VContainer;
 
@@ -954,8 +955,34 @@ namespace PFE.Systems.Weapons
                 }
             }
 
-            PlayShootSound(hold);
-            _spawner?.SpawnFromPlans(_plans);
+            // ── The two halves that only a FIRING tick pays ─────────────────────────────────────────
+            //
+            // Scoped here rather than around the whole tick, and both sit below the `_plans.Count == 0`
+            // early-out above, so they open only on the few hundred ticks in a run that actually fired
+            // — not on the 8437 `brain.weapons` calls, which are mostly unarmed idles. That keeps the
+            // lane's per-call figure honest instead of splitting it three ways.
+            //
+            // The split exists because of a shape, not a suspicion: `brain.weapons` averaged 12.9 us a
+            // call over 8437 calls but peaked at 24.7 ms in one of them. A 1900x outlier is not a loop
+            // being slow, it is something being built — a first pool fetch, a first sprite, a first
+            // AudioSource — and only these two calls can build anything.
+            if (_sound != null)
+            {
+                using (PfeProfiler.Region("brain.weapons.sound",
+                    "sim: play the shot's report -- Snd.ps(sndShoot), one per plan batch"))
+                {
+                    PlayShootSound(hold);
+                }
+            }
+
+            if (_spawner != null)
+            {
+                using (PfeProfiler.Region("brain.weapons.spawn",
+                    "sim: turn the tick's ShotPlans into projectiles -- noise, reveal, muzzle flare, pool fetch"))
+                {
+                    _spawner.SpawnFromPlans(_plans);
+                }
+            }
         }
 
         /// <summary>
