@@ -89,6 +89,32 @@ namespace PFE.Core.Profiling
         private int _calls;
         private bool _invalidated;
 
+        /// <summary>One type's totals carried across a <see cref="Rebuild"/>.</summary>
+        private struct Accum
+        {
+            public int Calls;
+            public long Ticks;
+            public long MaxTicks;
+            public int Instances;
+        }
+
+        /// <summary>
+        /// Totals folded out of <see cref="_rows"/> every time the registration changes, keyed by
+        /// TYPE name — the granularity the report prints.
+        ///
+        /// <para><b>Why this exists.</b> <see cref="Rebuild"/> must zero the per-row counters: the row
+        /// array is index-aligned with a dispatch order that just changed, so carrying a row's number
+        /// across would charge one tickable's time to another. That is a per-ROW constraint, and the
+        /// old code paid for it with the whole sample: a single projectile spawning during a
+        /// steady-state window wiped the table, so the profiled run reported 2 calls out of ~400
+        /// ticks. <c>perfcheck.py</c>'s <c>calls &gt;= 10</c> gate then skipped the tickable
+        /// comparison entirely and read as "all steady" — a silent pass on no data.</para>
+        ///
+        /// <para>Folding by type name loses nothing: no report is per-row, and every entry is a sum
+        /// over instances anyway.</para>
+        /// </summary>
+        private readonly Dictionary<string, Accum> _accum = new Dictionary<string, Accum>(StringComparer.Ordinal);
+
         /// <summary>
         /// Turns collection on. False by default: a disabled table costs one branch at the call site
         /// and never reaches <see cref="Note"/>.
@@ -105,13 +131,14 @@ namespace PFE.Core.Profiling
         public int Calls => _calls;
 
         /// <summary>
-        /// True when the tickable registration changed after samples had been recorded, i.e. rows were
-        /// rebuilt mid-sample and the totals before that point are gone.
+        /// True when the tickable registration changed after samples had been recorded, i.e. the row
+        /// array was rebuilt mid-sample.
         ///
-        /// <para>This exists because <see cref="Rebuild"/> has to zero the rows — the array is
-        /// index-aligned with a dispatch order that just changed, so carrying totals across would
-        /// charge one type's time to another. The consequence is silent data loss, which reads exactly
-        /// like "the tick got cheap". Printing the flag is the difference between the two.</para>
+        /// <para><b>The totals are no longer lost.</b> Per-type totals are folded into a persistent
+        /// accumulator before the reindex (see <see cref="_accum"/>), so this flag now only says "the
+        /// row set changed" — a reader must not assume the numbers below it are half a sample. It is
+        /// still worth printing: a type that appeared mid-window has fewer calls than its neighbours,
+        /// and a type that disappeared stops at the point it went away.</para>
         /// </summary>
         public bool InvalidatedSinceReset => _invalidated;
 
@@ -124,8 +151,14 @@ namespace PFE.Core.Profiling
         {
             int count = names?.Length ?? 0;
 
-            // Samples recorded before this point cannot be re-attributed to the new index order.
-            if (_calls > 0) _invalidated = true;
+            // Fold the sample so far into the persistent per-type totals BEFORE the index order is
+            // replaced. The per-row numbers cannot survive a reindex; the per-type numbers can, and
+            // those are the only ones any report reads.
+            if (_calls > 0)
+            {
+                FoldRows();
+                _invalidated = true;
+            }
 
             if (_rows.Length != count)
             {
@@ -140,8 +173,45 @@ namespace PFE.Core.Profiling
                 _rows[i].MaxTicks = 0;
             }
 
-            _totalMs = 0.0;
-            _calls = 0;
+            // _totalMs and _calls deliberately keep accumulating: they are the reconciliation against
+            // the caller's dispatch total, which spans the same period. Zeroing them here is what made
+            // the report's "accounted vs loop overhead" line disagree with its own table.
+        }
+
+        /// <summary>
+        /// Moves the current rows into <see cref="_accum"/>, grouped by type name. Per-type totals add
+        /// up across epochs; the instance count does NOT — 27 units before a rebuild and 27 after is
+        /// still 27 instances, not 54.
+        /// </summary>
+        private void FoldRows()
+        {
+            var epoch = new Dictionary<string, Accum>(StringComparer.Ordinal);
+
+            for (int i = 0; i < _rows.Length; i++)
+            {
+                ref Row row = ref _rows[i];
+                if (row.Name == null) continue;
+
+                epoch.TryGetValue(row.Name, out Accum e);
+                e.Calls += row.Calls;
+                e.Ticks += row.Ticks;
+                if (row.MaxTicks > e.MaxTicks) e.MaxTicks = row.MaxTicks;
+                e.Instances += 1;
+                epoch[row.Name] = e;
+            }
+
+            foreach (KeyValuePair<string, Accum> kv in epoch)
+            {
+                Accum total = kv.Value;
+                if (_accum.TryGetValue(kv.Key, out Accum prev))
+                {
+                    total.Calls += prev.Calls;
+                    total.Ticks += prev.Ticks;
+                    if (prev.MaxTicks > total.MaxTicks) total.MaxTicks = prev.MaxTicks;
+                    if (prev.Instances > total.Instances) total.Instances = prev.Instances;
+                }
+                _accum[kv.Key] = total;
+            }
         }
 
         /// <summary>
@@ -180,6 +250,7 @@ namespace PFE.Core.Profiling
                 _rows[i].MaxTicks = 0;
             }
 
+            _accum.Clear();
             _totalMs = 0.0;
             _calls = 0;
 
@@ -195,26 +266,45 @@ namespace PFE.Core.Profiling
         {
             var byName = new Dictionary<string, Entry>(StringComparer.Ordinal);
 
+            // Epochs folded out by earlier rebuilds first, then the live rows on top of them.
+            foreach (KeyValuePair<string, Accum> kv in _accum)
+            {
+                Accum a = kv.Value;
+                byName[kv.Key] = new Entry(kv.Key, a.Instances, a.Calls, ToMs(a.Ticks), ToMs(a.MaxTicks));
+            }
+
+            var live = new Dictionary<string, Accum>(StringComparer.Ordinal);
             for (int i = 0; i < _rows.Length; i++)
             {
                 ref Row row = ref _rows[i];
                 if (row.Name == null) continue;
 
-                double totalMs = ToMs(row.Ticks);
-                double maxMs = ToMs(row.MaxTicks);
+                live.TryGetValue(row.Name, out Accum e);
+                e.Calls += row.Calls;
+                e.Ticks += row.Ticks;
+                if (row.MaxTicks > e.MaxTicks) e.MaxTicks = row.MaxTicks;
+                e.Instances += 1;
+                live[row.Name] = e;
+            }
 
-                if (byName.TryGetValue(row.Name, out Entry existing))
+            foreach (KeyValuePair<string, Accum> kv in live)
+            {
+                Accum l = kv.Value;
+                double totalMs = ToMs(l.Ticks);
+                double maxMs = ToMs(l.MaxTicks);
+
+                if (byName.TryGetValue(kv.Key, out Entry existing))
                 {
-                    byName[row.Name] = new Entry(
-                        row.Name,
-                        existing.Instances + 1,
-                        existing.Calls + row.Calls,
+                    byName[kv.Key] = new Entry(
+                        kv.Key,
+                        existing.Instances > l.Instances ? existing.Instances : l.Instances,
+                        existing.Calls + l.Calls,
                         existing.TotalMs + totalMs,
                         maxMs > existing.MaxMs ? maxMs : existing.MaxMs);
                 }
                 else
                 {
-                    byName[row.Name] = new Entry(row.Name, 1, row.Calls, totalMs, maxMs);
+                    byName[kv.Key] = new Entry(kv.Key, l.Instances, l.Calls, totalMs, maxMs);
                 }
             }
 
@@ -242,9 +332,9 @@ namespace PFE.Core.Profiling
 
             if (_invalidated)
             {
-                sb.AppendLine("  !! the tickable registration changed after sampling began — rows were rebuilt and");
-                sb.AppendLine("  !! every total below belongs only to the period SINCE that change. Re-run with a");
-                sb.AppendLine("  !! settled world, or reset after the change, before comparing anything.");
+                sb.AppendLine("  !! the tickable registration changed after sampling began — the row set was");
+                sb.AppendLine("  !! rebuilt. Per-type totals are carried across the reindex, so the numbers below");
+                sb.AppendLine("  !! still cover the whole window; a type that appeared late simply has fewer calls.");
             }
 
             sb.AppendLine("  type                                inst   calls      total        avg        max");

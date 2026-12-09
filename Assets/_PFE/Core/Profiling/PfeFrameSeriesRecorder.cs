@@ -79,6 +79,13 @@ namespace PFE.Core.Profiling
         const int MaxFrames = 30000;
         const int RendererSampleInterval = 60;
 
+        // Renderer census — taken once, and NOT on the window's first frame. See NotifySteadyStateStart
+        // and CaptureRendererCensus for why each of these is the number it is.
+        const int CensusSettleFrames = 30;   // ~0.5 s at 60 Hz after steady state begins
+        const int CensusOwnerDepth = 3;
+        const int CensusRootsShown = 8;
+        const int CensusOwnersShown = 12;
+
         // ── Recorder set ─────────────────────────────────────────────────────────────
         // Timing & GC markers use SumAllSamplesInFrame | CollectOnlyOnCurrentThread: their
         // CurrentValue is cumulative from StartNew, so per-frame cost is the first difference.
@@ -149,19 +156,34 @@ namespace PFE.Core.Profiling
         // FrameTimingManager per-frame values (NOT cumulative — one struct per completed frame).
         // Authoritative CPU/GPU breakdown, but lags the calling frame by ~4 frames (documented in
         // Perf_HeadlessProfileHarness_Feasibility.md §9.12); wallFrame_ms provides zero-lag timing.
+        //
+        // ftCpuRender_ms and ftPresentWait_ms exist because ftGpu_ms alone cannot tell "the GPU is
+        // doing more work" from "the main thread is parked waiting for the vblank". On a vsync'd
+        // windowed player the second reads as GPU cost: the 2026-12-08 A/B moved 4 ms off the main
+        // thread, the present wait absorbed it, and ftGpu_ms appeared to regress by the same amount.
         double[] _ftCpuMainMs;
         double[] _ftCpuFrameMs;
+        double[] _ftCpuRenderMs;
+        double[] _ftPresentWaitMs;
         double[] _ftGpuMs;
         FrameTiming[] _timings;
 
         int _frame;
         // Incremented OUTSIDE every try block — the watchdog depends on it, so nothing may skip it.
-        int _updates;
-        int _exceptions;
+        int _updates;        int _exceptions;
         string _lastException = "(none)";
         bool _finished;
         bool _frameTimingEnabled;
         long _prevFrameTimestamp;
+        // Renderer census, taken once a few frames into the steady-state window (see CaptureRendererCensus).
+        readonly List<string> _census = new List<string>();
+        // -1 = not scheduled. Set when the window starts, consumed in Tick, and force-consumed in
+        // Finish so a run killed inside the settle window still reports a census instead of "(not
+        // captured)" — a missing table looks exactly like a broken instrument.
+        int _censusDueFrame = -1;
+        // Region totals at steady-state start, so the summary can print a window-only table instead of
+        // one that still contains boot and the phase-21 entry spike.
+        List<PfeProfiler.RegionSnapshot> _profAtSteadyState;
         readonly System.Diagnostics.Stopwatch _wall = new System.Diagnostics.Stopwatch();
 
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -199,7 +221,134 @@ namespace PFE.Core.Profiling
                 _instance._simLoop.TickableCosts.Enabled = true;
                 _instance._simLoop.TickableCosts.Reset();
             }
+            // Scheduled, not captured here. The frame this fires on is the frame the room teleport and
+            // the warmup just ended on, and a census taken there measures the transition: props that
+            // the room has parented but not yet activated are invisible to FindObjectsByType, and the
+            // pooled instances the window is about to use are still inactive. The 2026-12-08 run's
+            // "+22 renderers" came from a census taken at exactly that moment. CensusSettleFrames
+            // frames later the population is the one the window actually measures.
+            _instance._censusDueFrame = _instance._frame + CensusSettleFrames;
+            // Snapshot, never Reset: the per-frame series stores these cumulative totals and
+            // first-differences them, so a reset here would appear as one huge negative delta.
+            _instance._profAtSteadyState = PfeProfiler.SnapshotTotals();
             Debug.Log($"[FrameSeries] steady-state window started at frame {_instance._frame}");
+        }
+
+        /// <summary>
+        /// One-shot renderer census, grouped twice: by ROOT object and by the renderer's OWNING
+        /// object path (depth 1–3).
+        ///
+        /// <para><b>Why this exists.</b> The per-frame <c>renderers</c> column says how many renderers
+        /// there are, not where they came from — so the 2026-12-08 A/B showed "+22 renderers in the
+        /// patched build" with no way to attribute it. A per-frame scene walk is too expensive to add
+        /// (it is already sampled every 60th frame for that reason); once per window is free.</para>
+        ///
+        /// <para><b>Why roots and not a taxonomy.</b> A keyword classifier ("Terrain"/"Units"/...) would
+        /// be a guess about naming that reads as a fact in the report. The object's own name is
+        /// observed, so a bucket that looks wrong points at a real object.</para>
+        ///
+        /// <para><b>Why a second, deeper grouping.</b> A root-only census cannot answer the question it
+        /// was added for. A procedural land puts its entire room under one root, so "+22 renderers"
+        /// showed up as one root gaining 22 and nothing inside it; the 2026-12-08 run could not tell
+        /// streaming props from enemy decorations. The depth-3 table names the container.</para>
+        ///
+        /// <para><b>The leaf is deliberately excluded from the deep key.</b> The key is the renderer's
+        /// <i>parent</i> path, not its own name. Pooled instances are named per instance
+        /// ("sprite (7)"), so a leaf-inclusive key yields one bucket per renderer and attributes
+        /// nothing at all; and the question being asked is "which container gained 22 renderers", which
+        /// is the parent by definition. A renderer parented straight to the root contributes a
+        /// one-segment key, i.e. the root's own name — it is kept rather than dropped, so the owner
+        /// counts still add up to the renderer total, and it reads as the duplicate of that root row
+        /// that it is.</para>
+        /// </summary>
+        void CaptureRendererCensus()
+        {
+            _census.Clear();
+            Renderer[] all = Object.FindObjectsByType<Renderer>(FindObjectsSortMode.None);
+            var byRoot = new Dictionary<string, int>(System.StringComparer.Ordinal);
+            var byOwner = new Dictionary<string, int>(System.StringComparer.Ordinal);
+            var materials = new HashSet<int>();
+            int counted = 0;
+
+            for (int i = 0; i < all.Length; i++)
+            {
+                Renderer r = all[i];
+                if (r == null) continue;
+                counted++;
+
+                Transform t = r.transform;
+                Transform root = t;
+                while (root.parent != null) root = root.parent;
+                string key = root != null ? root.name : "(no root)";
+                byRoot.TryGetValue(key, out int n);
+                byRoot[key] = n + 1;
+
+                // Ancestors only, root-first, capped at CensusOwnerDepth segments.
+                string owner = OwnerPath(t.parent, CensusOwnerDepth);
+                if (owner != null)
+                {
+                    byOwner.TryGetValue(owner, out int on);
+                    byOwner[owner] = on + 1;
+                }
+
+                Material m = r.sharedMaterial;
+                if (m != null) materials.Add(m.GetInstanceID());
+            }
+
+            _census.Add($"renderer census    : {counted} renderers, {materials.Count} distinct sharedMaterials, " +
+                        $"{byRoot.Count} root object(s), {byOwner.Count} owner path(s) -- taken at frame {_frame}");
+            _census.Add($"by root object (all {byRoot.Count}, top {CensusRootsShown}):");
+            AppendRanked(_census, byRoot, CensusRootsShown, indent: "  ");
+            _census.Add($"by owner path (depth <= {CensusOwnerDepth}, all {byOwner.Count}, " +
+                        $"top {CensusOwnersShown}; one segment = parented to the root):");
+            AppendRanked(_census, byOwner, CensusOwnersShown, indent: "  ");
+        }
+
+        /// <summary>
+        /// Root-first path of at most <paramref name="maxDepth"/> segments, or <c>null</c> when there
+        /// is nothing to name (a renderer with no parent at all).
+        /// </summary>
+        static string OwnerPath(Transform start, int maxDepth)
+        {
+            if (start == null) return null;
+
+            // Small fixed array: the census is one-shot, but a per-renderer List<string> would be
+            // thousands of throwaway allocations during a measurement run.
+            var parts = new string[maxDepth];
+            int n = 0;
+            Transform cur = start;
+            while (cur != null && n < maxDepth)
+            {
+                parts[n++] = cur.name;
+                cur = cur.parent;
+            }
+            if (n == 0) return null;
+
+            var sb = new System.Text.StringBuilder(64);
+            for (int i = n - 1; i >= 0; i--)
+            {
+                if (sb.Length > 0) sb.Append('/');
+                sb.Append(parts[i]);
+            }
+            return sb.ToString();
+        }
+
+        static void AppendRanked(List<string> into, Dictionary<string, int> counts, int take, string indent)
+        {
+            var ranked = new List<KeyValuePair<string, int>>(counts);
+            // Descending by count; ties broken by name so two runs of the same build produce the same
+            // table (an unstable order reads as a change between builds that is not one).
+            ranked.Sort((a, b) =>
+            {
+                int c = b.Value.CompareTo(a.Value);
+                return c != 0 ? c : string.CompareOrdinal(a.Key, b.Key);
+            });
+
+            int shown = 0;
+            for (int i = 0; i < ranked.Count && shown < take; i++, shown++)
+            {
+                into.Add($"{indent}{ranked[i].Value,5}  {ranked[i].Key}");
+            }
         }
 
         /// <summary>
@@ -315,6 +464,8 @@ namespace PFE.Core.Profiling
             _posY = new float[_totalFrames];
             _ftCpuMainMs = new double[_totalFrames];
             _ftCpuFrameMs = new double[_totalFrames];
+            _ftCpuRenderMs = new double[_totalFrames];
+            _ftPresentWaitMs = new double[_totalFrames];
             _ftGpuMs = new double[_totalFrames];
             _timings = new FrameTiming[1];
 
@@ -450,6 +601,15 @@ namespace PFE.Core.Profiling
                 _renderers[_frame] = _renderers[_frame - 1];
             }
 
+            // Same caveat as the walk above: this is a full scene walk, and its cost lands in a
+            // sampled frame's cpu reading. One frame out of the window; the alternative — capturing
+            // outside a frame — would have to lie about when it ran.
+            if (_censusDueFrame >= 0 && _frame >= _censusDueFrame)
+            {
+                _censusDueFrame = -1;
+                CaptureRendererCensus();
+            }
+
             // Fully qualified on purpose: `namespace PFE.Core.Time` exists (see PfeScenarioTest).
             _unityFrame[_frame] = UnityEngine.Time.frameCount;
 
@@ -460,6 +620,8 @@ namespace PFE.Core.Profiling
                 {
                     _ftCpuMainMs[_frame] = _timings[0].cpuMainThreadFrameTime;
                     _ftCpuFrameMs[_frame] = _timings[0].cpuFrameTime;
+                    _ftCpuRenderMs[_frame] = _timings[0].cpuRenderThreadFrameTime;
+                    _ftPresentWaitMs[_frame] = _timings[0].cpuMainThreadPresentWaitTime;
                     _ftGpuMs[_frame] = _timings[0].gpuFrameTime;
                 }
             }
@@ -468,6 +630,23 @@ namespace PFE.Core.Profiling
             {
                 _phase[_frame] = PfePerfScenario.CurrentPhase;
                 Vector2 pos = PfePerfScenario.CurrentPlayerPos;
+                _posX[_frame] = pos.x;
+                _posY[_frame] = pos.y;
+            }
+            else if (PfeScenarioTest.IsNetCheckActive)
+            {
+                // The netcheck phase machine's own numbers (10..18), so a `frames_*.csv` from a
+                // netcheck run can be sliced by phase exactly the way a perf run's can - "the move
+                // window" is a range of rows rather than a guess from timestamps. Before this, every
+                // netcheck frame carried the legacy 0/1/2 and the only way to find the fire step was
+                // to join against the scenario CSV, which is written by a different component on a
+                // different clock.
+                //
+                // Position comes from the same static the perf branch uses. It is the LOCAL player's,
+                // in Unity world units, and a netcheck run's most interesting frames are the ones
+                // where it is walking.
+                _phase[_frame] = PfeScenarioTest.CurrentNetPhase;
+                Vector2 pos = PfeScenarioTest.CurrentPlayerPos;
                 _posX[_frame] = pos.x;
                 _posY[_frame] = pos.y;
             }
@@ -526,6 +705,16 @@ namespace PFE.Core.Profiling
                 $"mainThread={mainThreadValid} gcAlloc={gcAllocValid} " +
                 $"batches={batchesValid} setPass={setPassValid} drawCalls={drawCallsValid} " +
                 $"roomVisuals={roomVisualsValid} fogMask={fogMaskValid}";
+
+            // A run that ends inside the settle window (a short -pfe-perf-frames, or a scenario that
+            // quits early) would otherwise report no census at all, which reads as a broken
+            // instrument rather than as a short run. Capturing the end state is a worse sample than
+            // the settle frame — the scene may have moved on — but the row is stamped with the frame
+            // it was taken at, so it cannot be mistaken for the window's opening population.
+            if (_census.Count == 0 && _steadyStateFrame >= 0)
+            {
+                CaptureRendererCensus();
+            }
 
             _mainThreadRec.Dispose();
             _gcAllocRec.Dispose();
@@ -588,7 +777,7 @@ namespace PFE.Core.Profiling
             double[] npc = DeltasNsToMs(_viewNpcAnimNs);
 
             var sb = new StringBuilder(_frame * 128);
-            sb.AppendLine("frame,unityFrame,phase,sampledRenderer,wallFrame_ms,cpuMainThread_ms,ftCpuMain_ms,ftCpuFrame_ms,ftGpu_ms,gcAlloc_bytes," +
+            sb.AppendLine("frame,unityFrame,phase,sampledRenderer,wallFrame_ms,cpuMainThread_ms,ftCpuMain_ms,ftCpuFrame_ms,ftCpuRender_ms,ftPresentWait_ms,ftGpu_ms,gcAlloc_bytes," +
                           "batches,setPassCalls,drawCalls,simFrame_ms,simTick_ms,simTickSelf_ms," +
                           "viewRoomVisualsLate_ms,viewObjectVisuals_ms,viewFogMask_ms," +
                           "viewCameraLate_ms,viewHud_ms,viewNpcAnim_ms," +
@@ -605,6 +794,8 @@ namespace PFE.Core.Profiling
                   .Append(cpu[i].ToString("F3", Inv)).Append(',')
                   .Append(_ftCpuMainMs[i].ToString("F3", Inv)).Append(',')
                   .Append(_ftCpuFrameMs[i].ToString("F3", Inv)).Append(',')
+                  .Append(_ftCpuRenderMs[i].ToString("F3", Inv)).Append(',')
+                  .Append(_ftPresentWaitMs[i].ToString("F3", Inv)).Append(',')
                   .Append(_ftGpuMs[i].ToString("F3", Inv)).Append(',')
                   .Append(gc[i].ToString("F0", Inv)).Append(',')
                   .Append(_batches[i].ToString(Inv)).Append(',')
@@ -726,6 +917,42 @@ namespace PFE.Core.Profiling
             lines.Add("--- tick frames vs idle frames (zero-lag wallFrame_ms) ---");
             lines.Add($"idle frames (0 ticks): n={idleFrames.Count}  p50={ListPercentile(idleFrames, 0.50):F2} ms  p95={ListPercentile(idleFrames, 0.95):F2} ms");
             lines.Add($"tick frames (>0 ticks): n={tickFrames.Count}  p50={ListPercentile(tickFrames, 0.50):F2} ms  p95={ListPercentile(tickFrames, 0.95):F2} ms");
+
+            // A 30 Hz sim under a 60 Hz present splits wallFrame_ms into 16.67 - simFrame and
+            // 16.67 + simFrame, so neither half is a frame time and their p50s differ by twice the
+            // tick cost. Summing the pair is the only honest per-frame figure from this column.
+            if (idleFrames.Count > 0 && tickFrames.Count > 0)
+            {
+                double pair = ListPercentile(idleFrames, 0.50) + ListPercentile(tickFrames, 0.50);
+                lines.Add($"idle+tick p50 pair  : {pair:F2} ms  (one 60 Hz period is 16.67; " +
+                          $"2x = 33.33. A pair that sits at 33.33 means the loop is PACE-LIMITED, " +
+                          $"not cost-limited — read ftCpuMain_ms for headroom)");
+            }
+            lines.Add("");
+
+            // ── Pacing: is this run measuring the build, or the display? ──
+            // The 2026-12-08 A/B moved 4 ms off the main thread; ftGpu_ms rose by the same 3 ms
+            // because the present wait absorbed it, and that read as a GPU regression for a day.
+            // The scalar that prevents the repeat is vsync_count.
+            double meanCpuMain = Mean(_ftCpuMainMs, start);
+            double meanPresentWait = Mean(_ftPresentWaitMs, start);
+            double meanGpuMs = Mean(_ftGpuMs, start);
+            bool throttled = QualitySettings.vSyncCount != 0 || Application.targetFrameRate > 0;
+            lines.Add("--- pacing (read this before quoting any fps) ---");
+            lines.Add($"quality            : {QualitySettings.names[QualitySettings.GetQualityLevel()]} " +
+                      $"(level {QualitySettings.GetQualityLevel()})");
+            lines.Add($"vsync / target fps : {QualitySettings.vSyncCount} / " +
+                      $"{(Application.targetFrameRate > 0 ? Application.targetFrameRate.ToString(Inv) : "uncapped")}" +
+                      $"   refresh={Screen.currentResolution.refreshRateRatio.value:F0} Hz");
+            lines.Add($"gpu / api          : {SystemInfo.graphicsDeviceName} ({SystemInfo.graphicsDeviceType})");
+            lines.Add($"mean split (ms)    : ftCpuMain {meanCpuMain:F2} + presentWait {meanPresentWait:F2} " +
+                      $"+ ftGpu {meanGpuMs:F2}");
+            if (throttled)
+            {
+                lines.Add("!! THROTTLED RUN — vsync or a target fps is on. wallFrame_ms, ftGpu_ms and any");
+                lines.Add("!! derived fps describe the DISPLAY, not the build: an idle frame waits for the");
+                lines.Add("!! vblank and that wait is reported as GPU cost. Do not A/B these columns.");
+            }
             lines.Add("");
 
             // ── Percentiles for every column ──
@@ -735,6 +962,8 @@ namespace PFE.Core.Profiling
             AppendPercentiles(lines, "cpuMainThread_ms", cpu, start);
             AppendPercentiles(lines, "ftCpuMain_ms", _ftCpuMainMs, start);
             AppendPercentiles(lines, "ftCpuFrame_ms", _ftCpuFrameMs, start);
+            AppendPercentiles(lines, "ftCpuRender_ms", _ftCpuRenderMs, start);
+            AppendPercentiles(lines, "ftPresentWait_ms", _ftPresentWaitMs, start);
             AppendPercentiles(lines, "ftGpu_ms", _ftGpuMs, start);
             AppendPercentiles(lines, "gcAlloc_bytes", Deltas(_gcAllocBytes), start);
             AppendPercentiles(lines, "batches", batchesD, start);
@@ -777,6 +1006,14 @@ namespace PFE.Core.Profiling
             int rendererLast = _frame > 0 ? _renderers[_frame - 1] : 0;
             lines.Add($"renderers (last sample)     : {rendererLast}   " +
                       $"(sampled every {RendererSampleInterval}th frame; those rows' cpu includes the walk)");
+            if (_census.Count > 0)
+            {
+                lines.AddRange(_census);
+            }
+            else
+            {
+                lines.Add("renderer census    : (not captured — steady state never started)");
+            }
             lines.Add("");
 
             // ── Reconciliation: how much of the mean frame is attributed ──
@@ -785,10 +1022,19 @@ namespace PFE.Core.Profiling
                 Mean(DeltasNsToMs(_viewCameraNs), start) +
                 Mean(DeltasNsToMs(_viewHudNs), start);
             double accounted = meanSimFrame + viewSum;
+            // Reconcile against the CPU main-thread time EXCLUDING the present wait. The Main Thread
+            // recorder's total includes WaitForPresent, so subtracting sim+view from it charges the
+            // vblank stall to "unattributed game code" — which is how a 4 ms CPU win looked like a
+            // 4 ms hole in the accounting.
+            bool haveCpuNoWait = _frameTimingEnabled && Max(_ftCpuMainMs, start) > 0.0;
+            double meanCpuNoWait = haveCpuNoWait ? Mean(_ftCpuMainMs, start) : meanCpu;
+            string cpuNoWaitLabel = haveCpuNoWait
+                ? "ftCpuMain (present wait excluded)"
+                : "cpu main (present wait not separable)";
             lines.Add("--- reconciliation (means, ms/frame) ---");
             lines.Add($"sim.frame {meanSimFrame:F2} + roomVisuals/camera/hud {viewSum:F2} " +
-                      $"= {accounted:F2} of cpu main {meanCpu:F2} " +
-                      $"→ unattributed {meanCpu - accounted:F2} (render submission, other Update()s, engine)");
+                      $"= {accounted:F2} of {cpuNoWaitLabel} {meanCpuNoWait:F2} " +
+                      $"→ unattributed {meanCpuNoWait - accounted:F2} (render submission, other Update()s, engine)");
             lines.Add("");
 
             // ── Tickable cost table: what inside sim.tick owns the time ──
@@ -823,10 +1069,20 @@ namespace PFE.Core.Profiling
             // ── Machine-readable scalars + tickables TSV (read by tools/perfcheck/perfcheck.py) ──
             // Unconditional key=value block so the checker never scrapes prose above.
             lines.Add("-- scalars --");
-            lines.Add("scalar.frameseries_schema = 1");
+            lines.Add("scalar.frameseries_schema = 2");
             lines.Add("scalar.tag = " + _tag);
             lines.Add("scalar.is_debug_build = " + (Debug.isDebugBuild ? "1" : "0"));
             lines.Add("scalar.batchmode = " + (Application.isBatchMode ? "1" : "0"));
+            // Pacing: without these, a vsync'd run and an uncapped run are indistinguishable in the
+            // artifacts, and the A/B silently compares a display cap against a frame cost.
+            lines.Add("scalar.quality_level = " + QualitySettings.GetQualityLevel().ToString(Inv));
+            lines.Add("scalar.quality_name = " + QualitySettings.names[QualitySettings.GetQualityLevel()]);
+            lines.Add("scalar.vsync_count = " + QualitySettings.vSyncCount.ToString(Inv));
+            lines.Add("scalar.target_frame_rate = " + Application.targetFrameRate.ToString(Inv));
+            lines.Add("scalar.refresh_rate_hz = " +
+                      Screen.currentResolution.refreshRateRatio.value.ToString("F2", Inv));
+            lines.Add("scalar.graphics_device = " + SystemInfo.graphicsDeviceName);
+            lines.Add("scalar.graphics_api = " + SystemInfo.graphicsDeviceType);
             lines.Add("scalar.frames_recorded = " + _frame.ToString(Inv));
             lines.Add("scalar.steady_state_frame = " + start.ToString(Inv));
             lines.Add("scalar.measured_frames = " + measuredCount.ToString(Inv));
@@ -870,6 +1126,45 @@ namespace PFE.Core.Profiling
 
             lines.Add("read the CSV deltas, not the raw columns: CurrentValue is cumulative from");
             lines.Add("recorder start, so only the first difference is a per-frame cost.");
+            lines.Add("");
+
+            // Steady-state-ONLY region table. The cumulative report below cannot answer "what owns the
+            // frame" — it still contains boot (~4 s) and the phase-21 entry spike (1.35 s), so a region
+            // that only ran once at room entry outranks everything the run actually measured. This
+            // table is the difference between a snapshot taken at steady-state start and the totals at
+            // Finish, ranked by SELF time (a wrapper region's total is its children's).
+            lines.Add("--- regions, steady-state window only (ranked by self) ---");
+            if (_profAtSteadyState == null)
+            {
+                lines.Add("  (no snapshot — steady state never started)");
+            }
+            else
+            {
+                List<PfeProfiler.RegionSnapshot> win = PfeProfiler.DeltaSince(_profAtSteadyState);
+                double selfTotal = 0.0;
+                for (int i = 0; i < win.Count; i++) selfTotal += win[i].SelfMs;
+
+                lines.Add("  region".PadRight(46) + "calls".PadLeft(8) + "total".PadLeft(10)
+                          + "self".PadLeft(10) + "self%".PadLeft(7) + "ms/call".PadLeft(9));
+                int shown = 0;
+                for (int i = 0; i < win.Count && shown < 20; i++)
+                {
+                    PfeProfiler.RegionSnapshot r = win[i];
+                    if (r.SelfMs < 0.05) break;
+                    double share = selfTotal > 1e-9 ? r.SelfMs / selfTotal * 100.0 : 0.0;
+                    double perCall = r.Calls > 0 ? r.SelfMs / r.Calls : 0.0;
+                    lines.Add("  " + r.Id.PadRight(44)
+                        + r.Calls.ToString(Inv).PadLeft(8)
+                        + r.TotalMs.ToString("F1", Inv).PadLeft(10)
+                        + r.SelfMs.ToString("F1", Inv).PadLeft(10)
+                        + share.ToString("F1", Inv).PadLeft(7)
+                        + perCall.ToString("F4", Inv).PadLeft(9));
+                    shown++;
+                }
+                if (shown == 0) lines.Add("  (no instrumented region ran in the window)");
+                lines.Add($"  self time in window: {selfTotal:F1} ms over {measuredCount} frames " +
+                          $"({(measuredCount > 0 ? selfTotal / measuredCount : 0.0):F3} ms/frame)");
+            }
             lines.Add("");
 
             // The region table accumulated since boot covers the whole run INCLUDING one-shot

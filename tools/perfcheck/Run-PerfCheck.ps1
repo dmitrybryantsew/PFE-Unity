@@ -21,6 +21,12 @@
 #   powershell -File tools/perfcheck/Run-PerfCheck.ps1 -RoomX 11 -RoomY 7 -Room2X 12 -Room2Y 7 -Suite all
 #   powershell -File tools/perfcheck/Run-PerfCheck.ps1 -CaptureRaw -RawFrames 120
 #   powershell -File tools/perfcheck/Run-PerfCheck.ps1 -Headless
+#
+# TWO STANDARD RECIPES (see Docs/Perf_GameplayHarness_Guide.md)
+#   Quiet steady-state A/B -- deterministic batches/GC/view/motor/perception, zero combat variance:
+#     ... -ConsoleCmd "rr profile mane" -FreezeAI -Tag quiet
+#   Firefight stress -- the full initial turret-vs-merc burst, measured from room entry:
+#     ... -ConsoleCmd "rr profile mane" -WarmupTicks 0 -Tag firefight
 
 param(
     [string]$PlayerExe = '',
@@ -42,12 +48,39 @@ param(
     [int]$MoveFrames = 300,
     [int]$FireFrames = 180,
     [int]$TransitionFrames = 120,
+    # ── Phase pacing ────────────────────────────────────────────────────────────────────────
+    # 'ticks' (default) drives each phase by SIMULATION TICKS: the canonical sim rate is 30 Hz, so
+    # 180 idle ticks is 6 s of game time whether the build renders 30 fps or 500. 'frames' is the
+    # legacy render-frame count, kept to reproduce runs recorded before 2026-12-09.
+    #
+    # Why the default changed: at ~290 fps uncapped the old 780-frame window covered 3.2 s, not the
+    # 13 s it covered at 60 fps. A small FPS change therefore shifted which second of the
+    # turret-vs-merc shootout each phase saw, which produced false batches/setPassCalls regressions
+    # (+27..+64) on an identical 2402-renderer room.
+    [ValidateSet('ticks', 'frames')]
+    [string]$Pacing = 'ticks',
+    # 30 Hz budgets: 60 = 2 s, 180 = 6 s, 120 = 4 s. Pass -WarmupTicks 0 to measure the room-entry
+    # burst from tick 0 (a firefight run), which is NOT the same as leaving it out.
+    [int]$WarmupTicks = 60,
+    [int]$IdleTicks = 180,
+    [int]$MoveTicks = 180,
+    [int]$FireTicks = 120,
+    [int]$TransitionTicks = 60,
+    # Quiet-population run: freeze enemy AI via the oracle's own enemyAct switch (EnemyActivity), so
+    # an A/B measures traversal and rendering with zero combat RNG variance. Leave OFF for a
+    # firefight run.
+    [switch]$FreezeAI,
     [int]$TotalSeconds = 180,
     # Windowed by default: FrameTimingManager reports gpuFrameTime = 0 in -batchmode, and
     # -nographics skips rendering altogether. Fixed resolution keeps A/B runs comparable.
     [int]$Width = 1280,
     [int]$Height = 720,
     [switch]$Headless,
+    # Unthrottled is the default and it is the only mode whose frame columns describe the build: a
+    # standalone player takes its quality level from m_PerPlatformDefaultQuality.Standalone (= 5,
+    # Ultra, vSyncCount 1 here), so a vsync-capped run reports the display's 16.67 ms interval and
+    # charges the vblank wait to ftGpu_ms. -VSync exists only to reproduce that capped behaviour.
+    [switch]$VSync,
     # Bounded Unity Profiler .raw capture (~36 KB/frame) for Editor Profiler / Profile Analyzer.
     [switch]$CaptureRaw,
     [int]$RawFrames = 120,
@@ -109,6 +142,20 @@ function Fail($text) { Write-Host "`n!! $text" -ForegroundColor Red; exit 2 }
 function Quote([string]$item) {
     if ($item -match '\s') { return '"' + $item + '"' }
     return $item
+}
+
+# Tree provenance for the A/B gate. A player cannot run git and a build directory has no .git beside
+# it, so the state of the tree has to be captured here and handed to the scenario. Without it a delta
+# cannot be attributed to a commit — the 2026-12-08 pair spanned two district commits and a dirty tree.
+$script:GitRev = ''
+$script:GitDirty = 0
+$revResult = Invoke-Native -Exe 'git' -Arguments @('-C', $root, 'rev-parse', '--short', 'HEAD')
+if ($revResult.Code -eq 0 -and $revResult.Output.Count -ge 1) {
+    $script:GitRev = ("$($revResult.Output[0])").Trim()
+    $statusResult = Invoke-Native -Exe 'git' -Arguments @('-C', $root, 'status', '--porcelain')
+    if ($statusResult.Code -eq 0) {
+        $script:GitDirty = @($statusResult.Output | Where-Object { $_ -and "$_".Trim() -ne '' }).Count
+    }
 }
 
 function Format-FileSize([long]$bytes) {
@@ -371,6 +418,45 @@ $argsList += @(
     '-pfe-perf-transition-frames', "$TransitionFrames",
     '-pfe-perf-total-seconds', "$TotalSeconds"
 )
+
+# Tick budgets are only passed in 'ticks' mode. Absent means "frame-counted" inside the scenario, so
+# omitting them is what selects the legacy behaviour -- passing 0 would instead mean "zero ticks",
+# which is a real request (a firefight run that starts measuring at room entry).
+if ($Pacing -eq 'ticks') {
+    $argsList += @(
+        '-pfe-perf-warmup-ticks', "$WarmupTicks",
+        '-pfe-perf-idle-ticks', "$IdleTicks",
+        '-pfe-perf-move-ticks', "$MoveTicks",
+        '-pfe-perf-fire-ticks', "$FireTicks",
+        '-pfe-perf-transition-ticks', "$TransitionTicks"
+    )
+    Note ("phases  : tick-paced warmup=$WarmupTicks idle=$IdleTicks move=$MoveTicks " +
+          "fire=$FireTicks transition=$TransitionTicks (30 Hz: 180 ticks = 6 s)")
+} else {
+    Note ("phases  : FRAME-paced (legacy) warmup=$WarmupFrames idle=$IdleFrames move=$MoveFrames " +
+          "fire=$FireFrames transition=$TransitionFrames -- window length varies with FPS")
+}
+
+if ($FreezeAI) {
+    $argsList += @('-pfe-perf-freeze-ai')
+    Note "workload: QUIET (enemy AI frozen via enemyAct) -- no combat RNG variance"
+} else {
+    Note "workload: LIVE (enemy AI active)"
+}
+
+if ($VSync) {
+    $argsList += @('-pfe-perf-vsync')
+    Note "pacing  : VSYNC ON (-VSync) -- frame columns describe the display, not the build"
+} else {
+    Note "pacing  : unthrottled (vsync off, targetFrameRate -1)"
+}
+
+if ($script:GitRev) {
+    $argsList += @('-pfe-perf-git-rev', $script:GitRev, '-pfe-perf-git-dirty', "$($script:GitDirty)")
+    Note "git     : $($script:GitRev) (dirty=$($script:GitDirty) file(s))"
+} else {
+    Note "git     : (not a git checkout -- provenance will be reported as missing)"
+}
 
 if (-not [string]::IsNullOrWhiteSpace($ConsoleCmd)) {
     $argsList += @('-pfe-perf-cmd', (Quote $ConsoleCmd))

@@ -247,6 +247,92 @@ namespace PFE.Core.Profiling
         }
 
         /// <summary>
+        /// One region's cumulative totals at a point in time. <see cref="SnapshotTotals"/> copies these
+        /// out under the lock so a caller can difference two points without holding it.
+        /// </summary>
+        public readonly struct RegionSnapshot
+        {
+            public RegionSnapshot(string id, int calls, double totalMs, double selfMs)
+            {
+                Id = id;
+                Calls = calls;
+                TotalMs = totalMs;
+                SelfMs = selfMs;
+            }
+
+            public string Id { get; }
+            public int Calls { get; }
+            public double TotalMs { get; }
+            public double SelfMs { get; }
+        }
+
+        /// <summary>
+        /// Copies every region's cumulative totals. Allocates — report path only, never a tick.
+        /// </summary>
+        public static List<RegionSnapshot> SnapshotTotals()
+        {
+            lock (Sync)
+            {
+                var list = new List<RegionSnapshot>(Order.Count);
+                for (int i = 0; i < Order.Count; i++)
+                {
+                    RegionInfo r = Order[i];
+                    list.Add(new RegionSnapshot(r.Id, r.Calls, r.TotalMs, r.SelfMs));
+                }
+                return list;
+            }
+        }
+
+        /// <summary>
+        /// Per-region growth between two snapshots, ranked by self time, dropping regions that did not
+        /// run in the window.
+        ///
+        /// <para><b>Why differencing and not <see cref="Reset"/>.</b> The frame-series recorder stores
+        /// this profiler's cumulative totals and first-differences them per frame, so a reset mid-run
+        /// would show up as one enormous negative delta. Differencing a snapshot is the only way to get
+        /// a steady-state-only table without corrupting the per-frame series — and a cumulative table
+        /// is what let the phase-21 entry spike (1.35 s) sit inside every "steady state" number in the
+        /// 2026-12-08 report.</para>
+        /// </summary>
+        public static List<RegionSnapshot> DeltaSince(List<RegionSnapshot> before)
+        {
+            var prev = new Dictionary<string, RegionSnapshot>(
+                before != null ? before.Count : 0, System.StringComparer.Ordinal);
+            if (before != null)
+            {
+                for (int i = 0; i < before.Count; i++) prev[before[i].Id] = before[i];
+            }
+
+            List<RegionSnapshot> now = SnapshotTotals();
+            var delta = new List<RegionSnapshot>(now.Count);
+            for (int i = 0; i < now.Count; i++)
+            {
+                RegionSnapshot cur = now[i];
+                int calls = cur.Calls;
+                double total = cur.TotalMs;
+                double self = cur.SelfMs;
+
+                if (prev.TryGetValue(cur.Id, out RegionSnapshot p))
+                {
+                    calls -= p.Calls;
+                    total -= p.TotalMs;
+                    self -= p.SelfMs;
+                }
+
+                // A region that did not run in this window is not a zero-cost row, it is absent — the
+                // same distinction the physics layer makes between "unbound" and "skipped".
+                if (calls <= 0) continue;
+
+                // Clock skew on a nested span can make a difference marginally negative; clamping keeps
+                // the report from printing a region that "saved" time.
+                delta.Add(new RegionSnapshot(cur.Id, calls, total < 0.0 ? 0.0 : total, self < 0.0 ? 0.0 : self));
+            }
+
+            delta.Sort((a, b) => b.SelfMs.CompareTo(a.SelfMs));
+            return delta;
+        }
+
+        /// <summary>
         /// How many distinct region ids have been seen. The cheap "is anything actually
         /// instrumented" readout — 0 after a <see cref="Reset"/> means no instrumented code has run
         /// since, which is a different finding from "it ran and was fast".

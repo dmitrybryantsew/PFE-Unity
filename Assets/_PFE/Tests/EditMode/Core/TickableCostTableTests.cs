@@ -12,7 +12,8 @@ namespace PFE.Tests.EditMode.Core
     /// fixture reads to decide "where to dig next", and an instrument that silently mis-groups or
     /// mis-scales produces a ranking that looks perfectly reasonable and points at the wrong system.
     /// These tests pin the three things a reader has to trust: grouping by type, the ms conversion, and
-    /// the fact that a mid-sample rebuild is *reported* rather than quietly zeroing the totals.</para>
+    /// the fact that a mid-sample rebuild carries the per-type totals across the reindex instead of
+    /// zeroing them — while still reporting that the row set moved.</para>
     ///
     /// <para>The PlayMode fixture's reconciliation assertion (<c>UnaccountedFraction</c>) is the other
     /// half: it checks the table against a wall clock it does not control. This file checks the table
@@ -65,7 +66,7 @@ namespace PFE.Tests.EditMode.Core
         }
 
         [Test]
-        public void Rebuild_AfterSamplesAreRecorded_IsReportedAsInvalidated()
+        public void Rebuild_AfterSamplesAreRecorded_KeepsPerTypeTotalsAndReportsTheReindex()
         {
             var table = new TickableCostTable { Enabled = true };
             table.Rebuild(new[] { "A", "B" });
@@ -74,19 +75,87 @@ namespace PFE.Tests.EditMode.Core
 
             Assert.IsFalse(table.InvalidatedSinceReset, "nothing has changed yet");
 
-            // A registration change mid-sample. The rows are index-aligned with a dispatch order that
-            // just moved, so the totals cannot be carried across — they are dropped, and the drop must
-            // be visible, because "the totals went to zero" otherwise reads as "the tick got cheap".
+            // A registration change mid-sample. The ROWS are index-aligned with a dispatch order that
+            // just moved, so a row's number cannot be carried across — it would be charged to whoever
+            // inherited that index. The per-TYPE totals can and must survive: a projectile spawning
+            // mid-window used to wipe the whole table, and perfcheck.py's `calls >= 10` gate then read
+            // "all steady" on no data at all.
             table.Rebuild(new[] { "B", "A", "C" });
 
             Assert.IsTrue(table.InvalidatedSinceReset,
                 "a rebuild after sampling began must be reported, not swallowed");
-            Assert.AreEqual(0, table.Calls, "the old totals cannot survive a reindex");
+            Assert.AreEqual(2, table.Calls, "per-type totals must survive a reindex");
+            Assert.AreEqual(2.0, table.TotalMs, 0.05);
             Assert.AreEqual(3, table.RowCount);
 
-            string report = table.BuildReport(0.0, 1);
+            List<TickableCostTable.Entry> rows = table.Snapshot();
+            Assert.AreEqual(3, rows.Count);
+            foreach (TickableCostTable.Entry e in rows)
+            {
+                if (e.Name == "C")
+                {
+                    Assert.AreEqual(0, e.Calls, "a type that appeared after the reindex has no history");
+                }
+                else
+                {
+                    Assert.AreEqual(1, e.Calls, e.Name + " must keep the call recorded before the reindex");
+                    Assert.AreEqual(1.0, e.TotalMs, 0.02, e.Name + " must keep the time recorded before it");
+                    Assert.AreEqual(1, e.Instances, "instances are a count of registered rows, not a running sum");
+                }
+            }
+
+            string report = table.BuildReport(2.0, 1);
             StringAssert.Contains("registration changed", report,
-                "the report must carry the warning, or the reader acts on half a sample");
+                "the report must still say the row set moved, or the reader cannot explain a late type");
+        }
+
+        [Test]
+        public void Rebuild_AcrossManyEpochs_KeepsTheCallCountAboveTheRegressionGate()
+        {
+            // The defect this pins, in its real shape: a steady-state window where projectiles spawn
+            // and despawn every few ticks. perfcheck.py compares a tickable only when BOTH runs report
+            // calls >= 10, so losing the count on each rebuild turned the comparison into a silent
+            // pass. 20 calls per epoch over 6 epochs must read as 120, not 20.
+            var table = new TickableCostTable { Enabled = true };
+
+            for (int epoch = 0; epoch < 6; epoch++)
+            {
+                table.Rebuild(new[] { "TilePhysicsController", "EnemyBrain" });
+                for (int call = 0; call < 20; call++)
+                {
+                    table.Note(0, OneMs);
+                    table.Note(1, OneMs);
+                }
+            }
+
+            Assert.AreEqual(240, table.Calls, "every epoch's calls must survive the next rebuild");
+
+            Assert.AreEqual(2, table.RowCount, "two registered tickables");
+            List<TickableCostTable.Entry> rows = table.Snapshot();
+            Assert.AreEqual(2, rows.Count, "one row per TYPE, not one per epoch");
+            foreach (TickableCostTable.Entry e in rows)
+            {
+                Assert.AreEqual(120, e.Calls, e.Name + " must sum its calls over all six epochs");
+                Assert.AreEqual(1, e.Instances, e.Name + " has one registered instance, not six");
+            }
+        }
+
+        [Test]
+        public void Reset_ClearsTotalsCarriedAcrossRebuilds()
+        {
+            var table = new TickableCostTable { Enabled = true };
+            table.Rebuild(new[] { "A" });
+            table.Note(0, OneMs);
+            table.Rebuild(new[] { "A" });
+            table.Note(0, OneMs);
+
+            Assert.AreEqual(2, table.Calls);
+
+            table.Reset();
+
+            Assert.AreEqual(0, table.Calls, "a reset starts a new measurement, carried totals included");
+            Assert.AreEqual(0.0, table.TotalMs, 0.0001);
+            Assert.AreEqual(0, table.Snapshot()[0].Calls, "the folded epoch must not leak into the new window");
         }
 
         [Test]
