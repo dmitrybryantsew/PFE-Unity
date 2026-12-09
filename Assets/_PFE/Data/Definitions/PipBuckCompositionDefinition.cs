@@ -430,6 +430,37 @@ namespace PFE.Data.Definitions
         };
 
         /// <summary>
+        /// The <c>vskill</c> frame index for a skill id, or <b>-1</b> when the clip has no such label.
+        ///
+        /// <para><b>Why -1 and not 0.</b> Unlike the inventory's <c>trol</c> clip, whose frame 1 is a
+        /// deliberately empty icon, every frame of <c>vskill</c> is a real picture — frame 1 is
+        /// <c>tele</c>. So "no label" cannot be expressed by pointing at a blank frame: it has to be a
+        /// separate answer, or a typo in a skill id would draw the telekinesis icon and look correct.</para>
+        /// </summary>
+        public static int SkillIconIndexFor(string skillId)
+        {
+            if (string.IsNullOrEmpty(skillId)) return -1;
+            for (int i = 0; i < SkillLabels.Length; i++)
+            {
+                if (string.Equals(SkillLabels[i], skillId, StringComparison.Ordinal)) return i;
+            }
+
+            return -1;
+        }
+
+        /// <summary>The <c>vskill</c> frame index for a perk id, or -1. See <see cref="SkillIconIndexFor"/>.</summary>
+        public static int PerkIconIndexFor(string perkId)
+        {
+            if (string.IsNullOrEmpty(perkId)) return -1;
+            for (int i = 0; i < PerkLabels.Length; i++)
+            {
+                if (string.Equals(PerkLabels[i], perkId, StringComparison.Ordinal)) return i;
+            }
+
+            return -1;
+        }
+
+        /// <summary>
         /// Reports every missing reference and every wrong-length array, one per line, and returns true
         /// only when the asset is complete.
         ///

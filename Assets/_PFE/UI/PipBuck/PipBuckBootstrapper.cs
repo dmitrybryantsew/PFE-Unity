@@ -11,6 +11,7 @@ using PFE.Entities.Player;
 using PFE.Systems.Campaign;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Serialization;
 using PFE.Systems.Trade;
 using PFE.UI.MainMenu;
 using PFE.UI.PipBuck.Pages;
@@ -41,6 +42,12 @@ namespace PFE.UI.PipBuck
 
         private PipBuckView _view;
         private PipBuckCompositionDefinition _composition;
+
+        /// <summary>
+        /// The device's right-hand status monitor, kept so the character sheet's two commits can
+        /// refresh it — the Oracle's <c>pip.setRPanel()</c> (<c>PipPageStat.as:999, :1020</c>).
+        /// </summary>
+        private PipStatusMonitorView _monitor;
 
         /// <summary>
         /// The Oracle's localisation document, loaded once from <c>Resources</c>. Every caption the
@@ -236,6 +243,12 @@ namespace PFE.UI.PipBuck
             monitor.Build(_view.StatusPanel, _composition, BuildStatusSource(), _font,
                 _manager.ViewModel);
 
+            // Kept because two page actions end with the Oracle's `pip.setRPanel()` — the perk commit
+            // and the skill commit (PipPageStat.as:999, :1020) — and the panel is the only thing that
+            // can show the new skill tier or the spent perk point. A local would have made the refresh
+            // unreachable from the page handlers below.
+            _monitor = monitor;
+
             RegisterPages();
 
             // The wall map's page. This is the subscriber `TravelMapOpenedMessage` has never had — see
@@ -342,17 +355,21 @@ namespace PFE.UI.PipBuck
                 // empty-list notices and the bottom strip's keys.
                 TextTable = _text,
 
-                // The Oracle's row actions. Left unset: every one of them needs an RPG command the port
-                // does not have, and the page reports what the Oracle would have done instead of
-                // silently doing nothing. The perk picker is the exception and is handled by the page
-                // itself, because a pick is page state rather than an RPG command — SelectPerk records
-                // it and CommitSelectedPerk spends the point (PipPageStat.as:1007-1018).
-                RowActivated = null,
+                // The Oracle's row actions. The Skills page and the perk picker are handled by the
+                // page itself — a pending allocation and a perk pick are page state, not RPG commands
+                // (see PipPageStatView.ToggleSkill / SelectPerk). What is left is the Health sub-page,
+                // whose rows each name a medicine (`inv.usePotion(...)`, PipPageStat.as:906-951).
+                RowActivated = ActivateStatRow,
 
                 // The Oracle ends the accept branch with `pip.setRPanel(); World.w.saveGame();`
-                // (PipPageStat.as:1019-1021). Neither has a seam here yet — the device owns both — so
-                // this stays unset rather than pretending. See PerkCommitted.
-                PerkCommitted = null,
+                // (PipPageStat.as:1019-1021); the Skills branch does the same through `gui.setAll()`
+                // and `saveGame()` (:999-1001). Both land in one handler because both mean "the
+                // player's numbers changed — repaint the panel and write the save".
+                PerkCommitted = _ => OnProgressionCommitted("perk"),
+                SkillsCommitted = () => OnProgressionCommitted("skills"),
+
+                // `pip.snd(1|2|3)` — the device's interface sounds, which the shell owns.
+                SoundRequested = index => _manager.Play(index),
             };
 
             statPage.Configure(_composition, _font);
@@ -854,6 +871,11 @@ namespace PFE.UI.PipBuck
                 // everything else here: the player (and its radiation ticker) are built in Awake.
                 RadiationProvider = () => ResolvePlayer()?.Radiation,
 
+                // `gg.cut` / `gg.poison` — the wound counters, read from the player unit that owns
+                // them. Same per-read resolution as `gg.rad`: the player is built in Awake, and this
+                // source may be constructed before it exists.
+                WoundProvider = () => ResolvePlayer(),
+
                 // `pip.vendor` — the same registry the trade page reads, so the doctor's takings land in
                 // the wallet the player can later sell to. Resolved from the PAGE, not from a cached id,
                 // because the page drops its context when the device closes: a clinic the player walked
@@ -1093,6 +1115,11 @@ namespace PFE.UI.PipBuck
                 // `gg.rad` — the Health sub-page's radiation row. Resolved per read, like every other
                 // owner on this seam.
                 RadiationProvider = () => ResolvePlayer()?.Radiation,
+
+                // `gg.cut` / `gg.poison` — the wound counters, read from the player unit that owns
+                // them. Same per-read resolution as `gg.rad`: the player is built in Awake, and this
+                // source may be constructed before it exists.
+                WoundProvider = () => ResolvePlayer(),
             };
         }
 
@@ -1339,6 +1366,98 @@ namespace PFE.UI.PipBuck
         {
             GameInventory inventory = ResolveInventory();
             return inventory != null ? inventory.Money : 0;
+        }
+
+        // ── Character-sheet row activation ───────────────────────────────────
+        //
+        // PipPageStat.itemClick's `page2 == 5` arm (PipPageStat.as:906-951): every Health row names a
+        // medicine and the click uses it. The Skills page and the perk picker are NOT here — a pending
+        // allocation and a perk pick are page state, so PipPageStatView owns them
+        // (ToggleSkill / SelectPerk / TransOk) and only the write comes back through the source.
+
+        /// <summary>
+        /// Uses the medicine a Health row names, or reports that the row has no ported command.
+        /// Returning <c>false</c> leaves the click to <see cref="PipPageStatView"/>'s own report, which
+        /// names what the Oracle would have done.
+        /// </summary>
+        private bool ActivateStatRow(PipStatRow row)
+        {
+            string itemId = MedicineForStatRow(row.Id);
+            if (itemId == null) return false;
+
+            PlayerController player = ResolvePlayer();
+            PlayerInventory inventory = player != null ? player.GetComponent<PlayerInventory>() : null;
+            if (inventory == null)
+            {
+                Debug.LogWarning("[PipBuckBootstrapper] Cannot use '" + itemId + "' for row '" +
+                                 row.Id + "': the player has no PlayerInventory component.");
+                return false;
+            }
+
+            bool used = inventory.UseItem(itemId);
+
+            if (used)
+            {
+                // The Oracle's tail on this arm: `setStatus(); pip.snd(1); pip.setRPanel();`
+                // (:953-956) — repaint the page's own rows, click, refresh the monitor.
+                _monitor?.Refresh();
+                _manager.Play(1);
+            }
+
+            return used;
+        }
+
+        /// <summary>
+        /// The medicine a Health row uses — the Oracle's <c>substr</c> ladder
+        /// (<c>PipPageStat.as:909-951</c>), term for term.
+        ///
+        /// <para><b>Three rows are deliberately absent.</b> <c>hp</c> calls <c>inv.usePotion()</c> with
+        /// no id, and the three organ rows call <c>inv.getMed(1|2|3)</c>: both <i>choose</i> a medicine
+        /// from what the player holds (the closest <c>horgan</c> to the organ's deficit + 25,
+        /// <c>Invent.as:152-196</c>). The port has no such selector, and a fixed guess would spend the
+        /// wrong stim out of the player's bag — a worse answer than saying so. Those four rows fall
+        /// through to the page's report.</para>
+        /// </summary>
+        private static string MedicineForStatRow(string rowId)
+        {
+            if (string.IsNullOrEmpty(rowId)) return null;
+
+            switch (rowId)
+            {
+                case "rad": return "antiradin";
+                case "cut": return "pot0";
+                case "poison": return "antidote";
+                case "phoenix": return "radcookie";
+            }
+
+            // `substr(0, 9) == "statBlood"` / `substr(0, 8) == "statMana"` — the ids carry their
+            // trauma stage, so a prefix test is what the Oracle uses and what this keeps.
+            if (rowId.StartsWith("statBlood", StringComparison.Ordinal)) return "bloodpak";
+            if (rowId.StartsWith("statMana", StringComparison.Ordinal)) return "mana";
+            if (rowId.StartsWith("post_", StringComparison.Ordinal)) return "detoxin";
+
+            return null;
+        }
+
+        /// <summary>
+        /// The tail of both character-sheet accepts — the Oracle's <c>pip.setRPanel();
+        /// World.w.saveGame();</c> (<c>PipPageStat.as:999-1001</c> for a skill allocation,
+        /// <c>:1019-1021</c> for a perk).
+        /// </summary>
+        private void OnProgressionCommitted(string what)
+        {
+            // `setRPanel()` — the right-hand monitor is the only surface that shows a new skill tier or
+            // a spent perk point without the player leaving the page.
+            _monitor?.Refresh();
+
+            // `World.w.saveGame()`. **Looked up rather than taken from the singleton property**, which
+            // creates a SaveManager GameObject on demand: a debug room with no save host would get a
+            // stray DontDestroyOnLoad manager spawned by a button click, and its SaveGame would then
+            // log a failure nobody asked for. Absent means "nothing to save into", which is the truth.
+            SaveManager host = UnityEngine.Object.FindFirstObjectByType<SaveManager>();
+            if (host != null) host.SaveGame();
+
+            Debug.Log("[PipBuckBootstrapper] Character progression committed (" + what + ").");
         }
 
         // ── Inventory row activation ─────────────────────────────────────────

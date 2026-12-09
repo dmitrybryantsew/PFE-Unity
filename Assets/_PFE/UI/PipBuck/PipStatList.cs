@@ -264,17 +264,16 @@ namespace PFE.UI.PipBuck
         public bool HasExposureReadings;
 
         /// <summary>
-        /// Open wounds and poison — the other two value readings of the six. <b>Still false</b>: the
-        /// port keeps no <c>cut</c> or <c>poison</c> value, so the page omits those two rows rather
-        /// than printing zeroes — see <see cref="PipStatSnapshot"/> for why an absent row is the honest
-        /// answer.
+        /// Open wounds and poison — the other two value readings of the six. <b>True now that the port
+        /// keeps both counters</b> (<c>UnitStatusData.Cut</c>/<c>.Poison</c>, ticked in the unit's own
+        /// step), so the page prints them instead of omitting the rows.
         ///
         /// <para><b>Why this is a second flag and not the same one.</b> Until radiation landed the four
-        /// readings shared one flag because they shared one reason to be absent. They no longer do:
-        /// gating the real radiation rows behind a flag that must stay false would hide them, and
-        /// raising the shared flag would print <c>cut 0</c> and <c>poison 0</c> at a player who cannot
-        /// have either. The Oracle pushes all six in one sequence, so the builder asks per row and the
-        /// order survives either way.</para>
+        /// readings shared one flag because they shared one reason to be absent. They no longer do, and
+        /// the same split now applies inside the pair: a rig with a radiation state but no player unit
+        /// prints the rad rows and omits the wound rows rather than printing two zeroes. The Oracle
+        /// pushes all six in one sequence, so the builder asks per row and the order survives either
+        /// way.</para>
         /// </summary>
         public bool HasWoundReadings;
 
@@ -379,6 +378,35 @@ namespace PFE.UI.PipBuck
 
         /// <summary><c>Pers.skillPoint</c> — unspent points, shown in the bottom strip.</summary>
         public int SkillPoints;
+
+        /// <summary>
+        /// The page's <b>pending</b> skill allocation — skill id → the level the player has clicked up
+        /// to, before the accept button commits it (<c>PipPageStat.as:744-759</c>, <c>selSkill</c>).
+        ///
+        /// <para><b>Why the page owns this and not the source.</b> In the Oracle <c>this.skills[id].lvl</c>
+        /// is the page's own copy, seeded from <c>pers.skills</c> and incremented in place; nothing
+        /// reaches <c>Pers</c> until <c>transOk</c> sums the deltas and calls
+        /// <c>addSkill(id, lvl - minlvl, true)</c> (<c>:989-1000</c>). A source that applied each click
+        /// immediately would make <c>unselSkill</c> — ctrl-click and the entire right-click path
+        /// (<c>:961-975</c>) — impossible, because the stored level would already have moved.</para>
+        /// </summary>
+        public IReadOnlyDictionary<string, int> PendingSkillLevels = NoPendingLevels;
+
+        /// <summary>
+        /// How many of <see cref="SkillPoints"/> the pending allocation has already committed to — the
+        /// page's own <c>this.skillPoint</c> after <c>selSkill</c> decremented it (<c>:751</c>).
+        ///
+        /// <para><b><see cref="SkillPoints"/> is left alone.</b> The Oracle keeps two numbers: the page
+        /// copy that the bottom strip prints and the real <c>pers.skillPoint</c> that <c>setSigns</c>
+        /// reads (<c>:456-459</c>). Overwriting the real one with the remainder would make the Skills
+        /// sub-tab's marker vanish the moment the player allocated their last point, which the Oracle
+        /// never does.</para>
+        /// </summary>
+        public int PendingSkillSpent;
+
+        /// <summary>The empty allocation, so "nothing pending" needs no null check at the call sites.</summary>
+        public static readonly IReadOnlyDictionary<string, int> NoPendingLevels =
+            new Dictionary<string, int>();
 
         // ── Sub-page 3: perks ─────────────────────────────────────────────────
 
@@ -739,26 +767,44 @@ namespace PFE.UI.PipBuck
 
                 string name = Localise("e", skill.Id, text);
 
+                // The page's pending allocation wins over the stored level — see
+                // PipStatSnapshot.PendingSkillLevels. `selSkill` increments the page's own copy and
+                // nothing else (:748-753), so the row the player is looking at IS the pending one and
+                // the accept button is what makes it real.
+                int level = skill.Level;
+                if (s.PendingSkillLevels != null && s.PendingSkillLevels.TryGetValue(skill.Id, out int pending))
+                {
+                    level = pending;
+                }
+
                 // :521 and :526 — the displayed value is NOT the raw level. A regular skill shows its
                 // TIER (0..5, from getSkLevel) because the twenty pips beside it carry the level; a
                 // post skill shows the level, the remainder to the tier's ceiling, and the tier.
                 string value;
                 if (skill.IsPost)
                 {
+                    // The tier and its ceiling are pure functions of the level, so a pending point
+                    // moves them as well. Recomputing them for a pending level is not a second copy of
+                    // a rule — it is the same expression the source already evaluated for the stored
+                    // one — and leaving them stale would print "+-3" on a row the player just raised.
+                    int tier = level == skill.Level ? skill.PostTier : PostSkillTier(level);
+                    int target = level == skill.Level ? skill.PostTarget : PostSkillTarget(tier);
+
                     // :521 — the Oracle writes `lvl + "  (+" + (target - lvl) + ")\t         " + level
                     // + ": " + tier`. The port substitutes spaces for the tab run, because a uGUI Text
                     // does not expand `\t` — a PORT CHOICE, and the only difference in the string.
-                    value = skill.Level + "  (+" + (skill.PostTarget - skill.Level) + ")  " +
-                            Localise("p", "level", text) + ": " + skill.PostTier;
+                    value = level + "  (+" + (target - level) + ")  " +
+                            Localise("p", "level", text) + ": " + tier;
                 }
                 else
                 {
-                    value = PipStatList.SkillTier(skill.Level).ToString();
+                    value = PipStatList.SkillTier(level).ToString();
                 }
 
                 // The pip bar's fill is the level over the cap, so a later renderer can draw the
                 // twenty pips the Oracle draws without re-deriving the rule (PipPageStat.as:527-544).
-                float bar = MaxSkillLevel > 0 ? (float)skill.Level / MaxSkillLevel : 0f;
+                // It follows the pending level for the same reason the value does.
+                float bar = MaxSkillLevel > 0 ? (float)level / MaxSkillLevel : 0f;
                 rows.Add(new PipStatRow(skill.Id, name, value, 1f, bar));
             }
 
@@ -779,6 +825,41 @@ namespace PFE.UI.PipBuck
             if (level >= 2) return 1;
             return 0;
         }
+
+        /// <summary>
+        /// <c>Pers.postSkTab</c> (<c>Pers.as:511</c>) — the ten ceilings the three post-game skills step
+        /// through. Transcribed here for the same reason <see cref="SkillTier"/> is: the page's rules
+        /// stay Unity-free so they run in the offline harness.
+        /// </summary>
+        public static readonly int[] PostSkillTable = { 5, 11, 18, 26, 35, 45, 56, 68, 82, 100 };
+
+        /// <summary><c>Pers.maxPostSkLvl</c> (<c>Pers.as:13</c>) — a post skill's ceiling.</summary>
+        public const int MaxPostSkillLevel = 100;
+
+        /// <summary>
+        /// <c>Pers.getPostSkLevel</c> (<c>Pers.as:1054-1071</c>) — a post skill's tier, 0..10. The
+        /// Oracle's loop keeps the last index whose ceiling the level has reached, which is why it is a
+        /// scan and not a binary search: the table is ten entries and the off-by-one is the whole rule.
+        /// </summary>
+        public static int PostSkillTier(int level)
+        {
+            if (level < PostSkillTable[0]) return 0;
+
+            int tier = 0;
+            for (int i = 0; i < PostSkillTable.Length; i++)
+            {
+                if (level >= PostSkillTable[i]) tier = i + 1;
+            }
+
+            return tier;
+        }
+
+        /// <summary>
+        /// <c>postSkTab[tier]</c> — the ceiling this tier reaches, or 100 past the table, which is the
+        /// Oracle's own out-of-range answer (<c>PipPageStat.as:516-520</c>).
+        /// </summary>
+        public static int PostSkillTarget(int tier) =>
+            tier >= 0 && tier < PostSkillTable.Length ? PostSkillTable[tier] : MaxPostSkillLevel;
 
         // ── Sub-page 3: Perks (PipPageStat.as:323-362) ────────────────────────
 
@@ -891,10 +972,10 @@ namespace PFE.UI.PipBuck
                 1f, Fraction(v.ManaOrganHp, v.InMaxMana)));
 
             // :231-260 — the six exposure rows, in the Oracle's order. Each is gated on what the port
-            // can actually read, and the two groups are NOT contiguous: the four radiation/wound/poison
-            // readings have no counterpart, while the two resistances come from the unit's vulnerability
-            // table and are available. Asking per row is what keeps the Oracle's order intact when the
-            // two flags disagree — which, in this port, they always do.
+            // can actually read, and the two groups are NOT contiguous: radiation, wounds and poison
+            // come from the radiation state and the unit's status counters, while the two resistances
+            // come from the unit's vulnerability table. Asking per row is what keeps the Oracle's order
+            // intact when one provider is missing and the other is not.
             AddExposureRow(rows, "rad", v.HasExposureReadings, text,
                 PipBuckReadoutFormat.As3Round(v.Rad).ToString());
             AddExposureRow(rows, "radx", v.HasExposureReadings, text,
@@ -1034,9 +1115,12 @@ namespace PFE.UI.PipBuck
                 case MainSubPage:
                     return Localise("p", "tgame", text) + ": " + s.GameTime;
 
-                // :778-781 — unspent skill points, wrapped in the Oracle's `pink()`.
+                // :778-781 — unspent skill points, wrapped in the Oracle's `pink()`. The page's own
+                // copy is what it prints: `this.skillPoint` was decremented by every `selSkill` and
+                // restored by every `unselSkill` (:748-768), so the strip counts down as the player
+                // allocates and back up as they take it back.
                 case SkillsSubPage:
-                    return Localise("p", "skillpoint", text) + ": " + Pink(s.SkillPoints.ToString());
+                    return Localise("p", "skillpoint", text) + ": " + Pink(RemainingSkillPoints(s).ToString());
 
                 // :782-785 — unspent perks.
                 case PerksSubPage:
@@ -1062,6 +1146,35 @@ namespace PFE.UI.PipBuck
         /// medicine by a <c>substr</c> prefix test on the row id, which is why the ids carry their
         /// trauma stage: <c>statHead2</c> still starts with <c>statHead</c>.
         /// </summary>
+        /// <summary>
+        /// <c>this.skillPoint</c> — the player's balance minus what the page's pending allocation has
+        /// already claimed (<c>PipPageStat.as:751</c>). Never negative: `selSkill` refuses at zero, so
+        /// the only way to reach a negative is a source that changed the balance under a live
+        /// allocation, and clamping is the answer the player expects rather than a minus sign.
+        /// </summary>
+        public static int RemainingSkillPoints(PipStatSnapshot s)
+        {
+            if (s == null) return 0;
+            int remaining = s.SkillPoints - s.PendingSkillSpent;
+            return remaining < 0 ? 0 : remaining;
+        }
+
+        // ── The frame's three captions (PipPageStat.as:310, :346, :446-447) ───
+        //
+        // `vis.butOk.text.text = Res.pipText("accept")` on the Skills page, `…("choose")` on Perks
+        // (only when a point is unspent), and `accept` + `Res.guiText("cancel")` in the picker. They
+        // live here rather than in the view so the strings go through the same document as every other
+        // caption on the page — and so a fixture can assert the keys without a RectTransform.
+
+        /// <summary><c>Res.pipText("accept")</c> — the Skills page's and the picker's confirm.</summary>
+        public static string AcceptCaption(PipTextTable text) => Localise("p", "accept", text);
+
+        /// <summary><c>Res.pipText("choose")</c> — the Perks page's confirm, which opens the picker.</summary>
+        public static string ChooseCaption(PipTextTable text) => Localise("p", "choose", text);
+
+        /// <summary><c>Res.guiText("cancel")</c> — the picker's back button.</summary>
+        public static string CancelCaption(PipTextTable text) => Localise("g", "cancel", text);
+
         private static string HealthBottomText(PipStatSnapshot s, PipTextTable text)
         {
             // The Oracle's `infoItemId` — the row the pointer is over, not the selected perk. On this

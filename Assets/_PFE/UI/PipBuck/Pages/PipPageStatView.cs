@@ -90,6 +90,25 @@ namespace PFE.UI.PipBuck.Pages
         /// <summary>Wide enough for the two columns; the device's page area is about 935 px.</summary>
         private const float RowWidth = 900f;
 
+        // ── Row icons ─────────────────────────────────────────────────────────
+        //
+        // PORT CHOICE, and the reason is the row art rather than the icon. The Oracle draws a skill's
+        // icon in the page's `ico` holder on hover (`setIco(5, id)`, PipPageStat.as:571 → PipPage.as:
+        // 1096-1110), and it draws no perk icon anywhere at all. This page has no info pane, so the
+        // nearest surface the icon can appear on is the row itself — and since the row is drawn with
+        // the inventory's art (`visPipStatItem` was never imported), the icon takes the inventory row's
+        // own `trol` placement and the name takes its `nazv` column, which is what makes the pair look
+        // like one design instead of two.
+
+        /// <summary><c>trol</c>'s centre inside the row — <c>PipPageInvView.RowIconCentre</c>.</summary>
+        private static readonly Vector2 RowIconCentre = new Vector2(45f, 12f);
+
+        /// <summary><c>trol</c>'s size — the generated PNGs' 20x19 canvas.</summary>
+        private static readonly Vector2 RowIconSize = new Vector2(20f, 19f);
+
+        /// <summary>The name column's x on a row that carries an icon — the inventory's <c>nazv</c> (58.5).</summary>
+        private const float NameXWithIcon = 58.5f;
+
         // ── Wiring ────────────────────────────────────────────────────────────
 
         private readonly IPipStatSource _source;
@@ -120,14 +139,18 @@ namespace PFE.UI.PipBuck.Pages
         public Action<int> SubPageClicked { get; set; }
 
         /// <summary>
-        /// What a row activation does. The Oracle's <c>itemClick</c> spends a skill point
-        /// (<c>PipPageStat.as:872-885</c>), uses medicine (<c>:895-957</c>) or selects a perk
-        /// (<c>:886-894</c>).
+        /// What a row activation does, for the rows the page does not own itself. The Oracle's
+        /// <c>itemClick</c> spends a skill point (<c>PipPageStat.as:872-885</c>), uses medicine
+        /// (<c>:895-957</c>) or selects a perk (<c>:886-894</c>).
         ///
-        /// <para><b>The port has no command for any of those yet</b> — the same gap the inventory page
-        /// records. Rather than reach into the RPG system from a view, the page hands the row to this
-        /// callback; returning <c>false</c>, or leaving it unset, falls through to a report of what the
-        /// Oracle would have done.</para>
+        /// <para><b>Two of those three never reach here.</b> A skill point and a perk pick are page
+        /// state — the pending allocation and <c>selectedPerk</c> — so the page handles them before
+        /// consulting this hook (see <see cref="OnRowClicked"/>). What is left is the Health sub-page's
+        /// medicine ladder, which needs the player's inventory, and that is what
+        /// <c>PipBuckBootstrapper.ActivateStatRow</c> supplies. Returning <c>false</c>, or leaving this
+        /// unset, falls through to a report of what the Oracle would have done — which is the honest
+        /// answer for the four rows whose medicine the Oracle <i>chooses</i> (<c>hp</c> and the three
+        /// organs) and for the info pane the port has not built.</para>
         /// </summary>
         public Func<PipStatRow, bool> RowActivated { get; set; }
 
@@ -141,6 +164,21 @@ namespace PFE.UI.PipBuck.Pages
 
         /// <summary>Raised when a row is hovered, so the Health strip can name that row's medicine.</summary>
         public Action<PipStatRow> RowHovered { get; set; }
+
+        /// <summary>
+        /// Raised after the Skills page's accept button successfully commits a pending allocation —
+        /// the port's counterpart to the Oracle's <c>World.w.gui.setAll(); World.w.saveGame();</c> at
+        /// the end of that branch (<c>PipPageStat.as:999-1001</c>). The device refreshes the status
+        /// monitor and saves off this, the same way it does for <see cref="PerkCommitted"/>.
+        /// </summary>
+        public Action SkillsCommitted { get; set; }
+
+        /// <summary>
+        /// <c>pip.snd(n)</c> — the device's four interface sounds (1 = click, 2 = page, 3 = confirm).
+        /// The page raises the number and the device plays it, because the sound bank is the shell's;
+        /// every Oracle branch that plays one does so at the click, not at the state change.
+        /// </summary>
+        public Action<int> SoundRequested { get; set; }
 
         // ── Built objects ─────────────────────────────────────────────────────
 
@@ -157,17 +195,43 @@ namespace PFE.UI.PipBuck.Pages
         private readonly Text[] _nameCells = new Text[PipStatList.VisibleRows];
         private readonly Text[] _valueCells = new Text[PipStatList.VisibleRows];
         private readonly Image[] _rowBars = new Image[PipStatList.VisibleRows];
+        private readonly Image[] _rowIcons = new Image[PipStatList.VisibleRows];
 
         private Text _headerName;
         private Text _headerValue;
         private Text _emptyText;
         private Text _bottomText;
 
+        // ── The frame's two buttons (PipPageStat.as:63, :346-350, :446-448) ───
+        //
+        // `vis.butOk` and `vis.butDef` are children of the page clip, so they are the page's to build.
+        // They share the device's confirm art (symbol 508) with page 3, and the same placement page 3
+        // uses — the port has no per-page button coordinates because the page symbols were never
+        // imported, and one shared placement is easier to keep honest than three guesses.
+
+        private RectTransform _butOk;
+        private RectTransform _butDef;
+        private Text _butOkLabel;
+        private Text _butDefLabel;
+
         // ── State ─────────────────────────────────────────────────────────────
 
         private int _subPage = PipStatList.MainSubPage;
         private int _scroll;
         private string _hoveredId = string.Empty;
+
+        /// <summary>
+        /// The Skills page's pending allocation — the Oracle's <c>this.skills[id].lvl</c> copy, keyed by
+        /// skill id and holding the <b>absolute</b> pending level. Only ids the player has raised appear
+        /// here; everything else reads its stored level. Cleared whenever the sub-page changes, because
+        /// <c>setSubPages</c> rebuilds that copy from <c>pers</c> on every visit
+        /// (<c>PipPageStat.as:305-320</c>).
+        /// </summary>
+        private readonly Dictionary<string, int> _pendingSkillLevels =
+            new Dictionary<string, int>(StringComparer.Ordinal);
+
+        /// <summary>How many points the pending allocation has claimed — <c>this.skillPoint</c>.</summary>
+        private int _pendingSkillSpent;
 
         /// <summary>
         /// The perk the player has picked on the level-up page — the Oracle's <c>this.selectedPerk</c>
@@ -242,6 +306,11 @@ namespace PFE.UI.PipBuck.Pages
                 // clears it on the way in (transOk, :1007-1012) — so it is cleared on any move rather
                 // than left to leak into a later visit.
                 _selectedPerk = string.Empty;
+
+                // `setSubPages` re-seeds `this.skills` from `pers` on every entry (:305-320), so an
+                // allocation the player walked away from is simply gone. Clearing it here is that
+                // rebuild: nothing was written, so nothing has to be undone.
+                ClearPendingAllocation();
             }
 
             Rebuild();
@@ -313,6 +382,7 @@ namespace PFE.UI.PipBuck.Pages
             _scrollbar.Build(_root, _composition);
             BuildEmptyText();
             BuildBottomText();
+            BuildButtons();
 
             Rebuild();
 
@@ -400,7 +470,97 @@ namespace PFE.UI.PipBuck.Pages
                     PfeUiColors.PageR0);
 
                 _rowBars[row] = CreateBar(rect, row);
+                _rowIcons[row] = CreateRowIcon(rect);
             }
+        }
+
+        /// <summary>
+        /// The row's icon holder — created for every row and left disabled, because the sprite depends
+        /// on the row's id and the id is only known at repaint time. Same shape as
+        /// <c>PipPageInvView</c>'s <c>trol</c>: centre-registered at the art's own placement, so the
+        /// child takes that placement as its <c>anchoredPosition</c> with the one y-negation this file
+        /// owns.
+        /// </summary>
+        private static Image CreateRowIcon(RectTransform row)
+        {
+            var go = new GameObject("trol", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+            var rect = (RectTransform)go.transform;
+            rect.SetParent(row, false);
+            rect.anchorMin = rect.anchorMax = new Vector2(0f, 1f);
+            rect.pivot = new Vector2(0.5f, 0.5f);
+            rect.sizeDelta = RowIconSize;
+            rect.anchoredPosition = new Vector2(RowIconCentre.x, -RowIconCentre.y);
+
+            Image image = go.GetComponent<Image>();
+            image.raycastTarget = false;
+            image.enabled = false;
+            return image;
+        }
+
+        /// <summary>
+        /// The page's two frame buttons — <c>vis.butOk</c> and <c>vis.butDef</c>. Both start hidden, as
+        /// the Oracle's constructor hides them (<c>PipPageStat.as:63</c>), and
+        /// <see cref="RefreshButtons"/> decides which are shown and what they say.
+        ///
+        /// <para><b>One handler each, and it is the Oracle's <c>transOk</c>/<c>gotoDef</c>.</b> The
+        /// Oracle has a single pair of buttons whose meaning depends on <c>page2</c> — accept a skill
+        /// allocation on 2, open the picker on 3, commit a perk on 6 — so the port routes them the same
+        /// way rather than building three buttons that would each have to be positioned and hidden.</para>
+        /// </summary>
+        private void BuildButtons()
+        {
+            _butOk = CreateFrameButton("butOk", PipInfoFrame.ConfirmButtonX, () => TransOk(), out _butOkLabel);
+            _butDef = CreateFrameButton("butDef", PipInfoFrame.ConfirmButtonX - PipInfoFrame.ButtonWidth - 10f,
+                GotoDef, out _butDefLabel);
+
+            _butOk.gameObject.SetActive(false);
+            _butDef.gameObject.SetActive(false);
+        }
+
+        /// <summary>
+        /// One button of the frame's pair: the confirm art (symbol 508) with the Oracle's own caption
+        /// child over it (<c>vis.butOk.text.text = …</c>, <c>PipPageStat.as:310</c>), because the art is
+        /// a blank plate. Falls back to the sub-category sprite when the composition has no confirm art,
+        /// which is what page 3 does for the same symbol.
+        /// </summary>
+        private RectTransform CreateFrameButton(string name, float x, UnityEngine.Events.UnityAction onClick,
+            out Text label)
+        {
+            var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer),
+                typeof(Image), typeof(Button));
+            var rect = (RectTransform)go.transform;
+            rect.SetParent(_root, false);
+            AnchorTopLeft(rect);
+            rect.sizeDelta = new Vector2(PipInfoFrame.ButtonWidth, PipInfoFrame.ButtonHeight);
+            Place(rect, x, PipInfoFrame.ButtonY);
+
+            Image background = go.GetComponent<Image>();
+            Sprite art = _composition != null ? _composition.infoConfirmButton : null;
+            background.sprite = art != null
+                ? art
+                : _composition != null ? _composition.subCategoryButton : null;
+            background.color = _composition != null ? Color.white : new Color(0f, 0f, 0f, 0.01f);
+
+            var labelGo = new GameObject("text", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+            var labelRect = (RectTransform)labelGo.transform;
+            labelRect.SetParent(rect, false);
+            labelRect.anchorMin = Vector2.zero;
+            labelRect.anchorMax = Vector2.one;
+            labelRect.offsetMin = Vector2.zero;
+            labelRect.offsetMax = Vector2.zero;
+
+            label = labelGo.GetComponent<Text>();
+            label.font = _font;
+            label.fontSize = 14;
+            label.color = PfeUiColors.PageR0;
+            label.alignment = TextAnchor.MiddleCenter;
+            label.raycastTarget = false;
+
+            var button = go.GetComponent<Button>();
+            button.transition = Selectable.Transition.None;
+            button.onClick.AddListener(onClick);
+
+            return rect;
         }
 
         private Image CreateBar(RectTransform row, int index)
@@ -500,6 +660,12 @@ namespace PFE.UI.PipBuck.Pages
 
             _snapshot = _source?.Read() ?? new PipStatSnapshot();
 
+            // The page's pending allocation rides on the snapshot rather than in it: the source knows
+            // nothing about a click that has not been committed, and the row builder needs the number.
+            // See PipStatSnapshot.PendingSkillLevels.
+            _snapshot.PendingSkillLevels = _pendingSkillLevels;
+            _snapshot.PendingSkillSpent = _pendingSkillSpent;
+
             _rows.Clear();
             _rows.AddRange(PipStatList.RowsFor(_snapshot, _subPage, TextTable));
 
@@ -519,6 +685,7 @@ namespace PFE.UI.PipBuck.Pages
             _scrollbar.Refresh(_rows.Count, PipStatList.VisibleRows, _scroll, maxScroll);
             RefreshEmptyText(empty);
             RefreshBottomText();
+            RefreshButtons();
         }
 
         private void RefreshSubTabs()
@@ -589,8 +756,22 @@ namespace PFE.UI.PipBuck.Pages
 
                 PipStatRow entry = _rows[entryIndex];
 
+                // The icon decides where the name sits, so both are written together: a row with an
+                // icon keeps the inventory's icon-then-name pair, and a row without one keeps this
+                // page's own name-at-the-left layout.
+                Sprite icon = IconFor(entry.Id);
+
+                if (_rowIcons[row] != null)
+                {
+                    _rowIcons[row].sprite = icon;
+                    _rowIcons[row].enabled = icon != null;
+                }
+
                 if (_nameCells[row] != null)
                 {
+                    ((RectTransform)_nameCells[row].transform).anchoredPosition =
+                        new Vector2(icon != null ? NameXWithIcon : NameX, 0f);
+
                     _nameCells[row].text = entry.Name;
                     _nameCells[row].color = new Color(PfeUiColors.PageR0.r, PfeUiColors.PageR0.g,
                         PfeUiColors.PageR0.b, entry.Alpha);
@@ -672,6 +853,86 @@ namespace PFE.UI.PipBuck.Pages
             _bottomText.text = PipStatList.BottomText(_snapshot, _subPage, TextTable);
         }
 
+        /// <summary>
+        /// The row's icon, or null when this sub-page has none for it.
+        ///
+        /// <para><b>Two id spaces, one clip.</b> <c>vskill</c> (symbol 383) holds the sixteen skill
+        /// frames and, in the Steam build only, the seventy-nine perk frames after them; the composition
+        /// splits them into two arrays and keeps their frame labels so the index is a lookup rather than
+        /// a number. The Oracle stops that clip at a <b>skill</b> id on hover
+        /// (<c>PipPageStat.as:571</c>) and never at a perk one, which is why the perk list stays
+        /// text-only and only the picker — the port's one surface where seventy-nine names are listed
+        /// without a value to tell them apart — draws them.</para>
+        /// </summary>
+        private Sprite IconFor(string id)
+        {
+            if (_composition == null || string.IsNullOrEmpty(id)) return null;
+
+            if (_subPage == PipStatList.SkillsSubPage)
+            {
+                Sprite[] icons = _composition.skillIcons;
+                int index = PipBuckCompositionDefinition.SkillIconIndexFor(id);
+                return icons != null && index >= 0 && index < icons.Length ? icons[index] : null;
+            }
+
+            if (_subPage == PipStatList.PerkPickSubPage)
+            {
+                Sprite[] icons = _composition.perkIcons;
+                int index = PipBuckCompositionDefinition.PerkIconIndexFor(id);
+                return icons != null && index >= 0 && index < icons.Length ? icons[index] : null;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Shows and captions the frame's two buttons for the current sub-page — the Oracle's own three
+        /// rules: <c>selSkill</c> reveals <c>butOk</c> on Skills (<c>PipPageStat.as:749-753</c>), the
+        /// Perks branch reveals it only while a perk point is unspent and captions it <c>choose</c>
+        /// (<c>:346-350</c>), and the picker shows both with <c>accept</c>/<c>cancel</c>
+        /// (<c>:446-448</c>). Every other sub-page hides them, which is what the constructor does
+        /// (<c>:63</c>) and what <c>setSubPages</c> re-asserts on each entry.
+        /// </summary>
+        private void RefreshButtons()
+        {
+            if (_butOk == null || _butDef == null) return;
+
+            bool showOk = false;
+            bool showDef = false;
+            string okCaption = string.Empty;
+            string defCaption = string.Empty;
+
+            switch (_subPage)
+            {
+                case PipStatList.SkillsSubPage:
+                    // Nothing allocated means nothing to accept, and the Oracle's button only appears
+                    // inside `selSkill` — i.e. after a point has been placed.
+                    showOk = _pendingSkillSpent > 0;
+                    okCaption = PipStatList.AcceptCaption(TextTable);
+                    break;
+
+                case PipStatList.PerksSubPage:
+                    showOk = _snapshot != null && _snapshot.PerkPoints > 0;
+                    okCaption = PipStatList.ChooseCaption(TextTable);
+                    break;
+
+                case PipStatList.PerkPickSubPage:
+                    // Unconditional, as the Oracle is: the accept refuses a missing selection by
+                    // closing the picker rather than by being disabled (:1016-1018).
+                    showOk = true;
+                    showDef = true;
+                    okCaption = PipStatList.AcceptCaption(TextTable);
+                    defCaption = PipStatList.CancelCaption(TextTable);
+                    break;
+            }
+
+            if (_butOkLabel != null) _butOkLabel.text = okCaption;
+            if (_butDefLabel != null) _butDefLabel.text = defCaption;
+
+            if (_butOk.gameObject.activeSelf != showOk) _butOk.gameObject.SetActive(showOk);
+            if (_butDef.gameObject.activeSelf != showDef) _butDef.gameObject.SetActive(showDef);
+        }
+
         // ── Interaction ───────────────────────────────────────────────────────
 
         /// <summary>
@@ -686,6 +947,7 @@ namespace PFE.UI.PipBuck.Pages
             _scroll = 0;
             _hoveredId = string.Empty;
             _selectedPerk = string.Empty;
+            ClearPendingAllocation();
             Rebuild();
         }
 
@@ -700,6 +962,7 @@ namespace PFE.UI.PipBuck.Pages
             _scroll = 0;
             _hoveredId = string.Empty;
             _selectedPerk = string.Empty;
+            ClearPendingAllocation();
             Rebuild();
         }
 
@@ -718,14 +981,25 @@ namespace PFE.UI.PipBuck.Pages
         }
 
         /// <summary>The port of the row's click handler, <c>itemClick</c> (<c>PipPageStat.as:863-959</c>).</summary>
-        internal void OnRowClicked(int rowIndex)
+        /// <param name="rowIndex">Which row clip was hit.</param>
+        /// <param name="secondary">
+        /// True for the right button. The Oracle's <c>itemRightClick</c> (<c>:961-975</c>) takes a skill
+        /// point back, which is the same operation as its ctrl-click arm (<c>:877</c>); a uGUI
+        /// <c>PointerEventData</c> carries no modifier keys, so the right button is the port's only
+        /// available way to say "take it back" and the ctrl arm is left to the Oracle.
+        /// </param>
+        internal void OnRowClicked(int rowIndex, bool secondary)
         {
             PipStatRow? row = RowAt(rowIndex);
             if (row == null) return;
 
-            // The picker's click is page state, so the page handles it before consulting any command
-            // hook. PipPageStat.as:886-894 sets `selectedPerk` and reveals the accept button; nothing
-            // else on the page can be done without a command the port does not have.
+            // The Skills page's click is page state, so the page handles it before consulting any
+            // command hook: `selSkill`/`unselSkill` move the page's own copy of the level and nothing
+            // reaches Pers until the accept button (:744-768).
+            if (_subPage == PipStatList.SkillsSubPage && ToggleSkill(row.Value.Id, secondary)) return;
+
+            // The picker's click is page state too: PipPageStat.as:886-894 sets `selectedPerk` and
+            // reveals the accept button.
             if (_subPage == PipStatList.PerkPickSubPage && SelectPerk(row.Value)) return;
 
             if (RowActivated != null && RowActivated(row.Value)) return;
@@ -753,6 +1027,186 @@ namespace PFE.UI.PipBuck.Pages
                       "has no RPG command for it. Set RowActivated to supply one.");
         }
 
+        // ── The Skills page's pending allocation (PipPageStat.as:744-768) ─────
+
+        /// <summary>
+        /// <c>selSkill</c> / <c>unselSkill</c> — move one point into or out of the page's copy of a
+        /// skill level. Nothing is written to the player here; <see cref="CommitSkillSpend"/> is.
+        /// </summary>
+        /// <returns>Always true when the row is a skill: the click was the page's, whether or not it
+        /// changed the allocation, so the caller must not fall through to the "no command" report.</returns>
+        private bool ToggleSkill(string skillId, bool unspend)
+        {
+            if (_snapshot == null) return false;
+            if (!TryFindSkill(skillId, out PipStatSkill skill)) return false;
+
+            int level = _pendingSkillLevels.TryGetValue(skillId, out int pending) ? pending : skill.Level;
+
+            if (unspend)
+            {
+                // :761-768 — `if(this.skills[id].lvl > this.skills[id].minlvl) { --lvl; ++skillPoint; }`.
+                // The floor is the level the sub-page opened on, which is `skill.Level` here: the
+                // Oracle's `minlvl` is that same stored value, snapshotted when the list was built.
+                if (level <= skill.Level) return true;
+
+                if (level - 1 == skill.Level) _pendingSkillLevels.Remove(skillId);
+                else _pendingSkillLevels[skillId] = level - 1;
+
+                _pendingSkillSpent--;
+                if (_pendingSkillSpent < 0) _pendingSkillSpent = 0;
+
+                SoundRequested?.Invoke(1);
+                Rebuild();
+                return true;
+            }
+
+            // :746 — `if(pers.skillIsPost(id) && lvl < Pers.maxPostSkLvl || lvl < this.maxSkLvl)`. The
+            // post arm is the wider one, so it dominates: a post skill runs to 100 and a regular one
+            // to 20. At the ceiling the Oracle does nothing at all — no sound, no message.
+            int cap = skill.IsPost ? PipStatList.MaxPostSkillLevel : PipStatList.MaxSkillLevel;
+            if (level >= cap) return true;
+
+            // :748-757 — no point left is the one refusal the Oracle announces (`noSkillPoint`).
+            if (_pendingSkillSpent >= _snapshot.SkillPoints)
+            {
+                Debug.Log("[PipPageStatView] No skill point left to spend — the Oracle shows " +
+                          "`noSkillPoint` here (PipPageStat.as:755). The pending allocation already " +
+                          $"claims all {_snapshot.SkillPoints}.");
+                return true;
+            }
+
+            _pendingSkillLevels[skillId] = level + 1;
+            _pendingSkillSpent++;
+
+            SoundRequested?.Invoke(1);
+            Rebuild();
+            return true;
+        }
+
+        /// <summary>The skill behind an id, from the snapshot the current rows were built from.</summary>
+        private bool TryFindSkill(string skillId, out PipStatSkill skill)
+        {
+            IReadOnlyList<PipStatSkill> skills = _snapshot != null ? _snapshot.Skills : null;
+            if (skills != null)
+            {
+                for (int i = 0; i < skills.Count; i++)
+                {
+                    if (string.Equals(skills[i].Id, skillId, StringComparison.Ordinal))
+                    {
+                        skill = skills[i];
+                        return true;
+                    }
+                }
+            }
+
+            skill = default;
+            return false;
+        }
+
+        /// <summary>
+        /// Drops the pending allocation without writing anything — the Oracle's implicit rebuild of
+        /// <c>this.skills</c> on every entry to the sub-page.
+        /// </summary>
+        private void ClearPendingAllocation()
+        {
+            if (_pendingSkillLevels.Count > 0) _pendingSkillLevels.Clear();
+            _pendingSkillSpent = 0;
+        }
+
+        /// <summary>
+        /// The Skills page's accept — <c>PipPageStat.as:989-1001</c>, the <c>page2 == 2</c> arm of
+        /// <c>transOk</c>. Commits every pending delta in one batch, because the Oracle tests the
+        /// <i>sum</i> against <c>pers.skillPoint</c> before it writes any of them.
+        /// </summary>
+        public bool CommitSkillSpend()
+        {
+            if (_snapshot == null || _pendingSkillSpent <= 0)
+            {
+                Debug.Log("[PipPageStatView] Accept with nothing allocated — the Oracle only reveals " +
+                          "the button after a point is placed (PipPageStat.as:749-753).");
+                return false;
+            }
+
+            var spends = new List<PipSkillSpend>(_pendingSkillLevels.Count);
+            foreach (KeyValuePair<string, int> pair in _pendingSkillLevels)
+            {
+                if (!TryFindSkill(pair.Key, out PipStatSkill skill)) continue;
+
+                int delta = pair.Value - skill.Level;
+                if (delta > 0) spends.Add(new PipSkillSpend(pair.Key, delta));
+            }
+
+            bool committed = _source != null && _source.TrySpendSkillPoints(spends);
+
+            // `setStatus()` runs either way (:1002): a refused batch still repaints, and the pending
+            // copy is rebuilt from `pers` — which, on a refusal, is the unchanged level.
+            ClearPendingAllocation();
+            Rebuild();
+
+            if (committed)
+            {
+                SkillsCommitted?.Invoke();
+                Debug.Log($"[PipPageStatView] Committed {spends.Count} skill allocation(s) " +
+                          "(PipPageStat.as:995-1001).");
+            }
+            else
+            {
+                Debug.LogWarning("[PipPageStatView] The skill allocation was refused — it costs more " +
+                                 "than the balance, or no skill moved. Nothing was spent.");
+            }
+
+            return committed;
+        }
+
+        /// <summary>
+        /// The frame's accept button — AS3 <c>transOk</c> (<c>PipPageStat.as:981-1024</c>), whose body is
+        /// a three-way switch on <c>page2</c>. The port keeps the switch rather than giving each
+        /// sub-page its own button, because that is the shape the Oracle's single <c>butOk</c> has.
+        /// </summary>
+        public bool TransOk()
+        {
+            switch (_subPage)
+            {
+                case PipStatList.SkillsSubPage:
+                    // :999-1001 — commit, `setAll()`, sound 3, save.
+                    bool committed = CommitSkillSpend();
+                    SoundRequested?.Invoke(3);
+                    return committed;
+
+                case PipStatList.PerksSubPage:
+                    // :1007-1012 — enter the picker, sound 2, clear the selection.
+                    OpenPerkPicker();
+                    SoundRequested?.Invoke(2);
+                    return true;
+
+                case PipStatList.PerkPickSubPage:
+                    // :1013-1022 — commit the perk (or refuse it), leave the picker, sound 3, refresh
+                    // the status panel and save. CommitSelectedPerk already raises PerkCommitted, which
+                    // is where the device hangs the last two.
+                    bool spent = CommitSelectedPerk();
+                    SoundRequested?.Invoke(3);
+                    return spent;
+
+                default:
+                    // The Oracle's `transOk` has no arm for Main, Effects or Health; the button is
+                    // hidden there, so this is unreachable rather than a refusal.
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// The frame's cancel button — AS3 <c>gotoDef</c> (<c>PipPageStat.as:1027-1035</c>), which does
+        /// one thing: leave the picker. It is not a general "back", and on any other sub-page the button
+        /// is hidden.
+        /// </summary>
+        public void GotoDef()
+        {
+            if (_subPage != PipStatList.PerkPickSubPage) return;
+
+            ClosePerkPicker();
+            SoundRequested?.Invoke(2);
+        }
+
         /// <summary>
         /// The picker's row click — <c>PipPageStat.as:886-894</c>: <c>if(alpha &gt;= 1)</c> then
         /// <c>selectedPerk = id</c> and the accept button appears.
@@ -764,10 +1218,10 @@ namespace PFE.UI.PipBuck.Pages
         /// copy of a rule the model already applied.</para>
         ///
         /// <para><b>Where the commit happens.</b> The Oracle applies the pick through its accept button
-        /// (<c>butOk</c> → <c>transOk</c>, <c>:1007-1012</c>), which the port has not built because the
-        /// frame art for it is not imported. <see cref="CommitSelectedPerk"/> implements that branch and
-        /// is exposed for the device to claim; until then, a second click on the row already picked
-        /// commits it, so a pick can be made and applied rather than only made.</para>
+        /// (<c>butOk</c> → <c>transOk</c>, <c>:1013-1022</c>), which is <see cref="TransOk"/>; the pick
+        /// itself only reveals that button and sets <c>selectedPerk</c>. A second click on the same row
+        /// does <i>not</i> commit — the Oracle would simply set the same id again — so the port does not
+        /// either, now that the button exists.</para>
         ///
         /// <para>Always returns true: the click has been handled, whether or not it changed anything,
         /// so the caller must not fall through to the "no command" report.</para>
@@ -777,21 +1231,18 @@ namespace PFE.UI.PipBuck.Pages
             // :887 — a dimmed row cannot be picked. Silent, exactly as the Oracle is.
             if (row.Alpha < 1f) return true;
 
-            // A second click on the row already picked is the port's accept. The Oracle's accept is the
-            // frame's `butOk` — see CommitSelectedPerk — and without some way to reach it the pick would
-            // reach the bottom strip and stop there.
-            if (_selectedPerk == row.Id)
-            {
-                CommitSelectedPerk();
-                return true;
-            }
-
             _selectedPerk = row.Id;
-            RefreshBottomText();
 
-            Debug.Log($"[PipPageStatView] Perk '{row.Id}' picked (PipPageStat.as:886-894). Click it again " +
-                      "to spend the point — the Oracle's accept is the frame's `butOk`, which the port " +
-                      "has not built (see CommitSelectedPerk).");
+            // :889-891 — `vis.butOk.visible = true` and the bottom strip switches from the instruction
+            // to the perk's name. The button's own visibility is derived in RefreshButtons, so the two
+            // cannot disagree about whether the page is in a committable state.
+            RefreshBottomText();
+            RefreshButtons();
+
+            SoundRequested?.Invoke(1);
+
+            Debug.Log($"[PipPageStatView] Perk '{row.Id}' picked (PipPageStat.as:886-894). " +
+                      "The accept button commits it.");
 
             return true;
         }
@@ -812,9 +1263,9 @@ namespace PFE.UI.PipBuck.Pages
         /// hand the player every perk in the game.</para>
         ///
         /// <para><b>Why it is a method and not a button handler.</b> The Oracle's accept is the frame's
-        /// <c>butOk</c>, which the port has not built. Exposing the commit on its own means the device
-        /// can claim it the same way it claims <see cref="SubPageClicked"/>, and the debug overlay can
-        /// call it directly today.</para>
+        /// <c>butOk</c>; the port builds it (<see cref="BuildButtons"/>) and routes it through
+        /// <see cref="TransOk"/>, which is the Oracle's own handler name. Exposing the commit on its own
+        /// as well means the device — or a debug overlay — can apply a pick without a pointer.</para>
         /// </remarks>
         public bool CommitSelectedPerk()
         {
@@ -921,7 +1372,11 @@ namespace PFE.UI.PipBuck.Pages
 
             public void OnPointerEnter(PointerEventData eventData) => Page?.OnRowHover(RowIndex);
 
-            public void OnPointerClick(PointerEventData eventData) => Page?.OnRowClicked(RowIndex);
+            // uGUI raises this for both buttons and puts which one in `eventData.button`; the page
+            // needs the distinction because the Oracle's right-click is `unselSkill` (:961-975).
+            public void OnPointerClick(PointerEventData eventData) =>
+                Page?.OnRowClicked(RowIndex,
+                    eventData.button == PointerEventData.InputButton.Right);
         }
 
         private sealed class ScrollRelay : MonoBehaviour, IScrollHandler
