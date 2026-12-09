@@ -75,6 +75,18 @@ namespace PFE.Systems.Security
 
             // `t_alarmsp = floor(param1 * random() * 0.25 + 0.25)` — so the first reinforcement lands
             // somewhere in the first quarter of the alarm, never later.
+            //
+            // ── The 1 % hole is the ORACLE'S, and it is deliberately not closed ─────────────────────
+            //
+            // With 300 ticks the expression is `floor(75 * random() + 0.25)`, which is 0 whenever
+            // `random() < 1/300`. `Location.step` only decrements `t_alarmsp` `if(t_alarmsp > 0)`
+            // (`:3435-3441`), so a 0 means that alarm never spawns a reinforcement at all — it still
+            // locks the exits and still pulses `budilo`, it just calls for nobody. An audit read that as
+            // a port defect and it is not one: the arithmetic above is character-for-character AS3's.
+            //
+            // `Mathf.Max(1, …)` would "fix" it and would also be the only place in the port where the
+            // alarm's delay distribution differs from the game's. Left alone, and named here so the next
+            // reader does not re-file it.
             float r = roll != null ? roll() : Random.value;
             SpawnTicksLeft = Mathf.FloorToInt(ticks * r * 0.25f + 0.25f);
 

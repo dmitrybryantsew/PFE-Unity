@@ -621,16 +621,18 @@ namespace PFE.Editor.Importers
         /// four units — exactly the kind of decision that needs a test. Same split, and the same reason,
         /// as <see cref="UnitVulnerabilityParser"/>.</para>
         ///
-        /// <para><b>Four of the node's twenty-two attributes are read.</b> <c>res</c>,
+        /// <para><b>Fourteen of the node's twenty-two attributes are read.</b> <c>res</c>,
         /// <c>walker</c>, <c>sniper</c> and <c>stay</c> each have a ported reader, so leaving them
         /// unimported was a live divergence rather than a dormant one — <c>zebra3</c> alone authors
-        /// <c>walker='1' sniper='1' stay='1'</c> and the port dropped all three. The remaining eighteen
-        /// (<c>ss</c> 9, <c>och</c> 11, <c>skill</c> 7, <c>stalk</c> 6, <c>dist</c> 6, <c>grenader</c> 4,
-        /// <c>attr</c> 4, <c>attch</c> 4, <c>tip</c> 3, <c>enclweap</c> 3, <c>chootch</c> 3, <c>robot</c>,
-        /// <c>plate</c>, <c>one</c>, <c>gryz</c>, <c>gren</c>, <c>glow</c>, <c>drop</c>, <c>bulb</c>) are
-        /// still unwritten: closing the node is its own workstream, and giving an attribute a writer
-        /// before anything reads it is the trap <see cref="UnitDefinition.canResurrect"/> was already
-        /// in. <c>stalk</c> and <c>dist</c> are the two that look closest to ready and are not —
+        /// <c>walker='1' sniper='1' stay='1'</c> and the port dropped all three. <c>tip</c>,
+        /// <c>grenader</c>, <c>ss</c>, <c>glow</c>, <c>och</c>, <c>dist</c> and <c>stalk</c> followed
+        /// with their readers; <c>one</c>, <c>plate</c> and <c>skill</c> are read for the four
+        /// <c>UnitTrigger</c> rows only, which is where the oracle reads them too. The remaining eight
+        /// (<c>attr</c> 4, <c>attch</c> 4, <c>enclweap</c> 3, <c>chootch</c> 3, <c>robot</c>,
+        /// <c>gryz</c>, <c>gren</c>, <c>drop</c>, <c>bulb</c>) are still unwritten: closing the node is
+        /// its own workstream, and giving an attribute a writer before anything reads it is the trap
+        /// <see cref="UnitDefinition.canResurrect"/> was already in. <c>stalk</c> and <c>dist</c> are
+        /// the two that look closest to ready and are not —
         /// <see cref="UnitDefinition.stalkDistance"/> exists but is read by nothing, and
         /// <c>dist</c> would collide with the <c>&lt;vis observ&gt;</c> path that already writes
         /// <see cref="UnitDefinition.detectionDistance"/>.</para>
@@ -691,6 +693,39 @@ namespace PFE.Editor.Importers
             // own declaration default of 1, which is what `if(node0.un.@tip.length())` does.
             int? damagerTip = UnitExtrasParser.ParseDamagerTip(content);
             if (damagerTip.HasValue) SetPrivateField(unit, "damagerTip", damagerTip.Value);
+
+            // ── UnitTrigger's four (2026-12-09) ────────────────────────────────────────────────────
+            //
+            // Three of the four are `<un>` attributes on the four `trig*` rows and all three are read
+            // by the trigger's ported logic: `res` names the companion gun, `one` is the single-use
+            // latch, `plate` selects the light-trap class. Before this the trigger had none of them, so
+            // every trigger was the same repeatable, companion-less plate.
+            //
+            // Written only when the row authors the attribute, so "absent" keeps AS3's own declared
+            // default — which for `res` is `null` (no companion).
+            //
+            // `<un skill>` is deliberately NOT imported: it is AS3's `needSkill`, the name the disarm
+            // interaction shows, and the port has no `disarm` verb to show it from. The port's
+            // `SecurityRules.SkillFor` picks the skill from the lock tip instead. Importing a fourth
+            // field no code reads would be a write with no reader.
+            string triggerRes = UnitExtrasParser.ParseTriggerRes(content, unit.id);
+            if (triggerRes != null) SetPrivateField(unit, "triggerRes", triggerRes);
+
+            if (UnitExtrasParser.ParseTriggerOne(content, unit.id))
+            {
+                SetPrivateField(unit, "triggerOne", true);
+            }
+
+            if (UnitExtrasParser.ParseTriggerPlate(content, unit.id))
+            {
+                SetPrivateField(unit, "triggerPlate", true);
+            }
+
+            // AS3 `Unit.as:1353` — `this.activateTrap = node.@acttrap`, a `<param>` read and the only
+            // one in this method. 48 rows author it (18 at 0, 30 at 1); absent keeps the oracle's own
+            // declaration default of 2 (Unit.as:430).
+            int? activateTrap = UnitExtrasParser.ParseActivateTrap(content);
+            if (activateTrap.HasValue) SetPrivateField(unit, "activateTrap", activateTrap.Value);
 
             // ── The zombie super (2026-10-19) ───────────────────────────────────────────────────────
             //
@@ -908,6 +943,30 @@ namespace PFE.Editor.Importers
             {
                 int damage = int.Parse(dmgMatch.Groups[1].Value);
                 SetPrivateField(unit, "damage", damage);
+            }
+
+            // Parse tipdam — the CONTACT attack's damage type, on the same `<comb>` node as `damage`.
+            //
+            // AS3 `if(node.@tipdam.length()) this.tipDamage = node.@tipdam` (`Unit.as:1147-1150`) and
+            // `udarUnit` passes it as the second argument of `damage()`
+            // (`Unit.as:4166` — `this.damage(param1.dam * _loc3_ * param2, param1.tipDamage)`). The
+            // declared default is 2 (D_PHIS, `Unit.as:186`), which is why this writes only when the row
+            // authors the attribute: a silent row keeps the PhysicalMelee default.
+            //
+            // This was the last unmapped `<comb>` field. `UnitController.cs:5910` recorded it as the
+            // line that "has to learn it" if a unit gained one; 52 rows author it, and the slime family
+            // is the one that matters in play — `slime` is `tipdam='10'` (D_ACID), `cryoslime` is 11
+            // (D_CRIO) and `pinkslime` is 19 (D_PINK), so a slime's touch was being resolved as a
+            // physical melee hit against the wrong vulnerability row.
+            //
+            // `\b` matters: `tipdam='` is not a substring of anything else on `<comb>`, but `damage='`
+            // above IS a suffix of `tipdamage='`, so keeping the anchor on both is what stops the two
+            // patterns from reading each other's values if a row ever authors a longer name.
+            var tipdamMatch = Regex.Match(attrs, @"\btipdam='(\d+)'");
+            if (tipdamMatch.Success)
+            {
+                int tipdam = int.Parse(tipdamMatch.Groups[1].Value);
+                SetPrivateField(unit, "damageType", (DamageType)tipdam);
             }
 
             // Parse skill
@@ -1212,6 +1271,12 @@ namespace PFE.Editor.Importers
             ApplySndAttribute(unit, "musicTrack", own, family, "music");
             ApplySndAttribute(unit, "deathSoundId", own, family, "die");
             ApplySndAttribute(unit, "soundRun", own, family, "run");
+
+            // `UnitTrigger.getXmlParam`'s own `<snd act>` read (`UnitTrigger.as:133-139`). The oracle's
+            // base unit `<snd>` block reads music/die/run only, so `act` has exactly one reader — the
+            // trigger — and three of the four trigger rows author it (cans/button/mine_bip; the
+            // tripwire authors none, deliberately).
+            ApplySndAttribute(unit, "triggerSoundAct", own, family, "act");
         }
 
         /// <summary>

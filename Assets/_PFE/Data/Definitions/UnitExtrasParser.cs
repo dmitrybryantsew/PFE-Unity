@@ -313,6 +313,104 @@ namespace PFE.Data.Definitions
         }
 
         /// <summary>
+        /// <summary>
+        /// The unit's <c>&lt;param acttrap='…'&gt;</c> — AS3 <c>Unit.activateTrap</c>
+        /// (<c>Unit.as:430</c> declares <c>2</c>; <c>:1353</c> reads <c>node.@acttrap</c>).
+        ///
+        /// <para><b>Three values, and the middle one is a real rule.</b> <c>0</c> never trips a trap,
+        /// <c>1</c> trips only the heavy kinds, <c>2</c> trips everything — see
+        /// <see cref="UnitDefinition.activateTrap"/>. 48 rows author it: 18 at <c>0</c> (the five
+        /// invulnerable NPCs and the four <c>trig*</c> traps) and 30 at <c>1</c>.</para>
+        ///
+        /// <para><b>Lives on <c>&lt;param&gt;</c>, not <c>&lt;un&gt;</c></b> — the same node as
+        /// <c>blood</c>/<c>trup</c>/<c>hero</c>, and the same node as <c>sats</c> in
+        /// <see cref="ParseSatsTargetable"/>. Reading it off <c>&lt;un&gt;</c> would find nothing on any
+        /// row and leave every unit at the default.</para>
+        /// </summary>
+        public static int? ParseActivateTrap(string unitContent)
+            => ReadInt(ParamAttributes(unitContent), "acttrap");
+
+        /// <summary>
+        /// The unit's <c>&lt;un res='…'&gt;</c> — AS3 <c>UnitTrigger.res</c>
+        /// (<c>UnitTrigger.as:117-119</c>), the id of the <c>UnitDamager</c> the trigger builds for
+        /// itself at <c>putLoc</c>.
+        ///
+        /// <para><b>Guarded to the four trigger rows, because <c>res</c> has two owners.</b> This is the
+        /// same hazard <see cref="ParseCanResurrect"/> documents: <c>UnitZombie</c> reads the attribute's
+        /// <i>presence</i> as "is a resurrecting unit", <c>UnitTrigger</c> reads its <i>value</i> as a
+        /// unit id. Four rows author it, all of them triggers — <c>trigcans</c> <c>'noise'</c>,
+        /// <c>trigridge</c> <c>'damgren'</c>, <c>trigplate</c> <c>'damshot'</c>, <c>triglaser</c>
+        /// <c>'hturret2'</c> (<c>AllData.as:1893, 1901, 1909, 1919</c>).</para>
+        ///
+        /// <para><b>The value is the dispatch, so it is kept verbatim</b> — unlike the zombie's presence
+        /// read. An empty value is authored on purpose by the procedural rooms
+        /// (<c>RRContentPlan</c> writes <c>res=""</c> when it has paired the trigger with a gun by
+        /// <c>allid</c> instead), and <c>UnitTrigger.setDamager</c> returns early on it.</para>
+        /// </summary>
+        public static string ParseTriggerRes(string unitContent, string unitId)
+        {
+            if (!IsTriggerId(unitId)) return null;
+
+            return ReadString(UnAttributes(unitContent), "res");
+        }
+
+        /// <summary>
+        /// True when the unit's <c>&lt;un&gt;</c> element declares <c>one='1'</c> — AS3
+        /// <c>UnitTrigger.one</c> (<c>UnitTrigger.as:34</c>, set at <c>:125-128</c>), the single-use
+        /// latch.
+        ///
+        /// <para><b>Exactly one row authors it</b> — <c>trigridge</c>, the tripwire
+        /// (<c>AllData.as:1899</c>). That is the mechanic that separates a tripwire from a laser: the
+        /// wire snaps and stays snapped, the laser fires again as soon as you step out of the beam.</para>
+        ///
+        /// <para>Presence, not value: AS3 only ever tests <c>this.one</c>.</para>
+        /// </summary>
+        public static bool ParseTriggerOne(string unitContent, string unitId)
+            => IsTriggerId(unitId) && Declares(UnAttributes(unitContent), "one");
+
+        /// <summary>
+        /// True when the unit's <c>&lt;un&gt;</c> element declares <c>plate='1'</c> — AS3
+        /// <c>UnitTrigger.trapL = 1</c> (<c>UnitTrigger.as:129-132</c>).
+        ///
+        /// <para><b>Exactly one row authors it</b> — <c>trigplate</c> (<c>AllData.as:1907</c>) — and it
+        /// is what makes the plate ignore light units and <c>activateTrap='1'</c> units
+        /// (<c>:487</c>). See <see cref="UnitDefinition.activateTrap"/>.</para>
+        /// </summary>
+        public static bool ParseTriggerPlate(string unitContent, string unitId)
+            => IsTriggerId(unitId) && Declares(UnAttributes(unitContent), "plate");
+
+        /// <summary>
+        /// True when <paramref name="unitId"/> is one of the four <c>UnitTrigger</c> rows — the
+        /// ownership guard for the three <c>&lt;un&gt;</c> reads above.
+        /// </summary>
+        /// <remarks>
+        /// The ids are the <c>cid</c> values on the four <c>&lt;obj cl='UnitTrigger'&gt;</c> rows
+        /// (<c>AllData.as:4991-4994</c>) — <c>trcans</c>/<c>trridge</c>/<c>trplate</c>/<c>trlaser</c> are
+        /// the object ids the rooms place, and <c>trigcans</c>/<c>trigridge</c>/<c>trigplate</c>/
+        /// <c>triglaser</c> the unit rows they resolve to. Both are accepted because a room may name
+        /// either.
+        /// </remarks>
+        public static bool IsTriggerId(string unitId)
+        {
+            if (string.IsNullOrEmpty(unitId)) return false;
+
+            switch (unitId)
+            {
+                case "trigcans":
+                case "trigridge":
+                case "trigplate":
+                case "triglaser":
+                case "trcans":
+                case "trridge":
+                case "trplate":
+                case "trlaser":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
         /// The integer value of <paramref name="name"/> on the <c>&lt;un&gt;</c> attribute run, or
         /// <c>null</c> when the attribute is absent.
         /// </summary>
@@ -333,6 +431,46 @@ namespace PFE.Data.Definitions
             if (!match.Success) return null;
 
             return int.TryParse(match.Groups[1].Value, out int value) ? value : (int?)null;
+        }
+
+        /// <summary>
+        /// The string value of <paramref name="name"/> on the <c>&lt;un&gt;</c> attribute run, or
+        /// <c>null</c> when the attribute is absent.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>An empty value returns an empty string, not <c>null</c>.</b> That distinction is
+        /// load-bearing for <c>res</c>: <c>RRContentPlan</c> authors <c>res=""</c> on purpose to say
+        /// "this trigger has no companion gun", and <c>UnitTrigger.setDamager</c> branches on it
+        /// (<c>:173</c>). Folding it into <c>null</c> would work by accident today and stop working the
+        /// moment a caller tests for "absent".</para>
+        /// <para>The same leading anchor as <see cref="ReadInt"/>, for the same reason.</para>
+        /// </remarks>
+        private static string ReadString(string unAttributes, string name)
+        {
+            if (unAttributes == null) return null;
+
+            Match match = Regex.Match(
+                unAttributes, @"(?:^|\s)" + Regex.Escape(name) + "='([^']*)'");
+            if (!match.Success) return null;
+
+            return match.Groups[1].Value;
+        }
+
+        /// <summary>
+        /// The attribute text of this unit's <c>&lt;param&gt;</c> element, or <c>null</c> when it has
+        /// none.
+        /// </summary>
+        /// <remarks>
+        /// <c>&lt;param\s</c> rather than <c>&lt;param\b</c>: every one of the 148 rows that has a
+        /// <c>&lt;param&gt;</c> node writes at least one attribute, so the looser anchor buys nothing
+        /// here and the stricter one cannot be fooled by a hypothetical <c>&lt;params&gt;</c>.
+        /// </remarks>
+        private static string ParamAttributes(string unitContent)
+        {
+            if (string.IsNullOrEmpty(unitContent)) return null;
+
+            Match paramMatch = Regex.Match(unitContent, @"<param\s+([^>]*)/>");
+            return paramMatch.Success ? paramMatch.Groups[1].Value : null;
         }
 
         /// <summary>

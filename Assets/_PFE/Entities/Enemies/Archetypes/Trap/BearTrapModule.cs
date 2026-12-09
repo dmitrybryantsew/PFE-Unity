@@ -1,36 +1,155 @@
+using System.Collections.Generic;
 using PFE.Data.Definitions;
 using PFE.Entities.Enemies;
+using PFE.Entities.Units;
 using PFE.Systems.Combat;
+using PFE.Systems.Map;
 using PFE.Systems.Weapons;
+using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
 {
     /// <summary>
-    /// The bear-trap family — a port of AS3 <c>UnitTrap</c>, extracted from the fused
-    /// <see cref="TrapBrain"/> switch (thread K). Behavior is byte-identical to the fused
-    /// <c>TickBearTrap</c> it replaced: one shot, sprung by proximity, and the latch lives on the
-    /// host because the trigger family shares it.
+    /// The bear-trap family — a port of AS3 <c>UnitTrap</c> (<c>fe/unit/UnitTrap.as</c>), extracted from
+    /// the fused <see cref="TrapBrain"/> switch (thread K).
+    ///
+    /// <para><b>What it used to do, and why that was wrong.</b> The old body asked the perception
+    /// blackboard for a target within 30 pixels and dealt a fabricated 35 points of contact damage:</para>
+    /// <code>
+    /// if (blackboard.TargetUnit != null &amp;&amp; blackboard.TargetDistance &lt;= 30f)
+    /// {
+    ///     Host.Armed = false;
+    ///     Host.ReportDamage(PendingDamage.Direct(DamageContext.Contact(35f, …)));
+    /// }
+    /// </code>
+    /// <para>The oracle does none of that. It sweeps <b>every</b> unit in the room, asks whether that
+    /// unit's <b>body box overlaps the trap's</b> (<c>attKorp</c>, <c>Unit.as:3267-3278</c>), and lets the
+    /// <i>victim's</i> <c>udarUnit</c> decide the damage — the trap itself deals none. The 35 is
+    /// <c>damage(35, D_INSIDE)</c> against the <b>trap</b>, not the victim. So the port's version hit the
+    /// wrong unit for the wrong amount at the wrong range, and never sprang for a raider walking over
+    /// it.</para>
     /// </summary>
     public sealed class BearTrapModule : TrapKindModuleBase
     {
+        /// <summary>AS3 <c>UnitTrap.aiN % 5</c> (<c>UnitTrap.as:106</c>) — the sweep runs on one tick
+        /// in five, the same cadence the trigger family uses.</summary>
+        public const int ScanIntervalTicks = 5;
+
+        /// <summary><c>damage(35, D_INSIDE)</c> (<c>UnitTrap.as:126</c>) — the trap hurting <b>itself</b>
+        /// as the jaws close. With <c>mtrap</c>'s 30 HP this leaves it alive but sprung; it is what makes
+        /// a sprung trap a wreck rather than a fresh one.
+        ///
+        /// <para><b><c>D_INSIDE</c> is <c>DamageType.Internal</c>, not melee.</b> It is AS3's
+        /// "internal" type (<c>Unit.as</c>'s <c>D_INSIDE</c>), which bypasses armour — a trap's own
+        /// mechanism closing on itself has nothing to do with its plating.</para>
+        /// </summary>
+        public const float SelfDamage = 35f;
+
+        /// <summary><c>sound("trap_a")</c> — <c>UnitTrap.klac</c> (<c>:91-99</c>).</summary>
+        public const string SpringSound = "trap_a";
+
+        private int _scanCounter;
+
         public BearTrapModule(ITrapModuleHost host) : base(host) { }
 
         public override TrapKind Kind => TrapKind.BearTrap;
 
+        /// <summary>
+        /// <c>UnitTrap.control</c> (<c>:101-134</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Two independent gates, and the port had neither.</b> <c>aiState == 1</c> is "armed" —
+        /// the host's latch, shared with the trigger family because <c>UnitTrigger</c> owns the same
+        /// field. <c>!levit</c> is "not levitating", which for a floor trap is always true in the port
+        /// (nothing levitates an emplacement).</para>
+        ///
+        /// <para><b><c>activateTrap &lt;= 1</c> is a stricter filter than the trigger's.</b> A bear trap
+        /// rejects <c>1</c> as well as <c>0</c> — 30 rows carry <c>acttrap='1'</c> and none of them can
+        /// set off a bear trap, only a tripwire or a laser. That is why a bear trap is a weapon against
+        /// the player and the raiders' own grunts, and not against NPCs.</para>
+        ///
+        /// <para><b><c>fraction == 0</c> is rejected separately from same-faction.</b> A neutral unit is
+        /// not on the trap's side, but AS3 names it explicitly (<c>:114</c>) — so a wandering neutral
+        /// animal never springs a bear trap even though it is not the owner.</para>
+        /// </remarks>
         public override void Tick(int tickIndex)
         {
             if (!Host.Armed) return;
 
-            // UnitTrap.as: proximity overlap -> damage(35, D_INSIDE) once
-            EnemyBlackboard blackboard = Host.Blackboard;
-            if (blackboard.TargetUnit != null && blackboard.TargetDistance <= 30f)
+            _scanCounter++;
+            if (_scanCounter % ScanIntervalTicks != 0) return;
+
+            UnitController self = Host.Controller;
+            if (self == null || !self.IsAlive) return;
+
+            UnitViewRegistry registry = self.ViewRegistry;
+            IReadOnlyList<UnitController> live = registry != null ? registry.Live : null;
+            if (live == null) return;
+
+            Rect trapBox = self.RoomLocalBoundsPixels();
+
+            for (int i = 0; i < live.Count; i++)
             {
-                Host.Armed = false; // Sprung
-                Host.ReportDamage(PendingDamage.Direct(
-                    DamageContext.Contact(35f, DamageType.PhysicalMelee),
-                    blackboard.TargetUnit,
-                    Host.Position));
+                UnitController other = live[i];
+                if (other == null || ReferenceEquals(other, self)) continue;
+
+                int activateTrap = other.Definition != null ? other.Definition.activateTrap : 2;
+
+                // `!(_loc1_ == null || _loc1_.activateTrap <= 1 || !isMeet(_loc1_) ||
+                //   _loc1_.sost == 3 || _loc1_.fraction == fraction || _loc1_.fraction == 0)`
+                var candidate = new TriggerCandidate(
+                    alive: other.IsAlive,
+                    sameFaction: other.Faction == self.Faction,
+                    activateTrap: activateTrap,
+                    mass: other.Mass,
+                    grounded: other.IsGrounded);
+
+                if (!TrapTriggerRules.IsBearTrapCandidate(
+                        in candidate, isNeutral: other.Faction == FactionType.Neutral))
+                {
+                    continue;
+                }
+
+                Rect body = other.RoomLocalBoundsPixels();
+
+                // `attKorp` uses INCLUSIVE comparisons, unlike `areaTest`'s strict ones — a body
+                // exactly touching the trap's edge is inside it (`Unit.as:3273`).
+                if (!TrapTriggerRules.Touches(
+                        trapBox.xMin, trapBox.xMax, trapBox.yMin, trapBox.yMax,
+                        body.xMin, body.xMax, body.yMin, body.yMax))
+                {
+                    continue;
+                }
+
+                // `if(attKorp(_loc1_))` — the spring only happens if the victim's own `udarUnit`
+                // accepted the hit. A dodge, an invulnerable target or a reeling one leaves it armed.
+                if (!Host.TryContactAttack(other, 1f)) continue;
+
+                Spring(self);
+                return;
             }
+        }
+
+        /// <summary>
+        /// <c>UnitTrap.klac</c> (<c>:91-99</c>) — the jaws close, then the trap damages itself.
+        /// </summary>
+        /// <remarks>
+        /// AS3 also repoints the disarm interaction (<c>needSkillLvl 3</c>, <c>t_action 60</c>,
+        /// <c>userAction "rearm"</c>) and plays the closing animation. The interaction half is not
+        /// reproduced: the port's <c>Interact</c> seam has no <c>rearm</c> verb yet, so a sprung trap is
+        /// spent rather than rearmable. Recorded, not faked — inventing a rearm that no interaction can
+        /// reach would be the "written but never read" shape.
+        /// </remarks>
+        private void Spring(UnitController self)
+        {
+            Host.Armed = false;
+            Host.PlaySound(SpringSound);
+            Host.SetVisible(true);
+
+            Host.ReportDamage(PendingDamage.Direct(
+                DamageContext.Contact(SelfDamage, DamageType.Internal),
+                self,
+                Host.Position));
         }
     }
 }

@@ -3,11 +3,14 @@ using System.Collections.Generic;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
+using PFE.Systems.Audio;
 using PFE.Systems.Campaign;
 using PFE.Systems.Combat;
 using PFE.Systems.Particles;
+using PFE.Systems.Security;
 using PFE.Systems.Weapons;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Actions;
 using PFE.Systems.Map.TileQuery;
 using UnityEngine;
 
@@ -207,10 +210,30 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         public override void OnPlacementApplied(UnitInstance placement)
         {
+            _placement = placement;
             base.OnPlacementApplied(placement);
             SyncModule();
             _module.OnPlacementApplied(placement);
         }
+
+        /// <summary>
+        /// The placement this unit was spawned from, kept because <c>allid</c> lives there.
+        ///
+        /// <para><b>Why the brain holds it and not the controller.</b> <c>UnitController.ApplyPlacement</c>
+        /// copies out the fields it needs and lets the record go — its own doc says the placement "is not
+        /// reachable from the brain afterwards". The trigger's pairing tag is a placement attribute with
+        /// no home on the definition (it is per-<i>placement</i>, and two <c>damshot</c>s in one room
+        /// differ only by it), so this is the one caller that has to keep the reference. Same shape as
+        /// <c>EnemyBrain</c>'s <c>_digger</c> and <c>_hasAuthoredAlarmScript</c>.</para>
+        /// </summary>
+        private UnitInstance _placement;
+
+        /// <summary>
+        /// This unit's own <c>allid</c> placement tag, or <c>""</c>. The damager half of
+        /// <c>UnitTrigger</c>'s pairing (<c>UnitTrigger.as:386-392</c>).
+        /// </summary>
+        public string PlacementAllId =>
+            _placement != null ? _placement.GetAttribute("allid", string.Empty) ?? string.Empty : string.Empty;
 
         public override void SimTick(int tickIndex)
         {
@@ -587,11 +610,160 @@ namespace PFE.Entities.Enemies.Archetypes
             _controller?.DamageSystem?.Report(pending);
         }
 
-        void ITrapModuleHost.TryContactAttack(UnitController target, float damageScale)
+        bool ITrapModuleHost.TryContactAttack(UnitController target, float damageScale)
         {
-            _controller?.TryContactAttack(target, damageScale);
+            return _controller != null && _controller.TryContactAttack(target, damageScale);
+        }
+
+        /// <summary>
+        /// This emplacement's own position in room-local pixels — the origin a
+        /// <c>loc.enemySpawn</c>/<c>loc.budilo</c> call is made from.
+        /// </summary>
+        /// <remarks>
+        /// <c>RoomLocalBoundsPixels</c> already subtracts the room origin, so its centre is the same
+        /// quantity AS3's <c>X</c>/<c>Y</c> carry. Going through
+        /// <c>transform.position * 100</c> instead would hand the security layer world pixels and
+        /// silently miss by the room's offset.
+        /// </remarks>
+        private Vector2 ResolveRoomLocalPixels()
+        {
+            if (_controller == null) return Vector2.zero;
+
+            return _controller.RoomLocalBoundsPixels().center;
+        }
+
+        EnemyWeaponMount ITrapModuleHost.DamagerMount =>
+            _controller is TrapController trapController ? trapController.DamagerWeaponMount : null;
+
+        int ITrapModuleHost.DamagerShotsFired
+        {
+            get
+            {
+                EnemyWeaponMount mount = (_controller as TrapController)?.DamagerWeaponMount;
+                return mount != null ? mount.ShotsFired : 0;
+            }
+        }
+
+        void ITrapModuleHost.BeginDamagerBurst(out int kolAmmo, out int och)
+        {
+            TrapController controller = _controller as TrapController;
+            if (controller == null)
+            {
+                kolAmmo = 1;
+                och = 1;
+                return;
+            }
+
+            controller.GetDamagerBurst(out kolAmmo, out och);
+        }
+
+        void ITrapModuleHost.SetWeaponFiring(bool firing)
+        {
+            EnemyWeaponMount mount = (_controller as TrapController)?.DamagerWeaponMount;
+            mount?.SetFiring(firing);
+        }
+
+        void ITrapModuleHost.AimWeaponAt(Vector2 worldPosition)
+        {
+            EnemyWeaponMount mount = (_controller as TrapController)?.DamagerWeaponMount;
+            mount?.SetAimTarget(worldPosition);
         }
 
         void ITrapModuleHost.Warn(string message) => Debug.LogWarning(message, this);
+
+        // ── The trigger's four effect seams ───────────────────────────────────────────────────────────
+        //
+        // `UnitTrigger.activate` fans out to four different owners — the damager list, the room's spawn
+        // pool, the tagged interaction broadcast and the audio service. Each is a forwarder here so the
+        // module stays a decision engine and every effect stays in the layer that owns it.
+
+        /// <summary>
+        /// <c>UnitTrigger.activate</c>'s damager loop (<c>:386-392</c>) — every
+        /// <c>UnitDamager</c> in the room whose placement carries this tag wakes up.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why the tag comes off the placement, not the definition.</b> <c>allid</c> is an
+        /// <c>&lt;obj&gt;</c> attribute: <c>RRContentPlan.PairTrap</c> mints one group id per pair and
+        /// writes it onto both the trigger and the gun, so two <c>damshot</c>s in different pairs are
+        /// distinguished only by this string.</para>
+        ///
+        /// <para><b>The oracle compares against <c>(_loc2_ as UnitDamager).allid</c>, and the port's
+        /// damager is a <see cref="TrapKind"/> rather than a class</b> — so the kind is the type test,
+        /// and <see cref="TrapBrain.PlacementAllId"/> is the tag. Nothing else in the room can answer
+        /// both.</para>
+        /// </remarks>
+        int ITrapModuleHost.ActivateLinkedDamagers(string allId)
+        {
+            if (_controller == null || string.IsNullOrEmpty(allId)) return 0;
+
+            UnitViewRegistry registry = _controller.ViewRegistry;
+            IReadOnlyList<UnitController> live = registry != null ? registry.Live : null;
+            if (live == null) return 0;
+
+            int woken = 0;
+
+            for (int i = 0; i < live.Count; i++)
+            {
+                UnitController other = live[i];
+                if (other == null || ReferenceEquals(other, _controller)) continue;
+
+                TrapBrain brain = (other as EnemyController)?.Brain as TrapBrain;
+                if (brain == null || brain._kind != TrapKind.Damager) continue;
+                if (!string.Equals(brain.PlacementAllId, allId, StringComparison.Ordinal)) continue;
+
+                if (brain.ActivateDamager())
+                {
+                    woken++;
+                }
+            }
+
+            return woken;
+        }
+
+        /// <summary>
+        /// <c>loc.enemySpawn(true, true)</c> — the <c>allact='spawn'</c> arm
+        /// (<c>UnitTrigger.as:381-385</c>).
+        /// </summary>
+        /// <remarks>
+        /// <c>SecurityRuntime.SpawnRoomReinforcement</c> is the port's transcription of that exact call,
+        /// including the two parameters that matter: <c>param1 = true</c> so the alarm's spawn timer is
+        /// <i>not</i> re-rolled, and <c>param2 = true</c> so the newcomer is pointed at the player. The
+        /// origin is this trigger's own position, because <c>enemySpawn</c> picks a spawn marker but
+        /// aims the newcomer from where the call was made.
+        /// </remarks>
+        bool ITrapModuleHost.RequestReinforcement()
+        {
+            RoomInstance room = _controller != null ? _controller.Room : null;
+            if (room == null) return false;
+
+            return SecurityRuntime.SpawnRoomReinforcement(room, ResolveRoomLocalPixels());
+        }
+
+        /// <summary>
+        /// <c>loc.allAct(this, allact, allid)</c> (<c>UnitTrigger.as:393-396</c>) — the tagged broadcast.
+        /// </summary>
+        /// <remarks>
+        /// The oracle's sender is the trigger <i>Unit</i>, and <c>allAct</c>'s object loop compares it
+        /// against each <c>Obj</c> — a comparison between two different lists that can never match
+        /// (<c>ObjectInteractionBroadcast.Run</c> documents this). Passing <c>null</c> is therefore the
+        /// faithful equivalent rather than a simplification.
+        /// </remarks>
+        int ITrapModuleHost.BroadcastInteraction(string verb, string allId)
+        {
+            RoomInstance room = _controller != null ? _controller.Room : null;
+            if (room == null || string.IsNullOrEmpty(verb)) return 0;
+
+            return ObjectInteractionBroadcast.Current?.Run(room, null, verb, allId) ?? 0;
+        }
+
+        /// <summary><c>if(this.sndAct) sound(this.sndAct);</c> (<c>UnitTrigger.as:410-413</c>).</summary>
+        void ITrapModuleHost.PlaySound(string soundId)
+        {
+            if (string.IsNullOrEmpty(soundId)) return;
+
+            ISoundService sound = (_controller as EnemyController)?.Sound;
+            sound?.Play(soundId, transform.position);
+        }
+
     }
 }

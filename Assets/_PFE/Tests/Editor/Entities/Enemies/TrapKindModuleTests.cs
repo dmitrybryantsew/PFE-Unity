@@ -1,10 +1,11 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using NUnit.Framework;
 using PFE.Data.Definitions;
 using PFE.Entities.Enemies;
 using PFE.Entities.Enemies.Archetypes;
 using PFE.Entities.Units;
 using PFE.Systems.Combat;
+using PFE.Systems.Map;
 using PFE.Systems.Weapons;
 using UnityEngine;
 
@@ -107,23 +108,134 @@ namespace PFE.Tests.Editor.Entities.Enemies
         }
 
         // ── Trigger ──────────────────────────────────────────────────────────────
+        //
+        // The trigger's geometry and candidate filter are pinned in TrapTriggerRulesTests — they are
+        // pure arithmetic and need no host. What is left is the PAYLOAD: `UnitTrigger.activate`
+        // (`UnitTrigger.as:444-469`) fans out to five owners, and the rows differ in which of them they
+        // use. These fixtures drive `Activate` directly, which is the oracle's own entry point (the scan
+        // and `die()` are its two callers).
 
         [Test]
-        public void Trigger_RaisesItsAlarmOnce()
+        public void Trigger_OnlyTheNoiseRowsRaiseTheAlarm()
+        {
+            // trigcans authors res='noise' (AllData.as:1893) and is the ONLY one of the four rows that
+            // budilos. trigridge authors 'damgren', trigplate 'damshot', triglaser 'hturret2'.
+            var noiseHost = new FakeHost();
+            var noiseModule = new TriggerTrapModule(noiseHost);
+            noiseModule.Configure("trigcans", res: "noise", one: false, plate: false, soundAct: null);
+
+            noiseModule.Activate();
+
+            Assert.AreEqual(1, noiseHost.Alarms.Count);
+            Assert.AreEqual(1200f, noiseHost.Alarms[0], "vNoise is 1200 (UnitTrigger.as:41)");
+
+            // The gun rows are silent: a tripwire that shouted would be a tripwire that warned you.
+            var gunHost = new FakeHost();
+            var gunModule = new TriggerTrapModule(gunHost);
+            gunModule.Configure("trigridge", res: "damgren", one: true, plate: false, soundAct: null);
+
+            gunModule.Activate();
+
+            Assert.AreEqual(0, gunHost.Alarms.Count);
+        }
+
+        [Test]
+        public void Trigger_ActivationWakesTheLinkedDamagersBeforeBroadcasting()
+        {
+            // `RRContentPlan.PairTrap` writes one shared allid onto a trigger and a damshot and leaves
+            // res empty, so this loop is the ONLY thing that makes a procedural tripwire shoot.
+            var host = new FakeHost { WokenDamagers = 1, BroadcastTargets = 2 };
+            var module = new TriggerTrapModule(host);
+            module.Configure("trigridge", res: string.Empty, one: true, plate: false, soundAct: null);
+            module.OnPlacementApplied(Placement("grp7", "open"));
+
+            module.Activate();
+
+            Assert.AreEqual(1, host.WokenDamagerTags.Count);
+            Assert.AreEqual("grp7", host.WokenDamagerTags[0]);
+            Assert.AreEqual(1, host.Broadcasts.Count);
+            Assert.AreEqual("open", host.Broadcasts[0].Verb);
+            Assert.AreEqual("grp7", host.Broadcasts[0].AllId);
+        }
+
+        [Test]
+        public void Trigger_NoAllIdMeansNoWakeAndNoBroadcast()
         {
             var host = new FakeHost();
             var module = new TriggerTrapModule(host);
-            host.Blackboard.TargetUnit = BareTarget();
-            host.Blackboard.TargetDistance = 50f;
+            module.Configure("trigcans", res: "noise", one: false, plate: false, soundAct: null);
+            module.OnPlacementApplied(Placement(allId: "", allAct: "open"));
 
-            module.Tick(0);
+            module.Activate();
 
-            Assert.IsFalse(host.Armed);
-            Assert.AreEqual(1, host.Alarms.Count);
-            Assert.AreEqual(1200f, host.Alarms[0]);
+            Assert.AreEqual(0, host.WokenDamagerTags.Count, "allact without allid is inert (UnitTrigger.as:386)");
+            Assert.AreEqual(0, host.Broadcasts.Count);
+        }
 
-            module.Tick(1);
-            Assert.AreEqual(1, host.Alarms.Count, "a spent plate stays silent");
+        [Test]
+        public void Trigger_SpawnActRequestsAReinforcementAndReturnsEarly()
+        {
+            // `if(allact == "spawn") { loc.enemySpawn(true, true); return; }` (:381-385) — the return is
+            // BEFORE the noise, the sound and setStatus, so a spawn trigger does none of them.
+            var host = new FakeHost();
+            var module = new TriggerTrapModule(host);
+            module.Configure("trigcans", res: "noise", one: false, plate: false, soundAct: "cans");
+            module.OnPlacementApplied(Placement(allId: "grp", allAct: "spawn"));
+
+            module.Activate();
+
+            Assert.IsTrue(host.ReinforcementRequested);
+            Assert.AreEqual(0, host.Alarms.Count, "the spawn arm returns before the noise");
+            Assert.AreEqual(0, host.Sounds.Count, "…and before the sound");
+            Assert.AreEqual(0, host.WokenDamagerTags.Count, "…and before the damager loop");
+        }
+
+        [Test]
+        public void Trigger_PlaysItsAuthoredActivationSound()
+        {
+            var host = new FakeHost();
+            var module = new TriggerTrapModule(host);
+            module.Configure("trigplate", res: "damshot", one: false, plate: true, soundAct: "button");
+
+            module.Activate();
+
+            Assert.AreEqual(1, host.Sounds.Count);
+            Assert.AreEqual("button", host.Sounds[0]);
+        }
+
+        [Test]
+        public void Trigger_ActivatesOnlyOnceWhileActive()
+        {
+            var host = new FakeHost();
+            var module = new TriggerTrapModule(host);
+            module.Configure("trigcans", res: "noise", one: false, plate: false, soundAct: null);
+
+            module.Activate();
+            module.Activate();
+
+            Assert.AreEqual(TriggerTrapModule.StatusActivated, module.Status);
+            Assert.AreEqual(1, host.Alarms.Count, "status != 0 returns immediately (:446-449)");
+        }
+
+        /// <summary>A placement carrying the two <c>&lt;obj&gt;</c> attributes the trigger pairs on.</summary>
+        private static UnitInstance Placement(string allId, string allAct)
+        {
+            var placement = new UnitInstance
+            {
+                attributes = new List<MapObjectAttributeData>()
+            };
+
+            if (allId != null)
+            {
+                placement.attributes.Add(new MapObjectAttributeData { key = "allid", value = allId });
+            }
+
+            if (allAct != null)
+            {
+                placement.attributes.Add(new MapObjectAttributeData { key = "allact", value = allAct });
+            }
+
+            return placement;
         }
 
         // ── Transmitter ────────────────────────────────────────────────────────────
@@ -318,10 +430,16 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public readonly List<PendingDamage> Reported = new List<PendingDamage>();
             public readonly List<float> Alarms = new List<float>();
             public readonly List<int> Facings = new List<int>();
+            public readonly List<string> WokenDamagerTags = new List<string>();
+            public readonly List<(string Verb, string AllId)> Broadcasts = new List<(string, string)>();
+            public readonly List<string> Sounds = new List<string>();
             public int AttackActions { get; private set; }
             public int ContactAttacks { get; private set; }
             public bool Detonated { get; private set; }
             public bool BecameVisible { get; private set; }
+            public bool ReinforcementRequested { get; private set; }
+            public int WokenDamagers { get; set; }
+            public int BroadcastTargets { get; set; }
 
             public void ApplyFacing(int direction) => Facings.Add(direction);
             public void StopMovement() { }
@@ -330,9 +448,56 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public void TickWeapons() { }
             public void ReportDamage(PendingDamage pending) => Reported.Add(pending);
             public void ExecuteAttackAction() => AttackActions++;
-            public void TryContactAttack(UnitController target, float damageScale) => ContactAttacks++;
+            public bool TryContactAttack(UnitController target, float damageScale)
+            {
+                ContactAttacks++;
+                return ContactAttackLands;
+            }
+
             public void DetonateSatchelCharge() => Detonated = true;
             public void Warn(string message) { }
+
+            /// <summary>Whether <see cref="TryContactAttack"/> reports a landed hit — AS3
+            /// <c>udarUnit</c>'s return, which gates the bear trap's spring.</summary>
+            public bool ContactAttackLands { get; set; } = true;
+
+            /// <summary>No mount unless a fixture supplies one — a null mount is the
+            /// "scene with no weapon services" path.</summary>
+            public EnemyWeaponMount DamagerMount { get; set; }
+
+            public bool WeaponFiring { get; private set; }
+            public Vector2? AimTarget { get; private set; }
+            public int DamagerShotsFired { get; set; }
+            public int BurstKolAmmo { get; set; } = 1;
+            public int BurstOch { get; set; } = 1;
+
+            public void SetWeaponFiring(bool firing) => WeaponFiring = firing;
+            public void AimWeaponAt(Vector2 worldPosition) => AimTarget = worldPosition;
+            public void BeginDamagerBurst(out int kolAmmo, out int och)
+            {
+                kolAmmo = BurstKolAmmo;
+                och = BurstOch;
+            }
+
+            public int ActivateLinkedDamagers(string allId)
+            {
+                WokenDamagerTags.Add(allId);
+                return WokenDamagers;
+            }
+
+            public bool RequestReinforcement()
+            {
+                ReinforcementRequested = true;
+                return true;
+            }
+
+            public int BroadcastInteraction(string verb, string allId)
+            {
+                Broadcasts.Add((verb, allId));
+                return BroadcastTargets;
+            }
+
+            public void PlaySound(string soundId) => Sounds.Add(soundId);
         }
     }
 }

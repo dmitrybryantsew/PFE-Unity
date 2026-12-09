@@ -375,6 +375,62 @@ namespace PFE.Data.Definitions
         public int damagerTip = 1;
 
         /// <summary>
+        /// AS3 <c>UnitTrigger.res</c> — the id of the <c>UnitDamager</c> this trigger builds for itself
+        /// (<c>UnitTrigger.as:117-119</c>, consumed by <c>setDamager</c> at <c>:171-274</c>).
+        ///
+        /// <para><b>Four rows author it, and each one names a different kind of hidden gun:</b>
+        /// <c>trigcans</c> <c>'noise'</c> (no gun at all — the special value that means "just raise the
+        /// alarm"), <c>trigridge</c> <c>'damgren'</c> (a grenade thrower), <c>trigplate</c>
+        /// <c>'damshot'</c> (a shooter), <c>triglaser</c> <c>'hturret2'</c> (a hidden turret, which also
+        /// raises the alarm).</para>
+        ///
+        /// <para><b>Empty is a real value, not "absent".</b> The procedural rooms pair a trigger with a
+        /// gun through <c>allid</c> instead and author <c>res=""</c>; <c>setDamager</c> returns
+        /// immediately on it (<c>:173</c>). <c>null</c> here means the row said nothing at all.</para>
+        /// </summary>
+        [Tooltip("UnitTrigger's companion UnitDamager id (noise = no gun), from <un res>")]
+        public string triggerRes = null;
+
+        /// <summary>
+        /// AS3 <c>UnitTrigger.one</c> — the single-use latch (<c>UnitTrigger.as:34</c>, set at
+        /// <c>:125-128</c>).
+        ///
+        /// <para><b>One row authors it — <c>trigridge</c>, the tripwire.</b> A tripwire snaps once; a
+        /// laser and a plate re-arm as soon as the area is clear (<c>:497-500</c>). Without this the
+        /// port would either make every trigger repeatable (a laser that re-fires is right, a tripwire
+        /// that re-fires is not) or every trigger one-shot.</para>
+        /// </summary>
+        [Tooltip("UnitTrigger fires once and never re-arms (<un one>)")]
+        public bool triggerOne = false;
+
+        /// <summary>
+        /// AS3 <c>UnitTrigger.trapL == 1</c> — the "light trap" class (<c>UnitTrigger.as:129-132</c>).
+        ///
+        /// <para><b>One row authors it — <c>trigplate</c>.</b> A light trap rejects a candidate that is
+        /// lighter than <c>0.5</c> mass, that carries <c>activateTrap &lt;= 1</c>, or that is not
+        /// standing on the ground (<c>:487</c>). That is why a pressure plate ignores a rat, a flying
+        /// thing and an NPC, while a tripwire does not.</para>
+        /// </summary>
+        [Tooltip("UnitTrigger is the light-trap class: only heavy grounded units set it off (<un plate>)")]
+        public bool triggerPlate = false;
+
+        /// <summary>
+        /// AS3 <c>UnitTrigger.sndAct</c> — the <c>&lt;snd act='…'&gt;</c> name played when the trigger
+        /// fires (<c>UnitTrigger.as:133-139</c> reads it, <c>:410-413</c> plays it).
+        ///
+        /// <para><b>Three of the four rows author one</b> — <c>trigcans</c> <c>cans</c>,
+        /// <c>trigplate</c> <c>button</c>, <c>triglaser</c> <c>mine_bip</c>. <c>trigridge</c>, the
+        /// tripwire, authors none: a wire snapping is meant to be silent, which is what makes it a
+        /// tripwire rather than a warning.</para>
+        ///
+        /// <para><b>A separate field from <c>deathSoundId</c>/<c>soundRun</c></b> because it is a
+        /// different event on the same node — the trigger's <i>activation</i> voice, not its death or
+        /// its movement. Empty means "the row authors none".</para>
+        /// </summary>
+        [Tooltip("Sound played when this trigger fires (<snd act>)")]
+        public string triggerSoundAct = null;
+
+        /// <summary>
         /// AS3 <c>Unit.observ</c> — the enemy's <b>observation power</b>, authored on the
         /// <c>&lt;comb&gt;</c> element as <c>observ='…'</c>.
         ///
@@ -505,6 +561,30 @@ namespace PFE.Data.Definitions
 
         [Tooltip("Can activate traps")]
         public bool canActivateTraps = true;
+
+        /// <summary>
+        /// AS3 <c>Unit.activateTrap</c> — how readily this unit sets off a trap
+        /// (<c>Unit.as:430</c> declares <c>2</c>; <c>:1353</c> reads <c>node.@acttrap</c>).
+        ///
+        /// <para><b>It is a three-valued level, not a boolean, and the middle value matters.</b>
+        /// <c>UnitTrigger.control</c> (<c>:480-495</c>) rejects <c>activateTrap == 0</c> outright, and a
+        /// <b>plate</b> (<c>trapL &lt; 2</c>) additionally rejects <c>activateTrap &lt;= 1</c>. So
+        /// <c>0</c> is "never trips anything", <c>1</c> is "trips a tripwire or a laser but not a
+        /// pressure plate", and <c>2</c> is "trips everything".</para>
+        ///
+        /// <para><b>48 rows author it</b>: 18 at <c>0</c> — the five invulnerable NPCs
+        /// (<c>&lt;param invulner='1' acttrap='0' sats='0' npc='1'/&gt;</c>, <c>AllData.as:36-64</c>) and
+        /// the four triggers themselves — and 30 at <c>1</c>. The remaining 100 rows author nothing and
+        /// therefore carry the oracle's own default of <c>2</c>.</para>
+        ///
+        /// <para><b>Read by <c>TrapTriggerRules.IsCandidate</c>, written by the importer from
+        /// <c>&lt;param acttrap&gt;</c>.</b> Before this field existed the port had only
+        /// <see cref="canActivateTraps"/> — a <c>bool</c> the importer set to <c>true</c> on every row
+        /// and nothing ever read, so every NPC and every trigger set off every trap.</para>
+        /// </summary>
+        [Tooltip("AS3 Unit.activateTrap: 0 never trips traps, 1 trips only heavy traps, 2 trips all")]
+        [Range(0, 2)]
+        public int activateTrap = 2;
 
         [Tooltip("Uses special stats")]
         public bool usesSpecialStats = false;

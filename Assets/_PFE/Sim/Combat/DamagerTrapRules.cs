@@ -68,5 +68,106 @@ namespace PFE.Systems.Combat
 
         /// <summary>Pixels to world units for the blast geometry (1 unit = 100 px — <c>TileQueryConstants</c>).</summary>
         public const float PixelToUnit = 0.01f;
+
+        /// <summary>
+        /// The five weapons a tip-1 shooter's <c>tr</c> selects (<c>UnitDamager.as:106-136</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><c>tr == "0"</c> is not a weapon — it means "roll one" (<c>:108-111</c>:
+        /// <c>tr = floor(random() * 5 + 1)</c>), and anything outside 1..5 falls through to
+        /// <c>weap = tr</c>, i.e. the value <i>is</i> a weapon id. That fallback is how a placement can
+        /// ask for a specific gun by writing <c>tr="rocketlauncher"</c>.</para>
+        ///
+        /// <para><b>Index 0 is the roll.</b> Kept as a table rather than a switch so the id and the
+        /// index cannot drift.</para>
+        /// </remarks>
+        public static readonly string[] ShooterWeapons =
+        {
+            null,       // 0 — roll
+            "lshot",    // 1
+            "hunt",     // 2
+            "assr",     // 3
+            "dartgun",  // 4
+            "flamer"    // 5
+        };
+
+        /// <summary>The tip-2 thrower's weapon when <c>tr == "0"</c> (<c>UnitDamager.as:139-141</c>).</summary>
+        public const string ThrowerWeapon = "hgren";
+
+        /// <summary>
+        /// <c>this.kolammo = this.och = 3</c> — <c>UnitDamager.as:144</c>. A grenade thrower throws
+        /// three, then <c>disarm()</c>s itself.
+        /// </summary>
+        public const int ThrowerBurst = 3;
+
+        /// <summary>
+        /// The weapon id a damager equips — AS3 <c>setWeapon</c>'s dispatch
+        /// (<c>UnitDamager.as:104-160</c>).
+        /// </summary>
+        /// <param name="tip">1 shooter, 2 thrower, 3 bomb (no weapon).</param>
+        /// <param name="tr">The placement's <c>tr</c>, or <c>"0"</c>/null for "roll one".</param>
+        /// <param name="roll">The 1..5 roll to use when <c>tr</c> asks for one — supplied by the caller
+        /// so this stays a pure function (the caller owns the RNG service).</param>
+        /// <returns>The weapon id, or <c>null</c> for a tip-3 charge, which has no weapon at all.</returns>
+        /// <remarks>
+        /// <para><b>The tip-1 fallback to <c>lshot</c> is the oracle's, and it is not dead code.</b>
+        /// <c>if(currentWeapon == null) currentWeapon = Weapon.create(this,"lshot")</c>
+        /// (<c>:160-163</c>) — a row whose <c>tr</c> names a weapon that does not exist still gets a
+        /// pistol rather than standing there with nothing.</para>
+        /// </remarks>
+        public static string ResolveWeaponId(int tip, string tr, int roll)
+        {
+            if (IsBomb(tip)) return null;
+
+            string key = tr ?? "0";
+
+            if (tip == TipThrower)
+            {
+                return key == "0" || key.Length == 0 ? ThrowerWeapon : key;
+            }
+
+            if (key == "0" || key.Length == 0)
+            {
+                int index = roll;
+                if (index < 1 || index > 5) index = 1;
+                return ShooterWeapons[index];
+            }
+
+            if (key.Length == 1 && key[0] >= '1' && key[0] <= '5')
+            {
+                return ShooterWeapons[key[0] - '0'];
+            }
+
+            // `else { this.weap = this.tr; }` (:134-137) — an out-of-range digit or a literal id.
+            return key;
+        }
+
+        /// <summary>
+        /// <c>this.kolammo = currentWeapon.holder; this.och = currentWeapon.satsQue; if(och &gt; 1)
+        /// och *= 2; if(kolammo == 1) kolammo = 3;</c> — <c>UnitDamager.as:167-176</c>, the tip-1
+        /// burst budget.
+        /// </summary>
+        /// <remarks>
+        /// <b><c>satsQue</c> is doubled, and the doubling is the whole reason a shooter fires more than
+        /// a couple of shots.</b> The <c>och</c> counter is compared against <c>noch</c>, which counts
+        /// <i>shots</i>; <c>satsQue</c> counts <i>bursts</i>, so a three-round burst is six shots. The
+        /// <c>kolammo == 1 → 3</c> clamp exists because a single-round weapon would otherwise fall
+        /// silent after one shot.
+        /// </remarks>
+        public static void ResolveShooterBurst(int weaponHolder, int weaponSatsQue,
+            out int kolAmmo, out int och)
+        {
+            kolAmmo = weaponHolder;
+            och = weaponSatsQue;
+            if (och > 1) och *= 2;
+            if (kolAmmo == 1) kolAmmo = 3;
+        }
+
+        /// <summary>
+        /// <c>control()</c>'s burst bookkeeping (<c>UnitDamager.as:392-405</c>) — the half that runs
+        /// after the weapon reports a shot.
+        /// </summary>
+        /// <returns><c>true</c> when the damager should go back to dormant (<c>noch &gt;= och</c>).</returns>
+        public static bool RegisterShot(int shotsFiredSoFar, int och) => shotsFiredSoFar >= och;
     }
 }

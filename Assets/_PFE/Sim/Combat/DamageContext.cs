@@ -374,6 +374,47 @@ namespace PFE.Systems.Weapons
         }
 
         /// <summary>
+        /// This context with its <see cref="OwnerFaction"/> replaced, every other field carried over.
+        ///
+        /// <para><b>Why a context needs a faction with no owner.</b> <see cref="Contact"/> and
+        /// <see cref="Blast"/> are the two factories for a hit that has no firing unit behind it, and
+        /// both leave the faction at <see cref="FactionType.Neutral"/>. That is right for a crate
+        /// impact, but not for a <b>room-placed mine</b>: <c>Mine.as:180</c> writes
+        /// <c>fraction = F_RAIDER</c>, and the mine's own proximity filter refuses a candidate whose
+        /// faction equals its own (<c>Mine.as:315</c>). A neutral-faction mine would therefore trigger
+        /// on the raiders that placed it and spare the player — the exact inverse of the oracle.</para>
+        /// </summary>
+        public DamageContext WithOwnerFaction(FactionType ownerFaction)
+        {
+            return new DamageContext(
+                ownerId:           OwnerId,
+                weapon:            Weapon,
+                baseDamage:        BaseDamage,
+                explosionDamage:   ExplosionDamage,
+                armorMultiplier:   ArmorMultiplier,
+                piercing:          Piercing,
+                knockback:         Knockback,
+                knockbackDir:      KnockbackDir,
+                critChance:        CritChance,
+                critMultiplier:    CritMultiplier,
+                damageType:        DamageType,
+                destroyTiles:      DestroyTiles,
+                penetrationChance: PenetrationChance,
+                dopEffect:         DopEffect,
+                dopDamage:         DopDamage,
+                dopChance:         DopChance,
+                ownerFaction:      ownerFaction,
+                missChance:        MissChance,
+                precision:         Precision,
+                antiPrecision:     AntiPrecision,
+                isMelee:           IsMelee,
+                critInvis:         CritInvis,
+                desintegr:         Desintegr,
+                precisionMultiplier: PrecisionMultiplier,
+                ammo:              Ammo);
+        }
+
+        /// <summary>
         /// This context with its tile-destroying power replaced, every other field carried over.
         ///
         /// <para><b>Why this exists.</b> AS3 sets <c>b.destroy</c> from a different source per weapon

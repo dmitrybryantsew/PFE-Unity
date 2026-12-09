@@ -521,6 +521,15 @@ namespace PFE.Entities.Weapons
         /// <param name="armingFrames">AS3 <c>reloadTime</c>. <c>WThrow.as:157</c> hardcodes 75.</param>
         /// <param name="sensPx"><c>&lt;char sens&gt;</c> in AS3 pixels. <c>0</c> disables the scan entirely.</param>
         /// <param name="maxHp"><c>&lt;char maxhp&gt;</c> — AS3 <c>hp = maxhp = @maxhp</c> (<c>Mine.as:134-137</c>).</param>
+        /// <param name="fuseScale">
+        /// The multiplier applied to <paramref name="fuseFrames"/> before it becomes the countdown.
+        /// <para><b>0.3 for a thrown mine, 1 for a room-placed one.</b> AS3 scales the fuse in
+        /// <c>WThrow.as:155</c> (<c>explTime *= 0.3</c>) — the <i>placing weapon's</i> rule, not the
+        /// mine's — so a <c>time='15'</c> row thrown by the player counts down 4 frames. A mine that a
+        /// room placed never runs that line: <c>Mine.as:158-165</c> copies <c>@time</c> straight into
+        /// <c>explTime</c>, so the same row counts down 15 frames. Folding the throw's 0.3 into
+        /// <see cref="Initialize"/> made a room mine go off in a third of its authored fuse.</para>
+        /// </param>
         public void Initialize(
             string weaponId,
             float  explRadius,
@@ -536,7 +545,9 @@ namespace PFE.Entities.Weapons
             string soundSens = null,
             // The blast's tile half — `destroy` / `tipdec` of the placing weapon. Optional like the rest.
             float destroyTiles = 0f,
-            DecalType decalType = DecalType.None)
+            DecalType decalType = DecalType.None,
+            // WThrow's `explTime *= 0.3`. 1 for a mine the ROOM placed — see the param doc.
+            float fuseScale = FuseScale)
         {
             _weaponId   = weaponId;
             _explRadius = explRadius;
@@ -547,13 +558,13 @@ namespace PFE.Entities.Weapons
             _decalType    = decalType;
 
             int fuse = fuseFrames > 0 ? fuseFrames : DefaultFuseFrames;
-            _explTimer = fuse * FuseScale / SimClock.FramesPerSecond;
+            _explTimer = fuse * fuseScale / SimClock.FramesPerSecond;
 
             // AS3 `WThrow.as:155 explTime *= 0.3` applied to an `int` (Mine.as:20) TRUNCATES, so
             // `time='15'` gives 4 frames, not 4.5 — and 4 is what the beep's modulo counts down. The
             // seconds timer above is the same duration and is what fires the mine; this is the one the
             // cadence reads. See `_explTicks`.
-            _explTicks = Mathf.FloorToInt(fuse * FuseScale);
+            _explTicks = Mathf.FloorToInt(fuse * fuseScale);
 
             _armingTimer = armingFrames / SimClock.FramesPerSecond;
 
@@ -766,6 +777,20 @@ namespace PFE.Entities.Weapons
         public void SetTileQuery(ITileQueryService tileQuery)
         {
             _tileQuery = tileQuery;
+        }
+
+        /// <summary>
+        /// Hand this mine the damage authority. <see cref="ProjectileSpawner"/> reaches it through
+        /// <c>IObjectResolver.Inject</c>; a mine built by <see cref="RoomMineFactory"/> can be handed
+        /// the same service directly, which is what lets a room mine route its blast through the
+        /// resolver (armour, falloff, per-target dedup) instead of the raw <c>TakeDamage</c> fallback.
+        ///
+        /// <para>Null is legal and is the documented headless state: the fallback then applies a flat
+        /// number and says so once.</para>
+        /// </summary>
+        public void SetDamageSystem(DamageSystem damageSystem)
+        {
+            if (damageSystem != null) _damageSystem = damageSystem;
         }
 
         /// <summary>
@@ -1006,10 +1031,17 @@ namespace PFE.Entities.Weapons
                 float dx = p.x - minePos.x;
                 float dy = p.y - minePos.y;
 
-                // AS3, in its Y-down space: |dx| < sens and dy ∈ (-sens, +0.4·sens). Unity's Y is up,
-                // so the band flips to (-0.4·sens, +sens) — sens above the mine, 0.4·sens below.
+                // AS3, in its Y-down space: |dx| < sens and dy ∈ (-sens, +0.4·sens) (`Mine.as:317`).
+                // Unity's Y is up, so the band flips to (-0.4·sens, +sens) — `sens` above the mine,
+                // `0.4·sens` below it.
+                //
+                // The two bounds used to be swapped (dy ∈ (-sens, +0.4·sens), the unflipped AS3 pair),
+                // which put the tall side of the sensing volume UNDER the floor and the short side
+                // above it: a mine detected a unit standing on a crate above it at 40 px but not one
+                // walking up to it from a ledge 60 px down. Nothing failed, because the common case —
+                // a unit on the same floor, dy ≈ 0 — is inside both bands.
                 if (!(dx < _sens && dx > -_sens &&
-                      dy < _sens * SensDownFraction && dy > -_sens))
+                      dy < _sens && dy > -_sens * SensDownFraction))
                     continue;
 
                 Activate();

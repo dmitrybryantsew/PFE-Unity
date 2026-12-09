@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
+using PFE.Systems.Combat;
 using PFE.Systems.Map;
 using PFE.Systems.Weapons;
 using UnityEngine;
@@ -15,6 +16,128 @@ namespace PFE.Entities.Enemies.Archetypes
         public const string ControllerAlias = "turret";
 
         public new TrapBrain Brain => _brain as TrapBrain;
+
+        /// <summary>
+        /// The weapon id this damager equipped, or <c>null</c> when it is not a <c>UnitDamager</c> or a
+        /// tip-3 charge (which has no weapon at all).
+        /// </summary>
+        private string _damagerWeaponId;
+
+        /// <summary>The burst budget — AS3 <c>UnitDamager.kolammo</c> and <c>och</c>.</summary>
+        private int _damagerKolAmmo;
+        private int _damagerOch;
+
+        /// <summary>The live mount for <see cref="_damagerWeaponId"/>, or null.</summary>
+        public EnemyWeaponMount DamagerWeaponMount =>
+            _damagerWeaponId != null ? GetWeaponMount(_damagerWeaponId) : null;
+
+        /// <summary>The weapon a damager equipped — for the F2 readout and for fixtures.</summary>
+        public string DamagerWeaponId => _damagerWeaponId;
+
+        /// <summary>AS3 <c>UnitDamager.kolammo</c> — rounds left in the burst.</summary>
+        public int DamagerKolAmmo => _damagerKolAmmo;
+
+        /// <summary>AS3 <c>UnitDamager.och</c> — the burst length.</summary>
+        public int DamagerOch => _damagerOch;
+
+        /// <summary>The burst a freshly woken damager starts with — see
+        /// <see cref="ITrapModuleHost.BeginDamagerBurst"/>.</summary>
+        public void GetDamagerBurst(out int kolAmmo, out int och)
+        {
+            kolAmmo = _damagerKolAmmo;
+            och = _damagerOch;
+        }
+
+        /// <summary>
+        /// Apply the placement and, for a damager, build its weapon — AS3's constructor order:
+        /// <c>tr</c> first (<c>UnitDamager.as:68-82</c>), then <c>setWeapon()</c> (<c>:84</c>), then
+        /// <c>kolammo</c>/<c>och</c> from the placement (<c>:85-95</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why this is not in the brain.</b> The mount is a controller-level object: it is
+        /// created through <c>EnemyController.EquipWeapon</c> and advanced by <c>TickWeapons</c>, both of
+        /// which live below the brain. The module only decides <i>when</i> to pull the trigger.</para>
+        ///
+        /// <para><b>The order matters and is the oracle's.</b> <c>setWeapon</c> runs <i>before</i> the
+        /// placement's <c>kolammo</c>/<c>och</c> are read, and the tip-1 arm then overwrites both from
+        /// the weapon itself (<c>:167-176</c>) — so a <c>damshot</c> placement cannot widen its own
+        /// burst, while a <c>damgren</c> one can. Reading the attributes first would invert that.</para>
+        /// </remarks>
+        public override void ApplyPlacement(UnitInstance placement)
+        {
+            base.ApplyPlacement(placement);
+
+            if (Brain == null || Brain.Kind != TrapKind.Damager) return;
+
+            EquipDamagerWeapon(placement);
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitDamager.setWeapon</c> (<c>UnitDamager.as:104-180</c>) plus the constructor's
+        /// ammo reads.
+        /// </summary>
+        private void EquipDamagerWeapon(UnitInstance placement)
+        {
+            int tip = Definition != null ? Definition.damagerTip : DamagerTrapRules.DefaultTip;
+
+            string tr = placement != null ? placement.GetAttribute("tr", "0") : "0";
+            if (string.IsNullOrEmpty(tr)) tr = "0";
+
+            string weaponId = DamagerTrapRules.ResolveWeaponId(tip, tr, RollShooterWeapon());
+            if (weaponId == null) return;
+
+            EnemyWeaponMount mount = EquipWeapon(weaponId);
+            if (mount == null)
+            {
+                // `if(currentWeapon == null) currentWeapon = Weapon.create(this,"lshot")`
+                // (UnitDamager.as:160-163) — a row naming a weapon that does not exist still shoots.
+                mount = EquipWeapon("lshot");
+                if (mount == null) return;
+                weaponId = "lshot";
+            }
+
+            _damagerWeaponId = weaponId;
+
+            if (tip == DamagerTrapRules.TipThrower)
+            {
+                // `this.kolammo = this.och = 3` (:144) — unless the placement authored its own.
+                _damagerKolAmmo = ReadIntAttribute(placement, "kolammo", DamagerTrapRules.ThrowerBurst);
+                _damagerOch = ReadIntAttribute(placement, "och", DamagerTrapRules.ThrowerBurst);
+                return;
+            }
+
+            // Tip 1: the burst comes from the WEAPON, not the placement (:167-176).
+            //
+            // `kolammo = currentWeapon.holder` is `WeaponDefinition.magazineSize` (the importer maps
+            // `holder` onto it). `och = currentWeapon.satsQue` is NOT imported — the AS3 field is derived
+            // from the weapon's `<sats cons>` block, which the port reads only for its cost. The magazine
+            // size is the stand-in: `och` is compared against `noch`, a shot counter, so
+            // `och = magazineSize` means "fire the magazine, then go dormant", and `kolammo <= 0`
+            // disarms it in the same tick. The alternative — the declaration default of 1 — would give
+            // a five-round `lshot` exactly one shot per wake, which is the "the wall gun fires once and
+            // stops" shape this fix exists to remove.
+            WeaponDefinition def = mount.Definition;
+            int magazine = def != null && def.magazineSize > 0 ? def.magazineSize : 1;
+            DamagerTrapRules.ResolveShooterBurst(
+                weaponHolder: magazine,
+                weaponSatsQue: magazine,
+                out _damagerKolAmmo,
+                out _damagerOch);
+        }
+
+        /// <summary>The 1..5 roll <c>setWeapon</c> makes when <c>tr == "0"</c>
+        /// (<c>UnitDamager.as:108-111</c>).</summary>
+        private static int RollShooterWeapon() => UnityEngine.Random.Range(1, 6);
+
+        private static int ReadIntAttribute(UnitInstance placement, string key, int fallback)
+        {
+            if (placement == null) return fallback;
+
+            string raw = placement.GetAttribute(key, string.Empty);
+            return int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value)
+                ? value
+                : fallback;
+        }
 
         /// <summary>
         /// AS3 <c>UnitDamager.command("dam")</c> (<c>UnitDamager.as:374-380</c>) — <c>activate()</c>,

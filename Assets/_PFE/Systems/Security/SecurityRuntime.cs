@@ -514,14 +514,28 @@ namespace PFE.Systems.Security
         /// A container trap going off — AS3 <c>Interact.explosion()</c> (<c>:1413-1428</c>), which is
         /// <c>new Bullet(...).iExpl(damage, destroy, explRadius)</c> at the object's own position.
         ///
-        /// <para><b>What is ported and what is not.</b> The radius (260 px, <c>:66</c>) and the damage
+        /// <para><b>What is ported and what is not.</b> The radius (260 px, <c>:66</c>), the damage
         /// (<c>mine * 50 * (0.8 + random()*0.4) * (1 + locDifLevel*0.1)</c>, rolled once at
-        /// construction — see <see cref="SecurityProfile.TrapDamage"/>) are the oracle's. What is not
-        /// ported is the bullet's armour/falloff resolution: this applies
+        /// construction — see <see cref="SecurityProfile.TrapDamage"/>) and the room alert are the
+        /// oracle's. Three things are not, and the first is a <i>deliberate absence</i> rather than a
+        /// gap:</para>
+        /// <list type="bullet">
+        /// <item><description><b>No tile damage.</b> <c>explRun</c> skips <c>explDestroy</c> whenever
+        /// <c>destroy &lt;= 0</c>, and the mine path never sets <c>destroy</c> (<c>Interact.as:64</c>,
+        /// <c>:558-567</c>). See the note at the sweep below — this is faithful, not missing.</description></item>
+        /// <item><description><b>The bullet's armour/falloff resolution.</b> This applies
         /// <see cref="PFE.Systems.Combat.IDamageable.TakeDamage"/> directly, the same fallback
-        /// <c>MineObject.Detonate</c> uses when no <c>DamageSystem</c> is in scope. That makes a trap
-        /// blast slightly stronger against armour than the oracle's; it is a visible, recorded gap
-        /// rather than a silent no-op, which is what "the trap went off and nothing happened" was.</para>
+        /// <c>MineObject.Detonate</c> uses when no <c>DamageSystem</c> is in scope. A trap blast is
+        /// therefore slightly stronger against armour than the oracle's. Visible and recorded rather
+        /// than silent, which is what "the trap went off and nothing happened" was.</description></item>
+        /// <item><description><b>The particle burst and the explosion sound.</b> <c>explVis</c>'s
+        /// D_EXPL arm emits <c>expl</c>, <c>flare</c>, <c>iskr ×16</c> and plays <c>expl_e</c>
+        /// (<c>Bullet.as:962-977</c>), and <see cref="PFE.Systems.Particles.ExplosionVisualRules.Plan"/>
+        /// already owns that table. What is missing is an <i>emitter</i>: this class has no container,
+        /// so it has no <c>ISoundService</c> and no <c>RoomParticleEmitter</c>, and the room's emitter is
+        /// private to <c>RoomVisualController</c>. Wiring one is a seam of its own; the blast currently
+        /// lands silently and invisibly, which is the remaining cosmetic gap.</description></item>
+        /// </list>
         ///
         /// <para><b>Blast before clearing, and the order matters.</b> AS3 clears the mine with
         /// <c>setAct("mine",101)</c> and then runs <c>fiascoRemine()</c> in the same branch, so the
@@ -560,6 +574,17 @@ namespace PFE.Systems.Security
             Vector3 centre = controller.RoomPixelToWorld(obj.position);
             float radius = SecurityRules.TrapBlastRadiusPixels * 0.01f;
 
+            // ── Bodies, then the alert. Deliberately no tile sweep. ─────────────────────────────────
+            //
+            // `explRun` (Bullet.as:705-720) is tiles → bodies → visual, and every other blast in the
+            // port follows it (MineObject.Detonate, TrapBrain.DetonateBomb, ThrownObject). This one
+            // must not: `explDestroy` is gated on `if(this.destroy > 0)`, `Interact.destroy` defaults
+            // to 0 (`:64`), and the only assignment is `this.destroy = param2.@destroy` inside
+            // `if(this.expl > 0)` (`:558-567`) — an attribute the mine path never requires. A mined
+            // safe therefore blows up *inside* a wall without opening it, in the oracle too. Adding
+            // `ExplosionTileDamage.Apply` here would make traps structurally stronger than AS3 and
+            // would let a defusal accident tunnel through a vault. If a future trap object authors
+            // `@destroy`, thread that value through instead of inventing a constant.
             int hitCount = 0;
             Collider2D[] hits = Physics2D.OverlapCircleAll(centre, radius);
             for (int i = 0; i < hits.Length; i++)
@@ -572,6 +597,18 @@ namespace PFE.Systems.Security
 
                 damageable.TakeDamage(damage);
                 hitCount++;
+            }
+
+            // `explVis`'s D_EXPL arm ends with `World.w.loc.budilo(X, Y, 1500)` (Bullet.as:972). A
+            // container trap that only hurt whoever was standing on it and told nobody is the "the
+            // trap went off and nothing happened" report — the room's garrison never reacted.
+            //
+            // `Instance` and not a plain call: the sweep is an instance method (it needs the live
+            // component's `Rng` for the `alarma` jitter). By the time this runs, `TryWork` has already
+            // gone through the instance, so `_instance` is set.
+            if (room != null)
+            {
+                Instance.AlertUnitsInRoom(room, obj.position, RoomAlarm.BudiloRadius);
             }
 
             Debug.Log($"[Security] Trap on '{obj.objectId}' detonated: {damage:0} damage over " +
