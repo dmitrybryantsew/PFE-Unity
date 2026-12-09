@@ -29,7 +29,11 @@ namespace PFE.Systems.Map.Rendering
         readonly HashSet<string> _missingDefinitions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> _missingVisuals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<ObjectInstance> _seenObjects = new HashSet<ObjectInstance>();
-        readonly List<ObjectInstance> _staleObjects = new List<ObjectInstance>();
+        // A SET, not a List: the sync loop removes each live object from the candidate-stale set as it
+        // walks the room. With a List that is `List<T>.Remove` — an O(n) scan plus a shift — inside a
+        // loop over n objects, i.e. quadratic every frame. Order is irrelevant here: every entry is
+        // unregistered and destroyed independently.
+        readonly HashSet<ObjectInstance> _staleObjects = new HashSet<ObjectInstance>();
 
         // Phase 3.2 (F-05): room MEMBERSHIP is the live-entity boundary for objects, not whether a
         // presenter could be built. `RoomPopulator.CreateHiddenObject` creates boxes with an empty
@@ -276,6 +280,14 @@ namespace PFE.Systems.Map.Rendering
             public bool usesPhysicalLayer;
             public int frameIndex;
 
+            // Cached at the end of ApplyPresenterVisual, which is the ONLY place these components are
+            // added. UpdatePresenter used to call GetComponent<> five times per object per frame to
+            // reach them; at 338 props that was ~1,700 native calls every frame for a result that
+            // cannot change between applies.
+            public AreaTriggerPresenter area;
+            public DoorPropPresenter door;
+            public ObjectColliderDebugPresenter collider;
+
             public Presenter(GameObject presenterObject, SpriteRenderer spriteRenderer)
             {
                 gameObject = presenterObject;
@@ -387,17 +399,15 @@ namespace PFE.Systems.Map.Rendering
                 }
             }
 
-            for (int i = 0; i < _staleObjects.Count; i++)
+            foreach (ObjectInstance stale in _staleObjects)
             {
-                ObjectInstance stale = _staleObjects[i];
                 if (_registeredObjects.Remove(stale))
                 {
                     PFE.Core.RuntimeEntityIdContext.Unregister(stale);
                 }
 
                 RemovePresenter(stale);
-            }
-        }
+            }        }
 
         void UpdatePresenters(float deltaTime)
         {
@@ -558,6 +568,14 @@ namespace PFE.Systems.Map.Rendering
                 }
                 colPresenter.Initialize(_room, obj, visual);
             }
+
+            // Cache the three components UpdatePresenter polls. This method is the ONLY place they are
+            // ever added (the three AddComponent calls above and the AreaTriggerPresenter one), so
+            // refreshing here is sufficient — and it turns five GetComponent calls per object per frame
+            // into three per apply.
+            presenter.area = presenter.gameObject.GetComponent<AreaTriggerPresenter>();
+            presenter.door = presenter.gameObject.GetComponent<DoorPropPresenter>();
+            presenter.collider = presenter.gameObject.GetComponent<ObjectColliderDebugPresenter>();
         }
 
         void UpdatePresenter(ObjectInstance obj, Presenter presenter, float deltaTime)
@@ -573,20 +591,18 @@ namespace PFE.Systems.Map.Rendering
             if (!obj.isActive)
             {
                 presenter.renderer.enabled = false;
-                AreaTriggerPresenter triggerPresenter = presenter.gameObject.GetComponent<AreaTriggerPresenter>();
-                if (triggerPresenter != null)
+                if (presenter.area != null)
                 {
-                    triggerPresenter.UpdateActiveState();
+                    presenter.area.UpdateActiveState();
                 }
-                ObjectColliderDebugPresenter colPresenter = presenter.gameObject.GetComponent<ObjectColliderDebugPresenter>();
-                if (colPresenter != null)
+                if (presenter.collider != null)
                 {
-                    colPresenter.UpdateDebugVisual();
+                    presenter.collider.UpdateDebugVisual();
                 }
                 return;
             }
 
-            DoorPropPresenter doorPresenter = presenter.gameObject.GetComponent<DoorPropPresenter>();
+            DoorPropPresenter doorPresenter = presenter.door;
             if (doorPresenter == null)
             {
                 int nextFrame = ResolveFrameIndex(obj, presenter.visual);
@@ -613,16 +629,13 @@ namespace PFE.Systems.Map.Rendering
             presenter.transform.localScale = ResolveLocalScale(obj, presenter.visual);
             presenter.renderer.enabled = !isArea && presenter.renderer.sprite != null;
 
-            AreaTriggerPresenter activeTriggerPresenter = presenter.gameObject.GetComponent<AreaTriggerPresenter>();
-            if (activeTriggerPresenter != null)
+            if (presenter.area != null)
             {
-                activeTriggerPresenter.UpdateActiveState();
+                presenter.area.UpdateActiveState();
             }
-
-            ObjectColliderDebugPresenter activeColPresenter = presenter.gameObject.GetComponent<ObjectColliderDebugPresenter>();
-            if (activeColPresenter != null)
+            if (presenter.collider != null)
             {
-                activeColPresenter.UpdateDebugVisual();
+                presenter.collider.UpdateDebugVisual();
             }
         }
 

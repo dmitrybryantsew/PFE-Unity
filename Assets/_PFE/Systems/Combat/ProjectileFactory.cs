@@ -131,7 +131,9 @@ namespace PFE.Systems.Combat
                     $"activeSelf={proj.gameObject.activeSelf} activeInHierarchy={proj.gameObject.activeInHierarchy}.");
             }
 
-            proj.OnReturnToPool = p => GetOrCreatePool(template).Release(p);
+            // OnReturnToPool is bound ONCE per pooled instance in GetOrCreatePool's onCreate — see
+            // the note there. Re-assigning it per shot allocated a closure and did a dictionary
+            // lookup on every round fired, for a delegate that never changes.
             return proj;
         }
 
@@ -153,8 +155,37 @@ namespace PFE.Systems.Combat
             if (proj == null) return null;
 
             proj.Initialize(damage, speed, direction, gravityScale);
-            proj.OnReturnToPool = p => GetOrCreatePool(prefab).Release(p);
             return proj;
+        }
+
+        // ── Boot prewarm ─────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Pay the one-time costs at boot instead of on the first shot fired in combat.
+        ///
+        /// <para><b>What it used to cost, and when.</b> The template build
+        /// (<see cref="ProjectileTemplateBuilder.Build"/>), the first
+        /// <see cref="GameObjectPool{T}"/> construction — which <b>instantiates 20
+        /// <see cref="Projectile"/> GameObjects synchronously</b> — and
+        /// <c>Resources.Load&lt;ProjectileVisualDefinition&gt;</c> for the <c>visualBullet</c>
+        /// fallback all ran lazily inside <see cref="Create"/>. Measured: the first shot of a run
+        /// spiked a frame to <c>wall=40.44 ms</c> with <c>UnitBrainDriveSystem max=24.956 ms</c>,
+        /// because an enemy's first round is fired from inside the brain tick.</para>
+        ///
+        /// <para>Idempotent, and safe to call when nothing has been built yet: every step is already
+        /// memoised by the methods it calls. The lazy paths stay for tests, editor tooling and any
+        /// caller that fires before boot reaches this point.</para>
+        /// </summary>
+        public void Prewarm()
+        {
+            Projectile template = GetOrCreateTemplate();
+            if (template == null) return;
+
+            GetOrCreatePool(template);
+
+            // Resolve the fallback visual unconditionally. Weapons with no `vbul` would otherwise
+            // Resources.Load it on the spawn path of their first shot.
+            ResolveVisual(null);
         }
 
         // ── Template + default visual ────────────────────────────────────────
@@ -201,7 +232,24 @@ namespace PFE.Systems.Combat
         // ── Internal helpers ─────────────────────────────────────────────────
 
         /// <summary>
-        /// Gets a pooled instance, injects dependencies, and positions it.
+        /// A spawn pose, passed by value into <see cref="GameObjectPool{T}.Get{TState}"/> so the
+        /// positioning callback can be a <c>static</c> lambda. A struct here is the difference
+        /// between zero allocation per shot and a closure per shot.
+        /// </summary>
+        private readonly struct SpawnPose
+        {
+            public readonly Vector3 Position;
+            public readonly Quaternion Rotation;
+
+            public SpawnPose(Vector3 position, Quaternion rotation)
+            {
+                Position = position;
+                Rotation = rotation;
+            }
+        }
+
+        /// <summary>
+        /// Gets a pooled instance, positions it while it is still inactive, and mints its id.
         /// Does NOT call Initialize — callers do that immediately after.
         /// </summary>
         private Projectile Spawn(Projectile prefab, Vector3 position, Quaternion rotation)
@@ -209,11 +257,17 @@ namespace PFE.Systems.Combat
             var pool = GetOrCreatePool(prefab);
             int activeBefore = pool.ActiveCount;
             int inactiveBefore = pool.InactiveCount;
-            var proj = pool.Get(p =>
-            {
-                _resolver.Inject(p);
-                p.PrepareForSpawn(position, rotation);
-            });
+
+            // State by value, so the callback can be a static lambda: the `Get(Action)` form closed
+            // over `position`/`rotation` and allocated a closure on every shot fired.
+            var proj = pool.Get(new SpawnPose(position, rotation),
+                static (p, pose) => p.PrepareForSpawn(pose.Position, pose.Rotation));
+
+            // The return path is bound once, here, and only when the instance has none. Binding it in
+            // Create() allocated a closure and a GetOrCreatePool dictionary lookup per shot for a
+            // delegate that never changes; doing it in onCreate is not possible because the pool's
+            // own constructor runs onCreate (during Prewarm) before the local can be assigned.
+            if (proj.OnReturnToPool == null) proj.OnReturnToPool = pool.Release;
 
             // Phase 3.3 (F-05 closure): every projectile is created here — both Create overloads and
             // every caller — so this is the one place an id has to be minted. Doing it in
@@ -247,7 +301,21 @@ namespace PFE.Systems.Combat
                     parent:      poolRoot,
                     onGet:       null,
                     onRelease:   p => p.ResetProjectile(),
-                    onCreate:    p => p.ResetProjectile());
+                    // onCreate runs ONCE per instance — during the pool's own Prewarm, and for any
+                    // instance created later when the pool runs dry. That is the right place for the
+                    // two costs that used to be paid per shot:
+                    //
+                    //   * VContainer injection. `_resolver.Inject(p)` ran inside Spawn's
+                    //     beforeActivate callback, i.e. full reflection over an already-pooled
+                    //     component on every round fired. ResetProjectile clears shot state only and
+                    //     never touches an [Inject] field, so one injection per instance is enough.
+                    //   * OnReturnToPool. Bound in Spawn instead (not here) because this callback
+                    //     runs from the pool's constructor, before the local `pool` can be assigned.
+                    onCreate:    p =>
+                    {
+                        p.ResetProjectile();
+                        _resolver.Inject(p);
+                    });
                 _pools[prefab] = pool;
             }
             return pool;

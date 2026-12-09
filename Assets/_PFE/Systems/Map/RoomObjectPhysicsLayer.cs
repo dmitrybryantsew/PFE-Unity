@@ -142,6 +142,17 @@ namespace PFE.Systems.Map
         readonly HashSet<ObjectInstance> _dynamicObjectLookup = new HashSet<ObjectInstance>();
         int _lastKnownRoomObjectCount = -1;
 
+        // Scratch membership set for SyncWithRoom, rebuilt every call. Reused (Clear keeps capacity)
+        // so the O(n) build costs no allocation after the first tick.
+        //
+        // Why it exists: the prune below used to ask `roomObjects.Contains(tracked)` once per tracked
+        // object, which is `List<T>.Contains` — an O(n) scan of reference comparisons. At 338 tracked
+        // props in a 338-object room that is ~114,000 comparisons EVERY TICK, and it was the second
+        // biggest line in the 2026-12-08 sim breakdown (0.30 ms of a 2.48 ms tick). Set membership is
+        // the same predicate — ObjectInstance is a class with no custom equality, so both sides compare
+        // references — at O(n + tracked) instead of O(n x tracked).
+        readonly HashSet<ObjectInstance> _roomObjectScratch = new HashSet<ObjectInstance>();
+
         // ── Static shelf props — the surfaces this layer never integrates ────────────────────────────
         //
         // <b>The oracle has one list, this layer had two halves of it.</b> AS3's `Unit.checkShelf`
@@ -1307,12 +1318,22 @@ namespace PFE.Systems.Map
                 return;
             }
 
+            // One pass over the room builds the membership set; the two prunes below then test it in
+            // O(1) each. Replaces `roomObjects.Contains(...)` inside the loops, which was O(n) per
+            // tracked object and therefore quadratic per tick.
+            _roomObjectScratch.Clear();
+            for (int i = 0; i < roomObjects.Count; i++)
+            {
+                ObjectInstance candidate = roomObjects[i];
+                if (candidate != null) _roomObjectScratch.Add(candidate);
+            }
+
             bool removedAny = false;
             for (int i = _dynamicObjects.Count - 1; i >= 0; i--)
             {
                 ObjectInstance tracked = _dynamicObjects[i];
                 if (tracked == null ||
-                    !roomObjects.Contains(tracked) ||
+                    !_roomObjectScratch.Contains(tracked) ||
                     !tracked.ShouldTrackInPhysicsLayer())
                 {
                     _dynamicObjectLookup.Remove(tracked);
@@ -1326,7 +1347,7 @@ namespace PFE.Systems.Map
             for (int i = _staticShelfObjects.Count - 1; i >= 0; i--)
             {
                 ObjectInstance shelf = _staticShelfObjects[i];
-                if (shelf == null || !roomObjects.Contains(shelf) || !IsStaticShelfProp(shelf))
+                if (shelf == null || !_roomObjectScratch.Contains(shelf) || !IsStaticShelfProp(shelf))
                 {
                     _staticShelfLookup.Remove(shelf);
                     _staticShelfObjects.RemoveAt(i);

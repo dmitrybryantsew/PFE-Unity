@@ -71,6 +71,23 @@ namespace PFE.Core.Pooling
         /// </summary>
         public T Get(System.Action<T> beforeActivate = null)
         {
+            return Get(beforeActivate, static (element, callback) => callback?.Invoke(element));
+        }
+
+        /// <summary>
+        /// Get an instance, running <paramref name="beforeActivate"/> while it is still inactive,
+        /// with the caller's state passed <b>by value</b>.
+        ///
+        /// <para><b>Why this overload exists.</b> The <see cref="Get(Action{T})"/> form forces every
+        /// caller with per-call arguments (a spawn position, a pose) to close over them, and a
+        /// closure is an allocation on the hot path — one per projectile fired, per frame. A
+        /// <c>static</c> lambda plus a state parameter allocates nothing, and the "position the body
+        /// before activation" contract is preserved: the callback still runs before
+        /// <c>SetActive(true)</c>, which is what stops Unity re-adding a rigidbody at the pool's
+        /// parking position and sweeping it across the map.</para>
+        /// </summary>
+        public T Get<TState>(TState state, System.Action<T, TState> beforeActivate)
+        {
             T element;
 
             if (_stack.Count == 0)
@@ -85,7 +102,7 @@ namespace PFE.Core.Pooling
             }
 
             // Allow callers to restore transform / physics state before activation.
-            beforeActivate?.Invoke(element);
+            beforeActivate?.Invoke(element, state);
 
             // Activate the object
             element.gameObject.SetActive(true);

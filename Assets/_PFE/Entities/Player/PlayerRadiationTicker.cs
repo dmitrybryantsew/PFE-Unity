@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using PFE.Core;
 using PFE.Data.Definitions;
@@ -53,6 +54,31 @@ namespace PFE.Entities.Player
         /// steps cannot emit several clicks at once. -1 means "never clicked".
         /// </summary>
         private int _lastGeigerFrame = -1;
+
+        /// <summary>
+        /// Parsed <c>rad</c> / <c>radrad</c> / <c>radtip</c> of a definition, keyed by the definition
+        /// asset itself.
+        ///
+        /// <para><b>Why.</b> <see cref="MapObjectData.GetAttribute"/> is a linear scan with
+        /// <c>OrdinalIgnoreCase</c> comparisons, and the scan ran once per object per tick — over a
+        /// room of 338 props, for 338 answers that cannot change. A definition is a Resources asset:
+        /// its authored attributes are fixed for the process lifetime, so this cache never needs
+        /// invalidating and is bounded by the number of distinct definitions in the game.</para>
+        ///
+        /// <para>The <b>placement</b> override (<c>radrad</c> on the object, <c>Box.as:385-388</c>) is
+        /// deliberately NOT cached: it belongs to the object, and only radioactive props ever read it.</para>
+        /// </summary>
+        private readonly Dictionary<MapObjectDefinition, RadiationProfile> _profiles =
+            new Dictionary<MapObjectDefinition, RadiationProfile>();
+
+        /// <summary>What a definition authors about radiation, parsed once.</summary>
+        private sealed class RadiationProfile
+        {
+            public float Strength;
+            public bool HasRadius;
+            public float Radius;
+            public int Tip;
+        }
 
         /// <summary>The live exposure state. Never null after <see cref="Construct"/>.</summary>
         public PlayerRadiationState State { get; private set; } = new PlayerRadiationState();
@@ -270,27 +296,20 @@ namespace PFE.Entities.Player
                     continue;
                 }
 
-                if (!TryReadFloat(obj.definition.GetAttribute("rad", "0"), out float strength) || strength <= 0f)
+                if (!TryGetProfile(obj.definition, out RadiationProfile profile) || profile.Strength <= 0f)
                 {
                     continue;
                 }
 
-                float radius = RadiationMath.DefaultSourceRadius;
+                float strength = profile.Strength;
+
+                float radius = profile.HasRadius ? profile.Radius : RadiationMath.DefaultSourceRadius;
                 if (TryReadFloat(obj.GetAttribute("radrad", string.Empty), out float authoredRadius))
                 {
                     radius = authoredRadius;
                 }
-                else if (TryReadFloat(obj.definition.GetAttribute("radrad", string.Empty), out float definitionRadius))
-                {
-                    radius = definitionRadius;
-                }
 
-                int tip = 0;
-                if (TryReadFloat(obj.definition.GetAttribute("radtip", "0"), out float authoredTip))
-                {
-                    tip = Mathf.RoundToInt(authoredTip);
-                }
-
+                int tip = profile.Tip;
                 // The object's centre, because `Obj.getRasst2` measures against `Y - scY/2` in Flash
                 // coordinates (Y down) — i.e. the middle of the prop, not its feet.
                 Vector2 feet = WorldCoordinates.LandToWorld(room.landPosition, obj.position);
@@ -321,6 +340,47 @@ namespace PFE.Entities.Player
                     State.AddSourceElemental(normalised, strength, tip);
                 }
             }
+        }
+
+        /// <summary>
+        /// Reads a definition's radiation attributes once and memoises them.
+        ///
+        /// <para>Semantics are the oracle's, unchanged: <c>rad</c> off the definition row
+        /// (<c>Box.as:214-222</c>), <c>radrad</c> and <c>radtip</c> off the same row, with the
+        /// placement's <c>radrad</c> overriding the radius at the call site. A definition that authors
+        /// nothing yields <c>Strength == 0</c>, which the caller treats as "not a source" — the same
+        /// answer the old per-object parse gave, for one dictionary hit instead of three linear scans.</para>
+        /// </summary>
+        private bool TryGetProfile(MapObjectDefinition definition, out RadiationProfile profile)
+        {
+            if (definition == null)
+            {
+                profile = null;
+                return false;
+            }
+
+            if (_profiles.TryGetValue(definition, out profile))
+            {
+                return true;
+            }
+
+            profile = new RadiationProfile();
+            if (TryReadFloat(definition.GetAttribute("rad", "0"), out float strength))
+            {
+                profile.Strength = strength;
+            }
+            if (TryReadFloat(definition.GetAttribute("radrad", string.Empty), out float radius))
+            {
+                profile.HasRadius = true;
+                profile.Radius = radius;
+            }
+            if (TryReadFloat(definition.GetAttribute("radtip", "0"), out float tip))
+            {
+                profile.Tip = Mathf.RoundToInt(tip);
+            }
+
+            _profiles[definition] = profile;
+            return true;
         }
 
         private static bool TryReadFloat(string text, out float value)

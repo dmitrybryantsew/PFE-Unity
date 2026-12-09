@@ -331,6 +331,9 @@ namespace PFE.Tests.Editor.Combat
                                      Vector3 position, Vector2 direction,
                                      float? penetrationOverride = null) => null;
 
+            /// <summary>Nothing to warm: this wrapper instantiates per call and holds no pool.</summary>
+            public void Prewarm() { }
+
             public Projectile Create(Projectile prefab, Vector3 position, Quaternion rotation,
                                      float damage, float speed, Vector2 direction,
                                      float gravityScale = 0f)

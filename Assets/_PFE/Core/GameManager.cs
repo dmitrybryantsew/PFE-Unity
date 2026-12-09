@@ -25,6 +25,7 @@ namespace PFE.Core
         private readonly WorldBuilder worldBuilder;
         private readonly GameDatabase gameDatabase;
         private readonly PfeDebugSettings debugSettings;
+        private readonly PFE.Systems.Combat.IProjectileFactory projectileFactory;
         private List<RoomTemplate> loadedRoomTemplates = new List<RoomTemplate>();
 
         // Game configuration
@@ -62,7 +63,8 @@ namespace PFE.Core
             WorldBuilder worldBuilder,
             GameDatabase gameDatabase,
             PfeDebugSettings debugSettings,
-            PFE.Core.Rng.IWorldSeed worldSeed)
+            PFE.Core.Rng.IWorldSeed worldSeed,
+            PFE.Systems.Combat.IProjectileFactory projectileFactory = null)
         {
             this.landMap = landMap;
             this.roomGenerator = roomGenerator;
@@ -70,6 +72,7 @@ namespace PFE.Core
             this.gameDatabase = gameDatabase;
             this.debugSettings = debugSettings;
             this.worldSeed = worldSeed;
+            this.projectileFactory = projectileFactory;
         }
 
         public async void Start()
@@ -101,6 +104,37 @@ namespace PFE.Core
             PFE.Core.ContentInternContext.Invalidate();
             PFE.Sim.State.SimLootHashContext.Invalidate();
             PfeProfiler.Mark("game.db.derived.invalidate");
+
+            // The loot pools are a one-time ~43 ms / 1.75 MiB build: Resources.Load of Loot/AllData,
+            // a full XML parse, then LootPoolSet + LootItemCatalogXml. It used to happen on the FIRST
+            // KILL or the first chest opened — inside the sim tick, mid-combat. Measured on the frame
+            // a beast died: `DamageSystem max=42.635 ms` and `gc=1,740.6 KiB`, in every single run,
+            // because nothing ever warmed it. Boot is the only place this cost is invisible, and it
+            // is the same work either way.
+            //
+            // Deliberately NOT fatal. LootRuntime reports its own failure (a loud LogError plus
+            // IsReady=false) and a run with no loot still plays; aborting boot here would hide the
+            // reason. The lazy path inside TryEnsureLoaded stays for offline fixtures and for any
+            // caller that reaches loot before this line.
+            using (PfeProfiler.Region("game.loot.init",
+                "boot: prewarm AllData loot pools and catalog so the first kill/chest does not hitch ~43ms / 1.7MB mid-combat"))
+            {
+                PFE.Systems.Loot.LootRuntime.TryEnsureLoaded(out _);
+            }
+            PfeProfiler.Mark("game.loot.init.done",
+                $"ready={PFE.Systems.Loot.LootRuntime.IsReady}");
+
+            // Same reasoning, combat side. The projectile template, the first pool (which
+            // synchronously instantiates 20 GameObjects) and the `visualBullet` fallback load used to
+            // happen on the FIRST SHOT — fired from inside an enemy's brain tick. Measured: a
+            // 40.44 ms frame with UnitBrainDriveSystem max=24.956 ms. Null only in a container built
+            // without EngineWiringInstaller; the factory's lazy paths still cover that.
+            using (PfeProfiler.Region("game.projectiles.prewarm",
+                "boot: build the projectile template, warm the default pool (20 instances) and resolve the visualBullet fallback so the first shot does not hitch ~25ms in a brain tick"))
+            {
+                projectileFactory?.Prewarm();
+            }
+            PfeProfiler.Mark("game.projectiles.prewarm.done");
 
             // AS3 Game.globalDif (Game.as:41) — the difficulty SETTING, seeded once from the new-game
             // choice before any land is built, because `Land.setLocDif` reads it per room

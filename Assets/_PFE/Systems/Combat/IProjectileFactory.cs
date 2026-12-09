@@ -34,5 +34,17 @@ namespace PFE.Systems.Combat
         Projectile Create(Projectile prefab, Vector3 position, Quaternion rotation,
                           float damage, float speed, Vector2 direction,
                           float gravityScale = 0f);
+
+        /// <summary>
+        /// Pay the one-time costs — template build, the initial pool of 20 instantiated GameObjects,
+        /// and the <c>visualBullet</c> fallback <c>Resources.Load</c> — at boot instead of on the
+        /// first shot fired in combat. Measured before this existed: the first shot of a run spiked
+        /// a frame to 40.44 ms with a 24.96 ms brain drive, because an enemy's first round is fired
+        /// from inside its brain tick.
+        ///
+        /// <para>Idempotent. Every lazy path inside the factory stays, so a test or an editor tool
+        /// that never calls this still works.</para>
+        /// </summary>
+        void Prewarm();
     }
 }
