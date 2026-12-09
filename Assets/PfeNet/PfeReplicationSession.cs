@@ -273,6 +273,10 @@ namespace PFE.Net
         /// it is created on first use rather than in an Awake this class does not have.</summary>
         private PfeNetDebugOverlayRenderer _overlay;
 
+        /// <summary>The opt-in in-world expected-vs-actual overlay, or null when the run did not ask
+        /// for one. Null is the normal case and the reason it costs nothing.</summary>
+        private PfeNetSyncDebugOverlay _syncDebugOverlay;
+
         private PfeNetDebugOverlayRenderer Overlay =>
             _overlay ?? (_overlay = new PfeNetDebugOverlayRenderer(this));
 
@@ -293,6 +297,13 @@ namespace PFE.Net
         internal ulong _firstProjectileRoom;
         internal float _firstProjectilePx;
         internal float _firstProjectilePy;
+        // Where the SHOOTER stood when that first round was accepted, in the same world pixels.
+        // Without it "the round spawned at (0,0)" cannot be told from "the round spawned where the
+        // shooter was standing, in a room whose origin is (0,0)" — and those are a producer fault
+        // and a correct frame respectively. False when no body existed to attribute the round to.
+        internal bool _firstProjectileShooterValid;
+        internal float _firstProjectileShooterPx;
+        internal float _firstProjectileShooterPy;
 
         // ── Host world/campaign contract (P2) ───────────────────────────────────────────
         // The client builds a world of its own before the first packet arrives. Until the host names
@@ -388,6 +399,10 @@ namespace PFE.Net
         private void Configure(PfeNetConfig config)
         {
             _config = config;
+            // One process runs one session, but a return-to-title followed by a new game builds a
+            // second one in the same process. Zeroing here means the second session's bandwidth
+            // readout starts at zero instead of inheriting the first one's bytes.
+            PfeWireTelemetry.Reset();
             PfeReplicationBroadcastSerializers.Register();
             // Both ends need this one too: a missing custom writer drops the world contract silently,
             // leaving the client at "host contract pending" with an otherwise healthy transport.
@@ -608,6 +623,16 @@ namespace PFE.Net
             _loop = loop;
             _scope = scope;
 
+            // The opt-in expected-vs-actual overlay. Created HERE and not in Update, so a run that
+            // did not ask for it has no component at all: no OnGUI callback, no allocation, and
+            // nothing for a perf baseline to accidentally include.
+            if (PFE.Core.Profiling.PfeNetHarnessFlags.VisualDebug && _syncDebugOverlay == null)
+            {
+                _syncDebugOverlay = gameObject.AddComponent<PfeNetSyncDebugOverlay>();
+                _syncDebugOverlay.Init(this);
+                Debug.Log("[PfeNet] expected-vs-actual overlay enabled (-pfe-scenario-visual-debug)");
+            }
+
             // The display views ease between samples over ONE SNAPSHOT INTERVAL, not over one sim
             // tick. A window shorter than the cadence makes every remote body reach its sample early
             // and then stand still for the rest of the interval, which reads as a stutter at exactly
@@ -621,6 +646,14 @@ namespace PFE.Net
             // Keep the projector: its last snapshot is the only offline-visible readback that says
             // whether the local PLAYER (as opposed to an NPC) reached the wire this tick.
             _projector = projector;
+            // Attach the consumer. The projector is a scene walker registered as an
+            // IAutoRegisteredSimTickable, so it ticks in every game mode; with nobody reading it it
+            // does no work at all (see SimProjectileSnapshotProjector.SetConsumerAttached). BOTH
+            // roles attach, not just the host: the debug overlay reads `localProj` from the
+            // projector on a client too, and a client's `localProj=0` would read as "my body never
+            // reached the wire" when the honest answer is "this machine is not the one that puts
+            // it there". The solo case — the one this gate exists for — never starts a session.
+            projector.SetConsumerAttached(true);
             _router = new PfeReplicationRouter();
             _wire = new PfeFishNetWire(_manager, _config.IsHost, _router);
             // Simulated WAN, opt-in per run. Built from the process command line rather than from
@@ -779,7 +812,13 @@ namespace PFE.Net
                 PublishPendingWorldContracts();
                 if (_host != null && _tickCount % _config.TicksPerSnapshot == 0)
                 {
-                    _host.Tick();
+                    // The producing half of the frame: build the snapshot and serialise it onto the
+                    // wire. Scoped at the CALL, not inside SimReplicationHost, because PFE.Sim is
+                    // transport-free and this is the only place a host tick is driven per frame.
+                    using (PFE.Core.Profiling.PfeNetMarkers.SnapshotBuild.Auto())
+                    {
+                        _host.Tick();
+                    }
                     // The despawn baseline advances only for frames actually published. The projector
                     // ticks at the sim rate and the host publishes every TicksPerSnapshot ticks, so
                     // advancing it per projection dropped half of all despawns.
@@ -1510,6 +1549,16 @@ namespace PFE.Net
         {
             if (_bodies.Count == 0 || snapshot.Rooms == null) return;
 
+            // One scope for the whole pass: the per-body cost is a few microseconds and a scope per
+            // body would make the instrument the larger number.
+            using (PFE.Core.Profiling.PfeNetMarkers.RemoteBody.Auto())
+            {
+                ApplyBodyStatesCore(snapshot);
+            }
+        }
+
+        private void ApplyBodyStatesCore(in SimSnapshot snapshot)
+        {
             for (int b = 0; b < _bodies.Count; b++)
             {
                 if (_bodies[b] != null) _bodies[b].SetRemoteVisible(false);
@@ -1574,7 +1623,16 @@ namespace PFE.Net
         /// <summary>Client only: correct the local player against the host's copy of it, and mirror
         /// its health. The correction itself lives in
         /// <see cref="PfeLocalPlayerReconciler"/>.</summary>
-        private void ReconcileLocalPlayer(in SimSnapshot snapshot) => Reconciler.Reconcile(snapshot);
+        private void ReconcileLocalPlayer(in SimSnapshot snapshot)
+        {
+            // Its own scope, not folded into SnapshotApply: reconciliation is the one client cost
+            // that grows with prediction error, so a perf run has to be able to see it separate
+            // from the applier. It is also where a rubber-band would show up as time.
+            using (PFE.Core.Profiling.PfeNetMarkers.Reconcile.Auto())
+            {
+                Reconciler.Reconcile(snapshot);
+            }
+        }
 
         /// <summary>Destroy exactly the body owned by a peer that stopped, and drop it from BOTH
         /// indexes. A body left in <c>_bodies</c> keeps receiving <c>Drive</c>/<c>ApplyState</c>
@@ -1923,8 +1981,14 @@ namespace PFE.Net
                 // that originates it.
                 using (SimAuthorityContext.EnterSnapshotApplication())
                 {
-                    _applier.RefreshRooms(map);
-                    _applier.Apply(snapshot);
+                    // Decode already happened in admission; this scope is the APPLY half, which is
+                    // what a client pays per snapshot on the main thread. It is the number a perf
+                    // run needs when "the client is slower than the host" has to name an owner.
+                    using (PFE.Core.Profiling.PfeNetMarkers.SnapshotApply.Auto())
+                    {
+                        _applier.RefreshRooms(map);
+                        _applier.Apply(snapshot);
+                    }
                 }
 
                 // The host's own player plus any other connected remote peers in the snapshot.
@@ -2273,6 +2337,20 @@ namespace PFE.Net
                 _firstProjectilePx = first.Px;
                 _firstProjectilePy = first.Py;
 
+                // The shooter's own position at the same instant. On the client the peer body is the
+                // only body a stream round can come from, and a host with no body yet (the round beat
+                // the join) leaves this absent rather than reporting the origin as truth.
+                for (int b = 0; b < _bodies.Count; b++)
+                {
+                    PfeRemoteBody body = _bodies[b];
+                    if (body == null) continue;
+                    Vector2 shooterPx = WorldCoordinates.UnityToPixel(body.WorldPosition);
+                    _firstProjectileShooterPx = shooterPx.x;
+                    _firstProjectileShooterPy = shooterPx.y;
+                    _firstProjectileShooterValid = true;
+                    break;
+                }
+
                 NetForensics.Mark(NetForensicsLink.ProjectileCaptured, Time.unscaledTime,
                     first.EntityHash, snapshot.Rooms[r].RoomHash, 0, side);
 
@@ -2338,6 +2416,12 @@ namespace PFE.Net
             RemoveAllBodies();
             if (_unitMirror != null) _unitMirror.Reset();
             SimInteractCommandLatch.Reset();
+
+            // The projector is a container singleton and outlives this session. Withdraw the
+            // consumer so a session that returns to the title screen stops paying for a snapshot
+            // nobody reads (0.37 ms/tick of a 2.48 ms tick); the next session re-attaches, which
+            // re-baselines it — a new receiver has never seen this producer's frames.
+            if (_projector != null) _projector.SetConsumerAttached(false);
 
             WorldItemPickup.OnReplicatedPickupRequested = null;
             PlayerInventory.ReplicatedDropHandler = null;

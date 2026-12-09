@@ -64,6 +64,9 @@ using System.Text;
 using PFE.Core.Input;
 using PFE.Core.Scripting;
 using PFE.Entities.Player;
+// The PipBuck's open flag, which is the ONLY safe way to decide whether to press Tab: the key is a
+// toggle, so a press made to "make sure" is a press that opens the device instead of closing it.
+using PFE.UI.PipBuck;
 // `using System;` is deliberately absent: this file writes `Object` for UnityEngine.Object in a
 // dozen places, and importing System makes every one of them CS0104 ambiguous. Exception and
 // StringComparison are spelled `System.…` at their two call sites instead.
@@ -105,6 +108,17 @@ namespace PFE.Core.Profiling
         const string NetSuiteArg = "-pfe-scenario-net-suite";
         const string NetMoveSecondsArg = "-pfe-scenario-net-move-seconds";
         const string NetFireSecondsArg = "-pfe-scenario-net-fire-seconds";
+
+        // Opt-in in-world expected-vs-actual overlay. Its own flag rather than a value of -Record:
+        // recording renders the frame, the overlay also draws into it, and a perf baseline must be
+        // able to reject either one independently. Both are read by PfeNetHarnessFlags so the
+        // shipping net code (which cannot reference this file's assembly direction) can see them.
+        const string VisualDebugArg = "-pfe-scenario-visual-debug";
+
+        // Unthrottled perf mode. It changes ONE thing in the player — whether PfeNetCheck pins the
+        // frame rate — and that one thing is the difference between a run that can show a 4 ms
+        // regression and one that cannot show anything below 16.67 ms.
+        const string PerfModeArg = "-pfe-scenario-perf";
 
         // Opt-in review recording. 0 fps = off, and "off" means the coroutine is never started: a
         // recorder that runs and throws frames away still pays a capture and a GPU readback per
@@ -158,6 +172,76 @@ namespace PFE.Core.Profiling
         const int PhaseNetHold = 16;        // every step done; letting the stream run
         const int PhaseNetDone = 17;        // the run's own verdict is in
         const int PhaseNetFailed = 18;      // a precondition could not be met; recorded, not thrown
+
+        /// <summary>
+        /// The schema of the netcheck CSV's COLUMN SET, which is a different contract from
+        /// <c>phase_schema</c> (the numbering of the phase integers).
+        ///
+        /// <para><b>Why it is separate.</b> The phase numbers are unchanged by a new column, so
+        /// bumping <c>phase_schema</c> would claim a renumbering that did not happen and would
+        /// mislead every reader of the two sidecar keys. What DOES change is the set of columns a
+        /// checker may assume: 3 adds the smoothness/sync/visual columns
+        /// (<c>reconcileErrPx</c>, <c>reconcileSnaps</c>, <c>facingLocal</c>, <c>facingPeer</c>,
+        /// <c>animFrames</c>, <c>wpnOffPx</c>, <c>bytesOut</c>, <c>bytesIn</c>, <c>snapJitterMs</c>),
+        /// and 4 adds the three that say WHY the input gate was shut (<c>scriptLock</c>,
+        /// <c>modalBlocked</c>, <c>pipOpen</c>).
+        /// An older player writes schema 2 or 3, and the checker refuses to read those columns out of
+        /// it instead of reporting "the peer never animated" about a CSV that has no such column.</para>
+        ///
+        /// <para><b>Why schema 4 exists at all.</b> <c>control</c> is one bit with two causes:
+        /// <c>ControlActive = ScriptControlEnabled &amp;&amp; !ModalInputBlocked</c>. The run of
+        /// 2026-12-09 22:51 spent its whole move window with <c>control=0</c> and the summary could
+        /// only print the gate at the END, by which time it had reopened - so the artifact could not
+        /// say whether a cutscene lock or the important-message popup had stopped the walk, and the
+        /// two need different fixes. One bit per cause per frame is what makes that answerable from
+        /// the file. <c>pipOpen</c> is the third because the PipBuck is the one blocker that does NOT
+        /// close <c>control</c>: it freezes the world through the pause gate, so <c>paused</c> is the
+        /// only trace it left - and <c>paused</c> is also S.A.T.S.</para>
+        /// </summary>
+        public const int NetCsvSchema = 4;
+
+        /// <summary>
+        /// The frame rate an UNTHROTTLED run is assumed to reach, used only to size the CSV arrays.
+        ///
+        /// <para>Deliberately generous. It is not a target and nothing is pinned to it: it exists so
+        /// that a perf run's preallocated columns are big enough for the frames it will actually
+        /// produce. Too low and the run loses its artifact part-way through; too high and it
+        /// allocates a few megabytes it never fills. The asymmetry decides the direction.</para>
+        /// </summary>
+        const int PerfFrameRateCeiling = 600;
+
+        // ── Static surface for the frame-series recorder ─────────────────────────────
+        // The recorder (PfeFrameSeriesRecorder) is a separate component that attaches on the same
+        // command line. It needs three facts it cannot observe itself: whether this run is the
+        // netcheck phase machine at all, which phase that machine is in, and where the local player
+        // is. Statics rather than a reference because either component may hook first, and the
+        // recorder must keep working when the scenario has already finished (it flushes on destroy).
+
+        static PfeScenarioTest _instance;
+
+        /// <summary>True while a netcheck phase machine is running in this process.</summary>
+        public static bool IsNetCheckActive =>
+            _instance != null && _instance._netCheck && !_instance._finished;
+
+        /// <summary>The netcheck phase integer (10..18), or 0 when no netcheck run is active.</summary>
+        public static int CurrentNetPhase => _instance != null ? _instance._netPhase : 0;
+
+        /// <summary>The local player's position in Unity world units, or zero before it resolves.</summary>
+        public static Vector2 CurrentPlayerPos =>
+            _instance != null && _instance._player != null
+                ? (Vector2)_instance._player.transform.position
+                : Vector2.zero;
+
+        /// <summary>Whether this run asked for the in-world expected-vs-actual overlay.</summary>
+        public static bool VisualDebugRequested { get; private set; }
+
+        /// <summary>Whether this run asked for unthrottled perf mode.</summary>
+        public static bool PerfModeRequested { get; private set; }
+
+        /// <summary>Whether this run asked for the review recorder, and at what cadence. Published to
+        /// the sidecar so "record_frames=0" is never ambiguous between "not asked for" and "asked for
+        /// and produced nothing".</summary>
+        public static int RecordFpsRequested { get; private set; }
 
         // Step ids. Deliberately NOT the phase numbers that run them: a step is a request ("move"),
         // a phase is a state the machine is in. Sharing the numbering made the suite string and the
@@ -232,7 +316,34 @@ namespace PFE.Core.Profiling
         string _dirOverride;
         string _moveName;
         Key[] _holdKeys;
-        Key[] _holdKeysWithNudge;
+
+        /// <summary>
+        /// The eight keyboard states a netcheck frame can ask for, indexed by a three-bit mask:
+        /// 1 = the walk is held, 2 = a dismissal press is due, 4 = the PipBuck is open.
+        ///
+        /// <para><b>A table, not a concatenation.</b> <c>KeyboardState</c> resolves each
+        /// <c>Key</c> to a <c>ButtonControl</c> by index and throws on <c>Key.None</c>, so the array
+        /// cannot be padded to a fixed length and then sliced by count — the unused tail has to be
+        /// <i>absent</i>, which means a different array per combination. Built once in
+        /// <c>Configure</c>: the nudge runs inside the move phase, which is the one place in this
+        /// harness that measures timing, so it must not allocate per frame.</para>
+        /// </summary>
+        Key[][] _chords;
+
+        /// <summary>The mask whose state was last queued, so a frame that wants nothing new can skip
+        /// the event — except in the move phase, where re-queueing every frame is measured to be
+        /// required (see the comment at the injection site).</summary>
+        int _netKeyMask;
+
+        /// <summary>Frames left before <see cref="PipCloseKey"/> may be pressed again.</summary>
+        int _pipCloseCooldown;
+
+        /// <summary>How many times this run closed the PipBuck. For the summary and for the checker's
+        /// "the harness never had to" reading.</summary>
+        int _pipClosePresses;
+
+        /// <summary>The device, resolved from the container. Null until the HUD has been built.</summary>
+        PipBuckManager _pipBuck;
 
         /// <summary>
         /// The key the netcheck steps knock on the door with while the player is not in control.
@@ -246,6 +357,47 @@ namespace PFE.Core.Profiling
         /// fullscreen, and the rest of the keyboard is bound by <c>InputReader</c>.</para>
         /// </summary>
         const Key DismissKey = Key.F7;
+
+        /// <summary>
+        /// The key that advances one line of a blocking script dialogue — <c>ctr.keyPressed</c>
+        /// (<c>Ctr.as:551</c>) as the port models it, <c>ScriptInputProbe.ActionKeyPressed</c>.
+        ///
+        /// <para><b>F7 cannot do this one.</b> A blocking <c>dial</c> holds the cutscene control lock
+        /// (<c>ScriptRunner</c> line ~454) and only releases it when the runner sees a press on this
+        /// latch or the skip latch; the important-message popup it is <i>not</i>, and no amount of
+        /// "any key" reaches it. That is why the 2026-12-09 run sat with <c>control=0</c> for the
+        /// whole move window while the nudge was already pressing F7 every other frame: the harness
+        /// was knocking on the wrong door.</para>
+        ///
+        /// <para>E is the port's own addition to that latch (<c>ScriptInputProbe.Poll</c> feeds it
+        /// from <c>InputReader.Interact</c> so a keyboard-only player can read a conversation), so
+        /// pressing it cannot skip anything the mouse path could not. It is only ever pressed while
+        /// the gate is shut, and an interact is gated on <c>ControlActive</c>
+        /// (<c>PlayerController.CurrentInteractTarget</c>), so this cannot turn into an interact with
+        /// whatever is under the cursor.</para>
+        /// </summary>
+        const Key AdvanceKey = Key.E;
+
+        /// <summary>
+        /// The key that closes the PipBuck — <c>InputReader.PipToggle</c> is <c>&lt;Keyboard&gt;/tab</c>
+        /// and <c>PipBuckBootstrapper</c> routes it to <c>PipBuckManager.OnOff()</c>, which is a
+        /// toggle. So this is pressed <b>only</b> while <see cref="PipOpenNow"/> says the device is
+        /// open: a blind press opens it, freezes the world, and covers the view — the exact symptom
+        /// this is here to clear.
+        /// </summary>
+        const Key PipCloseKey = Key.Tab;
+
+        /// <summary>
+        /// Frames to wait after pressing <see cref="PipCloseKey"/> before pressing it again.
+        ///
+        /// <para><c>OnOff</c> writes <c>_vm.Active.Value</c> synchronously, so in practice one press
+        /// is enough and this never elapses. It exists for the case where the device <i>refuses</i>:
+        /// <c>PipBuckManager</c> drops page actions while <c>IsInputCaptureActive()</c>, and a toggle
+        /// that is pressed again the very next frame would reopen what the previous one closed. Ten
+        /// frames is longer than any of that takes and short enough that the walk loses a third of a
+        /// second rather than the whole window.</para>
+        /// </summary>
+        const int PipCloseCooldownFrames = 10;
 
         bool _wantsRt;
         bool _wantsFile;
@@ -275,6 +427,12 @@ namespace PFE.Core.Profiling
         int _netBaselineFrame = -1;     // first frame a snapshot had been applied
         int _netRoomFrame = -1;         // first frame the room transition had been applied
         int _netEnemiesFrame = -1;      // first frame a mirrored unit existed in the active room
+        // The perf series' steady-state window is opened once, on the frame the enemy phase
+        // completes. That frame is the first one on which the world is fully populated and the
+        // session is no longer in a handshake, so it is the same boundary the perf scenario uses -
+        // and the flag exists because every step's success path can land here through NextStep(),
+        // and a second NotifySteadyStateStart would move the window forward mid-run.
+        bool _netSteadyNotified;
         string _netFailReason;          // non-null once a precondition failed
         bool _roomRequested;
         int _netRoomBefore;             // host: roomTx applied count before the request
@@ -345,6 +503,55 @@ namespace PFE.Core.Profiling
         // three indistinguishable explanations and the failure line can only say "with D held".
         int[] _netControl;
         int[] _netPaused;
+
+        /// <summary>
+        /// Why <c>control</c> was 0, split into its two operands, plus the one blocker that never
+        /// touches <c>control</c> at all.
+        ///
+        /// <para><c>control</c> alone is one bit with two causes: <c>ControlActive =
+        /// ScriptControlEnabled &amp;&amp; !ModalInputBlocked</c>. The run of 2026-12-09 22:51 spent
+        /// 338 rows with <c>control=0</c>, and the artifact could not say whether a cutscene lock or
+        /// the important-message popup had stopped the walk - so the only honest reading was "the
+        /// walk never happened", which is the symptom and not the cause. The two need different
+        /// fixes: a popup is dismissed by a press, a cutscene lock by the advance key or by the script
+        /// finishing.</para>
+        ///
+        /// <para><c>pipOpen</c> is separate because the PipBuck freezes the world through the pause
+        /// gate and leaves <c>control</c> open - so <c>paused</c> was its only trace, and
+        /// <c>paused</c> is also S.A.T.S. A reader that cannot tell those apart will one day
+        /// "explain" a frozen walk by a device nobody opened.</para>
+        /// </summary>
+        int[] _netScriptLock;
+        int[] _netModalBlocked;
+        int[] _netPipOpen;
+
+        // ── Phase 2 columns: smoothness, sync accuracy and visual invariants ─────────
+        // Every one of these is a number the session already computes and publishes on a panel row;
+        // they are copied into the per-frame series because a panel row is read once (at teardown)
+        // while these questions are about the SHAPE of a window - a drift, a sign flip, a frozen
+        // animation. -1 is "the session has not published this yet", which is why none of them is
+        // defaulted to 0: a reconcile error of 0 and an absent reconcile are different facts.
+        float[] _netReconcileErrPx;
+        int[] _netReconcileSnaps;
+        int[] _netFacingLocal;
+        int[] _netFacingPeer;
+        int[] _netAnimFrames;
+        float[] _netWeaponOffPx;
+        // Bytes per second, computed from consecutive changes of the published cumulative totals.
+        // A rate rather than a total because the two files that would have to be joined to derive it
+        // (the scenario CSV has no clock, the frames CSV has no bytes) are written by different
+        // components, and a checker that joins them across two processes is a checker that can be
+        // off by a whole panel period.
+        float[] _netBytesOutBps;
+        float[] _netBytesInBps;
+        float[] _netSnapJitterMs;
+
+        // Rate bookkeeping. The panel publishes at 4 Hz, so a rate is the delta between two
+        // PUBLISHED values over the wall time between them - not a per-frame delta of a number that
+        // only moves four times a second. `LastTotal` starts at -1 so the first sample SEEDS rather
+        // than reporting the whole session's bytes over one frame.
+        ByteRate _rateOut;
+        ByteRate _rateIn;
 
         int[] _shotIndex;
         int[] _unityFrame;
@@ -483,6 +690,25 @@ namespace PFE.Core.Profiling
 
         void Configure(string[] args)
         {
+            _instance = this;
+
+            // Cleared BEFORE the flags are read, so a second scenario in one process (an EditMode
+            // test that constructs one, or a scene reload) cannot inherit the previous run's mode and
+            // silently measure a throttled build against an unthrottled baseline.
+            PfeNetHarnessFlags.Reset();
+            PerfModeRequested = HasArg(args, PerfModeArg);
+            VisualDebugRequested = HasArg(args, VisualDebugArg);
+            PfeNetHarnessFlags.PerfMode = PerfModeRequested;
+            PfeNetHarnessFlags.VisualDebug = VisualDebugRequested;
+            if (PerfModeRequested && VisualDebugRequested)
+            {
+                // The orchestrator refuses this pair before launching anything. Reaching it here
+                // means the flags were assembled by hand, and the run is invalid as a measurement:
+                // say so in the log rather than producing numbers nobody can compare.
+                Debug.LogError("[Scenario] -pfe-scenario-perf with -pfe-scenario-visual-debug: the " +
+                               "overlay draws and allocates, so this run is NOT a perf baseline.");
+            }
+
             // `-pfe-scenario move+shots` and `-pfe-scenario shots` are both valid; the value itself
             // selects the work, so only its PRESENCE is required.
             string mode = StringArg(args, EnableArg, "move+shots").ToLowerInvariant();
@@ -533,12 +759,24 @@ namespace PFE.Core.Profiling
             _dirOverride = StringArg(args, DirArg, null);
             _moveName = StringArg(args, MoveArg, "right").ToLowerInvariant();
             _holdKeys = KeysFor(_moveName);
-            // The same keys plus the dismiss nudge, built ONCE: the nudge runs inside the move phase,
-            // which is the one place in this harness that measures timing, so it must not allocate
-            // per frame.
-            _holdKeysWithNudge = new Key[_holdKeys.Length + 1];
-            System.Array.Copy(_holdKeys, _holdKeysWithNudge, _holdKeys.Length);
-            _holdKeysWithNudge[_holdKeys.Length] = DismissKey;
+
+            // Every keyboard state a netcheck frame can ask for, built once. See _chords: the array
+            // length IS the message, so there has to be one per combination - and building them here
+            // is what keeps the move phase, which is the one place in this harness that measures
+            // timing, free of a per-frame allocation.
+            _chords = new Key[8][];
+            for (int mask = 0; mask < _chords.Length; mask++)
+            {
+                var chord = new List<Key>(_holdKeys.Length + 3);
+                if ((mask & 1) != 0) chord.AddRange(_holdKeys);
+                if ((mask & 2) != 0)
+                {
+                    chord.Add(DismissKey);
+                    chord.Add(AdvanceKey);
+                }
+                if ((mask & 4) != 0) chord.Add(PipCloseKey);
+                _chords[mask] = chord.ToArray();
+            }
 
             string shotMode = StringArg(args, ShotModeArg, "both").ToLowerInvariant();
             _wantsRt = shotMode == "both" || shotMode == "rt";
@@ -548,6 +786,20 @@ namespace PFE.Core.Profiling
             // run that asked for a video and produced none says so in its summary instead of looking
             // exactly like a run that never asked.
             _recordFps = Mathf.Clamp(IntArg(args, RecordFpsArg, 0), 0, 60);
+            RecordFpsRequested = _recordFps;
+            if (PerfModeRequested && _recordFps > 0)
+            {
+                // Recording renders a frame, encodes a PNG and reads it back - per captured frame,
+                // on the same thread the timing columns are measuring. A run that does both is not a
+                // perf baseline, it is a perf baseline with a per-frame spike every stride. The
+                // orchestrator refuses this pair before it launches anything; a hand-assembled
+                // command line that reaches here loses the recording rather than the measurement,
+                // because the measurement is the thing that cannot be reconstructed afterwards.
+                Debug.LogError($"[Scenario] -pfe-scenario-perf with -pfe-scenario-record-fps {_recordFps}: " +
+                               "recording DISABLED - this run is a perf baseline.");
+                _recordFps = 0;
+                RecordFpsRequested = 0;
+            }
             if (_recordFps > 0)
             {
                 _recordStride = Mathf.Max(1, Mathf.RoundToInt(RecordStrideBase / _recordFps));
@@ -572,7 +824,15 @@ namespace PFE.Core.Profiling
                 // preallocated array of _totalFrames. Size those from the budget at the harness frame
                 // cap, with headroom: a run that reaches the wall-clock cap must never run off the
                 // end of its own artifact, because the artifact is the only thing a verdict reads.
-                int budgetFrames = Mathf.CeilToInt(_netTotalSeconds * PfeNetCheck.HarnessFrameRate) + 600;
+                //
+                // PERF MODE IS NOT CAPPED, so the cap above is the wrong multiplier for it. A 200 s
+                // unthrottled run on this machine renders several hundred frames a second, and sizing
+                // its arrays at 60 Hz would run off the end inside the first minute - losing the
+                // artifact exactly when there is the most of it to read. The ceiling is an assumption,
+                // and it is why NetCheckTick also has a hard guard: an assumption that is wrong must
+                // produce a named failure, not an IndexOutOfRange inside the per-frame try/catch.
+                int assumedFps = PerfModeRequested ? PerfFrameRateCeiling : PfeNetCheck.HarnessFrameRate;
+                int budgetFrames = Mathf.CeilToInt(_netTotalSeconds * assumedFps) + 600;
                 if (budgetFrames > _totalFrames) _totalFrames = budgetFrames;
             }
 
@@ -603,6 +863,18 @@ namespace PFE.Core.Profiling
                 _netPeerProjectiles = new int[_totalFrames];
                 _netControl = new int[_totalFrames];
                 _netPaused = new int[_totalFrames];
+                _netScriptLock = new int[_totalFrames];
+                _netModalBlocked = new int[_totalFrames];
+                _netPipOpen = new int[_totalFrames];
+                _netReconcileErrPx = new float[_totalFrames];
+                _netReconcileSnaps = new int[_totalFrames];
+                _netFacingLocal = new int[_totalFrames];
+                _netFacingPeer = new int[_totalFrames];
+                _netAnimFrames = new int[_totalFrames];
+                _netWeaponOffPx = new float[_totalFrames];
+                _netBytesOutBps = new float[_totalFrames];
+                _netBytesInBps = new float[_totalFrames];
+                _netSnapJitterMs = new float[_totalFrames];
                 for (int i = 0; i < _totalFrames; i++)
                 {
                     _netTicks[i] = -1;
@@ -619,7 +891,19 @@ namespace PFE.Core.Profiling
                     _netPeerShots[i] = -1;
                     _netPeerFire[i] = -1;
                     _netPeerProjectiles[i] = -1;
+                    _netReconcileErrPx[i] = -1f;
+                    _netReconcileSnaps[i] = -1;
+                    _netFacingLocal[i] = -1;
+                    _netFacingPeer[i] = -1;
+                    _netAnimFrames[i] = -1;
+                    _netWeaponOffPx[i] = -1f;
+                    _netSnapJitterMs[i] = -1f;
                 }
+                // Seed sentinel: `ByteRate.Sample` treats LastTotal < 0 as "no previous publish",
+                // and a default 0 would make the first sample look like a delta from the start of
+                // the session - one enormous rate on the first frame the wire reports anything.
+                _rateOut.LastTotal = -1;
+                _rateIn.LastTotal = -1;
             }
 
             // Tests must not make noise. Harness detail, not game behaviour: the user had to kill
@@ -828,6 +1112,22 @@ namespace PFE.Core.Profiling
         /// </summary>
         void NetCheckTick()
         {
+            // Out of rows. Only reachable when a run produces more frames than the CSV was sized
+            // for - in practice an unthrottled run faster than PerfFrameRateCeiling, or a budget
+            // raised after the arrays were allocated. Named and closed here rather than allowed to
+            // throw: an IndexOutOfRange would be caught by the per-frame try/catch, counted as a
+            // tick exception, and reported as "the run threw" - a verdict about the harness that
+            // says nothing about what to change. This writes the artifact that does exist and says
+            // exactly which number was too small.
+            if (_frame >= _totalFrames)
+            {
+                Fail("budget", $"the CSV ran out of rows: frame {_frame} of {_totalFrames} " +
+                               $"(perf_mode={PerfModeRequested} targetFrameRate=" +
+                               $"{Application.targetFrameRate}). Raise -Frames or the phase budgets.");
+                Finish();
+                return;
+            }
+
             NetReadbacks rb = ReadNetReadbacks();
 
             // The clock starts on the first tick, not in Configure: the gap between arming and the
@@ -884,6 +1184,32 @@ namespace PFE.Core.Profiling
             _netPeerShots[_frame] = rb.HasPeer ? rb.PeerShots : -1;
             _netPeerFire[_frame] = rb.HasPeer ? rb.PeerFire : -1;
             _netPeerProjectiles[_frame] = rb.HasPeer ? rb.PeerProjectiles : -1;
+
+            // ── Phase 2 columns ─────────────────────────────────────────────────────────
+            // The peer's three "what is it doing" readbacks, all -1 when no body row was published
+            // so a run with no peer cannot read as a peer that is facing right, still and armed.
+            _netFacingPeer[_frame] = rb.HasPeer ? rb.PeerFacing : -1;
+            _netAnimFrames[_frame] = rb.HasPeer ? rb.PeerAnimFrames : -1;
+            _netWeaponOffPx[_frame] = rb.HasPeer ? rb.PeerWeaponOffPx : -1f;
+
+            // The LOCAL facing, by the same rule the session uses on both body shapes: the sign of
+            // the root's localScale.x. `_player.transform` is the unit root - it is the transform
+            // whose position is written to posX/posY above and compared against peerX/peerY - so a
+            // facing read from it is in the same frame as the peer's, which is what makes a
+            // "both bodies face the direction they walked" assertion a comparison rather than a
+            // guess. -1 means "no player", not "facing left".
+            _netFacingLocal[_frame] = _player == null
+                ? -1
+                : (_player.transform.localScale.x < 0f ? -1 : 1);
+
+            // The reconciler's own numbers. Already -1 on a host, which publishes no reconcile row.
+            _netReconcileErrPx[_frame] = rb.ReconcileErrPx;
+            _netReconcileSnaps[_frame] = rb.ReconcileSnaps;
+            _netSnapJitterMs[_frame] = rb.SnapJitterMs;
+
+            float nowUnscaled = UnityEngine.Time.unscaledTime;
+            _netBytesOutBps[_frame] = _rateOut.Sample(rb.BytesOut, nowUnscaled);
+            _netBytesInBps[_frame] = _rateIn.Sample(rb.BytesIn, nowUnscaled);
             // The LOCAL player's position, in the same world space as peerX/peerY. Written here and
             // not only in Tick(): a netcheck run never executes Tick(), so every row of every
             // netcheck CSV carried posX=0.0000 - and move/peer-followed measures the walk from these
@@ -912,7 +1238,15 @@ namespace PFE.Core.Profiling
             {
                 _netControl[_frame] = _player.ControlActive ? 1 : 0;
                 _netPaused[_frame] = _player.WorldPaused ? 1 : 0;
+                // The two operands of ControlActive, so a closed gate names itself. Written from the
+                // player rather than from the harness's own decision, so they report the game's
+                // state even on a frame where nothing was pressed.
+                _netScriptLock[_frame] = _player.ScriptControlEnabled ? 0 : 1;
+                _netModalBlocked[_frame] = _player.ModalInputBlocked ? 1 : 0;
             }
+            // Read from the device, not from the last press the harness made: the point of the column
+            // is "was it on screen", and a press that the device refused must not read as closed.
+            _netPipOpen[_frame] = PipOpenNow() ? 1 : 0;
             _playerFirstFrame = _player != null && _playerFirstFrame < 0 ? _frame : _playerFirstFrame;
             _unityFrame[_frame] = UnityEngine.Time.frameCount;
 
@@ -1064,6 +1398,14 @@ namespace PFE.Core.Profiling
                     if (enemiesMet)
                     {
                         if (_netEnemiesFrame < 0) _netEnemiesFrame = _frame;
+                        // Open the perf series' steady-state window here, not at boot. This is the
+                        // first frame on which the world is populated, the handshake is over and the
+                        // session is doing the thing being measured; the perf scenario opens its
+                        // window at exactly the same boundary (see PfePerfScenario's warmup phase),
+                        // so a netcheck window and a perfcheck window mean the same thing. Without
+                        // it the recorder's window never opens on a netcheck run at all, and every
+                        // per-frame number in frames_*.csv is startup noise.
+                        NotifyNetSteadyState();
                         // The suite, not a direct jump to Hold. The steps run here because this is
                         // the first moment the peer's body exists to move and shoot at.
                         NextStep();
@@ -1137,6 +1479,33 @@ namespace PFE.Core.Profiling
                             break;
                         }
 
+                        // ── The peer must be ABLE to walk before this side starts ──────────────
+                        //
+                        // `HasPeer` is true from the connect handshake: the body is built as soon as
+                        // the peer's spawn arrives, which on the HOST is ~10 s before the peer's own
+                        // player exists. A walk started then is a walk taken alone, and every "the
+                        // peer's body followed me" / "the peer's body moved smoothly" assertion is
+                        // then about a body standing still.
+                        //
+                        // Measured 2026-12-09, on a run where the replication link was working: the
+                        // host walked on rows 2972..3235 and the client's body did not move until
+                        // row 3299. Nothing was broken; the two walks simply never overlapped, and
+                        // three assertions went red about it. The fix belongs here, at the only
+                        // place that decides WHEN to walk.
+                        //
+                        // The client needs no equivalent: its own body does not attach until the
+                        // host's spawn reaches it, so arming on `SimulationAttached` already waits.
+                        if (rb.IsHost && !(rb.PeerHasUnit && rb.PeerCommands > 0))
+                        {
+                            if (waited > _netMoveSeconds + _netEnemySeconds)
+                            {
+                                Fail("move", $"the peer's body never became live after {waited:0.0}s " +
+                                             $"(unit={rb.PeerHasUnit} cmd={rb.PeerCommands}), so a " +
+                                             "walk now would be taken alone");
+                            }
+                            break;
+                        }
+
                         _netStepSampled = true;
                         _netLocalX0 = _player.transform.position.x;
                         _netLocalY0 = _player.transform.position.y;
@@ -1145,22 +1514,10 @@ namespace PFE.Core.Profiling
                         _netKeysHeld = true;
                     }
 
-                    // Re-queued EVERY tick, and that is not the same event a thousand times. A
-                    // queued state event survives only until the device's own source reports again:
-                    // a physical keyboard submits "all keys up" on the next update and the held key
-                    // disappears. Measured 2026-12-06 on this build and scene - queued once,
-                    // inputX stayed 0.000 for all 2013 move frames; queued per tick, max |x| was
-                    // 1.000 for 119/120. The cost is one event per frame, which is what a real
-                    // keyboard sends anyway.
-                    //
-                    // While the player is NOT in control the nudge rides along, and it has to
-                    // ALTERNATE: the popup dismisses on a key PRESS, so holding F7 is one edge and
-                    // then silence. Toggling it every other frame makes a fresh edge while the
-                    // movement keys stay in every state event, so a walk already in progress is not
-                    // interrupted. A run where the gate is open never sends F7 at all.
-                    bool gateClosed = _player != null && !_player.ControlActive;
-                    if (gateClosed && (_frame & 1) == 0) InjectKeys(_holdKeysWithNudge);
-                    else InjectKeys(_holdKeys);
+                    // The keys themselves are written by InjectNetKeyboard, once per frame, at the end
+                    // of AdvanceNetCheck - see there for why the injection is not phase-local. What
+                    // stays here is the ARRIVAL test: the walk is only worth measuring if both
+                    // bodies moved.
 
                     // Pixels on BOTH sides, because the threshold is a distance a player can see.
                     // The transform and the readback are both world units (100 px to the unit), so
@@ -1288,11 +1645,17 @@ namespace PFE.Core.Profiling
                     }
                     else if (waited > _netFireSeconds + _netEnemySeconds)
                     {
+                        // The gate is printed here for the same reason the move step prints it: a
+                        // shot that never happened has more than one cause, and "the peer never saw
+                        // it" cannot tell an unfired round from an undelivered one. Measured
+                        // 2026-12-09: the attack click was turned into an INTERACT with a vendor
+                        // under the cursor, which opened the PipBuck's trade page - so the gate line
+                        // is what shows `PipOpen=1` instead of a wire fault.
                         Fail("fire", $"role={(rb.IsHost ? "host" : "client")} the peer never saw the shot: " +
                                      $"shots={Fmt(rb.PeerShots)} (from {_netPeerShots0}) " +
                                      $"fire={Fmt(rb.PeerFire)} (from {_netPeerFire0}) " +
                                      $"projView={Fmt(rb.PeerProjectiles)} (from {_netPeerProjectiles0}) " +
-                                     $"after {waited:0.0}s");
+                                     $"after {waited:0.0}s (input gate {GateText()})");
                     }
                     break;
                 }
@@ -1307,7 +1670,95 @@ namespace PFE.Core.Profiling
                     if (waited >= _netHoldSeconds && peerGone) Enter(PhaseNetDone);
                     break;
             }
+
+            // ── The frame's ONE keyboard state ──────────────────────────────────────────────
+            // Written here, at the end, rather than inside a phase. A device has one state and
+            // QueueStateEvent does not merge: two calls in a frame mean the second replaces the
+            // first. While the injection lived inside `case PhaseNetMove` and the release lived in
+            // Enter(), a dismissal press made on the frame a step ended was thrown away by the
+            // release that followed it - and nothing said so, because the run simply recorded one
+            // more frame of a shut gate.
+            //
+            // It is also the only place that can see all three things that want a key at once: the
+            // walk (this phase), the cutscene lock (the player), and the PipBuck (a container
+            // singleton, not a phase).
+            InjectNetKeyboard();
         }
+
+        /// <summary>
+        /// Queues this frame's keyboard state: the walk, plus whatever press is needed to get the
+        /// player back in control, plus the one press that closes the PipBuck.
+        ///
+        /// <para><b>Why the harness presses anything at all.</b> A netcheck run is the only player
+        /// with no hands, and the game has three different ways to stop a player that has none:
+        /// the important-message popup (<c>ModalInputBlocked</c>), a blocking script dialogue (the
+        /// cutscene control lock), and the PipBuck (the pause gate, which freezes the world instead
+        /// of the input). The first dismisses on any key, the second on the advance key only, and
+        /// the third on its own toggle. A single "nudge" key cannot serve all three, and the run of
+        /// 2026-12-09 22:51 is the measurement: F7 was pressed every other frame for the whole move
+        /// window and <c>control</c> stayed 0, because what held it was a dialogue.</para>
+        ///
+        /// <para><b>Every press is an edge.</b> The popup and the dialogue both latch on a press
+        /// EDGE and clear it after consuming it, so a held key is one press and then silence. The
+        /// pulses are on even frames while the walk keys stay in every event, so a press never
+        /// interrupts a walk already in progress.</para>
+        /// </summary>
+        void InjectNetKeyboard()
+        {
+            bool gateClosed = _player != null && !_player.ControlActive;
+            bool pipOpen = PipOpenNow();
+            bool pulse = (_frame & 1) == 0;
+
+            int mask = 0;
+            // The walk, once it has been armed. `_netKeysHeld` and not the phase alone: a step that
+            // is still waiting for the peer's body to exist must not walk, or it walks alone and
+            // move/overlaps has nothing to compare.
+            if (_netPhase == PhaseNetMove && _netKeysHeld) mask |= 1;
+
+            // The dismiss chord is gated on the gate being SHUT. Sent unconditionally it would fire
+            // F7 and E into every healthy run, and a key pressed for no reason is a second variable
+            // in the one phase that measures movement.
+            if (gateClosed && pulse) mask |= 2;
+
+            // The PipBuck is a TOGGLE. A press made "to be sure" opens it, freezes the world and
+            // covers the view, so the only safe gate is the device's own open flag.
+            bool pressPip = pipOpen && pulse && _pipCloseCooldown <= 0;
+            if (pressPip)
+            {
+                mask |= 4;
+                _pipCloseCooldown = PipCloseCooldownFrames;
+                _pipClosePresses++;
+                Debug.Log($"[Scenario] netcheck closed the PipBuck at frame {_frame} in phase " +
+                          $"{_netPhase}: it was covering the view and holding the world paused " +
+                          $"({_pipClosePresses} press(es) so far)");
+            }
+            else if (_pipCloseCooldown > 0)
+            {
+                _pipCloseCooldown--;
+            }
+
+            // Re-queued EVERY frame while walking, and that is not the same event a thousand times.
+            // A queued state event survives only until the device's own source reports again: a
+            // physical keyboard submits "all keys up" on the next update and the held key
+            // disappears. Measured 2026-12-06 on this build and scene - queued once, inputX stayed
+            // 0.000 for all 2013 move frames; queued per tick, max |x| was 1.000 for 119/120. The
+            // cost is one event per frame, which is what a real keyboard sends anyway. Outside the
+            // walk the event is only queued when the state CHANGES, so a hold phase that presses
+            // nothing costs nothing.
+            bool walking = (mask & 1) != 0;
+            if (walking || mask != _netKeyMask) InjectKeys(_chords[mask]);
+            _netKeyMask = mask;
+        }
+
+        /// <summary>
+        /// Whether the PipBuck is on screen. False until the HUD has been built, which is the
+        /// honest answer before it exists.
+        ///
+        /// <para>Resolved from the container rather than found in the scene: <c>PipBuckManager</c>
+        /// is a plain class registered as a singleton (<c>UiAndHudInstaller</c>), and it is the
+        /// object that knows, because it is the object that acquires the pause gate.</para>
+        /// </summary>
+        bool PipOpenNow() => _pipBuck != null && _pipBuck.IsOpen;
 
         void Enter(int phase)
         {
@@ -1323,22 +1774,17 @@ namespace PFE.Core.Profiling
             // body exists again after a room change.
             _netStepArmed = false;
 
-            // Release the keys on the way OUT of the steps, not when the next step starts: the device
-            // holds its state until it is changed, so a walk that was never released keeps walking
-            // through the hold phase - and the positions the next phase samples would already be
-            // stale by the time it looked. Entering another step immediately re-presses its own keys.
+            // The walk ends with the phase, and the RELEASE is written by InjectNetKeyboard on this
+            // same frame - it runs after this method returns, sees a phase that is no longer
+            // PhaseNetMove, and queues the state without the movement keys. Injecting here as well
+            // would put two keyboard states in one frame, and the device keeps the LAST one: a
+            // dismissal press made on the transition frame would be thrown away by the release that
+            // followed it, silently.
             //
-            // Guarded on _netKeysHeld so a base run never creates a keyboard it will not use.
-            //
-            // Released on leaving MOVE, and only move: the fire step presses a MOUSE button now, so
-            // holding D through it is not "the fire step's input", it is the walk continuing into the
-            // fire step - the player would keep walking while firing, and the fire phase's evidence
-            // would be measured against a body that is still moving.
-            if (_netKeysHeld && phase != PhaseNetMove)
-            {
-                InjectKeys(NoKeys);
-                _netKeysHeld = false;
-            }
+            // Unconditional, and that is the point. Leaving it set through Enter(PhaseNetMove) let a
+            // second move step start walking before its arming wait had confirmed the peer's body
+            // existed - the walk was then taken alone and move/overlaps had nothing to compare.
+            _netKeysHeld = false;
             // The mouse button is a separate device and a separate release. Left held, it keeps
             // Attack down through the hold phase, so the local player keeps firing rounds that no
             // later assertion accounts for - and the client's fire count would be attributed to a
@@ -1472,6 +1918,29 @@ namespace PFE.Core.Profiling
             _netPhaseStartTime = UnityEngine.Time.unscaledTime;
         }
 
+        /// <summary>
+        /// Open the frame-series recorder's steady-state window, once, on the frame the enemy phase
+        /// completes.
+        ///
+        /// <para><b>Why the recorder needs telling.</b> Its window is normally opened by
+        /// <see cref="PfePerfScenario"/> when its own warmup phase ends; a netcheck run has no such
+        /// phase, so without this call the window never opens and every number the recorder
+        /// publishes describes boot. The recorder may not be attached at all (a plain netcheck run
+        /// has no <c>-pfe-frameseries</c> on its command line), which is why this is a call that
+        /// no-ops rather than a reference that must exist.</para>
+        ///
+        /// <para><b>Why once.</b> Every step's success path reaches the enemy phase's exit through
+        /// <see cref="NextStep"/>, so a second call would slide the window forward to wherever the
+        /// run happened to be and drop the frames it had already measured.</para>
+        /// </summary>
+        void NotifyNetSteadyState()
+        {
+            if (_netSteadyNotified) return;
+            _netSteadyNotified = true;
+            PfeFrameSeriesRecorder.NotifySteadyStateStart();
+            Debug.Log($"[Scenario] netcheck steady-state window opened at frame {_frame}");
+        }
+
         static string Fmt(int value) => value < 0 ? "(absent)" : value.ToString(CultureInfo.InvariantCulture);
 
         /// <summary>
@@ -1490,6 +1959,12 @@ namespace PFE.Core.Profiling
                 Ticks = -1, LocalProjected = -1, ProjectedUnits = -1, ProjectedPlayers = -1,
                 SyncedUnits = -1, LiveUnits = -1, RoomApplied = -1, RoomSent = -1, RoomRefused = -1,
                 SnapshotsThisRoom = -1, SnapshotsOtherRoom = -1, HostUnitsSeen = -1, Peers = -1,
+                // The Phase 2 readbacks, all defaulted to "absent" rather than to zero. A host has
+                // no reconciler and a run with no body row has no facing, and 0 is a legitimate
+                // value for every one of these - so zero would be indistinguishable from silence.
+                PeerFacing = -1, PeerAnimFrames = -1, PeerWeaponOffPx = -1f,
+                BytesOut = -1L, BytesIn = -1L, SnapJitterMs = -1f,
+                ReconcileErrPx = -1f, ReconcileSnaps = -1,
                 PanelLines = PFE.Core.Scripting.NetReplicationDebugPanel.LineCount,
                 IsHost = NetForensics.Role == NetForensicsRole.Host
             };
@@ -1535,6 +2010,23 @@ namespace PFE.Core.Profiling
                     // remote rounds were being displayed.
                     rb.PeerProjectiles = Pick(row, "spawned", rb.PeerProjectiles);
                 }
+                else if (row.StartsWith("wire ", System.StringComparison.Ordinal))
+                {
+                    // Cumulative payload bytes and the arrival-jitter EMA. Scoped to `wire ` because
+                    // the neighbouring `wireFault` row publishes `jitter=` and `dropped=`, and a
+                    // bare scan would have read the INJECTED jitter (an input, echo of -JitterMs) as
+                    // the MEASURED one - a number that then always agreed with whatever was asked for.
+                    rb.BytesOut = PickLong(row, "bytesOut", rb.BytesOut);
+                    rb.BytesIn = PickLong(row, "bytesIn", rb.BytesIn);
+                    rb.SnapJitterMs = PickFloat(row, "jitterMs", rb.SnapJitterMs);
+                }
+                else if (row.StartsWith("reconcile ", System.StringComparison.Ordinal))
+                {
+                    // The client's own correction, which only a client publishes - so on a host these
+                    // stay at their sentinels and "no reconcile error" is never a claim a host made.
+                    rb.ReconcileSnaps = Pick(row, "snaps", rb.ReconcileSnaps);
+                    rb.ReconcileErrPx = PickFloat(row, "errPx", rb.ReconcileErrPx);
+                }
                 else if (row.StartsWith("  slot ", System.StringComparison.Ordinal))
                 {
                     // The per-body rows, which are the only rows carrying a POSITION. Scoped by
@@ -1552,6 +2044,24 @@ namespace PFE.Core.Profiling
                         rb.PeerY = PickFloat(row, "peerY", 0f);
                         rb.PeerShots = Pick(row, "shots", 0);
                         rb.PeerFire = Pick(row, "fire", 0);
+                        // The `face=` token is a PAIR - `<drawn>/<recorded>` - and only the left half
+                        // is a fact about the picture. `Pick` stops at the '/' because it only accepts
+                        // digits and '-', so it returns the drawn facing and never the record's; that
+                        // is the half a "does this machine draw the peer facing the way it is walking"
+                        // assertion needs. The right half exists to tell "the rule is wrong" (both
+                        // equal, both wrong) from "the mirror never ran" (drawn 1, recorded -1).
+                        rb.PeerFacing = Pick(row, "face", -1);
+                        rb.PeerAnimFrames = Pick(row, "frames", -1);
+                        rb.PeerWeaponOffPx = PickFloat(row, "wpnOff", -1f);
+                        // Re-read on every call, from the same first body row: `HasPeer` latches per
+                        // call, so this block runs once per tick rather than once per run - which is
+                        // what a COUNTER needs. `cmd` grows as the peer's commands arrive, and the
+                        // move step waits for it to leave zero.
+                        rb.PeerCommands = Pick(row, "cmd", -1);
+                        // `(no unit)` is the panel's own marker for "this body has no unit record to
+                        // read a facing from". A body built from the connect-time spawn has none yet;
+                        // the peer's player only gets one when its own spawn arrives.
+                        rb.PeerHasUnit = row.IndexOf("(no unit)", System.StringComparison.Ordinal) < 0;
                     }
                 }
             }
@@ -1647,6 +2157,76 @@ namespace PFE.Core.Profiling
             public int PeerShots;        // host: rounds the peer's simulated body fired
             public int PeerFire;         // client: fire clips the peer's display body was given
             public int PeerProjectiles;  // client: projectile views built from the stream
+
+            // Whether the peer's body is backed by a real unit record, and how many of the peer's
+            // commands this machine has applied to it. Together they are the only host-side evidence
+            // that the peer's PLAYER exists: the body is built from the connect-time spawn, so
+            // `HasPeer` is true many seconds before the peer can move at all, and a move step gated
+            // on `HasPeer` alone starts a walk nobody else is taking part in.
+            public bool PeerHasUnit;
+            public int PeerCommands;
+
+            // Phase 2: what the peer's body is DOING, not just where it is. `PeerFacing` is the
+            // facing this machine DRAWS (the `face=` token's left half), `PeerAnimFrames` is the
+            // animation's own proof of life, and `PeerWeaponOffPx` is how far the drawn gun sits
+            // from the body root. All three are -1 when no body row was published.
+            public int PeerFacing;
+            public int PeerAnimFrames;
+            public float PeerWeaponOffPx;
+
+            // Wire cadence. Cumulative bytes as published, and the arrival-jitter EMA in ms.
+            public long BytesOut;
+            public long BytesIn;
+            public float SnapJitterMs;
+
+            // The client's own correction. Absent (-1) on a host, which has no reconciler.
+            public float ReconcileErrPx;
+            public int ReconcileSnaps;
+        }
+
+        /// <summary>
+        /// A bytes-per-second rate derived from a CUMULATIVE total that the panel republishes at
+        /// 4 Hz.
+        ///
+        /// <para><b>Why a rate and not a per-frame delta.</b> The cumulative total only moves when
+        /// the panel rebuilds, so a per-frame delta is zero on 3 frames out of 4 and the whole
+        /// window's bytes on the fourth. Averaged over a window that is still correct, but its MAX
+        /// is four times the truth - and the max is the number a "runaway bandwidth" gate looks at,
+        /// so the gate would have fired at a quarter of its intended threshold.</para>
+        ///
+        /// <para><b>Why sample-and-hold.</b> Holding the measured rate until the next publish makes
+        /// the window average an exact time-weighted mean (each value is held for the interval it
+        /// was measured over), and makes the max the true peak of one 250 ms publish window. The
+        /// hold is bounded at half a second: "unchanged across two rebuilds" is a quiet wire, and
+        /// holding the previous number past that would report a dead link as a busy one.</para>
+        /// </summary>
+        struct ByteRate
+        {
+            public long LastTotal;
+            public float LastTime;
+            public float Held;
+
+            public float Sample(long total, float now)
+            {
+                if (total < 0) return -1f;                 // the session never published this total
+                if (LastTotal < 0 || total < LastTotal)
+                {
+                    // First publish, or a total that went BACKWARDS - a new session, or a reconnect
+                    // that reset the counters. Seed and report nothing rather than a delta against
+                    // another session's bytes, which would read as a multi-megabyte spike.
+                    LastTotal = total;
+                    LastTime = now;
+                    Held = 0f;
+                    return -1f;
+                }
+                if (total == LastTotal) return now - LastTime > 0.5f ? 0f : Held;
+                float dt = now - LastTime;
+                if (dt <= 0f) return Held;
+                Held = (total - LastTotal) / dt;
+                LastTotal = total;
+                LastTime = now;
+                return Held;
+            }
         }
         /// <summary>
         /// The float after <paramref name="key"/>= in a published row, or <paramref name="fallback"/>
@@ -1670,6 +2250,40 @@ namespace PFE.Core.Profiling
                     if (end > start &&
                         float.TryParse(row.Substring(start, end - start), NumberStyles.Float,
                             CultureInfo.InvariantCulture, out float value))
+                    {
+                        return value;
+                    }
+                }
+                at += key.Length;
+            }
+            return fallback;
+        }
+
+        /// <summary>
+        /// The 64-bit integer after <paramref name="key"/>= in a published row, or
+        /// <paramref name="fallback"/> when the row does not carry it.
+        ///
+        /// <para>A separate helper from <see cref="Pick"/> because the byte totals are
+        /// <c>long</c>: they are cumulative over the whole session and a wide WAN run is exactly the
+        /// run that would push them past <c>int.MaxValue</c>, where <c>int.TryParse</c> fails and the
+        /// readback silently keeps its previous value - so bandwidth would freeze at a healthy
+        /// number in the one run that mattered.</para>
+        /// </summary>
+        static long PickLong(string row, string key, long fallback)
+        {
+            int at = 0;
+            while ((at = row.IndexOf(key, at, System.StringComparison.Ordinal)) >= 0)
+            {
+                bool leftOk = at == 0 || !char.IsLetterOrDigit(row[at - 1]) && row[at - 1] != '_';
+                int eq = at + key.Length;
+                if (leftOk && eq < row.Length && row[eq] == '=')
+                {
+                    int start = eq + 1;
+                    int end = start;
+                    while (end < row.Length && (char.IsDigit(row[end]) || row[end] == '-')) end++;
+                    if (end > start &&
+                        long.TryParse(row.Substring(start, end - start), NumberStyles.Integer,
+                            CultureInfo.InvariantCulture, out long value))
                     {
                         return value;
                     }
@@ -1746,7 +2360,7 @@ namespace PFE.Core.Profiling
 
             // PhaseSettle and PhaseRelease both inject an EMPTY state, which is exactly the release
             // path under test. PhaseHold presses the direction keys.
-            Key[] keys = phase == PhaseHold ? _holdKeys : new Key[0];
+            Key[] keys = phase == PhaseHold ? _holdKeys : NoKeys;
             InputSystem.QueueStateEvent(keyboard, new KeyboardState(keys));
         }
 
@@ -2216,7 +2830,17 @@ namespace PFE.Core.Profiling
                 sb.AppendLine("frame,unityFrame,phase,inputX,inputY,posX,posY,shot," +
                               "control,paused," +
                               "netTicks,localProj,projUnits,projPlayers,sync,live,roomTxApplied," +
-                              "snapOther,snapSelf,peerX,peerY,peerShots,peerFire,peerProjectiles");
+                              "snapOther,snapSelf,peerX,peerY,peerShots,peerFire,peerProjectiles," +
+                              // Schema 3. The smoothness / sync-accuracy / visual-invariant
+                              // columns, appended rather than replacing anything so one reader
+                              // handles every netcheck CSV ever written - the header is the
+                              // contract, and `net_csv_schema` says which columns a file has.
+                              "reconcileErrPx,reconcileSnaps,facingLocal,facingPeer," +
+                              "animFrames,wpnOffPx,bytesOutBps,bytesInBps,snapJitterMs," +
+                              // Schema 4. WHY the gate was shut, one column per cause, plus the one
+                              // blocker that never closes it. See NetCsvSchema for the measurement
+                              // that made a single `control` bit insufficient.
+                              "scriptLock,modalBlocked,pipOpen");
                 for (int i = 0; i < _frame; i++)
                 {
                     sb.Append(i.ToString(CultureInfo.InvariantCulture)).Append(',')
@@ -2252,7 +2876,27 @@ namespace PFE.Core.Profiling
                       // checker that read the absence as zero would call an unbuilt body a quiet one.
                       .Append(_netPeerShots[i].ToString(CultureInfo.InvariantCulture)).Append(',')
                       .Append(_netPeerFire[i].ToString(CultureInfo.InvariantCulture)).Append(',')
-                      .Append(_netPeerProjectiles[i].ToString(CultureInfo.InvariantCulture)).AppendLine();
+                      .Append(_netPeerProjectiles[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      // Two decimals, unlike peerX/peerY's round-trip "R". These are measurements
+                      // of sub-pixel error and of rates, not coordinates a walk is derived from:
+                      // "R" on a reconcile error prints 15 meaningless digits of float noise, and
+                      // a fixed format here cannot hide a walk because no assertion measures
+                      // displacement from these columns.
+                      .Append(_netReconcileErrPx[i].ToString("F2", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netReconcileSnaps[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netFacingLocal[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netFacingPeer[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netAnimFrames[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netWeaponOffPx[i].ToString("F1", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netBytesOutBps[i].ToString("F0", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netBytesInBps[i].ToString("F0", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netSnapJitterMs[i].ToString("F2", CultureInfo.InvariantCulture)).Append(',')
+                      // 0/1 like control/paused above, and for the same reason: these are read from
+                      // the local player and the local device, which either exist or do not, so a row
+                      // with no player reads as "nothing was blocking" rather than "unknown".
+                      .Append(_netScriptLock[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netModalBlocked[i].ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(_netPipOpen[i].ToString(CultureInfo.InvariantCulture)).AppendLine();
                 }
                 return sb.ToString();
             }
@@ -2289,15 +2933,24 @@ namespace PFE.Core.Profiling
                 // closed on frame 40 and a gate that was open all along print identically. These
                 // counts say how many rows had the key, the control lock and the world, so a walk
                 // that did not happen names its own cause.
-                int keys = 0, control = 0, paused = 0;
+                int keys = 0, control = 0, paused = 0, scriptLock = 0, modal = 0, pipOpen = 0;
                 for (int i = 0; i < _frame; i++)
                 {
                     if (Mathf.Abs(_inputX[i]) > 0.01f) keys++;
                     if (_netControl[i] > 0) control++;
                     if (_netPaused[i] > 0) paused++;
+                    if (_netScriptLock[i] > 0) scriptLock++;
+                    if (_netModalBlocked[i] > 0) modal++;
+                    if (_netPipOpen[i] > 0) pipOpen++;
                 }
                 lines.Add($"input rows         : {keys}/{_frame} with a key, " +
                           $"{control} in control, {paused} world-paused");
+                // The split, and the count of presses the harness made to clear it. "338 rows shut"
+                // and "338 rows shut, 0 dismissed" are different runs: the first says the game held
+                // the player, the second says the harness never found the key that releases it.
+                lines.Add($"blocked by         : {scriptLock} row(s) cutscene lock, " +
+                          $"{modal} row(s) modal popup, {pipOpen} row(s) PipBuck on screen " +
+                          $"({_pipClosePresses} Tab press(es) to close it)");
             }
             lines.Add($"warmup / measured  : {_warmupFrames} / {_measuredFrames}   (hold ends at frame {_holdEndFrame})");
             lines.Add($"frames recorded    : {_frame}");
@@ -2482,6 +3135,16 @@ namespace PFE.Core.Profiling
             lines.Add($"record_frames = {_recordCount}" +
                       (_recordFps > 0 ? $"   (asked for {_recordFps} fps, every {_recordStride} frame(s), " +
                                          $"cap {MaxRecordFrames})" : "   (not requested)"));
+            // The three flags that decide whether the numbers above are comparable to another run's.
+            // Greppable `key = value` for the same reason as `record_frames`: a reader looking for
+            // "was this a perf run" must not have to parse a sentence. `net_csv_schema` is here so a
+            // stale artifact identifies itself rather than being read as a newer one.
+            lines.Add($"net_csv_schema = {NetCsvSchema}");
+            lines.Add($"perf_mode = {(PerfModeRequested ? 1 : 0)}" +
+                      $"   (targetFrameRate={Application.targetFrameRate} " +
+                      $"vSync={QualitySettings.vSyncCount})");
+            lines.Add($"visual_debug = {(VisualDebugRequested ? 1 : 0)}");
+            lines.Add($"steady_state_frame = {(_netSteadyNotified ? _netEnemiesFrame : -1)}");
         }
 
         static string Frame(int frame) => frame < 0 ? "(never)" : frame.ToString(CultureInfo.InvariantCulture);
@@ -2538,6 +3201,10 @@ namespace PFE.Core.Profiling
                    $"ScriptControl={_player.ScriptControlEnabled} " +
                    $"ModalBlocked={_player.ModalInputBlocked} " +
                    $"WorldPaused={_player.WorldPaused} " +
+                   // The third blocker, and the one no other operand can show: the PipBuck leaves
+                   // ControlActive open and only freezes the world, so "paused=1" alone cannot say
+                   // whether a device is on screen or S.A.T.S. has the world.
+                   $"PipOpen={(PipOpenNow() ? 1 : 0)} " +
                    $"Sim={_player.SimulationAttached}";
         }
 
@@ -2586,6 +3253,26 @@ namespace PFE.Core.Profiling
                     // T is what makes the extension applicable, and it is the idiom the rest of this
                     // project already uses (HudBootstrapper.cs:335, DeveloperConsoleController.cs:132).
                     if (_scope.Container.TryResolve(out InputReader reader)) _input = reader;
+                }
+            }
+            // The PipBuck, for the one thing only its own state can decide: whether pressing Tab
+            // closes the device or opens it. Resolved from the container because it is a plain class
+            // registered as a singleton, not a MonoBehaviour that could be found in the scene - and
+            // only in a netcheck run, because that is the only mode that presses keys at all.
+            if (_pipBuck == null && _netCheck)
+            {
+                if (_scope == null) _scope = Object.FindFirstObjectByType<GameLifetimeScope>();
+                if (_scope != null && _scope.Container != null)
+                {
+                    if (_scope.Container.TryResolve(out PipBuckManager pip))
+                    {
+                        _pipBuck = pip;
+                        // Once, and it is the only evidence that the dismissal has anything to
+                        // dismiss: a device that was never resolved never logs a close, and the run
+                        // would read exactly like one where it was never opened.
+                        Debug.Log("[Scenario] netcheck resolved the PipBuck at frame " + _frame +
+                                  ", so an interface left on screen can be closed");
+                    }
                 }
             }
         }

@@ -341,6 +341,16 @@ namespace PFE.Net
         /// <summary>Mirror one room's authoritative unit set. See <see cref="ISimUnitStateSink"/>.</summary>
         public void ApplyRoomUnits(in SimRoomDelta room)
         {
+            // One scope for the whole room delta: the pass walks every unit in the room, and a scope
+            // per unit would make the marker table the dominant cost of a crowded room.
+            using (PFE.Core.Profiling.PfeNetMarkers.UnitMirror.Auto())
+            {
+                ApplyRoomUnitsCore(in room);
+            }
+        }
+
+        private void ApplyRoomUnitsCore(in SimRoomDelta room)
+        {
             // Marked present BEFORE the empty-set return: "this room is on the wire with no units"
             // is exactly the claim that lets EndSnapshot retire the units it still shows there. An
             // early return above this line would leave every unit that walked out of a room standing

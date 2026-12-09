@@ -45,6 +45,7 @@ import argparse
 import csv
 import glob
 import io
+import json
 import os
 import re
 import sys
@@ -107,7 +108,110 @@ CLIENT_ONLY_STATUS_KEYS = ("row.localProj", "row.projPlayers", "row.room",
 SCALAR_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*?)\s*$")
 PHASE_DONE = 17
 PHASE_FAILED = 18
+PHASE_ENEMIES = 13
 PHASE_MOVE = 14
+PHASE_FIRE = 15
+PHASE_HOLD = 16
+
+# ── Schema ────────────────────────────────────────────────────────────────────────────────────
+# The scenario CSV schema this checker reads. Bumped when COLUMNS ARE ADDED, never when a value
+# changes meaning (that is what phase_schema is for). A player that writes schema 2 has no
+# reconcileErrPx / facingPeer / bytesOutBps columns at all, and reading them out of it reports "the
+# peer never animated" about a file that has no such column - a confident diagnosis of the artifact
+# instead of the honest one, "this player is older than this checker".
+#
+# 4 adds scriptLock / modalBlocked / pipOpen: WHY the input gate was shut, one column per cause,
+# plus the one blocker that never closes it. `control` is a single bit with two causes
+# (ControlActive = ScriptControlEnabled and not ModalInputBlocked), so a run with 338 shut rows could
+# not say whether a cutscene or a popup had stopped the walk - and the two need different fixes.
+NET_CSV_SCHEMA = 4
+
+# The frame-series schema, which the recorder owns. 2 is the first version that carries per-frame
+# frame timings; anything lower has no ftCpuMain_ms to average.
+FRAMESERIES_SCHEMA_MIN = 2
+
+# ── Steady-state window ───────────────────────────────────────────────────────────────────────
+# The netcheck phases whose frames are a measurement rather than a handshake. The recorder opens its
+# own window when the enemy phase COMPLETES (PfeScenarioTest.NotifyNetSteadyState), and it publishes
+# the frame it did so on as `scalar.steady_state_frame` - so the exact boundary is a readback, not a
+# guess. These phases are the belt to that braces: a row labelled `wait-connect` is never steady no
+# matter what the recorder thinks.
+STEADY_PHASES = (PHASE_ENEMIES, PHASE_MOVE, PHASE_FIRE, PHASE_HOLD)
+
+# ── Phase 2 gates ────────────────────────────────────────────────────────────────────────────
+# Every number below is a bound on a FAULT, not a target to tune against. They are deliberately loose
+# enough to pass on a slow machine with a bad frame and tight enough that the fault they name is
+# unmistakable: a peer drawn 200 px from where the host says it is, a gun parented at the origin, an
+# animation that never advanced.
+#
+# LAN and WAN get different numbers for the two quantities a network legitimately moves - the error
+# the interpolator is working on and the residual the reconciler corrects. Nothing else relaxes: a
+# detached weapon is a wiring fault at any latency, and an animation that never ticked is not "slow".
+POSITION_AGREE_PX_LAN = 24.0
+POSITION_AGREE_PX_WAN = 120.0
+# The game's pixel-per-unit scale (WorldCoordinates). The CSV's position columns are Unity WORLD
+# units while every bound here is quoted in game pixels, because that is the unit a person reads a
+# drift in. Converting in one place keeps the two from being silently mixed.
+PIXELS_PER_UNIT = 100.0
+RECONCILE_ERR_P95_PX_LAN = 8.0
+RECONCILE_ERR_P95_PX_WAN = 64.0
+# How many hard corrections are tolerated inside the steady window. Zero on a clean LAN: a snap is the
+# reconciler abandoning the smooth path, and in settled play there is nothing to abandon. Under a
+# simulated WAN a snap is a legitimate response to a sample that arrived too late to ease toward, so
+# the budget is a small number rather than zero - a budget, not a licence.
+RECONCILE_SNAP_BUDGET_LAN = 0
+RECONCILE_SNAP_BUDGET_WAN = 3
+# The share of move-phase rows on which the two machines may disagree about which way the peer faces.
+# Not zero: the first frames of the step are before the peer's body has been told anything, and a
+# gate that demanded perfection there would be red on every healthy run.
+FACING_AGREE_FRACTION = 0.90
+# A gun is parented to the body root, so its hold point sits within a body's width of that root -
+# but "a body's width" is the GAME's, not a guess. `WeaponHoldPointMath` puts the player's hold at
+# `feetY + scY * 0.7`, which for a player with scY = 1.0 is exactly 70 px, and the same rule may
+# push the gun a whole body width sideways once the cursor is past the snout (`weaponX = X + scX *
+# storona`). So a correct value is 70 px standing still and up to ~120 px aiming outward.
+#
+# The fault this catches is not "a bit far": a gun left at the origin reads the distance from (0,0),
+# which on this map is 400+ px, and one nobody parented reads the sprite's own single-digit offset.
+# The bound therefore sits between 120 and 400 rather than just above 70.
+#
+# Measured 2026-12-09 on a healthy run: 70.0 px on both sides, constant. The first version of this
+# gate said 48 and failed both sides of a correct run - a threshold set from an imagined body rather
+# than from the rule that draws the gun.
+WEAPON_ATTACH_MAX_PX = 200.0
+# The first replicated round must appear near the shooter. The failure this catches is a spawn at
+# (0,0) - a projectile constructed without a position - which on this map is 400+ px away.
+PROJECTILE_ORIGIN_MAX_PX = 220.0
+# Smoothness. A move phase where more than this fraction of frames reverses the peer's travel is a
+# rubber band, not a walk; a single frame that jumps this far is a snap or a teleport.
+SMOOTH_BACKTRACK_FRACTION = 0.12
+SMOOTH_TELEPORT_PX = 64.0
+# How far the peer's body must travel before its ANIMATION can be judged. Below this the question is
+# unanswerable rather than answered: a body that stepped 15 px over half a second may legitimately
+# have stayed on one frame, and calling that "a still image" is a confident diagnosis of a walk that
+# barely happened. The client's own walk in a healthy run covers ~0.87 units, so this bar is met
+# whenever the two machines actually walk together.
+ANIM_MIN_TRAVEL_UNITS = 0.30
+# Wire. Bytes/sec are measured, not estimated, so the bound is a runaway detector rather than a
+# budget: a snapshot stream for one peer is a few KB/s and the spike this catches is an order up.
+BANDWIDTH_MAX_BPS = 512 * 1024
+SNAP_JITTER_MS_MAX = 400.0
+
+# The smallest steady window that is a measurement rather than a coincidence. At the harness's 60 Hz
+# pin this is half a second; an unthrottled perf run reaches it in a few frames. Below it the
+# percentiles are the sample count, not the build.
+STEADY_MIN_ROWS = 30
+
+# How many steady-window rows the PipBuck may stay on screen for.
+#
+# The device acquires the interface pause gate, so while it is open the room does not step: every
+# position, animation and timing row inside that window describes a FROZEN world. That is not a
+# cosmetic overlay, it is the measurement being replaced by the device. The harness closes it (one
+# Tab press, then a ten-frame cooldown), so a correct run spends at most a dozen rows here and this
+# bound is the difference between "it was closed" and "it stayed up". Measured 2026-12-09 22:51: the
+# device opened at row 1910 of 2154 and was still open when the run gave up, because nothing in the
+# harness knew how to close it.
+PIP_OPEN_BUDGET_ROWS = 30
 
 # The phase numbering the player must be writing for the numbers above to mean anything. The suite
 # phases were inserted BEFORE `hold`, so 14/15 used to mean hold/done and now mean move/fire - an
@@ -185,6 +289,15 @@ class Side(object):
         self.status = {}
         self.csv = []
         self.errors = []
+
+        # The frame series (PfeFrameSeriesRecorder). A separate artifact from the scenario CSV and
+        # written by a separate component: this one carries the FRAME's cost, that one carries what
+        # the session did. Neither can be derived from the other, which is why both are read.
+        self.frames_path = None
+        self.frames_txt_path = None
+        self.frames = []
+        self.frames_scalars = {}
+        self.tickables = {}
         # The player log lives BESIDE the side directory (<run>/host.log), not in it. It is not an
         # artifact this checker parses for numbers; it is the only place a refused bootstrap appears.
         self.log_path = None
@@ -220,6 +333,56 @@ class Side(object):
         reader = csv.DictReader(io.StringIO(text))
         for row in reader:
             self.csv.append(row)
+
+    def parse_frames(self, text):
+        """The frame-series CSV. Same DictReader discipline as parse_csv, different artifact."""
+        reader = csv.DictReader(io.StringIO(text))
+        for row in reader:
+            self.frames.append(row)
+
+    def parse_frames_report(self, text):
+        """The frame-series sidecar: `-- scalars --` and `-- tickables_tsv --` sections.
+
+        Two sections in one file, both machine-readable, and both delimited by their own sentinel
+        lines. Parsed by section rather than by position so a future section cannot shift either.
+        """
+        section = None
+        header = None
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("-- scalars"):
+                section = "scalars"
+                continue
+            if stripped.startswith("-- end scalars"):
+                section = None
+                continue
+            if stripped.startswith("-- tickables_tsv"):
+                section = "tickables"
+                header = None
+                continue
+            if stripped.startswith("-- end tickables_tsv"):
+                section = None
+                continue
+            if not stripped:
+                continue
+
+            if section == "scalars":
+                m = SCALAR_LINE.match(line)
+                if m:
+                    self.frames_scalars[m.group(1)] = m.group(2)
+            elif section == "tickables":
+                parts = line.split("\t")
+                if header is None:
+                    # The first non-blank line of the section is the header, not a row. Treating it
+                    # as a row would publish a tickable literally named "type".
+                    header = [p.strip() for p in parts]
+                    continue
+                if len(parts) != len(header):
+                    continue
+                row = dict(zip(header, [p.strip() for p in parts]))
+                name = row.get("type")
+                if name:
+                    self.tickables[name] = row
 
     # ── accessors ────────────────────────────────────────────────────────────────────────────
 
@@ -268,6 +431,82 @@ class Side(object):
                 best = value
         return best
 
+    # ── frame-series accessors ───────────────────────────────────────────────────────────────
+
+    def fs(self, key, default=None):
+        """A frame-series scalar as int, or `default`."""
+        try:
+            return int(self.frames_scalars[key])
+        except (KeyError, ValueError):
+            return default
+
+    def steady_start(self):
+        """The first frame the recorder considered steady state, or None when it never opened.
+
+        A readback rather than a constant: the boundary is "the frame the enemy phase completed",
+        which only the player knows. `-1` is what the recorder writes when its window never opened,
+        and treating that as frame 0 would make every boot frame part of the measurement.
+        """
+        start = self.fs("scalar.steady_state_frame", None)
+        return start if start is not None and start >= 0 else None
+
+    def steady_rows(self):
+        """The frame rows that are a measurement: at or after the steady frame, in a steady phase.
+
+        Both conditions are required and neither implies the other. The frame index says the recorder
+        had opened its window; the phase says the scenario had finished its handshake. A row can be
+        late and still be `wait-connect` (a client that never joined), and a row can be early and
+        labelled `move` (impossible today, but the cost of the second test is one comparison).
+        """
+        start = self.steady_start()
+        if start is None:
+            return []
+        out = []
+        for row in self.frames:
+            frame = _as_int(row.get("frame"))
+            phase = _as_int(row.get("phase"))
+            if frame is None or phase is None:
+                continue
+            if frame >= start and phase in STEADY_PHASES:
+                out.append(row)
+        return out
+
+    def frame_column(self, rows, column, tick_only=False):
+        """One numeric column from frame rows, as floats.
+
+        `tick_only` keeps only the rows where the sim actually ticked. Only ~12 % of steady frames
+        tick, so `simTick_ms` is 0 on the other 88 % - averaging it over all rows divides a per-tick
+        cost by eight and reports a tick that is eight times cheaper than it is.
+        """
+        values = []
+        for row in rows:
+            if tick_only:
+                delta = _as_int(row.get("ticksDelta"))
+                if delta is None or delta <= 0:
+                    continue
+            raw = row.get(column)
+            if raw in (None, "", "NaN"):
+                continue
+            try:
+                values.append(float(raw))
+            except (TypeError, ValueError):
+                continue
+        return values
+
+    def tickable(self, name, field="avg_ms"):
+        """One tickable's average or max cost from the TSV, or None when it is not in the table.
+
+        Absent is a legitimate answer - a tickable that never ran is not in the table at all - so this
+        returns None rather than 0. A 0 would read as "it ran and cost nothing".
+        """
+        row = self.tickables.get(name)
+        if row is None:
+            return None
+        try:
+            return float(row.get(field))
+        except (TypeError, ValueError):
+            return None
+
 
 # ── Loading ──────────────────────────────────────────────────────────────────────────────────
 
@@ -287,6 +526,8 @@ def load(side_root, name):
     side.report_path = _newest(os.path.join(side_root, "pfe_net_forensics_*.txt"))
     side.status_path = _newest(os.path.join(side_root, "pfe_netcheck_*.txt"))
     side.csv_path = _newest(os.path.join(side_root, "scenario_*.csv"))
+    side.frames_path = _newest(os.path.join(side_root, "frames_*.csv"))
+    side.frames_txt_path = _newest(os.path.join(side_root, "frames_*.txt"))
 
     side.log_path = os.path.join(os.path.dirname(side_root), name + ".log")
     if os.path.isfile(side.log_path):
@@ -307,6 +548,15 @@ def load(side_root, name):
     else:
         side.parse_csv(_read(side.csv_path))
 
+    # The frame series is NOT added to `errors` when absent. A plain netcheck run does not pass
+    # -pfe-scenario, so the recorder never attaches and there is nothing to read - and failing
+    # `artifacts/*-loaded` for it would make the default run red for a file it never asked for. The
+    # perf assertions below are the ones that require it, and they say so by name.
+    if side.frames_path is not None:
+        side.parse_frames(_read(side.frames_path))
+    if side.frames_txt_path is not None:
+        side.parse_frames_report(_read(side.frames_txt_path))
+
     return side
 
 
@@ -320,10 +570,22 @@ def _read(path):
 # in this output is that the reader can decide whether to believe it without opening the dump.
 
 class Checker(object):
-    def __init__(self, host, client, scenario, room_requested=True, suite=None):
+    def __init__(self, host, client, scenario, room_requested=True, suite=None,
+                 baseline=None, goals=None, enforce_goals=False):
         self.host = host
         self.client = client
         self.scenario = scenario
+        # The previous run's Sides, or None. A pair rather than a path so the self-test can hand in a
+        # fixture baseline without a directory on disk - and so the loading (and its failure) happens
+        # in one place, in main(), rather than inside an assertion that would then report a missing
+        # directory as a perf regression.
+        self.baseline = baseline
+        self.goals = goals
+        self.enforce_goals = enforce_goals
+        # The scorecard and the A/B table are printed by main(), not by an assertion - but the
+        # assertion still has to read them, so the tables are built here and kept.
+        self.perf_table = []
+        self.goal_table = []
         # Whether this run asked for a room transition at all. The orchestrator knows (it either
         # passed -pfe-scenario-net-room-x/y or it did not) and passes it here, so a default run is not
         # failed by an assertion about a step nobody requested.
@@ -371,9 +633,26 @@ class Checker(object):
             ("suite/vocabulary", self.check_suite_vocabulary, "control/unknown-suite-step"),
             ("move/peer-followed", self.check_move, "control/peer-stood-still"),
             ("move/input-arrived", self.check_walk_input, "control/walk-without-key"),
+            ("ui/overlay-cleared", self.check_overlay, "control/overlay-left-open"),
             ("fire/peer-saw-shot", self.check_fire, "control/peer-blind-to-shot"),
             ("enemies/projected", self.check_enemies, "control/no-enemies"),
             ("scenario/phase-completed", self.check_phases, "control/phase-stalled"),
+            # ── Phase 2: sync accuracy, smoothness, visual invariants ───────────────────────────
+            ("sync/peer-position-agrees", self.check_position_agreement, "control/peer-offset"),
+            ("move/overlaps", self.check_move_overlap, "control/skewed-walk"),
+            ("move/smoothness", self.check_smoothness, "control/rubber-band"),
+            ("reconcile/health", self.check_reconcile, "control/reconcile-snapping"),
+            ("visual/animation-alive", self.check_animation, "control/frozen-animation"),
+            ("visual/facing-agrees", self.check_facing, "control/facing-flipped"),
+            ("visual/weapon-attached", self.check_weapon, "control/detached-weapon"),
+            ("visual/projectile-origin", self.check_projectile_origin, "control/projectile-at-origin"),
+            ("wire/bandwidth-sane", self.check_bandwidth, "control/bandwidth-runaway"),
+            # ── Phase 1: automated performance, A/B and goals ──────────────────────────────────
+            ("perf/pacing", self.check_pacing, "control/throttled-perf"),
+            ("perf/frame-series", self.check_frame_series, "control/no-steady-window"),
+            ("perf/steady", self.check_steady_cost, "control/no-frame-timings"),
+            ("perf/baseline", self.check_baseline, "control/perf-regressed"),
+            ("perf/goals", self.check_goals, "control/goal-unmet"),
         ]
 
     # ── artifacts ────────────────────────────────────────────────────────────────────────────
@@ -875,6 +1154,66 @@ class Checker(object):
         return True, "both sides held the move axis (host peak |inputX|=%.3f, client %.3f)" % (
             peaks.get("host", 0.0), peaks.get("client", 0.0))
 
+    def check_overlay(self):
+        """No interface may be left on screen through the steady window.
+
+        The PipBuck is not an overlay in the cosmetic sense. `PipBuckManager` acquires the interface
+        pause gate when it opens, and the gate stops the room stepping - so every row inside that
+        window describes a frozen world, and a run that keeps the device up through its steady
+        window is measuring the device. The harness presses Tab to close it (gated on the device's
+        own `IsOpen`, because the key is a toggle), so a correct run spends at most a press plus its
+        cooldown here.
+
+        Measured 2026-12-09 22:51: the device opened at row 1910 of 2154 - an attack click with a
+        vendor under the cursor opened its trade page - and stayed open until the run gave up. The
+        checker could not see it: `paused` was the only trace, and `paused` is also S.A.T.S. That is
+        what `pipOpen` is for.
+
+        The other two blockers are REPORTED, not failed on. A cutscene control lock is the game
+        holding the player on purpose, and a run that fails because the campaign had something to
+        say is a false red; the counts are printed because they are the answer to "why did the walk
+        not happen", which is the question this family of columns exists to answer.
+        """
+        problems = []
+        facts = []
+        for side in (self.host, self.client):
+            rows = [r for r in side.csv if _as_int(r.get("phase")) in STEADY_PHASES]
+            if not rows:
+                continue
+            if "pipOpen" not in rows[0]:
+                # Not a skip dressed as a pass: the schema gate above has already refused a player
+                # that cannot write this column, so reaching here means the column is genuinely
+                # absent from a file that claims to have it.
+                problems.append("%s: the steady rows carry no pipOpen column, so nothing says "
+                                "whether an interface was on screen" % side.name)
+                continue
+
+            longest = run = 0
+            open_rows = 0
+            for row in rows:
+                if _as_int(row.get("pipOpen")) == 1:
+                    run += 1
+                    open_rows += 1
+                    longest = max(longest, run)
+                else:
+                    run = 0
+
+            script_rows = sum(1 for r in rows if _as_int(r.get("scriptLock")) == 1)
+            modal_rows = sum(1 for r in rows if _as_int(r.get("modalBlocked")) == 1)
+            facts.append("%s: PipBuck on %d/%d steady row(s) (longest run %d), "
+                         "cutscene lock %d, modal popup %d"
+                         % (side.name, open_rows, len(rows), longest, script_rows, modal_rows))
+
+            if longest > PIP_OPEN_BUDGET_ROWS:
+                problems.append("%s: the PipBuck was on screen for %d consecutive steady rows "
+                                "(budget %d): the pause gate froze the world for that window, so "
+                                "the rows inside it measure a device rather than the game"
+                                % (side.name, longest, PIP_OPEN_BUDGET_ROWS))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(facts) if facts else "no steady rows to judge"
+
     def check_fire(self):
         """The peer must have SEEN the shot, and the two sides see it through different evidence.
 
@@ -981,6 +1320,799 @@ class Checker(object):
             return False, "; ".join(stalled)
         return True, "both sides reached phase %d (%s)" % (PHASE_DONE, PHASES[PHASE_DONE])
 
+    # ── Phase 2: sync accuracy, smoothness, visual invariants ────────────────────────────────
+
+    def _wan(self):
+        """True when this run installed the fault injector at all.
+
+        Presence, not value: the `wireFault` row is published only when the injector exists, and
+        `lag=0` is a legal configuration of an injector that is still jittering and dropping. Reading
+        the value would call a `-JitterMs 30` run "LAN" and hold it to the LAN bounds.
+        """
+        for side in (self.host, self.client):
+            if "row.lag" in side.status or "row.jitter" in side.status:
+                return True
+        return False
+
+    def _settled_rows(self, side):
+        """The rows of the settled window: `hold` if the run has one, else the last steady phase.
+
+        Hold is where both bodies are stationary and the interpolator has had seconds to converge, so
+        a residual there is a real disagreement rather than the interpolation window.
+
+        <para><b>Why not the last `move` rows.</b> That was the first fallback and it is the wrong
+        one: the final frames of the walk are the LEAST settled instant there is - the body has just
+        stopped and the interpolator has had no time to converge on the last sample. Measured
+        2026-12-09 on a real run: reading `move[-3:]` reported the client drawing the host 40.5 px
+        away, while one phase later the same pair agreed to 0.45 px. The host had walked 0.87 units
+        and the client's copy was still catching up; the "disagreement" was the interpolation doing
+        its job. A run that reached `fire` therefore has a far better settled window than a run that
+        did not, and the fallback should prefer it.
+
+        `move[-3:]` survives only for a run that died inside the walk, where it is the closest thing
+        to a settled window that exists - and the caller is told which window was used.
+        """
+        hold = [r for r in side.csv if _as_int(r.get("phase")) == PHASE_HOLD]
+        if hold:
+            return hold, "hold"
+        for phase in (PHASE_FIRE, PHASE_MOVE):
+            rows = [r for r in side.csv if _as_int(r.get("phase")) == phase]
+            if rows:
+                return rows[-3:], PHASES.get(phase, "?")
+        return [], "none"
+
+    def check_position_agreement(self):
+        """The host's authoritative position and the machine drawing it must be the same place.
+
+        Two directions of the same wire, and they are different assertions:
+            host posX/posY  vs  client peerX/peerY   -> does the CLIENT draw the host where it is
+            client posX/posY vs  host peerX/peerY    -> does the HOST draw the client where it is
+
+        Every movement assertion above measures a DISPLACEMENT, and a displacement is blind to a
+        constant offset: a peer drawn 400 px away that walks 0.9 units in step with the truth passes
+        `move/peer-followed` perfectly. This is the assertion that sees the offset.
+
+        Measured on the settled window, not during the walk. While both bodies are moving they are
+        legitimately a snapshot apart - that is what interpolation IS - and holding a moving pair to
+        a settled bound would fail every healthy run for doing its job.
+        """
+        wan = self._wan()
+        tolerance = (POSITION_AGREE_PX_WAN if wan else POSITION_AGREE_PX_LAN) / PIXELS_PER_UNIT
+
+        problems = []
+        worst = 0.0
+        window = None
+        for owner, viewer, label in ((self.host, self.client, "client draws the host"),
+                                     (self.client, self.host, "host draws the client")):
+            owner_rows, owner_window = self._settled_rows(owner)
+            viewer_rows, _ = self._settled_rows(viewer)
+            window = owner_window
+            if not owner_rows or not viewer_rows:
+                problems.append("%s: %s has no settled rows, so there is nothing to compare"
+                                % (label, owner.name if not owner_rows else viewer.name))
+                continue
+            truth = owner_rows[-1]
+            drawn = viewer_rows[-1]
+            if not _has_coord(truth, "posX", "posY"):
+                problems.append("%s: %s published no posX/posY in its settled window"
+                                % (label, owner.name))
+                continue
+            if not _has_coord(drawn, "peerX", "peerY"):
+                problems.append("%s: %s published no peerX/peerY in its settled window, so it drew "
+                                "no peer body at all" % (label, viewer.name))
+                continue
+            dx = _coord(truth, "posX") - _coord(drawn, "peerX")
+            dy = _coord(truth, "posY") - _coord(drawn, "peerY")
+            drift = (dx * dx + dy * dy) ** 0.5
+            worst = max(worst, drift)
+            if drift > tolerance:
+                problems.append("%s: %.1f px apart (%s at %.3f,%.3f; %s draws it at %.3f,%.3f)"
+                                % (label, drift * PIXELS_PER_UNIT,
+                                   owner.name, _coord(truth, "posX"), _coord(truth, "posY"),
+                                   viewer.name, _coord(drawn, "peerX"), _coord(drawn, "peerY")))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, ("worst disagreement %.1f px over the %s window (bound %.0f px%s)"
+                      % (worst * PIXELS_PER_UNIT, window or "?",
+                         tolerance * PIXELS_PER_UNIT, ", WAN" if wan else ""))
+
+    def check_smoothness(self):
+        """The peer's body must move like a body, not like a rubber band.
+
+        Two faults, both invisible to `move/peer-followed` because it only reads the endpoints:
+
+        BACKTRACK  the drawn position reverses while the body is travelling one way. A little is the
+                   interpolator easing onto a new sample; a sustained reversal is the reconciler and
+                   the interpolator fighting, and it is what a player calls rubber banding.
+        TELEPORT   a frame in which the drawn position does not move at all, followed by one that
+                   jumps SMOOTH_TELEPORT_PX. That is a stall-then-snap: the samples stopped arriving
+                   and the display was corrected in one step.
+
+        The window is the peer's OWN travel (see `_travel_window`), not the frames on which the local
+        move key was held. Those are different windows in a real run - the two machines do not walk
+        at the same time - and keying on the local input made this gate report "the peer never moved"
+        about a walk that had replicated perfectly.
+        """
+        if "move" not in self.suite:
+            return True, "the move step was not requested"
+
+        problems = []
+        summary = []
+        for side in (self.host, self.client):
+            rows = _travel_rows(side.csv, "peerX", "peerY")
+            if not rows:
+                problems.append("%s: the peer's body never moved anywhere in the steady window, so "
+                                "there is no shape to judge" % side.name)
+                continue
+            if len(rows) < 8:
+                problems.append("%s: the peer's body was only in motion for %d row(s), so there is "
+                                "no shape to judge" % (side.name, len(rows)))
+                continue
+
+            steps = []
+            for prev, cur in zip(rows, rows[1:]):
+                steps.append((_coord(cur, "peerX") - _coord(prev, "peerX"),
+                              _coord(cur, "peerY") - _coord(prev, "peerY")))
+
+            # Direction, per step, as the sign of the dominant axis of the FIRST non-zero step. The
+            # walk is one axis in practice; taking the dominant one keeps this working if the
+            # scenario ever walks diagonally.
+            forward = None
+            for dx, dy in steps:
+                if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+                    forward = (1 if dx > 0 else -1, 1 if dy > 0 else -1)
+                    break
+            if forward is None:
+                problems.append("%s: the peer's body never moved at all during the walk" % side.name)
+                continue
+
+            reversals = 0
+            for dx, dy in steps:
+                if abs(dx) <= 1e-6 and abs(dy) <= 1e-6:
+                    continue
+                if (dx * forward[0] < -1e-6) or (dy * forward[1] < -1e-6):
+                    reversals += 1
+            fraction = reversals / float(len(steps))
+            if fraction > SMOOTH_BACKTRACK_FRACTION:
+                problems.append("%s: the peer's body reversed direction on %d of %d travel frames "
+                                "(%.0f%%, bound %.0f%%): that is rubber banding, not a walk"
+                                % (side.name, reversals, len(steps), fraction * 100.0,
+                                   SMOOTH_BACKTRACK_FRACTION * 100.0))
+
+            stalls = 0
+            teleport_px = SMOOTH_TELEPORT_PX / PIXELS_PER_UNIT
+            for i in range(len(steps) - 1):
+                dx, dy = steps[i]
+                if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+                    continue
+                ndx, ndy = steps[i + 1]
+                if (ndx * ndx + ndy * ndy) ** 0.5 > teleport_px:
+                    stalls += 1
+            if stalls:
+                problems.append("%s: %d stall-then-jump frame(s) (a frame with no movement followed "
+                                "by one over %.0f px): the samples stopped and the display was "
+                                "corrected in one step" % (side.name, stalls, SMOOTH_TELEPORT_PX))
+
+            travel = _displacement(rows[0], rows[-1], "peerX", "peerY") or 0.0
+            summary.append("%s %.0f px of travel over %d frames, %d reversal(s), %d jump(s)"
+                           % (side.name, travel * PIXELS_PER_UNIT, len(steps), reversals, stalls))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(summary)
+
+    def check_move_overlap(self):
+        """Both machines must be walking at the same TIME, not merely eventually.
+
+        Every other move assertion survives a skewed pair: a displacement only needs the peer to have
+        moved at some point, and `sync/peer-position-agrees` only needs a settled instant afterwards.
+        Smoothness and animation do not - they ask what the peer's body did while it was travelling,
+        and if the two sides never travel together those questions are answered about a body that was
+        standing still.
+
+        The test is local and needs no shared clock: within ONE process's own CSV, the rows where MY
+        body moved must overlap the rows where the PEER's body moved. Two processes that walk at
+        different times fail this on the side that walked first, and the message names both windows.
+
+        Measured 2026-12-09 on a real run, and this is why the assertion exists: the host's walk was
+        rows 2..3222 and the client's body did not start moving until row 3298, because the client's
+        own body does not attach until ~10 s of its boot while the host's is live immediately. Every
+        input-held row on the host had a stationary peer, and three assertions went red about a
+        replication link that was working.
+        """
+        if "move" not in self.suite:
+            return True, "the move step was not requested"
+
+        problems = []
+        summary = []
+        for side in (self.host, self.client):
+            # ONE index space for both tracks: a window measured over per-column selections would be
+            # in a different coordinate system on each side of the comparison, and the overlap test
+            # would then be comparing indices that do not line up.
+            shared = [r for r in side.csv
+                      if _as_int(r.get("phase")) in STEADY_PHASES
+                      and _has_coord(r, "posX", "posY") and _has_coord(r, "peerX", "peerY")]
+            if not shared:
+                problems.append("%s: no row carries both a position and a peer position, so the two "
+                                "walks cannot be lined up" % side.name)
+                continue
+            mine = _travel_window(side.csv, "posX", "posY", selection=shared)
+            theirs = _travel_window(side.csv, "peerX", "peerY", selection=shared)
+            if mine is None:
+                problems.append("%s: this side's own body never moved, so the peer had nothing to "
+                                "follow (see move/input-arrived)" % side.name)
+                continue
+            if theirs is None:
+                problems.append("%s: the peer's body never moved, so there is no walk to line up "
+                                "(see move/peer-followed)" % side.name)
+                continue
+            _, my_first, my_last = mine
+            _, peer_first, peer_last = theirs
+            # Overlap of the MOTION, not of the spans. Two ranges that merely touch - my last step at
+            # the same index as the peer's first - are not two bodies walking together: that is one
+            # stopping exactly as the other starts, which is the skew this assertion is about.
+            # Measured 2026-12-09: a span test passed that boundary case on the control written to
+            # fail it.
+            my_moves = set(_motion_indices(shared, "posX", "posY"))
+            peer_moves = set(_motion_indices(shared, "peerX", "peerY"))
+            together = my_moves & peer_moves
+            if not together:
+                problems.append("%s: this side walked on rows %d..%d but the peer's body moved on "
+                                "rows %d..%d, and no row has both moving - the two machines did not "
+                                "walk together, so nothing here says how the peer's body behaves "
+                                "while it is being driven"
+                                % (side.name, my_first, my_last, peer_first, peer_last))
+                continue
+            summary.append("%s walked %d..%d, peer %d..%d, %d shared row(s)"
+                           % (side.name, my_first, my_last, peer_first, peer_last, len(together)))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(summary)
+
+    def check_reconcile(self):
+        """The client's own correction must be small, and must not fire in settled play.
+
+        `reconcileErrPx` is the distance `PfeLocalPlayerReconciler.Reconcile` is working on and
+        `reconcileSnaps` is the number of times it gave up on the smooth path. Both are published on
+        the panel and copied into the client's CSV per frame.
+
+        The snap count is CUMULATIVE from session start, so the assertion measures the DELTA across
+        the steady window. Comparing the absolute value failed every run that had requested a room
+        transition - the transition itself snaps, legitimately, in the enter-room phase - which is
+        why the delta is the only shape of this question that means what it says.
+        """
+        client = self.client
+        if "reconcileSnaps" not in (client.csv[0] if client.csv else {}):
+            return False, ("the client CSV carries no reconcileSnaps column: this player is older "
+                           "than the checker (schema %s, expected %s)"
+                           % (client.status.get("net_csv_schema", "?"), NET_CSV_SCHEMA))
+
+        rows = [r for r in client.csv if _as_int(r.get("phase")) in STEADY_PHASES]
+        snaps = [_as_int(r.get("reconcileSnaps")) for r in rows]
+        snaps = [s for s in snaps if s is not None and s >= 0]
+        if len(snaps) < 2:
+            return False, ("the client published %d reconcile sample(s) in the steady window, so the "
+                           "correction was never exercised" % len(snaps))
+
+        delta = snaps[-1] - snaps[0]
+        budget = RECONCILE_SNAP_BUDGET_WAN if self._wan() else RECONCILE_SNAP_BUDGET_LAN
+        if delta > budget:
+            return False, ("the client snapped %d time(s) during the steady window (budget %d): the "
+                           "correction is abandoning the smooth path in settled play"
+                           % (delta, budget))
+
+        errors = [_coord(r, "reconcileErrPx") for r in rows]
+        errors = [e for e in errors if e is not None and e >= 0]
+        p95 = _percentile(errors, 0.95)
+        bound = RECONCILE_ERR_P95_PX_WAN if self._wan() else RECONCILE_ERR_P95_PX_LAN
+        if p95 is None:
+            return False, "the client published no reconcileErrPx in the steady window"
+        if p95 > bound:
+            return False, ("the client's reconcile error p95 is %.1f px (bound %.0f px): it is "
+                           "permanently out of agreement with the host"
+                           % (p95, bound))
+        return True, "snaps +%d (budget %d), err p95 %.1f px (bound %.0f px), %d sample(s)" % (
+            delta, budget, p95, bound, len(errors))
+
+    def check_animation(self):
+        """The peer's animation must ADVANCE while its body travels.
+
+        `animFrames` is `PfeRemoteBody.AnimFrameChanges` - frames the display body was actually moved
+        to. `anim=` counts poses that took, which a single frozen pose also does, so a body drawn at
+        frame 0 for the whole run satisfies every position assertion and every pose counter while
+        being a still image. This is the only readback that can tell the two apart.
+
+        Measured over the peer's OWN travel (`_travel_window`), and only when that travel is worth
+        judging: a body that stepped 15 px over half a second may legitimately have stayed on one
+        frame, and calling that "a still image" is a confident diagnosis of a walk that barely
+        happened. Below `ANIM_MIN_TRAVEL_UNITS` this reports that it could not judge - which is not a
+        pass that cannot fail, because the moment the peer really walks (the healthy case, and the
+        fixture's) the gate is decisive.
+        """
+        if "move" not in self.suite:
+            return True, "the move step was not requested"
+
+        problems = []
+        summary = []
+        for side in (self.host, self.client):
+            rows = _travel_rows(side.csv, "peerX", "peerY")
+            if not rows:
+                problems.append("%s: the peer's body never moved anywhere in the steady window, so "
+                                "its animation was never exercised (see move/peer-followed)"
+                                % side.name)
+                continue
+            travel = _displacement(rows[0], rows[-1], "peerX", "peerY") or 0.0
+            values = [_as_int(r.get("animFrames")) for r in rows]
+            values = [v for v in values if v is not None and v >= 0]
+            if not values:
+                problems.append("%s: no animFrames column beside the peer's travel, so nothing says "
+                                "whether its animation ran" % side.name)
+                continue
+            advance = max(values) - min(values)
+            if travel < ANIM_MIN_TRAVEL_UNITS:
+                summary.append("%s not judged: the peer travelled only %.0f px (needs %.0f), "
+                               "animation advanced %d frame(s) over it"
+                               % (side.name, travel * PIXELS_PER_UNIT,
+                                  ANIM_MIN_TRAVEL_UNITS * PIXELS_PER_UNIT, advance))
+                continue
+            if advance < 1:
+                problems.append("%s: the peer's animation advanced 0 frames over %.0f px of travel "
+                                "across %d row(s): the body is a still image"
+                                % (side.name, travel * PIXELS_PER_UNIT, len(values)))
+                continue
+            summary.append("%s +%d frames over %.0f px" % (side.name, advance,
+                                                           travel * PIXELS_PER_UNIT))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(summary)
+
+    def check_facing(self):
+        """The peer must be drawn facing the way it walks, and both machines must agree.
+
+        `facingLocal` is the sign of this machine's OWN body root scale; `facingPeer` is the sign of
+        the peer body's root - the same convention the session writes on both body shapes, so the two
+        numbers are directly comparable.
+
+        Both sides are given the SAME direction keys by the move step, so both bodies walk the same
+        way and the two facings must match. A mismatch means one machine drew the peer facing the
+        wrong way; a 0 means the token was absent. Neither is visible in a position series, because a
+        flipped sprite stands in exactly the right place.
+        """
+        if "move" not in self.suite:
+            return True, "the move step was not requested"
+
+        problems = []
+        summary = []
+        for side in (self.host, self.client):
+            rows = [r for r in side.csv if _as_int(r.get("phase")) == PHASE_MOVE]
+            pairs = [(_as_int(r.get("facingLocal")), _as_int(r.get("facingPeer"))) for r in rows]
+            pairs = [(a, b) for a, b in pairs if a is not None and b is not None and a != 0 and b != 0]
+            if not pairs:
+                problems.append("%s: the move rows carry no facing pair, so nothing says which way "
+                                "either body was drawn" % side.name)
+                continue
+            agree = sum(1 for a, b in pairs if a == b)
+            fraction = agree / float(len(pairs))
+            if fraction < FACING_AGREE_FRACTION:
+                disagree = len(pairs) - agree
+                problems.append("%s: local and peer facing disagreed on %d of %d move row(s) "
+                                "(%.0f%% agree, bound %.0f%%): one machine draws the peer backwards"
+                                % (side.name, disagree, len(pairs), fraction * 100.0,
+                                   FACING_AGREE_FRACTION * 100.0))
+                continue
+            summary.append("%s %d/%d agree" % (side.name, agree, len(pairs)))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(summary)
+
+    def check_weapon(self):
+        """The peer's gun must be drawn ON the peer.
+
+        `wpnOffPx` is the pixel distance from the body root to the weapon's computed hold point. A gun
+        parented to the body sits within a body's width of the root; a detached one reads the distance
+        from the origin (hundreds of px), and one nobody parented reads the sprite's own offset.
+
+        This is the readback for the "my gun floats in the corner of the screen" fault, which every
+        counter in the session reports as healthy: the weapon exists, its hash is stable, its sprites
+        change, and it is in the wrong place.
+        """
+        problems = []
+        summary = []
+        for side in (self.host, self.client):
+            offsets = [_coord(r, "wpnOffPx") for r in side.csv]
+            offsets = [o for o in offsets if o is not None and o >= 0]
+            if not offsets:
+                problems.append("%s: published no wpnOffPx, so nothing says where the gun is drawn"
+                                % side.name)
+                continue
+            worst = max(offsets)
+            if worst > WEAPON_ATTACH_MAX_PX:
+                problems.append("%s: the peer's weapon is drawn %.1f px from its body root (bound "
+                                "%.0f px): it is not attached" % (side.name, worst,
+                                                                  WEAPON_ATTACH_MAX_PX))
+                continue
+            summary.append("%s max %.1f px" % (side.name, worst))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(summary)
+
+    def check_projectile_origin(self):
+        """The first replicated round must appear near the shooter.
+
+        `rowtext.projView` carries `firstPeer=(x,y)` - the position the first round built from the
+        stream was spawned at, and the shooter's position at that moment. A round constructed without
+        a position lands at (0,0), which on this map is hundreds of pixels from anybody, and no
+        projectile counter can see it: the round exists, it moves, and it is drawn in the wrong place.
+
+        Absent (`firstPeer=none`) is not a pass. It means no round from the stream was ever built, so
+        this invariant was never exercised - and reporting that as green is a pass that cannot fail.
+        """
+        problems = []
+        summary = []
+        for side in (self.host, self.client):
+            row = side.status.get("rowtext.projView")
+            if not row:
+                problems.append("%s: published no projView row" % side.name)
+                continue
+            m = re.search(r"firstPeer=\(([-\d.]+),([-\d.]+)\)", row)
+            if not m:
+                if "firstPeer=none" in row:
+                    problems.append("%s: no round from the stream was ever built, so the spawn "
+                                    "position was never exercised" % side.name)
+                else:
+                    problems.append("%s: projView row carries no firstPeer token (older player?)"
+                                    % side.name)
+                continue
+            spawn_x, spawn_y = float(m.group(1)), float(m.group(2))
+            # The shooter's own position, from this side's own settled rows - the peer is stationary
+            # once the walk step ends, and the first round is fired after it.
+            rows, _window = self._settled_rows(side)
+            if not rows or not _has_coord(rows[-1], "peerX", "peerY"):
+                problems.append("%s: no peer position to compare the round's spawn against"
+                                % side.name)
+                continue
+            # `firstPeer` is in GAME PIXELS, the same unit as the `first=` spawn token beside it -
+            # the row is internally consistent for a human reading the panel. The CSV's position
+            # columns are Unity WORLD units, so the conversion happens here, once, rather than being
+            # left to a reader who would compare 10090 against 100.9 and see a 10 000 px fault.
+            shooter_x = _coord(rows[-1], "peerX") * PIXELS_PER_UNIT
+            shooter_y = _coord(rows[-1], "peerY") * PIXELS_PER_UNIT
+            dx = spawn_x - shooter_x
+            dy = spawn_y - shooter_y
+            distance = (dx * dx + dy * dy) ** 0.5
+            if distance > PROJECTILE_ORIGIN_MAX_PX:
+                problems.append("%s: the first replicated round spawned %.0f px from the shooter "
+                                "(at %.0f,%.0f; shooter at %.0f,%.0f): it was built without a "
+                                "position" % (side.name, distance, spawn_x, spawn_y,
+                                              shooter_x, shooter_y))
+                continue
+            summary.append("%s %.0f px" % (side.name, distance))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(summary)
+
+    def check_bandwidth(self):
+        """Measured bytes per second and snapshot arrival jitter must not run away.
+
+        Both are read from the wire itself (`PfeWireTelemetry` counts payload bytes at the transport),
+        not estimated from the snapshot cadence, so the number here is the number that crossed the
+        socket. A rate rather than a total, because a total says how long the run was.
+
+        The bound is a runaway detector, not a budget: one peer's snapshot stream is a few KB/s, and
+        the fault this catches is a resend loop or a per-frame command batch, both of which are an
+        order of magnitude up.
+        """
+        problems = []
+        summary = []
+        for side in (self.host, self.client):
+            out_rates = [_coord(r, "bytesOutBps") for r in side.csv]
+            out_rates = [v for v in out_rates if v is not None and v >= 0]
+            in_rates = [_coord(r, "bytesInBps") for r in side.csv]
+            in_rates = [v for v in in_rates if v is not None and v >= 0]
+            jitter = [_coord(r, "snapJitterMs") for r in side.csv]
+            jitter = [v for v in jitter if v is not None and v >= 0]
+
+            if not out_rates and not in_rates:
+                problems.append("%s: published no bytesOutBps/bytesInBps, so the wire's cost was "
+                                "never measured" % side.name)
+                continue
+
+            peak_out = max(out_rates) if out_rates else 0.0
+            peak_in = max(in_rates) if in_rates else 0.0
+            if peak_out > BANDWIDTH_MAX_BPS:
+                problems.append("%s: outbound peaked at %.0f B/s (bound %d): something is resending "
+                                "or batching per frame" % (side.name, peak_out, BANDWIDTH_MAX_BPS))
+            if peak_in > BANDWIDTH_MAX_BPS:
+                problems.append("%s: inbound peaked at %.0f B/s (bound %d)"
+                                % (side.name, peak_in, BANDWIDTH_MAX_BPS))
+            if jitter:
+                peak_jitter = max(jitter)
+                if peak_jitter > SNAP_JITTER_MS_MAX:
+                    problems.append("%s: snapshot arrival jitter peaked at %.0f ms (bound %.0f): the "
+                                    "peer's samples are arriving unevenly"
+                                    % (side.name, peak_jitter, SNAP_JITTER_MS_MAX))
+                summary.append("%s out %.0f / in %.0f B/s, jitter %.0f ms"
+                               % (side.name, peak_out, peak_in, peak_jitter))
+            else:
+                summary.append("%s out %.0f / in %.0f B/s (no jitter readback)"
+                               % (side.name, peak_out, peak_in))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(summary)
+
+    # ── Phase 1: pacing, frame series, A/B, goals ────────────────────────────────────────────
+
+    PACING_KEYS = ("vsync_count", "target_frame_rate", "unthrottled", "perf_mode",
+                   "visual_debug", "record_fps", "net_csv_schema", "git_rev", "git_dirty")
+
+    def check_pacing(self):
+        """The run must be able to SAY how it was paced, and must be clean if it claims to be perf.
+
+        Three separate questions, in the order that makes the answer usable:
+
+        1. Does the sidecar carry the block at all? A player built before this block writes none of
+           it, and every perf number in its artifacts is unattributable - so this is a STALE PLAYER,
+           reported as one rather than as a pacing fault.
+        2. Does the CSV schema match? Same reason, one layer down.
+        3. If the run claims `perf_mode=1`, is it actually clean? Unthrottled, not recorded, no
+           overlay. A perf run that quietly recorded is a baseline with a periodic spike, and the
+           whole point of the flag is that this cannot happen silently.
+        """
+        problems = []
+        facts = []
+        for side in (self.host, self.client):
+            missing = [k for k in self.PACING_KEYS if k not in side.status]
+            if missing:
+                problems.append("%s: sidecar has no pacing block (missing %s) - this player predates "
+                                "it; rebuild the player" % (side.name, ", ".join(missing)))
+                continue
+
+            schema = side.s("net_csv_schema", 0)
+            if schema < NET_CSV_SCHEMA:
+                problems.append("%s: net_csv_schema=%d but this checker reads %d - the player is "
+                                "older than the harness, so the smoothness and bandwidth columns "
+                                "are absent" % (side.name, schema, NET_CSV_SCHEMA))
+                continue
+
+            perf = side.s("perf_mode", 0)
+            unthrottled = side.s("unthrottled", 0)
+            record = side.s("record_fps", 0)
+            overlay = side.s("visual_debug", 0)
+            facts.append("%s perf=%d unthrottled=%d record=%d overlay=%d"
+                         % (side.name, perf, unthrottled, record, overlay))
+
+            if perf:
+                if not unthrottled:
+                    problems.append("%s: perf_mode=1 but unthrottled=0 (vsync_count=%s "
+                                    "target_frame_rate=%s): the run was frame-capped, so every timing "
+                                    "column describes the cap" % (
+                                        side.name, side.status.get("vsync_count"),
+                                        side.status.get("target_frame_rate")))
+                if record:
+                    problems.append("%s: perf_mode=1 with record_fps=%d: the recorder renders and "
+                                    "encodes inside the measured frame" % (side.name, record))
+                if overlay:
+                    problems.append("%s: perf_mode=1 with visual_debug=1: the overlay draws per body "
+                                    "per frame inside the measured frame" % side.name)
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(facts)
+
+    def check_frame_series(self):
+        """Both sides must have produced a frame series with a usable steady window.
+
+        A frame series is not a netcheck artifact the way the scenario CSV is - it exists only when
+        the recorder attached - so its absence is reported here, by name, rather than making
+        `artifacts/*-loaded` red for a file the default run never asked for.
+
+        `droppedTicks` is part of this assertion and not a separate one because it invalidates the
+        window rather than being a finding about it: a frame where the sim could not catch up is a
+        frame whose sim cost is not the sim's cost, and averaging it in measures the hitch.
+        """
+        problems = []
+        facts = []
+        for side in (self.host, self.client):
+            if side.frames_path is None:
+                problems.append("%s: no frames_*.csv (was the run started with -pfe-scenario?)"
+                                % side.name)
+                continue
+            if side.frames_txt_path is None:
+                problems.append("%s: no frames_*.txt (the recorder's scalars and tickable table are "
+                                "missing, so nothing can be attributed)" % side.name)
+                continue
+            schema = side.fs("scalar.frameseries_schema", 0)
+            if schema < FRAMESERIES_SCHEMA_MIN:
+                problems.append("%s: frameseries_schema=%d (this checker reads %d)"
+                                % (side.name, schema, FRAMESERIES_SCHEMA_MIN))
+                continue
+            start = side.steady_start()
+            if start is None:
+                problems.append("%s: steady_state_frame=%s - the recorder's window never opened, so "
+                                "every row describes boot" % (
+                                    side.name, side.frames_scalars.get("scalar.steady_state_frame")))
+                continue
+            rows = side.steady_rows()
+            if len(rows) < STEADY_MIN_ROWS:
+                problems.append("%s: only %d steady row(s) (need %d): the window is too short to "
+                                "average" % (side.name, len(rows), STEADY_MIN_ROWS))
+                continue
+            dropped = side.fs("scalar.dropped_ticks_measured", None)
+            if dropped is None:
+                problems.append("%s: the recorder published no dropped_ticks_measured" % side.name)
+                continue
+            if dropped != 0:
+                problems.append("%s: %d dropped tick(s) inside the measured window, so its sim cost "
+                                "is a hitch and not a cost" % (side.name, dropped))
+                continue
+            facts.append("%s %d steady row(s) from frame %d" % (side.name, len(rows), start))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(facts)
+
+    def check_steady_cost(self):
+        """The steady window must contain MEASURED frame timings, and they must be finite.
+
+        `rec_main_thread=0` is the shape of a run whose `FrameTimingManager` never captured - a
+        batchmode player, or a build without the Frame Timing Stats setting. Every `ftCpuMain_ms` in
+        that run is 0, and 0 is the most flattering number a timing column can report: it compares as
+        "no regression" against any baseline. This assertion exists so that shape cannot be a green
+        perf run.
+        """
+        problems = []
+        facts = []
+        for side in (self.host, self.client):
+            if not side.frames:
+                problems.append("%s: no frame series to measure" % side.name)
+                continue
+            if side.fs("scalar.rec_main_thread", 0) != 1:
+                problems.append("%s: the main-thread frame-timing recorder never captured "
+                                "(rec_main_thread=0), so every ftCpuMain_ms in this run is 0"
+                                % side.name)
+                continue
+            rows = side.steady_rows()
+            cpu = side.frame_column(rows, "ftCpuMain_ms")
+            if not cpu:
+                problems.append("%s: no ftCpuMain_ms in the steady window" % side.name)
+                continue
+            p50 = _percentile(cpu, 0.50)
+            p95 = _percentile(cpu, 0.95)
+            if not p50 or p50 <= 0.0:
+                problems.append("%s: ftCpuMain p50 is %r ms - the column is present but empty"
+                                % (side.name, p50))
+                continue
+            facts.append("%s p50 %.2f / p95 %.2f ms over %d frame(s)"
+                         % (side.name, p50, p95, len(cpu)))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(facts)
+
+    def check_baseline(self):
+        """The A/B gate. Only meaningful with `--baseline`, and it says so when there is none.
+
+        Both sides are compared independently: the host and the client do different work, and a
+        single "the run got slower" number would average a host-side serialisation regression against
+        a client-side decode win and report nothing at all.
+
+        The comparison REFUSES to run across different pacing. Two runs where one was frame-capped
+        and one was not differ by the cap, not by the build, and that difference would be reported as
+        a regression in every column.
+        """
+        if self.baseline is None:
+            return True, "no baseline given (a first run has nothing to regress against)"
+
+        base_host, base_client = self.baseline
+        rows = []
+        problems = []
+
+        for base, cur, label in ((base_host, self.host, "host"), (base_client, self.client, "client")):
+            bp = base.s("perf_mode", 0)
+            cp = cur.s("perf_mode", 0)
+            bu = base.s("unthrottled", 0)
+            cu = cur.s("unthrottled", 0)
+            br = base.s("record_fps", 0) or 0
+            cr = cur.s("record_fps", 0) or 0
+            bo = base.s("visual_debug", 0) or 0
+            co = cur.s("visual_debug", 0) or 0
+            if (bp, bu, br, bo) != (cp, cu, cr, co):
+                problems.append("%s: pacing differs between the runs (baseline perf=%d unthrottled=%d "
+                                "record=%d overlay=%d; current perf=%d unthrottled=%d record=%d "
+                                "overlay=%d) - the delta would measure the cap, not the build"
+                                % (label, bp, bu, br, bo, cp, cu, cr, co))
+                continue
+
+            base_metrics = collect_metrics(base)
+            cur_metrics = collect_metrics(cur)
+            self.perf_table.append((label, base_metrics, cur_metrics))
+            for key, name, unit, pct_limit, abs_floor in PERF_METRICS:
+                regressed, delta, pct = compare_perf(base_metrics.get(key), cur_metrics.get(key),
+                                                     pct_limit, abs_floor)
+                if regressed:
+                    problems.append("%s %s: %s -> %s %s (%+.1f%%, limit %.0f%%, floor %.2f)"
+                                    % (label, name, _fmt_metric(base_metrics.get(key), unit),
+                                       _fmt_metric(cur_metrics.get(key), unit), unit, pct,
+                                       pct_limit, abs_floor))
+                elif delta is not None:
+                    # `pct` can be None when the baseline value is 0 - a metric that was absent and
+                    # is now measured is an improvement with no percentage, not a crash.
+                    rows.append("%s %s %s -> %s %s (%s)"
+                                % (label, name, _fmt_metric(base_metrics.get(key), unit),
+                                   _fmt_metric(cur_metrics.get(key), unit), unit,
+                                   "n/a" if pct is None else "%+.1f%%" % pct))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "%d metric(s) compared, none regressed" % len(rows)
+
+    def check_goals(self):
+        """The goal scorecard. Reports by default; votes only with --enforce-goals.
+
+        A goal is a STATEMENT ABOUT THE BUILD's distance from where it should be, which is a
+        different question from "did this change make it worse". Gating on it by default would make
+        every run red until the build reached its target, which is how a gate stops being read.
+        """
+        if not self.goals:
+            return True, "no goal config (pass --goal to score against one)"
+
+        goals = self.goals.get("goals") or {}
+        base_metrics = {}
+        if self.baseline is not None:
+            base_metrics = {
+                "host": collect_metrics(self.baseline[0]),
+                "client": collect_metrics(self.baseline[1]),
+            }
+        cur_metrics = {"host": collect_metrics(self.host), "client": collect_metrics(self.client)}
+
+        unmet = []
+        scored = 0
+        for key in sorted(goals):
+            spec = goals[key] or {}
+            target = spec.get("goal")
+            unit = spec.get("unit", "")
+            if target is None:
+                continue
+            side_name, _, metric = key.partition(".")
+            if side_name not in cur_metrics or metric not in cur_metrics[side_name]:
+                self.goal_table.append((key, None, None, target, unit, None, "NO DATA"))
+                continue
+            current = cur_metrics[side_name][metric]
+            baseline = base_metrics.get(side_name, {}).get(metric) if base_metrics else None
+            scored += 1
+            progress = None
+            if current is None:
+                status = "NO DATA"
+            elif current <= target:
+                progress = 100.0
+                status = "PASS"
+            elif baseline is not None and baseline > target:
+                progress = max(0.0, min(100.0, (baseline - current) / (baseline - target) * 100.0))
+                status = "OPEN"
+            else:
+                status = "OPEN"
+            self.goal_table.append((key, baseline, current, target, unit, progress, status))
+            if status != "PASS":
+                unmet.append("%s %s (goal %s%s)" % (
+                    key, _fmt_metric(current, unit), _fmt_metric(target, unit), unit))
+
+        if not scored:
+            return False, ("the goal config names %d metric(s) and none of them is published by this "
+                           "run: check the keys in %s" % (len(goals), "the config"))
+        if unmet and self.enforce_goals:
+            return False, "%d goal(s) unmet (enforced): %s" % (len(unmet), "; ".join(unmet))
+        if unmet:
+            return True, "%d/%d goal(s) met; %d open (reported, not enforced)" % (
+                scored - len(unmet), scored, len(unmet))
+        return True, "%d/%d goal(s) met" % (scored, scored)
+
 
 class Result(object):
     def __init__(self, name, ok, detail, control):
@@ -1039,6 +2171,66 @@ def _displacement(first, last, xkey, ykey):
     return ((bx - ax) ** 2 + (by - ay) ** 2) ** 0.5
 
 
+def _travel_window(csv_rows, xkey, ykey, phases=STEADY_PHASES, selection=None):
+    """Where one body's track actually MOVED: (selection, first index, last index) or None.
+
+    Returns the rows that carry the track (in phase order), and the first/last index at which the
+    position differs from the row before it. Everything between those two indices is the body's
+    travel; everything outside it is it standing still.
+
+    `selection` lets a caller compare TWO tracks on one index space. That matters for
+    `move/overlaps`, which asks whether my walk and the peer's travel overlap: the two columns are
+    absent on different rows (the peer is NaN until its body exists), so windows measured over
+    per-column selections are in different coordinate systems and their indices are not comparable.
+
+    <para><b>Why this exists rather than "rows where the local input was held".</b> The first version
+    of the smoothness and animation gates selected on the LOCAL input, on the theory that a peer told
+    to stop is allowed to stop. That is true, and it silently assumes both machines walk at the same
+    time - which they do not: the client's own body attaches ~10 s after the host's, so the host
+    finishes its walk before the client starts. Measured 2026-12-09 on a healthy run: every
+    input-held row on the host had a stationary peer, and the gate reported "the peer's body never
+    moved at all" about a walk that had replicated perfectly. Selecting on the PEER's own motion
+    measures the thing the assertion is named after and cannot be fooled by when it happened.</para>
+    """
+    if selection is None:
+        selection = [r for r in csv_rows
+                     if _as_int(r.get("phase")) in phases and _has_coord(r, xkey, ykey)]
+    first = last = None
+    for i in range(1, len(selection)):
+        if (_coord(selection[i], xkey) != _coord(selection[i - 1], xkey)
+                or _coord(selection[i], ykey) != _coord(selection[i - 1], ykey)):
+            if first is None:
+                first = i - 1
+            last = i
+    if first is None:
+        return None
+    return selection, first, last
+
+
+def _motion_indices(selection, xkey, ykey):
+    """The indices at which this track changed, within one shared selection.
+
+    Separate from `_travel_window` because "when did it move" and "how far did it get" are different
+    questions: the window is a span, and a span says two bodies walked together whenever their
+    ranges touch. `move/overlaps` needs the intersection of the actual motion.
+    """
+    indices = []
+    for i in range(1, len(selection)):
+        if (_coord(selection[i], xkey) != _coord(selection[i - 1], xkey)
+                or _coord(selection[i], ykey) != _coord(selection[i - 1], ykey)):
+            indices.append(i)
+    return indices
+
+
+def _travel_rows(csv_rows, xkey, ykey, phases=STEADY_PHASES):
+    """The rows of one body's travel, or None when it never moved."""
+    window = _travel_window(csv_rows, xkey, ykey, phases)
+    if window is None:
+        return None
+    selection, first, last = window
+    return selection[first:last + 1]
+
+
 def _quantised(value):
     """A displacement at the precision the CSV actually carries.
 
@@ -1070,6 +2262,130 @@ def _step_rows(csv_rows, phase):
     if after < len(csv_rows):
         rows.append(csv_rows[after])
     return rows
+
+
+# ── Statistics ──────────────────────────────────────────────────────────────────────────────
+# Small and local on purpose: this file has no third-party dependency and adding one to a checker
+# that must run before every real check would make "the checker will not start" a new failure mode.
+
+def _mean(values):
+    return sum(values) / float(len(values)) if values else None
+
+
+def _percentile(values, fraction):
+    """The nearest-rank percentile, or None for an empty series.
+
+    Nearest-rank rather than interpolated: these series are frame counts, and "the 95th percentile
+    frame" is a frame that happened. Interpolating invents a frame between two that did.
+    """
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = int(round(fraction * (len(ordered) - 1)))
+    return ordered[max(0, min(len(ordered) - 1, rank))]
+
+
+def _pct_change(baseline, current):
+    if baseline in (None, 0):
+        return None
+    return (current - baseline) / float(abs(baseline)) * 100.0
+
+
+# ── Perf metrics ────────────────────────────────────────────────────────────────────────────
+# One table of what is measured, its unit, and how much change counts as a regression. Mirrors
+# tools/perfcheck/perfcheck.py's `check_metric`: a change must exceed BOTH the relative limit and the
+# absolute floor, so a 30 % move in a 0.05 ms number is not reported as a regression and a 2 % move in
+# a 40 ms one is.
+#
+# (key, label, unit, pct_limit, abs_floor)
+PERF_METRICS = (
+    ("ftCpuMain.p50", "ftCpuMain p50", "ms", 8.0, 0.50),
+    ("ftCpuMain.p95", "ftCpuMain p95", "ms", 8.0, 0.50),
+    ("ftGpu.p95", "ftGpu p95", "ms", 10.0, 0.50),
+    ("wallFrame.p95", "wallFrame p95", "ms", 10.0, 0.50),
+    ("simTick.avg", "simTick avg", "ms", 10.0, 0.25),
+    ("simTick.p95", "simTick p95", "ms", 12.0, 0.50),
+    ("gcAlloc.kb_per_frame", "gcAlloc/frame", "KiB", 20.0, 1.00),
+    ("batches.mean", "batches", "n", 15.0, 5.0),
+    ("setPass.mean", "setPass", "n", 15.0, 3.0),
+    ("replication.avg_ms", "replication tickable", "ms", 12.0, 0.05),
+    ("projector.avg_ms", "projector tickable", "ms", 12.0, 0.05),
+)
+
+# The two tickables the net path adds. Named rather than pattern-matched: a checker that guessed at
+# names would silently stop finding one after a rename and report nothing instead of "absent".
+TICKABLE_REPLICATION = "PfeReplicationSession"
+TICKABLE_PROJECTOR = "SimProjectileSnapshotProjector"
+
+
+def collect_metrics(side):
+    """Every perf number this checker compares, for one side, from its steady-state window.
+
+    A value is None when its source column is absent or its series is empty - never 0. The difference
+    matters: a metric that is 0 because nothing was recorded would compare as "no regression" against
+    any baseline, which is the shape of a gate that cannot fail.
+    """
+    rows = side.steady_rows()
+    tick_rows = [r for r in rows if (_as_int(r.get("ticksDelta")) or 0) > 0]
+
+    cpu = side.frame_column(rows, "ftCpuMain_ms")
+    gpu = side.frame_column(rows, "ftGpu_ms")
+    wall = side.frame_column(rows, "wallFrame_ms")
+    gc = side.frame_column(rows, "gcAlloc_bytes")
+    batches = side.frame_column(rows, "batches")
+    set_pass = side.frame_column(rows, "setPassCalls")
+    sim_tick = side.frame_column(tick_rows, "simTick_ms")
+
+    return {
+        "ftCpuMain.p50": _percentile(cpu, 0.50),
+        "ftCpuMain.p95": _percentile(cpu, 0.95),
+        "ftGpu.p95": _percentile(gpu, 0.95),
+        "wallFrame.p95": _percentile(wall, 0.95),
+        "simTick.avg": _mean(sim_tick),
+        "simTick.p95": _percentile(sim_tick, 0.95),
+        "gcAlloc.kb_per_frame": (None if _mean(gc) is None else _mean(gc) / 1024.0),
+        "batches.mean": _mean(batches),
+        "setPass.mean": _mean(set_pass),
+        "replication.avg_ms": side.tickable(TICKABLE_REPLICATION, "avg_ms"),
+        "projector.avg_ms": side.tickable(TICKABLE_PROJECTOR, "avg_ms"),
+        # Not compared - reported, so a reader can see the window the numbers came from.
+        "window.frames": float(len(rows)),
+        "window.ticks": float(len(tick_rows)),
+    }
+
+
+def _fmt_metric(value, unit):
+    if value is None:
+        return "(absent)"
+    if unit == "n":
+        return "%.1f" % value
+    if unit == "KiB":
+        return "%.2f" % value
+    return "%.3f" % value
+
+
+def compare_perf(baseline, current, pct_limit, abs_floor):
+    """One metric, baseline vs current. Returns (regressed, delta, pct).
+
+    The BOTH-conditions rule is the whole point: a percentage alone fires on noise around zero and an
+    absolute floor alone fires on a genuinely large move in a metric whose scale nobody agreed on.
+    """
+    if baseline is None or current is None:
+        return False, None, None
+    delta = current - baseline
+    pct = _pct_change(baseline, current)
+    regressed = delta > abs_floor and pct is not None and pct > pct_limit
+    return regressed, delta, pct
+
+
+def load_goals(path):
+    """The goal config, or None. Malformed is an error the caller reports, never a silent default."""
+    with io.open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    goals = data.get("goals")
+    if not isinstance(goals, dict) or not goals:
+        raise ValueError("goal config has no `goals` object: %s" % path)
+    return data
 
 
 # ── Report ──────────────────────────────────────────────────────────────────────────────────
@@ -1192,17 +2508,28 @@ def _fixture_report(role, host_units, local_units, shared, snapshots=42, poses=7
     return "\n".join(lines) + "\n"
 
 
-def _fixture_status(role, build="build 12345678 v0.1"):
+def _fixture_status(role, build="build 12345678 v0.1", perf_mode=1, unthrottled=1,
+                    record_fps=0, visual_debug=0, net_csv_schema=NET_CSV_SCHEMA):
     """A sidecar in the shape PfeNetCheck.BuildStatus actually writes.
 
     The shape matters more than the values. An earlier version emitted `row.message` - a key the
     session has never published - so the fixture agreed with the checker while both disagreed with
     the player, and the mismatch only surfaced on a real run.
+
+    The fixture is a PERF run (`perf_mode=1`) because that is the strictest shape: it is the only one
+    that makes `perf/pacing` demand an unthrottled, unrecorded, overlay-free run. A pinned run is the
+    weaker claim and is covered by the same branch.
     """
     proj_row = ("projTick=880  rooms=1  stream=yes  live=9  sync=9  worldSlots=16  id=9  unattr=0"
                 if role == "host" else
                 "projUnits=9  projPlayers=1  localProj=1  roomSkip=0  projRemoved=0")
     room_row = ("room=11:7  source=transition" if role == "client" else "room=11:7  source=host")
+    # The shooter's own position at the instant the first replicated round was built, in GAME PIXELS -
+    # the same unit as the `first=` spawn token beside it. The peer's track ends at world
+    # (200.80, 200.00) on the host and (100.90, 100.00) on the client, i.e. x100 in pixels. A round
+    # spawned at the shooter's feet is the healthy shape; the (0,0) that
+    # `control/projectile-at-origin` writes is 14 000 px away.
+    first_peer = "(10090,10000)" if role == "client" else "(20080,20000)"
     lines = [
         "# PFE netcheck status",
         "schema = 1",
@@ -1217,13 +2544,23 @@ def _fixture_status(role, build="build 12345678 v0.1"):
         "dump_frame = 900",
         "dumps = 1",
         "scene_loads = 2",
-        "batchmode = 1",
+        "batchmode = 0",
         "debug_build = 1",
         "scene = SampleScene",
         "player_present = 1",
         "unscaled_time = 31.40",
         "machine = MACHINE",
         "build = " + build,
+        # ── the pacing & provenance block ──
+        "vsync_count = 0",
+        "target_frame_rate = -1" if unthrottled else "target_frame_rate = 60",
+        "unthrottled = %d" % unthrottled,
+        "perf_mode = %d" % perf_mode,
+        "visual_debug = %d" % visual_debug,
+        "record_fps = %d" % record_fps,
+        "net_csv_schema = %d" % net_csv_schema,
+        "git_rev = deadbee",
+        "git_dirty = 0",
         "panel_lines = 24",
         "panel_publishers = 1",
         # `row.room` is the first key of the room row; `rowtext.room` is the whole row, which is what
@@ -1232,6 +2569,9 @@ def _fixture_status(role, build="build 12345678 v0.1"):
         "rowtext.room = " + room_row,
         "rowtext.world = world=match  localRooms=14  hostRooms=14",
         "row.world = match",
+        # The projectile row's whole text, because `firstPeer=(x,y)` is a PAIR rather than a number
+        # and the flat `row.*` writer would have published only its first token.
+        "rowtext.projView = projView spawned=3  updated=9  destroyed=2  firstPeer=" + first_peer,
         # One `row.` line per key, as BuildStatus writes them - first occurrence only, because the
         # writer now refuses to overwrite a key it has already emitted.
         "row.projTick = 880",
@@ -1273,17 +2613,36 @@ def _fixture_status(role, build="build 12345678 v0.1"):
 
 def _fixture_csv(phase_final=PHASE_DONE, room_applied=2, walk_world=0.9, peer_world=0.8,
                  peer_absent=False, peer_shots=3, peer_fire=2, peer_projectiles=0,
-                 peer_late_frames=0):
+                 peer_late_frames=0, role="host", reconcile_err=0.4, reconcile_snaps=0,
+                 facing_peer=1, anim_advance=True, weapon_offset=12.0, bytes_out=4000,
+                 bytes_in=6000, jitter_ms=8.0):
     """A CSV in the shape the scenario writes, including the optional suite steps.
 
     `walk_world` is how far the LOCAL player travels during the move phase and `peer_world` how far
     the peer's body does. They are separate parameters because the whole point of the move assertion
     is that those two numbers come from different machines: a control that zeroed both at once would
     not show which link it had broken.
+
+    `role` decides WHICH TRACK each side writes, and it exists so the two files agree about a shared
+    world: the host's `posX` and the client's `peerX` are the same body seen from two processes, so
+    they have to be the same numbers or `sync/peer-position-agrees` fails on a healthy fixture. The
+    host owns the track at x=100 and draws the client at x=200; the client owns x=200 and draws the
+    host at x=100.
     """
     rows = ["frame,unityFrame,phase,inputX,inputY,posX,posY,shot,netTicks,localProj,projUnits,"
             "projPlayers,sync,live,roomTxApplied,snapOther,snapSelf,peerX,peerY,"
-            "peerShots,peerFire,peerProjectiles"]
+            "peerShots,peerFire,peerProjectiles,"
+            # Schema 3. Appended, so the columns above keep their positions and a reader written
+            # against schema 2 keeps working on the columns it knows.
+            "reconcileErrPx,reconcileSnaps,facingLocal,facingPeer,"
+            "animFrames,wpnOffPx,bytesOutBps,bytesInBps,snapJitterMs,"
+            # Schema 4: why the gate was shut, and whether a device was on screen. The healthy
+            # fixture is "nothing was blocking anything", which is what the assertions expect.
+            "scriptLock,modalBlocked,pipOpen"]
+
+    # The two tracks. `self` is the body this process owns, `peer` the one it draws.
+    self_base = 100.0 if role == "host" else 200.0
+    peer_base = 200.0 if role == "host" else 100.0
 
     for frame in range(0, 300):
         if frame < 40:
@@ -1308,7 +2667,7 @@ def _fixture_csv(phase_final=PHASE_DONE, room_applied=2, walk_world=0.9, peer_wo
         # from a teleport - a different fault with a different cause.
         walk = min(max(frame - 160, 0), 40) / 40.0
 
-        pos_x = 100.0 + walk * walk_world
+        pos_x = self_base + walk * walk_world
         # The peer's body exists from the enemy phase on; before that the scenario writes NaN, and a
         # control that left it NaN forever is how "the body was never published" gets exercised.
         # `peer_late_frames` pushes its arrival a few rows into the MOVE phase, which is the shape a
@@ -1316,8 +2675,8 @@ def _fixture_csv(phase_final=PHASE_DONE, room_applied=2, walk_world=0.9, peer_wo
         if peer_absent or frame < 120 or (160 <= frame < 160 + peer_late_frames):
             peer_x, peer_y = "NaN", "NaN"
         else:
-            peer_x = "%.4f" % (200.0 + walk * peer_world)
-            peer_y = "200.0000"
+            peer_x = "%.4f" % (peer_base + walk * peer_world)
+            peer_y = "%.4f" % peer_base
 
         # The peer's fire evidence begins when the fire phase does. Zero before that: a body nobody
         # has asked to fire yet is not evidence of a broken wire, and a fixture that was already
@@ -1327,22 +2686,133 @@ def _fixture_csv(phase_final=PHASE_DONE, room_applied=2, walk_world=0.9, peer_wo
         fire_value = peer_fire if firing else 0
         proj_value = peer_projectiles if firing else 0
 
-        rows.append("%d,%d,%d,%s,%s,%.4f,%.4f,-1,%d,%d,%d,%d,%d,%d,%d,0,%d,%s,%s,%d,%d,%d" % (
-            frame, 1000 + frame, phase,
-            "0.000" if frame < 40 else "5.000",       # inputX
-            "0.000" if frame < 80 else "1.000",       # inputY
-            pos_x, 100.0,                             # posX, posY
-            0 if frame < 40 else 5,                   # netTicks
-            0 if frame < 80 else 1,                   # localProj
-            0 if frame < 40 else 9,                   # projUnits
-            0 if frame < 40 else 1,                   # projPlayers
-            0 if frame < 200 else 9,                  # sync
-            0 if frame < 80 else 9,                   # live
-            0 if frame < 110 else room_applied,       # roomTxApplied
-            0 if frame < 120 else 1,                  # snapSelf (snapOther is the literal 0)
-            peer_x, peer_y,
-            shots_value, fire_value, proj_value))
+        # The reconciler only exists on the client, so the host writes the -1 sentinel - the same
+        # value a real host writes, which is what makes "no reconcile error" impossible to claim
+        # about a host.
+        if role == "client":
+            err_value = "%.2f" % reconcile_err
+            snaps_value = str(reconcile_snaps)
+        else:
+            err_value = "-1.00"
+            snaps_value = "-1"
+
+        # The animation advances once every four frames from the move step on. Frozen (all zeros) is
+        # what `control/frozen-animation` produces.
+        anim = (frame // 4) if (anim_advance and frame >= 160) else 0
+
+        rows.append("%d,%d,%d,%s,%s,%.4f,%.4f,-1,%d,%d,%d,%d,%d,%d,%d,0,%d,%s,%s,%d,%d,%d,"
+                    "%s,%s,%d,%d,%d,%.1f,%d,%d,%.2f,0,0,0" % (
+                        frame, 1000 + frame, phase,
+                        "0.000" if frame < 40 else "5.000",       # inputX
+                        "0.000" if frame < 80 else "1.000",       # inputY
+                        pos_x, self_base,                         # posX, posY
+                        0 if frame < 40 else 5,                   # netTicks
+                        0 if frame < 80 else 1,                   # localProj
+                        0 if frame < 40 else 9,                   # projUnits
+                        0 if frame < 40 else 1,                   # projPlayers
+                        0 if frame < 200 else 9,                  # sync
+                        0 if frame < 80 else 9,                   # live
+                        0 if frame < 110 else room_applied,       # roomTxApplied
+                        0 if frame < 120 else 1,                  # snapSelf (snapOther is the literal 0)
+                        peer_x, peer_y,
+                        shots_value, fire_value, proj_value,
+                        err_value, snaps_value,
+                        1,                                        # facingLocal: walking right
+                        facing_peer,
+                        anim,
+                        weapon_offset,
+                        bytes_out, bytes_in, jitter_ms))
     return "\n".join(rows) + "\n"
+
+
+def _fixture_frames(role="host", steady_frame=200, cpu_ms=8.0, gpu_ms=6.0, sim_tick_ms=2.0,
+                    gc_bytes=0, batches=40, set_pass=12, dropped_ticks=0, main_thread=True,
+                    replication_avg=0.35, projector_avg=0.05, frames=300):
+    """The frame-series pair: a CSV and a sidecar, in the shape PfeFrameSeriesRecorder writes.
+
+    Returned as (csv_text, txt_text) because that is what the loader reads - two files, one writer.
+    The CSV's `phase` column carries the netcheck phase numbers, which is what lets the steady window
+    be sliced by phase as well as by frame.
+    """
+    header = ("frame,unityFrame,phase,wallFrame_ms,ftCpuMain_ms,ftGpu_ms,gcAlloc_bytes,"
+              "batches,setPassCalls,simFrame_ms,simTick_ms,ticksDelta,tickableCount,"
+              "droppedTicks,posX,posY")
+    rows = [header]
+    for frame in range(frames):
+        if frame < 40:
+            phase = 10
+        elif frame < 80:
+            phase = 11
+        elif frame < 120:
+            phase = 12
+        elif frame < 160:
+            phase = 13
+        elif frame < 200:
+            phase = 14
+        elif frame < 240:
+            phase = 15
+        elif frame < 290:
+            phase = 16
+        else:
+            phase = PHASE_DONE
+        # ~12 % of frames tick, which is what a 60 Hz display over a 7 Hz sim actually does - and the
+        # reason simTick_ms must be averaged over ticking rows only.
+        ticks_delta = 1 if (frame % 8 == 0 and phase in STEADY_PHASES) else 0
+        rows.append("%d,%d,%d,%.3f,%.3f,%.3f,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%.4f,%.4f" % (
+            frame, 1000 + frame, phase,
+            1000.0 / 60.0, cpu_ms, gpu_ms, gc_bytes, batches, set_pass,
+            sim_tick_ms * 0.2, sim_tick_ms if ticks_delta else 0.0,
+            ticks_delta, 120, dropped_ticks, 100.0, 100.0))
+
+    txt = "\n".join([
+        "=== PFE frame series =========================================================",
+        "%s  ·  build 12345678" % role.upper(),
+        "",
+        "-- scalars --",
+        "scalar.frameseries_schema = 2",
+        "scalar.tag = " + role,
+        "scalar.is_debug_build = 1",
+        "scalar.batchmode = 0",
+        "scalar.quality_level = 3",
+        "scalar.quality_name = High",
+        "scalar.vsync_count = 0",
+        "scalar.target_frame_rate = -1",
+        "scalar.refresh_rate_hz = 60.00",
+        "scalar.graphics_device = MACHINE GPU",
+        "scalar.graphics_api = Direct3D11",
+        "scalar.frames_recorded = %d" % frames,
+        "scalar.steady_state_frame = %d" % steady_frame,
+        "scalar.measured_frames = %d" % max(0, frames - steady_frame),
+        "scalar.updates = 600",
+        "scalar.exceptions = 0",
+        "scalar.frame_timing_enabled = 1",
+        "scalar.rec_main_thread = %d" % (1 if main_thread else 0),
+        "scalar.rec_gc_alloc = 1",
+        "scalar.rec_batches = 1",
+        "scalar.rec_set_pass = 1",
+        "scalar.rec_draw_calls = 1",
+        "scalar.rec_room_visuals = 1",
+        "scalar.rec_fog_mask = 1",
+        "scalar.simloop_resolved = 1",
+        "scalar.tickable_count = 120",
+        "scalar.tickables_calls = 2400",
+        "scalar.tickables_invalidated = 0",
+        "scalar.dropped_ticks_measured = %d" % dropped_ticks,
+        "scalar.renderers_last = 480",
+        "scalar.wall_seconds = 5.000",
+        "-- end scalars --",
+        "",
+        "-- tickables_tsv --",
+        "type\tinstances\tcalls\ttotal_ms\tavg_ms\tmax_ms",
+        "%s\t1\t120\t%.3f\t%.4f\t%.3f" % (TICKABLE_REPLICATION, replication_avg * 120.0,
+                                          replication_avg, replication_avg * 3.0),
+        "%s\t1\t120\t%.3f\t%.4f\t%.3f" % (TICKABLE_PROJECTOR, projector_avg * 120.0,
+                                          projector_avg, projector_avg * 3.0),
+        "SimMovementTickable\t1\t120\t240.000\t2.0000\t3.500",
+        "-- end tickables_tsv --",
+        "",
+    ])
+    return "\n".join(rows) + "\n", txt
 
 
 def _build_fixture(mutate=None):
@@ -1356,7 +2826,15 @@ def _build_fixture(mutate=None):
     host.log_text = "[PfeNet] host session started on port 7770\n"
     host.parse_report(_fixture_report("host", host_units=12, local_units=12, shared=0))
     host.parse_status(_fixture_status("host"))
-    host.parse_csv(_fixture_csv())
+    host.parse_csv(_fixture_csv(role="host"))
+    # The frame series. `role` decides nothing about the shape, only the label - the two sides differ
+    # in what they DO, and the fixture's cost numbers are deliberately identical so a control aimed at
+    # one side cannot fail because of the other's numbers.
+    frames_csv, frames_txt = _fixture_frames(role="host")
+    host.frames_path = "host_frames.csv"
+    host.frames_txt_path = "host_frames.txt"
+    host.parse_frames(frames_csv)
+    host.parse_frames_report(frames_txt)
 
     client = Side("client")
     client.report_path = "client_report.txt"
@@ -1368,11 +2846,46 @@ def _build_fixture(mutate=None):
     client.parse_status(_fixture_status("client"))
     # A client never applies a transition - Apply() returns immediately when it is not the host - so
     # its counter stays 0 even on a run where the host applied two.
-    client.parse_csv(_fixture_csv(room_applied=0))
+    client.parse_csv(_fixture_csv(room_applied=0, role="client"))
+    frames_csv, frames_txt = _fixture_frames(role="client")
+    client.frames_path = "client_frames.csv"
+    client.frames_txt_path = "client_frames.txt"
+    client.parse_frames(frames_csv)
+    client.parse_frames_report(frames_txt)
 
     if mutate:
         mutate(host, client)
     return host, client
+
+
+# The baseline fixture, built once. A module-level pair rather than a directory because the self-test
+# has to be able to hand the A/B gate a previous run without writing one to disk.
+def _baseline_fixture(cpu_ms=8.0, replication_avg=0.35, sim_tick_ms=2.0):
+    host, client = _build_fixture()
+    for side in (host, client):
+        frames_csv, frames_txt = _fixture_frames(role=side.name, cpu_ms=cpu_ms,
+                                                 sim_tick_ms=sim_tick_ms,
+                                                 replication_avg=replication_avg)
+        side.frames = []
+        side.frames_scalars = {}
+        side.tickables = {}
+        side.parse_frames(frames_csv)
+        side.parse_frames_report(frames_txt)
+    return host, client
+
+
+# The goal config the self-test scores against. Small on purpose: every key here is one a control can
+# move, and a scorecard nobody can make fail is a scorecard nobody reads.
+_FIXTURE_GOALS = {
+    "version": 1,
+    "note": "self-test fixture",
+    "goals": {
+        "host.ftCpuMain.p95": {"goal": 6.0, "unit": "ms"},
+        "client.ftCpuMain.p95": {"goal": 6.0, "unit": "ms"},
+        "host.simTick.avg": {"goal": 1.0, "unit": "ms"},
+        "client.replication.avg_ms": {"goal": 0.1, "unit": "ms"},
+    },
+}
 
 
 def self_test(verbose=False):
@@ -1385,9 +2898,17 @@ def self_test(verbose=False):
     # anything - the exact shape of a green suite that proves nothing.
     SUITE = ["move", "fire"]
 
+    # The A/B baseline and the goal config, built ONCE and handed to every Checker the self-test
+    # constructs. Both are constructor arguments rather than readbacks, so without this the two
+    # assertions that read them would short-circuit to "not requested" and every control aimed at
+    # them would pass without testing anything - the same shape of green that `--suite` guards
+    # against one layer down.
+    BASELINE = _baseline_fixture()
+    GOALS = _FIXTURE_GOALS
+
     # The healthy fixture: everything must be green, or the controls below prove nothing.
     host, client = _build_fixture()
-    healthy = Checker(host, client, "complete", suite=SUITE).run()
+    healthy = Checker(host, client, "complete", suite=SUITE, baseline=BASELINE, goals=GOALS).run()
     for r in healthy:
         if not r.ok:
             failures.append("healthy fixture FAILED %s: %s" % (r.name, r.detail))
@@ -1550,6 +3071,147 @@ def self_test(verbose=False):
         """
         c.suite_override = ["move", "bogus"]
 
+    # ── Phase 2: sync accuracy, smoothness, visual invariants ───────────────────────────────
+    # Each breaks the ONE column its assertion reads. They are deliberately surgical: a control that
+    # also tripped the assertion above it would prove nothing about the one it is paired with.
+
+    def peer_offset(h, c):
+        """The client draws the host 100 px from where the host says it is.
+
+        Only the CLIENT's peerX moves, and only by a constant - so `move/peer-followed` stays green
+        (the displacement is unchanged) and the smoothness shape is unchanged. That is the point: a
+        constant offset is invisible to every endpoint measurement in this file.
+        """
+        for row in c.csv:
+            if row.get("peerX") not in (None, "", "NaN"):
+                row["peerX"] = "%.4f" % (float(row["peerX"]) + 1.0)
+
+    def rubber_band(h, c):
+        """The client's copy of the host walks with a reversal every third frame.
+
+        Net forward travel stays above the move threshold on purpose: this control must fail the
+        SHAPE assertion without failing the displacement one, or it would be testing `move/peer-followed`
+        for the second time.
+        """
+        rows = [r for r in c.csv
+                if _as_int(r.get("phase")) == PHASE_MOVE
+                and r.get("peerX") not in (None, "", "NaN")]
+        pos = 100.0
+        for i, row in enumerate(rows):
+            pos += 0.03 if (i % 3) else -0.02
+            row["peerX"] = "%.4f" % pos
+
+    def skewed_walk(h, c):
+        """The client's copy of the host does not start moving until AFTER the client's own walk.
+
+        Both walks are real and both replicate; they just do not happen at the same time. That is the
+        shape a real run has when one side's body attaches ~10 s after the other's, and it is
+        invisible to every displacement assertion - which is why `move/overlaps` exists.
+
+        The peer's ramp is moved from `move` into `fire` and lands on the same final value, so the
+        settled window (which is where `sync/peer-position-agrees` reads) is untouched and this
+        control fails exactly one assertion.
+        """
+        move_rows = [r for r in c.csv if _as_int(r.get("phase")) == PHASE_MOVE]
+        fire_rows = [r for r in c.csv if _as_int(r.get("phase")) == PHASE_FIRE]
+        if not move_rows or not fire_rows:
+            return
+        base = _coord(move_rows[0], "peerX")
+        end = _coord(move_rows[-1], "peerX")
+        if base is None or end is None:
+            return
+        for row in move_rows:
+            row["peerX"] = "%.4f" % base
+        span = float(max(1, len(fire_rows) - 1))
+        for i, row in enumerate(fire_rows):
+            row["peerX"] = "%.4f" % (base + (end - base) * (i / span))
+
+    def reconcile_snapping(h, c):
+        """The client's reconciler snaps on every steady frame - cumulative, so a ramp is the shape."""
+        n = 0
+        for row in c.csv:
+            if _as_int(row.get("phase")) in STEADY_PHASES:
+                n += 1
+                row["reconcileSnaps"] = str(n)
+
+    def frozen_animation(h, c):
+        """The peer's body is drawn at one animation frame for the whole run.
+
+        Every steady row, not just `move`: the travel window's LAST row is the one where the last
+        step landed, and the scenario labels that row with the phase it advanced INTO - so a mutator
+        confined to `move` leaves one phase-15 row carrying a live frame count and the assertion
+        reads max - min = 50 instead of 0. Measured 2026-12-09: that made this control pass.
+        """
+        for side in (h, c):
+            for row in side.csv:
+                if _as_int(row.get("phase")) in STEADY_PHASES:
+                    row["animFrames"] = "0"
+
+    def overlay_left_open(h, c):
+        """The PipBuck stayed on screen through the whole steady window.
+
+        This is the shape of the run of 2026-12-09 22:51, where an attack click with a vendor under
+        the cursor opened the device's trade page and nothing closed it. The device holds the
+        interface pause gate, so those rows are a frozen world - and before `pipOpen` existed the
+        only trace was `paused`, which is also S.A.T.S.
+        """
+        for side in (h, c):
+            for row in side.csv:
+                if _as_int(row.get("phase")) in STEADY_PHASES:
+                    row["pipOpen"] = "1"
+
+    def facing_flipped(h, c):
+        """The client draws the peer facing left while both bodies walk right."""
+        for row in c.csv:
+            if _as_int(row.get("phase")) == PHASE_MOVE:
+                row["facingPeer"] = "-1"
+
+    def detached_weapon(h, c):
+        """The client draws the peer's gun 320 px from its body root."""
+        for row in c.csv:
+            row["wpnOffPx"] = "320.0"
+
+    def projectile_at_origin(h, c):
+        """The first replicated round was built without a position: it spawned at (0,0)."""
+        c.status["rowtext.projView"] = ("projView spawned=3  updated=9  destroyed=2  "
+                                        "firstPeer=(0,0)")
+
+    def bandwidth_runaway(h, c):
+        """The client's inbound stream runs at 2 MB/s - a resend loop or a per-frame batch."""
+        for row in c.csv:
+            row["bytesInBps"] = "2000000"
+
+    # ── Phase 1: pacing, frame series, A/B, goals ───────────────────────────────────────────
+
+    def throttled_perf(h, c):
+        """A run that claims to be perf while the frame limiter is still on."""
+        c.status["unthrottled"] = "0"
+        c.status["target_frame_rate"] = "60"
+
+    def no_steady_window(h, c):
+        """The recorder's window never opened, so every row describes boot."""
+        c.frames_scalars["scalar.steady_state_frame"] = "-1"
+
+    def no_frame_timings(h, c):
+        """FrameTimingManager never captured, so every ftCpuMain_ms is 0 - the most flattering lie."""
+        c.frames_scalars["scalar.rec_main_thread"] = "0"
+        for row in c.frames:
+            row["ftCpuMain_ms"] = "0.000"
+
+    def perf_regressed(h, c):
+        """The current run's frame cost is 40 % up on the baseline's, past both limits."""
+        for row in c.frames:
+            row["ftCpuMain_ms"] = "11.200"
+
+    def goal_unmet(h, c):
+        """The goals are missed AND enforced.
+
+        Enforcement is a constructor argument, so like `unknown_suite_step` this control reaches the
+        Checker through an attribute the control loop reads. Without it the scorecard can only ever
+        report, and an assertion that can only report is an assertion that cannot fail.
+        """
+        c.enforce_goals_override = True
+
     mutators = {
         "control/missing-report": missing_report,
         "control/missing-sidecar": missing_sidecar,
@@ -1577,6 +3239,21 @@ def self_test(verbose=False):
         "control/peer-stood-still": peer_stood_still,
         "control/peer-blind-to-shot": peer_blind_to_shot,
         "control/walk-without-key": walk_without_key,
+        "control/overlay-left-open": overlay_left_open,
+        "control/peer-offset": peer_offset,
+        "control/skewed-walk": skewed_walk,
+        "control/rubber-band": rubber_band,
+        "control/reconcile-snapping": reconcile_snapping,
+        "control/frozen-animation": frozen_animation,
+        "control/facing-flipped": facing_flipped,
+        "control/detached-weapon": detached_weapon,
+        "control/projectile-at-origin": projectile_at_origin,
+        "control/bandwidth-runaway": bandwidth_runaway,
+        "control/throttled-perf": throttled_perf,
+        "control/no-steady-window": no_steady_window,
+        "control/no-frame-timings": no_frame_timings,
+        "control/perf-regressed": perf_regressed,
+        "control/goal-unmet": goal_unmet,
     }
 
     # The DEFAULT shape - a run that asks for no room transition, so both sides stay in their boot
@@ -1628,6 +3305,59 @@ def self_test(verbose=False):
     elif stale.ok:
         failures.append("control stale-player did NOT fail scenario/phase-completed "
                         "(it reported: %s)" % stale.detail)
+
+    # ── the A/B gate's refusals ────────────────────────────────────────────────────────────────
+    # `perf/baseline` has two independent ways to be right and only one of them is "a metric got
+    # worse". The other is refusing to compare at all, and it needs its own check: an A/B that
+    # happily compares a frame-capped run against an unthrottled one reports the cap as a regression
+    # in every column, which is a confident, wrong, and very believable answer.
+    host, client = _build_fixture(throttled_perf)
+    refused = next((r for r in Checker(host, client, "complete", suite=SUITE, baseline=BASELINE,
+                                       goals=GOALS).run() if r.name == "perf/baseline"), None)
+    if refused is None:
+        failures.append("assertion perf/baseline vanished")
+    elif refused.ok:
+        failures.append("a baseline compared a frame-capped run against an unthrottled one "
+                        "(it reported: %s)" % refused.detail)
+    elif "pacing differs" not in refused.detail:
+        failures.append("perf/baseline refused the mismatch for the wrong reason: %s" % refused.detail)
+
+    # And the reverse: a run with NO baseline must be green, not red. A first run has nothing to
+    # regress against, and failing it would make the gate something people switch off.
+    host, client = _build_fixture()
+    first = next((r for r in Checker(host, client, "complete", suite=SUITE, goals=GOALS).run()
+                  if r.name == "perf/baseline"), None)
+    if first is None:
+        failures.append("assertion perf/baseline vanished")
+    elif not first.ok:
+        failures.append("a first run (no baseline) failed perf/baseline: %s" % first.detail)
+
+    # ── the goal scorecard's two modes ─────────────────────────────────────────────────────────
+    # Reporting is the default and it must NOT vote: the fixture's own numbers miss every goal in
+    # _FIXTURE_GOALS, and the healthy run above is green because of it. That is asserted here in the
+    # positive direction too, because "the scorecard is red until the build is fast" is the exact
+    # failure mode that makes people stop reading it.
+    host, client = _build_fixture()
+    reporting = next((r for r in Checker(host, client, "complete", suite=SUITE, goals=GOALS).run()
+                      if r.name == "perf/goals"), None)
+    if reporting is None:
+        failures.append("assertion perf/goals vanished")
+    elif not reporting.ok:
+        failures.append("an unmet goal failed the run WITHOUT --enforce-goals: %s"
+                        % reporting.detail)
+
+    # A goal config that names metrics this run does not publish must be red. The alternative is a
+    # scorecard that prints a header and no rows and reports success, which is worse than no
+    # scorecard: it looks like a measurement.
+    host, client = _build_fixture()
+    empty = next((r for r in Checker(host, client, "complete", suite=SUITE,
+                                     goals={"goals": {"host.noSuchMetric": {"goal": 1.0}}}).run()
+                  if r.name == "perf/goals"), None)
+    if empty is None:
+        failures.append("assertion perf/goals vanished")
+    elif empty.ok:
+        failures.append("a goal config naming only unpublished metrics PASSED perf/goals "
+                        "(it reported: %s)" % empty.detail)
 
     # ── the suite vocabulary, tested as a function ──────────────────────────────────────────────
     # These cannot go through the mutator registry: the suite is a constructor argument, and what
@@ -1803,7 +3533,11 @@ def self_test(verbose=False):
         # readback - there is no fixture field to break. `control/unknown-suite-step` uses this; every
         # other control leaves it unset and gets the healthy suite.
         suite = getattr(client, "suite_override", SUITE)
-        result = next((r for r in Checker(host, client, "complete", suite=suite).run()
+        # Same channel for the two other constructor arguments, for the same reason.
+        baseline = getattr(client, "baseline_override", BASELINE)
+        enforce = getattr(client, "enforce_goals_override", False)
+        result = next((r for r in Checker(host, client, "complete", suite=suite, baseline=baseline,
+                                         goals=GOALS, enforce_goals=enforce).run()
                        if r.name == name), None)
         if result is None:
             failures.append("control %s: assertion %s vanished" % (control, name))
@@ -1826,6 +3560,67 @@ def self_test(verbose=False):
 
 # ── Entry ───────────────────────────────────────────────────────────────────────────────────
 
+def _latest_complete_run(root):
+    """The newest sibling run under <root>/.. that has a complete perf sidecar on both sides.
+
+    "Complete" is a readback, not a guess: a run directory whose players never launched has no
+    sidecar, and picking it as a baseline would compare against nothing. Sorted by name, because the
+    directories are stamped yyyyMMdd_HHmmss and a name sort is a time sort.
+    """
+    parent = os.path.dirname(os.path.abspath(root))
+    candidates = sorted(d for d in glob.glob(os.path.join(parent, "*")) if os.path.isdir(d))
+    for path in reversed(candidates):
+        if os.path.abspath(path) == os.path.abspath(root):
+            continue
+        ok = True
+        for name in ("host", "client"):
+            side_dir = os.path.join(path, name)
+            if not os.path.isdir(side_dir):
+                ok = False
+                break
+            if _newest(os.path.join(side_dir, "pfe_netcheck_*.txt")) is None:
+                ok = False
+                break
+            if _newest(os.path.join(side_dir, "frames_*.csv")) is None:
+                ok = False
+                break
+        if ok:
+            return path
+    return None
+
+
+def _print_perf_table(checker):
+    """The A/B table and the goal scorecard, printed by main() rather than by an assertion.
+
+    An assertion's detail line is one line by construction, and a comparison of eleven metrics on two
+    sides is not. The assertions above still VOTE on these tables; this only shows them.
+    """
+    if checker.perf_table:
+        print("")
+        print("--- perf A/B (steady window, baseline -> current) ---")
+        header = "  %-6s %-20s %12s %12s %9s" % ("side", "metric", "baseline", "current", "delta")
+        print(header)
+        for label, base, cur in checker.perf_table:
+            for key, name, unit, pct_limit, _floor in PERF_METRICS:
+                regressed, delta, pct = compare_perf(base.get(key), cur.get(key), pct_limit, 0.0)
+                flag = "  REGRESSED" if regressed else ""
+                print("  %-6s %-20s %12s %12s %9s%s" % (
+                    label, name, _fmt_metric(base.get(key), unit),
+                    _fmt_metric(cur.get(key), unit),
+                    "n/a" if pct is None else "%+.1f%%" % pct, flag))
+
+    if checker.goal_table:
+        print("")
+        print("--- perf goals (baseline -> current -> goal) ---")
+        print("  %-34s %10s %10s %10s %8s  %s" % ("metric", "baseline", "current", "goal",
+                                                  "to goal", "status"))
+        for key, base, cur, target, unit, progress, status in checker.goal_table:
+            print("  %-34s %10s %10s %10s %8s  %s" % (
+                key, _fmt_metric(base, unit), _fmt_metric(cur, unit),
+                _fmt_metric(target, unit),
+                "n/a" if progress is None else "%.0f%%" % progress, status))
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description="PFE LAN multiplayer netcheck")
     parser.add_argument("--run", help="run directory containing host/ and client/")
@@ -1837,6 +3632,17 @@ def main(argv):
                              "(move, fire, all). Passed in rather than inferred from the CSV, because "
                              "'no row has phase 14' cannot tell 'not requested' from 'died first'. "
                              "'all' expands to every known step; an unknown step exits 2.")
+    parser.add_argument("--baseline", default="",
+                        help="a previous run directory, or 'latest'. Gates the relative change per "
+                             "metric, independently for host and client. Two runs whose pacing "
+                             "differs are REFUSED rather than compared.")
+    parser.add_argument("--goal", default="",
+                        help="goal config (tools/netcheck/net_goals.json). Prints a baseline -> "
+                             "current -> goal scorecard; reports by default, votes only with "
+                             "--enforce-goals.")
+    parser.add_argument("--enforce-goals", action="store_true",
+                        help="make an unmet goal fail the run. Off by default: a scorecard that is "
+                             "red until the build is fast is a scorecard nobody reads.")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -1858,11 +3664,38 @@ def main(argv):
     host = load(os.path.join(args.run, "host"), "host")
     client = load(os.path.join(args.run, "client"), "client")
 
+    # The baseline, resolved before any assertion runs so a missing directory is a usage error and
+    # not a red verdict about the current build.
+    baseline = None
+    if args.baseline:
+        base_dir = args.baseline
+        if base_dir == "latest":
+            base_dir = _latest_complete_run(args.run)
+            if base_dir is None:
+                print("netcheck: --baseline latest found no complete run beside %s" % args.run)
+                return 2
+        elif not os.path.isdir(base_dir):
+            print("netcheck: --baseline %s is not a directory" % base_dir)
+            return 2
+        print("netcheck: baseline " + os.path.abspath(base_dir))
+        baseline = (load(os.path.join(base_dir, "host"), "host"),
+                    load(os.path.join(base_dir, "client"), "client"))
+
+    goals = None
+    if args.goal:
+        try:
+            goals = load_goals(args.goal)
+        except (OSError, ValueError) as exc:
+            print("netcheck: cannot read goal config: %s" % exc)
+            return 2
+
     summary = os.path.join(args.run, "scenario.txt")
 
     print("netcheck: " + os.path.abspath(args.run))
-    results = Checker(host, client, summary, room_requested=args.room_requested,
-                      suite=suite).run()
+    checker = Checker(host, client, summary, room_requested=args.room_requested,
+                      suite=suite, baseline=baseline, goals=goals,
+                      enforce_goals=args.enforce_goals)
+    results = checker.run()
     print(format_results(results))
 
     failures = [r for r in results if not r.ok]
@@ -1873,10 +3706,16 @@ def main(argv):
             print("--- triage ---")
             for line in reasons:
                 print("  " + line)
+        _print_perf_table(checker)
         print("")
         print("  netcheck FAILED (%d red). Each line above names the readback that decided it." %
               len(failures))
         return 1
+
+    # The tables are printed on a green run too, and only when there is something in them. A perf
+    # run's answer is a table, not a verdict, and a reader who only sees it on failure never learns
+    # what the build's numbers actually are.
+    _print_perf_table(checker)
 
     print("")
     print("  netcheck PASSED.")

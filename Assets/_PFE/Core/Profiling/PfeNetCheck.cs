@@ -66,6 +66,13 @@ namespace PFE.Core.Profiling
         const string DirArg = "-pfe-forensics-dir";
         const string QuitArg = "-pfe-forensics-quit";
 
+        // Provenance. The orchestrator knows the tree state; a player cannot run git, and a build
+        // directory has no .git beside it. Passing it in is the only honest source, and it is the
+        // same pair the perf harness takes under its own prefix - a netcheck A/B that ignored the
+        // tree state would compare two builds and call the difference a regression.
+        const string GitRevArg = "-pfe-forensics-git-rev";
+        const string GitDirtyArg = "-pfe-forensics-git-dirty";
+
         const int DefaultFrames = 900;
         const int MaxFrames = 200000;
 
@@ -96,6 +103,11 @@ namespace PFE.Core.Profiling
         int _dumps;
         string _lastDumpPath;
         int _sceneLoads;
+
+        // Provenance, as passed in by the orchestrator. Empty/0 when a run did not supply it, which
+        // the checker reports as missing provenance rather than as "clean tree".
+        string _gitRev = "";
+        int _gitDirty;
 
         /// <summary>
         /// The panel rows as last seen while a session was publishing them.
@@ -152,6 +164,8 @@ namespace PFE.Core.Profiling
             if (string.IsNullOrEmpty(_dir)) _dir = Application.persistentDataPath;
             _dumpFrame = Mathf.Clamp(IntArg(args, FramesArg, DefaultFrames), MinFrames, MaxFrames);
             _quitAfterDump = HasArg(args, QuitArg);
+            _gitRev = StringArg(args, GitRevArg, "");
+            _gitDirty = IntArg(args, GitDirtyArg, 0);
 
             AudioListener.volume = 0f;
             AudioListener.pause = true;
@@ -182,13 +196,24 @@ namespace PFE.Core.Profiling
         /// <para>A comparison guard rather than a plain assignment, because this runs once a frame and
         /// the setter is not free. Only called from harness paths, so a normal play session is never
         /// affected.</para>
+        ///
+        /// <para><b>Perf mode does not pin.</b> A 60 Hz pin makes the frame budget a duration, which
+        /// is what the phase timeouts want, and it also makes every frame 16.67 ms of idle so that a
+        /// 4 ms regression is invisible: the frame cannot finish faster than the pin. A
+        /// <c>-pfe-scenario-perf</c> run therefore leaves both knobs at "uncapped" and the whole
+        /// point of it is that the numbers it produces are comparable to nothing that was pinned.
+        /// The flag is read through <see cref="PfeNetHarnessFlags"/> because it is parsed by the
+        /// scenario machine, which runs in this assembly but not in this component's call path.</para>
         /// </summary>
         public static void EnforceFrameRate()
         {
+            // -1 is Unity's "no cap from me" (the platform decides), and it is what a Development
+            // player boots with. Paired with vSyncCount 0 it is the only honest "unthrottled".
+            int wanted = PfeNetHarnessFlags.PerfMode ? -1 : HarnessFrameRate;
             if (QualitySettings.vSyncCount != 0) QualitySettings.vSyncCount = 0;
-            if (Application.targetFrameRate != HarnessFrameRate)
+            if (Application.targetFrameRate != wanted)
             {
-                Application.targetFrameRate = HarnessFrameRate;
+                Application.targetFrameRate = wanted;
             }
         }
 
@@ -242,7 +267,7 @@ namespace PFE.Core.Profiling
             if (_quitAfterDump) Quit();
         }
 
-        /// <summary>Copy the live rows into the cache, but only when there are some to copy.</summary>
+        /// <summary>Copy the live rows into the cache, but only when they are MORE than it holds.</summary>
         void RefreshRows()
         {
             int publishers = NetReplicationDebugPanel.PublisherCount;
@@ -250,6 +275,19 @@ namespace PFE.Core.Profiling
 
             IReadOnlyList<string> live = NetReplicationDebugPanel.Lines;
             if (live.Count == 0) return;
+
+            // LARGEST wins, not latest. `Publish` clears and replaces, so a pump that runs after the
+            // session has begun tearing itself down publishes a SHORTER list - and copying it would
+            // overwrite a complete set with a partial one. Measured 2026-12-09 on a `-Record
+            // -VisualDebug` run: the client's final pump published no client section and no
+            // unit-mirror section at all, and three assertions reported "the session never published
+            // these" about a run that had published them on every earlier frame.
+            //
+            // The trade-off is deliberate and one-directional: a run that genuinely loses bodies
+            // keeps the earlier, larger snapshot. That is the safe side, because every counter the
+            // checker reads out of these rows is a peak or a cumulative total - `bodies live=` being
+            // one tick stale reads as a body that was there, never as a fault that was not.
+            if (live.Count <= _rowCache.Count) return;
 
             _rowCache.Clear();
             for (int i = 0; i < live.Count; i++) _rowCache.Add(live[i]);
@@ -389,6 +427,31 @@ namespace PFE.Core.Profiling
             text.AppendLine("unscaled_time = " + UnityEngine.Time.unscaledTime.ToString("F2", CultureInfo.InvariantCulture));
             text.AppendLine("machine = " + Environment.MachineName);
             text.AppendLine("build = " + BuildStamp());
+
+            // ── Pacing & provenance ─────────────────────────────────────────────────────
+            // The block that decides whether a perf comparison between two netcheck runs means
+            // anything. `unthrottled = 0` says every timing column in this run describes the
+            // display rather than the build, and a checker that compared two such runs would be
+            // reporting the difference between two idle waits.
+            //
+            // `vsync_count` and `target_frame_rate` are the OBSERVED state at dump time, not the
+            // requested one: the frame limiter is re-asserted every frame precisely because FishNet
+            // writes 500 back on connect, so the requested value is not evidence that it stuck.
+            text.AppendLine("vsync_count = " + QualitySettings.vSyncCount.ToString(CultureInfo.InvariantCulture));
+            text.AppendLine("target_frame_rate = " + Application.targetFrameRate.ToString(CultureInfo.InvariantCulture));
+            text.AppendLine("unthrottled = " +
+                            (QualitySettings.vSyncCount == 0 && Application.targetFrameRate <= 0 ? "1" : "0"));
+            // What the run was ASKED for, beside what it got. A perf run whose request was honoured
+            // shows perf_mode=1 unthrottled=1; one whose pin came back shows the mismatch instead of
+            // silently producing a pinned baseline.
+            text.AppendLine("perf_mode = " + (PfeNetHarnessFlags.PerfMode ? "1" : "0"));
+            text.AppendLine("visual_debug = " + (PfeNetHarnessFlags.VisualDebug ? "1" : "0"));
+            // 0 = not requested. A recorder that was asked for and produced nothing publishes its own
+            // `record_frames` line in the scenario summary; this is only the request.
+            text.AppendLine("record_fps = " + PfeScenarioTest.RecordFpsRequested.ToString(CultureInfo.InvariantCulture));
+            text.AppendLine("net_csv_schema = " + PfeScenarioTest.NetCsvSchema.ToString(CultureInfo.InvariantCulture));
+            text.AppendLine("git_rev = " + _gitRev);
+            text.AppendLine("git_dirty = " + _gitDirty.ToString(CultureInfo.InvariantCulture));
 
             // The panel's own readiness, so "no session in this process" is distinguishable from "a
             // session that published nothing". Both come from the cache/peak rather than the live

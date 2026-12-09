@@ -1,6 +1,7 @@
 using FishNet.Connection;
 using FishNet.Managing;
 using FishNet.Transporting;
+using PFE.Core.Profiling;
 using PFE.Sim.Replication;
 using UnityEngine;
 
@@ -33,10 +34,23 @@ namespace PFE.Net
 
         public void Send(SimReplicationEnvelope envelope)
         {
+            // The transport seam is the only place every outbound payload passes through, which is
+            // why the byte counter and the send scope live here rather than at the four call sites
+            // in PFE.Sim (snapshot, command batch, heartbeat, join). A scope at a call site would
+            // miss the next message kind added to the protocol.
+            using (PfeNetMarkers.WireSend.Auto())
+            {
+                SendCore(envelope);
+            }
+        }
+
+        private void SendCore(SimReplicationEnvelope envelope)
+        {
             var message = new PfeReplicationBroadcast
             {
                 Bytes = PfeReplicationCodec.Encode(envelope),
             };
+            PfeWireTelemetry.SentBytes += message.Bytes != null ? message.Bytes.Length : 0;
 
             if (_isHost)
             {
@@ -122,7 +136,15 @@ namespace PFE.Net
         /// would abort the rest of that connection's packets.</summary>
         public bool TryReceive(byte[] bytes, out SimReplicationEnvelope envelope)
         {
-            return PfeReplicationCodec.TryDecode(bytes, out envelope);
+            // Counted BEFORE the decode, deliberately: a frame that fails to decode still crossed
+            // the wire and still cost bandwidth. Counting only successes would let a decode fault
+            // read as "no traffic".
+            if (bytes != null) PfeWireTelemetry.ReceivedBytes += bytes.Length;
+
+            using (PfeNetMarkers.WireReceive.Auto())
+            {
+                return PfeReplicationCodec.TryDecode(bytes, out envelope);
+            }
         }
     }
 }

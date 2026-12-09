@@ -158,6 +158,12 @@ namespace PFE.Net
             // "producer never ticked", "producer cached a null streaming manager", "no active room",
             // "no unit carried an id" and "units could not be attributed to a room".
             _lines.Add("projTick=" + (_session._projector != null ? _session._projector.ProjectionCount : 0) +
+                // The consumer gate, in two numbers. The projector does NO work until a consumer
+                // attaches (a single-player session reads nothing it builds), so a host session
+                // showing `attach=no` — or `projTick` frozen while `idle` climbs — is the wiring
+                // defect that would otherwise read as "nothing replicates" with no explanation.
+                "  attach=" + (_session._projector != null && _session._projector.ConsumerAttached ? "yes" : "no") +
+                "  idle=" + (_session._projector != null ? _session._projector.IdleProjectionCount : 0) +
                 "  rooms=" + (_session._projector != null ? _session._projector.ActiveRoomCount : 0) +
                 "  stream=" + (_session._projector != null && _session._projector.HasStreaming ? "yes" : "no") +
                 "  live=" + (_session._projector != null ? _session._projector.LiveUnitViewCount : 0) +
@@ -207,7 +213,15 @@ namespace PFE.Net
 
             if (_session._wire != null)
                 _lines.Add("wire sent=" + _session._wire.SentCount + "  undelivered=" + _session._wire.UndeliveredCount +
-                    "  last=" + (_session._wire.LastUndeliveredKind ?? "-"));
+                    "  last=" + (_session._wire.LastUndeliveredKind ?? "-") +
+                    // Cumulative payload bytes and the arrival-jitter EMA, on the row a human already
+                    // reads when the wire looks wrong. The harness differences the byte totals over
+                    // the steady window, so "bandwidth" is measured rather than estimated, and
+                    // `jitterMs` is the same EMA the adaptive interpolation window is computed from -
+                    // a spike there is the peer's samples arriving unevenly, which no counter showed.
+                    "  bytesOut=" + PfeWireTelemetry.SentBytes +
+                    "  bytesIn=" + PfeWireTelemetry.ReceivedBytes +
+                    "  jitterMs=" + (_session._emaSnapshotJitter * 1000f).ToString("F2", CultureInfo.InvariantCulture));
 
             // Present only when a fault was requested. `sent` above counts what reached the transport,
             // so with a simulated WAN the two rows are read together: `sent` is what the network
@@ -323,12 +337,17 @@ namespace PFE.Net
                 }
                 // The local-player correction. `samples` must climb every snapshot the player is in
                 // the room the host put it in; `snaps` should be ~0 in steady play and 1 per room
-                // transition; `err` is the distance the correction is working on.
+                // transition; `errPx` is the distance the correction is working on.
+                //
+                // `errPx`, not `err=…px`: the harness reads these tokens as numbers, and a value
+                // with a unit glued to it parses as the integer part of the distance - so a 1.5 px
+                // error would have been read as 1 and a 0.4 px one as 0. The unit moved into the
+                // key name, which is where the machine-readable half can carry it without ambiguity.
                 _lines.Add("reconcile samples=" + _session._reconcileSamples +
                     "  smooth=" + _session._reconcileSmooth +
                     "  snaps=" + _session._reconcileSnaps +
                     "  ignored=" + _session._reconcileIgnored +
-                    "  err=" + _session._reconcileErrorPixels.ToString("F1") + "px");
+                    "  errPx=" + _session._reconcileErrorPixels.ToString("F2", CultureInfo.InvariantCulture));
                 _lines.Add("interest rooms=" + _session._interest.RoomsDeclared +
                     "  builds=" + _session._interest.Builds +
                     "  retries=" + _session._interestRetries);
@@ -370,6 +389,14 @@ namespace PFE.Net
                     " peerY=" + body.WorldPosition.y.ToString("F2", CultureInfo.InvariantCulture) +
                     " face=" + body.RootFacing + "/" + body.RecordFacing +
                     (body.HasUnit ? "" : "(no unit)") +
+                    // Where the gun is drawn relative to the body root, in game pixels, and how far
+                    // the display has drifted from the newest replicated sample. `wpnOff` is the
+                    // attach-radius readback: a gun parented to the body sits within a body's width
+                    // of the root, so a detached one reads tens of pixels and one nobody parented
+                    // reads the distance from the origin. `drift` is the expected-vs-actual error the
+                    // overlay tethers, published as a number so a harness can gate it without video.
+                    " wpnOff=" + WeaponOffsetPixels(body).ToString("F1", CultureInfo.InvariantCulture) +
+                    " drift=" + body.DisplayDriftPixels.ToString("F1", CultureInfo.InvariantCulture) +
                     (body.WeaponView != null
                         ? " wpn=" + body.WeaponView.CurrentHash.ToString("X4") +
                           " sprites=" + body.WeaponView.SpriteChanges +
@@ -432,6 +459,12 @@ namespace PFE.Net
                         ? "(" + _session._firstProjectilePx.ToString("F0") + "," + _session._firstProjectilePy.ToString("F0") +
                           ")@0x" + _session._firstProjectileRoom.ToString("X4")
                         : "none") +
+                    // The shooter's position at that instant, so "the round is at the origin" can be
+                    // separated from "the shooter is at the origin" without opening the CSV.
+                    "  firstPeer=" + (_session._firstProjectileShooterValid
+                        ? "(" + _session._firstProjectileShooterPx.ToString("F0") + "," +
+                          _session._firstProjectileShooterPy.ToString("F0") + ")"
+                        : "none") +
                     "  catalog=" + PfeRemoteWeaponCatalog.Count);
             }
 
@@ -481,6 +514,34 @@ namespace PFE.Net
             // (4 Hz), not per OnGUI pass: the tab is an IMGUI surface too, and reading a
             // shared list from two OnGUI callbacks would need a lock to be safe.
             PFE.Core.Scripting.NetReplicationDebugPanel.Publish(_lines);
+        }
+
+        /// <summary>
+        /// How far the drawn weapon sits from the body's root, in game pixels, or <c>-1</c> when this
+        /// body draws no weapon at all.
+        ///
+        /// <para><b>Why -1 and not 0.</b> "No gun" and "a gun exactly on the body's origin" are
+        /// different faults — the first is a body without a mount, the second is the detached-gun bug
+        /// where the presenter never got a hold point — and a zero would collapse them into one
+        /// number that reads as healthy in a range check.</para>
+        ///
+        /// <para><b>Why the hold point and not the renderer's transform.</b> The hold point is the
+        /// value the gun is actually DRAWN at (<c>WeaponHoldPointMath.Resolve</c>), so it is the same
+        /// number the player sees. The renderer transform lags it by a LateUpdate and is written in
+        /// the parent's space.</para>
+        /// </summary>
+        private static float WeaponOffsetPixels(PfeRemoteBody body)
+        {
+            Vector2 hold;
+            if (!body.TryGetWeaponHoldWorld(out hold)) return -1f;
+            Vector3 root = body.WorldPosition;
+            float dx = hold.x - root.x;
+            float dy = hold.y - root.y;
+            // World units -> game pixels. The conversion is 100 px/unit (WorldCoordinates), and it is
+            // spelled out here rather than inlined as *100f so the constant has a name at the site
+            // where a reader would otherwise wonder why a distance of 0.3 became 30.
+            const float PixelsPerUnit = 100f;
+            return Mathf.Sqrt(dx * dx + dy * dy) * PixelsPerUnit;
         }
     }
 }

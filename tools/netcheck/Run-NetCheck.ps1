@@ -30,7 +30,34 @@
 #   powershell -File tools/netcheck/Run-NetCheck.ps1 -EnemySeconds 60 -ClientTotalSeconds 240
 #   powershell -File tools/netcheck/Run-NetCheck.ps1 -SkipSelfTest          # debugging the checker
 #   powershell -File tools/netcheck/Run-NetCheck.ps1 -Suite all -Record      # every step, with video
+#   powershell -File tools/netcheck/Run-NetCheck.ps1 -Suite all -Perf -Baseline latest   # A/B perf
+#   powershell -File tools/netcheck/Run-NetCheck.ps1 -Suite all -Record -VisualDebug     # overlay+video
 #   powershell -File tools/netcheck/Run-NetCheck.ps1 -SkipSelfTest -KeepOpen # debugging the checker
+#
+# PERF MODE (-Perf)
+#   The default run pins the frame rate to 60 Hz (PfeNetCheck.HarnessFrameRate), which makes a frame
+#   a predictable slice of wall time - and also makes every frame 16.67 ms of idle, so a 4 ms
+#   regression is invisible: the frame cannot finish faster than the pin. -Perf leaves the limiter at
+#   "uncapped" (vSyncCount 0, targetFrameRate -1), renders into a fixed-size window so the GPU work
+#   is comparable between runs, and drops -nographics (a headless player has no swapchain to time).
+#   The pacing facts go into each side's sidecar (vsync_count, target_frame_rate, unthrottled,
+#   perf_mode, record_fps, visual_debug, git_rev, git_dirty) and the checker REFUSES to compare two
+#   runs unless both were unthrottled, both rendered, and neither was recorded or overlay-debugged.
+#
+#   -Perf and -Record/-VisualDebug are mutually exclusive and this script refuses the combination
+#   before launching anything: recording and the overlay both draw and allocate per frame, so a run
+#   with either is not a baseline. There is no "warn and continue" - a contaminated baseline is worse
+#   than no baseline, because it is a number somebody will compare against.
+#
+#   -Baseline <dir|latest> turns the run into an A/B: the checker loads that run's artifacts and gates
+#   the relative change per metric (mirroring tools/perfcheck/perfcheck.py's limits and noise floors),
+#   independently for Host and Client. `latest` picks the newest run under Logs/netcheck that has a
+#   complete perf sidecar on both sides.
+#
+#   -Goal <json> prints a `baseline -> current -> goal` progress table on every -Perf run, from
+#   tools/netcheck/net_goals.json by default. It is a SCORECARD, not a gate: it reports `% to goal`
+#   and PASS/OPEN without changing the exit code, so a run that is merely not-yet-fast is still a
+#   green run. -EnforceGoals is the opt-in switch that makes an unmet goal fail the run.
 
 param(
     [string]$PlayerExe = '',
@@ -83,6 +110,25 @@ param(
     # Keep the per-side PNG series after stitching. Off by default: 600 frames on each side is tens of
     # megabytes of intermediate that the video already contains.
     [switch]$KeepFrames,
+    # ── Unthrottled perf mode ───────────────────────────────────────────────────────────────
+    # See "PERF MODE" in the header. This is the switch that makes the frame columns describe the
+    # build rather than the 60 Hz pin.
+    [switch]$Perf,
+    # Fixed render size for a perf run, per side. Fixed because a resize changes the GPU load and
+    # the two sides are stacked in review.webm, so a pair of different sizes is not a comparison.
+    [int]$PerfWidth = 1280,
+    [int]$PerfHeight = 720,
+    # ── In-world expected-vs-actual overlay ─────────────────────────────────────────────────
+    # Opt-in, renders, and therefore not free. Refused together with -Perf for that reason.
+    [switch]$VisualDebug,
+    # ── A/B and goal scorecard ──────────────────────────────────────────────────────────────
+    # A previous run directory, or `latest`. Empty means "no comparison" - a first run has nothing to
+    # regress against, and inventing a baseline out of the current run would always pass.
+    [string]$Baseline = '',
+    # Goal config. Empty means tools/netcheck/net_goals.json when that file exists.
+    [string]$Goal = '',
+    # Off by default: the scorecard reports, it does not vote. See the header.
+    [switch]$EnforceGoals,
     # 0 = derive from the budgets above.
     [int]$TimeoutSeconds = 0,
     [switch]$SkipSelfTest,
@@ -261,6 +307,67 @@ function Join-ReviewVideo {
     Note "ffmpeg could not encode the review video; the PNG series is still in $hostFrames and $clientFrames"
 }
 
+# ── 0. Flag validation ──────────────────────────────────────────────────────────────────────
+# Before anything is located, launched or deleted. A refused combination must cost nothing, and the
+# alternative - discovering it after two players have burned their budgets - leaves a run directory
+# full of artifacts for a measurement that was never valid.
+Step 'Checking the flag combination'
+
+if ($Perf -and $Record) {
+    Fail ("-Perf and -Record cannot be combined.`n`n" +
+          "   Recording renders a frame, encodes a PNG and reads it back once every $RecordFps frame(s)," +
+          " on the same thread the timing columns measure.`n" +
+          "   A run with both is a baseline with a periodic spike, which is worse than no baseline:" +
+          " it is a number somebody will compare against.`n`n" +
+          "   Run them separately: -Perf for the numbers, -Record for the video.")
+}
+if ($Perf -and $VisualDebug) {
+    Fail ("-Perf and -VisualDebug cannot be combined.`n`n" +
+          "   The overlay draws markers, tethers and labels in OnGUI for every peer body, every" +
+          " frame. That is exactly the per-frame work a perf run is trying to attribute.`n`n" +
+          "   Run -Perf for the numbers, then -VisualDebug (optionally with -Record) to SEE the" +
+          " same fault.")
+}
+if ($Perf -and $RecordFps -ne 10) {
+    # -RecordFps is only meaningful with -Record, and it is silently ignored without it. Say so
+    # rather than letting a caller believe a perf run was recorded at 30 fps.
+    Note "record  : -RecordFps $RecordFps ignored (no -Record)"
+}
+if ($EnforceGoals -and [string]::IsNullOrEmpty($Goal)) {
+    # The default goal file is resolved below; a missing one is fatal only when it was demanded.
+    Note 'goals   : -EnforceGoals with no -Goal; the default goal config will be used if present'
+}
+
+# Resolve the goal config HERE, not with the checker arguments further down. -EnforceGoals with no
+# config to enforce is a request the run cannot honour, and discovering that after two players have
+# run their budgets is a wasted run for a typo.
+if ([string]::IsNullOrEmpty($Goal)) {
+    $defaultGoal = Join-Path $PSScriptRoot 'net_goals.json'
+    if (Test-Path $defaultGoal) { $Goal = $defaultGoal }
+} elseif (-not (Test-Path $Goal)) {
+    Fail "-Goal '$Goal' does not exist."
+}
+if ($EnforceGoals -and [string]::IsNullOrEmpty($Goal)) {
+    Fail ("-EnforceGoals needs a goal config, and none was found at " +
+          (Join-Path $PSScriptRoot 'net_goals.json') + ".`n`n" +
+          "   The scorecard is printed on every -Perf run when that file exists; -EnforceGoals is " +
+          "what turns an unmet goal into a failure, and it cannot do that with nothing to compare.")
+}
+if (-not [string]::IsNullOrEmpty($Goal)) { Note "goals   : $Goal" }
+
+# Anything that makes the player RENDER. Used for three decisions: whether -batchmode/-nographics
+# are dropped, whether the window is hidden, and whether a frame budget derived from the 60 Hz pin
+# is the right one.
+$renders = [bool]($Record -or $VisualDebug -or $Perf)
+
+# The frame rate a run is expected to reach, for deriving frame budgets from wall-clock seconds.
+# A perf run is uncapped, so the 60 Hz figure under-counts its frames by however fast the machine
+# is - and an under-sized forensics budget dumps the report before the run is over.
+$expectedFps = if ($Perf) { 600 } else { 60 }
+if ($Perf) {
+    Note ("perf    : unthrottled, ${PerfWidth}x${PerfHeight} per side, no record, no overlay")
+}
+
 # ── 1. Player ────────────────────────────────────────────────────────────────────────────────
 Step 'Locating the Development player'
 
@@ -400,16 +507,19 @@ elseif ($HostTotalSeconds -lt $hostNeeded) {
 Note "budget  : phases $phaseBudget s, client $ClientTotalSeconds s, host $HostTotalSeconds s"
 
 if ($Frames -le 0) {
-    # 60 is the harness frame cap (PfeNetCheck.HarnessFrameRate); the headroom covers a machine that
-    # runs below it, where the same wall-clock budget takes fewer frames.
-    $Frames = ($HostTotalSeconds * 60) + 900
+    # $expectedFps is the harness frame cap for a pinned run and an assumed ceiling for a perf run.
+    # The headroom covers a machine that runs below the figure, where the same wall-clock budget
+    # takes fewer frames - and, in perf mode, the opposite: a machine faster than the ceiling would
+    # need MORE rows than this, which is why the player also has a hard guard that turns an
+    # exhausted CSV into a named failure rather than an exception.
+    $Frames = ($HostTotalSeconds * $expectedFps) + 900
 }
 if ($TimeoutSeconds -le 0) {
     # Enough for the client to be launched, run its whole budget, and be reaped - plus a margin for
     # process teardown and the dump flush.
     $TimeoutSeconds = $ClientDelaySeconds + $HostTotalSeconds + 30
 }
-Note "frames  : $Frames (CSV arrays + forensics recorder)"
+Note "frames  : $Frames (CSV arrays + forensics recorder, at $expectedFps fps)"
 Note "reap    : $TimeoutSeconds s"
 
 # ── 3. Run directory ─────────────────────────────────────────────────────────────────────────
@@ -440,18 +550,60 @@ Note "port    : $Port"
 $RecordWidth = 640
 $RecordHeight = 360
 $common = @()
-if (-not $Record) {
+if (-not $renders) {
     # No window, no back buffer, no compositor: what made every earlier run cheap.
     $common += @('-batchmode', '-nographics')
+} elseif ($Perf) {
+    # A perf run has to RENDER - a headless player has no swapchain, so its frame time describes an
+    # empty pipeline - but it must render the SAME amount every run or the two are not comparable.
+    # Hence a fixed size, windowed (a hidden window renders nothing, measured 2026-12-06), and no
+    # -batchmode (it blanks the back buffer the same way).
+    $common += @('-screen-width', "$PerfWidth", '-screen-height', "$PerfHeight",
+                 '-screen-fullscreen', '0')
+    Note "render  : ${PerfWidth}x${PerfHeight} per side, windowed, uncapped"
 } else {
     # Pinned so the two sides stack to a known 1280x360.
     $common += @('-screen-width', "$RecordWidth", '-screen-height', "$RecordHeight",
-                 '-screen-fullscreen', '0',
-                 '-pfe-scenario-record-fps', "$RecordFps",
+                 '-screen-fullscreen', '0')
+    Note "render  : ${RecordWidth}x${RecordHeight} per side, windowed"
+}
+if ($Record) {
+    $common += @('-pfe-scenario-record-fps', "$RecordFps",
                  '-pfe-scenario-record-width', "$RecordWidth",
                  '-pfe-scenario-record-height', "$RecordHeight")
     Note "record  : ${RecordFps} fps at ${RecordWidth}x${RecordHeight} per side -> review.webm"
 }
+if ($VisualDebug) {
+    # Its own flag, not a value of -Record: recording renders the frame, the overlay also draws into
+    # it, and a perf baseline has to be able to reject either one independently.
+    $common += @('-pfe-scenario-visual-debug')
+    Note 'overlay : expected-vs-actual markers ON (-VisualDebug)'
+}
+if ($Perf) {
+    # The player's half of perf mode: leaves the frame limiter at "uncapped" instead of re-pinning
+    # 60 Hz every frame. The re-pin exists because FishNet writes 500 back on connect; in perf mode
+    # that same enforcement writes -1 instead.
+    $common += @('-pfe-scenario-perf')
+}
+
+# Provenance. A player cannot run git and the build directory has no .git beside it, so the tree
+# state has to be passed in. Without it an A/B between two builds reports the difference between the
+# builds as a regression, which is the one thing a perf gate must never do.
+$gitRev = ''
+$gitDirty = 0
+$gitOut = Invoke-Native 'git' @('-C', $root, 'rev-parse', '--short', 'HEAD')
+if ($gitOut.Code -eq 0 -and $gitOut.Output.Count -gt 0) { $gitRev = ([string]$gitOut.Output[0]).Trim() }
+$dirtyOut = Invoke-Native 'git' @('-C', $root, 'status', '--porcelain')
+if ($dirtyOut.Code -eq 0) {
+    $gitDirty = if (@($dirtyOut.Output | Where-Object { "$_".Trim().Length -gt 0 }).Count -gt 0) { 1 } else { 0 }
+}
+if ([string]::IsNullOrEmpty($gitRev)) {
+    Note 'git     : (no revision - A/B provenance will be reported as missing)'
+} else {
+    Note ("git     : {0}{1}" -f $gitRev, $(if ($gitDirty -eq 1) { ' + dirty' } else { '' }))
+}
+$common += @('-pfe-forensics-git-rev', $(if ([string]::IsNullOrEmpty($gitRev)) { 'unknown' } else { $gitRev }),
+             '-pfe-forensics-git-dirty', "$gitDirty")
 
 $common += @(
     # -pfe-autostart clicks Start on the menu scene, which loads SampleScene; the replication session
@@ -535,7 +687,7 @@ $clientArgs = $common + @(
 #     -WindowStyle Normal   4/4 shots non-blank (mean=55.8 std=34.8, 4 distinct fingerprints)
 # A recording run therefore shows two real windows for its duration. That is the price of the video;
 # -batchmode is not an alternative (it blanks the capture the same way, measured separately).
-$windowStyle = if ($Record) { 'Normal' } else { 'Hidden' }
+$windowStyle = if ($renders) { 'Normal' } else { 'Hidden' }
 
 $hostProc = Start-Process -FilePath $PlayerExe -ArgumentList $hostArgs -PassThru -WindowStyle $windowStyle
 Note "host    : pid $($hostProc.Id)"
@@ -587,6 +739,38 @@ if ($suiteSteps.Count -gt 0) {
     $checkArgs += @('--suite', "$Suite")
 }
 
+# ── A/B and goals ───────────────────────────────────────────────────────────────────────────
+# The checker owns the comparison (it is the only thing that reads both runs' artifacts the same
+# way), so this script only validates the paths and forwards them. `latest` is resolved there too:
+# "the newest run with a complete perf sidecar on both sides" needs the sidecars, and guessing it
+# here from directory timestamps would pick up a run that failed to launch.
+if (-not [string]::IsNullOrEmpty($Baseline)) {
+    if ($Baseline -ne 'latest' -and -not (Test-Path $Baseline)) {
+        Fail ("-Baseline '$Baseline' does not exist.`n`n" +
+              "   Pass a run directory (Logs/netcheck/<stamp>) or 'latest' to let the checker pick" +
+              " the newest complete run.")
+    }
+    # A baseline is only meaningful for a run whose pacing is comparable, so the comparison is
+    # refused by the checker unless both were unthrottled - or both were pinned. Say which this run
+    # is, here, so a mismatched pair is obvious before the artifacts are read.
+    if (-not $Perf) {
+        Note ("baseline: $Baseline  (this run is PINNED to 60 Hz; the comparison is valid only " +
+              "against another pinned run)")
+    } else {
+        Note "baseline: $Baseline"
+    }
+    $checkArgs += @('--baseline', "$Baseline")
+}
+
+if (-not [string]::IsNullOrEmpty($Goal)) {
+    $checkArgs += @('--goal', "$Goal")
+}
+if ($EnforceGoals) {
+    # Opt-in, and it only means anything with a goal config to enforce - which section 0 has already
+    # guaranteed exists, before anything was launched.
+    $checkArgs += '--enforce-goals'
+}
+
 $verdict = Invoke-Native $Python $checkArgs
 $verdict.Output | ForEach-Object { Write-Host $_ }
 # NOT Tee-Object: under PowerShell 5.1 it writes UTF-16LE with a BOM, which made netcheck.txt the one
@@ -601,6 +785,27 @@ $code = $verdict.Code
 # After the verdict, so the answer is on screen before the encoding starts, and inside try/catch so a
 # missing ffmpeg or an unloadable font cannot replace the checker's exit code with a script error.
 if ($Record) {
+    # ── 6a. Review media that costs the GAME nothing ────────────────────────────────────────
+    # Post-processed from artifacts that already exist (the PNG series and the two frames_*.csv/.txt),
+    # so it adds no per-frame work to the measured run - which is the whole reason it is not an
+    # in-world overlay. It runs BEFORE the stitch because the stitch deletes the PNG series when
+    # -KeepFrames is absent, and a contact sheet built from deleted frames is an empty picture.
+    # Same failure policy as the video: a Note, never a Fail, because a reviewer aid that could not be
+    # produced must not change the verdict.
+    Step 'Building the anomaly contact sheet'
+    $reviewer = Join-Path $PSScriptRoot 'netreview.py'
+    if (-not (Test-Path $reviewer)) {
+        Note "netreview.py not found at $reviewer - skipping the contact sheet"
+    } else {
+        try {
+            $rev = Invoke-Native $Python @($reviewer, '--run', $RunDir)
+            $rev.Output | ForEach-Object { Write-Host "   $_" -ForegroundColor DarkGray }
+            if ($rev.Code -ne 0) { Note "netreview exited $($rev.Code) - the verdict above stands" }
+        } catch {
+            Note ("contact sheet failed: " + $_.Exception.Message)
+        }
+    }
+
     Step 'Stitching the review video'
     try {
         Join-ReviewVideo -RunDir $RunDir -HostDir $hostDir -ClientDir $clientDir -Fps $RecordFps `
@@ -608,6 +813,36 @@ if ($Record) {
     } catch {
         Note ("review video failed: " + $_.Exception.Message)
         Note 'the verdict above stands; the PNG series (if any) is still on disk'
+    }
+
+    # ── 6b. The telemetry strip, burned into a SECOND copy of the video ─────────────────────
+    # Second and not in-place: burning text requires a full re-encode, and a reviewer who wants the
+    # clean video should not have to re-run the session to get it back. Written from the same
+    # artifacts the verdict read (the manifest, the scenario CSV, the frame series), so the numbers
+    # on the strip and the numbers in the report cannot disagree.
+    #
+    # Only with -Record, and only after the stitch: the .ass is generated from the capture series, so
+    # a run with no capture has nothing to caption.
+    if (Test-Path $reviewer) {
+        Step 'Burning the telemetry strip'
+        try {
+            $strip = Invoke-Native $Python @($reviewer, '--run', $RunDir, '--strip', '--fps', "$RecordFps")
+            $strip.Output | ForEach-Object { Write-Host "   $_" -ForegroundColor DarkGray }
+            if ($strip.Code -ne 0) { Note "telemetry strip exited $($strip.Code) - the verdict above stands" }
+        } catch {
+            Note ("telemetry strip failed: " + $_.Exception.Message)
+        }
+    }
+}
+
+if ($Perf) {
+    Step 'Perf summary'
+    # The per-side numbers, in one place, because a perf run's answer is a table and not a verdict.
+    # The checker already printed them; this says where the artifacts are and what a next run needs.
+    Note "frames  : $hostDir\frames_*.csv and $clientDir\frames_*.csv"
+    Note 'note    : a -Perf run is only comparable to another -Perf run with the same resolution'
+    if ([string]::IsNullOrEmpty($Baseline)) {
+        Note 'baseline: none. Re-run with -Perf -Baseline latest to gate the next build against this one'
     }
 }
 

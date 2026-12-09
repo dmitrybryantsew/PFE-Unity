@@ -320,6 +320,58 @@ namespace PFE.Net
         /// </summary>
         public Vector3 WorldPosition => _root == null ? Vector3.zero : _root.position;
 
+        /// <summary>
+        /// Where the HOST says this body is, in Unity world units — the newest replicated sample the
+        /// display is easing toward, not where it currently draws.
+        ///
+        /// <para><b>Why both positions are needed.</b> <see cref="WorldPosition"/> is what the viewer
+        /// sees; this is what the wire said. Their difference is the only number that separates "the
+        /// host is wrong" from "the client draws it wrong", and it is what the expected-vs-actual
+        /// overlay draws a tether between. False when no sample has arrived yet, so a body that has
+        /// never been placed is absent rather than sitting at the origin.</para>
+        /// </summary>
+        public Vector3 ReplicatedTargetWorld =>
+            WorldCoordinates.PixelToUnity(new Vector2(_targetPx, _targetPy));
+
+        /// <summary>True once a replicated sample has placed this body.</summary>
+        public bool HasReplicatedTarget => _hasInterpTarget;
+
+        /// <summary>
+        /// How far the display has drifted from its newest sample, in game pixels. Zero for a
+        /// simulated body (it IS authority, so there is nothing to drift from).
+        /// </summary>
+        public float DisplayDriftPixels
+        {
+            get
+            {
+                if (_simulated || _root == null || !_hasInterpTarget) return 0f;
+                Vector2 drawn = WorldCoordinates.UnityToPixel(_root.position);
+                float dx = drawn.x - _targetPx;
+                float dy = drawn.y - _targetPy;
+                return Mathf.Sqrt(dx * dx + dy * dy);
+            }
+        }
+
+        /// <summary>
+        /// Seconds since the current interpolation window opened. Beyond
+        /// <c>PfeRemoteInterpolationRules.WindowSeconds</c> the display is holding its last sample
+        /// while the peer keeps moving — the "starvation" the overlay's status bar flags.
+        /// </summary>
+        public float InterpolationAgeSeconds => _interpElapsed;
+
+        /// <summary>The weapon's hold point in world units, or false when this body has no gun to
+        /// draw. Used by the overlay and by the harness's attach-radius readback: a hold point a long
+        /// way from the body root is a detached gun, and one at the origin is a gun nobody parented.</summary>
+        public bool TryGetWeaponHoldWorld(out Vector2 hold)
+        {
+            hold = Vector2.zero;
+            if (_weaponView == null) return false;
+            Vector2? computed = _weaponView.ComputeHoldWorldPosition();
+            if (!computed.HasValue) return false;
+            hold = computed.Value;
+            return true;
+        }
+
         public int AppliedCommands { get; private set; }
         public int AppliedStates { get; private set; }
         public int SkippedStaleCommands { get; private set; }
@@ -951,12 +1003,18 @@ namespace PFE.Net
         {
             if (_simulated || !_hasInterpTarget || _root == null) return;
 
-            _interpElapsed += dt;
-            PfeRemoteInterpolationRules.Sample(
-                _prevPx, _prevPy, _targetPx, _targetPy,
-                _interpElapsed, PfeRemoteInterpolationRules.WindowSeconds,
-                out float px, out float py);
-            _root.position = WorldCoordinates.PixelToUnity(new Vector2(px, py));
+            // The per-frame display cost, one scope per body per frame. State application is scoped
+            // once for the whole pass by the session (see ApplyBodyStates); this is the other half,
+            // and it is the half that runs at render rate rather than at snapshot rate.
+            using (PFE.Core.Profiling.PfeNetMarkers.RemoteBody.Auto())
+            {
+                _interpElapsed += dt;
+                PfeRemoteInterpolationRules.Sample(
+                    _prevPx, _prevPy, _targetPx, _targetPy,
+                    _interpElapsed, PfeRemoteInterpolationRules.WindowSeconds,
+                    out float px, out float py);
+                _root.position = WorldCoordinates.PixelToUnity(new Vector2(px, py));
+            }
         }
 
         /// <summary>

@@ -1,0 +1,74 @@
+{
+  "version": 2,
+  "updated": "2026-12-09",
+  "note": [
+    "Goal config for tools/netcheck/netcheck.py --goal. Read by the perf scorecard, printed on every",
+    "-Perf run and enforced only with --enforce-goals.",
+    "",
+    "HOW TO READ A GOAL. Each entry is a target for ONE metric on ONE side, named",
+    "`<side>.<metric>`. The metric keys are the ones netcheck.py's collect_metrics() publishes, and",
+    "they are measured over the STEADY window only (the frames after the enemy phase completed).",
+    "The scorecard prints baseline -> current -> goal and a `% to goal` progress figure; a run that",
+    "is merely not-yet-fast is still a green run, because a scorecard that is red until the build is",
+    "fast is a scorecard nobody reads.",
+    "",
+    "THESE NUMBERS COME FROM A MEASURED BASELINE. `reference` below is the first clean unthrottled",
+    "run (netcheck 20261209_223906, 1280x720 per side, vSync 0, targetFrameRate -1, -Suite all).",
+    "Each goal is a step AWAY from that baseline in the direction the metric should improve - roughly",
+    "10-25% on the cost metrics, and the frame-budget ceilings left where they were because they are",
+    "budgets rather than descriptions. Re-derive them when the baseline moves by more than the",
+    "regression limits in netcheck.py's PERF_METRICS, or they stop meaning anything."
+  ],
+  "reference": {
+    "run": "Logs/netcheck/20261209_223906",
+    "git_rev": "40d97eba",
+    "measured": {
+      "host": {
+        "ftCpuMain.p50": 1.595,
+        "ftCpuMain.p95": 3.799,
+        "ftGpu.p95": 1.147,
+        "simTick.avg": 1.921,
+        "simTick.p95": 3.099,
+        "gcAlloc.kb_per_frame": 9.18,
+        "batches.mean": 134.9,
+        "setPass.mean": 98.2,
+        "replication.avg_ms": 1.106,
+        "projector.avg_ms": 0.149
+      },
+      "client": {
+        "ftCpuMain.p50": 1.733,
+        "ftCpuMain.p95": 4.162,
+        "ftGpu.p95": 0.916,
+        "simTick.avg": 2.155,
+        "simTick.p95": 3.220,
+        "gcAlloc.kb_per_frame": 9.49,
+        "batches.mean": 136.2,
+        "setPass.mean": 103.1,
+        "replication.avg_ms": 1.686,
+        "projector.avg_ms": 0.153
+      }
+    }
+  },
+  "goals": {
+    "host.ftCpuMain.p95": {"goal": 12.0, "unit": "ms"},
+    "client.ftCpuMain.p95": {"goal": 14.0, "unit": "ms"},
+    "host.ftCpuMain.p50": {"goal": 8.0, "unit": "ms"},
+    "client.ftCpuMain.p50": {"goal": 9.0, "unit": "ms"},
+    "host.ftGpu.p95": {"goal": 8.0, "unit": "ms"},
+    "client.ftGpu.p95": {"goal": 8.0, "unit": "ms"},
+    "host.simTick.avg": {"goal": 4.0, "unit": "ms"},
+    "client.simTick.avg": {"goal": 4.0, "unit": "ms"},
+    "host.simTick.p95": {"goal": 7.0, "unit": "ms"},
+    "client.simTick.p95": {"goal": 7.0, "unit": "ms"},
+    "host.gcAlloc.kb_per_frame": {"goal": 2.0, "unit": "KiB"},
+    "client.gcAlloc.kb_per_frame": {"goal": 2.0, "unit": "KiB"},
+    "host.batches.mean": {"goal": 110.0, "unit": "n"},
+    "client.batches.mean": {"goal": 110.0, "unit": "n"},
+    "host.setPass.mean": {"goal": 80.0, "unit": "n"},
+    "client.setPass.mean": {"goal": 80.0, "unit": "n"},
+    "host.replication.avg_ms": {"goal": 0.8, "unit": "ms"},
+    "client.replication.avg_ms": {"goal": 1.2, "unit": "ms"},
+    "host.projector.avg_ms": {"goal": 0.12, "unit": "ms"},
+    "client.projector.avg_ms": {"goal": 0.12, "unit": "ms"}
+  }
+}
