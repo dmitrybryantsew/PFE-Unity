@@ -176,6 +176,101 @@ namespace PFE.Tests.Editor.Core
                 "Exactly one Current property: the loop must read the same snapshot the tick built.");
         }
 
+        /// <summary>
+        /// The consumer gate, both halves. The projector is an <c>IAutoRegisteredSimTickable</c>, so
+        /// it ticks in single-player too, where nothing ever reads its output: 0.37 ms of a 2.48 ms
+        /// tick building a payload that is discarded. Gating it is only safe if the consumer
+        /// announces itself, and it is only honest if the skip is counted — a gate that silently
+        /// stops projecting inside a live network session would look exactly like "nothing
+        /// replicates", with no counter to say why. So the lint pins the skip, the announce, the
+        /// re-baseline, and the host's refusal to publish a frame that predates the session.
+        /// </summary>
+        [Test]
+        public void Projector_ProjectsOnlyForAnAttachedConsumer_AndTheHostAnnouncesItself()
+        {
+            string projector = Read(ProjectorPath);
+            string tick = SourceLint.MethodBody(projector, "public void SimTick(int tickIndex)");
+
+            AssertContains(tick, "if (!_consumerAttached)",
+                "The gate must be the FIRST thing in the tick, before the sequence advances or the "
+                + "world is walked; anywhere later and the expensive half still runs.");
+
+            AssertContains(tick, "_idleProjectionCount++;",
+                "A skipped tick must be counted. Without the counter, a session whose host never "
+                + "attached reads as a world where nothing replicates and no number says why.");
+
+            AssertContains(projector, "public void SetConsumerAttached(bool attached)",
+                "The gate needs a switch, or the projector is dead for every consumer.");
+
+            string attach = SourceLint.MethodBody(projector, "public void SetConsumerAttached(bool attached)");
+            AssertContains(attach, "_hasProjected = false;",
+                "Attaching must re-baseline: a consumer that has never received a frame has no "
+                + "previous unit set, so the next projection has to open a fresh lifetime. Without "
+                + "this the first frame is a delta against hashes the receiver never saw, and its "
+                + "despawn set names units it never knew about.");
+
+            AssertContains(projector, "public bool HasFrameForConsumer",
+                "The host has to be able to ask whether the frame it is about to send was built for "
+                + "it. A frame from before the attach is the boot frame of a session that may be an "
+                + "hour old.");
+
+            string host = Read(HostPath);
+
+            AssertContains(SourceLint.MethodBody(host, "public SimReplicationHost("),
+                "source.SetConsumerAttached(true);",
+                "The host is the only object that reads the snapshot, so it is the only object that "
+                + "can announce the consumer. Left to the bootstrap, a session that forgot the call "
+                + "would replicate nothing at all.");
+
+            AssertContains(SourceLint.MethodBody(host, "public void Tick()"),
+                "if (!_source.HasFrameForConsumer) return;",
+                "The host must refuse to publish a frame built before it attached: sending the boot "
+                + "frame places every mirrored body where it stood at process start.");
+
+            AssertContains(SourceLint.MethodBody(projector, "public void ConsumeFrame()"),
+                "if (!_hasFrameForConsumer) return;",
+                "ConsumeFrame advances the despawn baseline, and it must only do so for a frame the "
+                + "host actually sent. On the attach tick it sends nothing, so advancing there would "
+                + "make the first real projection diff against hashes the receiver never had.");
+        }
+
+        /// <summary>
+        /// The other half of the same gate: the JOIN path.
+        ///
+        /// <para><c>Tick()</c> refuses a pre-attach frame, but <c>HandleJoin</c> used to call
+        /// <c>SendBaseline(peer, _source.Current)</c> unconditionally — a peer joining in the window
+        /// between the constructor and the first post-attach projection got the boot frame as its
+        /// baseline and had <c>NeedsBaseline</c> cleared, so it never asked again. The accept has to
+        /// wait with the baseline, because the two must name one <c>WorldRevision</c>.</para>
+        ///
+        /// <para>The behavioural half is
+        /// <c>SimReplicationLoopTests.Handshake_JoinBeforeTheProducerHasAFrameIsDeferredRatherThanAnsweredWithTheBootFrame</c>;
+        /// this is the shape that keeps the deferral from being deleted while every fixture's fake
+        /// source reports a frame in hand.</para>
+        /// </summary>
+        [Test]
+        public void Host_DefersAJoinThatArrivesBeforeTheProducerHasAFrame()
+        {
+            string host = Read(HostPath);
+            string join = SourceLint.MethodBody(host, "private void HandleJoin(");
+
+            AssertContains(join, "if (!_source.HasFrameForConsumer)",
+                "HandleJoin must consult the same gate Tick() does. Without it the boot frame is "
+                + "sent as the peer's baseline and NeedsBaseline is cleared, so nothing retries.");
+
+            AssertContains(join, "peer.AcceptPending = true;",
+                "The accept must be deferred with the baseline. Sending it now and the chunks later "
+                + "puts one WorldRevision in each — ResetPeerLifetime bumps on every call — and the "
+                + "client refuses chunks from a lifetime it was never told about.");
+
+            AssertContains(SourceLint.MethodBody(host, "public void Tick()"), "if (peer.AcceptPending)",
+                "Something has to honour the deferral, or a peer that joined early is never accepted.");
+
+            AssertContains(host, "private void SendJoinAccept(PeerState peer)",
+                "The accept and the baseline must be one code path, so they cannot drift apart on "
+                + "the revision they name.");
+        }
+
         [Test]
         public void Host_AcknowledgesTheProducerJournalExactlyOnce()
         {

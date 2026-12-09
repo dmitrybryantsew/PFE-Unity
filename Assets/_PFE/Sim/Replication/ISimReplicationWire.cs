@@ -38,6 +38,31 @@ namespace PFE.Sim.Replication
     {
         SimSnapshot Current { get; }
         SimTileJournal Journal { get; }
+
+        /// <summary>
+        /// Whether <see cref="Current"/> describes a frame built <b>since this consumer attached</b>.
+        ///
+        /// <para><b>Why the consumer has to ask.</b> A producer with no consumer does no work: the
+        /// projector is a scene walker, and in a single-player session nothing ever reads its output.
+        /// It therefore stops projecting until somebody attaches (see
+        /// <see cref="SetConsumerAttached"/>), which means the frame sitting in <c>Current</c> at
+        /// attach time can be minutes old — the boot frame. Publishing that as a peer's first
+        /// baseline would place every mirrored body where it stood when the session started, so the
+        /// host asks this question before it sends anything and skips the tick instead.</para>
+        /// </summary>
+        bool HasFrameForConsumer { get; }
+
+        /// <summary>
+        /// Announce that a consumer is reading <see cref="Current"/> (or that the last one stopped).
+        ///
+        /// <para><b>Called by the consumer, not by a session manager.</b> The host is the only
+        /// object that reads the snapshot, so the host is the only object that knows whether one
+        /// exists; routing this through the bootstrap would let a session that forgot to call it
+        /// silently stop all replication, which is this project's most expensive failure mode. A
+        /// producer that ignores this method (every offline fixture's fake source) simply keeps
+        /// projecting, which is the safe direction.</para>
+        /// </summary>
+        void SetConsumerAttached(bool attached);
     }
 
     /// <summary>

@@ -94,6 +94,13 @@ namespace PFE.Sim.Replication
             public bool NeedsBaseline;
             public int BaselinesSent;
 
+            /// <summary>
+            /// A join was admitted before the producer had a frame for this consumer, so the accept
+            /// and its baseline are still owed. <see cref="Tick"/> sends both together on the first
+            /// tick with a fresh frame — see <c>HandleJoin</c> for why they cannot be split.
+            /// </summary>
+            public bool AcceptPending;
+
             /// <summary>Unacknowledged peer-local reliable events, repeated every snapshot.</summary>
             public readonly List<SimTileMutation> View = new List<SimTileMutation>(16);
 
@@ -164,6 +171,13 @@ namespace PFE.Sim.Replication
             _roomTransitions = roomTransitionSink;
             _lootSink = lootSink;
             _loadoutSink = loadoutSink;
+
+            // The producer only projects while a consumer is attached (a single-player session has
+            // none, and its projector is 0.37 ms/tick of a 2.48 ms tick spent on a payload nobody
+            // reads). The consumer is this object and nobody else, so it announces itself here
+            // rather than in the bootstrap: a session manager that forgot the call would silently
+            // stop all replication, which is the failure mode this project pays the most for.
+            source.SetConsumerAttached(true);
 
             if (commandWindow > 0)
             {
@@ -384,6 +398,14 @@ namespace PFE.Sim.Replication
         public void Tick()
         {
             _hostTick++;
+
+            // The producer was idle until the constructor attached it, so the frame in Current on
+            // the first tick can be the boot frame of a session that has been running for an hour.
+            // Sending it would place every mirrored body where it stood at process start, then
+            // correct one snapshot later — a visible jump on join, and a baseline the receiver
+            // would have to throw away. Skip the tick instead; the next projection is fresh.
+            if (!_source.HasFrameForConsumer) return;
+
             SimSnapshot source = _source.Current;
 
             // The first observed revision is the starting point, not a change: a peer that joined
@@ -408,6 +430,20 @@ namespace PFE.Sim.Replication
             for (int i = 0; i < ids.Length; i++)
             {
                 PeerState peer = _peers[ids[i]];
+
+                // A join admitted before the producer had a frame. The accept and the baseline go
+                // out together, on the first tick that has one, so the revision in the accept is the
+                // revision the chunks carry — see HandleJoin.
+                if (peer.AcceptPending)
+                {
+                    if (!_source.HasFrameForConsumer) continue;
+                    peer.AcceptPending = false;
+                    peer.LastHeardTick = _hostTick;
+                    ResetPeerLifetime(peer);
+                    SendJoinAccept(peer);
+                    SendBaseline(peer, source);
+                    continue;
+                }
 
                 if (globalChanged || peer.NeedsBaseline)
                 {
@@ -546,20 +582,47 @@ namespace PFE.Sim.Replication
             _peers[peerId] = peer;
             _peerByNonce[request.ClientNonce] = peerId;
 
+            // ── The join that arrives before the producer has a frame ────────────────────────────
+            // Tick() refuses to publish a frame built before the host attached (HasFrameForConsumer),
+            // and this path used to bypass that: a JoinRequest landing between the constructor and
+            // the first post-attach projection was answered with SendBaseline(peer, _source.Current)
+            // — the boot frame, possibly minutes old, and a journal from a lifetime that predates the
+            // session. The peer would have adopted that as its baseline and cleared NeedsBaseline.
+            //
+            // The accept is therefore DEFERRED, not the baseline alone. Sending JoinAccept now and
+            // the baseline later would name one WorldRevision in the accept and another in the
+            // chunks (ResetPeerLifetime bumps it on every call), and the client refuses chunks from
+            // a lifetime it was never told about. Both messages wait for the same tick so they always
+            // agree; the peer is already in _peers, so it counts as joined and its interest is known.
+            if (!_source.HasFrameForConsumer)
+            {
+                peer.NeedsBaseline = true;
+                peer.AcceptPending = true;
+                return;
+            }
+
             // Lifetime first: the accept must name the revision the baseline chunks actually carry,
             // or a client would admit chunks from a lifetime it was never told about.
             ResetPeerLifetime(peer);
+            SendJoinAccept(peer);
+            SendBaseline(peer, _source.Current);
+        }
 
+        /// <summary>
+        /// The accept half of the join handshake, split out so <see cref="Tick"/> can send it on the
+        /// same tick as the baseline it names. <see cref="ResetPeerLifetime"/> must have run first:
+        /// the revision here is the one the chunks will carry.
+        /// </summary>
+        private void SendJoinAccept(PeerState peer)
+        {
             Send(peer, SimReplicationMessageKind.JoinAccept,
                 SimReplicationPayloadSerializer.Serialize(new SimJoinAccept
                 {
                     SessionId = _sessionId,
-                    PeerId = peerId,
+                    PeerId = peer.PeerId,
                     ProtocolVersion = SimReplicationProtocolRules.CurrentProtocolVersion,
                     WorldRevision = peer.WorldRevision,
                 }));
-
-            SendBaseline(peer, _source.Current);
         }
 
         private void HandleAck(SimReplicationEnvelope envelope)

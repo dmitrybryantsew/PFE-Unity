@@ -133,8 +133,16 @@ namespace PFE.Sim.State
         /// about the guard and not about reframing: a v13 host would have read a complete v13 record
         /// and then found trailing bytes, which the strict decoder refuses — a counted malformed
         /// loadout rather than a silently default-coloured peer.</para>
+        /// <para>v15 (2026-12-08, procedural launch): <c>SimLandTransition</c> gained
+        /// <c>HasProceduralLaunch</c>, <c>ProceduralSeed</c>, <c>ProceduralBiome</c> and
+        /// <c>ProceduralSettings</c>. A mod procedural land is a pure function of (seed, biome,
+        /// settings) and only the land id used to travel, so every machine rolled its own seed and
+        /// read its own Mods tab: host and client both stood in "Random Rooms" and in two unrelated
+        /// dungeons. The fields are appended, so the bump is again about the guard — a v14 peer would
+        /// read a complete v14 record and be refused for trailing bytes rather than build a
+        /// plausible world that is not the host's.</para>
         /// </remarks>
-        public const uint CurrentProtocolVersion = 14;
+        public const uint CurrentProtocolVersion = 15;
 
         /// <summary>"PFES" — PFE Snapshot. Rejects a payload that is not a snapshot at all before the
         /// version is even read.</summary>

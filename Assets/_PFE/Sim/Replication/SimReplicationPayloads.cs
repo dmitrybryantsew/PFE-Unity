@@ -649,6 +649,54 @@ namespace PFE.Sim.Replication
         /// </summary>
         public int RunDifficulty;
 
+        /// <summary>
+        /// True when this land is built by a mod's <c>IProceduralLandProvider</c>, i.e. when the
+        /// three fields below describe a real launch rather than an authored land.
+        ///
+        /// <para><b>Why the flag and not "empty seed means authored".</b> A procedural land can
+        /// legitimately have any seed including 0, and an authored land carries no procedural
+        /// fields at all; an explicit flag is the only way to tell "not procedural" from "procedural
+        /// with defaults" without a sentinel nobody can see.</para>
+        /// </summary>
+        public bool HasProceduralLaunch;
+
+        /// <summary>
+        /// The seed the host's procedural build uses — already resolved, not "a seed to resolve".
+        ///
+        /// <para><b>The bug this closes.</b> The host rolled the seed inside <c>BuildInitialLand</c>
+        /// when the launch request did not name one, and the client's request never did. So each
+        /// machine generated a dungeon from its own clock-seeded RNG: both arrived in "Random Rooms"
+        /// and neither was in the same building — different rooms, different doors, different growth
+        /// frontier. The seed is the whole identity of a procedural land, so it belongs on the wire
+        /// for the same reason <see cref="RunDifficulty"/> does: the session owner decides, the client
+        /// gets the consequences.</para>
+        /// </summary>
+        public uint ProceduralSeed;
+
+        /// <summary>
+        /// The biome the host built, e.g. <c>"mane"</c>. The client used to fall back to the
+        /// descriptor's default biome regardless of what the host picked in the F2 Lands tab, which
+        /// changed the room archetypes, the vertical axis and the enemy table even at one seed.
+        /// </summary>
+        public string ProceduralBiome;
+
+        /// <summary>
+        /// The host's build-affecting mod settings, encoded by
+        /// <see cref="PFE.ModAPI.ProceduralLaunchSettings"/> as <c>key=value&amp;…</c>.
+        ///
+        /// <para>Geometry is a function of (seed, biome, settings). The first two are fields above;
+        /// this is the third, and it used to be read from each machine's own Mods tab — so a client
+        /// whose land grid, room canvas or endless-growth flag differed built a different world from
+        /// the same seed. Empty is legal: it means "this provider freezes nothing", and the receiver
+        /// then uses its own values.</para>
+        ///
+        /// <para>Added in protocol v15 with the two fields above. Appending keeps the record's
+        /// prefix readable by a v15 reader, but a v14 peer would stop after
+        /// <see cref="RunDifficulty"/> and silently miss the launch — which is why the version bump
+        /// is not optional.</para>
+        /// </summary>
+        public string ProceduralSettings;
+
         public readonly void WriteTo(BinaryWriter writer)
         {
             writer.Write(LandId ?? string.Empty);
@@ -661,6 +709,10 @@ namespace PFE.Sim.Replication
             writer.Write(EntryY);
             writer.Write(EntryZ);
             writer.Write(RunDifficulty);
+            writer.Write(HasProceduralLaunch);
+            writer.Write(ProceduralSeed);
+            writer.Write(ProceduralBiome ?? string.Empty);
+            writer.Write(ProceduralSettings ?? string.Empty);
         }
 
         public static SimLandTransition ReadFrom(BinaryReader reader)
@@ -675,10 +727,18 @@ namespace PFE.Sim.Replication
             int ey = reader.ReadInt32();
             int ez = reader.ReadInt32();
             int runDifficulty = reader.ReadInt32();
+            bool hasProcedural = reader.ReadBoolean();
+            uint proceduralSeed = reader.ReadUInt32();
+            string proceduralBiome = reader.ReadString();
+            string proceduralSettings = reader.ReadString();
             if (string.IsNullOrEmpty(landId) || landId.Length > SimPeerRoomTransition.MaxRoomIdLength)
                 throw new InvalidDataException("LandTransition names no land or an absurd one.");
             if (runDifficulty < 0 || runDifficulty > 100)
                 throw new InvalidDataException("LandTransition carries an impossible run difficulty.");
+            if (proceduralBiome.Length > MaxProceduralBiomeLength)
+                throw new InvalidDataException("LandTransition carries an absurd procedural biome.");
+            if (proceduralSettings.Length > PFE.ModAPI.ProceduralLaunchSettings.MaxEncodedLength)
+                throw new InvalidDataException("LandTransition carries an oversized procedural settings snapshot.");
             return new SimLandTransition
             {
                 LandId = landId,
@@ -691,8 +751,15 @@ namespace PFE.Sim.Replication
                 EntryY = ey,
                 EntryZ = ez,
                 RunDifficulty = runDifficulty,
+                HasProceduralLaunch = hasProcedural,
+                ProceduralSeed = proceduralSeed,
+                ProceduralBiome = proceduralBiome,
+                ProceduralSettings = proceduralSettings,
             };
         }
+
+        /// <summary>Longest biome id the wire accepts. The providers declare short lowercase ids.</summary>
+        public const int MaxProceduralBiomeLength = 32;
 
         public readonly bool Equals(SimLandTransition other) =>
             string.Equals(LandId, other.LandId, StringComparison.Ordinal)
@@ -700,7 +767,11 @@ namespace PFE.Sim.Replication
             && LandVisited == other.LandVisited && LandMbaseVisited == other.LandMbaseVisited
             && HasEntryCoord == other.HasEntryCoord
             && EntryX == other.EntryX && EntryY == other.EntryY && EntryZ == other.EntryZ
-            && RunDifficulty == other.RunDifficulty;
+            && RunDifficulty == other.RunDifficulty
+            && HasProceduralLaunch == other.HasProceduralLaunch
+            && ProceduralSeed == other.ProceduralSeed
+            && string.Equals(ProceduralBiome, other.ProceduralBiome, StringComparison.Ordinal)
+            && string.Equals(ProceduralSettings, other.ProceduralSettings, StringComparison.Ordinal);
         public override readonly bool Equals(object obj) => obj is SimLandTransition other && Equals(other);
         public override readonly int GetHashCode() =>
             unchecked((LandId?.GetHashCode() ?? 0) * 397 ^ WorldSeed.GetHashCode());

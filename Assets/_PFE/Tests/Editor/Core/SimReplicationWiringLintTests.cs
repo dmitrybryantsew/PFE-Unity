@@ -190,9 +190,17 @@ namespace PFE.Tests.Editor.Core
         /// F-05's third gap, verbatim: "<c>RuntimeEntityIdContext.Registry</c> has zero production
         /// callers — no snapshot/ownership/replication code reads the registry yet." The projector's
         /// <c>SimTick</c> is that reader.
+        ///
+        /// <para><b>"Every tick" became "every projection".</b> The projector now returns before it
+        /// touches the world when no consumer is attached (a single-player session reads nothing it
+        /// builds), so the claim this fixture can still make — and the one F-05 was actually about —
+        /// is that a tick which <i>does</i> project enumerates the registry rather than assembling an
+        /// empty snapshot. The gate itself is pinned by
+        /// <c>SimReplicationPhase4WiringLintTests.Projector_ProjectsOnlyForAnAttachedConsumer_AndTheHostAnnouncesItself</c>.
+        /// </para>
         /// </summary>
         [Test]
-        public void Projector_ReadsTheRegistryEveryTick()
+        public void Projector_ReadsTheRegistryOnEveryProjection()
         {
             string source = Read(ProjectorPath);
             string tick = SourceLint.MethodBody(source, "public void SimTick(int tickIndex)");

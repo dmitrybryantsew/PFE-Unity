@@ -366,14 +366,15 @@ namespace PFE.Tests.EditMode.Core
         // ── v4 (§10.2 gaps 1 and 2) ───────────────────────────────────────────
 
         [Test]
-        public void V11ProtocolVersion_IsEleven()
+        public void V15ProtocolVersion_IsFifteen()
         {
             // The literal, not the symbol: a test that compares CurrentProtocolVersion against itself
-            // stays green through a silent rollback to v10, which is precisely the change this pins.
-            // v11 added AckedCommandTick to SimSnapshot and new reliable loot/world message kinds.
-            Assert.AreEqual(11u, SimSnapshotSerializer.CurrentProtocolVersion,
-                "The replication handshake shares this constant. Rolling back to 10 would let a v10 " +
-                "peer join and then misparse AckedCommandTick as the room count.");
+            // stays green through a silent rollback to v14, which is precisely the change this pins.
+            // This pin was left at 11 through the v12-v14 bumps, so it had stopped guarding anything;
+            // v15 is the bump that restored it (procedural launch on SimLandTransition).
+            Assert.AreEqual(15u, SimSnapshotSerializer.CurrentProtocolVersion,
+                "The replication handshake shares this constant. Rolling back to 14 would let a v14 " +
+                "peer join and then read the procedural launch fields as trailing bytes.");
         }
 
         /// <summary>

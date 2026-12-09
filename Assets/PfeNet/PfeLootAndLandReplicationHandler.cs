@@ -331,6 +331,22 @@ namespace PFE.Net
                 ? new Vector3Int(tx.EntryX, tx.EntryY, tx.EntryZ)
                 : (Vector3Int?)null;
 
+            // Stage the host's procedural launch on the local provider BEFORE the transition builds.
+            // The build reads the provider's pending request, so this has to land first; doing it
+            // after the coroutine started would race the build and produce the old behaviour — the
+            // client rolling a seed of its own in the host's land.
+            if (tx.HasProceduralLaunch && _session._mapBridge != null)
+            {
+                _session._mapBridge.ApplyRemoteProceduralLaunchRequest(
+                    new PFE.ModAPI.ProceduralLandLaunchRequest
+                    {
+                        LandId = tx.LandId,
+                        Seed = tx.ProceduralSeed,
+                        Biome = tx.ProceduralBiome,
+                        Settings = PFE.ModAPI.ProceduralLaunchSettings.Decode(tx.ProceduralSettings),
+                    });
+            }
+
             // Build at the host's difficulty, not ours. Passing it explicitly (rather than setting a
             // field the build might read later) is what makes the rule true even if two transitions
             // overlap: the value travels with the call.
@@ -370,6 +386,17 @@ namespace PFE.Net
             }
 
             _session._hostBackgroundRooms.Clear();
+
+            // The launch the host is about to build from, frozen a moment ago in
+            // MapBridge.PerformLandTransition. Null for an authored land, which is most of them.
+            //
+            // This is what makes a procedural land the same land on both machines: without it the
+            // client received a land id and nothing else, rolled its own clock-seeded RNG and built
+            // an unrelated dungeon behind the same name.
+            PFE.ModAPI.ProceduralLandLaunchRequest launch = _session._mapBridge != null
+                ? _session._mapBridge.GetFrozenProceduralLaunchRequest(targetLand)
+                : null;
+
             _session._host.BroadcastLandTransition(new SimLandTransition
             {
                 LandId = targetLand,
@@ -385,6 +412,14 @@ namespace PFE.Net
                 // build. Same helper the build uses, so the number sent is the number built.
                 RunDifficulty = PFE.Systems.Map.LandSessionService.ResolveRunDifficulty(
                     campaign, MapBridge.LocalPlayerLevel),
+                HasProceduralLaunch = launch != null,
+                // Resolved, not "a seed to resolve": the freeze already wrote the build's seed back
+                // into this request, so a client that builds from these fields builds this land.
+                ProceduralSeed = launch != null && launch.Seed.HasValue ? launch.Seed.Value : 0u,
+                ProceduralBiome = launch != null ? launch.Biome ?? string.Empty : string.Empty,
+                ProceduralSettings = launch != null
+                    ? PFE.ModAPI.ProceduralLaunchSettings.Encode(launch.Settings)
+                    : string.Empty,
             });
         }
     }

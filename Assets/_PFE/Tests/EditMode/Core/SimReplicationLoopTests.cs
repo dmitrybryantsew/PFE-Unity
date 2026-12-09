@@ -124,6 +124,17 @@ namespace PFE.Tests.EditMode.Core
             public SimSnapshot Snapshot;
             public SimTileJournal Journal => _journal;
             public SimSnapshot Current => Snapshot;
+
+            /// <summary>
+            /// Set false to model the window between <c>new SimReplicationHost(...)</c> and the first
+            /// post-attach projection: the producer has attached but has not built a frame yet, so
+            /// whatever sits in <see cref="Snapshot"/> is a frame that predates this consumer.
+            /// </summary>
+            public bool FrameReady = true;
+
+            public bool HasFrameForConsumer => FrameReady;
+
+            public void SetConsumerAttached(bool attached) { }
         }
 
         private sealed class Loop
@@ -455,6 +466,67 @@ namespace PFE.Tests.EditMode.Core
                 "The baseline ack must reach the host for the loop to be closed.");
         }
 
+        /// <summary>
+        /// A join that lands before the producer has a frame for this consumer.
+        ///
+        /// <para><b>The bug this pins.</b> <c>Tick()</c> refuses to publish a frame built before the
+        /// host attached, but <c>HandleJoin</c> called <c>SendBaseline(peer, _source.Current)</c>
+        /// unconditionally — so a peer that joined in that window adopted the boot frame as its
+        /// baseline and had <c>NeedsBaseline</c> cleared, meaning it never asked again. On a host
+        /// started mid-session that frame can be minutes old.</para>
+        ///
+        /// <para><b>Why the accept waits too.</b> Sending the accept now and the baseline later
+        /// would put one <c>WorldRevision</c> in the accept and a different one in the chunks
+        /// (<c>ResetPeerLifetime</c> bumps it on every call), and the client refuses chunks from a
+        /// lifetime it was never told about. The last assertion here is exactly that failure: the
+        /// client must assemble the baseline as <c>Ok</c>, which it can only do when the two agree.
+        /// </para>
+        /// </summary>
+        [Test]
+        public void Handshake_JoinBeforeTheProducerHasAFrameIsDeferredRatherThanAnsweredWithTheBootFrame()
+        {
+            var loop = new Loop(Source(Room(RoomA)));
+            loop.Source.FrameReady = false;
+
+            SimReplicationClient client = loop.AddClient(NonceA);
+            client.Join(InterestAB());
+            loop.DeliverToHost();
+
+            SimReplicationEnvelope[] deferred = loop.TakeToClient();
+            Assert.AreEqual(0, OfKind(deferred, SimReplicationMessageKind.JoinAccept).Length,
+                "An accept sent now would name a lifetime no baseline of this session carries.");
+            Assert.AreEqual(0, OfKind(deferred, SimReplicationMessageKind.BaselineChunk).Length,
+                "The boot frame must never reach a peer as its baseline.");
+            Assert.AreEqual(0, loop.Host.SentBaselineChunkCount,
+                "Not one baseline byte may be produced before the producer has a frame.");
+            Assert.AreEqual(1, loop.Host.JoinedPeerCount,
+                "The peer is still admitted: its interest is known and it holds a peer id.");
+            Assert.IsFalse(client.IsJoined, "Nothing has been accepted yet.");
+
+            // The producer finishes its first projection for this consumer.
+            loop.Source.FrameReady = true;
+            loop.Host.Tick();
+
+            SimReplicationEnvelope[] recorded = loop.TakeToClient();
+            SimReplicationEnvelope[] accepts = OfKind(recorded, SimReplicationMessageKind.JoinAccept);
+            Assert.AreEqual(1, accepts.Length,
+                "The deferred accept must go out on the first tick that has a frame.");
+
+            SimJoinAccept accept = SimReplicationPayloadSerializer.ReadJoinAccept(accepts[0].Payload);
+            Assert.AreEqual(accept.WorldRevision, loop.Host.PeerWorldRevision(1u),
+                "The accept must name the lifetime the host is about to send chunks in.");
+
+            loop.DeliverToClient(accepts);
+            Assert.IsTrue(client.IsJoined);
+            Assert.AreEqual(accept.WorldRevision, client.WorldRevision);
+
+            loop.DeliverToClient(OfKind(recorded, SimReplicationMessageKind.BaselineChunk));
+            Assert.AreEqual(1, client.AssembledBaselineCount);
+            Assert.AreEqual(SimBaselineAssemblyResult.Ok, client.LastAssemblyResult,
+                "The accept and the chunks must name one lifetime. A revision bump between them "
+                + "would make the client refuse its own baseline and the join would stall.");
+        }
+
         [Test]
         public void Handshake_IncompatibleDeclaredProtocolIsRefused()
         {
@@ -470,7 +542,6 @@ namespace PFE.Tests.EditMode.Core
             Assert.AreEqual(0, loop.Host.SentBaselineChunkCount,
                 "No baseline bytes may be produced for a peer that was never admitted.");
         }
-
         [Test]
         public void Handshake_DuplicateNonceIsNotASecondPeer()
         {
@@ -1145,9 +1216,10 @@ namespace PFE.Tests.EditMode.Core
                 declared++;
             }
 
-            Assert.AreEqual(16, declared,
-                "The v11 wire defines 16 kinds (JoinRequest..Heartbeat). A new member must be "
-                + "declared after Heartbeat so HighestKnownKind moves with it.");
+            Assert.AreEqual(17, declared,
+                "JoinRequest..PeerLoadout, no gaps. The literal went stale at 16 when PeerLoadout (17) "
+                + "was added, so it had stopped counting the top of the range; a new member must be "
+                + "declared after PeerLoadout so HighestKnownKind moves with it.");
 
             var above = (SimReplicationMessageKind)((byte)SimReplicationProtocolRules.HighestKnownKind + 1);
             Assert.IsFalse(SimReplicationProtocolRules.IsKnownKind(above),
@@ -1380,6 +1452,113 @@ namespace PFE.Tests.EditMode.Core
                 SimRoomDelta restored = SimRoomDelta.ReadFrom(reader);
                 Assert.AreEqual(delta, restored, "The bound must not change the accepted encoding.");
             }
+        }
+
+        // ── v15: the procedural launch rides the land transition ──────────────
+        //
+        // WHY THIS EXISTS. SimLandTransition carries the identity of a mod procedural land: without a
+        // seed, a biome and the host's build settings, a client received a land id and rolled its own
+        // dungeon — two machines in one world, disagreeing about what the world is. The fields are
+        // appended to a record whose reader is positional, so a swapped pair is not a compile error
+        // and not a crash: it is a plausible-looking world that is not the host's. This pins the
+        // order by value.
+
+        [Test]
+        public void V15LandTransition_ProceduralLaunchSurvivesTheWire()
+        {
+            var sent = new SimLandTransition
+            {
+                LandId = "random_rooms",
+                WorldSeed = 0x1122334455667788UL,
+                LandStage = 3,
+                LandVisited = true,
+                LandMbaseVisited = false,
+                HasEntryCoord = true,
+                EntryX = 2,
+                EntryY = 4,
+                EntryZ = 1,
+                RunDifficulty = 17,
+                HasProceduralLaunch = true,
+                ProceduralSeed = 424242u,
+                ProceduralBiome = "mane",
+                ProceduralSettings = "land_width=7&room_size_mode=fixed",
+            };
+
+            SimLandTransition read = ThroughLandTransitionBytes(sent);
+
+            Assert.AreEqual(sent, read, "SimLandTransition must round-trip field for field");
+            Assert.AreEqual(424242u, read.ProceduralSeed,
+                "A seed read one field early would land in the biome and read as an empty string");
+            Assert.AreEqual("mane", read.ProceduralBiome);
+            Assert.AreEqual("land_width=7&room_size_mode=fixed", read.ProceduralSettings);
+            Assert.IsTrue(read.HasProceduralLaunch);
+        }
+
+        [Test]
+        public void V15LandTransition_AuthoredLandCarriesNoProceduralLaunch()
+        {
+            // The common case: an authored land must survive as "not procedural", not as "procedural
+            // with a zero seed" — which would make every client try to freeze a request for it.
+            var sent = new SimLandTransition
+            {
+                LandId = "nio",
+                RunDifficulty = 1,
+                HasProceduralLaunch = false,
+                // The codec normalizes null to "" on the wire, so the sent side must already be ""
+                // for a field-for-field comparison to mean what it says.
+                ProceduralBiome = string.Empty,
+                ProceduralSettings = string.Empty,
+            };
+
+            SimLandTransition read = ThroughLandTransitionBytes(sent);
+
+            Assert.AreEqual(sent, read);
+            Assert.IsFalse(read.HasProceduralLaunch);
+            Assert.AreEqual(string.Empty, read.ProceduralBiome);
+            Assert.AreEqual(string.Empty, read.ProceduralSettings);
+        }
+
+        [Test]
+        public void V15LandTransition_RefusesAnOversizedSettingsSnapshot()
+        {
+            // Hand-written bytes, because the only writer is the codec under test: this is the one
+            // corruption a peer can actually send, and it must be refused before it becomes a
+            // dictionary built from an unbounded string.
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write("random_rooms");
+                writer.Write(0UL);
+                writer.Write(0);
+                writer.Write(false);
+                writer.Write(false);
+                writer.Write(false);
+                writer.Write(0);
+                writer.Write(0);
+                writer.Write(0);
+                writer.Write(5);
+                writer.Write(true);
+                writer.Write(1u);
+                writer.Write("plant");
+                writer.Write(new string('k', PFE.ModAPI.ProceduralLaunchSettings.MaxEncodedLength + 1));
+            }
+
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream);
+            Assert.Throws<InvalidDataException>(() => SimLandTransition.ReadFrom(reader),
+                "An unbounded settings string must be refused at the codec, not parsed by the receiver");
+        }
+
+        private static SimLandTransition ThroughLandTransitionBytes(in SimLandTransition sent)
+        {
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                sent.WriteTo(writer);
+            }
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream);
+            return SimLandTransition.ReadFrom(reader);
         }
     }
 }

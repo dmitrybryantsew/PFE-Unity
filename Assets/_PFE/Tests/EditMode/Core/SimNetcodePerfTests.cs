@@ -177,6 +177,12 @@ namespace PFE.Tests.EditMode.Core
             public SimSnapshot Snapshot;
             public SimTileJournal Journal => _journal;
             public SimSnapshot Current => Snapshot;
+
+            /// <summary>Always readable: the bench hands the source its snapshot before the host
+            /// exists, so there is no pre-attach frame and no projection work to skip.</summary>
+            public bool HasFrameForConsumer => true;
+
+            public void SetConsumerAttached(bool attached) { }
         }
 
         private sealed class Bench

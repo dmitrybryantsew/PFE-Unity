@@ -170,6 +170,16 @@ namespace PFE.Mods.RandomRooms.Unity
             new Dictionary<string, ProceduralLandLaunchRequest>(StringComparer.OrdinalIgnoreCase);
 
         private readonly IModSettings _settings;
+
+        /// <summary>
+        /// The settings the live land is built and grown from: <see cref="_settings"/> with the
+        /// launch request's frozen snapshot layered on top. Re-assigned per build in
+        /// <see cref="BuildInitialLand"/>, read by every geometry decision — the grid, the canvas,
+        /// the growth rule and the peaceful-arrival rule all go through it, so a client replaying the
+        /// host's request cannot drift from the host's build.
+        /// </summary>
+        private IModSettings _effective;
+
         private uint _currentSeed;
         private string _currentBiome = "plant";
         private double _currentLandDifficulty;
@@ -190,6 +200,7 @@ namespace PFE.Mods.RandomRooms.Unity
         public RandomRoomsLandProvider(IModSettings settings = null)
         {
             _settings = settings;
+            _effective = settings;
         }
 
         public uint CurrentSeed => _currentSeed;
@@ -256,27 +267,142 @@ namespace PFE.Mods.RandomRooms.Unity
             return _pendingRequests.TryGetValue(landId, out var request) ? request : null;
         }
 
+        /// <summary>
+        /// Freeze a launch request into something another machine can replay: a concrete seed, a
+        /// concrete biome, and a snapshot of every setting this land's geometry is derived from.
+        ///
+        /// <para><b>Why the seed is resolved here and not in the build.</b> The host announces the
+        /// request before it builds it (<c>MapBridge.PerformLandTransition</c> raises
+        /// <c>OnHostLandTransitionStarted</c> first), so "roll the seed during the build" would
+        /// announce one seed and build another. Freezing writes the number back into the request the
+        /// build will read, which is what makes the announcement true rather than merely early.</para>
+        /// </summary>
+        public ProceduralLandLaunchRequest FreezeLaunchRequest(ProceduralLandLaunchRequest request)
+        {
+            string landId = request != null && HandlesLand(request.LandId) ? request.LandId : LandId;
+            ProceduralLandDescriptor descriptor = GetDescriptor(landId);
+            if (descriptor != null) landId = descriptor.LandId;
+
+            request ??= new ProceduralLandLaunchRequest();
+            request.LandId = landId;
+            request.Seed = ResolveSeed(request, landId);
+
+            if (string.IsNullOrEmpty(request.Biome) || !RRScene.Valid(request.Biome.ToLowerInvariant()))
+            {
+                request.Biome = ResolveDefaultBiome(descriptor);
+            }
+
+            if (request.Settings == null || request.Settings.Count == 0)
+            {
+                // Snapshot the EFFECTIVE values (clamped, with the legacy canvas already folded in),
+                // not the raw strings: the receiver clamps again, and clamping a clamped number is
+                // the identity, while a raw "999" would land on a different edge than the host's.
+                request.Settings = SnapshotSettings(_settings);
+            }
+
+            return request;
+        }
+
+        /// <summary>The default biome a land of this id builds when none is chosen.</summary>
+        private static string ResolveDefaultBiome(ProceduralLandDescriptor descriptor)
+        {
+            if (descriptor != null && !string.IsNullOrEmpty(descriptor.DefaultBiome)) return descriptor.DefaultBiome;
+            if (descriptor?.Biomes != null && descriptor.Biomes.Length > 0) return descriptor.Biomes[0];
+            return "plant";
+        }
+
+        /// <summary>
+        /// The seed this request builds with. A request that names one is honoured verbatim; the
+        /// profile land falls back to its fixed measurement seed; everything else rolls.
+        /// </summary>
+        private static uint ResolveSeed(ProceduralLandLaunchRequest request, string landId)
+        {
+            uint seed = request != null && request.Seed.HasValue
+                ? request.Seed.Value
+                : (uint)new System.Random().Next(1, int.MaxValue);
+
+            // The profile land is a measurement subject: an unseeded run would build different
+            // contents each time and no two captures could be compared.
+            if (string.Equals(landId, ProfileLandId, StringComparison.OrdinalIgnoreCase) &&
+                (request == null || !request.Seed.HasValue))
+            {
+                seed = DefaultProfileSeed;
+            }
+
+            // xorshift32 degenerates at 0; the AS3 original mapped a zero seed to 1337.
+            return seed == 0 ? 1337u : seed;
+        }
+
+        /// <summary>
+        /// The biome this request builds with: the requested one when the generator knows it, else
+        /// the land's default. Extracted so a frozen request and a build can never disagree.
+        /// </summary>
+        private string ResolveBiome(ProceduralLandLaunchRequest request, string landId)
+        {
+            if (request != null && !string.IsNullOrEmpty(request.Biome) && RRScene.Valid(request.Biome.ToLowerInvariant()))
+            {
+                return request.Biome.ToLowerInvariant();
+            }
+            return ResolveDefaultBiome(GetDescriptor(landId));
+        }
+
+        /// <summary>The live settings with this request's frozen snapshot layered on top.</summary>
+        private IModSettings BuildEffectiveSettings(ProceduralLandLaunchRequest request)
+        {
+            Dictionary<string, string> layer = request != null ? request.Settings : null;
+            if (layer == null || layer.Count == 0) return _settings;
+            return new OverrideModSettings(_settings, layer);
+        }
+
+        /// <summary>
+        /// Every setting the build reads, at the value the build would actually use. A key missing
+        /// here is a key a client is free to disagree about — which is the bug this snapshot exists
+        /// to close, so the list is deliberately the full set rather than the ones that "matter".
+        /// </summary>
+        private Dictionary<string, string> SnapshotSettings(IModSettings source)
+        {
+            ResolveCanvasMax(source, out int maxWidth, out int maxHeight);
+
+            string mode = SettingString(source, SettingRoomSizeMode, RoomSizeModeRandom);
+            mode = string.Equals(mode, RoomSizeModeFixed, StringComparison.OrdinalIgnoreCase)
+                ? RoomSizeModeFixed
+                : RoomSizeModeRandom;
+
+            return new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [SettingLandWidth] = ClampSetting(source, SettingLandWidth, DefaultLandWidth,
+                    MinLandDimension, MaxLandDimension).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                [SettingLandHeight] = ClampSetting(source, SettingLandHeight, DefaultLandHeight,
+                    MinLandDimension, MaxLandDimension).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                [SettingEndlessGrowth] = SettingBool(source, SettingEndlessGrowth, true).ToString(),
+                [SettingPeacefulArrival] = SettingBool(source, SettingPeacefulArrival, false).ToString(),
+                [SettingRoomSizeMode] = mode,
+                // The canvas the seed will roll within, with any legacy "WxH" already folded in.
+                [SettingRoomWidth] = maxWidth.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                [SettingRoomHeight] = maxHeight.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                [SettingBlockWidth] = ClampSetting(source, SettingBlockWidth, DefaultBlockWidth,
+                    MinRoomWidth, MaxRoomWidth).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                [SettingBlockHeight] = ClampSetting(source, SettingBlockHeight, DefaultBlockHeight,
+                    MinRoomHeight, MaxRoomHeight).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                [SettingProfileWidth] = ClampSetting(source, SettingProfileWidth, DefaultProfileWidth,
+                    MinRoomWidth, MaxRoomWidth).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                [SettingProfileHeight] = ClampSetting(source, SettingProfileHeight, DefaultProfileHeight,
+                    MinRoomHeight, MaxRoomHeight).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            };
+        }
+
         public ProceduralLandBuildResult BuildInitialLand(ProceduralLandLaunchRequest request)
         {
             string landId = request != null && HandlesLand(request.LandId) ? request.LandId : LandId;
             ProceduralLandDescriptor descriptor = GetDescriptor(landId);
             if (descriptor != null) landId = descriptor.LandId;
 
-            _currentSeed = request != null && request.Seed.HasValue
-                ? request.Seed.Value
-                : (uint)new System.Random().Next(1, int.MaxValue);
-            // The profile land is a measurement subject: an unseeded run would build different
-            // contents each time and no two captures could be compared.
-            if (string.Equals(landId, ProfileLandId, StringComparison.OrdinalIgnoreCase) &&
-                (request == null || !request.Seed.HasValue))
-            {
-                _currentSeed = DefaultProfileSeed;
-            }
-            // xorshift32 degenerates at 0; the AS3 original mapped a zero seed to 1337.
-            if (_currentSeed == 0) _currentSeed = 1337u;
-            _currentBiome = request != null && !string.IsNullOrEmpty(request.Biome) && RRScene.Valid(request.Biome.ToLowerInvariant())
-                ? request.Biome.ToLowerInvariant()
-                : "plant";
+            // Layer the request's frozen settings over the live ones BEFORE anything reads a setting:
+            // the grid, the canvas, the growth rule and the arrival rule are all derived from them.
+            _effective = BuildEffectiveSettings(request);
+
+            _currentSeed = ResolveSeed(request, landId);
+            _currentBiome = ResolveBiome(request, landId);
             _currentLandDifficulty = request != null && request.LandDifficulty > 0f ? request.LandDifficulty : 0.0;
             _currentPlanner = new RRMapPlan(_currentSeed);
             _currentSerial = 0;
@@ -294,9 +420,9 @@ namespace PFE.Mods.RandomRooms.Unity
                 // One room, sized like a building. The block land exists precisely so the compound
                 // planner gets a canvas it can tile into suites, so the canvas is not rolled from the
                 // random range — it is a fixed setting, default 200x100.
-                _currentRoomWidth = ClampSetting(_settings, SettingBlockWidth, DefaultBlockWidth,
+                _currentRoomWidth = ClampSetting(_effective, SettingBlockWidth, DefaultBlockWidth,
                     MinRoomWidth, MaxRoomWidth);
-                _currentRoomHeight = ClampSetting(_settings, SettingBlockHeight, DefaultBlockHeight,
+                _currentRoomHeight = ClampSetting(_effective, SettingBlockHeight, DefaultBlockHeight,
                     MinRoomHeight, MaxRoomHeight);
 
                 // 48x25 would make the "block" indistinguishable from one authored room, and the
@@ -317,9 +443,9 @@ namespace PFE.Mods.RandomRooms.Unity
                 // One room, one canvas, chosen for measurement rather than play. Defaults to the
                 // canvas that is actually slow (200x100: ~1.5 s to generate, ~100 units and ~560
                 // objects in one room), so "is it still slow?" has a stable answer.
-                _currentRoomWidth = ClampSetting(_settings, SettingProfileWidth, DefaultProfileWidth,
+                _currentRoomWidth = ClampSetting(_effective, SettingProfileWidth, DefaultProfileWidth,
                     MinRoomWidth, MaxRoomWidth);
-                _currentRoomHeight = ClampSetting(_settings, SettingProfileHeight, DefaultProfileHeight,
+                _currentRoomHeight = ClampSetting(_effective, SettingProfileHeight, DefaultProfileHeight,
                     MinRoomHeight, MaxRoomHeight);
 
                 LogHeavyCanvas(1, _currentRoomWidth, _currentRoomHeight);
@@ -327,10 +453,10 @@ namespace PFE.Mods.RandomRooms.Unity
             else if (string.Equals(landId, LandId, StringComparison.OrdinalIgnoreCase))
             {
                 int width = Mathf.Clamp(
-                    _settings != null ? _settings.GetInt(SettingLandWidth, DefaultLandWidth) : DefaultLandWidth,
+                    _effective != null ? _effective.GetInt(SettingLandWidth, DefaultLandWidth) : DefaultLandWidth,
                     MinLandDimension, MaxLandDimension);
                 int height = Mathf.Clamp(
-                    _settings != null ? _settings.GetInt(SettingLandHeight, DefaultLandHeight) : DefaultLandHeight,
+                    _effective != null ? _effective.GetInt(SettingLandHeight, DefaultLandHeight) : DefaultLandHeight,
                     MinLandDimension, MaxLandDimension);
                 maxBounds = new Vector3Int(minBounds.x + width, minBounds.y + height, 1);
 
@@ -418,7 +544,7 @@ namespace PFE.Mods.RandomRooms.Unity
             bool arrivalIsSafe = ArrivalRoomIsSafe(landId, minBounds, maxBounds);
             bool isShowroom = string.Equals(landId, ShowroomLandId, StringComparison.OrdinalIgnoreCase);
             bool canGrow = string.Equals(landId, LandId, StringComparison.OrdinalIgnoreCase) &&
-                           (_settings == null || _settings.GetBool(SettingEndlessGrowth, true));
+                           SettingBool(_effective, SettingEndlessGrowth, true);
             int width = maxBounds.x - minBounds.x;
             int height = maxBounds.y - minBounds.y;
 
@@ -514,7 +640,7 @@ namespace PFE.Mods.RandomRooms.Unity
             if (string.Equals(landId, ProfileLandId, StringComparison.OrdinalIgnoreCase)) return false;
 
             // Default OFF = the oracle's behaviour (no entry-room branch). See SettingPeacefulArrival.
-            return _settings != null && _settings.GetBool(SettingPeacefulArrival, false);
+            return SettingBool(_effective, SettingPeacefulArrival, false);
         }
 
         public ProceduralLandExpansionResult TryExpandLand(
@@ -534,7 +660,7 @@ namespace PFE.Mods.RandomRooms.Unity
                 };
             }
 
-            if (_settings != null && !_settings.GetBool(SettingEndlessGrowth, true))
+            if (!SettingBool(_effective, SettingEndlessGrowth, true))
             {
                 return new ProceduralLandExpansionResult
                 {
@@ -630,16 +756,9 @@ namespace PFE.Mods.RandomRooms.Unity
         /// </summary>
         private void ResolveRoomSize(out int width, out int height)
         {
-            int maxWidth = ClampSetting(_settings, SettingRoomWidth, DefaultRoomWidth, MinRoomWidth, MaxRoomWidth);
-            int maxHeight = ClampSetting(_settings, SettingRoomHeight, DefaultRoomHeight, MinRoomHeight, MaxRoomHeight);
+            ResolveCanvasMax(_effective, out int maxWidth, out int maxHeight);
 
-            // A config written before the two numeric keys existed carries one "WxH" value.
-            if (_settings != null && !HasSetting(SettingRoomWidth) && !HasSetting(SettingRoomHeight))
-            {
-                ParseLegacyCanvas(_settings.GetString(SettingRoomSizeLegacy, null), ref maxWidth, ref maxHeight);
-            }
-
-            string mode = _settings != null ? _settings.GetString(SettingRoomSizeMode, RoomSizeModeRandom) : RoomSizeModeRandom;
+            string mode = SettingString(_effective, SettingRoomSizeMode, RoomSizeModeRandom);
             if (string.Equals(mode, RoomSizeModeFixed, StringComparison.OrdinalIgnoreCase))
             {
                 width = maxWidth;
@@ -651,6 +770,22 @@ namespace PFE.Mods.RandomRooms.Unity
             height = RollDimension(maxHeight, MinRoomHeight, 43);
         }
 
+        /// <summary>
+        /// The upper bound of the canvas roll, with the pre-numeric "WxH" key folded in. Shared by
+        /// the build and by <see cref="SnapshotSettings"/> so the number sent is the number rolled.
+        /// </summary>
+        private void ResolveCanvasMax(IModSettings source, out int maxWidth, out int maxHeight)
+        {
+            maxWidth = ClampSetting(source, SettingRoomWidth, DefaultRoomWidth, MinRoomWidth, MaxRoomWidth);
+            maxHeight = ClampSetting(source, SettingRoomHeight, DefaultRoomHeight, MinRoomHeight, MaxRoomHeight);
+
+            // A config written before the two numeric keys existed carries one "WxH" value.
+            if (source != null && !HasSetting(source, SettingRoomWidth) && !HasSetting(source, SettingRoomHeight))
+            {
+                ParseLegacyCanvas(source.GetString(SettingRoomSizeLegacy, null), ref maxWidth, ref maxHeight);
+            }
+        }
+
         /// <summary>Roll one canvas dimension in [floor..max] from the land seed.</summary>
         private int RollDimension(int max, int floor, int salt)
         {
@@ -659,7 +794,7 @@ namespace PFE.Mods.RandomRooms.Unity
             return floor + (int)(_currentPlanner.Value(0, 0, salt) % span);
         }
 
-        private int ClampSetting(IModSettings settings, string key, int fallback, int min, int max)
+        private static int ClampSetting(IModSettings settings, string key, int fallback, int min, int max)
         {
             int value = settings != null ? settings.GetInt(key, fallback) : fallback;
             if (value < min) value = min;
@@ -667,10 +802,20 @@ namespace PFE.Mods.RandomRooms.Unity
             return value;
         }
 
-        /// <summary>True when the stored config actually carries a value for this key.</summary>
-        private bool HasSetting(string key)
+        private static bool SettingBool(IModSettings settings, string key, bool fallback)
         {
-            string raw = _settings != null ? _settings.GetString(key, null) : null;
+            return settings != null ? settings.GetBool(key, fallback) : fallback;
+        }
+
+        private static string SettingString(IModSettings settings, string key, string fallback)
+        {
+            return settings != null ? settings.GetString(key, fallback) : fallback;
+        }
+
+        /// <summary>True when the stored config actually carries a value for this key.</summary>
+        private static bool HasSetting(IModSettings settings, string key)
+        {
+            string raw = settings != null ? settings.GetString(key, null) : null;
             return !string.IsNullOrEmpty(raw);
         }
 

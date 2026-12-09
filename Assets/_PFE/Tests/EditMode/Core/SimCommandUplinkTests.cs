@@ -51,6 +51,13 @@ namespace PFE.Tests.EditMode.Core
                 Rooms = Array.Empty<SimRoomDelta>(),
                 TileMutations = Array.Empty<SimTileMutation>(),
             };
+
+            /// <summary>The uplink fixture only cares about command batches, but the host asks this
+            /// before it publishes anything: a source that says no would make every assertion below
+            /// vacuous.</summary>
+            public bool HasFrameForConsumer => true;
+
+            public void SetConsumerAttached(bool attached) { }
         }
 
         private sealed class RecordingSink : ISimCommandSink
@@ -1038,16 +1045,18 @@ namespace PFE.Tests.EditMode.Core
         // ── Protocol v5 / v6 / v7 / v8 / v9 ─────────────────────────────────────
 
         [Test]
-        public void ProtocolV14_CommandKindAndVersionArePinnedByLiterals()
+        public void ProtocolV15_CommandKindAndVersionArePinnedByLiterals()
         {
-            Assert.AreEqual(14u, SimSnapshotSerializer.CurrentProtocolVersion,
+            Assert.AreEqual(15u, SimSnapshotSerializer.CurrentProtocolVersion,
                 "The literal, not the symbol: a symbol compared against itself cannot see a rollback. " +
                 "v12 added the PeerLoadout kind (17) so the host can simulate a peer's body with the " +
                 "peer's own stats, perks and gear instead of a default UnitStats. v13 added " +
                 "SimLandTransition.RunDifficulty so a client builds the host's land difficulty rather " +
                 "than one derived from its own level. v14 added SimPeerLoadout.DisplayName and " +
                 ".Appearance so a remote body is drawn as the peer's character instead of as a copy " +
-                "of the local rig.");
+                "of the local rig. v15 added the procedural launch to SimLandTransition (seed, biome, " +
+                "frozen settings) so a mod land is the same land on both machines instead of two " +
+                "dungeons rolled from two clocks.");
             Assert.AreEqual(SimSnapshotSerializer.CurrentProtocolVersion,
                 SimReplicationProtocolRules.CurrentProtocolVersion,
                 "The handshake must share the codec version, not maintain a second number.");

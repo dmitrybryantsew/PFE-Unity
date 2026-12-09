@@ -127,6 +127,20 @@ namespace PFE.Tests.Editor.Mods
         public ProceduralLandLaunchRequest GetPendingLaunchRequest(string landId) =>
             landId != null && _pending.TryGetValue(landId, out var request) ? request : null;
 
+        /// <summary>
+        /// The fixture has no geometry to derive, so freezing only has to make the request
+        /// replayable: a concrete land id and a concrete seed. Mirrors what a real provider owes the
+        /// wire — a request another machine can build from without guessing.
+        /// </summary>
+        public ProceduralLandLaunchRequest FreezeLaunchRequest(ProceduralLandLaunchRequest request)
+        {
+            request ??= new ProceduralLandLaunchRequest();
+            request.LandId = FakeCodeModPlugin.LandId;
+            if (!request.Seed.HasValue) request.Seed = 4242u;
+            if (string.IsNullOrEmpty(request.Biome)) request.Biome = Descriptors[0].DefaultBiome;
+            return request;
+        }
+
         public ProceduralLandBuildResult BuildInitialLand(ProceduralLandLaunchRequest request)
         {
             return new ProceduralLandBuildResult

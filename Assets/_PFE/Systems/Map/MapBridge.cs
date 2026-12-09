@@ -1163,6 +1163,72 @@ public class MapBridge : MonoBehaviour
     private bool _transitionInFlight;
 
     /// <summary>
+    /// The launch parameters the host froze for the land currently being entered, or null when the
+    /// land is authored or no provider handles it.
+    ///
+    /// <para><b>Why this is a field and not a parameter.</b> <see cref="OnHostLandTransitionStarted"/>
+    /// is a static hook whose signature is shared with the replication layer; threading a mod type
+    /// through it would put <c>PFE.ModAPI</c> into a callback that authored lands also use. The hook
+    /// is raised synchronously from <see cref="PerformLandTransition"/>, immediately after the freeze,
+    /// so a reader can always ask for "what the build will use" without a second lookup.</para>
+    /// </summary>
+    private PFE.ModAPI.ProceduralLandLaunchRequest _frozenProceduralLaunch;
+
+    /// <summary>
+    /// Resolve every choice the build would otherwise make for itself — seed, biome, build settings —
+    /// and store the result on the provider so the build and the announcement cannot disagree.
+    ///
+    /// <para><b>Why before the announcement.</b> The announcement is the only chance the host has to
+    /// tell a client what it is about to build, and it fires before the build. Rolling the seed during
+    /// <c>BuildInitialLand</c> therefore announced nothing: the client fell back to its own clock-seeded
+    /// RNG and built a different dungeon in the same land. Freezing writes the resolved values back
+    /// into the request the build reads, so "the number sent is the number built" — the same rule
+    /// <see cref="PFE.Sim.Replication.SimLandTransition.RunDifficulty"/> already follows.</para>
+    /// </summary>
+    private PFE.ModAPI.ProceduralLandLaunchRequest FreezeProceduralLaunchRequest(string targetLand)
+    {
+        if (_proceduralRegistry == null || string.IsNullOrEmpty(targetLand)) return null;
+
+        PFE.ModAPI.IProceduralLandProvider provider = _proceduralRegistry.GetProviderForLand(targetLand);
+        if (provider == null) return null;
+
+        PFE.ModAPI.ProceduralLandLaunchRequest request =
+            provider.FreezeLaunchRequest(provider.GetPendingLaunchRequest(targetLand));
+        if (request == null) return null;
+
+        provider.SetPendingLaunchRequest(request);
+        return request;
+    }
+
+    /// <summary>
+    /// The frozen launch request for <paramref name="landId"/>, for the host's replication layer to
+    /// put on the wire. Null for an authored land, which is the common case.
+    /// </summary>
+    public PFE.ModAPI.ProceduralLandLaunchRequest GetFrozenProceduralLaunchRequest(string landId)
+    {
+        if (_frozenProceduralLaunch == null || string.IsNullOrEmpty(landId)) return null;
+        return string.Equals(_frozenProceduralLaunch.LandId, landId, StringComparison.OrdinalIgnoreCase)
+            ? _frozenProceduralLaunch
+            : null;
+    }
+
+    /// <summary>
+    /// Client: stage the host's frozen launch request on the local provider so the transition that
+    /// follows builds the host's land rather than a fresh one of its own.
+    ///
+    /// <para>Called before the transition coroutine starts. The provider keeps the request keyed by
+    /// land id, so a later re-entry into the same land replays the same world instead of re-rolling
+    /// it — which is also what the host does, and therefore what keeps the two in step.</para>
+    /// </summary>
+    public void ApplyRemoteProceduralLaunchRequest(PFE.ModAPI.ProceduralLandLaunchRequest request)
+    {
+        if (request == null || string.IsNullOrEmpty(request.LandId) || _proceduralRegistry == null) return;
+
+        PFE.ModAPI.IProceduralLandProvider provider = _proceduralRegistry.GetProviderForLand(request.LandId);
+        provider?.SetPendingLaunchRequest(request);
+    }
+
+    /// <summary>
     /// Entry point for every land change. Refuses to start a second transition while one is running.
     /// </summary>
     /// <remarks>
@@ -1201,7 +1267,15 @@ public class MapBridge : MonoBehaviour
 
         if (IsClientMultiplayer == null || !IsClientMultiplayer())
         {
+            // Freeze BEFORE announcing: the announcement is what a client builds from, so it must
+            // carry the values the host's own build is about to read.
+            _frozenProceduralLaunch = FreezeProceduralLaunchRequest(targetLand);
             OnHostLandTransitionStarted?.Invoke(targetLand, targetPosition);
+        }
+        else
+        {
+            // A client never freezes: its request came from the host.
+            _frozenProceduralLaunch = null;
         }
 
         // A nested coroutine that ends with `yield break` simply completes, so the flag is cleared on
@@ -1353,7 +1427,11 @@ public class MapBridge : MonoBehaviour
             {
                 LandRuntimeState modLandState = campaign?.LandStates.Get(targetLand);
                 bool firstRoomSeen = (campaign != null && campaign.GetTrigger("firstroom").IsGreaterThanZero()) || playerLevel > 1;
-                int runDifficulty = DifficultyRules.RunDifficulty(
+                // On a client this is the host's number, not ours — the same rule the authored branch
+                // applies through BuildEntryPlan. Without it a mod land was the one place a client's own
+                // level decided enemy levels and loot caps, so a level-1 client built every room of the
+                // host's level-15 dungeon as a level-1 room.
+                int runDifficulty = hostRunDifficulty ?? DifficultyRules.RunDifficulty(
                     firstRoomSeen: firstRoomSeen,
                     playerLevel: playerLevel);
 

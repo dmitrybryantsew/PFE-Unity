@@ -60,6 +60,82 @@ namespace PFE.ModAPI
     }
 
     /// <summary>
+    /// A settings view with a frozen layer on top of the live one: any key the layer carries wins,
+    /// every other key reads through to <see cref="Base"/>.
+    ///
+    /// <para><b>Why a view and not a copy.</b> A procedural land's geometry is derived from settings
+    /// (grid size, room canvas, growth). The host decides them; a client must reproduce them or the
+    /// two machines build different worlds from the same seed. Copying the values into the mod's own
+    /// storage would make them look like the player's choice and leak into the next land; a view is
+    /// scoped to the one launch request that carried it and disappears with it.</para>
+    ///
+    /// <para>A key present in the layer but unparseable reads as the caller's fallback, never as the
+    /// live value — the frozen layer is authoritative even when it is wrong.</para>
+    /// </summary>
+    public sealed class OverrideModSettings : IModSettings
+    {
+        private readonly IModSettings _base;
+        private readonly IReadOnlyDictionary<string, string> _layer;
+
+        public OverrideModSettings(IModSettings baseSettings, IReadOnlyDictionary<string, string> layer)
+        {
+            _base = baseSettings;
+            _layer = layer;
+        }
+
+        /// <summary>The live settings underneath the frozen layer. May be null (a mod with none).</summary>
+        public IModSettings Base => _base;
+
+        /// <summary>True when the frozen layer carries <paramref name="key"/>.</summary>
+        public bool Has(string key) => key != null && _layer != null && _layer.ContainsKey(key);
+
+        public int GetInt(string key, int fallback = 0)
+        {
+            if (TryGet(key, out string raw))
+            {
+                return int.TryParse(raw, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out int value)
+                    ? value
+                    : fallback;
+            }
+            return _base != null ? _base.GetInt(key, fallback) : fallback;
+        }
+
+        public float GetFloat(string key, float fallback = 0f)
+        {
+            if (TryGet(key, out string raw))
+            {
+                return float.TryParse(raw, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out float value)
+                    ? value
+                    : fallback;
+            }
+            return _base != null ? _base.GetFloat(key, fallback) : fallback;
+        }
+
+        public bool GetBool(string key, bool fallback = false)
+        {
+            if (TryGet(key, out string raw))
+            {
+                return bool.TryParse(raw, out bool value) ? value : fallback;
+            }
+            return _base != null ? _base.GetBool(key, fallback) : fallback;
+        }
+
+        public string GetString(string key, string fallback = "")
+        {
+            if (TryGet(key, out string raw)) return raw;
+            return _base != null ? _base.GetString(key, fallback) : fallback;
+        }
+
+        private bool TryGet(string key, out string raw)
+        {
+            raw = null;
+            return key != null && _layer != null && _layer.TryGetValue(key, out raw);
+        }
+    }
+
+    /// <summary>
     /// Optional plugin capability: the mod exposes a settings schema which the host renders
     /// in the Main Menu Mods tab (a "Settings" button appears on the mod's row).
     /// Implement on the same class as <see cref="IModPlugin"/>.

@@ -56,11 +56,14 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
-        public void ProtocolV11_VersionAndCommandKindsAreDeclaredInShippingSource()
+        public void ProtocolV15_VersionAndCommandKindsAreDeclaredInShippingSource()
         {
-            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 11;",
-                "The handshake shares this constant. A rollback to 10 admits a peer whose header "
-                + "would be misaligned by AckedCommandTick.");
+            // Pinned to the current number, not to 11: the v11 form of this assertion outlived three
+            // bumps and could never fail, which is the exact failure mode a stripped-source lint is
+            // supposed to prevent. A bump must update this line in the same commit.
+            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 15;",
+                "The handshake shares this constant. A rollback to 14 admits a peer whose " +
+                "SimLandTransition would be read without the procedural launch fields.");
             AssertContains(Read(EnvelopePath), "PlayerCommandBatch = 8",
                 "The first intent-carrying kind must keep a stable wire value.");
             AssertContains(Read(EnvelopePath), "PeerRoomTransition = 9",

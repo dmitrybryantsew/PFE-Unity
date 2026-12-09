@@ -73,9 +73,19 @@ namespace PFE.Mods.RandomRooms.Unity
 
         private readonly IModSettings _settings;
 
+        /// <summary>
+        /// The settings the live district was built from: <see cref="_settings"/> with the launch
+        /// request's frozen snapshot layered on top. Re-assigned per build in
+        /// <see cref="BuildInitialLand"/> — canvas, district size, band depth and the vertical
+        /// counts all read through it, so a client replaying the host's request builds the host's
+        /// district instead of its own.
+        /// </summary>
+        private IModSettings _effective;
+
         public RR3DLandProvider(IModSettings settings = null)
         {
             _settings = settings;
+            _effective = settings;
         }
 
         public uint CurrentSeed { get; private set; }
@@ -122,20 +132,84 @@ namespace PFE.Mods.RandomRooms.Unity
             return _pending.TryGetValue(landId, out var request) ? request : null;
         }
 
-        public ProceduralLandBuildResult BuildInitialLand(ProceduralLandLaunchRequest request)
+        /// <summary>
+        /// Freeze a launch request into something another machine can replay: a concrete seed, a
+        /// concrete biome, and a snapshot of every setting this district's geometry is derived from.
+        /// See <see cref="IProceduralLandProvider.FreezeLaunchRequest"/> for why the host resolves the
+        /// seed before it announces the land rather than during the build.
+        /// </summary>
+        public ProceduralLandLaunchRequest FreezeLaunchRequest(ProceduralLandLaunchRequest request)
         {
-            CurrentSeed = request != null && request.Seed.HasValue
+            request ??= new ProceduralLandLaunchRequest();
+            request.LandId = LandId;
+            request.Seed = ResolveSeed(request);
+            // ResolveBiome normalizes to a known id and falls back to "mane", so this both validates
+            // and fills: a frozen request never carries a biome the generator cannot build.
+            request.Biome = ResolveBiome(request);
+
+            if (request.Settings == null || request.Settings.Count == 0)
+            {
+                request.Settings = SnapshotSettings(_settings);
+            }
+
+            return request;
+        }
+
+        /// <summary>
+        /// The seed this request builds with. A named seed is honoured verbatim; the 0 case is mapped
+        /// because xorshift32 degenerates at zero.
+        /// </summary>
+        private static uint ResolveSeed(ProceduralLandLaunchRequest request)
+        {
+            uint seed = request != null && request.Seed.HasValue
                 ? request.Seed.Value
                 : (uint)new System.Random().Next(1, int.MaxValue);
-            // xorshift32 degenerates at 0; the AS3 original mapped a zero seed to 1337.
-            if (CurrentSeed == 0) CurrentSeed = 1337u;
+            return seed == 0 ? 1337u : seed;
+        }
 
+        /// <summary>The live settings with this request's frozen snapshot layered on top.</summary>
+        private IModSettings BuildEffectiveSettings(ProceduralLandLaunchRequest request)
+        {
+            Dictionary<string, string> layer = request != null ? request.Settings : null;
+            if (layer == null || layer.Count == 0) return _settings;
+            return new OverrideModSettings(_settings, layer);
+        }
+
+        /// <summary>
+        /// Every setting the build reads, at the value the build would actually use — the same helpers
+        /// the build calls, so the snapshot cannot drift from the district it describes.
+        /// </summary>
+        private static Dictionary<string, string> SnapshotSettings(IModSettings source)
+        {
+            string archetype = ResolveArchetype(source);
+            var invariant = System.Globalization.CultureInfo.InvariantCulture;
+
+            return new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [SettingCanvas] = ResolveCanvas(source),
+                [SettingDistrictWidth] = ClampSide(source, SettingDistrictWidth, DefaultDistrictWidth).ToString(invariant),
+                [SettingDistrictHeight] = ClampSide(source, SettingDistrictHeight, DefaultDistrictHeight).ToString(invariant),
+                // Raw, not resolved: "0 = let the seed roll it" is an instruction, and rolling the
+                // depth here would make the client build a fixed district the host never built.
+                [SettingDepth] = (source != null ? source.GetInt(SettingDepth, 0) : 0).ToString(invariant),
+                [SettingAbove] = (source != null ? source.GetInt(SettingAbove, -1) : -1).ToString(invariant),
+                [SettingBelow] = (source != null ? source.GetInt(SettingBelow, -1) : -1).ToString(invariant),
+                [SettingArchetype] = string.IsNullOrEmpty(archetype) ? "auto" : archetype,
+            };
+        }
+
+        public ProceduralLandBuildResult BuildInitialLand(ProceduralLandLaunchRequest request)
+        {
+            // Layer the request's frozen settings over the live ones before anything reads a setting.
+            _effective = BuildEffectiveSettings(request);
+
+            CurrentSeed = ResolveSeed(request);
             CurrentBiome = ResolveBiome(request);
-            CurrentCanvas = ResolveCanvas();
+            CurrentCanvas = ResolveCanvas(_effective);
 
-            CurrentDistrictWidth = ClampSide(SettingDistrictWidth, DefaultDistrictWidth);
-            CurrentDistrictHeight = ClampSide(SettingDistrictHeight, DefaultDistrictHeight);
-            CurrentDepth = ResolveDepth();
+            CurrentDistrictWidth = ClampSide(_effective, SettingDistrictWidth, DefaultDistrictWidth);
+            CurrentDistrictHeight = ClampSide(_effective, SettingDistrictHeight, DefaultDistrictHeight);
+            CurrentDepth = ResolveDepth(_effective);
 
             var result = new ProceduralLandBuildResult
             {
@@ -169,9 +243,9 @@ namespace PFE.Mods.RandomRooms.Unity
                         Seed = cellSeed,
                         Depth = CurrentDepth,
                         Boundary = boundary,
-                        Above = ResolveCount(SettingAbove),
-                        Below = ResolveCount(SettingBelow),
-                        Archetype = ResolveArchetype()
+                        Above = ResolveCount(_effective, SettingAbove),
+                        Below = ResolveCount(_effective, SettingBelow),
+                        Archetype = ResolveArchetype(_effective)
                     });
 
                     CurrentPerimeterSlots += world.PerimeterSlots;
@@ -410,17 +484,17 @@ namespace PFE.Mods.RandomRooms.Unity
             return "hall";
         }
 
-        private string ResolveCanvas()
+        private static string ResolveCanvas(IModSettings source)
         {
-            string raw = _settings != null ? _settings.GetString(SettingCanvas, RR3DCatalog.DefaultSize) : null;
+            string raw = source != null ? source.GetString(SettingCanvas, RR3DCatalog.DefaultSize) : null;
             return !string.IsNullOrEmpty(raw) && RR3DCatalog.Sizes.ContainsKey(raw)
                 ? raw
                 : RR3DCatalog.DefaultSize;
         }
 
-        private int ClampSide(string key, int fallback)
+        private static int ClampSide(IModSettings source, string key, int fallback)
         {
-            int value = _settings != null ? _settings.GetInt(key, fallback) : fallback;
+            int value = source != null ? source.GetInt(key, fallback) : fallback;
             return Mathf.Clamp(value, 1, MaxDistrictSide);
         }
 
@@ -431,10 +505,10 @@ namespace PFE.Mods.RandomRooms.Unity
         /// underground stack" — so a setting that is absent (or negative) has to become <c>null</c>, not 0,
         /// or every land would silently lose its surface.</para>
         /// </summary>
-        private int? ResolveCount(string key)
+        private static int? ResolveCount(IModSettings source, string key)
         {
-            if (_settings == null) return null;
-            int value = _settings.GetInt(key, -1);
+            if (source == null) return null;
+            int value = source.GetInt(key, -1);
             return value >= 0 ? value : (int?)null;
         }
 
@@ -443,9 +517,9 @@ namespace PFE.Mods.RandomRooms.Unity
         /// biome's own list by <see cref="RR3DGenerate.Run"/>, which ignores an unknown name rather than
         /// failing — so passing a stale id here costs a flavour, not a build.
         /// </summary>
-        private string ResolveArchetype()
+        private static string ResolveArchetype(IModSettings source)
         {
-            string raw = _settings != null ? _settings.GetString(SettingArchetype, string.Empty) : string.Empty;
+            string raw = source != null ? source.GetString(SettingArchetype, string.Empty) : string.Empty;
             if (string.IsNullOrWhiteSpace(raw)) return null;
             raw = raw.Trim().ToLowerInvariant();
             return raw == "auto" ? null : raw;
@@ -472,9 +546,9 @@ namespace PFE.Mods.RandomRooms.Unity
         /// depth a property of the district rather than of whichever cell happened to be built first, and
         /// leaves <c>Run</c>'s own draw untouched for the lab's benefit.</para>
         /// </summary>
-        private int ResolveDepth()
+        private int ResolveDepth(IModSettings source)
         {
-            int forced = _settings != null ? _settings.GetInt(SettingDepth, 0) : 0;
+            int forced = source != null ? source.GetInt(SettingDepth, 0) : 0;
             if (forced >= 1 && forced <= 5) return forced;
 
             var rng = new RR3DRng(CurrentSeed ^ RR3DRng.Hash("district:depth:" + CurrentBiome + ":" + CurrentCanvas));

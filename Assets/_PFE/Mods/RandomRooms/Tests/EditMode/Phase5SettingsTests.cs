@@ -43,7 +43,9 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
             IReadOnlyList<ModSettingDescriptor> schema = plugin.GetSettingsSchema();
 
             Assert.That(schema, Is.Not.Null);
-            Assert.That(schema.Count, Is.EqualTo(11));
+            // 11 RandomRooms keys, then the 7 RR3D ones appended by the second provider. The count
+            // was left at 11 when the district provider landed, so it had stopped measuring anything.
+            Assert.That(schema.Count, Is.EqualTo(18));
             Assert.That(schema[0].Key, Is.EqualTo(RandomRoomsLandProvider.SettingLandWidth));
             Assert.That(schema[0].Type, Is.EqualTo(ModSettingType.Int));
             Assert.That(schema[0].MinValue, Is.EqualTo(RandomRoomsLandProvider.MinLandDimension));
@@ -508,6 +510,156 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
                 Assert.That(bp.Width, Is.EqualTo(RRSynth.GRID_W), bp.RoomId);
                 Assert.That(bp.Height, Is.EqualTo(RRSynth.GRID_H), bp.RoomId);
             }
+        }
+
+        // ── Frozen launch: host and client must build the same land ──────────────────────────────
+        //
+        // WHY THESE EXIST. A procedural land is a pure function of (seed, biome, settings), and only
+        // the land id used to travel on the wire. The host rolled a seed inside BuildInitialLand when
+        // the F2 request did not name one; the client's request never named one either, so each
+        // machine generated a dungeon from its own clock-seeded RNG. Two players arrived in "Random
+        // Rooms" and in two unrelated buildings. The fix freezes the request on the host and replays
+        // it on the client; these tests pin the freeze and the replay.
+
+        [Test]
+        public void FreezeLaunchRequest_FillsSeedBiomeAndSettings()
+        {
+            var provider = new RandomRoomsLandProvider(FixedCanvas());
+            ProceduralLandLaunchRequest frozen = provider.FreezeLaunchRequest(
+                new ProceduralLandLaunchRequest { LandId = "random_rooms" });
+
+            Assert.That(frozen.Seed, Is.Not.Null, "A frozen request must name a concrete seed");
+            Assert.That(frozen.Seed.Value, Is.Not.Zero);
+            Assert.That(frozen.Biome, Is.EqualTo("plant"), "The land's default biome, made concrete");
+            Assert.That(frozen.Settings, Is.Not.Null);
+            Assert.That(frozen.Settings[RandomRoomsLandProvider.SettingLandWidth], Is.EqualTo("2"));
+            Assert.That(frozen.Settings[RandomRoomsLandProvider.SettingRoomWidth], Is.EqualTo("64"));
+            Assert.That(frozen.Settings[RandomRoomsLandProvider.SettingRoomSizeMode],
+                Is.EqualTo(RandomRoomsLandProvider.RoomSizeModeFixed));
+        }
+
+        [Test]
+        public void FreezeLaunchRequest_IsIdempotent()
+        {
+            var provider = new RandomRoomsLandProvider(FixedCanvas());
+            ProceduralLandLaunchRequest once = provider.FreezeLaunchRequest(
+                new ProceduralLandLaunchRequest { LandId = "random_rooms", Seed = 777u });
+            ProceduralLandLaunchRequest twice = provider.FreezeLaunchRequest(once);
+
+            Assert.That(twice.Seed, Is.EqualTo(777u), "A named seed must survive a second freeze");
+            Assert.That(twice.Settings[RandomRoomsLandProvider.SettingLandWidth], Is.EqualTo("2"));
+        }
+
+        [Test]
+        public void FrozenRequest_OverridesTheReceiversOwnSettings()
+        {
+            // Host: 2x2 land, fixed 64x32. Client: 5x5 land, fixed 80x40 — a different Mods tab, which
+            // used to mean a different world.
+            var hostSettings = FixedCanvas();
+            var clientSettings = new StubSettings
+            {
+                Values =
+                {
+                    [RandomRoomsLandProvider.SettingLandWidth] = "5",
+                    [RandomRoomsLandProvider.SettingLandHeight] = "5",
+                    [RandomRoomsLandProvider.SettingRoomSizeMode] = RandomRoomsLandProvider.RoomSizeModeFixed,
+                    [RandomRoomsLandProvider.SettingRoomWidth] = "80",
+                    [RandomRoomsLandProvider.SettingRoomHeight] = "40"
+                }
+            };
+
+            ProceduralLandLaunchRequest frozen = new RandomRoomsLandProvider(hostSettings)
+                .FreezeLaunchRequest(new ProceduralLandLaunchRequest { LandId = "random_rooms" });
+
+            var client = new RandomRoomsLandProvider(clientSettings);
+            ProceduralLandBuildResult result = client.BuildInitialLand(frozen);
+
+            Assert.That(result.BoundsMax, Is.EqualTo(new Vector3Int(2, 2, 1)),
+                "The host's grid must win over the client's land-width setting");
+            Assert.That(client.CurrentRoomWidth, Is.EqualTo(64),
+                "The host's canvas must win over the client's room-width setting");
+            Assert.That(client.CurrentRoomHeight, Is.EqualTo(32));
+        }
+
+        [Test]
+        public void SameFrozenRequest_BuildsByteIdenticalRoomsOnBothMachines()
+        {
+            var hostSettings = FixedCanvas();
+            var clientSettings = new StubSettings
+            {
+                Values =
+                {
+                    [RandomRoomsLandProvider.SettingLandWidth] = "4",
+                    [RandomRoomsLandProvider.SettingLandHeight] = "4",
+                    [RandomRoomsLandProvider.SettingRoomSizeMode] = RandomRoomsLandProvider.RoomSizeModeRandom,
+                    [RandomRoomsLandProvider.SettingRoomWidth] = "96",
+                    [RandomRoomsLandProvider.SettingRoomHeight] = "48",
+                    [RandomRoomsLandProvider.SettingPeacefulArrival] = "true"
+                }
+            };
+
+            // The host flow: freeze, then build from the frozen request.
+            var host = new RandomRoomsLandProvider(hostSettings);
+            ProceduralLandLaunchRequest frozen = host.FreezeLaunchRequest(
+                new ProceduralLandLaunchRequest { LandId = "random_rooms" });
+            ProceduralLandBuildResult hostBuild = host.BuildInitialLand(frozen);
+
+            // The client flow: the same object, decoded from the wire, built with its own settings.
+            var client = new RandomRoomsLandProvider(clientSettings);
+            ProceduralLandBuildResult clientBuild = client.BuildInitialLand(new ProceduralLandLaunchRequest
+            {
+                LandId = frozen.LandId,
+                Seed = frozen.Seed,
+                Biome = frozen.Biome,
+                Settings = ProceduralLaunchSettings.Decode(
+                    ProceduralLaunchSettings.Encode(frozen.Settings)),
+            });
+
+            Assert.That(clientBuild.Rooms.Count, Is.EqualTo(hostBuild.Rooms.Count));
+            for (int i = 0; i < hostBuild.Rooms.Count; i++)
+            {
+                ProceduralRoomBlueprint a = hostBuild.Rooms[i];
+                ProceduralRoomBlueprint b = clientBuild.Rooms[i];
+
+                Assert.That(b.Position, Is.EqualTo(a.Position), $"room {i} position");
+                Assert.That(b.RoomId, Is.EqualTo(a.RoomId), $"room {i} id");
+                Assert.That(b.Archetype, Is.EqualTo(a.Archetype), $"room {i} archetype");
+                Assert.That(b.TileDataString, Is.EqualTo(a.TileDataString),
+                    $"room {i} tiles differ — the two machines built different rooms from one seed");
+                Assert.That(b.DoorPorts, Is.EqualTo(a.DoorPorts), $"room {i} doors");
+                Assert.That(b.Objects.Count, Is.EqualTo(a.Objects.Count), $"room {i} object count");
+            }
+        }
+
+        [Test]
+        public void LaunchSettingsCodec_RoundTripsAndRejectsUnencodablePairs()
+        {
+            var source = new Dictionary<string, string>
+            {
+                ["land_width"] = "7",
+                ["room_size_mode"] = "fixed",
+                ["endless_growth"] = "False",
+            };
+
+            string encoded = ProceduralLaunchSettings.Encode(source);
+            Dictionary<string, string> decoded = ProceduralLaunchSettings.Decode(encoded);
+
+            Assert.That(decoded, Is.EquivalentTo(source));
+
+            // A value that would break the framing is dropped, not escaped: every setting this
+            // carries is a number, a bool or a choice id, so "dropped" degrades to "the receiver uses
+            // its own value" instead of to a mis-parsed build.
+            string lossy = ProceduralLaunchSettings.Encode(new Dictionary<string, string>
+            {
+                ["good"] = "1",
+                ["bad"] = "a&b",
+            });
+            Assert.That(ProceduralLaunchSettings.Decode(lossy).ContainsKey("bad"), Is.False);
+            Assert.That(ProceduralLaunchSettings.Decode(lossy)["good"], Is.EqualTo("1"));
+
+            Assert.That(ProceduralLaunchSettings.Decode(null), Is.Empty);
+            Assert.That(ProceduralLaunchSettings.Decode("&&=&"), Is.Empty);
+            Assert.That(ProceduralLaunchSettings.Encode(null), Is.Empty);
         }
     }
 }
