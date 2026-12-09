@@ -278,7 +278,37 @@ internal static class CampaignAndScriptingInstaller
                 PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
                 return player != null ? player.CharacterStats : null;
             })
-            .WithParameter<Action<string>>(_ => null);
+            .WithParameter<Action<string>>(_ => null)
+            // The other four player commands (`take`, `armor`, `eff`/`remeff`, `weapch`) need
+            // components rather than stats. Same lazy shape and the same reason: the player is assembled
+            // in `PlayerController.Awake`, which Unity does not order against this build callback, and a
+            // respawn replaces the whole object. Holding the first one found would hand a cutscene a
+            // destroyed inventory — the exact defect the `stats` factory above was fixed for.
+            .WithParameter<Func<PFE.Entities.Units.UnitStats>>(_ => () =>
+            {
+                PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+                return player != null ? player.Stats : null;
+            })
+            .WithParameter<Func<PFE.Systems.Inventory.PlayerInventory>>(_ => () =>
+            {
+                PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+                return player != null ? player.GetComponent<PFE.Systems.Inventory.PlayerInventory>() : null;
+            })
+            .WithParameter<Func<PFE.Systems.Weapons.PlayerWeaponLoadout>>(_ => () =>
+            {
+                PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+                return player != null
+                    ? player.GetComponent<PFE.Systems.Weapons.PlayerWeaponLoadout>()
+                    : null;
+            })
+            // `armor` is the one command that must turn an id into a definition before it can act
+            // (`Script.as:317-320` -> `gg.changeArmor(val, true)`, which indexes `invent.armors[val]`).
+            // Resolved lazily through the container for the same ordering reason, and tolerant of a
+            // missing database so the offline fixtures can construct this type with a bare `new`.
+            .WithParameter<Func<PFE.Data.GameDatabase>>(resolver => () =>
+                resolver.TryResolve<PFE.Data.GameDatabase>(out PFE.Data.GameDatabase database)
+                    ? database
+                    : null);
 
         // The clock and the registry. AsSelf() is REQUIRED, not decoration: SimTickRegistrar reads the
         // IAutoRegisteredSimTickable marker to put it on SimLoop, and the AddComponent-built consumers

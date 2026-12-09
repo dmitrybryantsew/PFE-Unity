@@ -1816,7 +1816,15 @@ namespace PFE.Systems.Campaign
         /// counts items gets the delta, then re-checks.
         /// </summary>
         /// <param name="countOf">How many of an item the inventory holds, for the re-check.</param>
-        public void IncQuests(string itemId, int delta, Func<string, int> countOf = null)
+        /// <param name="hasItem">
+        /// Whether the inventory holds a row for the id at all — AS3
+        /// <c>World.w.invent.items[id] != null</c>. <b>Pass this or kill quests cannot progress:</b>
+        /// the re-check below recomputes each sub's progress from the inventory, and a kill sub's
+        /// <c>collect</c> is a unit id that no inventory row ever carries. See
+        /// <see cref="QuestRules.Check"/>'s <c>hasItem</c> remarks.
+        /// </param>
+        public void IncQuests(string itemId, int delta, Func<string, int> countOf = null,
+                              Func<string, bool> hasItem = null)
         {
             if (string.IsNullOrEmpty(itemId)) return;
 
@@ -1826,7 +1834,7 @@ namespace PFE.Systems.Campaign
                 if (facts == null || !facts.IsCheck) continue;
 
                 QuestRules.Inc(facts, pair.Value, itemId, delta);
-                QuestRules.Check(facts, pair.Value, countOf, itemId);
+                QuestRules.Check(facts, pair.Value, countOf, itemId, hasItem);
 
                 // `Check` closes the parent from inside itself when every required sub is done
                 // (Quest.as:426), so this must NOT call CloseParent again — the quest is already at
@@ -1844,7 +1852,10 @@ namespace PFE.Systems.Campaign
         /// AS3 <c>Game.checkQuests(itemId)</c> (<c>Game.as:634-651</c>) — recompute every item-counting
         /// quest from the inventory.
         /// </summary>
-        public void CheckQuests(Func<string, int> countOf, string changedItem = null)
+        /// <param name="hasItem">See <see cref="IncQuests"/> — the same presence guard, for the same
+        /// reason.</param>
+        public void CheckQuests(Func<string, int> countOf, string changedItem = null,
+                                Func<string, bool> hasItem = null)
         {
             foreach (KeyValuePair<string, QuestRuntimeState> pair in SnapshotQuestsInState(QuestState.Active))
             {
@@ -1852,7 +1863,7 @@ namespace PFE.Systems.Campaign
                 if (facts == null || !facts.IsCheck) continue;
 
                 int before = pair.Value.State;
-                QuestRules.Check(facts, pair.Value, countOf, changedItem);
+                QuestRules.Check(facts, pair.Value, countOf, changedItem, hasItem);
                 if (before != (int)QuestState.Done && pair.Value.State == (int)QuestState.Done)
                 {
                     // Same reasoning as IncQuests above: `Check` already closed the parent, so the

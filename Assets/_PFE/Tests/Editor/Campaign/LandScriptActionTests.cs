@@ -274,7 +274,14 @@ namespace PFE.Tests.Editor.Campaign
 
             Assert.That(host.GotoLandCalls, Is.EqualTo(1));
             Assert.That(host.LastGotoLandId, Is.EqualTo("surf"));
-            Assert.That(host.LastGotoLandN, Is.EqualTo(0));
+
+            // -1, not 0. `analiz` seeds `n` with the string "-1" (Script.as:71) and `NValue` now
+            // carries that default — the same correction `Trigger_StoresTheStringNWithTheOracleMinusOneDefault`
+            // pins for the `trigger` action. This assertion used to read 0, which was the port's own
+            // invention and agreed with the bug. `CampaignManager.GotoLand` branches only on
+            // `n == 1` (enter at x:y) and `n == 2` (regenerate), so a plain goto behaves identically.
+            Assert.That(host.LastGotoLandN, Is.EqualTo(-1),
+                "Script.as:71 — a bare `gotoland` carries the oracle's -1, not a substituted 0.");
             Assert.That(host.LastGotoLandCoordinates, Is.Null);
         }
 

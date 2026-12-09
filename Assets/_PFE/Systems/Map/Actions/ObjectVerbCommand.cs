@@ -58,6 +58,22 @@ namespace PFE.Systems.Map.Actions
         /// <summary>AS3 <c>Interact.shine()</c> — the unlock sparkle.</summary>
         public Action<RoomInstance, ObjectInstance> Shine;
 
+        /// <summary>
+        /// AS3 <c>if(this.open &amp;&amp; Boolean(this.scrOpen)) this.scrOpen.start()</c> /
+        /// <c>if(!this.open &amp;&amp; Boolean(this.scrClose)) this.scrClose.start()</c>
+        /// (<c>Interact.as:1296-1305</c>), plus the <c>:1348-1351</c> arm the generator reaches.
+        ///
+        /// <para><b>Fired only when the state actually changed.</b> The oracle's script sits inside
+        /// <c>this.open = !this.open</c>, so a redundant <c>open</c> verb on an already-open door runs
+        /// nothing. In the port that has to be a comparison rather than an assumption, because
+        /// <c>SetOpen</c> is reached from a broadcast that does not care about the prior state.</para>
+        ///
+        /// <para>In the port that is <c>AreaTriggerSystem.OnObjectDoorStateChanged</c>, bound at the same
+        /// <c>CreateFull</c> composition site as <see cref="RunInlineScript"/> and for the same reason:
+        /// the scripts belong to a room, not to the scene-wide dispatcher.</para>
+        /// </summary>
+        public Action<RoomInstance, ObjectInstance, bool> RunDoorScript;
+
         /// <summary>AS3 <c>Unit.hack(security)</c> — what a <c>hack</c> verb does to a unit.</summary>
         public Action<RoomInstance, ObjectInstance, string> Hack;
 
@@ -330,6 +346,10 @@ namespace PFE.Systems.Map.Actions
         private void SetOpen(RoomInstance room, ObjectInstance obj, bool open)
         {
             obj.EnsureStructuredData();
+
+            // Read before the write: AS3's script sits inside `this.open = !this.open`, so it runs on a
+            // real transition only. See `RunDoorScript`.
+            bool changed = obj.runtimeState.isOpen != open;
             obj.runtimeState.isOpen = open;
 
             if (HasAutoClose(obj))
@@ -358,6 +378,11 @@ namespace PFE.Systems.Map.Actions
             }
 
             _host.CheckProbRoom?.Invoke(room);
+
+            if (changed)
+            {
+                _host.RunDoorScript?.Invoke(room, obj, open);
+            }
         }
 
         private void ClearMineAndLock(ObjectInstance obj)

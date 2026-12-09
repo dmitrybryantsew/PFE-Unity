@@ -577,6 +577,41 @@ namespace PFE.Systems.Map.Rendering
         public event Action<string> OnGotoLand;
 
         /// <summary>
+        /// The <c>goto x y</c> half — AS3 <c>Land.gotoXY</c> (<c>Land.as:1277-1301</c>): move the player
+        /// into the room at that grid position of the current land and put him on its spawn point.
+        ///
+        /// <para><b>Why this is a method and not a lambda.</b> It has to resolve the player per call: the
+        /// controller is built once per room and the player can be replaced by a respawn or a land
+        /// rebuild. A captured reference would teleport a destroyed body, which throws nothing and moves
+        /// nothing.</para>
+        ///
+        /// <para><b>The bounds clamp is <c>TransitionToRoom</c>'s own.</b> <c>Land.gotoXY</c> clamps to
+        /// <c>minLocX..maxLocX-1</c> before activating; the port's equivalent is the room lookup, which
+        /// misses for an out-of-grid coordinate and reports it. An authored <c>goto</c> outside the grid
+        /// is a data error, not a value to silently saturate.</para>
+        /// </summary>
+        void HandleGotoRoom(int roomX, int roomY)
+        {
+            RoomTransitionManager transitions = RoomTransitionManager.Instance;
+            if (transitions == null)
+            {
+                Debug.LogWarning($"[RoomVisualController] `goto {roomX} {roomY}` could not run: there is " +
+                                 "no RoomTransitionManager, so there is no land to move within.");
+                return;
+            }
+
+            PFE.Entities.Player.PlayerController player = PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
+            if (player == null)
+            {
+                Debug.LogWarning($"[RoomVisualController] `goto {roomX} {roomY}` could not run: no player " +
+                                 "is registered, so there is nobody to move.");
+                return;
+            }
+
+            transitions.TransitionToRoom(new Vector3Int(roomX, roomY, 0), player.gameObject);
+        }
+
+        /// <summary>
         /// Is this room currently visible?
         /// </summary>
         public bool IsVisible => isVisible;
@@ -843,6 +878,16 @@ namespace PFE.Systems.Map.Rendering
                     campaign: ResolveCampaign(),
                     scriptSystem: ResolveScriptSystem());
                 areaTriggerSystem.OnGotoLand += land => OnGotoLand?.Invoke(land);
+
+                // AS3 `goto x y` → `Land.gotoXY` (`Land.as:1277-1301`): clamp to the land's room grid,
+                // `ativateLoc()`, `setGGToSpawnPoint()`. `TransitionToRoom` is the port's pair of those
+                // two calls — it resolves the target `RoomInstance` and spawns the player at its centre.
+                //
+                // Only the PRESENTED room forwards this. The same wiring exists for a background room
+                // (`EnsureBackgroundRoomSimulation`) for `OnGotoLand`, because a land change is
+                // global — but a `goto` is "move the player to this room of this land", and a
+                // background room's script must not be able to yank him into a room he is not in.
+                areaTriggerSystem.OnGotoXY += HandleGotoRoom;
 
                 // Publish this room's `@targ` host so a script that is NOT owned by a room can still
                 // resolve a target against one. The caller that needs it is the land-level

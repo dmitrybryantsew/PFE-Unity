@@ -664,13 +664,29 @@ namespace PFE.Systems.Campaign
         /// <param name="countOf">How many of an item the inventory holds. A delegate rather than an
         /// inventory reference, so this stays Unity-free and testable.</param>
         /// <param name="changedItem">The item that changed, or null for "recheck everything".</param>
+        /// <param name="hasItem">
+        /// Whether the inventory holds a <b>row</b> for the id at all — AS3
+        /// <c>World.w.invent.items[id] != null</c>. Null means "assume it does", which is this method's
+        /// behaviour before the parameter existed.
+        ///
+        /// <para><b>Why presence is a separate question from count, and why that matters.</b> The
+        /// oracle recomputes <c>est</c> from the inventory <i>only inside</i>
+        /// <c>if(World.w.invent.items[this.collect])</c> (<c>Quest.as:352-356</c>). A kill sub's
+        /// <c>collect</c> is a <b>unit</b> id — <c>antF1</c>, <c>capt_raiders</c> — which is never an
+        /// inventory row, so the block is skipped and the <c>est</c> that <c>Quest.inc</c> just wrote
+        /// survives (<c>:292-299</c>). Recomputing unconditionally, as this method used to, resets every
+        /// kill sub to <c>0</c> on the <c>check</c> that <c>Game.incQuests</c> performs immediately after
+        /// its own <c>inc</c> (<c>Game.as:653-664</c>) — i.e. the increment is undone in the same call and
+        /// no kill quest can ever progress.</para>
+        /// </param>
         /// <returns>The sub whose progress text changed, or null — AS3's return is the journal line to
         /// re-render.</returns>
         public static string Check(
             QuestFacts facts,
             QuestRuntimeState runtime,
             Func<string, int> countOf,
-            string changedItem = null)
+            string changedItem = null,
+            Func<string, bool> hasItem = null)
         {
             if (facts?.Subs == null || runtime?.Subs == null) return null;
             if (runtime.State == (int)QuestState.Done) return null;
@@ -691,7 +707,15 @@ namespace PFE.Systems.Campaign
                 if (sub.Gived >= factsSub.Kol) continue;
 
                 int held = countOf?.Invoke(factsSub.Collect) ?? 0;
-                sub.Est = held + sub.Gived;
+
+                // `if(World.w.invent.items[this.collect]) { this.est = …kol + this.gived; }` — the guard
+                // is the whole point for a kill sub: see the `hasItem` remarks. A caller that supplies no
+                // presence probe keeps the unconditional recompute it always had.
+                if (hasItem == null || hasItem(factsSub.Collect))
+                {
+                    sub.Est = held + sub.Gived;
+                }
+
                 if (sub.Est > factsSub.Kol) sub.Est = factsSub.Kol;
 
                 bool wasDone = sub.State >= (int)QuestState.Done;

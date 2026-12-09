@@ -700,6 +700,18 @@ namespace PFE.Systems.Map.Rendering
             unit.hasRuntimeHealth = true;
 
             _deathScripts?.OnUnitDestroyed(_room, unit);
+
+            // AS3 `Unit.die()`'s tail — `incStat()` (:4394) and `runScript()`'s `questId` /
+            // `kill_<weapon>` arms (:4489-4504). The death script above is the *room* half; this is the
+            // *campaign* half, and it is why killing five `qid="antF1"` ants closes the `killAnthills`
+            // sub instead of counting for nothing.
+            //
+            // `lastDamageWeaponId` is null and that is a named gap, not an oversight: AS3 sets
+            // `dieWeap` from the bullet (`Bullet.as:776-780`) and the port has no such write. The
+            // `kill_<weapon>` arm is inert until it does — see `OnUnitKilled`'s remarks for the second
+            // missing producer (`Quest.deposit()`, which sets the `look_` latch the arm also needs).
+            _deathScripts?.OnUnitKilled(_room, unit, lastDamageWeaponId: null,
+                                        xpReward: controller.XpReward);
         }
 
         /// <summary>
@@ -1339,6 +1351,36 @@ namespace PFE.Systems.Map.Rendering
 
         GameObject Spawn(UnitInstance unit)
         {
+            // ── A room-placed MINE is not a unit ─────────────────────────────────────────────────
+            //
+            // AS3's `<obj id='mine' cl='Mine' tip='unit'/>` (AllData.as:4989) makes `Location` route a
+            // placed mine through `createUnit`, so the port's `RoomPopulator` correctly writes a
+            // UnitInstance for it. But a mine's stats live in the WEAPON table (`Mine.as:108`), so
+            // there is no `Resources/Units/mine.asset` to find — and the definition-less controller
+            // this method used to build had no sprite, no stats and no behaviour. Every room mine in
+            // the game was invisible, inert and undamageable.
+            //
+            // Handled before the definition lookup because there is nothing to look up: the id itself
+            // is the answer. `RoomMineFactory` returns null for anything that is not a mine, so a
+            // future mine-shaped unit id falls through to the ordinary path rather than being eaten.
+            if (RoomMineFactory.IsMineId(unit.unitId))
+            {
+                PFE.Entities.Weapons.MineObject mine = RoomMineFactory.Create(
+                    unit,
+                    _parent,
+                    PFE.Systems.Weapons.ProjectileSpawner.DefaultMinePrefab,
+                    null,
+                    _resolver,
+                    ResolveTileQuery(),
+                    _damageSystem,
+                    _room != null && _room.difficulty != null ? _room.difficulty.tipEnemy : -1);
+
+                if (mine != null)
+                {
+                    return mine.gameObject;
+                }
+            }
+
             _definitions.TryGetUnit(unit.unitId, out UnitDefinition definition);
 
             GameObject unitObject = new GameObject($"Unit_{unit.unitId}");

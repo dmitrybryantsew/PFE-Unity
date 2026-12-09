@@ -895,7 +895,23 @@ namespace PFE.Systems.Map.Scripting
         }
 
         /// <summary>AS3's <c>gotoland</c> branches on <c>@n</c> (<c>Script.as:443-456</c>).</summary>
-        private static int NValue(MapObjectScriptActionData action) => ParseInt(action?.n);
+        /// <summary>
+        /// AS3 <c>action.n</c>, with the oracle's own default.
+        ///
+        /// <para><b>The default is <c>-1</c>, not <c>0</c>.</b> <c>Script.analiz</c> initialises
+        /// <c>var _loc6_:String = "-1";</c> (<c>Script.as:70</c>) and only overwrites it when the
+        /// <c>n</c> attribute is authored (<c>:95-98</c>), so <b>every action without an <c>n</c> carries
+        /// <c>"-1"</c></b> — which is why <c>take</c>'s first test is <c>if(param1.n &lt; 0)</c>
+        /// (<c>:302</c>). Reading the absence as <c>0</c> sent a bare <c>&lt;s act="take" val="x"/&gt;</c>
+        /// down the <i>add</i> branch with a quantity of zero: the oracle withdraws one, the port did
+        /// nothing at all.</para>
+        /// </summary>
+        private static int NValue(MapObjectScriptActionData action)
+        {
+            if (action == null || string.IsNullOrEmpty(action.n)) return -1;
+            return ParseInt(action.n);
+        }
+
         private static string GotolandCoordinates(MapObjectScriptActionData action)
         {
             if (NValue(action) != 1) return null;

@@ -111,13 +111,12 @@ namespace PFE.Systems.Map.Scripting
         /// Triggers already consumed by a one-shot area — AS3 <c>World.w.game.triggers[uid]</c>
         /// (<c>Area.as:354-366</c>).
         ///
-        /// <para><b>Only consulted when the area carries <c>@trig</c> and a <c>uid</c>.</b> The oracle's
-        /// guard is <c>if(this.trig &amp;&amp; Boolean(uid))</c> — an area without a uid has nothing to
-        /// key the flag on, so it fires every time it is entered, which is what the vast majority of
-        /// areas do. Treating every area as one-shot would silently break the ones that are meant to
-        /// re-fire (a tutorial prompt on a ledge the player can fall off and climb again).</para>
+        /// <para><b>Gone, and the removal is the fix.</b> This used to be a <c>HashSet</c> on the room's
+        /// trigger system, which is rebuilt on every stream-in, so a one-shot area forgot it had fired as
+        /// soon as the player left the room. The flag now lives in
+        /// <c>CampaignManager.SetTrigger</c>/<c>GetTrigger</c> — the table the save codec already
+        /// round-trips — which is what the oracle keys it on and what makes it survive a reload.</para>
         /// </summary>
-        private readonly HashSet<string> _firedOneShotTriggers = new HashSet<string>(StringComparer.Ordinal);
 
         /// <summary>
         /// The campaign-level vocabulary (<c>upland</c>, <c>openland</c>, <c>refill</c>, <c>passed</c>,
@@ -264,7 +263,16 @@ namespace PFE.Systems.Map.Scripting
                     MapObjectScriptData script = trigger.scripts[i];
                     if (script == null) continue;
 
-                    if (string.IsNullOrEmpty(script.eventName) || string.Equals(script.eventName, "enter", StringComparison.OrdinalIgnoreCase))
+                    // AS3 Area.as:139-144 — `if(_loc6_.eve == null || _loc6_.eve == "over")` fills
+                    // `scrOver`, i.e. **"over" is the enter event's own name**, not an alias for a port
+                    // invention called "enter". Two shipped areas author it and both are quest-critical:
+                    // `RoomsProb` (1,4) runs `<s act="stage" val="killBloats" n="1"/>` +
+                    // `<s act="quest" val="killAnthills"/>`, and (13,4) runs
+                    // `<s act="stage" val="collectData" n="1"/>`. "enter" is kept as a port-side
+                    // spelling because a few fixtures and hand-authored rooms use it.
+                    if (string.IsNullOrEmpty(script.eventName) ||
+                        string.Equals(script.eventName, "enter", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(script.eventName, "over", StringComparison.OrdinalIgnoreCase))
                     {
                         // `trigger` is the owner: AS3 builds an area's inline script as
                         // `new Script(_loc5_, loc.land, this)` (Area.as:140) and an object's as
@@ -298,6 +306,23 @@ namespace PFE.Systems.Map.Scripting
         /// <para>Returns <c>false</c> — i.e. "not yet fired, go ahead" — for every area that does not
         /// carry <c>@trig</c>, and for every area that carries it without a <c>uid</c>. When it returns
         /// <c>true</c> the flag is already set and the caller must not start the script.</para>
+        ///
+        /// <para><b>The flag lives in the campaign's trigger table, not in this object.</b> AS3 keys it
+        /// on <c>World.w.game.triggers[uid]</c> (<c>:358-363</c>), which is the same table the save
+        /// codec already round-trips — so a one-shot that fired before a save is still spent after a
+        /// load. A <c>HashSet</c> on this instance, which is what stood here, is rebuilt with every room
+        /// and therefore forgets on the first stream-out: the "killBloats" area would stage its quest
+        /// again every time the player walked back in.</para>
+        ///
+        /// <para><b><c>uid</c> is a field on the placement, not an attribute.</b>
+        /// <c>MapObjectDataUtility.ParseLegacyParameters</c> routes <c>uid</c> and <c>code</c> to
+        /// out-params, so <c>GetAttribute("uid")</c> answers <c>""</c> for every object in every room —
+        /// which made this gate unreachable from the day it was written. The field is the honest read;
+        /// the attribute is kept as a fallback only for a placement that somehow carries both.</para>
+        ///
+        /// <para><b>No campaign means the area fires every time.</b> A fixture that constructs this type
+        /// directly has no trigger table, and swallowing the script would turn every such test into
+        /// "nothing happened". Firing is the pre-change behaviour, so no fixture changes meaning.</para>
         /// </summary>
         private bool IsOneShotAlreadyFired(ObjectInstance trigger)
         {
@@ -306,10 +331,19 @@ namespace PFE.Systems.Map.Scripting
             string trig = trigger.GetAttribute("trig", string.Empty);
             if (string.IsNullOrEmpty(trig)) return false;
 
-            string uid = trigger.GetAttribute("uid", string.Empty);
+            string uid = !string.IsNullOrEmpty(trigger.uid) ? trigger.uid : trigger.GetAttribute("uid", string.Empty);
             if (string.IsNullOrEmpty(uid)) return false;
 
-            return !_firedOneShotTriggers.Add(uid);
+            PFE.Systems.Campaign.CampaignManager campaign =
+                _campaign ?? PFE.Systems.Campaign.CampaignManager.Current;
+            if (campaign == null) return false;
+
+            // `if(triggers[uid] != 1)` — a loose comparison in AS3, so a stored "1" counts as spent and
+            // an absent key does not. `EqualsInt` is that coercion.
+            if (campaign.GetTrigger(uid).EqualsInt(1)) return true;
+
+            campaign.SetTrigger(uid, 1);
+            return false;
         }
 
         /// <summary>
@@ -338,8 +372,14 @@ namespace PFE.Systems.Map.Scripting
                     MapObjectScriptData script = trigger.scripts[i];
                     if (script == null) continue;
 
-                    if (string.Equals(script.eventName, "exit", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(script.eventName, "exit", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(script.eventName, "out", StringComparison.OrdinalIgnoreCase))
                     {
+                        // AS3 Area.as:145-148 — `if(_loc6_.eve == "out") this.scrOut = _loc6_;`, and
+                        // `:369-372` starts it when the overlap ends. `RoomsProb`'s (1,4) area is the
+                        // shipped user: `<scr eve="out" act="actprob"/>`, which re-activates the prob
+                        // room when the player steps back out. "exit" is kept as the port's own spelling
+                        // for the fixtures and hand-authored rooms that already use it.
                         // Owner passed for the same reason as the enter path above.
                         ExecuteScript(room, script, trigger);
                     }
@@ -440,8 +480,6 @@ namespace PFE.Systems.Map.Scripting
                 (_scriptSystem ?? ScriptSystem.Current)?.Unregister(_runner);
                 _runner = null;
             }
-
-            _firedOneShotTriggers.Clear();
         }
 
         /// <summary>
@@ -477,6 +515,31 @@ namespace PFE.Systems.Map.Scripting
 
             if (obj.scripts == null) return;
 
+            // ── `eve="touch"` first, and it returns ────────────────────────────────────────────────
+            //
+            // AS3 `Interact.actOsn` opens with `if(this.scrTouch) { this.scrTouch.start();
+            // this.scrTouch = null; return; }` (:899-905) — BEFORE the skill check, before the loot
+            // roll and before `scrAct` is reached. So a box carrying both a touch script and a bare
+            // `<scr>` runs the touch one on the first press and its ordinary action only afterwards.
+            //
+            // The `scrTouch = null` is the oracle's one-shot, and it is deliberately NOT reproduced:
+            // it lives on the `Interact` object, which is rebuilt with the location, so it is
+            // transient in the oracle too. The shipped user is `RoomsProb`'s `wallsafe`
+            // (`uid="awayF1"`), whose touch script is the whole "away" cutscene — `control off`,
+            // `move1`, `dialog`, `control on`, `open awayF2` — and it authors no bare `<scr>`, so
+            // there is nothing for a second press to reach.
+            for (int i = 0; i < obj.scripts.Count; i++)
+            {
+                MapObjectScriptData script = obj.scripts[i];
+                if (script == null) continue;
+
+                if (string.Equals(script.eventName, "touch", StringComparison.OrdinalIgnoreCase))
+                {
+                    ExecuteScript(room, script, obj);
+                    return;
+                }
+            }
+
             for (int i = 0; i < obj.scripts.Count; i++)
             {
                 MapObjectScriptData script = obj.scripts[i];
@@ -487,6 +550,41 @@ namespace PFE.Systems.Map.Scripting
                 {
                     // `obj` is the owner — this is the path a container's own `<scr>` takes, and the
                     // Oracle's `act="off" targ="this"` on a looted crate is exactly this shape.
+                    ExecuteScript(room, script, obj);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The door half of a box's scripts — AS3 <c>Interact.scrOpen</c> / <c>scrClose</c>
+        /// (<c>Box.as:322-333</c>, started from <c>Interact.as:1296-1305</c> and <c>:1348-1351</c>).
+        ///
+        /// <para><b>Both shipped users are load-bearing.</b> <c>RoomsProb</c>'s <c>generat</c> carries
+        /// <c>&lt;scr eve="open" targ="genA1" act="on"/&gt;</c> — pressing the generator is the only
+        /// thing that enables the <c>genA1</c> area, and that area's own script is what runs
+        /// <c>robots</c>. Its <c>knop1</c> at (23,5) carries <c>eve="open"</c> opening
+        /// <c>buttons2P1</c>/<c>buttons2P2</c>. Before this, both buttons animated and did nothing.</para>
+        ///
+        /// <para><b>Why one entry point and not a branch in each door path.</b> The state write happens
+        /// in five places (<c>ObjectVerbCommand.SetOpen</c>, three sites in <c>DoorPropPresenter</c>,
+        /// the <c>@targ</c> dispatch here, and the Lua bridge). A script that fires on <i>some</i> of
+        /// them is worse than one that fires on none, because the failure is intermittent by input
+        /// source. The verb path is the one every authored button reaches, so it is the one bound.</para>
+        /// </summary>
+        /// <param name="open"><c>true</c> for <c>scrOpen</c>, <c>false</c> for <c>scrClose</c>.</param>
+        public void OnObjectDoorStateChanged(RoomInstance room, ObjectInstance obj, bool open)
+        {
+            if (room == null || obj == null || obj.scripts == null) return;
+
+            string wanted = open ? "open" : "close";
+
+            for (int i = 0; i < obj.scripts.Count; i++)
+            {
+                MapObjectScriptData script = obj.scripts[i];
+                if (script == null) continue;
+
+                if (string.Equals(script.eventName, wanted, StringComparison.OrdinalIgnoreCase))
+                {
                     ExecuteScript(room, script, obj);
                 }
             }
@@ -586,6 +684,128 @@ namespace PFE.Systems.Map.Scripting
             if (!string.IsNullOrEmpty(unit.uid)) return unit.uid;
             if (!string.IsNullOrEmpty(unit.code)) return unit.code;
             return null;
+        }
+
+        // =====================================================================
+        //  The campaign half of a death — AS3 Unit.runScript / Unit.incStat
+        // =====================================================================
+
+        /// <summary>
+        /// AS3 <c>this.triggers["frag_"+id].kol</c> — how many of an item the player holds, read per
+        /// call. Null falls back to the live player's inventory.
+        ///
+        /// <para><b>Why a delegate and not a reference.</b> The same reason
+        /// <c>ScriptPlayerHost._stats</c> is a factory: <c>PlayerInventory</c> is a component on a scene
+        /// object that a room rebuild can replace, and holding the first one found would read a
+        /// destroyed inventory. Null in a fixture, which then answers 0 — the honest "the player holds
+        /// none", not an error.</para>
+        /// </summary>
+        public Func<string, int> ItemCountProvider { get; set; }
+
+        /// <summary>
+        /// AS3 <c>World.w.invent.items[id] != null</c> — whether the inventory holds a <i>row</i> for the
+        /// id. Null falls back to the live player's inventory, and a fixture that supplies neither
+        /// answers <c>false</c>, which is what keeps a kill sub's progress from being recomputed from an
+        /// inventory that has no such row. See <c>QuestRules.Check</c>'s <c>hasItem</c> remarks.
+        /// </summary>
+        public Func<string, bool> HasItemProvider { get; set; }
+
+        /// <summary>
+        /// The campaign's <c>IncQuests</c>, forwarded with the live inventory probes.
+        ///
+        /// <para><b>Both probes travel or neither does.</b> <c>Game.incQuests</c> is
+        /// <c>inc</c>-then-<c>check</c> (<c>Game.as:653-664</c>), and <c>check</c> recomputes each sub
+        /// from the inventory. A kill sub's <c>collect</c> is a unit id (<c>antF1</c>, <c>capt_raiders</c>)
+        /// that no inventory row ever carries, so the oracle's <c>if(invent.items[collect])</c> guard
+        /// (<c>Quest.as:352</c>) is what lets the increment survive. Supplying <c>countOf</c> without
+        /// <c>hasItem</c> would make every kill quest reset itself in the same call.</para>
+        /// </summary>
+        void IncQuests(string itemId)
+        {
+            if (string.IsNullOrEmpty(itemId)) return;
+
+            PFE.Systems.Campaign.CampaignManager campaign =
+                _campaign ?? PFE.Systems.Campaign.CampaignManager.Current;
+            if (campaign == null) return;
+
+            campaign.IncQuests(itemId, 1, CountOf, HasItem);
+        }
+
+        int CountOf(string itemId) => ItemCountProvider != null ? ItemCountProvider(itemId) : 0;
+
+        bool HasItem(string itemId) => HasItemProvider != null && HasItemProvider(itemId);
+
+        /// <summary>
+        /// The campaign half of a death — AS3 <c>Unit.runScript()</c>'s <c>questId</c> arm
+        /// (<c>Unit.as:4489-4496</c>) and <c>Unit.incStat()</c> (<c>:4507-4521</c>).
+        ///
+        /// <para><b>Why this is a second entry point beside <see cref="OnUnitDestroyed"/>.</b> They are
+        /// two different halves of one <c>die()</c>: <c>runScript()</c> starts the authored
+        /// <c>scrDie</c> (needs the room, the runner and the script cache) while <c>incStat()</c> and the
+        /// <c>questId</c> arm only touch two campaign tables. Keeping them apart is what lets the
+        /// arithmetic be asserted offline — <see cref="KillProgressRules"/> holds the guards, this holds
+        /// the writes, and a fixture can drive either without a live room.</para>
+        ///
+        /// <para><b>Called once per death, and that is the latch the oracle spends <c>lootIsDrop</c>
+        /// on.</b> <c>incStat</c> sits inside <c>if(!this.lootIsDrop &amp;&amp; …)</c> (<c>:4383-4394</c>),
+        /// which is a one-shot for the whole block. <c>UnitController.Died</c> is raised only for a
+        /// death the unit stays dead from (<c>RaiseDeath</c>), so <c>RoomUnitSpawner.OnUnitDied</c> is the
+        /// same once-per-death edge.</para>
+        /// </summary>
+        /// <param name="room">The room the unit belonged to. Unused today; kept so the two death entry
+        /// points have the same shape, which is what a caller holding only <c>(room, unit)</c> needs.</param>
+        /// <param name="unit">The dead record — the source of the resolved id, the <c>qid</c> and the
+        /// <c>tr</c> variant.</param>
+        /// <param name="lastDamageWeaponId">
+        /// AS3 <c>this.dieWeap</c> — the weapon that last damaged the unit (<c>Bullet.as:776-780</c>).
+        ///
+        /// <para><b>No production caller supplies it yet, and the reason is named rather than implied.</b>
+        /// The <c>kill_&lt;weapon&gt;</c> arm is additionally gated on
+        /// <c>triggers["look_" + dieWeap] &gt; 0</c>, and the only writer of a <c>look_</c> trigger is a
+        /// quest's <c>&lt;deposit trigger='look_cryogr' set='1'/&gt;</c> (<c>GameData.as:1988-1999</c>) —
+        /// and <c>Quest.deposit()</c> is not ported. So the arm is inert until <c>deposit()</c> lands, and
+        /// the guard is implemented anyway (<see cref="KillProgressRules.KillWeaponQuestIdFor"/>) so it
+        /// does not have to be re-derived from the oracle when it does.</para>
+        /// </param>
+        /// <param name="xpReward">AS3 <c>this.xp</c> — the corpse's own reward. One of the three
+        /// <c>kill_</c> guards; a prop worth no XP is not a kill worth counting.</param>
+        public void OnUnitKilled(RoomInstance room, UnitInstance unit, string lastDamageWeaponId = null,
+                                 int xpReward = 0)
+        {
+            if (unit == null) return;
+
+            PFE.Systems.Campaign.CampaignManager campaign =
+                _campaign ?? PFE.Systems.Campaign.CampaignManager.Current;
+            if (campaign == null) return;
+
+            // The RESOLVED id: `RoomPopulator` stores the variant-resolved content id in both fields, so
+            // a random group has already become a concrete row. `unitType` first, matching the rule
+            // `RoomUnitSpawner` uses when it interns the definition id — the runtime spawners set it and
+            // leave `unitId` for the entity id.
+            string unitId = !string.IsNullOrEmpty(unit.unitType) ? unit.unitType : unit.unitId;
+
+            int variant = 0;
+            int.TryParse(unit.GetAttribute("tr", "0"), NumberStyles.Integer, CultureInfo.InvariantCulture,
+                         out variant);
+
+            PFE.Sim.Campaign.KillProgress progress = PFE.Sim.Campaign.KillProgressRules.Resolve(
+                unitId: unitId,
+                questId: unit.GetAttribute("qid", string.Empty),
+                dieWeap: lastDamageWeaponId,
+                lookTriggerSet: !string.IsNullOrEmpty(lastDamageWeaponId) &&
+                                campaign.GetTrigger("look_" + lastDamageWeaponId).IsGreaterThanZero(),
+                xpReward: xpReward,
+                currentFragCount: campaign.GetTrigger(PFE.Sim.Campaign.KillProgressRules.BestiaryTriggerFor(unitId))
+                                         .AsInt(0),
+                variant: variant);
+
+            if (progress.BestiaryTrigger != null)
+            {
+                campaign.SetTrigger(progress.BestiaryTrigger, progress.BestiaryCount);
+            }
+
+            IncQuests(progress.QuestId);
+            IncQuests(progress.KillWeaponQuestId);
         }
 
         /// <summary>
@@ -765,9 +985,11 @@ namespace PFE.Systems.Map.Scripting
                 case "open":
                     for (int i = 0; i < targets.Count; i++)
                     {
+                        bool changed = !targets[i].runtimeState.isOpen;
                         targets[i].runtimeState.isOpen = true;
                         UpdateDoorTileCollision(room, targets[i], true);
                         OnObjectStateChanged?.Invoke(targets[i]);
+                        if (changed) OnObjectDoorStateChanged(room, targets[i], true);
                     }
 
                     return true;
@@ -775,9 +997,11 @@ namespace PFE.Systems.Map.Scripting
                 case "close":
                     for (int i = 0; i < targets.Count; i++)
                     {
+                        bool changed = targets[i].runtimeState.isOpen;
                         targets[i].runtimeState.isOpen = false;
                         UpdateDoorTileCollision(room, targets[i], false);
                         OnObjectStateChanged?.Invoke(targets[i]);
+                        if (changed) OnObjectDoorStateChanged(room, targets[i], false);
                     }
 
                     return true;
@@ -800,6 +1024,10 @@ namespace PFE.Systems.Map.Scripting
                         targets[i].runtimeState.isOpen = open;
                         UpdateDoorTileCollision(room, targets[i], open);
                         OnObjectStateChanged?.Invoke(targets[i]);
+
+                        // A swap is always a transition, so the `scrOpen`/`scrClose` pair fires
+                        // unconditionally here — AS3's `this.open = !this.open` cannot be a no-op.
+                        OnObjectDoorStateChanged(room, targets[i], open);
                     }
 
                     return true;
@@ -1060,26 +1288,61 @@ namespace PFE.Systems.Map.Scripting
         /// AS3 <c>goto val</c> (<c>Script.as:435-442</c>) — <c>World.w.land.gotoXY(x, y)</c>. The oracle
         /// only calls it when the value split into exactly two parts, and the runner enforces that before
         /// getting here.
+        ///
+        /// <para><b>The pair is a ROOM coordinate, not a pixel position.</b> <c>Land.gotoXY</c>
+        /// (<c>Land.as:1277-1301</c>) clamps both numbers to the land's <c>minLocX..maxLocX-1</c> /
+        /// <c>minLocY..maxLocY-1</c> range, assigns <c>locX/locY/locZ = 0</c>, calls <c>ativateLoc()</c>
+        /// and then <c>setGGToSpawnPoint()</c> — i.e. it <b>moves the player into a different room of the
+        /// same land</b> and puts him on that room's spawn point. It is not a teleport inside the room
+        /// the player is standing in, which is what this method's previous <c>float</c> parse and its
+        /// event signature implied. Nothing consumed the event, so the misreading had no symptom — the
+        /// command simply did nothing, which is also what "goto 12 4" did.</para>
+        ///
+        /// <para><b>Why the two arguments are parsed as numbers and truncated.</b> AS3 passes the split
+        /// strings straight into <c>gotoXY(param1:int, param2:int)</c> and lets the implicit coercion do
+        /// the work, so <c>"12.9"</c> becomes <c>12</c>. Parsing as <c>int</c> would reject the decimal
+        /// form the oracle accepts.</para>
         /// </summary>
         public void GotoXY(string x, string y)
         {
-            if (!float.TryParse(x, NumberStyles.Float, CultureInfo.InvariantCulture, out float px) ||
-                !float.TryParse(y, NumberStyles.Float, CultureInfo.InvariantCulture, out float py))
+            if (!TryParseRoomCoordinate(x, out int roomX) || !TryParseRoomCoordinate(y, out int roomY))
             {
                 Debug.LogWarning($"[AreaTriggerSystem] `goto '{x} {y}'` is not a numeric pair, so the " +
                                  "player did not move.");
                 return;
             }
 
-            OnGotoXY?.Invoke(px, py);
+            OnGotoXY?.Invoke(roomX, roomY);
+        }
+
+        /// <summary>AS3's implicit <c>String → int</c> coercion for <c>gotoXY</c>: numeric, then truncated.</summary>
+        static bool TryParseRoomCoordinate(string raw, out int value)
+        {
+            value = 0;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+
+            if (!float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed))
+            {
+                return false;
+            }
+
+            value = (int)parsed;
+            return true;
         }
 
         /// <summary>
-        /// Raised for <c>goto</c>. A separate event from <see cref="OnGotoLand"/> because the two do
-        /// different things: <c>gotoland</c> changes land, <c>goto</c> moves the player within the one
-        /// they are already in.
+        /// Raised for <c>goto</c>, carrying a <b>room</b> coordinate in the current land — see
+        /// <see cref="GotoXY"/>. A separate event from <see cref="OnGotoLand"/> because the two do
+        /// different things: <c>gotoland</c> changes land, <c>goto</c> moves the player to another room
+        /// of the land they are already in.
+        ///
+        /// <para><b>It had no subscriber until now.</b> The command parsed, the event fired and nobody
+        /// listened, so every authored <c>goto</c> was a no-op that reported success.
+        /// <c>RoomVisualController</c> now forwards it to
+        /// <c>RoomTransitionManager.TransitionToRoom</c>, which is the port's <c>ativateLoc</c> +
+        /// <c>setGGToSpawnPoint</c>.</para>
         /// </summary>
-        public event Action<float, float> OnGotoXY;
+        public event Action<int, int> OnGotoXY;
 
         // =====================================================================
         //  ILandScriptHost — the campaign vocabulary, as a decorator
@@ -1203,6 +1466,9 @@ namespace PFE.Systems.Map.Scripting
                     // door stays locked. Bound here because the runner is per-room state that this
                     // system owns, not something the scene dispatcher can reach.
                     RunInlineScript = OnObjectInteracted,
+                    // AS3 `Interact.as:1296-1305` / `:1348-1351` — `scrOpen`/`scrClose`. Bound here for
+                    // the same reason as the slot above: the scripts are per-room state this system owns.
+                    RunDoorScript = OnObjectDoorStateChanged,
                 });
         }
 
