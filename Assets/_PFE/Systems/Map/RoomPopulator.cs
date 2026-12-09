@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using UnityEngine;
 using System.Collections.Generic;
 using System.Globalization;
@@ -404,6 +404,56 @@ namespace PFE.Systems.Map
             List<MapObjectItemData> items = null,
             List<MapObjectScriptData> scripts = null)
         {
+            // ── `mines` is a minefield, not a unit ─────────────────────────────────────────────────
+            //
+            // AS3 `Location.createUnit` (`:1125-1131`) special-cases the id before anything else:
+            //
+            //     if(param1 == "mines") {
+            //        this.createUnit("mine", param2, param3);
+            //        this.createUnit("mine", param2 + 2, param3);
+            //        this.createUnit("mine", param2 + 4, param3);
+            //        return null;
+            //     }
+            //
+            // The three offsets are TILE indices and `createUnit` then anchors each at
+            // `(tile + 0.5) * tileX`, so the row is centred in the field: one tile either side of the
+            // middle plus the middle itself. The port arrives here with the field's CENTRE in pixels
+            // (`ResolveLegacyBottomAnchorPixels` anchors on the definition's `size`), so the same three
+            // positions are `x - 2 tiles`, `x`, `x + 2 tiles`.
+            //
+            // Without this a `mines` placement produced one broken unit called `mines` — a 5-tile-wide
+            // object with no definition, no art and no behaviour.
+            if (string.Equals(unitId, "mines", StringComparison.OrdinalIgnoreCase))
+            {
+                const float MineSpacingPixels = 2f * 40f; // AS3 World.tileX
+                for (int i = -1; i <= 1; i++)
+                {
+                    CreateUnit(
+                        room,
+                        unitId: "mine",
+                        x: x + i * MineSpacingPixels,
+                        y: y,
+                        // Deliberately no id: three records cannot share the caller's one, and the
+                        // spawner mints a runtime id for an empty one. A mine is not projected (nothing
+                        // puts it in UnitViewRegistry.Live), so determinism buys nothing here.
+                        entityId: default,
+                        unitDefinitions: unitDefinitions,
+                        controllerId: controllerId,
+                        attributes: attributes,
+                        turn: turn,
+                        difficulty: difficulty,
+                        rng: rng,
+                        definitionCid: null,
+                        enemyContext: enemyContext,
+                        water: water,
+                        // Pixel offsets, not tiles: the anchor is already resolved.
+                        as3PlacementTile: null,
+                        objectDefinitions: objectDefinitions);
+                }
+
+                return;
+            }
+
             // ── Step 1 of the oracle's createUnit: which FAMILY is this really?
             //
             // Location.as:1160 `var _loc13_:String = this.randomUnit(param1, _loc12_);`. `param1` is the
@@ -471,6 +521,7 @@ namespace PFE.Systems.Map
                 requestedId,
                 difficulty,
                 rng,
+                out bool isSlimeMine,
                 context.ToVariantContext(),
                 placementTr,
                 effectiveCid);
@@ -553,6 +604,7 @@ namespace PFE.Systems.Map
                 currentHealth = health,
                 controllerId = controllerId ?? string.Empty,
                 attributes = placementAttributes,
+                isMine = isSlimeMine,
                 // The unit's own <item> children — AS3 Unit.create builds `inter` from the placed node and
                 // Unit.dropLoot opens with `if(inter) inter.loot()` (Unit.as:4450-4455). Cloned for the same
                 // reason `attributes` is: the caller's spawn descriptor outlives this unit.
@@ -1816,7 +1868,7 @@ namespace PFE.Systems.Map
                 // these from a bare id with no placed node, so there is no ObjectSpawnData to reuse;
                 // CreateHiddenObject builds the minimal record the same way PlaceXpBonuses does.
                 string objectId = tipEnemy == 2 ? "robocell" : "alarm";
-                CreateHiddenObject(room, objectId, tile);
+                CreateHiddenObject(room, objectId, tile, objectDefinitions);
                 return;
             }
 
@@ -1855,9 +1907,30 @@ namespace PFE.Systems.Map
         /// authored placement node behind it. Placed through the same pixel anchor a unit would use, so
         /// the cell it lands in matches AS3's <c>createObj(id, tip, x, y)</c>.
         /// </summary>
-        private static void CreateHiddenObject(RoomInstance room, string objectId, Vector2Int tile)
+        private static void CreateHiddenObject(
+            RoomInstance room, string objectId, Vector2Int tile,
+            IObjectDefinitionProvider objectDefinitions = null)
         {
             Vector2 pixels = As3UnitAnchorPixels(room, tile, 1f);
+
+            // ── The definition is NOT optional ──────────────────────────────────────────────────────
+            //
+            // This used to be a literal `definition = null`, and the record still carried
+            // `definitionId = "alarm"` — so every reader that trusts the definition saw a panel with no
+            // data while every reader that trusts the id saw one. `SecurityRuntime.CheckAlarmPanelTrip`
+            // is the first kind: it looks for the room's panel by walking `room.objects`, and a panel
+            // whose `definition` is null cannot answer `GetAllAct() == "alarm"`. The per-room memo then
+            // caches "this room has no panel" for the rest of the session, so the alarm the hidden
+            // object exists to provide could never be tripped.
+            //
+            // Resolved here, at build time, so the record is complete the moment it is added — the same
+            // contract every authored placement satisfies.
+            MapObjectDefinition definition = null;
+            IObjectDefinitionProvider provider = objectDefinitions ?? ResourcesObjectDefinitionProvider.Shared;
+            if (provider != null)
+            {
+                provider.TryGetObject(objectId, out definition);
+            }
 
             var obj = new ObjectInstance
             {
@@ -1865,7 +1938,7 @@ namespace PFE.Systems.Map
                 objectId = objectId,
                 objectType = "box",
                 definitionId = objectId,
-                definition = null,
+                definition = definition,
                 code = string.Empty,
                 uid = string.Empty,
                 attributes = new List<MapObjectAttributeData>(),

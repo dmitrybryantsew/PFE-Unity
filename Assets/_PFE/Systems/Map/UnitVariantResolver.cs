@@ -397,6 +397,15 @@ namespace PFE.Systems.Map
         }
 
         /// <summary>
+        /// The two ids whose <c>tr</c> carries the slime mine bit — the placed <c>slime</c> family and
+        /// the random <c>slmine</c> group id (<c>Location.as:1690/1697</c>), which the oracle rewrites
+        /// to <c>"slime"</c> before creating. Both compose through <see cref="SlimeId"/>.
+        /// </summary>
+        static bool IsSlimeFamily(string requestedId)
+            => string.Equals(requestedId, "slime", System.StringComparison.Ordinal)
+            || string.Equals(requestedId, "slmine", System.StringComparison.Ordinal);
+
+        /// <summary>
         /// UnitTrigger.as:45-53 / UnitDamager.as:42-52 — `id = param1`, i.e. the definition's own
         /// <c>@cid</c>. Returns null for an absent cid so <see cref="ResolveSpawnId"/> can fall back to
         /// the requested id rather than inventing one.
@@ -469,7 +478,37 @@ namespace PFE.Systems.Map
             UnitVariantContext context = default,
             string placementTr = null,
             string definitionCid = null)
+            => ResolveSpawnId(requestedId, difficulty, rng, out _, context, placementTr, definitionCid);
+
+        /// <summary>
+        /// <see cref="ResolveSpawnId(string, float, IRngService, UnitVariantContext, string, string)"/>
+        /// with the one per-placement fact that does <b>not</b> survive into the composed id: the
+        /// slime family's mine bit.
+        ///
+        /// <para><b>Why an out-parameter and not a second resolver.</b> The bit is read off
+        /// <c>selector</c>, which is <c>placementTr</c> when the placement authors one and the
+        /// <i>rolled</i> cid otherwise (<c>UnitVariantResolver</c>'s <c>:497</c>). That rolled cid comes
+        /// from the shared spawn stream, so a second call to recompute the bit would consume a draw and
+        /// shift every later placement in the room. The value has to come out of the same pass that
+        /// already knows it.</para>
+        ///
+        /// <para><b>Why it matters.</b> <c>UnitSlime.as:32-36</c> turns <c>tr &gt;= 10</c> into
+        /// <c>isMine</c> and then <i>subtracts the ten</i>, so <c>tr = 12</c> spawns a <b>pink</b>
+        /// slime that is also a mine. The id alone cannot say that: <c>pinkslime</c> is what a plain
+        /// <c>tr = 2</c> spawns. Without this the mine is a walking slime — <c>RoomsCanter.as:554</c>
+        /// authors exactly <c>&lt;obj id="slime" tr="12"/&gt;</c>.</para>
+        /// </summary>
+        public static string ResolveSpawnId(
+            string requestedId,
+            float difficulty,
+            IRngService rng,
+            out bool isSlimeMine,
+            UnitVariantContext context = default,
+            string placementTr = null,
+            string definitionCid = null)
         {
+            isSlimeMine = false;
+
             if (string.IsNullOrEmpty(requestedId))
             {
                 return requestedId;
@@ -495,6 +534,14 @@ namespace PFE.Systems.Map
             // node's @tr (param3.@tr), then int(cid). The port has no saved-object layer, so the
             // placement's @tr is the only override, and it outranks the cid.
             string selector = string.IsNullOrEmpty(placementTr) ? cid : placementTr;
+
+            // UnitSlime.as:32-36 — the mine bit is the tens digit of the SAME `tr` the composition
+            // rule below reads. Read here, off `selector`, and not from the composed id: `tr = 12`
+            // and `tr = 2` both compose to `pinkslime`, and only the first is a mine.
+            if (IsSlimeFamily(requestedId))
+            {
+                isSlimeMine = ParseTr(selector) >= PFE.Entities.Enemies.Archetypes.SlimeRules.MineBit;
+            }
 
             if (!CompositionRules.TryGetValue(requestedId, out Compose compose))
             {

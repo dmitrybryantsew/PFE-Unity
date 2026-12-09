@@ -55,7 +55,7 @@ MonoBehaviour:
   skill: 1
   armourQuality: 0
   ear: 1
-  damageType: 2
+  damageType: 10
   isStable: 0
   weaponKrep: 1
   bloodType: 2

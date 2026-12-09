@@ -1160,6 +1160,24 @@ namespace PFE.Systems.Map
         public int digger = 0;
 
         /// <summary>
+        /// Whether this placement is a <b>slime mine</b> — AS3 <c>UnitSlime.isMine</c>
+        /// (<c>UnitSlime.as:32-36</c>): <c>tr &gt;= 10</c>, the tens digit of the variant selector.
+        ///
+        /// <para><b>Why it cannot be derived from the id.</b> The bit is subtracted before the id is
+        /// chosen (<c>tr -= 10</c>), so <c>tr = 12</c> and <c>tr = 2</c> both spawn a
+        /// <c>pinkslime</c> — one an invisible proximity mine, the other an ordinary walker. The
+        /// selector is consumed by <c>UnitVariantResolver</c>, which is why the flag is resolved there
+        /// and carried on the record rather than re-parsed here: the random <c>slmine</c> group id
+        /// carries its bit in a <i>rolled</i> cid, and a second parse would consume a draw from the
+        /// shared spawn stream.</para>
+        ///
+        /// <para><b>Read once, at spawn.</b> <c>BeastController.ApplyPlacement</c> hands it to the
+        /// brain; a mine is invisible, pinned and detonates on proximity for its whole life, so there
+        /// is no re-derivation to get wrong.</para>
+        /// </summary>
+        public bool isMine = false;
+
+        /// <summary>
         /// Whether this placement resolved to a <b>buried</b> spawn — AS3's <c>setPos</c> gate
         /// (<c>UnitZombie.as:192-213</c>): <c>digger != 0</c> <i>and</i> both tiles under the feet have
         /// <c>phis &gt; 0</c>.
