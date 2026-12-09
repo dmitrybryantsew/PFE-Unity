@@ -92,6 +92,12 @@ crashlytics-build.properties
 # TestRunner generated files
 InitTestScene*.unity*
 
+# Unity Performance Testing package: run metadata it writes into Assets/Resources/ at build or
+# test time. Not project content -- and a player build bakes it into resources.assets
+# (measured: +3,953 bytes), so it must never reach a commit.
+/[Aa]ssets/Resources/PerformanceTestRunInfo.json*
+/[Aa]ssets/Resources/PerformanceTestRunSettings.json*
+
 # Addressables default ignores, before user customizations
 /ServerData
 /[Aa]ssets/StreamingAssets/aa*
@@ -164,3 +170,8 @@ InitTestScene*.unity*
 
 # Scratch folder for ad-hoc analysis scripts and crops (not project source)
 /tmp/
+
+# Python bytecode: tools/netcheck and tools/perfcheck are run directly, so __pycache__ appears
+# beside them. Nothing tracked in this repo is a .pyc.
+__pycache__/
+*.pyc
