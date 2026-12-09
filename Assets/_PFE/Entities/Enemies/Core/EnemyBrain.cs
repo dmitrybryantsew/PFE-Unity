@@ -930,14 +930,41 @@ namespace PFE.Entities.Enemies
                 return;
             }
 
-            // The perception half, hoisted out so a subclass that replaces the state machine can still
-            // acquire a target. See UpdatePerception.
-            using (PfeProfiler.Region("brain.perception",
-                       "timers, the grounded mirror, candidate targets and EnemySensors.Evaluate. The " +
-                       "prime suspect: it walks the unit population once per brain per tick."))
+            // ── AS3's stun lock: `if(stun) { aiState = 0; aiTCh = 3; walk = 0; }` ──────────────────
+            //
+            // Every archetype's `control()` opens with this block (`UnitAnt.as:227`,
+            // `UnitAIRobot.as:161`, `UnitBat.as:126`, …), and it is the <i>only</i> consumer of
+            // `Unit.stun` besides the spark emitter. Three consequences, all of them the oracle's:
+            //
+            //  1. It returns from `control()` only. Physics, gravity, the draw and the corpse/effect
+            //     blocks keep running, so a stunned unit still falls, still slides to a stop and still
+            //     animates. `SetState(Idle)` is the port's `aiState = 0` and it zeroes the walk for the
+            //     same reason (`StopMovement`), which is AS3's `walk = 0`.
+            //  2. `TickWeapons` is NOT called. AS3's lock sits above the whole state branch, so the
+            //     firing arm inside it never runs — a stunned enemy holds its fire. The frozen branch
+            //     above does call it, and the difference is deliberate: a freeze is the world pausing
+            //     the AI, a stun is the unit being unable to act.
+            //  3. The stun counter itself is not touched here. It belongs to the unit's own step
+            //     (`UnitController.TickStatus`), which runs on the physics driver, so the lock lifts on
+            //     the frame the counter reaches zero whether or not this brain ticked.
+            //
+            // One copy, not fifteen: AS3 duplicates the block because it has no shared `control()`
+            // hook, and every archetype brain in the port reaches this method through `base.SimTick`.
+            //
+            // No profiler scope: the region table partitions the brain lane by *decision* work, and a
+            // stunned brain is the absence of a decision rather than a new kind of it. A new id here
+            // would also widen the eight-region table every perf baseline is keyed on.
+            if (_controller != null && _controller.IsStunned)
             {
-                UpdatePerception(tickIndex);
+                SetState(EnemyAIState.Idle);
+                UpdateAnimation();
+                return;
             }
+
+            // The perception half, hoisted out so a subclass that replaces the state machine can still
+            // acquire a target. See UpdatePerception — the `brain.perception` scope lives inside it,
+            // so this call is attributed whether it comes from here or from an override.
+            UpdatePerception(tickIndex);
 
             // Execute state tick
             using (PfeProfiler.Region("brain.state",
@@ -1008,23 +1035,17 @@ namespace PFE.Entities.Enemies
             // ...and draw, which the oracle also does last. `UnitZombie.animate()` runs after
             // `control()` in the same frame, and the state it picks is a function of the decision
             // `control()` just made — including the speed this tick commanded.
-            using (PfeProfiler.Region("brain.animate",
-                       "the draw half: frame selection + the sprite write. Runs for every live unit " +
-                       "every tick, which is why it is measured separately from the decision half."))
-            {
-                UpdateAnimation();
-            }
+            //
+            // No scope here: `brain.animate` lives inside UpdateAnimation, so the eight brains that
+            // override SimTick and call it directly are attributed too, and wrapping both ends would
+            // count the work twice.
+            UpdateAnimation();
 
             // Advance the unit's weapons, so a mount that was told to fire this tick actually produces
             // a projectile. Last in the tick on purpose: the state tick above is what sets the facing
             // and the aim point, and the weapon has to consume this tick's values rather than the
-            // previous tick's.
-            using (PfeProfiler.Region("brain.weapons",
-                       "TickWeapons: advances every mount the brain owns. A no-op for an unarmed unit, " +
-                       "so a large row here means armed units are paying for something else."))
-            {
-                TickWeapons();
-            }
+            // previous tick's. Scope inside TickWeapons, for the same reason as the draw half.
+            TickWeapons();
         }
 
         /// <summary>
@@ -1048,26 +1069,36 @@ namespace PFE.Entities.Enemies
         /// </summary>
         protected virtual void UpdatePerception(int tickIndex)
         {
-            // Decrement timers
-            if (_blackboard.ShockTimerTicks > 0) _blackboard.ShockTimerTicks--;
-            if (_blackboard.AttackCooldownTicks > 0) _blackboard.AttackCooldownTicks--;
-            if (_blackboard.AlertTimerTicks > 0) _blackboard.AlertTimerTicks--;
-
-            // Mirror the unit's `stay` onto the blackboard, which is where the F3 panel reads it from.
-            //
-            // It has to be written rather than read on demand: `EnemyBlackboard.IsGrounded` was a
-            // declared field with a `true` initialiser that NOTHING ever assigned, so the panel's
-            // `grounded=` readout was the constant `True` for every enemy in every state — a diagnostic
-            // that agreed with a broken build and would have agreed with a fixed one. The value is
-            // `UnitController.IsGrounded`, which is the same flag the archetypes branch on
-            // (`ResolveAnimState`, `HandleLedgeAhead`, `UpdateJump`), so the panel cannot disagree with
-            // the code it is describing.
-            if (_controller != null)
+            // The region lives HERE, not at the call site in SimTick, because eight brains override
+            // SimTick without calling base (TrapBrain, UnitNpcBrain, the five bosses) and call this
+            // method directly. Wrapping only the base path left their perception — the most expensive
+            // half, 42.5% of the lane — inside `units.brainDrive` self time, where it read as "the
+            // loop". One scope in the virtual is attributed for every caller and cannot double-open.
+            using (PfeProfiler.Region("brain.perception",
+                       "timers, the grounded mirror, candidate targets and EnemySensors.Evaluate. The " +
+                       "prime suspect: it walks the unit population once per brain per tick."))
             {
-                _blackboard.IsGrounded = _controller.IsGrounded;
-            }
+                // Decrement timers
+                if (_blackboard.ShockTimerTicks > 0) _blackboard.ShockTimerTicks--;
+                if (_blackboard.AttackCooldownTicks > 0) _blackboard.AttackCooldownTicks--;
+                if (_blackboard.AlertTimerTicks > 0) _blackboard.AlertTimerTicks--;
 
-            UpdateSenses(tickIndex);
+                // Mirror the unit's `stay` onto the blackboard, which is where the F3 panel reads it from.
+                //
+                // It has to be written rather than read on demand: `EnemyBlackboard.IsGrounded` was a
+                // declared field with a `true` initialiser that NOTHING ever assigned, so the panel's
+                // `grounded=` readout was the constant `True` for every enemy in every state — a diagnostic
+                // that agreed with a broken build and would have agreed with a fixed one. The value is
+                // `UnitController.IsGrounded`, which is the same flag the archetypes branch on
+                // (`ResolveAnimState`, `HandleLedgeAhead`, `UpdateJump`), so the panel cannot disagree with
+                // the code it is describing.
+                if (_controller != null)
+                {
+                    _blackboard.IsGrounded = _controller.IsGrounded;
+                }
+
+                UpdateSenses(tickIndex);
+            }
         }
 
         /// <summary>
@@ -1164,11 +1195,18 @@ namespace PFE.Entities.Enemies
         /// </summary>
         protected virtual void TickWeapons()
         {
-            // `_controller` is typed `UnitController` here (it is the base the brain drives), so the
-            // weapon half needs the enemy cast; a brain on a non-enemy controller has no mounts.
-            if (_controller is EnemyController enemy && _simLoop != null)
+            // Region in the virtual, not at the call site: eight brains call this directly from
+            // their own SimTick override. See UpdatePerception for the same reasoning.
+            using (PfeProfiler.Region("brain.weapons",
+                       "TickWeapons: advances every mount the brain owns. A no-op for an unarmed unit, " +
+                       "so a large row means the armed population is doing real work."))
             {
-                enemy.TickWeaponMounts(_simLoop.Clock.SimDt);
+                // `_controller` is typed `UnitController` here (it is the base the brain drives), so the
+                // weapon half needs the enemy cast; a brain on a non-enemy controller has no mounts.
+                if (_controller is EnemyController enemy && _simLoop != null)
+                {
+                    enemy.TickWeaponMounts(_simLoop.Clock.SimDt);
+                }
             }
         }
 
@@ -1264,18 +1302,26 @@ namespace PFE.Entities.Enemies
         /// </summary>
         protected virtual void UpdateAnimation()
         {
-            if (_animator == null)
+            // Region in the virtual, not at the call site. Every branch that draws — corpse, mirror,
+            // frozen, the live tail, and eight overrides that never call base — funnels through this
+            // method, so one scope here attributes all of them and none of them can double-open.
+            using (PfeProfiler.Region("brain.animate",
+                       "ResolveAnimState + the animator's SetState. Runs on every branch, including a " +
+                       "corpse and a client mirror, so it is the floor cost of a brain population."))
             {
-                return;
-            }
+                if (_animator == null)
+                {
+                    return;
+                }
 
-            string state = ResolveAnimState();
-            if (!string.IsNullOrEmpty(state))
-            {
-                // Pose first: the oracle poses a `stab` row at :308 and restarts the state at :318, and
-                // the restart wins on a change. See PoseAnimationState.
-                PoseAnimationState(state);
-                _animator.SetState(state);
+                string state = ResolveAnimState();
+                if (!string.IsNullOrEmpty(state))
+                {
+                    // Pose first: the oracle poses a `stab` row at :308 and restarts the state at :318, and
+                    // the restart wins on a change. See PoseAnimationState.
+                    PoseAnimationState(state);
+                    _animator.SetState(state);
+                }
             }
         }
 

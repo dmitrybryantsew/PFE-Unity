@@ -155,7 +155,7 @@ namespace PFE.Tests.EditMode.Systems.Effects
             public void OnEffectParamsChanged(ActiveEffectSet set) => ParamsChangedCount++;
         }
 
-        /// <summary>A receiver that answers a fixed susceptibility set.</summary>
+        /// <summary>A receiver that answers a fixed susceptibility set and records its wound writes.</summary>
         private sealed class FakeReceiver : IEffectReceiver
         {
             private readonly HashSet<DamageType> _susceptible;
@@ -166,9 +166,52 @@ namespace PFE.Tests.EditMode.Systems.Effects
                 _susceptible = new HashSet<DamageType>(susceptible);
             }
 
+            public FakeReceiver(ActiveEffectSet set, bool mechanical, params DamageType[] susceptible)
+                : this(set, susceptible)
+            {
+                IsMechanical = mechanical;
+            }
+
             public ActiveEffectSet Effects { get; }
 
             public bool IsSusceptibleTo(DamageType type) => _susceptible.Contains(type);
+
+            public PFE.Sim.Status.UnitStatusData Status { get; private set; }
+                = PFE.Sim.Status.UnitStatusData.Default;
+
+            public bool IsMechanical { get; }
+
+            public void AccumulateWound(PFE.Sim.Status.UnitStatusKind kind, float amount)
+            {
+                if (kind == PFE.Sim.Status.UnitStatusKind.Cut)
+                {
+                    Status = new PFE.Sim.Status.UnitStatusData { Cut = Status.Cut + amount, Poison = Status.Poison };
+                }
+                else
+                {
+                    Status = new PFE.Sim.Status.UnitStatusData { Cut = Status.Cut, Poison = Status.Poison + amount };
+                }
+            }
+
+            public void SetStun(int frames)
+            {
+                Status = new PFE.Sim.Status.UnitStatusData
+                {
+                    Cut = Status.Cut,
+                    Poison = Status.Poison,
+                    Stun = frames,
+                };
+            }
+
+            public void RaiseStun(int frames)
+            {
+                if (frames <= Status.Stun)
+                {
+                    return;
+                }
+
+                SetStun(frames);
+            }
         }
 
         private static (ActiveEffectSet Set, FakeHost Host, FakeDefinitions Defs) NewSet()
@@ -833,21 +876,144 @@ namespace PFE.Tests.EditMode.Systems.Effects
         }
 
         [Test]
-        public void Producers_DopPoison_IsReportedNotTurnedIntoAnEffect()
+        public void Producers_DopPoison_AccumulatesOnTheCounterNotTheEffectSet()
         {
-            // `poison`/`cut`/`stun`/`psy` are plain unit fields in the oracle (Unit.poison, Unit.cut,
-            // Unit.stun), NOT effects. The producer records them as unmapped rather than inventing an
-            // effect the oracle never creates.
+            // Unit.as:3794-3799 — `poison` is a plain float field (`this.poison += dopDamage`), NOT an
+            // effect. The producer must therefore write the counter and leave the effect set empty;
+            // creating a `poison` effect would give it a strip icon and a countdown the oracle never
+            // shows.
             var (set, _, defs) = NewSet();
-            var receiver = new FakeReceiver(set);
+            var receiver = new FakeReceiver(set, DamageType.Poison);
 
             OnHitEffectProducers.Apply(
                 receiver, "poison", 5f, 1f, false, 0f,
                 DamageType.PhysicalBullet, false, false, true);
 
-            Assert.That(set.Count, Is.EqualTo(0), "no effect is created for a plain-field dop");
-            Assert.That(set.UnmappedParamNames.ContainsKey("dopEffect:poison"), Is.True,
-                "but the gap is recorded rather than silently dropped");
+            Assert.That(set.Count, Is.EqualTo(0), "no effect is created for a plain-counter dop");
+            Assert.That(receiver.Status.Poison, Is.EqualTo(5f));
+
+            // A second hit accumulates rather than replacing: AS3 uses `+=`.
+            OnHitEffectProducers.Apply(
+                receiver, "poison", 2.5f, 1f, false, 0f,
+                DamageType.PhysicalBullet, false, false, true);
+
+            Assert.That(receiver.Status.Poison, Is.EqualTo(7.5f), "the counter accumulates");
+        }
+
+        [Test]
+        public void Producers_DopCut_RefusesAMachineWhilePoisonDoesNot()
+        {
+            // Unit.as:3800-3808 — `cut` carries `!this.mech` on top of the vulnerability test; `poison`
+            // (the test above) has no such guard. The asymmetry is the oracle's, and a "consistent"
+            // rewrite that gave both the same guard would let a machine bleed.
+            var (set, _, _) = NewSet();
+            var machine = new FakeReceiver(set, mechanical: true, DamageType.Bleed, DamageType.Poison);
+
+            OnHitEffectProducers.Apply(
+                machine, "cut", 6f, 1f, false, 0f,
+                DamageType.PhysicalBullet, false, false, true);
+
+            Assert.That(machine.Status.Cut, Is.EqualTo(0f), "a mechanical target cannot be wounded");
+
+            OnHitEffectProducers.Apply(
+                machine, "poison", 3f, 1f, false, 0f,
+                DamageType.PhysicalBullet, false, false, true);
+
+            Assert.That(machine.Status.Poison, Is.EqualTo(3f),
+                "poison has no `!mech` guard — a machine can be poisoned");
+        }
+
+        [Test]
+        public void Producers_DopStun_AssignsWholeFramesAndNeedsTheRoll()
+        {
+            // Unit.as:3810-3827 — `this.stun = dopDamage` (an ASSIGNMENT to an int), gated on
+            // `!mech && opt && !opt.robot && Math.random() < param1/maxhp && sost == 1`.
+            var (set, _, _) = NewSet();
+            var receiver = new FakeReceiver(set, DamageType.Poison);
+
+            OnHitEffectProducers.Apply(
+                receiver, "stun", 4.8f, 1f, false, 0f,
+                DamageType.PhysicalBullet, false, false, true,
+                stunRollPassed: true, targetIsAlive: true);
+
+            Assert.That(receiver.Status.Stun, Is.EqualTo(4), "4.8 truncates to 4 whole frames");
+
+            // The roll is the caller's; a failed roll applies nothing.
+            var failed = new FakeReceiver(set, DamageType.Poison);
+            OnHitEffectProducers.Apply(
+                failed, "stun", 30f, 1f, false, 0f,
+                DamageType.PhysicalBullet, false, false, true,
+                stunRollPassed: false, targetIsAlive: true);
+
+            Assert.That(failed.Status.Stun, Is.EqualTo(0), "no roll, no stun");
+
+            // A corpse consumes the draw but fails `sost == 1`.
+            var corpse = new FakeReceiver(set, DamageType.Poison);
+            OnHitEffectProducers.Apply(
+                corpse, "stun", 30f, 1f, false, 0f,
+                DamageType.PhysicalBullet, false, false, true,
+                stunRollPassed: true, targetIsAlive: false);
+
+            Assert.That(corpse.Status.Stun, Is.EqualTo(0), "sost != 1 refuses the stun");
+
+            // A machine is refused before the roll matters.
+            var machine = new FakeReceiver(set, mechanical: true, DamageType.Poison);
+            OnHitEffectProducers.Apply(
+                machine, "stun", 30f, 1f, false, 0f,
+                DamageType.PhysicalBullet, false, false, true,
+                stunRollPassed: true, targetIsAlive: true);
+
+            Assert.That(machine.Status.Stun, Is.EqualTo(0), "a mechanical target cannot be stunned");
+        }
+
+        [Test]
+        public void Producers_ElectricalHitStunsAMachineForSeventyFiveFrames()
+        {
+            // Unit.as:3751-3758 — the arm that actually makes `stun` reachable: no weapon in AllData
+            // authors `dopEffect="stun"`, so a tesla/spark hit is the only producer in play. It is also
+            // the ONLY place that requires `opt.robot` rather than refusing `mech`.
+            var (set, _, _) = NewSet();
+            var machine = new FakeReceiver(set, mechanical: true, DamageType.Spark);
+
+            OnHitEffectProducers.Apply(
+                machine, null, 0f, 0f, false, 0f,
+                DamageType.Spark, false, false, true,
+                robotStunRolled: true);
+
+            Assert.That(machine.Status.Stun, Is.EqualTo(75), "robotKZ is a constant, not the hit's damage");
+
+            // Raise-only: an electrical hit must not SHORTEN a longer stun from another source, which is
+            // the whole difference between `if(stun < robotKZ) stun = robotKZ` and `stun = robotKZ`.
+            machine.SetStun(300);
+            OnHitEffectProducers.Apply(
+                machine, null, 0f, 0f, false, 0f,
+                DamageType.EMP, false, false, true,
+                robotStunRolled: true);
+            Assert.That(machine.Status.Stun, Is.EqualTo(300), "raise-only, not assign");
+
+            // The roll is the caller's.
+            var unrolled = new FakeReceiver(set, mechanical: true, DamageType.Spark);
+            OnHitEffectProducers.Apply(
+                unrolled, null, 0f, 0f, false, 0f,
+                DamageType.Spark, false, false, true,
+                robotStunRolled: false);
+            Assert.That(unrolled.Status.Stun, Is.EqualTo(0), "no roll, no knockout");
+
+            // ...and an organic target is immune to the electrical arm.
+            var organic = new FakeReceiver(set, DamageType.Spark);
+            OnHitEffectProducers.Apply(
+                organic, null, 0f, 0f, false, 0f,
+                DamageType.Spark, false, false, true,
+                robotStunRolled: true);
+            Assert.That(organic.Status.Stun, Is.EqualTo(0), "a spark cannot stun a living unit");
+
+            // A non-electrical hit does nothing even on a machine.
+            var bullet = new FakeReceiver(set, mechanical: true, DamageType.PhysicalBullet);
+            OnHitEffectProducers.Apply(
+                bullet, null, 0f, 0f, false, 0f,
+                DamageType.PhysicalBullet, false, false, true,
+                robotStunRolled: true);
+            Assert.That(bullet.Status.Stun, Is.EqualTo(0), "only D_SPARK and D_EMP are electrical");
         }
 
         [Test]

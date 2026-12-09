@@ -234,10 +234,11 @@ namespace PFE.Systems.Inventory
         /// the items are already held (<c>AddQuest</c> runs the same check).</para>
         ///
         /// <para><b>What is still not wired, named.</b> The two other AS3 call sites —
-        /// <c>Consol.as:361</c> (the debug <c>give</c>) and <c>PipPageWork.as:502</c> (crafting) — and
-        /// the <c>incQuests</c> family, which is the <b>kill</b> counter (<c>Unit.as:4495-4503</c>,
-        /// <c>UnitCaptive.as:133</c>, <c>UnitPhoenix.as:112</c>). Those fire on a unit's death, not on an
-        /// item arriving, so they do not belong on this event.</para>
+        /// <c>Consol.as:361</c> (the debug <c>give</c>) and <c>PipPageWork.as:502</c> (crafting). The
+        /// <c>incQuests</c> family is <b>not</b> here and does not belong here: it is the <b>kill</b>
+        /// counter (<c>Unit.as:4495-4503</c>, <c>UnitCaptive.as:133</c>, <c>UnitPhoenix.as:112</c>) and
+        /// fires on a unit's death, so it lives on <c>AreaTriggerSystem.OnUnitKilled</c> and reaches this
+        /// component only for its <see cref="CountOf"/> / <see cref="HasItem"/> probes.</para>
         /// </remarks>
         void OnItemQuantityAdded(GameItemInstance item, int quantity)
         {
@@ -247,7 +248,27 @@ namespace PFE.Systems.Inventory
             if (string.IsNullOrEmpty(itemId)) return;
 
             CampaignManager campaign = _campaign ?? CampaignManager.Current;
-            campaign?.CheckQuests(CountOfItem, itemId);
+
+            // `HasItem` rather than the null default: this fires on an ADD, so the row is by definition
+            // present, and saying so is cheaper than letting `Check` fall back to "assume present". The
+            // probe exists for the kill path, where the answer is genuinely "no row".
+            campaign?.CheckQuests(CountOfItem, itemId, HasItem);
+        }
+
+        /// <summary>
+        /// Whether the inventory holds a <b>row</b> for <paramref name="itemId"/> at all, even one whose
+        /// quantity has fallen to zero — AS3 <c>World.w.invent.items[id] != null</c>.
+        ///
+        /// <para><b>Why "present" is not "count &gt; 0".</b> <c>QuestRules.Check</c> has to tell a kill
+        /// sub's <c>collect</c> (a <i>unit</i> id such as <c>antF1</c>, which never has a row) from an
+        /// item sub whose stack has been spent down to nothing (which does). The oracle's own guard is
+        /// the row test, and it is what keeps <c>Quest.inc</c>'s kill increment from being overwritten by
+        /// the re-check <c>Game.incQuests</c> runs immediately after it.</para>
+        /// </summary>
+        public bool HasItem(string itemId)
+        {
+            if (string.IsNullOrEmpty(itemId)) return false;
+            return _inventory != null && _inventory.GetItem(itemId) != null;
         }
 
         /// <summary>How many of an item the player holds — the <c>countOf</c> seam of the quest check.</summary>
@@ -704,13 +725,14 @@ namespace PFE.Systems.Inventory
         /// <c>@hhp</c>/<c>@hmana</c>/<c>@effect</c>/<c>@ad</c>/<c>@perk</c>, which are the whole payload
         /// of a potion. The row is read from <c>Resources/Loot/AllData</c> and cached.</para>
         ///
-        /// <para><b>What is deliberately not carried out, and why.</b> Poison/cut tracks
-        /// (<c>@hpoison</c>/<c>@hcut</c>), the pet summons (<c>@pet</c>), weapon painting
-        /// (<c>@paint</c>), the readable-document dialog (<c>@text</c>) and the three crafting benches
-        /// have no ported subsystem behind them. Each one is <i>named</i> at the line where it would
-        /// run and returns false rather than pretending: a potion that silently healed nothing is
-        /// indistinguishable from a broken potion. Radiation (<c>@hrad</c>) used to be on that list and
-        /// is no longer — it lands on <see cref="Radiation"/>.</para>
+        /// <para><b>What is deliberately not carried out, and why.</b> The pet summons (<c>@pet</c>),
+        /// weapon painting (<c>@paint</c>), the readable-document dialog (<c>@text</c>) and the three
+        /// crafting benches have no ported subsystem behind them. Each one is <i>named</i> at the line
+        /// where it would run and returns false rather than pretending: a potion that silently healed
+        /// nothing is indistinguishable from a broken potion. Radiation (<c>@hrad</c>) used to be on
+        /// that list and is no longer — it lands on <see cref="Radiation"/>. The poison/cut tracks
+        /// (<c>@hpoison</c>/<c>@hcut</c>) have left it too: they land on
+        /// <see cref="WoundProvider"/>'s unit.</para>
         /// </summary>
         /// <param name="itemId">The item id, variant suffix already stripped.</param>
         /// <returns>True when the Oracle's branch ran (whether or not the item was consumed).</returns>
@@ -880,6 +902,19 @@ namespace PFE.Systems.Inventory
         public PFE.Entities.Player.PlayerRadiationState Radiation { get; set; }
 
         /// <summary>
+        /// The player's unit — the owner of <c>gg.cut</c> and <c>gg.poison</c>, and therefore the only
+        /// thing that can carry out an antidote's or a bandage's <c>heal(n, 3|4)</c>
+        /// (<c>Invent.as:423-429</c>).
+        ///
+        /// <para><b>Why a provider and not a state object.</b> The two counters are mutated in place by
+        /// a hit and by a cure, and the cure has to go through the same clamps the tick uses. Handing
+        /// the inventory a copy of the numbers would make every bandage a no-op. Null is legal and
+        /// named at each call site: an inventory used outside the player (a fixture, a vendor) simply
+        /// has nothing to heal.</para>
+        /// </summary>
+        public Func<PFE.Entities.Units.UnitController> WoundProvider { get; set; }
+
+        /// <summary>
         /// <c>usePotion</c>'s healing block (<c>Invent.as:390-500</c>) plus its guards
         /// (<c>:300-350</c>).
         ///
@@ -932,9 +967,18 @@ namespace PFE.Systems.Inventory
                 Debug.Log($"[PlayerInventory] '{itemId}' refused (noMedic): the player has no radiation.");
                 return false;
             }
-            // `heal == "poison"` is NOT gated: the port has no poison accumulator to test against, and
-            // refusing an antidote for a condition the port cannot represent would be worse than
-            // letting it through and healing nothing.
+            // :322-326 — `if(pot.@heal == "poison" && gg.poison < 0.1) infoText("noMedic")`. An antidote
+            // taken with no venom in the blood is NOT consumed in the oracle. Skipped when no wound
+            // counter is bound, rather than refusing a dose the port cannot measure.
+            if (heal == "poison")
+            {
+                PFE.Entities.Units.UnitController wounds = WoundProvider?.Invoke();
+                if (wounds != null && wounds.Status.Poison < 0.1f)
+                {
+                    Debug.Log($"[PlayerInventory] '{itemId}' refused (noMedic): the player has no poison.");
+                    return false;
+                }
+            }
 
             float healMult = stats.healMult;              // Pers.as:321, default 0.4
             float healManaMult = stats.healManaMult;      // Pers.as:321, default 1
@@ -960,12 +1004,34 @@ namespace PFE.Systems.Inventory
             float hmana = AttrF(attrs, "hmana");
             if (hmana > 0f) stats.HealOrgan(hmana * healManaMult, 6);
 
-            // :420-427 — `@hcut` / `@hpoison` are damage *types* on the Oracle's unit, and the port
-            // tracks neither. Named rather than silently dropped.
-            if (AttrF(attrs, "hcut") > 0f || AttrF(attrs, "hpoison") > 0f)
+            // :423-429 — `gg.heal(pot.@hpoison, 4, false)` then `gg.heal(pot.@hcut, 3, false)`. Two
+            // details are the oracle's: the order is poison-then-cut, and neither amount is scaled by
+            // `healMult` (unlike `@hhp`/`@hrad`). `heal(n, 4)` adds when the amount is non-positive,
+            // which is why the clamp lives in `UnitStatusMath.HealPoison` rather than here.
+            float hpoison = AttrF(attrs, "hpoison");
+            float hcut = AttrF(attrs, "hcut");
+            if (hpoison > 0f || hcut > 0f)
             {
-                Debug.Log($"[PlayerInventory] '{itemId}' also heals cut/poison damage, which the port " +
-                          "does not track (no damage-type conditions on UnitStats).");
+                PFE.Entities.Units.UnitController wounds = WoundProvider?.Invoke();
+                if (wounds == null)
+                {
+                    // Reachable only before the player's controller exists. Named rather than silent,
+                    // because the failure mode is a bandage that is consumed and cures nothing.
+                    Debug.Log($"[PlayerInventory] '{itemId}' heals cut/poison damage, but this inventory " +
+                              "has no player unit bound (WoundProvider is null). Nothing was cured.");
+                }
+                else
+                {
+                    if (hpoison > 0f)
+                    {
+                        wounds.HealWound(PFE.Sim.Status.UnitStatusKind.Poison, hpoison);
+                    }
+
+                    if (hcut > 0f)
+                    {
+                        wounds.HealWound(PFE.Sim.Status.UnitStatusKind.Cut, hcut);
+                    }
+                }
             }
 
             // :430-433 — `@hrad`, scaled by healMult like every other heal. `heal(amount, 2)` in AS3 is

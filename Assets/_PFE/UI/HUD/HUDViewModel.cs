@@ -1,4 +1,5 @@
-﻿using UnityEngine;
+﻿using System;
+using UnityEngine;
 using R3;
 using PFE.Systems.Weapons;
 using PFE.Entities.Units;
@@ -229,6 +230,24 @@ namespace PFE.UI.HUD
         /// priority slots (<c>GUI.as:1191-1197</c>); 0 when there is no player.
         /// </summary>
         public float ShieldHp => playerStats != null ? playerStats.ShitHp : 0f;
+
+        /// <summary>
+        /// The player's wound/stun counters — AS3 <c>gg.cut</c>, <c>gg.poison</c>, <c>gg.stun</c>
+        /// (<c>Unit.as:128-130</c>, <c>:390</c>), which the effect strip's first two priority slots read
+        /// (<c>GUI.as:1174-1189</c>).
+        ///
+        /// <para><b>A provider rather than a captured reference.</b> The counters live on the player's
+        /// <c>UnitController</c>, which is built in <c>Awake</c> — unordered against the HUD's own
+        /// construction — and a HUD built before the player exists must still be able to show the
+        /// counters once it does. Null means "no player yet", which reads as zero wounds.</para>
+        /// </summary>
+        public Func<PFE.Sim.Status.UnitStatusData> StatusProvider { get; set; }
+
+        /// <summary><c>gg.cut</c> — the bleeding accumulator the strip's first slot prints.</summary>
+        public float Cut => StatusProvider != null ? StatusProvider().Cut : 0f;
+
+        /// <summary><c>gg.poison</c> — the venom accumulator the strip's second slot prints.</summary>
+        public float Poison => StatusProvider != null ? StatusProvider().Poison : 0f;
 
         /// <summary>
         /// Initialize the ViewModel with its game data sources.

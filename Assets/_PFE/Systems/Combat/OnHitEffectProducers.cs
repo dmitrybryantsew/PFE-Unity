@@ -1,4 +1,5 @@
 using PFE.Data.Definitions;
+using PFE.Sim.Status;
 using PFE.Systems.Effects;
 
 namespace PFE.Systems.Combat
@@ -7,24 +8,29 @@ namespace PFE.Systems.Combat
     /// AS3's on-hit status-effect producers, extracted from <c>Unit.damage()</c> so they can be
     /// exercised without a live unit.
     ///
-    /// <para><b>Three channels, and only one of them is what it looks like.</b> The oracle's block at
-    /// <c>Unit.as:3769-3834</c> runs inside <c>damage()</c>, <i>after</i> the damage arithmetic and
-    /// <i>before</i> the caller's <c>otbros()</c>. It has three separate producers:</para>
+    /// <para><b>Four channels, and two of them are not effects at all.</b> The oracle's block runs inside
+    /// <c>damage()</c>, <i>after</i> the damage arithmetic and <i>before</i> the caller's
+    /// <c>otbros()</c>:</para>
     /// <list type="number">
-    /// <item><b><c>weap.dopEffect</c></b> — the weapon's own on-hit status, mapped from a short code
-    /// to an effect id (and, for three of the eight, to a plain field instead — see
-    /// <see cref="ApplyWeaponDop"/>).</item>
-    /// <item><b><c>weap.ammoFire</c></b> — the loaded round burns. Always <c>burning</c>, with the
-    /// ammo's <c>fire</c> attribute as the per-second damage (<c>:3830-3832</c>).</item>
+    /// <item><b>electrical stun</b> — <c>D_SPARK</c>/<c>D_EMP</c> on a machine raises <c>stun</c> to
+    /// <c>robotKZ</c> (<c>:3751-3758</c>). First in the oracle and first here; see
+    /// <see cref="ApplyElectricalStun"/>.</item>
     /// <item><b><c>contusion</c></b> — an explosive hit can stun regardless of the weapon's
     /// <c>dopEffect</c> (<c>:3763-3766</c>).</item>
+    /// <item><b><c>weap.dopEffect</c></b> — the weapon's own on-hit status, mapped from a short code to
+    /// an effect id for five of the eight, and to a plain counter for <c>poison</c>, <c>cut</c> and
+    /// <c>stun</c> (<c>:3769-3827</c>) — see <see cref="ApplyWeaponDop"/>.</item>
+    /// <item><b><c>weap.ammoFire</c></b> — the loaded round burns. Always <c>burning</c>, with the
+    /// ammo's <c>fire</c> attribute as the per-second damage (<c>:3830-3832</c>).</item>
     /// </list>
     ///
-    /// <para><b>Why the order matters.</b> The three run in source order, and the damage-type
-    /// susceptibility guard (<c>vulner[D_X] &gt; 0.1</c>) is evaluated per branch against the target's
-    /// <i>current</i> table. Applying them out of order would not change the outcome for the data in
-    /// this build (no producer here modifies vulnerability), but it is kept in order so a future
-    /// vulnerability-writing effect cannot silently change which guard passes.</para>
+    /// <para><b>Why the order matters.</b> The four run in the oracle's source order, and the
+    /// damage-type susceptibility guard (<c>vulner[D_X] &gt; 0.1</c>) is evaluated per branch against
+    /// the target's <i>current</i> table. Applying them out of order would not change the outcome for
+    /// the data in this build (no producer here modifies vulnerability), but it is kept in order so a
+    /// future vulnerability-writing effect cannot silently change which guard passes. The <i>draws</i>
+    /// are the caller's and are taken in the same order — see
+    /// <c>DamageSystem.ApplyOnHitEffects</c>.</para>
     /// </summary>
     public static class OnHitEffectProducers
     {
@@ -59,6 +65,24 @@ namespace PFE.Systems.Combat
         /// <c>true</c> when the target is a robot, mech or <c>doop</c> — AS3's
         /// <c>!this.opt.robot &amp;&amp; !this.mech &amp;&amp; !this.doop</c> guard.
         /// </param>
+        /// <param name="stunRollPassed">
+        /// The result of the <c>dopEffect == "stun"</c> branch's own draw —
+        /// <c>Math.random() &lt; param1 / this.maxhp</c> (<c>Unit.as:3812</c>). Like
+        /// <paramref name="wouldDie"/> it is the caller's draw, taken where the oracle takes it: inside
+        /// the <c>dopEffect</c> block, after the <c>dopCh</c> roll, and <b>only</b> when the class guard
+        /// passed. <c>false</c> is the honest default — it means "the roll failed", never "stun is
+        /// unconditional".
+        /// </param>
+        /// <param name="targetIsAlive">
+        /// <c>this.sost == 1</c>. Separate from <paramref name="stunRollPassed"/> because the oracle
+        /// evaluates it <b>after</b> the draw (<c>:3812</c>): a corpse still consumes the random number
+        /// and then fails the branch, which is why the draw cannot be skipped on a dead target.
+        /// </param>
+        /// <param name="robotStunRolled">
+        /// The electrical arm's draw — <c>Math.random() &lt; param1 / maxhp</c> at <c>:3751</c>, which is
+        /// the <b>first</b> of the three rolls the oracle takes in <c>damage()</c>. Same ownership rule
+        /// as the other two: taken by the caller, passed in. <c>false</c> means the roll failed.
+        /// </param>
         public static void Apply(
             IEffectReceiver receiver,
             string weaponDopEffect,
@@ -69,29 +93,75 @@ namespace PFE.Systems.Combat
             DamageType damageType,
             bool isExplosiveHit,
             bool wouldDie,
-            bool targetIsImmuneToContusion)
+            bool targetIsImmuneToContusion,
+            bool stunRollPassed = false,
+            bool targetIsAlive = true,
+            bool robotStunRolled = false)
         {
             if (receiver == null)
             {
                 return;
             }
 
-            ApplyWeaponDop(receiver, weaponDopEffect, weaponDopDamage, weaponDopChance, dopChancePassed);
+            // The electrical arm runs FIRST, because the oracle's block order is
+            // `D_SPARK/D_EMP` (:3751) → `contusion` (:3763) → `dopEffect` (:3769) → `ammoFire` (:3830).
+            ApplyElectricalStun(receiver, damageType, robotStunRolled, targetIsAlive);
+            ApplyWeaponDop(receiver, weaponDopEffect, weaponDopDamage, weaponDopChance, dopChancePassed,
+                stunRollPassed, targetIsAlive);
             ApplyContusion(receiver, isExplosiveHit, wouldDie, targetIsImmuneToContusion);
             ApplyAmmoFire(receiver, ammoFireDamage);
         }
 
         /// <summary>
+        /// The electrical arm — <c>Unit.as:3751-3758</c>:
+        /// <c>if((param2 == D_SPARK || param2 == D_EMP) &amp;&amp; this.opt &amp;&amp; this.opt.robot &amp;&amp;
+        /// this.sost == 1 &amp;&amp; Math.random() &lt; param1 / this.maxhp) { if(this.stun &lt; robotKZ)
+        /// this.stun = robotKZ; }</c>.
+        ///
+        /// <para><b>This is what makes <c>stun</c> reachable in play.</b> No weapon in <c>AllData.as</c>
+        /// authors <c>dopEffect="stun"</c> — the eight codes in use are <c>igni</c>, <c>cut</c>,
+        /// <c>blind</c>, <c>poison</c>, <c>ice</c>, <c>psy</c>, <c>acid</c> and <c>pink</c> — so without
+        /// this arm the counter, the tick and the AI lock would all be dead code. A tesla weapon's
+        /// <c>tipdam='9'</c> (<c>D_SPARK</c>) is the path that fires it.</para>
+        ///
+        /// <para><b>Raise, not assign.</b> See <see cref="IEffectReceiver.RaiseStun"/>: a spark hit only
+        /// ever lifts the counter to <see cref="UnitStatusMath.RobotStunFrames"/>, so it cannot cancel a
+        /// longer stun from elsewhere.</para>
+        /// </summary>
+        private static void ApplyElectricalStun(
+            IEffectReceiver receiver,
+            DamageType damageType,
+            bool rollPassed,
+            bool targetIsAlive)
+        {
+            if (!UnitStatusMath.IsElectrical(damageType) ||
+                !UnitStatusMath.CanReceiveElectricalStun(receiver.IsMechanical, targetIsAlive) ||
+                !rollPassed)
+            {
+                return;
+            }
+
+            receiver.RaiseStun(UnitStatusMath.RobotStunFrames);
+        }
+
+        /// <summary>
         /// The <c>dopEffect</c> channel — <c>Unit.as:3769-3827</c>.
         ///
-        /// <para><b>Eight codes, and only five of them become effects.</b> The oracle's branches map
-        /// the weapon's one-word <c>effect</c> attribute to an effect id, but three of the eight
-        /// (<c>poison</c>, <c>cut</c>, <c>stun</c>) instead accumulate onto <b>plain unit fields</b>
-        /// (<c>Unit.poison</c>, <c>Unit.cut</c>, <c>Unit.stun</c>). Those are not status effects in the
-        /// oracle's model — they are counters with their own tick logic — so this method does
-        /// <b>not</b> turn them into effects. It records them as unmapped so the gap is visible, which
-        /// is the same discipline the param registry uses: a channel that is not ported is reported,
-        /// never silently approximated.</para>
+        /// <para><b>Eight codes, and they land in two different places.</b> Five become effects
+        /// (<c>igni</c>, <c>ice</c>, <c>blind</c>, <c>acid</c>, <c>pink</c>); three accumulate onto
+        /// <b>plain unit counters</b> — <c>Unit.poison</c>, <c>Unit.cut</c> and <c>Unit.stun</c> — which
+        /// are not effects in the oracle's model but counters with their own tick in <c>Unit.step</c>
+        /// (<c>:3160-3206</c>, ported in <see cref="UnitStatusMath"/>). Those three go through
+        /// <see cref="IEffectReceiver.AccumulateWound"/> and <see cref="IEffectReceiver.SetStun"/>; they
+        /// are <b>not</b> turned into effects, because an effect would give them a strip icon, a
+        /// countdown and a param pass that the oracle never gives them.</para>
+        ///
+        /// <para><b>The three guards are deliberately asymmetric, and the asymmetry is the rule.</b>
+        /// <c>poison</c> tests only <c>vulner[D_POISON] &gt; 0.1</c>; <c>cut</c> adds <c>!this.mech</c>;
+        /// <c>stun</c> replaces the vulnerability test with <c>!mech &amp;&amp; !opt.robot &amp;&amp;
+        /// sost == 1</c> plus a probability draw. A "consistent" rewrite that gave all three the same
+        /// guard would let a machine bleed and a full-health target be poisoned by a weapon whose data
+        /// says it cannot.</para>
         ///
         /// <para>Measured census of <c>&lt;dop effect&gt;</c> in <c>AllData.as</c>: <c>igni</c> 19,
         /// <c>cut</c> 17, <c>blind</c> 15, <c>poison</c> 5, <c>ice</c> 3, <c>psy</c> 2,
@@ -103,7 +173,9 @@ namespace PFE.Systems.Combat
             string dopEffect,
             float dopDamage,
             float dopChance,
-            bool chancePassed)
+            bool chancePassed,
+            bool stunRollPassed,
+            bool targetIsAlive)
         {
             if (string.IsNullOrEmpty(dopEffect))
             {
@@ -144,11 +216,46 @@ namespace PFE.Systems.Combat
                     susceptibility = DamageType.Pink;
                     break;
 
-                // Not effects — plain fields the port has no home for yet. Reported, not approximated.
+                // ── The three plain-counter arms (`Unit.as:3794-3827`) ──────────────
+                //
+                // These do NOT create effects. Each one accumulates onto a unit counter that
+                // `Unit.step` ticks on its own cadence, so they are handled here and return.
+
+                // :3794-3799 — `vulner[D_POISON] > 0.1` and nothing else. Note the ABSENCE of a `!mech`
+                // test: a mechanical unit can be poisoned, which is why this arm is not grouped with
+                // the cut arm below.
                 case "poison":
+                    if (!UnitStatusMath.CanReceivePoison(receiver.IsSusceptibleTo(DamageType.Poison)))
+                    {
+                        return;
+                    }
+
+                    receiver.AccumulateWound(UnitStatusKind.Poison, dopDamage);
+                    return;
+
+                // :3800-3808 — the same vulnerability test PLUS `!this.mech`. A machine has no blood.
                 case "cut":
+                    if (!UnitStatusMath.CanReceiveCut(
+                            receiver.IsSusceptibleTo(DamageType.Bleed), receiver.IsMechanical))
+                    {
+                        return;
+                    }
+
+                    receiver.AccumulateWound(UnitStatusKind.Cut, dopDamage);
+                    return;
+
+                // :3810-3827 — `!mech && opt && !opt.robot && Math.random() < param1/maxhp && sost==1`,
+                // then `this.stun = dopDamage`. Two of those terms are the caller's: the draw
+                // (`stunRollPassed`) and the liveness (`targetIsAlive`), because the oracle consumes the
+                // random number BEFORE it tests `sost`.
                 case "stun":
-                    receiver.Effects.RecordUnmappedName("dopEffect:" + dopEffect);
+                    if (!UnitStatusMath.CanReceiveStun(receiver.IsMechanical, targetIsAlive) ||
+                        !stunRollPassed)
+                    {
+                        return;
+                    }
+
+                    receiver.SetStun(UnitStatusMath.StunFramesFor(dopDamage));
                     return;
 
                 // `psy` is NOT in the group above, and grouping it there was a mistake worth recording.
@@ -191,9 +298,10 @@ namespace PFE.Systems.Combat
         /// this.addEffect("contusion")</c>.
         ///
         /// <para><b>No payload.</b> <c>contusion</c> has no <c>val</c> — the effect id alone is the
-        /// payload. It is also the one producer with a <i>probability</i> rather than a flat
-        /// application, scaled by the hit's size relative to max HP, which is why the roll is a caller
-        /// parameter.</para>
+        /// payload. It is one of three producers with a <i>probability</i> rather than a flat
+        /// application (the others are the electrical stun and the weapon's <c>dopEffect</c> stun), which
+        /// is why each roll is a caller parameter: the draws belong to one stream, in the oracle's
+        /// order.</para>
         /// </summary>
         private static void ApplyContusion(
             IEffectReceiver receiver,

@@ -94,8 +94,8 @@ namespace PFE.UI.HUD
         /// <summary>
         /// Build the twelve slots.
         /// </summary>
-        /// <param name="cut">AS3 <c>gg.cut</c> — the bleeding accumulator. <b>0 in this port</b>: see the remarks on <see cref="Build"/>.</param>
-        /// <param name="poison">AS3 <c>gg.poison</c>. <b>0 in this port</b> — same reason.</param>
+        /// <param name="cut">AS3 <c>gg.cut</c> — the bleeding accumulator (<c>UnitStatusData.Cut</c>).</param>
+        /// <param name="poison">AS3 <c>gg.poison</c> — the venom accumulator (<c>UnitStatusData.Poison</c>).</param>
         /// <param name="shieldHp">AS3 <c>gg.shithp</c> — <c>UnitStats.ShitHp</c>, which the port does have.</param>
         /// <param name="effects">The live effect list, in array order (<c>UnitStats.Effects.Effects</c>).</param>
         /// <param name="slots">Destination, at least <see cref="SlotCount"/> long.</param>
@@ -106,12 +106,12 @@ namespace PFE.UI.HUD
         /// reproduce the <i>shape</i> of the original without making the behaviour any clearer, and the
         /// fixture asserts the behaviour.</para>
         ///
-        /// <para><b><c>cut</c> and <c>poison</c> have no source in this port.</b> AS3 keeps them as
-        /// plain <c>UnitPlayer</c> fields — <c>cut -= param1</c> (<c>UnitPlayer.as:3181-3186</c>) and the
-        /// same for <c>poison</c> — and the port models bleeding as organ damage
-        /// (<c>CharacterStats.ApplyBloodDamage</c>) with no accumulator to read. They are parameters
-        /// rather than constants so wiring them later is one call site, and so this rule is testable
-        /// against the oracle's own numbers today.</para>
+        /// <para><b><c>cut</c> and <c>poison</c> are wired now.</b> AS3 keeps them as plain
+        /// <c>UnitPlayer</c> fields (<c>Unit.as:128-130</c>) ticked in <c>Unit.step</c>
+        /// (<c>:3160-3206</c>); the port keeps the same two counters in
+        /// <c>UnitStatusData</c> and ticks them from the unit's own step. The rule was written with them
+        /// as parameters before that landed, which is why wiring them cost no change here — the call
+        /// site simply passes the real values instead of zero.</para>
         /// </remarks>
         public static void Build(
             float cut,

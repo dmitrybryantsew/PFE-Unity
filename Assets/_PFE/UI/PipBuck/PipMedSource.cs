@@ -38,11 +38,13 @@ namespace PFE.UI.PipBuck
     /// against the bootstrapper's <c>Start</c>; a constructor that captured instances would bind null
     /// once and show an empty price list forever.</para>
     ///
-    /// <para><b>What the port cannot read produces no row, never a zero.</b> Radiation, open wounds and
-    /// poison have no member anywhere in the port — <c>PipStatVitals.HasExposureReadings</c> is false for
-    /// the same reason — so <see cref="Read"/> leaves
-    /// <see cref="PipMedSnapshot.HasExposureReadings"/> false and the page lists five organs and a health
-    /// pool instead of printing three zeroes at a price of zero.</para>
+    /// <para><b>What the port cannot read produces no row, never a zero.</b> Every reading here has a
+    /// source — radiation from <see cref="PFE.Entities.Player.PlayerRadiationState"/>, wounds and poison
+    /// from the player unit's <c>UnitStatusData</c> — but a rig can still be built without them (a
+    /// hand-made snapshot, an editor window), so <see cref="Read"/> leaves
+    /// <see cref="PipMedSnapshot.HasExposureReadings"/> or <see cref="PipMedSnapshot.HasWoundReadings"/>
+    /// false when its provider is unbound. The page then omits those rows instead of pricing a
+    /// treatment that heals nothing.</para>
     /// </summary>
     public sealed class PlayerPipMedSource : IPipMedSource
     {
@@ -77,6 +79,19 @@ namespace PFE.UI.PipBuck
         /// absent rather than printing a zero the page would price and take money for.
         /// </summary>
         public Func<PFE.Entities.Player.PlayerRadiationState> RadiationProvider { get; set; }
+
+        /// <summary>
+        /// The player's unit — the carrier of <c>gg.cut</c>, <c>gg.poison</c> and the <c>heal(n, 3|4)</c>
+        /// cures. Null means there is no player to treat, and then the two wound rows stay absent for
+        /// the same reason the radiation row does: a priced row that heals nothing takes the player's
+        /// money for a no-op.
+        ///
+        /// <para><b>Why the controller and not a snapshot.</b> The page <i>writes</i> on a click
+        /// (<c>PipPageMed.as:298-330</c>), so the source needs the thing that owns the counters rather
+        /// than a copy of them. One provider serves both directions, which is what keeps the printed
+        /// value and the healed value from disagreeing.</para>
+        /// </summary>
+        public Func<PFE.Entities.Units.UnitController> WoundProvider { get; set; }
 
         /// <summary>
         /// <c>World.w.game.globalDif</c> — the index into <see cref="PipMedPrices.ForDifficulty"/>.
@@ -135,6 +150,7 @@ namespace PFE.UI.PipBuck
             CharacterStats stats = _characterStats?.Invoke();
             UnitStats unit = _unitStats?.Invoke();
             PFE.Entities.Player.PlayerRadiationState radiation = RadiationProvider?.Invoke();
+            PFE.Entities.Units.UnitController wounds = WoundProvider?.Invoke();
             GameInventory inventory = _inventory?.Invoke();
             string currency = CurrencyFor(NpcInterProvider?.Invoke());
 
@@ -164,14 +180,15 @@ namespace PFE.UI.PipBuck
                 BloodSt = stats != null ? stats.bloodSt : 0,
                 ManaSt = stats != null ? stats.manaSt : 0,
 
-                // `gg.rad` exists now; `gg.cut` and `gg.poison` still do not. The Oracle pushes all
-                // three rows unconditionally (:172-192) and the page prices each one, so the flag is
-                // what stops it selling a wound or poison treatment that would heal nothing — and it is
-                // now true, because the radiation row is real. The two absent readings still print
-                // nothing: PipMedList gates each row on its own value, not on this flag.
+                // `gg.rad`, `gg.cut` and `gg.poison` all exist now. The Oracle pushes all three rows
+                // unconditionally (:172-192) and the page prices each one, so the flags are what stop it
+                // selling a treatment that would heal nothing — a rig with no radiation state or no
+                // player unit still omits its rows rather than printing a zero at a price.
                 HasExposureReadings = radiation != null,
                 Rad = radiation != null ? radiation.Rad : 0f,
-                HasWoundReadings = false,
+                HasWoundReadings = wounds != null,
+                Cut = wounds != null ? wounds.Status.Cut : 0f,
+                Poison = wounds != null ? wounds.Status.Poison : 0f,
 
                 CurrencyItemId = currency,
                 CurrencyBalance = BalanceOf(inventory, currency),
@@ -235,17 +252,42 @@ namespace PFE.UI.PipBuck
                     return false;
                 }
 
+                // **This branch returns.** It used to end at `RemoveRad` and fall through to the
+                // organ tail below, which charged the purse for an organ treatment and healed one —
+                // so a rad dose both cost the price of a limb and mended a limb, and the radiation
+                // itself was never charged for. `PipPageMed.as:298-305` is one `else if` arm that
+                // ends at its own `heal`, so the port's arm has to end here too.
+                if (!TryCharge(plan.SpendsMoney, charge)) return false;
                 radiation.RemoveRad(plan.Heal);
+                CreditClinic(plan, charge);
+                return true;
             }
             else if (plan.Target == PipMedTarget.Cut || plan.Target == PipMedTarget.Poison)
             {
-                // `gg.heal(n, 3|4)` writes `cut`/`poison` (UnitPlayer.as:3180-3201). The port keeps
-                // neither, so there is nothing to heal and nothing is charged.
-                UnityEngine.Debug.LogWarning(
-                    $"[PlayerPipMedSource] '{plan.Target}' treatment: the Oracle heals it through " +
-                    "`UnitPlayer.heal(_, 3|4)`, but the port keeps no wound or poison value " +
-                    "(UnitPlayer.as:3180-3201). Nothing was healed and nothing was charged.");
-                return false;
+                // `gg.heal(_loc2_ / priceCut, 3)` and `gg.heal(_loc2_ / pricePoison, 4)`
+                // (PipPageMed.as:298-330) → `cut -= n` / `poison -= n`, floored at zero
+                // (UnitPlayer.as:3180-3201). Same three-step shape as the radiation arm above, and it
+                // returns for the same reason: the oracle's arm ends at its own `heal`, so falling
+                // through to the organ tail would charge for a limb and mend one.
+                PFE.Entities.Units.UnitController wounds = WoundProvider?.Invoke();
+                if (wounds == null)
+                {
+                    UnityEngine.Debug.LogWarning(
+                        $"[PlayerPipMedSource] '{plan.Target}' treatment: no player unit is bound, so " +
+                        "there is no wound counter to heal. Nothing was healed and nothing was charged.");
+                    return false;
+                }
+
+                if (!TryCharge(plan.SpendsMoney, charge)) return false;
+
+                wounds.HealWound(
+                    plan.Target == PipMedTarget.Cut
+                        ? PFE.Sim.Status.UnitStatusKind.Cut
+                        : PFE.Sim.Status.UnitStatusKind.Poison,
+                    plan.Heal);
+
+                CreditClinic(plan, charge);
+                return true;
             }
 
             if (plan.Target == PipMedTarget.Hp)

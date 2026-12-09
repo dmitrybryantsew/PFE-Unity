@@ -4,9 +4,11 @@ using VContainer.Unity;
 using MessagePipe;
 using PFE.Core;
 using PFE.Core.Messages;
+using PFE.Core.Profiling;
 using PFE.Core.Rng;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
+using PFE.Sim.Status;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Magic;
 using PFE.Systems.Particles;
@@ -295,22 +297,32 @@ namespace PFE.Systems.Combat
             if (_pending.Count == 0)
                 return;
 
-            // Swap first: anything reported during the drain below must land in the fresh list.
-            (_draining, _pending) = (_pending, _draining);
-            _pending.Clear();
-
-            // The same generator this tick's reports already drew their avoidance rolls from. Fetching
-            // a fresh one here would restart the sequence, handing the armour and crit rolls the same
-            // numbers the avoidance rolls just used. See TickRng.
-            IRngService rng = TickRng(tickIndex);
-
-            int count = _draining.Count;
-            for (int i = 0; i < count; i++)
+            // Measured, because it was invisible. The uncapped profile (`20261208_232734`) put
+            // 69.6 ms of the run into `sim.tick` self time with nothing to attribute it to, and this
+            // drain is where a burst of simultaneous hits goes: every Apply below can kill a unit,
+            // which cascades into loot, ragdoll and messages. The early-out stays OUTSIDE the scope
+            // on purpose — an idle tick reports no call at all rather than a cheap one, so the
+            // per-call figure is the cost of a draining tick and never gets diluted by quiet ones.
+            using (PfeProfiler.Region("combat.damage.tick",
+                "sim: drain the tick's reported hits (armour, crit, kill cascade) -- was hiding in sim.tick self"))
             {
-                Apply(_draining[i], rng);
-            }
+                // Swap first: anything reported during the drain below must land in the fresh list.
+                (_draining, _pending) = (_pending, _draining);
+                _pending.Clear();
 
-            _draining.Clear();
+                // The same generator this tick's reports already drew their avoidance rolls from.
+                // Fetching a fresh one here would restart the sequence, handing the armour and crit
+                // rolls the same numbers the avoidance rolls just used. See TickRng.
+                IRngService rng = TickRng(tickIndex);
+
+                int count = _draining.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    Apply(_draining[i], rng);
+                }
+
+                _draining.Clear();
+            }
         }
 
         // ── Resolution ───────────────────────────────────────────────────────
@@ -875,6 +887,20 @@ namespace PFE.Systems.Combat
 
             DamageContext ctx = hit.Context;
 
+            // The electrical stun draw — AS3 `:3751`, and it is the FIRST of the three rolls this
+            // method takes. Gated on the electrical pair, the target being a machine, alive, and a draw
+            // against `param1 / maxhp`. It is the producer that makes `stun` reachable at all: no weapon
+            // in AllData authors `dopEffect="stun"`, so a tesla round is the only path that fires the
+            // counter, the tick and the AI lock.
+            bool robotStunRolled = false;
+            if (UnitStatusMath.IsElectrical(ctx.DamageType)
+                && receiver.IsMechanical
+                && target.IsAlive
+                && MaxHealthOf(target) > 0f)
+            {
+                robotStunRolled = rng.NextFloat() < ctx.BaseDamage / MaxHealthOf(target);
+            }
+
             // The contusion draw — AS3 `:3763`. Gated on an explosive hit, the target being alive and
             // susceptible, and a draw against `param1 / maxhp`. A blast does reach this: `Bullet.explRun`
             // calls `unit.damage()` directly and so does take it, which is why the gate is on the
@@ -896,6 +922,24 @@ namespace PFE.Systems.Combat
                 ? false   // ignored by the producer, which short-circuits the certain case
                 : rng.NextFloat() < ctx.DopChance;
 
+            // The stun draw — AS3 `:3812`. It is a SECOND draw inside the same block, taken only when
+            // the block was entered and the class guard passed: `!mech && opt && !opt.robot` comes
+            // before `Math.random() < param1 / maxhp`. The `sost == 1` term comes AFTER the draw in
+            // the oracle's `&&` chain, so it is reported separately and must not gate this call — a
+            // corpse consumes the random number and then fails the branch.
+            //
+            // `maxhp` is not guarded against zero: AS3 divides by it unconditionally and a 0 ceiling
+            // gives `Infinity`, i.e. "the roll passes". A guard here would change the DRAW COUNT for a
+            // unit with no health pool, which is a stream desync rather than a safety check.
+            bool stunRolled = false;
+            bool dopBlockEntered = !string.IsNullOrEmpty(ctx.DopEffect)
+                                   && ctx.DopChance > 0f
+                                   && (ctx.DopChance >= 1f || dopChancePassed);
+            if (dopBlockEntered && ctx.DopEffect == "stun" && !receiver.IsMechanical)
+            {
+                stunRolled = rng.NextFloat() < ctx.BaseDamage / MaxHealthOf(target);
+            }
+
             OnHitEffectProducers.Apply(
                 receiver,
                 weaponDopEffect: ctx.DopEffect,
@@ -906,7 +950,10 @@ namespace PFE.Systems.Combat
                 damageType: ctx.DamageType,
                 isExplosiveHit: ctx.DamageType == DamageType.Explosive,
                 wouldDie: contusionRolled,
-                targetIsImmuneToContusion: ContusionImmune(target));
+                targetIsImmuneToContusion: ContusionImmune(target),
+                stunRollPassed: stunRolled,
+                targetIsAlive: target.IsAlive,
+                robotStunRolled: robotStunRolled);
         }
 
         /// <summary>

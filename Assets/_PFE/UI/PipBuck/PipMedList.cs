@@ -220,10 +220,9 @@ namespace PFE.UI.PipBuck
         // ── The three exposure readings ───────────────────────────────────────
         //
         // `gg.rad`, `gg.cut`, `gg.poison` — PipPageMed.as:172-192. The Oracle pushes these three rows
-        // UNCONDITIONALLY. The port keeps no radiation, wound or poison value at all (see
-        // PipStatVitals.HasExposureReadings), so the flag is what stops the page printing three zeroes
-        // with a zero price for readings nothing in the port takes. Same arrangement, and the same
-        // reason, as the character sheet's Health sub-page.
+        // UNCONDITIONALLY; the port has all three now (PlayerRadiationState, and the player unit's
+        // `UnitStatusData`), so the flags below only guard a rig that was built without one of those
+        // owners. Same arrangement, and the same reason, as the character sheet's Health sub-page.
 
         /// <summary>
         /// Whether the radiation reading exists. <b>True now that the port has a radiation model</b> —
@@ -232,12 +231,14 @@ namespace PFE.UI.PipBuck
         public bool HasExposureReadings;
 
         /// <summary>
-        /// Whether the wound and poison readings exist. <b>Still false</b>: the port keeps neither, so
-        /// the clinic omits those two rows rather than pricing a treatment it cannot perform.
+        /// Whether the wound and poison readings exist. <b>True now that the port keeps both
+        /// counters</b> — the clinic prices and performs both treatments.
         ///
         /// <para>Separate from <see cref="HasExposureReadings"/> for the reason recorded on
         /// <c>PipStatVitals.HasWoundReadings</c>: one flag used to cover all three because all three
-        /// were absent for the same reason, and radiation no longer is.</para>
+        /// were absent for the same reason, and radiation no longer is. A rig with a radiation state
+        /// but no player unit still omits the two wound rows rather than pricing a treatment that
+        /// heals nothing.</para>
         /// </summary>
         public bool HasWoundReadings;
 

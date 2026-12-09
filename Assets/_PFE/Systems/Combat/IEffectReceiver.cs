@@ -1,5 +1,6 @@
 using System;
 using PFE.Data.Definitions;
+using PFE.Sim.Status;
 using PFE.Systems.Effects;
 
 namespace PFE.Systems.Combat
@@ -16,10 +17,10 @@ namespace PFE.Systems.Combat
     /// honest: no receiver means no effects, which is the oracle's behaviour for a non-<c>Unit</c>
     /// target.</para>
     ///
-    /// <para><b>Only the three data channels the oracle has are exposed.</b> AS3's block also bumps
-    /// plain fields (<c>poison</c>, <c>cut</c>, <c>stun</c>) which are <i>not</i> effects — those are
-    /// separate members, listed below, because a port that funnelled them into the effect set would
-    /// create effects the oracle never creates.</para>
+    /// <para><b>Only the channels the oracle has are exposed.</b> AS3's block bumps plain fields
+    /// (<c>poison</c>, <c>cut</c>, <c>stun</c>) as well as effects. Those are <i>not</i> effects — they
+    /// are counters with their own tick in <c>Unit.step</c> — so they are separate members below, and a
+    /// port that funnelled them into the effect set would create effects the oracle never creates.</para>
     /// </summary>
     public interface IEffectReceiver
     {
@@ -40,5 +41,52 @@ namespace PFE.Systems.Combat
         /// target with a tiny-but-nonzero vulnerability is also skipped.</para>
         /// </summary>
         bool IsSusceptibleTo(DamageType type);
+
+        /// <summary>
+        /// The plain wound/stun counters — AS3 <c>Unit.cut</c>, <c>Unit.poison</c>, <c>Unit.stun</c> and
+        /// the shared <c>t_hp</c> cadence. Read by the HUD strip, the character sheet's health rows and
+        /// the clinic; written only through the two mutators below, so the accumulation rules of
+        /// <see cref="UnitStatusMath"/> cannot be bypassed by a caller assigning the struct.
+        /// </summary>
+        UnitStatusData Status { get; }
+
+        /// <summary>
+        /// AS3 <c>this.mech</c> / <c>this.opt.robot</c> — the class flag that refuses a wound and a stun
+        /// but <b>not</b> poison (<c>Unit.as:3794-3820</c>).
+        ///
+        /// <para><b>One flag for two oracle flags, and that is a data gap rather than a simplification.</b>
+        /// AS3 tests <c>mech</c> and <c>opt.robot</c> separately; the port's definition carries a single
+        /// <c>isMechanical</c>, which its own damage path already reads as <c>opt.robot</c>. A unit that
+        /// is one and not the other cannot be expressed, and inventing a second bool would be inventing
+        /// data no importer fills.</para>
+        /// </summary>
+        bool IsMechanical { get; }
+
+        /// <summary>
+        /// <c>this.cut += amount</c> / <c>this.poison += amount</c> (<c>Unit.as:3806</c>, <c>:3814</c>) —
+        /// the accumulation half of the two wound arms. The <i>guards</i> are the producer's, not this
+        /// method's: it is called only after <see cref="UnitStatusMath.CanReceiveCut"/> or
+        /// <see cref="UnitStatusMath.CanReceivePoison"/> has said yes.
+        /// </summary>
+        void AccumulateWound(UnitStatusKind kind, float amount);
+
+        /// <summary>
+        /// <c>this.stun = frames</c> (<c>Unit.as:3822</c>) — an <b>assignment</b>, so a short stun
+        /// replaces a long one. Takes whole frames because that is what the oracle's <c>int</c> field
+        /// holds; the truncation from <c>dopDamage</c> is
+        /// <see cref="UnitStatusMath.StunFramesFor"/>'s job.
+        /// </summary>
+        void SetStun(int frames);
+
+        /// <summary>
+        /// <c>if(this.stun &lt; robotKZ) this.stun = robotKZ;</c> (<c>Unit.as:3755</c>) — the
+        /// <b>raise-only</b> half of the stun writes, used by the electrical arm.
+        ///
+        /// <para><b>Two verbs, because the oracle has two rules.</b> A weapon's <c>dopEffect</c> stun
+        /// assigns (a weak hit shortens a long stun); an EMP or spark hit only lifts the counter to
+        /// <see cref="UnitStatusMath.RobotStunFrames"/>. Folding them into one "set" would make a spark
+        /// round cancel a spell's stun.</para>
+        /// </summary>
+        void RaiseStun(int frames);
     }
 }

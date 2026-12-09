@@ -26,11 +26,43 @@ namespace PFE.UI.PipBuck
         PipStatSnapshot Read();
 
         /// <summary>
-        /// Spend one perk point on <paramref name="perkId"/> — the picker's commit, and the <b>only</b>
-        /// write on this seam (<c>PipPageStat.as:1016-1018</c>). Returns false when the pick cannot be
-        /// paid for.
+        /// Spend one perk point on <paramref name="perkId"/> — the picker's commit, and one of the
+        /// <b>two</b> writes on this seam (<c>PipPageStat.as:1016-1018</c>). Returns false when the pick
+        /// cannot be paid for.
         /// </summary>
         bool TryCommitPerk(string perkId);
+
+        /// <summary>
+        /// Commit a batch of pending skill levels — the Skills page's accept (<c>PipPageStat.as:989-1001</c>).
+        /// Each entry is one skill and the number of points to add; <b>all of them or none</b>, because
+        /// the Oracle checks the summed cost against <c>pers.skillPoint</c> <i>before</i> it writes
+        /// anything. Returns false when the batch cannot be paid for or no skill moved.
+        /// </summary>
+        bool TrySpendSkillPoints(IReadOnlyList<PipSkillSpend> spends);
+    }
+
+    /// <summary>
+    /// One line of a pending skill allocation: which skill, and how many points the page wants to add.
+    ///
+    /// <para><b>A delta, not a level.</b> The Oracle commits
+    /// <c>addSkill(id, this.skills[id].lvl - this.skills[id].minlvl, true)</c>
+    /// (<c>PipPageStat.as:997</c>) — the difference from the level the sub-page opened on. Passing the
+    /// target level instead would make the seam's arithmetic depend on a reading it took earlier, and a
+    /// stale reading would silently grant or charge for the wrong number of points.</para>
+    /// </summary>
+    public readonly struct PipSkillSpend
+    {
+        public PipSkillSpend(string skillId, int points)
+        {
+            SkillId = skillId ?? string.Empty;
+            Points = points;
+        }
+
+        /// <summary>The skill id — <c>Pers.skill_ids[i].id</c>.</summary>
+        public string SkillId { get; }
+
+        /// <summary>How many points to add. Always &gt; 0 on a batch the seam accepts.</summary>
+        public int Points { get; }
     }
 
     /// <summary>
@@ -142,6 +174,13 @@ namespace PFE.UI.PipBuck
         public Func<PFE.Entities.Player.PlayerRadiationState> RadiationProvider { get; set; }
 
         /// <summary>
+        /// The player's unit — the carrier of <c>gg.cut</c> and <c>gg.poison</c>, the two wound readings
+        /// of the Health sub-page (<c>PipPageStat.as:231-258</c>). Null means no player to read, and then
+        /// those two rows stay absent rather than printing a zero the page would then offer to treat.
+        /// </summary>
+        public Func<PFE.Entities.Units.UnitController> WoundProvider { get; set; }
+
+        /// <summary>
         /// <c>Game.as:41</c> — <c>globalDif</c>'s own default, and <c>NewGameDifficulty.Normal</c>'s
         /// value in the port's new-game flow. The two agree, which is why the index needs no translation.
         /// </summary>
@@ -171,6 +210,51 @@ namespace PFE.UI.PipBuck
             if (stats == null) return false;
 
             return stats.AddPerk(perkId, true);
+        }
+
+        /// <summary>
+        /// Commit the Skills page's pending allocation — <c>PipPageStat.as:989-1001</c>, the
+        /// <c>page2 == 2</c> arm of <c>transOk</c>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The guard is on the sum, and it runs before any write.</b> The Oracle accumulates
+        /// <c>lvl - minlvl</c> over every skill and compares the total with <c>pers.skillPoint</c>; only
+        /// then does it call <c>addSkill(..., true)</c> per skill. Checking per skill instead would let a
+        /// batch commit half of itself and then stop, leaving the player with points spent on the skills
+        /// that came first in the table — an ordering nobody chose. This mirrors the Oracle's shape
+        /// because the shape is the rule.</para>
+        ///
+        /// <para><b><c>setParameters()</c> is not called here.</b> <c>CharacterStats.AddSkill</c> ends
+        /// with <c>RecalculateStats()</c>, which is the port's <c>Pers.setParameters</c>; calling it
+        /// again from the seam would recompute every stat twice for one click.</para>
+        /// </remarks>
+        public bool TrySpendSkillPoints(IReadOnlyList<PipSkillSpend> spends)
+        {
+            if (spends == null || spends.Count == 0) return false;
+
+            CharacterStats stats = _characterStats?.Invoke();
+            if (stats == null) return false;
+
+            int total = 0;
+            for (int i = 0; i < spends.Count; i++)
+            {
+                if (string.IsNullOrEmpty(spends[i].SkillId) || spends[i].Points <= 0) return false;
+                total += spends[i].Points;
+            }
+
+            // `if(_loc2_ <= this.pers.skillPoint)` (:995). A batch that costs more than the balance is
+            // refused whole, exactly as the Oracle leaves the page untouched.
+            if (total > stats.SkillPoints) return false;
+
+            bool any = false;
+            for (int i = 0; i < spends.Count; i++)
+            {
+                // AddSkill clamps to the skill's own ceiling and spends only what it applies, so a
+                // batch built against a stale cap cannot overdraw the balance.
+                if (stats.AddSkill(spends[i].SkillId, spends[i].Points, spendPoints: true)) any = true;
+            }
+
+            return any;
         }
 
         // ── Read ──────────────────────────────────────────────────────────────
@@ -534,13 +618,18 @@ namespace PFE.UI.PipBuck
                 vitals.ResPoison = unit.Vulnerabilities.GetVulnerability(DamageType.Poison);
             }
 
-            // `gg.rad` and `gg.radX` are real now (PlayerRadiationState / CharacterStats.radX), so the
-            // radiation pair is supplied. `gg.cut` / `gg.poison` still have no port member and stay
-            // behind their own flag — the Oracle pushes all six rows in one sequence, and the builder
-            // asks per row, so the order is intact whichever flags are on.
+            // `gg.rad`, `gg.cut` and `gg.poison` are all real now: radiation from PlayerRadiationState,
+            // the two wounds from the player unit's `UnitStatusData`. Each flag stays separate so a rig
+            // with one provider and not the other prints the rows it can and omits the rest — the Oracle
+            // pushes all six in one sequence, and the builder asks per row.
             PFE.Entities.Player.PlayerRadiationState radiation = RadiationProvider?.Invoke();
             vitals.HasExposureReadings = radiation != null;
-            vitals.HasWoundReadings = false;
+
+            PFE.Entities.Units.UnitController wounds = WoundProvider?.Invoke();
+            vitals.HasWoundReadings = wounds != null;
+            vitals.Cut = wounds != null ? wounds.Status.Cut : 0f;
+            vitals.Poison = wounds != null ? wounds.Status.Poison : 0f;
+
             if (radiation != null)
             {
                 vitals.Rad = radiation.Rad;

@@ -88,6 +88,14 @@ namespace PFE.Core
         [Tooltip("Logs pooled projectile lifecycle: Initialize, ApplyVisual, damage-context assignment, and return-to-pool. Use to confirm pooled bullets really activate.")]
         private bool logProjectileLifecycle = false;
 
+        [SerializeField]
+        [Tooltip("Logs one line per unit death, and per corpse whose loot table rolled nothing. OFF by " +
+                 "default: a single firefight in a 100-unit room retires dozens of units, and in the " +
+                 "Editor every Debug.Log extracts a stack trace and re-flows the Console. The line says " +
+                 "nothing a corpse on the floor does not, so it is a trace, not telemetry. Gated by " +
+                 "runtimeLoggingEnabled.")]
+        private bool logUnitDeaths = false;
+
         // ── Game Manager / Core ──────────────────────────────────────────────
 
         [Header("Game Manager / Core")]
@@ -299,6 +307,13 @@ namespace PFE.Core
         public bool LogWeaponControllerDiagnostics               => runtimeLoggingEnabled && logWeaponControllerDiagnostics;
         public bool LogProjectileSpawning                        => runtimeLoggingEnabled && logProjectileSpawning;
         public bool LogProjectileLifecycle                       => runtimeLoggingEnabled && logProjectileLifecycle;
+
+        /// <summary>
+        /// One line per death / per empty corpse table. Read through <see cref="DebugOverlays.Settings"/>
+        /// rather than an injected field, because the death path is inside <c>UnitController</c>, which
+        /// has no settings dependency and must not grow one for a log.
+        /// </summary>
+        public bool LogUnitDeaths                                => runtimeLoggingEnabled && logUnitDeaths;
         public bool LogGameManagerLifecycle                      => runtimeLoggingEnabled && logGameManagerLifecycle;
         public bool LogGameLoopEvents                            => runtimeLoggingEnabled && logGameLoopEvents;
         public bool LogWorldBuilderSummary                       => runtimeLoggingEnabled && logWorldBuilderSummary;

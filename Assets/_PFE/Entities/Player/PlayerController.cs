@@ -773,6 +773,12 @@ namespace PFE.Entities.Player
             if (_inventoryComponent != null)
             {
                 _inventoryComponent.Radiation = _radiationTicker.State;
+
+                // A bandage's `@hcut` / `@hpoison` (`Invent.as:423-429`) heal the wound counters this
+                // controller owns, so the inventory needs a way back to them. Same two-sided wire as
+                // the radiation state above, and for the same reason: the inventory is built in a
+                // different method and may arrive after this runs.
+                _inventoryComponent.WoundProvider = () => this;
             }
         }
 
@@ -805,6 +811,10 @@ namespace PFE.Entities.Player
             // RadAway's destination. Null until the radiation ticker is built (it is created later in
             // Awake than this can run), so WireRadiationTickerIfReady sets it again from the other side.
             _inventoryComponent.Radiation = Radiation;
+
+            // See WireRadiationTickerIfReady: the wound counters are this controller's own, so the
+            // provider is the controller itself.
+            _inventoryComponent.WoundProvider = () => this;
         }
 
         protected override void Awake()

@@ -17,8 +17,10 @@ using PFE.Systems.Particles.Adapters;
 using PFE.Systems.Weapons;
 using PFE.Sim.Units;
 using PFE.Sim.State;
+using PFE.Sim.Status;
 using PFE.Core.Rng;
 using PFE.Core;
+using PFE.Core.Profiling;
 // Unity 6000 declares `UnityEngine.EntityId`, so the unqualified name is ambiguous (CS0104) in every
 // file that imports UnityEngine. The alias is the project's standard fix.
 using EntityId = PFE.Core.Ids.EntityId;
@@ -2257,6 +2259,12 @@ namespace PFE.Entities.Units
             // hook would put a burn on whichever clock that unit happens to use.
             TickEffects();
 
+            // ...and the wound/stun counters, which AS3 runs in the same block, immediately after the
+            // effect array's loop (`Unit.as:3160-3206`). Same reason as TickEffects for living on the
+            // shared step body: the oracle's `step()` is one function and a driver-level hook would put
+            // a bleed on whichever clock that unit happens to use.
+            TickStatus();
+
             // ...and the corpse dissolve, which is the same block of AS3's `Unit.step` (`:1836-1843`:
             // `if(burn == null) animate(); else { burn.step(); if(burn.vse) exterminate(); }`). Both
             // drivers call it for the same reason they call TickEffects.
@@ -2817,6 +2825,196 @@ namespace PFE.Entities.Units
             StealthMath.StealthState stealth = data.Stealth;
             stealth.Demask = StealthMath.RaiseDemask(stealth.Demask, amount);
             data.Stealth = stealth;
+        }
+
+        // === Wound / stun counters — AS3's `cut`, `poison`, `stun` and `t_hp` ====================
+        //
+        // Three plain fields on the oracle's `Unit` (`Unit.as:128`, `:130`, `:390`) plus the shared
+        // cadence `t_hp`, ticked inside `Unit.step` (`:3160-3206`). They are NOT effects — no
+        // definition, no level, no duration — which is why they live beside the effect set rather
+        // than in it; see `UnitStatusMath`.
+        //
+        // **Why a field here and not a `UnitWorld` slot.** The stealth domain moved into the world
+        // store when a batched driver needed to walk it (thread J, Phase 2). Nothing walks wound
+        // counters: they are read by the unit that owns them (its own tick, its own HUD row) and
+        // written by the damage path that just hit that same unit. A slot would add a handle, a
+        // lifecycle and a fallback copy to buy an iteration nobody performs, and the replication
+        // record that would eventually want one (`SimUnitState`) is host→client for health and pose
+        // only. If a later pass needs to sweep statuses, that is when the domain moves — not before.
+
+        /// <summary>
+        /// This unit's <c>cut</c>/<c>poison</c>/<c>stun</c> counters and their cadence. Advanced by
+        /// <see cref="TickStatus"/>, written by <see cref="AccumulateWound"/> and
+        /// <see cref="SetStun"/>, read by the HUD strip and the PipBuck's health and clinic rows.
+        /// </summary>
+        [LocalOnly(Note = "Host-local status counters; derived from damage, not replicated")]
+        private UnitStatusData _status = UnitStatusData.Default;
+
+        /// <summary>
+        /// The counters as the rest of the game reads them. A copy: the mutators are
+        /// <see cref="AccumulateWound"/> and <see cref="SetStun"/>, so a caller cannot assign a value
+        /// that skipped <see cref="UnitStatusMath"/>'s rules.
+        /// </summary>
+        public UnitStatusData Status => _status;
+
+        /// <summary>
+        /// Whether this unit's AI is currently locked by a stun — AS3's <c>if(stun)</c> at the top of
+        /// every archetype's <c>control()</c>.
+        ///
+        /// <para><b>The player is never locked.</b> <c>UnitPlayer.control()</c> (<c>:2077</c>) has no
+        /// <c>stun</c> test; the counter still runs and still emits, but the player keeps moving. That
+        /// asymmetry is the oracle's and is the reason this is a query rather than an input gate.</para>
+        /// </summary>
+        public bool IsStunned => _status.Stun > 0;
+
+        /// <summary>
+        /// <c>this.cut += amount</c> / <c>this.poison += amount</c> — the accumulation half of AS3's
+        /// two wound arms (<c>Unit.as:3806</c>, <c>:3814</c>). Guard-free on purpose: the producer
+        /// decides <i>whether</i> a hit may wound (vulnerability, <c>!mech</c>), and this records
+        /// <i>that it did</i>.
+        /// </summary>
+        public void AccumulateWound(UnitStatusKind kind, float amount)
+        {
+            if (amount == 0f)
+            {
+                return;
+            }
+
+            switch (kind)
+            {
+                case UnitStatusKind.Cut:
+                    _status.Cut = UnitStatusMath.Accumulate(_status.Cut, amount);
+                    break;
+
+                case UnitStatusKind.Poison:
+                    _status.Poison = UnitStatusMath.Accumulate(_status.Poison, amount);
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// <c>this.stun = frames</c> — an assignment, so a short stun replaces a long one
+        /// (<c>Unit.as:3822</c>).
+        /// </summary>
+        public void SetStun(int frames)
+        {
+            if (frames <= 0)
+            {
+                return;
+            }
+
+            _status.Stun = frames;
+        }
+
+        /// <summary>
+        /// <c>if(this.stun &lt; robotKZ) this.stun = robotKZ;</c> (<c>Unit.as:3755</c>) — the electrical
+        /// arm's raise-only write. See <see cref="UnitStatusMath.RaiseStun"/> for why it is not the same
+        /// verb as <see cref="SetStun"/>.
+        /// </summary>
+        public void RaiseStun(int frames)
+        {
+            _status.Stun = UnitStatusMath.RaiseStun(_status.Stun, frames);
+        }
+
+        /// <summary>
+        /// <c>heal(amount, 3|4)</c> — AS3's two wound cures (<c>UnitPlayer.as:3180-3201</c>), used by a
+        /// bandage's <c>@hcut</c>/<c>@hpoison</c> (<c>Invent.as:423-429</c>) and by the clinic's wound
+        /// and poison rows (<c>PipPageMed.as:298-330</c>).
+        ///
+        /// <para><b>The two arms clamp differently, and that is not a typo in the oracle.</b>
+        /// <c>cut</c> always floors at zero; <c>poison</c> only floors for a <b>positive</b> amount, so a
+        /// non-positive amount adds poison. See <see cref="UnitStatusMath.HealPoison"/>.</para>
+        /// </summary>
+        public void HealWound(UnitStatusKind kind, float amount)
+        {
+            switch (kind)
+            {
+                case UnitStatusKind.Cut:
+                    _status.Cut = UnitStatusMath.HealCut(_status.Cut, amount);
+                    break;
+
+                case UnitStatusKind.Poison:
+                    _status.Poison = UnitStatusMath.HealPoison(_status.Poison, amount);
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// Clears all three counters — AS3's reset, used by a respawn and by death
+        /// (<c>Unit.as:1716</c>, <c>:4373</c>).
+        ///
+        /// <para><b>Death is why this exists.</b> A corpse that kept bleeding would keep calling
+        /// <c>damage()</c> on itself every second, and a corpse is still a legal target
+        /// (<c>sost 3</c>) — so the wound would eat the body's overkill budget and could dissolve it
+        /// from a wound dealt before it died.</para>
+        /// </summary>
+        public void ClearStatus()
+        {
+            _status = UnitStatusData.Default;
+        }
+
+        /// <summary>
+        /// Advance the wound/stun counters by one frame and act on the result — the status half of
+        /// AS3 <c>Unit.step</c> (<c>:3160-3206</c>), which sits immediately after the effect array's
+        /// loop in the oracle and therefore immediately after <see cref="TickEffects"/> here.
+        ///
+        /// <para><b>The state is written back before the damage is applied.</b> Bleeding can kill, and
+        /// the death path clears the counters (<see cref="ClearStatus"/>); writing the tick's result
+        /// afterwards would resurrect a wound on a corpse and let it bleed again next frame.</para>
+        ///
+        /// <para><b>The second wound is re-tested against the live counter, not the tick's.</b> AS3's
+        /// two arms are two separate <c>if(this.cut &gt; 0)</c> / <c>if(this.poison &gt; 0)</c> reads of
+        /// the <i>field</i>, so a bleed that kills and zeroes the poison in <c>die()</c> stops the
+        /// poison arm in that same frame. Reading the tick's cached value would poison a corpse.</para>
+        /// </summary>
+        public void TickStatus()
+        {
+            if (_status.IsIdle)
+            {
+                return;
+            }
+
+            UnitStatusMath.TickResult result = UnitStatusMath.Tick(
+                new UnitStatusMath.TickInput { State = _status });
+
+            _status = result.State;
+
+            if (result.BleedDamage > 0f)
+            {
+                ReportEffectDamage(result.BleedDamage, DamageType.Bleed);
+            }
+
+            if (result.PoisonDamage > 0f && _status.Poison > 0f)
+            {
+                ReportEffectDamage(result.PoisonDamage, DamageType.Poison);
+            }
+
+            // :3179 — `Emitter.emit("poison", loc, X, Y - scY * 0.5)`. Emitted with the damage, so a
+            // unit with no particle world draws nothing and loses nothing.
+            if (result.PoisonTick)
+            {
+                EmitParticle("poison", (Vector2)transform.position * TileQueryConstants.UnitToPixel
+                                       + new Vector2(0f, -SpriteSizePixels.y * 0.5f));
+            }
+
+            // :3186-3199 — the spark cadence. A robot discharges and throws sparks; everything else
+            // gets the stun ring. The `else if(!this.mech)` is the oracle's: a machine that is NOT
+            // flagged `robot` draws nothing at all.
+            if (result.StunTick)
+            {
+                Vector2 feet = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+
+                if (IsMechanical)
+                {
+                    EmitParticle("discharge", feet + new Vector2(0f, -SpriteSizePixels.y * 0.5f));
+                    EmitParticle("iskr", feet + new Vector2(0f, -SpriteSizePixels.y * 0.5f),
+                        new PFE.Systems.Particles.ParticleSpec { Kol = 5 });
+                }
+                else
+                {
+                    EmitParticle("stun", feet + new Vector2(0f, -SpriteSizePixels.y * 0.75f));
+                }
+            }
         }
 
         // === IEffectReceiver — AS3's `this.addEffect(...)` reach =============================
@@ -6128,7 +6326,17 @@ namespace PFE.Entities.Units
             // is attempted before `OnDeath` and with the aliveness gate passed in rather than read.
             TryBarkDeath();
 
-            OnDeath();
+            // Measured here rather than inside `OnDeath`, and that placement is the whole point: eight
+            // subclasses override it (player, pet, dummy, enemy, boss, flyer, shooter, alicorn) and
+            // several do work of their own before calling `base.OnDeath()`. A scope inside the base body
+            // would silently measure only the subclass that forgot to override, which is the same defect
+            // the brain scopes had. `RaiseDeath` is the single funnel every death path goes through, so
+            // one scope here covers all of them and nothing can double-open it.
+            using (PfeProfiler.Region("unit.onDeath",
+                "sim: the death reaction -- override body, loot drop, XP award, corpse entry"))
+            {
+                OnDeath();
+            }
 
             if (IsAlive)
             {
@@ -6211,7 +6419,24 @@ namespace PFE.Entities.Units
         /// </summary>
         protected virtual void OnDeath()
         {
-            Debug.Log($"[{GetType().Name}] has died!");
+            // AS3 `Unit.as:4373` — `this.stun = 0;`, and the wider reset at `:1716` for the wound
+            // counters. A corpse that kept bleeding would call `damage()` on itself every second, and a
+            // corpse is still a legal target (`sost 3`), so the wound would eat the body's overkill
+            // budget and could dissolve a body from a wound dealt before it died.
+            ClearStatus();
+
+            // Was unconditional, and that is the one line in this method that cost more than it said.
+            // In the Editor every Debug.Log extracts a stack trace and re-flows the Console, and a
+            // single firefight in a 100-unit room retires dozens of units — so a death wave paid it
+            // dozens of times inside one tick, on the same tick that is already the frame's worst.
+            // "[UnitMerc] has died!" is a trace, not telemetry: the corpse on the floor says the same
+            // thing. Behind the debug switch (OFF by default), read through the cached static rather
+            // than an injected field because this class has no settings dependency and must not grow
+            // one for a log.
+            if (DebugOverlays.Settings != null && DebugOverlays.Settings.LogUnitDeaths)
+            {
+                Debug.Log($"[{GetType().Name}] has died!");
+            }
 
             // The star goes out with the unit. AS3 hides the whole hpBar when `hp <= 0`
             // (Unit.visDetails():2985), so a corpse keeps neither the bar nor the star.
@@ -6220,24 +6445,54 @@ namespace PFE.Entities.Units
             // AS3 Unit.as:4392-4394 — runScript(), dropLoot(), incStat(). The drop comes BEFORE the XP
             // award (:4397), and that order is observable: the gem chance reads `this.xp`, which the
             // award path does not clear until after it has run.
-            DropLootOnDeath();
+            //
+            // Its own scope, nested inside `unit.onDeath`, because it is the one part of a death that is
+            // not O(1): the table roll, the essence/gem rolls, the dropped gun and the physics spill are
+            // all downstream of it, and `LootRuntime.TryEnsureLoaded` alone used to cost 42.6 ms the
+            // first time a corpse asked. Nested scopes subtract from the parent's self time, so the two
+            // regions stay separable instead of `unit.dropLoot` being folded back into `unit.onDeath`.
+            using (PfeProfiler.Region("unit.dropLoot",
+                "sim: roll + spill a corpse's loot (table, essence, gem, wielded weapon, physics spill)"))
+            {
+                DropLootOnDeath();
+            }
 
             // Reward XP to player (AS3 Unit.as:4397 loc.takeXP(this.xp, X, Y, true))
             // `XpReward`, not `_stats.xpReward`: a starred enemy is worth five times its row
             // (Unit.as:1646).
             if (XpReward > 0)
             {
-                var player = PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
-                if (player != null && player.CharacterStats != null)
+                // Its own scope because it is the only part of a death that reaches out of the unit:
+                // the award can cross a level boundary, and a level-up rebuilds HUD text and re-rolls
+                // derived stats. Nested scopes subtract from the parent's self time, so `unit.onDeath`
+                // stops carrying that cost silently. The `XpReward > 0` early-out stays OUTSIDE the
+                // scope on purpose — a death worth nothing reports no call rather than a cheap one.
+                using (PfeProfiler.Region("unit.xpAward",
+                    "sim: award the corpse's XP (can cross a level boundary and rebuild HUD/derived stats)"))
                 {
-                    player.CharacterStats.AddXp(XpReward, transform.position.x, transform.position.y);
+                    var player = PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
+                    if (player != null && player.CharacterStats != null)
+                    {
+                        player.CharacterStats.AddXp(XpReward, transform.position.x, transform.position.y);
+                    }
                 }
             }
 
             // AS3 `Unit.die()`'s branch table (`:4302-4368`) — what the body becomes. Last, because
             // the oracle runs `runScript`/`dropLoot`/`incStat` in `die()`'s tail and the branch table
             // at its head, and the drop must not be conditional on which arm was taken.
-            EnterCorpse();
+            //
+            // Scoped here rather than inside `EnterCorpse` because this is its only call site, and the
+            // scope has to sit outside the method's own `IsPlayer` / already-a-corpse early-out: a
+            // death that decides nothing should report no call, not a free one. What lands in here is
+            // the disintegration roll plus whichever arm it picks — a burn's dissolve, a `trup='0'`
+            // body's blood burst (`massa * 50` particles), or the plain corpse state write.
+            using (PfeProfiler.Region("unit.enterCorpse",
+                "sim: die()'s branch table -- the disintegration roll and the arm it picks (dissolve, " +
+                "blood burst, corpse)"))
+            {
+                EnterCorpse();
+            }
 
             // Base class doesn't destroy the GameObject.
             // Subclasses can override to play death animations, drop loot, etc.
@@ -6918,7 +7173,16 @@ namespace PFE.Entities.Units
             // variant split and the per-run `@limit` check are all the roller's, not a second copy's.
             DropWieldedWeapon(ctx, centreY);
 
-            SpillDrops(ctx, player, centreY);
+            // Scoped separately from the roll above: `SpillDrops` is where the rolled ids become world
+            // objects, and a corpse's first-ever pickup is the one part of a drop that has a first-use
+            // cost of its own (GameObject + collider + SpriteRenderer + sorting layer, all per item).
+            // Splitting roll from spill is what tells the next firefight run which half a 20 ms
+            // `unit.dropLoot` actually was.
+            using (PfeProfiler.Region("unit.spillDrops",
+                "sim: turn the rolled ids into world pickups (per-item GameObject, collider, renderer)"))
+            {
+                SpillDrops(ctx, player, centreY);
+            }
         }
 
         /// <summary>
@@ -7066,7 +7330,13 @@ namespace PFE.Entities.Units
 
             if (spawned == 0 && ctx.Results.Count == 0)
             {
-                Debug.Log($"[{GetType().Name}] '{ctx.TableKey}' yielded nothing (AS3's dropLoot returned false).");
+                // Same gate as the death line above, and for the same reason: this fires on every
+                // corpse whose table came up empty, which in a low-tier room is most of them. It is a
+                // trace of the oracle's own `dropLoot` returning false, not something to ship loudly.
+                if (DebugOverlays.Settings != null && DebugOverlays.Settings.LogUnitDeaths)
+                {
+                    Debug.Log($"[{GetType().Name}] '{ctx.TableKey}' yielded nothing (AS3's dropLoot returned false).");
+                }
             }
         }
 

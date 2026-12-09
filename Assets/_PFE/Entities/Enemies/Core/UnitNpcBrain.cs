@@ -188,6 +188,18 @@ namespace PFE.Entities.Enemies
                 return;
             }
 
+            // AS3's stun lock — `if(stun) { aiState = 0; aiTCh = 3; walk = 0; }`. This brain replaces
+            // the base state machine and does not call `base.SimTick`, so it needs its own copy, exactly
+            // as AS3 duplicates the block in every archetype's `control()`. Same three consequences as
+            // the base's branch: the decision half stops, physics and the draw do not, and the weapon
+            // mount does not fire. See `EnemyBrain.SimTick` for the full reasoning.
+            if (_controller != null && _controller.IsStunned)
+            {
+                SetState(EnemyAIState.Idle);
+                UpdateAnimation();
+                return;
+            }
+
             // The perception half — timers, the grounded mirror, the candidate sweep and
             // `EnemySensors.Evaluate`, which is the port of the oracle's `findCel()`. Hoisted into its
             // own virtual precisely so a brain that replaces the state machine can still acquire a

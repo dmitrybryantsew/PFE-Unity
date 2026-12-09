@@ -221,9 +221,10 @@ namespace PFE.UI.HUD
                 }
             }
 
-            // cut / poison: 0, and that is a measured gap rather than a decision — the port has no
-            // bleed or poison accumulator to read. See StatusEffectStripRules.Build's remarks.
-            StatusEffectStripRules.Build(0f, 0f, _viewModel.ShieldHp, _entries, _slots);
+            // `gg.cut` / `gg.poison` are real now: the strip's first two priority slots read the
+            // player's wound counters, which `UnitStatusMath` ticks and a damage hit accumulates.
+            StatusEffectStripRules.Build(_viewModel.Cut, _viewModel.Poison, _viewModel.ShieldHp,
+                _entries, _slots);
 
             int visible = 0;
             for (int i = 0; i < StatusEffectStripRules.SlotCount; i++)

@@ -258,6 +258,14 @@ namespace PFE.Core
                 return;
 
             _viewModel.Initialize(_loadout, _player.Stats, _player.CharacterStats);
+
+            // `gg.cut` / `gg.poison` for the effect strip's first two slots. A closure over the field
+            // rather than a captured instance: a respawn replaces the player controller, and the strip
+            // must read the new one's counters instead of the dead one's.
+            _viewModel.StatusProvider = () => _player != null
+                ? _player.Status
+                : PFE.Sim.Status.UnitStatusData.Default;
+
             RebindViews();
             BindHoldBar();
 
