@@ -209,6 +209,44 @@ namespace PFE.UI.PipBuck
             CharacterStats stats = _characterStats?.Invoke();
             if (stats == null) return false;
 
+            // ── Eligibility, enforced HERE because this is the write seam ─────────────────────────
+            //
+            // `PipPageStat.as:1016-1017` is two statements, and the port had only the second:
+            //
+            //    if(World.w.pers.perkPoint > 0) World.w.pers.addPerk(this.selectedPerk,true);
+            //
+            // `CharacterStats.AddPerk` deliberately does NOT re-check eligibility — it is also the
+            // path a script or a book uses to grant a perk for free, and the oracle's `Pers.addPerk`
+            // has exactly one refusal (the rank ceiling). So the gate belongs to whoever is
+            // impersonating the picker, and that is this method.
+            //
+            // Without it, three things the UI shows as impossible were reachable by any caller that
+            // went straight to the seam:
+            //   * a `tip='0'` perk — the 19 traits the oracle never lets a player choose — because
+            //     `ReadPerkChoices` filters them out of the LIST but nothing filtered the COMMIT;
+            //   * a perk whose skill/level requirement is not met, i.e. the dimmed `alpha = 0.4` rows
+            //     (`PipPageStat.as:550-553`), because dimming is a render decision and the click path
+            //     is the only thing that ever respected it;
+            //   * a perk already at its rank ceiling, which AddPerk does refuse — but only after
+            //     `EnsureResources` has run, so the failure was silent rather than explained.
+            SkillDatabase database = stats.SkillDatabase;
+            PerkDef definition = database != null ? database.GetPerk(perkId) : null;
+
+            // An unknown id is refused here even though AddPerk accepts one. The difference is the
+            // caller: a mod or a test granting `foo` through AddPerk is deliberate, while a picker
+            // commit for an id the table has never heard of is a data error, and letting it through
+            // would mint a perk that no page can ever show again.
+            if (definition == null) return false;
+
+            if (!definition.IsPlayerSelectable) return false;
+
+            int currentRank = stats.GetPerkRank(perkId);
+            if (!definition.CanUnlock(stats, currentRank)) return false;
+
+            // The oracle's own `perkPoint > 0` guard. AddPerk repeats it, which is fine — this copy
+            // exists so the refusal is attributable to a point shortage rather than to a rank ceiling.
+            if (stats.PerkPoints <= 0) return false;
+
             return stats.AddPerk(perkId, true);
         }
 

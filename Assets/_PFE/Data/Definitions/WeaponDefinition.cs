@@ -1,4 +1,4 @@
-using UnityEngine;
+﻿using UnityEngine;
 using PFE.ModAPI;
 using PFE.Systems.Combat;
 using PFE.Systems.Weapons;
@@ -240,7 +240,31 @@ namespace PFE.Data.Definitions
         [Header("Burst Fire")]
         public int burstCount = 0;           // dkol in AS3
 
-    [Header("Explosion")]
+        /// <summary>
+        /// How fast the barrel swings toward its aim angle — AS3 <c>Weapon.drot</c>, from
+        /// <c>&lt;phis drot&gt;</c> in <b>degrees per frame</b> (<c>Weapon.as:727-730</c>:
+        /// <c>this.drot = param1.@drot * Math.PI / 180</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>0 means "snap".</b> AS3's <c>actions()</c> has a real branch for it
+        /// (<c>:1101-1105</c>: <c>if(rdrot == 0) { rot = rot2; ready = true; }</c>), so a row that
+        /// authored no <c>drot</c> aims instantly — which is what the port did for <i>every</i> weapon
+        /// before this field existed. 44 rows author it, from <c>1</c> (the <c>r23</c>-class rifles, a
+        /// slow deliberate swing) to <c>15</c> (the flamer and the sniper, effectively instant).</para>
+        ///
+        /// <para><b>Stored in degrees, applied in radians.</b> The conversion happens once, in
+        /// <c>RangedWeaponController</c>'s constructor, because the controller's <c>Drot</c> is radians
+        /// per frame and the turret family writes over it in radians (<c>UnitTurret.control()</c>). The
+        /// definition keeps the authored number so the Inspector reads like <c>AllData</c>.</para>
+        ///
+        /// <para><b>Read by <c>Pers.drotMult</c>.</b> <c>Weapon.setPers</c> copies <c>drotMult</c> off
+        /// the player (<c>:973</c>) and every step is multiplied by it (<c>:1117-1130</c>), so the
+        /// <c>bigsize</c> perk doubles this rate. Without a nonzero <c>drot</c> the multiplier has
+        /// nothing to scale, which is why the two had to land together.</para>
+        /// </remarks>
+        public float drot;                   // phis@drot, degrees per frame
+
+        [Header("Explosion")]
     public float explRadius = 0f;        // Explosion radius
     public float explosionDamage = 0f;   // damageExpl in AS3
 
@@ -724,6 +748,7 @@ namespace PFE.Data.Definitions
         int IWeaponStats.projectilesPerShot => projectilesPerShot;
         float IWeaponStats.projectileSpeed => projectileSpeed;
         int IWeaponStats.burstCount => burstCount;
+        float IWeaponStats.drot => drot;
         float IWeaponStats.explRadius => explRadius;
         float IWeaponStats.explosionDamage => explosionDamage;
         int IWeaponStats.explTip => explTip;

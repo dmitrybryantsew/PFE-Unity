@@ -24,8 +24,15 @@ namespace PFE.Systems.Combat
         /// budget (AP, sabot) penetrates at the value the shot actually has. <c>null</c> falls back to
         /// the definition, which keeps every editor/test caller unchanged.
         /// </param>
+        /// <param name="explRadiusMultiplier">
+        /// The shooter's explosion-radius scale — AS3 <c>Weapon.explRadMult</c>, applied in
+        /// <c>setBullet</c> as <c>param1.explRadius = this.explRadius * this.explRadMult</c>
+        /// (<c>Weapon.as:1677</c>). The <c>bigsize</c> perk sets it to <c>1.25</c>. Default <c>1</c>
+        /// leaves the definition's radius untouched, so an editor or test caller is unchanged.
+        /// </param>
         Projectile Create(WeaponDefinition weapon, Vector3 position, Vector2 direction,
-                          float? penetrationOverride = null);
+                          float? penetrationOverride = null,
+                          float explRadiusMultiplier = 1f);
 
         /// <summary>
         /// Low-level overload: explicit template, for editor tooling and tests. Prefer the

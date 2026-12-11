@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
 using VContainer;
@@ -371,6 +371,83 @@ namespace PFE.Systems.Weapons
             return _ownerUnit;
         }
 
+        /// <summary>
+        /// The shooter's explosion-radius scale — AS3 <c>Weapon.explRadMult</c>, which
+        /// <c>setPers</c> copies off the player (<c>Weapon.as:1049</c>) and <c>setBullet</c> applies to
+        /// every blast (<c>:1677</c>); <c>WThrow</c> applies it to a placed mine too
+        /// (<c>WThrow.as:156</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>One read for three spawn paths.</b> A fired round, a thrown grenade and a placed
+        /// mine all take their radius from the same definition and all three get the same scale, so
+        /// this is a method rather than three inline expressions — the third site is exactly where an
+        /// inline copy would be forgotten.</para>
+        ///
+        /// <para><b>Applied to the radius, never to the damage.</b> The <c>bigsize</c> perk
+        /// (<c>&lt;sk id='explRadMult' v0='1' v1='1.25'/&gt;</c>) widens the blast; it does not make it
+        /// hit harder. A unit with no <c>Pers</c> answers 1, so every NPC blast is unchanged.</para>
+        /// </remarks>
+        private float OwnerExplosionRadiusMultiplier()
+        {
+            UnitController shooter = ResolveOwnerUnit();
+            return shooter != null && shooter.PersStats != null ? shooter.PersStats.explRadMult : 1f;
+        }
+
+        /// <summary>
+        /// The placer's mine-damage scale — AS3 <c>Pers.sapper</c> (<c>Pers.as:211</c>, default
+        /// <b>1</b>), read at <c>WThrow.as:169-173</c> and applied to a placed mine's
+        /// <c>damage1</c>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Mines only.</b> The oracle's branch is inside <c>if(throwTip == 1)</c> — the placed
+        /// mine — so a thrown grenade is unaffected even though both go through <c>WThrow.shoot()</c>.
+        /// The <c>sapper</c> perk sets <c>1.25</c>.</para>
+        /// </remarks>
+        private float OwnerMineDamageMultiplier()
+        {
+            UnitController shooter = ResolveOwnerUnit();
+            return shooter != null && shooter.PersStats != null ? shooter.PersStats.sapper : 1f;
+        }
+
+        /// <summary>
+        /// Whether this throw becomes a proximity detonator — AS3 <c>WThrow.as:199-203</c>:
+        /// <code>
+        /// if(owner.player)
+        ///    if(Boolean(World.w.pers.grenader) &amp;&amp; !World.w.ctr.keyRun)
+        ///       (b as PhisBullet).isSensor = true;
+        /// </code>
+        /// </summary>
+        /// <remarks>
+        /// <para><b>All three terms are required.</b> <c>owner.player</c> is
+        /// <see cref="UnitController.PersStats"/> being non-null (only the player has a <c>Pers</c>
+        /// block); <c>pers.grenader</c> is the perk's int flag
+        /// (<c>&lt;sk id='grenader' v0='0' v1='1'/&gt;</c>); and <c>!keyRun</c> is the <b>raw run key</b>,
+        /// not <c>IsRunning</c> — the oracle tests the key, so a player holding Shift while out of
+        /// stamina still suppresses the sensor. <see cref="PlayerController.IsRunning"/> would have
+        /// added a stamina term the oracle does not have.</para>
+        ///
+        /// <para><b>Why the run-key exemption exists.</b> Without it, a grenade thrown while running
+        /// would detonate the moment it left your own body — the same frame it spawns, inside your
+        /// hitbox. AS3 makes the perk opt out at speed so a moving player can still throw.</para>
+        /// </remarks>
+        private bool OwnerGrenadeSensor()
+        {
+            UnitController shooter = ResolveOwnerUnit();
+            if (shooter == null || shooter.PersStats == null) return false;
+            if (shooter.PersStats.grenader == 0) return false;
+
+            // `!World.w.ctr.keyRun`. A player with no command buffered yet (the very first tick of a
+            // session) answers "not running", which is the oracle's state before any key is pressed.
+            if (shooter is PFE.Entities.Player.PlayerController player
+                && player.CommandBuffer.TryGetLatest(out PFE.Core.Input.PlayerCommand command)
+                && command.RunHeld)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
         // ── Internal ──────────────────────────────────────────────────────────
 
         private void SpawnOne(ShotPlan plan)
@@ -449,7 +526,8 @@ namespace PFE.Systems.Weapons
             // penetrate at the value the shot actually carries, and the definition is shared by every
             // wielder of that weapon. See DamageContext.PenetrationChance.
             Projectile proj = _factory.Create(_currentDef, spawnPos, dir,
-                penetrationOverride: plan.Damage.PenetrationChance);
+                penetrationOverride: plan.Damage.PenetrationChance,
+                explRadiusMultiplier: OwnerExplosionRadiusMultiplier());
             if (proj == null)
             {
                 if (_debugSettings?.LogProjectileSpawning == true)
@@ -472,11 +550,20 @@ namespace PFE.Systems.Weapons
 
         private DamageContext StampOwner(DamageContext damage)
         {
-            if (damage.OwnerId.IsValid) return damage;
             UnitController shooter = ResolveOwnerUnit();
-            return shooter != null && shooter.EntityId.IsValid
-                ? damage.WithOwner(shooter.EntityId)
-                : damage;
+
+            if (!damage.OwnerId.IsValid && shooter != null && shooter.EntityId.IsValid)
+            {
+                damage = damage.WithOwner(shooter.EntityId);
+            }
+
+            // AS3 `weapon/Bullet.as:784` / `:825` read `World.w.pers.autoExpl` at detonation, but the
+            // value belongs to the SHOOTER and the projectile only carries an OwnerId — there is no way
+            // back to a Pers block from there. This is the one place that holds both the shot and the
+            // firing unit, so it is where the stamp goes. A unit with no Pers (every NPC) answers 1,
+            // which is AS3's default and leaves their explosions unchanged.
+            return damage.WithAutoExplosionMultiplier(
+                shooter != null && shooter.PersStats != null ? shooter.PersStats.autoExpl : 1f);
         }
 
         private void SpawnThrownObject(ShotPlan plan)
@@ -511,7 +598,7 @@ namespace PFE.Systems.Weapons
             obj.Initialize(
                 initialVelocity: plan.ThrowVelocity,
                 fuseFrames:      plan.FuseFrames,
-                explRadius:      _currentDef.explRadius / 100f,
+                explRadius:      _currentDef.explRadius / 100f * OwnerExplosionRadiusMultiplier(),
                 // `bumc`, i.e. <phis bumc> — NOT isPhysBullet. Those are different attributes on
                 // different nodes (vis@phisbul selects the archetype; phis@bumc decides contact
                 // detonation) and their weapon sets do not overlap, so reading the wrong one meant
@@ -525,6 +612,12 @@ namespace PFE.Systems.Weapons
                 brake:           ProjectilePhysicsMath.BrakePxPerFrame2,
                 // `lip` — throwTip == 2 latches on the first tile contact instead of bouncing.
                 sticky:          plan.Sticky,
+                // AS3 `WThrow.as:199-203` — the `grenader` perk turns every throwable the player
+                // throws into a proximity detonator, but only while the run key is UP. The oracle's
+                // condition is `owner.player && pers.grenader && !World.w.ctr.keyRun`, so a player who
+                // is sprinting does not get it — a grenade that went off the instant it cleared your
+                // own body would be unusable at speed.
+                sensor:          OwnerGrenadeSensor(),
                 // The blast's presentation — the same two inputs ProjectileFactory passes. `visexpl` is
                 // the per-weapon override `Bullet.explVis()` reads first (Weapon.as:623-625); the damage
                 // type selects the fallback arm of the table. Omitting them made every throwable detonate
@@ -594,7 +687,7 @@ namespace PFE.Systems.Weapons
 
             mine.Initialize(
                 weaponId:     _currentDef.weaponId,
-                explRadius:   _currentDef.explRadius / 100f,
+                explRadius:   _currentDef.explRadius / 100f * OwnerExplosionRadiusMultiplier(),
                 fuseFrames:   plan.FuseFrames,
                 armingFrames: 75,                 // AS3 WThrow.as:157 — hardcoded, not data
                 sensPx:       _currentDef.sens,   // AS3 Mine.sens; 0 = radio-only (x37)
@@ -612,7 +705,27 @@ namespace PFE.Systems.Weapons
                 destroyTiles: _currentDef.destroyTiles,
                 decalType:    _currentDef.decalType);
 
-            mine.SetDamageContext(StampOwner(plan.Damage));
+            // AS3 `WThrow.as:169-173`, the `sapper` perk, and it is ONE branch with two halves:
+            //
+            //    if(owner && owner.player && World.w.pers.sapper > 1)
+            //    {
+            //       _loc5_.damage1 *= World.w.pers.sapper;                      // harder blast
+            //       _loc5_.vulner[Unit.D_EXPL] = _loc5_.vulner[Unit.D_PLASMA] = 0;  // cannot be chained
+            //    }
+            //
+            // Both halves are gated on `> 1`, not on "the perk is owned", which is why this reads the
+            // multiplier rather than a bool: at rank 0 `sapper` is exactly 1 and neither write happens.
+            // `damage1` is the row's `damexpl`, i.e. the context's ExplosionDamage — scaling BaseDamage
+            // would have changed nothing a mine ever deals.
+            DamageContext mineDamage = StampOwner(plan.Damage);
+            float sapper = OwnerMineDamageMultiplier();
+            if (sapper > 1f)
+            {
+                mineDamage = mineDamage.WithScaledExplosionDamage(sapper);
+                mine.SetExplosionProof(true);
+            }
+
+            mine.SetDamageContext(mineDamage);
 
             // `Mine.as:98` resolves the view as `Res.getVis("vis" + id, vismine)` — the placing
             // weapon's own symbol again, so the mine is drawn with the same art family as the

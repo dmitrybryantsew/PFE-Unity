@@ -5829,6 +5829,41 @@ namespace PFE.Entities.Units
         public virtual float SkinResistance => _unitStats?.skinResistance ?? 0f;
 
         /// <summary>
+        /// The player's <c>Pers</c> block — AS3 <c>UnitPlayer.pers</c> — or <c>null</c> for anything
+        /// that is not the player. <b>This is the one door from a unit to the perk-derived stats.</b>
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why it exists.</b> Twelve <c>Pers</c> fields drive combat, locomotion and chem
+        /// behaviour and are read at the point of use rather than cached on the weapon or the unit:
+        /// <c>autoExpl</c> (<c>Bullet.as:784</c>/<c>:825</c>), <c>explRadMult</c>
+        /// (<c>Weapon.as:1677</c>, <c>WThrow.as:156</c>), <c>sapper</c> (<c>WThrow.as:169-173</c>),
+        /// <c>grenader</c> (<c>WThrow.as:199-203</c>), <c>armorVulner</c> (<c>UnitPlayer.as:3297</c>),
+        /// <c>bigGunsSlow</c> (<c>UnitPlayer.as:2488-2490</c>), <c>metaMult</c>
+        /// (<c>UnitPlayer.as:955</c>), <c>himTimeMult</c>/<c>himBadMult</c>
+        /// (<c>Invent.as:479</c>/<c>:495</c>), <c>drotMult</c> (<c>Weapon.as:973</c>). Every one of
+        /// those consumers holds a <see cref="UnitController"/>, not a player — the explosion path in
+        /// <c>Projectile</c>, the spawner, the damage resolver, the heal ticker. They need one way to
+        /// ask "does this unit have a <c>Pers</c>?" without each of them doing
+        /// <c>is PlayerController</c> and reaching for <c>CharacterStats</c>.</para>
+        ///
+        /// <para><b>Why <c>null</c> and not a neutral instance.</b> AS3 declares <c>pers</c> on
+        /// <c>UnitPlayer</c> only — <c>Unit</c> has no such field, which is exactly why every read site
+        /// in the oracle is either inside <c>UnitPlayer</c> or guarded by <c>owner.player</c>. A
+        /// neutral instance would make "this NPC has no perks" indistinguishable from "this NPC's
+        /// perks are all rank 0", and the two differ the moment a default is not the identity
+        /// (<c>bigGunsSlow</c> defaults to <c>1</c>, meaning <i>heavy guns DO slow you</i>, so a
+        /// neutral instance answering <c>0</c> would silently remove the penalty from every NPC).
+        /// Consumers therefore test for <c>null</c> and take the oracle's own default — see each
+        /// accessor's doc.</para>
+        ///
+        /// <para><b>Set on <see cref="PlayerController"/>, never here.</b> The field lives on the
+        /// player controller because <c>CharacterStats</c> is created there (<c>PlayerController</c>
+        /// installs it as the effect sink); a unit that is not the player has no <c>Pers</c> and must
+        /// not grow one.</para>
+        /// </remarks>
+        public virtual PFE.Systems.RPG.CharacterStats PersStats => null;
+
+        /// <summary>
         /// The unit's spell/boss shield pool, read by the damage resolver — AS3 <c>Unit.shithp</c>.
         /// <c>0</c> when no stats are assigned or no shield is up, which is AS3's own field default.
         /// </summary>
@@ -6197,6 +6232,23 @@ namespace PFE.Entities.Units
         /// </summary>
         [Authoritative(Note = "AS3 allVulnerMult; host-owned Sim truth (F-02)")]
         public virtual float AllVulnerabilityMultiplier { get; set; } = 1f;
+
+        /// <summary>
+        /// The multiplier on <b>worn-armour integrity damage</b> — AS3 <c>Pers.armorVulner</c>, read at
+        /// <c>UnitPlayer.as:3297</c>. <c>1</c> for every unit that is not the player, which is the
+        /// oracle's own default.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Derived from <see cref="PersStats"/>, not stored.</b> The oracle keeps this on
+        /// <c>Pers</c>, so there is exactly one writer — the skill/effect pipeline in
+        /// <c>CharacterStats</c> — and a copy here would be a second place for it to go stale. The
+        /// <c>durable</c> perk sets <c>0.8</c>.</para>
+        ///
+        /// <para><b>Not the same quantity as <see cref="AllVulnerabilityMultiplier"/>. That one scales
+        /// health damage; this one scales plate wear only.</b> A target with no <c>Pers</c> answers
+        /// <c>1</c>, so no NPC's armour behaviour changes.</para>
+        /// </remarks>
+        public virtual float ArmourVulnerability => PersStats != null ? PersStats.armorVulner : 1f;
 
         /// <summary>
         /// AS3 <c>storona</c> — the unit's facing as a sign, <c>+1</c> or <c>-1</c>

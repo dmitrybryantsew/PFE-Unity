@@ -1808,7 +1808,13 @@ namespace PFE.Entities.Weapons
         {
             var unit = other.GetComponent<PFE.Entities.Units.UnitController>();
             if (unit == null) return 1f;
-            return FactionRule.ExplosionMultiplier(OwnerFaction, unit.Faction, unit.IsPlayer);
+            return FactionRule.ExplosionMultiplier(
+                OwnerFaction, unit.Faction, unit.IsPlayer,
+                // The shooter's own-explosion scale, stamped at fire time because the round holds only
+                // an OwnerId by now — see DamageContext.AutoExplosionMultiplier. Default 1 is AS3's
+                // own value, so an unstamped shot behaves exactly as it did before.
+                _hasDamageContext ? _damageContext.AutoExplosionMultiplier
+                                  : FactionRule.DefaultAutoExplosionMultiplier);
         }
 
         /// <summary>

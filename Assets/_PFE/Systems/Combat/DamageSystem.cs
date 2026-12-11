@@ -540,7 +540,13 @@ namespace PFE.Systems.Combat
                 // and never supplied by any caller.
                 armourIntegrityDamage: SpellShield.PermitsArmourPoolWear(shieldHp, shieldArmor, incoming)
                     ? armour.WearFrom(
-                        ctx.DamageType, incoming,
+                        ctx.DamageType,
+                        // AS3 `UnitPlayer.as:3297` — `this.currentArmor.damage(param1 * this.pers.armorVulner, param2)`.
+                        // The wear multiplier is applied to the INCOMING hit before the plate's own resist
+                        // and channel maths, exactly where the oracle multiplies it: on the way in, not on
+                        // the result. The `durable` perk sets 0.8, so armour lasts 25% longer; a unit with
+                        // no `Pers` answers 1 and its plate wears exactly as it did before.
+                        incoming * target.ArmourVulnerability,
                         armourMultiplier: ctx.ArmorMultiplier,
                         spellShieldAbsorb: SpellShield.ArmourRating(shieldHp, shieldArmor))
                     : 0f,

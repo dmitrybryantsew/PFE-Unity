@@ -231,6 +231,9 @@ namespace PFE.Tests.Editor.Combat
             /// <summary>AS3 <c>this.allVulnerMult</c> — identity by default.</summary>
             public float AllVulnerabilityMultiplier { get; set; } = 1f;
 
+            /// <summary>AS3 <c>Pers.armorVulner</c>; a plain target has no <c>Pers</c>, so 1.</summary>
+            public float ArmourVulnerability { get; set; } = 1f;
+
             /// <summary>AS3 <c>this.shithp</c> — <c>0</c> is "no shield".</summary>
             public float ShieldHp { get; set; } = 0f;
 

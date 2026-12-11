@@ -235,6 +235,24 @@ namespace PFE.Systems.Weapons
         float MazilAdd { get; }
 
         /// <summary>
+        /// <c>Pers.drotMult</c> (<c>Pers.as:185</c>, <b>1</b>) — the multiplier on the barrel's swing
+        /// rate, applied to every <c>drot</c> step at <c>Weapon.as:1117-1130</c>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The <c>bigsize</c> perk sets it to 2</b>
+        /// (<c>&lt;sk id='drotMult' v0='1' v1='2'/&gt;</c>), i.e. "big guns track twice as fast" — the
+        /// same row that removes the heavy-weapon speed penalty via <c>bigGunsSlow</c>.</para>
+        ///
+        /// <para><b>It only does anything for a weapon whose <c>&lt;phis drot&gt;</c> is nonzero</b>,
+        /// because <c>drot == 0</c> is AS3's "snap" branch and never reads the multiplier. That is why
+        /// this lands together with <c>IWeaponStats.drot</c> rather than before it: the seam alone
+        /// would have been a value with nothing to scale.</para>
+        ///
+        /// <para>A source that computes nothing returns 1, which leaves the authored rate untouched.</para>
+        /// </remarks>
+        float WeaponRotationMultiplier { get; }
+
+        /// <summary>
         /// The <b>composed</b> situational precision multiplier — AS3's <c>owner.precMult</c> at the
         /// moment of the shot, i.e. <see cref="AllPrecMult"/> put through the four locomotion terms
         /// of <c>UnitPlayer.as:1181-1200</c>.

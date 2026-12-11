@@ -1,4 +1,4 @@
-using NUnit.Framework;
+﻿using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
 using VContainer;
@@ -349,6 +349,9 @@ namespace PFE.Tests.PlayMode.Combat
 
             /// <summary>AS3 <c>this.allVulnerMult</c> — the identity, AS3's field default.</summary>
             public float AllVulnerabilityMultiplier => 1f;
+
+            /// <summary>AS3 <c>Pers.armorVulner</c>; a bare prop has no <c>Pers</c>, so 1.</summary>
+            public float ArmourVulnerability => 1f;
 
             /// <summary>AS3 <c>this.shithp</c> — <c>0</c>, the oracle's own field default: no shield.</summary>
             public float ShieldHp => 0f;

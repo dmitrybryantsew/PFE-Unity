@@ -1,4 +1,4 @@
-using PFE.Data.Definitions;
+﻿using PFE.Data.Definitions;
 
 namespace PFE.Systems.Combat
 {
@@ -44,6 +44,12 @@ namespace PFE.Systems.Combat
         int projectilesPerShot { get; }
         float projectileSpeed { get; }
         int burstCount { get; }
+        /// <summary>
+        /// AS3 <c>Weapon.drot</c> — the barrel swing rate in <b>degrees per frame</b>
+        /// (<c>&lt;phis drot&gt;</c>, converted to radians by <c>Weapon.as:729</c>). <c>0</c> means
+        /// snap, which is AS3's own branch and the port's pre-existing behaviour.
+        /// </summary>
+        float drot { get; }
         float explRadius { get; }
         float explosionDamage { get; }
         int explTip { get; }
@@ -146,6 +152,8 @@ namespace PFE.Systems.Combat
         public int projectilesPerShot { get; set; } = 1;
         public float projectileSpeed { get; set; } = 100f;
         public int burstCount { get; set; } = 0;
+        /// <summary>AS3 <c>&lt;phis drot&gt;</c> — barrel swing rate in degrees per frame. 0 = snap.</summary>
+        public float drot { get; set; } = 0f;
         public float explRadius { get; set; } = 0f;
         public float explosionDamage { get; set; } = 0f;
         public int explTip { get; set; } = 1;

@@ -1366,5 +1366,112 @@ namespace PFE.Tests.EditMode.UI
             Assert.That(_stats.isDJ, Is.EqualTo(1),
                 "…and it must set isDJ, the flag the begin land's double jump reads");
         }
+
+        // ── Eligibility: the two refusals that used to be bypassable ─────────────────────────────
+        //
+        // The seam spent a point but asked no questions. So a pick could commit:
+        //   - a perk the Oracle never offers a player (isPlayerSelectable == false),
+        //   - a perk whose requirements are not met,
+        //   - and a perk already at maxRank (CanUnlock's own ceiling).
+        // The picker DIMS an ineligible row to alpha 0.4 (PipPageStat.as:550-553), which is a visual
+        // hint and not a gate: a click still reached the commit. Those three are what these cases pin.
+
+        /// <summary>
+        /// A perk with an unmet requirement is refused, and <b>the point is not spent</b>. The second
+        /// half is the one that matters — a refusal that still charged would be worse than no gate.
+        /// </summary>
+        [Test]
+        public void TryCommitPerk_WithAnUnmetRequirement_IsRefusedAndKeepsThePoint()
+        {
+            // `oak` needs melee tier 1, i.e. raw 2 (AllData.as:5376). Leave melee at 0.
+            _stats.SetSkillLevel("melee", 0);
+            _stats.GrantPerkPoints(3);
+
+            bool committed = Source().TryCommitPerk("oak");
+
+            Assert.That(committed, Is.False, "An ineligible perk must not commit");
+            Assert.That(_stats.GetPerkRank("oak"), Is.EqualTo(0), "…and must not unlock");
+            Assert.That(_stats.PerkPoints, Is.EqualTo(3), "…and must not spend the point");
+
+            // The paired control: satisfy the requirement and the same call succeeds.
+            _stats.SetSkillLevel("melee", 2);
+            Assert.That(Source().TryCommitPerk("oak"), Is.True, "…and must commit once it is met");
+            Assert.That(_stats.PerkPoints, Is.EqualTo(2), "…spending exactly one.");
+        }
+
+        /// <summary>
+        /// A perk the Oracle never offers a player is refused <b>even with points and requirements
+        /// met</b>. <c>isPlayerSelectable == false</c> marks a perk that exists only as a script or
+        /// NPC grant, so a picker row for it is a port artefact.
+        /// </summary>
+        [Test]
+        public void TryCommitPerk_OnAPerkThePlayerCannotSelect_IsRefused()
+        {
+            SkillDefinitionDatabase database = _stats.SkillDatabase;
+            Assert.That(database, Is.Not.Null, "The perk database must be reachable from CharacterStats");
+
+            PerkDefinition unselectable = null;
+            foreach (PerkDefinition perk in database.Perks)
+            {
+                if (perk != null && !perk.IsPlayerSelectable) { unselectable = perk; break; }
+            }
+
+            Assert.That(unselectable, Is.Not.Null,
+                "No perk is marked unselectable, so this case has nothing to test. If the content " +
+                "changed, delete this test rather than letting it pass vacuously.");
+
+            _stats.GrantPerkPoints(5);
+
+            Assert.That(Source().TryCommitPerk(unselectable.PerkId), Is.False,
+                $"'{unselectable.PerkId}' is not player-selectable and must not be committable");
+            Assert.That(_stats.GetPerkRank(unselectable.PerkId), Is.EqualTo(0));
+            Assert.That(_stats.PerkPoints, Is.EqualTo(5), "…and no point may be spent");
+        }
+
+        /// <summary>
+        /// A perk already at its rank ceiling is refused — <c>CanUnlock</c>'s own <c>currentRank &gt;=
+        /// maxRank</c> arm, which the seam now consults. Without it a multi-rank perk could be bought
+        /// past its last rank and the extra points would vanish.
+        /// </summary>
+        [Test]
+        public void TryCommitPerk_AtMaxRank_IsRefused()
+        {
+            _stats.SetSkillLevel("melee", 2);
+            _stats.GrantPerkPoints(5);
+
+            Assert.That(Source().TryCommitPerk("oak"), Is.True, "rank 1 commits");
+            Assert.That(_stats.GetPerkRank("oak"), Is.EqualTo(_stats.SkillDatabase.GetPerk("oak").maxRank),
+                "Precondition: oak is now at its ceiling");
+
+            int pointsBefore = _stats.PerkPoints;
+
+            Assert.That(Source().TryCommitPerk("oak"), Is.False, "a maxed perk must be refused");
+            Assert.That(_stats.PerkPoints, Is.EqualTo(pointsBefore), "…and must not spend");
+        }
+
+        /// <summary>
+        /// The script/book grant path is <b>not</b> gated by any of the above — AS3's <c>addPerk</c>
+        /// contains no requirement test at all (<c>Pers.as:1292-1322</c>), and the begin land's
+        /// scripted <c>perk levitation</c> grant depends on that. This is the control for the whole
+        /// block: if it ever fails, the gate was moved into <c>AddPerk</c> and a script would break.
+        /// </summary>
+        [Test]
+        public void AddPerk_IsNotGatedBySelectabilityOrRequirements()
+        {
+            SkillDefinitionDatabase database = _stats.SkillDatabase;
+            PerkDefinition unselectable = null;
+            foreach (PerkDefinition perk in database.Perks)
+            {
+                if (perk != null && !perk.IsPlayerSelectable) { unselectable = perk; break; }
+            }
+            Assert.That(unselectable, Is.Not.Null, "Precondition: the table has an unselectable perk");
+
+            _stats.SetSkillLevel("melee", 0);   // oak's requirement unmet
+
+            Assert.That(_stats.AddPerk("oak"), Is.True,
+                "a free grant ignores requirements — the picker is where eligibility lives");
+            Assert.That(_stats.AddPerk(unselectable.PerkId), Is.True,
+                "…and it ignores selectability too, which is how an NPC-only perk is granted");
+        }
     }
 }

@@ -140,6 +140,8 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             public float BackPenalty = 0.4f;
             public float StayBonus   = 0.3f;
             public float MazilAdd    = 0f;
+            /// <summary>AS3 <c>Pers.drotMult</c> — the <c>bigsize</c> perk's barrel-tracking rate.</summary>
+            public float WeaponRotationMultiplier = 1f;
             public float ComposedPrecisionMultiplier = 1f;
 
             // Weapon-skill channel — AS3 `_loc1_` (Weapon.as:1451-1459). Defaults are the
@@ -174,6 +176,8 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             float IWeaponStatSource.BackPenalty  => BackPenalty;
             float IWeaponStatSource.StayBonus    => StayBonus;
             float IWeaponStatSource.MazilAdd     => MazilAdd;
+            /// <summary>AS3 <c>Pers.drotMult</c>; a test double tracks at 1× unless a test overrides.</summary>
+            float IWeaponStatSource.WeaponRotationMultiplier => WeaponRotationMultiplier;
             float IWeaponStatSource.PrecisionMultiplier => ComposedPrecisionMultiplier;
             float IWeaponStatSource.WeaponSkillMultiplier(int skillCode) => WeaponSkillMult;
             int   IWeaponStatSource.OwnerWeaponSkillLevel(int skillCode)

@@ -74,6 +74,24 @@ namespace PFE.Entities.Player
         // rather than defaulted, so a model that is not there cannot silently report a multiplier.
         private PFE.Systems.RPG.CharacterStats _characterStats;
 
+        /// <summary>
+        /// AS3 <c>currentWeapon.massa</c> — the equipped weapon's mass, already divided by 50
+        /// (<c>Weapon.as:715-721</c>), or <c>null</c> when nothing supplies one.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>A provider, not a reference, because locomotion does not own the weapon.</b> The
+        /// weapon's facing is already left to the owner for the same reason (see the
+        /// <c>weaponFacingDiffers: false</c> publish), so adding a weapon dependency here would create a
+        /// second owner for one piece of state. <c>PlayerController</c> — which does own the loadout —
+        /// wires this up.</para>
+        ///
+        /// <para><b>Null means "no weapon", which is a real state</b> — unarmed, or a rig with no
+        /// loadout — and it skips the penalty rather than treating it as mass 0. The two happen to
+        /// behave identically through <see cref="PFE.Sim.Physics.HeavyWeaponSpeedMath.Apply"/>, but the
+        /// distinction matters if the rule ever grows a term for "no weapon at all".</para>
+        /// </remarks>
+        public System.Func<float> WeaponMassProvider { get; set; }
+
         private Vector2 _moveInput;
         private bool _jumpHeld;
         private bool _runHeld;
@@ -1081,6 +1099,21 @@ namespace PFE.Entities.Player
             else if (_runHeld || RunForced)
             {
                 speed = runSpeed;
+            }
+
+            // AS3 `UnitPlayer.as:2488-2490` — a heavy weapon costs you speed while running, and the
+            // `bigsize` perk removes the penalty (`Pers.bigGunsSlow` 1 -> 0). It sits AFTER the
+            // run/crouch/swim ladder because the oracle's first term is `maxSpeed > walkSpeed`, i.e. it
+            // only ever bites on the branch that produced a running speed.
+            //
+            // The mass is read through a provider rather than a reference: locomotion does not own the
+            // equipped weapon (the same reason the weapon-facing term at `MovementMotorState` is left
+            // false). `WeaponMassProvider` answers AS3's `currentWeapon.massa`, i.e. `<phis massa>/50`.
+            if (WeaponMassProvider != null)
+            {
+                float bigGunsSlow = _characterStats != null ? _characterStats.bigGunsSlow : 0;
+                speed = PFE.Sim.Physics.HeavyWeaponSpeedMath.Apply(
+                    speed, walkSpeed, WeaponMassProvider(), bigGunsSlow);
             }
 
             // Apply ability multiplier

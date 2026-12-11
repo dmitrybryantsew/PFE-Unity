@@ -49,7 +49,8 @@ namespace PFE.Systems.Combat
         /// Builds the template on first use, converts AS3 speeds, passes all hit data.
         /// </summary>
         public Projectile Create(WeaponDefinition weapon, Vector3 position, Vector2 direction,
-                                 float? penetrationOverride = null)
+                                 float? penetrationOverride = null,
+                                 float explRadiusMultiplier = 1f)
         {
             if (weapon == null)
             {
@@ -75,7 +76,10 @@ namespace PFE.Systems.Combat
             // is how thrust ended up 30× too weak — see ProjectilePhysicsMath. Pass it raw, like
             // `bulletGravity`, and let Projectile do the one conversion.
             float unitySpeed = Mathf.Max(weapon.projectileSpeed * SimClock.FramesPerSecond / 100f, 2f);
-            float unityExplRad = weapon.explRadius / 100f;
+            // AS3 `Weapon.as:1677` — `param1.explRadius = this.explRadius * this.explRadMult`, i.e. the
+            // shooter's radius scale is applied to the LENGTH, after the pixel→unit conversion. The
+            // `bigsize` perk sets 1.25; the default 1 leaves the definition's radius alone.
+            float unityExplRad = weapon.explRadius / 100f * explRadiusMultiplier;
 
             var proj = Spawn(template, position, Quaternion.identity);
             if (proj == null) return null;

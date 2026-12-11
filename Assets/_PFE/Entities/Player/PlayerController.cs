@@ -522,6 +522,21 @@ namespace PFE.Entities.Player
         public CharacterStats CharacterStats => _characterStats;
 
         /// <summary>
+        /// AS3 <c>UnitPlayer.pers</c> — the perk-derived stat block, which exists only for the player.
+        /// This is the override that makes <c>UnitController.PersStats</c> answer for the player, and
+        /// therefore the one line that turns every consumer of the twelve perk-driven <c>Pers</c> fields
+        /// (<c>autoExpl</c>, <c>explRadMult</c>, <c>sapper</c>, <c>grenader</c>, <c>armorVulner</c>,
+        /// <c>bigGunsSlow</c>, <c>metaMult</c>, <c>himTimeMult</c>, <c>himBadMult</c>, <c>drotMult</c>, …)
+        /// from a hardcoded default into a live read.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Deliberately the same object as <see cref="CharacterStats"/>.</b> Two accessors and
+        /// one field: the base-class name says "the AS3 concept", the derived name says "the port's
+        /// component", and neither is allowed to become a second storage location.</para>
+        /// </remarks>
+        public override CharacterStats PersStats => _characterStats;
+
+        /// <summary>
         /// Who the player is — the name and the body chosen in the main menu, or read back from a
         /// save. <c>null</c> until something writes one; see <see cref="ApplyCharacter"/>.
         ///
@@ -897,6 +912,23 @@ namespace PFE.Entities.Player
             _tilePhysics = GetComponent<TilePhysicsController>();
             _locomotion = GetComponent<PlayerLocomotionController>();
             _loadout = GetComponent<PlayerWeaponLoadout>();
+
+            // AS3 `UnitPlayer.as:2488-2490` needs `currentWeapon.massa` inside the locomotion speed
+            // ladder, and the loadout is this component's — not locomotion's. Handing it over as a
+            // provider keeps one owner per piece of state, the same shape the weapon-facing term and
+            // the muzzle point already use.
+            //
+            // `WeaponDefinition.meleeMassa` holds `<phis massa>` RAW, and AS3's `massa` is that value
+            // divided by 50 (`Weapon.as:715-721`); 0 means the row authored none, which never reaches
+            // the `>= 0.1` gate.
+            if (_locomotion != null)
+            {
+                _locomotion.WeaponMassProvider = () =>
+                {
+                    var weapon = _loadout != null ? _loadout.Current?.State.Def : null;
+                    return weapon != null ? weapon.meleeMassa / 50f : 0f;
+                };
+            }
             // The replication seam for the avatar extras (aim/weapon/animation). Test rigs without
             // an assembler simply report "state unknown" forever; that is the safe default, not a
             // crash, because capture stamps only what the provider returns.

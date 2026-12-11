@@ -105,6 +105,28 @@ namespace PFE.Entities.Weapons
         private bool    _bumc;               // detonate on contact
         private bool    _sticky;             // AS3 `lip` — latch on first tile contact (throwTip == 2)
 
+        /// <summary>
+        /// AS3 <c>PhisBullet.isSensor</c> (<c>PhisBullet.as:27</c>) — set by <c>WThrow.shoot()</c>
+        /// only when the thrower is the player, has the <c>grenader</c> perk, and is <b>not</b> holding
+        /// the run key (<c>WThrow.as:199-203</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>It is not a Box2D sensor flag.</b> The name misleads: <c>PhisBullet.run()</c> reads
+        /// it as "also run <c>sensor()</c> this tick" (<c>:104-107</c>), and <c>sensor()</c>
+        /// (<c>:146-160</c>) is a <b>point-in-box proximity test</b> against every live unit of another
+        /// faction. So the effect is: a grenade the player throws detonates the moment it passes
+        /// <i>through</i> a hostile, instead of sailing past it and waiting for the fuse or a bounce.
+        /// Physical collision is untouched — a thrown object still bounces off geometry exactly as
+        /// before.</para>
+        ///
+        /// <para><b>Why it is a field and not derived from <c>bumc</c>.</b> <c>bumc</c> is the
+        /// <i>weapon's</i> authored "detonate on first tile contact" (<c>&lt;phis bumc&gt;</c>), and its
+        /// trigger path also fires on a unit overlap. The two are independent: <c>acidgr</c> and
+        /// <c>molotov</c> carry <c>bumc</c> and get no sensor; a perk-granted sensor applies to every
+        /// throwable the player has.</para>
+        /// </remarks>
+        private bool    _sensor;
+
         // ── Fuse ──────────────────────────────────────────────────────────────
 
         /// <summary>
@@ -245,7 +267,57 @@ namespace PFE.Entities.Weapons
         {
             var unit = other.GetComponent<PFE.Entities.Units.UnitController>();
             if (unit == null) return 1f;
-            return FactionRule.ExplosionMultiplier(OwnerFaction, unit.Faction, unit.IsPlayer);
+            return FactionRule.ExplosionMultiplier(
+                OwnerFaction, unit.Faction, unit.IsPlayer,
+                // Same stamp as Projectile's: the thrower's own-explosion scale, carried on the context
+                // because a grenade in flight has no way back to the thrower's Pers block.
+                _hasDamageContext ? _damageContext.AutoExplosionMultiplier
+                                  : FactionRule.DefaultAutoExplosionMultiplier);
+        }
+
+        /// <summary>
+        /// AS3 <c>PhisBullet.sensor()</c> (<c>PhisBullet.as:146-160</c>) — the <c>grenader</c> perk's
+        /// detonation test. Returns <c>true</c> when this object's <b>centre point</b> lies inside a
+        /// live unit of another faction.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The oracle's five conditions, kept in its order</b>
+        /// (<c>!disabled &amp;&amp; fraction != owner.fraction &amp;&amp; X in [X1,X2] &amp;&amp; Y in [Y1,Y2]
+        /// &amp;&amp; sost &lt; 3</c>). The point-in-box half is what makes this different from a
+        /// contact: the object passes <i>through</i> the target without ever being in a collision
+        /// callback, which is precisely why a grenade with the perk no longer sails past a raider.</para>
+        ///
+        /// <para><b>Why <c>OverlapPointAll</c> and not a trigger test.</b> The port already has
+        /// <see cref="OnTriggerEnter2D"/> for contact, but that fires only on entry and only for
+        /// non-trigger colliders — a fast grenade can cross a thin body between two physics steps, and
+        /// AS3's test is a <i>position</i> test re-run every frame rather than an event. Re-testing the
+        /// current point each view pass is the faithful shape and costs one query per frame while the
+        /// object is in flight.</para>
+        ///
+        /// <para><b>Faction comes from <see cref="FactionRule.CanHitDirectly"/>, the same predicate the
+        /// contact path uses</b>, so a same-faction body cannot set the perk's sensor off any more than
+        /// it can detonate a <c>bumc</c> round.</para>
+        /// </remarks>
+        private bool SensorTouchesFoe()
+        {
+            Collider2D[] overlaps = Physics2D.OverlapPointAll(transform.position);
+            foreach (Collider2D other in overlaps)
+            {
+                if (other == null || other.isTrigger) continue;
+
+                var unit = other.GetComponent<PFE.Entities.Units.UnitController>();
+                if (unit == null) continue;
+
+                // `sost < 3` — a corpse (`sost == 3`) does not set the sensor off. The port's
+                // `IsAlive` is the live-creature test; `CanBeHit` would be wrong here because it
+                // answers true for a corpse.
+                if (!unit.IsAlive) continue;
+                if (!FactionRule.CanHitDirectly(OwnerFaction, unit.Faction)) continue;
+
+                return true;
+            }
+
+            return false;
         }
 
         // ── Runtime ───────────────────────────────────────────────────────────
@@ -523,7 +595,11 @@ namespace PFE.Entities.Weapons
             // The blast's TILE half — the same two values a fired round carries. Optional for the same
             // reason as the rest; the spawner always passes both.
             float   destroyTiles = 0f,
-            DecalType decalType  = DecalType.None)
+            DecalType decalType  = DecalType.None,
+            // AS3 `WThrow.as:199-203` — the `grenader` perk's `isSensor`, which makes the object
+            // detonate when it passes THROUGH a hostile unit instead of waiting for the fuse or a
+            // bounce. Optional so existing editor/test callers keep working.
+            bool    sensor    = false)
         {
             _velocity         = initialVelocity;
             _explRadius       = explRadius;
@@ -536,6 +612,7 @@ namespace PFE.Entities.Weapons
             _decalType        = decalType;
             _bumc             = bumc;
             _sticky           = sticky;
+            _sensor           = sensor;
             _skok             = skok;
             _tormoz           = tormoz;
             _brakePxPerFrame2 = brake;
@@ -764,6 +841,17 @@ namespace PFE.Entities.Weapons
             if (_pendingDetonate)
             {
                 _pendingDetonate = false;
+                Detonate();
+                return;
+            }
+
+            // AS3 `PhisBullet.as:104-107` — `if(this.isSensor || loc.sky) this.sensor();`, run every
+            // frame after the move. It sits in the view pass rather than in SimTick for the same reason
+            // the `bumc` contact detonation does: it reads colliders and resolves damage, neither of
+            // which a tick may do while the tickable list is being iterated. The position write above
+            // has already happened, so the point tested here is this frame's.
+            if (_sensor && !_detonated && SensorTouchesFoe())
+            {
                 Detonate();
                 return;
             }
@@ -1264,6 +1352,9 @@ namespace PFE.Entities.Weapons
             _explRadius       = 0f;
             _bumc             = false;
             _sticky           = false;
+            // A recycled throwable must not keep the previous thrower's `grenader` sensor, or an NPC's
+            // next grenade would detonate on proximity the player never paid a perk for.
+            _sensor           = false;
 
             // A recycled throwable must not inherit the previous shot's blast, or a sparkle grenade
             // would make the next plain one emit sparkle visuals. Same rule as Projectile.ResetForPool.

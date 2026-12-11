@@ -1298,9 +1298,36 @@ namespace PFE.Entities.Weapons
                 var v = VulnerabilityData.Neutral;   // every slot 1, emp 0
                 v.emp   = 1f;                        // Mine.as:190
                 v.venom = 0f;                        // Mine.as:191
+
+                // AS3 `WThrow.as:172` — `_loc5_.vulner[Unit.D_EXPL] = _loc5_.vulner[Unit.D_PLASMA] = 0`
+                // once the placer has the `sapper` perk. A mine placed by a sapper cannot be set off by
+                // another blast, so a chain of mines no longer wipes out its own field. The write is
+                // conditional on `sapper > 1` in the oracle, which is why this is a flag and not a
+                // multiplier: `SetExplosionProof` is called only when that test passed.
+                if (_explosionProof)
+                {
+                    v.expl   = 0f;
+                    v.plasma = 0f;
+                }
+
                 return v;
             }
         }
+
+        /// <summary>
+        /// AS3 <c>WThrow.as:169-173</c> — the <c>sapper</c> perk makes a mine the player placed
+        /// <b>immune to explosion and plasma damage</b>, so one blast cannot chain through the whole
+        /// field. The damage half of the same branch (<c>damage1 *= sapper</c>) is applied to the
+        /// placing shot's context by <c>ProjectileSpawner</c>, not here.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Never true for a room-placed mine.</b> <c>Mine.as</c> has no such write — the branch
+        /// lives in <c>WThrow.shoot()</c>, which only a thrown mine runs — so
+        /// <c>RoomMineFactory</c> must not call this.</para>
+        /// </remarks>
+        public void SetExplosionProof(bool explosionProof) => _explosionProof = explosionProof;
+
+        private bool _explosionProof;
 
         public ArmourState Armour => ArmourState.None;
 
@@ -1340,6 +1367,12 @@ namespace PFE.Entities.Weapons
         /// shield, so it is the identity. AS3's own field default is <c>1</c>.
         /// </summary>
         public float AllVulnerabilityMultiplier => 1f;
+
+        /// <summary>
+        /// AS3 <c>Pers.armorVulner</c>, unmodified — a mine wears no armour, so the wear multiplier is
+        /// never read for one. <c>1</c> is AS3's own field default and keeps the interface honest.
+        /// </summary>
+        public float ArmourVulnerability => 1f;
 
         /// <summary>
         /// AS3 <c>Unit.shithp</c>, default <c>0</c>. Nothing in the oracle grants a mine a shield —

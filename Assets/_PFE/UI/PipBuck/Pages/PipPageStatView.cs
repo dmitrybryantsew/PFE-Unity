@@ -87,8 +87,42 @@ namespace PFE.UI.PipBuck.Pages
         private const float EmptyTextY = 300f;
         private const float BottomTextY = 660f;
 
-        /// <summary>Wide enough for the two columns; the device's page area is about 935 px.</summary>
-        private const float RowWidth = 900f;
+        /// <summary>
+        /// Wide enough for the two columns — and narrow enough to leave the info pane its gutter.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>560, not 900.</b> The page used to run its rows the full width of the device because
+        /// it had no info pane to make room for. Now that it has one — the same pane the inventory page
+        /// uses, at the same coordinates — the rows have to stop where that pane begins, or a long perk
+        /// name would be drawn underneath the description of itself. <see cref="PipRowChrome.RowBackWidth"/>
+        /// is the value every other list page already uses (<c>PipPageMedView</c> sets its
+        /// <c>RowWidth</c> to exactly this), so this page stops being the one that invented a
+        /// number.</para>
+        /// </remarks>
+        private const float RowWidth = PipRowChrome.RowBackWidth;
+
+        // ── The info pane ─────────────────────────────────────────────────────
+        //
+        // PORT CHOICE, and it is the one place this page deliberately departs from the Oracle: the
+        // Oracle's STAT page has NO info pane (`visPipStat` has no `info` child, PipPageStat.as never
+        // calls infoStr), because on that page the value column already carries the whole answer — a
+        // skill's level, a perk's rank. What it cannot carry is what a perk DOES.
+        //
+        // A perk's `description` field is empty on all 84 rows in AllData.as; everything a player can
+        // learn about one is in its `<eff>`/`<textvar>`/`<req>` children. Without a pane those are
+        // unreachable from this page, which is why the "what does this perk do" question had no
+        // in-game answer. The pane is the inventory page's, at its attested coordinates, filled by the
+        // same formatter — so the two pages cannot describe the same perk differently.
+        private const float InfoNameX = 631f;
+        private const float InfoNameY = 87f;
+        private const float InfoNameWidth = 283f;
+        private const float InfoNameHeight = 61f;
+        private const int   InfoNameFontSize = 22;
+        private const float InfoTextX = 626f;
+        private const float InfoTextDefaultY = 162.1f;
+        private const float InfoTextWidth = 286f;
+        private const float InfoTextBottom = 680f;   // PipPageInvView's own value — the same pane
+        private const int   InfoTextFontSize = 16;
 
         // ── Row icons ─────────────────────────────────────────────────────────
         //
@@ -180,6 +214,29 @@ namespace PFE.UI.PipBuck.Pages
         /// </summary>
         public Action<int> SoundRequested { get; set; }
 
+        /// <summary>
+        /// The player's <see cref="PFE.Systems.RPG.CharacterStats"/>, for the info pane's rank and
+        /// skill-tier reads — <c>PipPage.effStr</c>'s <c>pers.perks[id]</c> and
+        /// <c>pers.skills[id].lvl</c> (<c>PipPage.as:262-283</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Named to match <c>PipPageInvView.PlayerStatsProvider</c> on purpose.</b> Both pages
+        /// build the same <see cref="PipEffectDescriptionFormatter"/> from it, and the bootstrapper
+        /// wires both from one resolver, so the two pages cannot disagree about a rank.</para>
+        ///
+        /// <para>Resolved per read rather than captured: the player is assembled in
+        /// <c>PlayerController.Awake</c>, which Unity does not order against the bootstrapper's
+        /// <c>Start</c>. Null degrades the pane to the level-1 wording, which is the Oracle's own
+        /// answer for an absent <c>pers</c>.</para>
+        /// </remarks>
+        public Func<PFE.Systems.RPG.CharacterStats> PlayerStatsProvider { get; set; }
+
+        /// <summary>
+        /// <c>World.w.hardInv</c> — gates the info pane's <c>mass2</c> line
+        /// (<c>PipPage.as:588-591</c>). Same flag the inventory page's list column reads.
+        /// </summary>
+        public Func<bool> HardInventoryProvider { get; set; }
+
         // ── Built objects ─────────────────────────────────────────────────────
 
         private RectTransform _root;
@@ -201,6 +258,11 @@ namespace PFE.UI.PipBuck.Pages
         private Text _headerValue;
         private Text _emptyText;
         private Text _bottomText;
+
+        // The info pane — nazv + info, the same pair (and the same coordinates) the inventory page
+        // uses. Built once, filled per hover.
+        private Text _infoName;
+        private Text _infoText;
 
         // ── The frame's two buttons (PipPageStat.as:63, :346-350, :446-448) ───
         //
@@ -379,6 +441,7 @@ namespace PFE.UI.PipBuck.Pages
 
             BuildHeader();
             BuildRows();
+            BuildInfoPane();
             _scrollbar.Build(_root, _composition);
             BuildEmptyText();
             BuildBottomText();
@@ -610,9 +673,123 @@ namespace PFE.UI.PipBuck.Pages
             return text;
         }
 
-        private void BuildEmptyText()
+        /// <summary>
+        /// The info pane — <c>nazv</c> and <c>info</c>, the two children of <c>visPipInv</c> the
+        /// inventory page fills from <c>infoItem</c>/<c>infoStr</c>, reused here at the same
+        /// coordinates. Built once, filled per hover.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>This is the port's addition, not the Oracle's.</b> <c>visPipStat</c> has no info
+        /// pane — see the field block's note — so the coordinates are borrowed rather than ported.
+        /// Borrowing them is the point: a player who has read an item on the INV page and a perk on the
+        /// STAT page sees the description in the same place, at the same size, from the same
+        /// formatter.</para>
+        /// </remarks>
+        private void BuildInfoPane()
         {
-            var go = new GameObject("Empty", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+            _infoName = CreatePaneText("nazv", InfoNameX, InfoNameY, InfoNameWidth, InfoNameHeight,
+                InfoNameFontSize, TextAnchor.UpperRight);
+
+            // The Oracle's own nazv field is right-aligned: its text hugs the pane's right edge, which
+            // is where scText (the pane's scrollbar) sits.
+            _infoText = CreatePaneText("info", InfoTextX, InfoTextDefaultY, InfoTextWidth,
+                InfoTextBottom - InfoTextDefaultY, InfoTextFontSize, TextAnchor.UpperLeft);
+            _infoText.supportRichText = true;   // the stat block arrives with <color> spans
+        }
+
+        /// <summary>A pane text field with its attested top-left and width.</summary>
+        private Text CreatePaneText(string name, float x, float y, float width, float height,
+            int fontSize, TextAnchor alignment)
+        {
+            var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+            var rect = (RectTransform)go.transform;
+            rect.SetParent(_root, false);
+            AnchorTopLeft(rect);
+            rect.sizeDelta = new Vector2(width, height);
+            Place(rect, x, y);
+
+            Text text = go.GetComponent<Text>();
+            text.font = _font;
+            text.fontSize = fontSize;
+            text.color = PfeUiColors.PageR0;
+            text.alignment = alignment;
+            text.horizontalOverflow = HorizontalWrapMode.Wrap;
+            text.verticalOverflow = VerticalWrapMode.Truncate;
+            text.raycastTarget = false;
+            text.text = string.Empty;
+            return text;
+        }
+
+        /// <summary>
+        /// Fills the pane for one row, or blanks it when there is nothing to describe.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The tip follows the sub-page, and the ids are the Oracle's own.</b> A skill row's id
+        /// is a skill id (<c>AllData.d.skill</c>), a perk row's is a perk id (<c>AllData.d.perk</c>),
+        /// and an effect row's is an effect id (<c>AllData.d.eff</c>) — so the formatter's four <c>tip</c>
+        /// arms map one-to-one onto this page's sub-pages. Main and Health describe nothing: those rows
+        /// are parameter readouts, not AllData elements, and the formatter would find no element and
+        /// return an empty description. Blanks are the honest answer there.</para>
+        /// </remarks>
+        private void RefreshInfoPane(PipStatRow? row)
+        {
+            if (_infoName == null || _infoText == null) return;
+
+            if (row == null || string.IsNullOrEmpty(row.Value.Id))
+            {
+                ClearInfoPane();
+                return;
+            }
+
+            string tip = TipForSubPage(_subPage);
+            if (tip == null)
+            {
+                ClearInfoPane();
+                return;
+            }
+
+            _infoName.text = row.Value.Name;
+            _infoText.text = Describe(tip, row.Value.Id);
+        }
+
+        private void ClearInfoPane()
+        {
+            if (_infoName != null) _infoName.text = string.Empty;
+            if (_infoText != null) _infoText.text = string.Empty;
+        }
+
+        /// <summary>The AllData element family a sub-page's rows belong to, or null for none.</summary>
+        private string TipForSubPage(int subPage)
+        {
+            if (subPage == PipStatList.SkillsSubPage)  return "skill";
+            if (subPage == PipStatList.PerksSubPage ||
+                subPage == PipStatList.PerkPickSubPage) return "perk";
+            if (subPage == PipStatList.EffectsSubPage) return "eff";
+            return null;
+        }
+
+        /// <summary>
+        /// One element's description, through the shared formatter — the same call
+        /// <c>PipPageInvView.EffStr</c> makes, which is what keeps the two pages from describing the
+        /// same perk differently.
+        /// </summary>
+        private string Describe(string tip, string id)
+        {
+            var formatter = new PipEffectDescriptionFormatter(
+                stats:         PlayerStatsProvider != null ? PlayerStatsProvider() : null,
+                resTxt:        (alias, key, razd) => TextTable != null ? TextTable.Text(alias, key, razd) : string.Empty,
+                label:         key => TextTable != null ? TextTable.Pip(key) : "*" + key,
+                yellow:        text => PipSharedText.Yel(text),
+                red:           text => PipSharedText.Red(text),
+                massSpan:      text => PipSharedText.Mass(text),
+                hardInventory: HardInventoryProvider,
+                allData:       () => PipSharedText.AllData);
+
+            return formatter.Describe(tip, id);
+        }
+
+        private void BuildEmptyText()
+        {            var go = new GameObject("Empty", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
             var rect = (RectTransform)go.transform;
             rect.SetParent(_root, false);
             AnchorTopLeft(rect);
@@ -686,6 +863,12 @@ namespace PFE.UI.PipBuck.Pages
             RefreshEmptyText(empty);
             RefreshBottomText();
             RefreshButtons();
+
+            // A rebuild means the list itself changed — a sub-page switch, a spent point, a committed
+            // perk. Whatever the pane was describing may not be on the page any more, and a stale
+            // description is worse than none: it would name a row the player can no longer see. The
+            // pane refills on the next hover, which is exactly when the Oracle's statInfo would run.
+            ClearInfoPane();
         }
 
         private void RefreshSubTabs()
@@ -976,6 +1159,12 @@ namespace PFE.UI.PipBuck.Pages
             if (id == _hoveredId) return;
 
             _hoveredId = id;
+
+            // The pane fills here rather than in RefreshRows: the Oracle's statInfo is a per-row
+            // hover handler (PipPageStat.as:566-573), so the description belongs to the row under
+            // the cursor, not to the list.
+            RefreshInfoPane(row);
+
             RowHovered?.Invoke(row.Value);
             RefreshBottomText();
         }

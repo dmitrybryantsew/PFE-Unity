@@ -62,6 +62,8 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             public float BackPenalty = 0.4f;
             public float StayBonus   = 0.3f;
             public float MazilAdd    = 0f;
+            /// <summary>AS3 <c>Pers.drotMult</c>; a test double tracks at 1×.</summary>
+            public float WeaponRotationMultiplier => 1f;
             public float ComposedPrecisionMultiplier = 1f;
 
             // Weapon-skill channel — AS3 `_loc1_`. Identity defaults (see the ranged fixture).

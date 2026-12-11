@@ -498,6 +498,11 @@ namespace PFE.Editor.Importers
             // other meant neither acidgr nor molotov ever detonated on contact.
             def.bumc = AttrBool(phis, "bumc");
 
+            // Barrel swing rate — `<phis drot>`, DEGREES per frame (`Weapon.as:727-730` multiplies by
+            // π/180 on the way in). 44 rows author it; 0 means "snap", which is AS3's own branch
+            // (`actions():1101`) and what every weapon did before this was imported.
+            def.drot = AttrF(phis, "drot", 0f);
+
             // ── <vis> ────────────────────────────────────────────────────────
             string vis = Node(body, "vis") ?? "";
 

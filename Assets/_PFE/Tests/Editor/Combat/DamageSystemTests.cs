@@ -128,6 +128,9 @@ namespace PFE.Tests.Editor.Combat
             /// <summary>AS3 <c>this.allVulnerMult</c> — the identity by default, AS3's own field default.</summary>
             public float AllVulnerabilityMultiplier { get; set; } = 1f;
 
+            /// <summary>AS3 <c>Pers.armorVulner</c>; a plain target has no <c>Pers</c>, so 1.</summary>
+            public float ArmourVulnerability { get; set; } = 1f;
+
             /// <summary>AS3 <c>this.shithp</c> — <c>0</c> is "no shield", AS3's own field default.</summary>
             public float ShieldHp { get; set; } = 0f;
 
@@ -752,9 +755,62 @@ namespace PFE.Tests.Editor.Combat
             Assert.IsTrue(target.LastOutcome.ArmourReduced);
         }
 
+        /// <summary>
+        /// <c>ArmourVulnerability</c> scales the <b>plate wear</b>, not the health damage — the
+        /// <c>durable</c> perk's whole payload (<c>&lt;sk id='armorVulner' v0='1' v1='0.8'/&gt;</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why this is a separate multiplier from <c>AllVulnerabilityMultiplier</c>.</b> They
+        /// answer different questions: one is how much <i>health</i> a hit takes, the other how much
+        /// <i>integrity</i> it wears off the plate. AS3 keeps them apart (<c>UnitPlayer.as:3297</c> reads
+        /// <c>pers.armorVulner</c> in the armour-damage expression), and folding them would make the
+        /// perk also reduce incoming damage — a strictly stronger effect than the item promises.</para>
+        ///
+        /// <para><b>The pair is the assertion.</b> The same hit is resolved twice, once against
+        /// <c>1</c> and once against <c>0.8</c>, and <b>the health damage must be identical</b> while the
+        /// wear differs by exactly the ratio. A test that only checked the wear would pass if the
+        /// multiplier had been applied to both.</para>
+        /// </remarks>
         [Test]
-        public void Crit_IsRolledOnTheCombatStream_AndMultiplies()
+        public void ArmourVulnerability_ScalesPlateWear_NotHealthDamage()
         {
+            const float rating = 20f;
+            const float hit = 50f;
+
+            float WearFor(float vulnerability, out float healthDamage)
+            {
+                var system = MakeTickAligned();
+                var target = new FakeTarget
+                {
+                    Health = 1000f,   // far from death, so the hp number is pure
+                    ArmourVulnerability = vulnerability,
+                    Armour = ArmourState.FromItem(100f, 100f, physicalRating: rating, energyRating: 0f,
+                                                  reliability: 1f),
+                };
+
+                system.Report(PendingDamage.Direct(Context(baseDamage: hit), target, Vector3.zero));
+                system.SimTick(1);
+
+                healthDamage = 1000f - target.Health;
+                return target.LastOutcome.ArmourIntegrityDamage;
+            }
+
+            float plainWear = WearFor(1f, out float plainHp);
+            float durableWear = WearFor(0.8f, out float durableHp);
+
+            Assert.Greater(plainWear, 0f, "the plate must actually wear, or the ratio is meaningless.");
+            Assert.AreEqual(plainWear * 0.8f, durableWear, 1e-4f,
+                "durable must wear the plate 20% less.");
+            Assert.AreEqual(plainHp, durableHp, 1e-4f,
+                "…and must NOT reduce the health damage — that is allVulnerMult's job, not this one.");
+
+            // The absent-Pers case: a target with no CharacterStats answers 1, so no NPC's armour
+            // behaviour changed when the consumer landed.
+            Assert.AreEqual(1f, new FakeTarget().ArmourVulnerability, 1e-4f);
+        }
+
+        [Test]
+        public void Crit_IsRolledOnTheCombatStream_AndMultiplies()        {
             var system = MakeTickAligned();
             var target = new FakeTarget { Health = 100f };
 

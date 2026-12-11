@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -1852,27 +1852,17 @@ namespace PFE.UI.PipBuck.Pages
             return s.ToString();
         }
 
-        /// <summary>The AllData source text, read once per device. Null when the asset is absent.</summary>
-        private static string _allData;
-        private static bool _allDataRead;
-
         /// <summary>
         /// <c>Resources/Loot/AllData</c> — the port's mirror of <c>AllData.as</c>'s XML literal —
         /// loaded once and shared by every runtime row reader on this page.
         /// </summary>
-        private static string AllDataText
-        {
-            get
-            {
-                if (!_allDataRead)
-                {
-                    _allDataRead = true;
-                    TextAsset asset = Resources.Load<TextAsset>("Loot/AllData");
-                    _allData = asset != null ? asset.text : null;
-                }
-                return _allData;
-            }
-        }
+        /// <remarks>
+        /// The load itself moved to <see cref="PipSharedText.AllData"/> when the STAT page grew an
+        /// info pane: that page needs the same text, and a second <c>Resources.Load</c> of a 1.75 MiB
+        /// asset would double a cost <c>GameManager</c> already documents. This property stays so the
+        /// twenty-odd call sites below read unchanged.
+        /// </remarks>
+        private static string AllDataText => PipSharedText.AllData;
 
         // `<item>` rows by id, built once from AllDataText. Separate from WeaponXmlBlocks' own cache:
         // that one keys `<weapon>` blocks, this one `<item>` rows, and the ammo branch needs the latter.
@@ -1953,127 +1943,22 @@ namespace PFE.UI.PipBuck.Pages
         /// <param name="dlvl">AS3 <c>dlvl</c>, added to the computed level. 0 for both call sites.</param>
         private string EffStr(string tip, string id, CharacterStats pers, int dlvl = 0)
         {
-            string s = tip == "item" ? ResTxt("i", id, 1) : ResTxt("e", id, 1);
+            // The body moved to PipEffectDescriptionFormatter so the STAT page can describe a perk.
+            // Everything ambient it needs — the text tables, the colour spans, the AllData source —
+            // arrives through these delegates, and `pers` is the `ICharacterStats` it reads levels
+            // through. The formatter is Unity-free, so the `#1` substitution and the `<req>` colouring
+            // are assertable offline; this method is now only the wiring.
+            var formatter = new PipEffectDescriptionFormatter(
+                stats:         pers,
+                resTxt:        (alias, key, razd) => ResTxt(alias, key, razd),
+                label:         Pip,
+                yellow:        Yel,
+                red:           Red,
+                massSpan:      MassSpan,
+                hardInventory: HardInventoryProvider,
+                allData:       () => AllDataText);
 
-            // PipPage.as:256-259 — the `_ad` suffix marks an addiction's own variant id, and only the
-            // LOOKUP is stripped: `s` above already used the full id.
-            if (id != null && id.Length > 3 && id.EndsWith("_ad", StringComparison.Ordinal))
-                id = id.Substring(0, id.Length - 3);
-
-            string all = AllDataText;
-            if (all == null || string.IsNullOrEmpty(id) ||
-                !AllDataElements.TryGet(all, tip, id, out AllDataElement dp))
-            {
-                // PipPage.as:260-269 — no such element (or an empty list): the bare description is the
-                // whole answer, and that is NOT an error path.
-                return s;
-            }
-
-            // PipPage.as:271-301 — the level.
-            int lvl = 1;
-            if (tip == "perk")
-            {
-                lvl = pers != null ? pers.GetPerkRank(id) : 0;
-            }
-            else if (tip == "skill")
-            {
-                lvl = pers != null ? pers.GetSkillTier(id) : 0;
-            }
-            else if (Attr(dp.Attrs, "him") == "2")
-            {
-                // AS3 compares an absent slot as `undefined`, for which both comparisons are false — so
-                // the port's 0-for-absent Addiction() gives the identical outcome (see its own note).
-                float ad = pers != null ? pers.Addiction(id) : 0f;
-                if (ad >= (pers != null ? pers.ad2 : 250)) lvl = 2;
-                if (ad >= (pers != null ? pers.ad3 : 500)) lvl = 3;
-            }
-            else if (Attr(dp.Attrs, "him") == "1")
-            {
-                lvl = pers != null ? pers.himLevel : 1;
-            }
-
-            lvl += dlvl;
-
-            // PipPage.as:302-309 — the level's text variant, with `textvar[0]` as the fallback.
-            List<AllDataElement> textvars = AllDataElements.Children(dp.Body, "textvar");
-            if (lvl > 1 && textvars.Count >= lvl)
-                s = AddVar(s, textvars[lvl - 1].Attrs);
-            else if (textvars.Count > 0)
-                s = AddVar(s, textvars[0].Attrs);
-
-            // PipPage.as:310-317 — the effect lines. Each reads `n<lvl>`, so a level above the authored
-            // count yields an empty value rather than an error; that is the Oracle's behaviour too.
-            List<AllDataElement> effs = AllDataElements.Children(dp.Body, "eff");
-            if (effs.Count > 0 && lvl > 0)
-            {
-                s += "\n";
-                foreach (AllDataElement eff in effs)
-                {
-                    string key = !string.IsNullOrEmpty(eff.Id) ? eff.Id : "refeff";
-                    s += "\n" + Pip(key) + ": " + Yel(Attr(eff.Attrs, "n" + lvl));
-                }
-            }
-
-            // PipPage.as:318-337 — the hard-mode mass lines, `sk tip='m'` only.
-            if (HardInventoryProvider != null && HardInventoryProvider())
-            {
-                foreach (AllDataElement sk in AllDataElements.Children(dp.Body, "sk"))
-                {
-                    if (Attr(sk.Attrs, "tip") != "m") continue;
-
-                    string add = MassSpan("+1");
-                    if (AttrF(sk.Attrs, "vd", 0f) > 0f)
-                        add = MassSpan("+" + Attr(sk.Attrs, "vd")) + " " + Pip("perlevel");
-                    if (AttrF(sk.Attrs, "v1", 0f) > 0f)
-                        add = MassSpan("+" + Attr(sk.Attrs, "v1"));
-
-                    s += "\n" + Pip("add_" + sk.Id) + " " + add;
-                }
-            }
-
-            // PipPage.as:338-389 — the requirements. Note `lvl--` FIRST: the block reports the level
-            // *below* the one whose text is being shown.
-            List<AllDataElement> reqs = AllDataElements.Children(dp.Body, "req");
-            if (reqs.Count > 0)
-            {
-                s += "\n\n" + Pip("requir");
-                lvl--;
-
-                foreach (AllDataElement req in reqs)
-                {
-                    int reqLevel = AttrPresent(req.Attrs, "lvl") ? AttrI(req.Attrs, "lvl", 1) : 1;
-                    if (lvl > 0 && AttrPresent(req.Attrs, "dlvl"))
-                        reqLevel += lvl * AttrI(req.Attrs, "dlvl", 0);
-
-                    string line = "\n";
-                    bool ok = true;
-                    string reqId = req.Id;
-
-                    if (reqId == "level")
-                    {
-                        line += Pip("level");
-                        if ((pers != null ? pers.Level : 0) < reqLevel) ok = false;
-                    }
-                    else if (reqId == "guns")
-                    {
-                        // One requirement covering two skills, satisfied by EITHER.
-                        line += ResTxt("e", "smallguns") + " " + Pip("or") + " " + ResTxt("e", "energy");
-                        int small = pers != null ? pers.GetSkillTier("smallguns") : 0;
-                        int energy = pers != null ? pers.GetSkillTier("energy") : 0;
-                        if (small < reqLevel && energy < reqLevel) ok = false;
-                    }
-                    else
-                    {
-                        line += ResTxt("e", reqId);
-                        if ((pers != null ? pers.GetSkillTier(reqId) : 0) < reqLevel) ok = false;
-                    }
-
-                    line += ": " + reqLevel;
-                    s += ok ? Yel(line) : Red(line);
-                }
-            }
-
-            return s;
+            return formatter.Describe(tip, id, dlvl);
         }
 
         /// <summary>
@@ -2229,14 +2114,14 @@ namespace PFE.UI.PipBuck.Pages
         private const string RedOpen = "<color=" + Quote + FlashTextStyle.PageRed + Quote + ">";
         private const string YelOpen = "<color=" + Quote + FlashTextStyle.PageYel + Quote + ">";
 
-        private static string Yel(string text) => YelOpen + text + SpanClose;
-        private static string Red(string text) => RedOpen + text + SpanClose;
-        private static string Blue(string text) =>
-            "<color=" + Quote + FlashTextStyle.PageBlu + Quote + ">" + text + SpanClose;
-        private static string Pink(string text) =>
-            "<color=" + Quote + FlashTextStyle.PagePink + Quote + ">" + text + SpanClose;
-        private static string MassSpan(string text) =>
-            "<color=" + Quote + FlashTextStyle.PageMass + Quote + ">" + text + SpanClose;
+        // The spans themselves live in PipSharedText: the STAT page's info pane fills from the same
+        // formatter and must colour a `<req>` miss the same red. These four are thin forwards so the
+        // page's own call sites keep reading as markup rather than as a class name.
+        private static string Yel(string text) => PipSharedText.Yel(text);
+        private static string Red(string text) => PipSharedText.Red(text);
+        private static string Blue(string text) => PipSharedText.Blue(text);
+        private static string Pink(string text) => PipSharedText.Pink(text);
+        private static string MassSpan(string text) => PipSharedText.Mass(text);
 
         /// <summary><c>Res.pipText(key)</c> — the page's own table, with a visible miss marker.</summary>
         private string Pip(string key)

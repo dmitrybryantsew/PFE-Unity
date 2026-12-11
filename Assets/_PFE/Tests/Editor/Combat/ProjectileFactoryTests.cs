@@ -329,7 +329,8 @@ namespace PFE.Tests.Editor.Combat
             // Primary overload — not exercised by these tests; returns null safely.
             public Projectile Create(PFE.Data.Definitions.WeaponDefinition weapon,
                                      Vector3 position, Vector2 direction,
-                                     float? penetrationOverride = null) => null;
+                                     float? penetrationOverride = null,
+                                     float explRadiusMultiplier = 1f) => null;
 
             /// <summary>Nothing to warm: this wrapper instantiates per call and holds no pool.</summary>
             public void Prewarm() { }

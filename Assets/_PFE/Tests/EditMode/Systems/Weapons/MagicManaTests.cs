@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
@@ -83,6 +83,8 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             public float BackPenalty => 0.4f;
             public float StayBonus => 0.3f;
             public float MazilAdd => 0f;
+            /// <summary>AS3 <c>Pers.drotMult</c>; a test double tracks at 1×.</summary>
+            public float WeaponRotationMultiplier => 1f;
             public float PrecisionMultiplier => 1f;
             public float WeaponSkillMultiplier(int skillCode) => 1f;
             public int OwnerWeaponSkillLevel(int skillCode) => OwnerSkillLevel;

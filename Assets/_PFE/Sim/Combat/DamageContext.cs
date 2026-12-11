@@ -108,6 +108,35 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public readonly float Desintegr;
 
+        /// <summary>
+        /// The <b>shooter's</b> own-explosion self-damage scale — AS3 <c>World.w.pers.autoExpl</c>,
+        /// read at <c>weapon/Bullet.as:784</c> and <c>:825</c>. Default <b>1</b>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>What it scales, exactly.</b> Only the damage the player takes from an explosion
+        /// <i>they</i> caused: both oracle sites are guarded by
+        /// <c>this.weap.owner.fraction == F_PLAYER &amp;&amp; target.player</c>. It is <b>not</b> a
+        /// general friendly-fire multiplier — that is
+        /// <see cref="PFE.Sim.Weapons.FactionRule.FriendlyExplosionMultiplier"/> (<c>0.25</c>) on a
+        /// different branch. The <c>friendly</c> perk drops this one to <c>0.25</c>
+        /// (<c>&lt;sk id='autoExpl' v0='1' v1='0.25'/&gt;</c>).</para>
+        ///
+        /// <para><b>Why it is stamped at fire time rather than read at detonation.</b> The value
+        /// belongs to the <i>shooter</i>, and by the time a grenade detonates the projectile holds only
+        /// an <see cref="OwnerId"/> — there is no path back to a <c>UnitController</c> and therefore no
+        /// path back to a <c>Pers</c> block. <c>ProjectileSpawner</c> still has the shooter in hand when
+        /// it stamps the owner id, so it stamps this in the same place. Same reasoning as
+        /// <see cref="CritInvis"/> and <see cref="Desintegr"/>, both of which are copied off the owner
+        /// at fire time in <c>Weapon.setBullet</c>.</para>
+        ///
+        /// <para><b>Mines and unit self-destructs must leave this at 1.</b> AS3 builds those blasts with
+        /// <c>weap = null</c> (<c>Unit.as:3328-3349</c>), so both explosion gates short-circuit on
+        /// <c>this.weap &amp;&amp; …</c> and the scaling never runs — a mine does full damage even to the
+        /// player who placed it. <c>MineObject</c> therefore never applies a faction multiplier at all,
+        /// and this field is simply never read on that path.</para>
+        /// </remarks>
+        public readonly float AutoExplosionMultiplier;
+
         /// <summary>Damage type index matching AS3 Unit.D_* constants.</summary>
         public readonly DamageType DamageType;
 
@@ -264,7 +293,8 @@ namespace PFE.Systems.Weapons
             float critInvis = 0f,
             float desintegr = 0f,
             float precisionMultiplier = 1f,
-            IAmmoStats ammo = null)
+            IAmmoStats ammo = null,
+            float autoExplosionMultiplier = 1f)
         {
             OwnerId           = ownerId;
             OwnerFaction      = ownerFaction;
@@ -290,6 +320,7 @@ namespace PFE.Systems.Weapons
             CritInvis         = critInvis;
             Desintegr         = desintegr;
             PrecisionMultiplier = precisionMultiplier;
+            AutoExplosionMultiplier = autoExplosionMultiplier;
             Ammo              = ammo;
         }
 
@@ -334,6 +365,9 @@ namespace PFE.Systems.Weapons
                 critInvis:         CritInvis,
                 desintegr:         Desintegr,
                 precisionMultiplier: PrecisionMultiplier,
+                // Carried through every copy: it is the shooter's own explosion self-damage
+                // scale, so losing it in a With* would silently restore full self-damage.
+                autoExplosionMultiplier: AutoExplosionMultiplier,
                 ammo:              Ammo);
         }
 
@@ -370,6 +404,9 @@ namespace PFE.Systems.Weapons
                 critInvis:         CritInvis,
                 desintegr:         Desintegr,
                 precisionMultiplier: PrecisionMultiplier,
+                // Carried through every copy: it is the shooter's own explosion self-damage
+                // scale, so losing it in a With* would silently restore full self-damage.
+                autoExplosionMultiplier: AutoExplosionMultiplier,
                 ammo:              Ammo);
         }
 
@@ -411,7 +448,100 @@ namespace PFE.Systems.Weapons
                 critInvis:         CritInvis,
                 desintegr:         Desintegr,
                 precisionMultiplier: PrecisionMultiplier,
+                // Carried through every copy: it is the shooter's own explosion self-damage
+                // scale, so losing it in a With* would silently restore full self-damage.
+                autoExplosionMultiplier: AutoExplosionMultiplier,
                 ammo:              Ammo);
+        }
+
+        /// <summary>
+        /// This context with its <b>explosion</b> damage scaled, every other field carried over —
+        /// AS3 <c>WThrow.as:171</c> <c>_loc5_.damage1 *= World.w.pers.sapper</c>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>A sibling of <see cref="WithScaledDamage"/> rather than a call to it</b>, because
+        /// that one scales <see cref="BaseDamage"/> — the direct hit — and <c>sapper</c> is a mine's
+        /// <i>blast</i> figure (<c>&lt;char damexpl&gt;</c>, i.e. <see cref="ExplosionDamage"/>). Using
+        /// the direct-hit method would have left a mine's damage untouched and looked like the perk was
+        /// dead.</para>
+        /// </remarks>
+        public DamageContext WithScaledExplosionDamage(float scale)
+        {
+            return new DamageContext(
+                ownerId:           OwnerId,
+                weapon:            Weapon,
+                baseDamage:        BaseDamage,
+                explosionDamage:   ExplosionDamage * scale,
+                armorMultiplier:   ArmorMultiplier,
+                piercing:          Piercing,
+                knockback:         Knockback,
+                knockbackDir:      KnockbackDir,
+                critChance:        CritChance,
+                critMultiplier:    CritMultiplier,
+                damageType:        DamageType,
+                destroyTiles:      DestroyTiles,
+                penetrationChance: PenetrationChance,
+                dopEffect:         DopEffect,
+                dopDamage:         DopDamage,
+                dopChance:         DopChance,
+                ownerFaction:      OwnerFaction,
+                missChance:        MissChance,
+                precision:         Precision,
+                antiPrecision:     AntiPrecision,
+                isMelee:           IsMelee,
+                critInvis:         CritInvis,
+                desintegr:         Desintegr,
+                precisionMultiplier: PrecisionMultiplier,
+                ammo:              Ammo,
+                autoExplosionMultiplier: AutoExplosionMultiplier);
+        }
+
+        /// <summary>
+        /// This context with the shooter's own-explosion self-damage scale stamped, every other field
+        /// carried over.
+        ///
+        /// <para><b>Why this exists.</b> AS3 reads <c>World.w.pers.autoExpl</c> at the moment of
+        /// detonation, so the value belongs to whoever fired. <see cref="FromWeapon"/> runs in
+        /// <c>PFE.Sim</c>, which cannot see a <c>CharacterStats</c> — the player's stat block lives in
+        /// <c>PFE.View</c> and the dependency points the other way. <c>ProjectileSpawner</c> is the
+        /// first place that holds <i>both</i> the shot and the firing unit, so it stamps this in the
+        /// same method that stamps <see cref="OwnerId"/>. A positional re-construction would be the
+        /// same silent-drop trap <see cref="WithScaledDamage"/> documents.</para>
+        /// </summary>
+        /// <param name="autoExplosionMultiplier">
+        /// AS3 <c>Pers.autoExpl</c>. <c>1</c> for a shooter with no <c>Pers</c> — every NPC, and the
+        /// player before the <c>friendly</c> perk.
+        /// </param>
+        public DamageContext WithAutoExplosionMultiplier(float autoExplosionMultiplier)
+        {
+            if (autoExplosionMultiplier == AutoExplosionMultiplier) return this;
+            return new DamageContext(
+                ownerId:           OwnerId,
+                weapon:            Weapon,
+                baseDamage:        BaseDamage,
+                explosionDamage:   ExplosionDamage,
+                armorMultiplier:   ArmorMultiplier,
+                piercing:          Piercing,
+                knockback:         Knockback,
+                knockbackDir:      KnockbackDir,
+                critChance:        CritChance,
+                critMultiplier:    CritMultiplier,
+                damageType:        DamageType,
+                destroyTiles:      DestroyTiles,
+                penetrationChance: PenetrationChance,
+                dopEffect:         DopEffect,
+                dopDamage:         DopDamage,
+                dopChance:         DopChance,
+                ownerFaction:      OwnerFaction,
+                missChance:        MissChance,
+                precision:         Precision,
+                antiPrecision:     AntiPrecision,
+                isMelee:           IsMelee,
+                critInvis:         CritInvis,
+                desintegr:         Desintegr,
+                precisionMultiplier: PrecisionMultiplier,
+                ammo:              Ammo,
+                autoExplosionMultiplier: autoExplosionMultiplier);
         }
 
         /// <summary>
@@ -451,6 +581,9 @@ namespace PFE.Systems.Weapons
                 critInvis:         CritInvis,
                 desintegr:         Desintegr,
                 precisionMultiplier: PrecisionMultiplier,
+                // Carried through every copy: it is the shooter's own explosion self-damage
+                // scale, so losing it in a With* would silently restore full self-damage.
+                autoExplosionMultiplier: AutoExplosionMultiplier,
                 ammo:              Ammo);
         }
 

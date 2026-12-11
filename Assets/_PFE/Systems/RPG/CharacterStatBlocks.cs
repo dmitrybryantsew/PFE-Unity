@@ -52,6 +52,12 @@ namespace PFE.Systems.RPG
         public readonly int SpeedShtr;
         public readonly bool NoStairs;
 
+        /// <summary>
+        /// AS3 <c>Pers.bigGunsSlow</c> — 1 while a heavy weapon slows the player, 0 once the
+        /// <c>bigsize</c> perk clears it. The movement layer gates its BigGun penalty on this.
+        /// </summary>
+        public readonly int BigGunsSlow;
+
         internal LocomotionStatBlock(CharacterStats s)
         {
             AllSpeedMult  = s.allSpeedMult;
@@ -86,6 +92,7 @@ namespace PFE.Systems.RPG
             JumpMult      = s.jumpMult;
             SpeedShtr     = s.speedShtr;
             NoStairs      = s.noStairs;
+            BigGunsSlow   = s.bigGunsSlow;
         }
     }
 
@@ -139,6 +146,26 @@ namespace PFE.Systems.RPG
         public readonly float RegenFew;
         public readonly float RegenMax;
 
+        // ── Perk payloads (the twelve ids that had no destination) ──────────────
+        //
+        // AS3's Pers is dynamic, so these are ordinary members written by <sk> rows. They are
+        // grouped here because all six are combat-shaped and every consumer lives in the weapon
+        // path: rotation (drotMult), grenades (grenader), blast size (explRadMult), demolitions
+        // (sapper), self-explosion (autoExpl) and armour wear (armorVulner).
+
+        /// <summary>AS3 <c>Weapon.drotMult</c> — multiplies the weapon's rotation step. <c>bigsize</c> sets 2.</summary>
+        public readonly float DrotMult;
+        /// <summary>AS3 <c>Pers.grenader</c> — 1 once the <c>grenader</c> perk allows throwing grenades.</summary>
+        public readonly int Grenader;
+        /// <summary>AS3 <c>Pers.explRadMult</c> — blast-radius multiplier. <c>zona</c> sets 1.25.</summary>
+        public readonly float ExplRadMult;
+        /// <summary>AS3 <c>Pers.sapper</c> — mine damage multiplier and the own-mine immunity test. <c>sapper</c> sets 1.25.</summary>
+        public readonly float Sapper;
+        /// <summary>AS3 <c>Pers.autoExpl</c> — the player's own-explosion damage multiplier. <c>friendly</c> sets 0.25.</summary>
+        public readonly float AutoExpl;
+        /// <summary>AS3 <c>Pers.armorVulner</c> — worn-armour wear multiplier. <c>durable</c> sets 0.8.</summary>
+        public readonly float ArmorVulner;
+
         internal CombatStatBlock(CharacterStats s)
         {
             AllDamMult     = s.allDamMult;
@@ -181,6 +208,12 @@ namespace PFE.Systems.RPG
             ReanimHp       = s.reanimHp;
             RegenFew       = s.regenFew;
             RegenMax       = s.regenMax;
+            DrotMult       = s.drotMult;
+            Grenader       = s.grenader;
+            ExplRadMult    = s.explRadMult;
+            Sapper         = s.sapper;
+            AutoExpl       = s.autoExpl;
+            ArmorVulner    = s.armorVulner;
         }
     }
 
@@ -277,6 +310,23 @@ namespace PFE.Systems.RPG
         public readonly float Maxm2;
         public readonly float Maxm3;
 
+        // ── Perk payloads: loot and chems ───────────────────────────────────────
+        //
+        // The five remaining ids from the same batch. `bitsMult`/`barahlo` are read by the loot
+        // roller through ILootPersFlags (money/bit stacks and the wbattle component roll), and the
+        // three him* multipliers are the chem side of the same class of bug.
+
+        /// <summary>AS3 <c>Pers.bitsMult</c> — scales <c>bit</c> stacks. <c>fortune</c> gives 1.5 / 2.</summary>
+        public readonly float BitsMult;
+        /// <summary>AS3 <c>Pers.barahlo</c> — 1 once <c>sparepart</c> is taken; extra component rolls.</summary>
+        public readonly int Barahlo;
+        /// <summary>AS3 <c>Pers.metaMult</c> — long-heal drain rate. <c>metabol</c> sets 2.5.</summary>
+        public readonly float MetaMult;
+        /// <summary>AS3 <c>Pers.himTimeMult</c> — <c>him</c> drug duration multiplier. <c>longtime</c> sets 2.</summary>
+        public readonly float HimTimeMult;
+        /// <summary>AS3 <c>Pers.himBadMult</c> — addiction severity multiplier. <c>fightstim</c> sets 0.5.</summary>
+        public readonly float HimBadMult;
+
         internal UtilityStatBlock(CharacterStats s)
         {
             ModAnalis       = s.modAnalis;
@@ -359,6 +409,11 @@ namespace PFE.Systems.RPG
             Maxm1           = s.maxm1;
             Maxm2           = s.maxm2;
             Maxm3           = s.maxm3;
+            BitsMult        = s.bitsMult;
+            Barahlo         = s.barahlo;
+            MetaMult        = s.metaMult;
+            HimTimeMult     = s.himTimeMult;
+            HimBadMult      = s.himBadMult;
         }
     }
 }

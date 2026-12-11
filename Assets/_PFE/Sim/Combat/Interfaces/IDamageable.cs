@@ -266,6 +266,35 @@ namespace PFE.Systems.Combat
         float AllVulnerabilityMultiplier { get; }
 
         /// <summary>
+        /// The multiplier on the <b>integrity damage this target's worn armour takes</b> from a hit —
+        /// AS3 <c>Pers.armorVulner</c> (<c>Pers.as:259</c>, default <b>1</b>), read at
+        /// <c>UnitPlayer.as:3297</c>:
+        /// <code>
+        /// if(Boolean(this.currentArmor) &amp;&amp; !World.w.godMode)
+        ///    this.currentArmor.damage(param1 * this.pers.armorVulner, param2);
+        /// </code>
+        ///
+        /// <para><b>Distinct from <see cref="AllVulnerabilityMultiplier"/>, and the two are easy to
+        /// confuse.</b> That one scales the <i>health</i> damage the target takes
+        /// (<c>Unit.damage():3681</c>). This one scales only the <i>plate wear</i> the hit inflicts —
+        /// it changes nothing about how much HP is lost. The <c>durable</c> perk sets it to
+        /// <c>0.8</c> (<c>&lt;sk id='armorVulner' v0='1' v1='0.8'/&gt;</c>), i.e. armour lasts 25%
+        /// longer, and a player with the perk still takes exactly the same damage.</para>
+        ///
+        /// <para><b>Player-only in the oracle.</b> <c>pers</c> is declared on <c>UnitPlayer</c>, so
+        /// only the player's armour is affected; an NPC's plate wears at 1× no matter what. That is
+        /// why <c>1</c> is the right fallback rather than a missing value — it is AS3's own default
+        /// and the NPC behaviour.</para>
+        ///
+        /// <para><b>Why it is on this interface.</b> Same rule as <see cref="Armour"/>,
+        /// <see cref="SkinResistance"/> and <see cref="AllVulnerabilityMultiplier"/>: the wear formula
+        /// reads it, the formula lives in <c>DamageSystem</c>, and the target only reports. It never
+        /// crosses a network boundary — the resolver reads it locally and sends only the resulting
+        /// <see cref="DamageOutcome"/>.</para>
+        /// </summary>
+        float ArmourVulnerability { get; }
+
+        /// <summary>
         /// The target's spell/boss shield pool — AS3 <c>Unit.shithp</c> (<c>Unit.as:134</c>, default
         /// <b>0</b>). Positive means a shield is up.
         /// </summary>

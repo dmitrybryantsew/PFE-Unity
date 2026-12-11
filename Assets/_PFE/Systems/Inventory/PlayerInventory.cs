@@ -942,10 +942,56 @@ namespace PFE.Systems.Inventory
                     return false;
 
                 case ItemUseOutcome.Reading:
-                    Debug.Log($"[PlayerInventory] '{itemId}' carries a readable document (AS3 " +
-                              "`gui.dialog(@text)`), which the port has no dialog host for. The item is " +
-                              "not consumed — the Oracle returns before `minusItem`.");
-                    return false;
+                    // Invent.as:590-604 — the `@text` branch, in the oracle's order:
+                    //
+                    //    if(World.w.t_battle > 0) { infoText("noUseCombat"); return false; }   // the ladder
+                    //    World.w.pip.onoff(-1);
+                    //    World.w.gui.dialog(_loc2_.@text);
+                    //    if(_loc2_.@perk.length()) this.gg.pers.addPerk(_loc2_.@perk);
+                    //    return true;
+                    //
+                    // The `noUseCombat` refusal is already the ladder's (`ItemUseRules` returns Refused
+                    // with that key), so it is not repeated here.
+                    //
+                    // ── The perk grant, which this branch used to drop ────────────────────────────
+                    //
+                    // `diary` is the only row in AllData with both `text` and `perk`
+                    // (`<item id='diary' tip='note' us='1' text='diaryText' perk='dam_zombie'/>`,
+                    // AllData.as:4269), so `dam_zombie` was the one perk in the game with no reachable
+                    // grant path: the book branch reads `@perk` but a note is not a book, and this
+                    // branch returned before looking. The perk was defined, registered, selectable by
+                    // id and completely unobtainable in play.
+                    //
+                    // ── Why it returns true, not false ───────────────────────────────────────────
+                    //
+                    // The oracle's `return true` is a successful use that skips `minusItem` at :721 —
+                    // the note stays in the bag. The port returned false ("could not use"), which
+                    // read as a failure in the HUD and suppressed the log line's own premise. The
+                    // item is still not consumed: `ItemUseRules.ConsumesItem(Reading)` is false.
+                    string readablePerk = Attr(attrs, "perk");
+                    if (!string.IsNullOrEmpty(readablePerk))
+                    {
+                        if (stats != null)
+                        {
+                            stats.AddPerk(readablePerk);
+                            Debug.Log($"[PlayerInventory] '{itemId}' granted the '{readablePerk}' perk " +
+                                      "(AS3 `pers.addPerk` in the `@text` branch).");
+                        }
+                        else
+                        {
+                            Debug.LogWarning($"[PlayerInventory] '{itemId}' should grant the " +
+                                             $"'{readablePerk}' perk, but this inventory has no " +
+                                             "CharacterStats bound — the grant was lost.");
+                        }
+                    }
+                    else
+                    {
+                        Debug.Log($"[PlayerInventory] '{itemId}' carries a readable document (AS3 " +
+                                  "`gui.dialog(@text)`), which the port has no dialog host for. The " +
+                                  "item is not consumed — the Oracle returns before `minusItem`.");
+                    }
+
+                    return true;
 
                 case ItemUseOutcome.Pet:
                     // Invent.as:695-707 — `gg.callPet(xml.@pet)`, and `alicorn` was already refused by
@@ -1396,8 +1442,14 @@ namespace PFE.Systems.Inventory
             if (!string.IsNullOrEmpty(perk) && stats != null) stats.AddPerk(perk);
 
             // :450-462 — `@effect`, with the `him` level/time scaling applied to the duration.
+            //
+            // `tip == "him"` is the ITEM's attribute, not an effect type: a chem is the only item
+            // class the oracle applies `himLevel`/`himTimeMult` to. Both multipliers belong to perks —
+            // `fightstim` raises `himLevel` to 2 and halves `himBadMult`, `longtime` doubles
+            // `himTimeMult` — which is why they are read here rather than baked into the effect table.
             string effect = Attr(attrs, "effect");
-            if (!string.IsNullOrEmpty(effect)) ApplyItemEffect(effect);
+            if (!string.IsNullOrEmpty(effect))
+                ApplyItemEffect(effect, himItem: Attr(attrs, "tip") == "him", stats: stats);
 
             // :463-466 — `@alc` adds the `drunk` effect for `alc * 10` ticks.
             float alc = AttrF(attrs, "alc");
@@ -1422,10 +1474,22 @@ namespace PFE.Systems.Inventory
         {
             float min = AttrF(attrs, "admin");
             float max = AttrF(attrs, "admax");
-            // AS3 scales the roll by `himBadMult * himBadDif`. Neither field is ported — a grep for both
-            // names finds nothing — so the roll is unscaled, which is the Oracle's own behaviour when
-            // no perk has touched either multiplier (both default to 1).
-            float rolled = UnityEngine.Mathf.Round(UnityEngine.Random.Range(min, max));
+
+            // AS3 `Invent.as:495` — `n = Math.round(Math.random() * (n2 - n1) + n1)
+            //                                * this.gg.pers.himBadMult * this.gg.pers.himBadDif;`
+            //
+            // Two DIFFERENT multipliers, and both were missing:
+            //   * `himBadMult` is the `fightstim` perk (1 -> 0.5), i.e. "chems hook you less".
+            //   * `himBadDif` is the DIFFICULTY cell (1 / 1.3 / 2 / 2.5 for levels 0..4), i.e. "chems
+            //     hook you harder on Nightmare". `PersDifficultyTable.HimBadDif` carried the value but
+            //     had no destination field, so this is also the consumer that closes that note.
+            //
+            // `Math.round` is applied to the RAW roll, before the scaling — that is the oracle's
+            // parenthesis: `Math.round(...) * mult`, not `Math.round(... * mult)`. It matters at the
+            // boundary, where a 0.5 scale on a rounded 1 gives 0.5 (stored, then clamped) rather than
+            // rounding back to 1.
+            float rolled = UnityEngine.Mathf.Round(UnityEngine.Random.Range(min, max))
+                           * stats.himBadMult * stats.himBadDif;
 
             float before = stats.Addiction(chem);
             float after = Mathf.Min(before + rolled, stats.admax);
@@ -1576,7 +1640,14 @@ namespace PFE.Systems.Inventory
         /// <para>Returns false when there is no unit to apply it to, which is the honest answer: an
         /// effect with nowhere to live is not an effect.</para>
         /// </summary>
-        private bool ApplyItemEffect(string effectId, string removeId = null, float durationTicks = 0f)
+        /// <param name="himItem">
+        /// True when the item that asked for this effect has <c>tip='him'</c> — a chem. AS3 gates the
+        /// <c>himLevel</c>/<c>himTimeMult</c> block on exactly that attribute (<c>Invent.as:474-480</c>),
+        /// so a food or a potion must not pick the scaling up even if it happens to name a chem effect.
+        /// </param>
+        private bool ApplyItemEffect(string effectId, string removeId = null, float durationTicks = 0f,
+                                     bool himItem = false,
+                                     PFE.Systems.RPG.CharacterStats stats = null)
         {
             var unit = GetComponentInParent<PFE.Entities.Units.UnitController>();
             PFE.Systems.Effects.ActiveEffectSet effects = unit != null ? unit.Effects : null;
@@ -1592,7 +1663,42 @@ namespace PFE.Systems.Inventory
 
             // `gg.addEffect(id, 0, ticks)` — a zero duration means "the template's own duration", which
             // is how the effect table's `@t` is honoured.
-            effects.AddEffect(effectId, 0f, (int)Math.Round(durationTicks));
+            PFE.Systems.Effects.ActiveEffect added =
+                effects.AddEffect(effectId, 0f, (int)Math.Round(durationTicks));
+
+            // AS3 `Invent.as:474-480`, the `tip == "him"` block, in the oracle's order:
+            //
+            //    if(pot.@tip == "him")
+            //    {
+            //       if(this.gg.pers.himLevel > 0)
+            //       {
+            //          eff.lvl = this.gg.pers.himLevel;
+            //          this.gg.pers.setParameters();
+            //       }
+            //       eff.t *= this.gg.pers.himTimeMult;
+            //    }
+            //
+            // `himLevel` is the chem's INTENSITY — it selects which `<sk>` column the effect replays —
+            // and `himTimeMult` is its DURATION. `fightstim` raises the first to 2, `longtime` doubles
+            // the second. Both were mapped as stat destinations with no reader before this, so both
+            // perks silently did nothing.
+            if (himItem && added != null && stats != null)
+            {
+                if (stats.himLevel > 0)
+                {
+                    added.Level = stats.himLevel;
+                    // `setParameters()` — the effect's own `<sk>` writes are replayed at the new level,
+                    // which is why the recompute sits between the level write and the duration scale
+                    // rather than after both.
+                    stats.RecalculateStats();
+                }
+
+                // `eff.t *= himTimeMult` scales the effect's OWN duration, so the template's `@t` has
+                // to be read back off the instance the set just built — that is why this is not an
+                // argument to AddEffect.
+                added.TicksRemaining = Mathf.RoundToInt(added.TicksRemaining * stats.himTimeMult);
+            }
+
             return true;
         }
 

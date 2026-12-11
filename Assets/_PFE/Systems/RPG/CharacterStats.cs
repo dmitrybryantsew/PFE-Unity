@@ -810,6 +810,116 @@ namespace PFE.Systems.RPG
         [HideInInspector] public float alicornManaHeal = 0.1f;
 
 
+        // ---------------------------------------------------------------------------------------
+        // The twelve perk payload ids that had no destination at all.
+        //
+        // Same failure class as the block above: `ApplyNamedStat` dropped the modifier and warned
+        // once per instance, so eleven of the eighty-four perks silently lost part or all of their
+        // payload. Unlike that block these ids are *not* all plain `Pers` members with a reader —
+        // some are read by systems the port has not built yet (see each field). The field is still
+        // the right landing place: it is what AS3's `Pers` holds, `TrackFactor` records it, and the
+        // consumer reads it when it arrives instead of re-deriving it from AllData.
+        //
+        // Defaults come from the `<sk>` row's `v0`, which is the value AS3 holds *before* the perk
+        // (`v0` is the level-0 slot; `v1` is rank 1). That is why `bigsize`'s `bigGunsSlow` starts at
+        // 1 and the perk writes 0 — the perk is what removes the slowdown.
+        // ---------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// AS3 <c>Pers.bigGunsSlow</c> — whether a heavy weapon slows the player down. Default
+        /// <b>1</b> (slowed); the <c>bigsize</c> perk sets it to <c>0</c>
+        /// (<c>AllData.as</c>, <c>&lt;sk id='bigGunsSlow' v0='1' v1='0'/&gt;</c>).
+        ///
+        /// <para><b>Applied.</b> <see cref="PFE.Sim.Physics.HeavyWeaponSpeedMath"/> is the consumer,
+        /// reached from <c>PlayerLocomotionController.ResolveTargetHorizontalSpeed</c> through its
+        /// <c>WeaponMassProvider</c>. The penalty is a <i>running</i> one — AS3's guard is
+        /// <c>maxSpeed &gt; walkSpeed</c> — so a walk is never slowed and a player carrying a minigun
+        /// still walks normally. See that rule for the boundary tests.</para>
+        /// </summary>
+        [HideInInspector] public int bigGunsSlow = 1;
+
+        /// <summary>
+        /// AS3 <c>Weapon.drotMult</c> (<c>Weapon.as:1094-1145</c>) — a multiplier on the weapon's
+        /// rotation step <c>Drot</c>. Default <b>1</b>; <c>bigsize</c> doubles it
+        /// (<c>&lt;sk id='drotMult' v0='1' v1='2'/&gt;</c>), which is how a heavy gun is turned
+        /// quickly.
+        /// </summary>
+        [HideInInspector] public float drotMult = 1f;
+
+        /// <summary>
+        /// AS3 <c>Pers.grenader</c> — <b>can throw grenades</b>. Default <b>0</b>; the
+        /// <c>grenader</c> perk sets it to <c>1</c> (<c>&lt;sk id='grenader' v0='0' v1='1'/&gt;</c>).
+        /// Read by <c>WThrow.as:12</c> as the throw count, and seeded from an NPC's
+        /// <c>&lt;un grenader&gt;</c> for enemies.
+        /// </summary>
+        [HideInInspector] public int grenader = 0;
+
+        /// <summary>
+        /// AS3 <c>Pers.explRadMult</c> — the explosion <b>radius</b> multiplier. Default <b>1</b>;
+        /// the <c>zona</c> perk raises it to <c>1.25</c>
+        /// (<c>&lt;sk id='explRadMult' v0='1' v1='1.25'/&gt;</c>).
+        /// </summary>
+        [HideInInspector] public float explRadMult = 1f;
+
+        /// <summary>
+        /// AS3 <c>Pers.sapper</c> — the demolition perk's multiplier. Default <b>1</b>; the
+        /// <c>sapper</c> perk raises it to <c>1.25</c>
+        /// (<c>&lt;sk id='sapper' v0='1' v1='1.25'/&gt;</c>). <c>WThrow.as:169-173</c> uses
+        /// <c>&gt; 1</c> as the "your own mines cannot hurt you" test as well as the damage bonus,
+        /// which is why this is a multiplier and not a bool.
+        /// </summary>
+        [HideInInspector] public float sapper = 1f;
+
+        /// <summary>
+        /// AS3 <c>Pers.autoExpl</c> (<c>Pers.as:213</c>, <b>1</b>) — the multiplier on the damage the
+        /// player takes from their <b>own</b> explosion. The <c>friendly</c> perk drops it to
+        /// <c>0.25</c> (<c>&lt;sk id='autoExpl' v0='1' v1='0.25'/&gt;</c>).
+        ///
+        /// <para>Read at <c>weapon/Bullet.as:764-786</c>, which the port already models as
+        /// <see cref="PFE.Sim.Weapons.FactionRule.ExplosionMultiplier"/>'s <c>autoExpl</c> argument.
+        /// Default 1 is therefore "full self-damage", which is the oracle's default, not a gap.</para>
+        /// </summary>
+        [HideInInspector] public float autoExpl = 1f;
+
+        /// <summary>
+        /// AS3 <c>Pers.bitsMult</c> (<c>Pers.as:285</c>, <b>1</b>) — scales <c>bit</c> stacks
+        /// (<c>LootGen.as:251</c>). The <c>fortune</c> perk sets 1.5 at rank 1 and 2 at rank 2.
+        /// Surfaced to the loot roller through <see cref="PFE.Systems.Loot.ILootPersFlags"/>.
+        /// </summary>
+        [HideInInspector] public float bitsMult = 1f;
+
+        /// <summary>
+        /// AS3 <c>Pers.barahlo</c> — the <c>sparepart</c> perk's "extra components" flag. Default
+        /// <b>0</b>; the perk sets <c>1</c> (<c>&lt;sk id='barahlo' v0='0' v1='1'/&gt;</c>). Read by
+        /// the <c>wbattle</c> loot branch through <see cref="PFE.Systems.Loot.ILootPersFlags"/>.
+        /// </summary>
+        [HideInInspector] public int barahlo = 0;
+
+        /// <summary>
+        /// AS3 <c>Pers.armorVulner</c> — the multiplier on <b>worn-armour wear</b> from incoming
+        /// damage. Default <b>1</b>; the <c>durable</c> perk sets <c>0.8</c>
+        /// (<c>&lt;sk id='armorVulner' v0='1' v1='0.8'/&gt;</c>), i.e. armour lasts 25% longer.
+        /// Distinct from <see cref="allVulnerMult"/>, which scales <i>health</i> damage.
+        /// </summary>
+        [HideInInspector] public float armorVulner = 1f;
+
+        /// <summary>
+        /// AS3 <c>Pers.himTimeMult</c> — the multiplier on a <c>him</c> drug's <b>duration</b>.
+        /// Default <b>1</b>; <c>longtime</c> sets <c>2</c>
+        /// (<c>&lt;sk id='himTimeMult' v0='1' v1='2'/&gt;</c>). Only <c>tip == "him"</c> items are
+        /// scaled — food and medicine are not.
+        /// </summary>
+        [HideInInspector] public float himTimeMult = 1f;
+
+        /// <summary>
+        /// AS3 <c>Pers.himBadMult</c> — the multiplier on the <b>addiction severity</b> a <c>him</c>
+        /// drug rolls. Default <b>1</b>; <c>fightstim</c> sets <c>0.5</c>
+        /// (<c>&lt;sk id='himBadMult' v0='1' v1='0.5'/&gt;</c>). Applied next to the difficulty term
+        /// (<c>Invent.as:467-500</c>).
+        /// </summary>
+        [HideInInspector] public float himBadMult = 1f;
+
+
         [HideInInspector] public int isDJ = 0;
         [HideInInspector] public int levitOn = 0;
         [HideInInspector] public float levitDMana = 5.0f;
@@ -943,8 +1053,8 @@ namespace PFE.Systems.RPG
         /// <para><b>Why it is separate from <see cref="healMult"/>.</b> <c>healMult</c> is 0.4 — the
         /// difficulty scalar for <i>health</i> restored — and is applied to <c>@hhp</c>/<c>@hhplong</c>/
         /// <c>@hrad</c>. <c>healManaMult</c> starts at 1 and is applied to <c>@hmana</c> only, and
-        /// <c>Pers.resetParams()</c> resets <c>healMult</c> to 0.4 (<c>Pers.as:915</c>) while never
-        /// touching <c>healManaMult</c> at all. Reusing one for the other would print every mana potion
+        /// <c>Pers.defaultParams()</c> resets <c>healMult</c> to 0.4 (<c>Pers.as:915</c>, now mirrored by
+        /// <see cref="ResetToDefaults"/>) while never touching <c>healManaMult</c> at all. Reusing one for the other would print every mana potion
         /// at 40% of its declared restore.</para>
         /// </summary>
         [HideInInspector] public float healManaMult = 1.0f;
@@ -963,6 +1073,31 @@ namespace PFE.Systems.RPG
         /// applies before any perk.</para>
         /// </summary>
         [HideInInspector] public int himLevel = 1;
+
+        /// <summary>
+        /// AS3 <c>Pers.himBadDif</c> (<c>Pers.as:273</c>, default <b>1</b>) — the <b>difficulty</b> half
+        /// of the chem-addiction scale, the sibling of <see cref="himBadMult"/>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Two multipliers, one product.</b> <c>Invent.as:495</c> reads
+        /// <c>… * himBadMult * himBadDif</c>. <see cref="himBadMult"/> is the <c>fightstim</c> perk
+        /// (1 → 0.5); this one is <c>Pers.setGlobalDif</c>'s cell — 1 at Very easy/Normal, then 1.3,
+        /// 2, 2.5 for Hard/Nightmare/Impossible (<c>Pers.as:773-835</c>). The perk makes chems hook you
+        /// <i>less</i>; the difficulty makes them hook you <i>more</i>. Neither replaces the other.</para>
+        ///
+        /// <para><b>This is the destination <c>PersDifficultyTable.HimBadDif</c> was waiting for.</b>
+        /// <c>DifficultyRules</c> records it as "spec only … the port has no destination field for
+        /// either yet, so they are carried here so that the day a consumer lands the value is already
+        /// correct". <see cref="SetGlobalDifficulty"/> now writes it and
+        /// <c>PlayerInventory.RollAddiction</c> reads it, which is that day.</para>
+        ///
+        /// <para><b>Deliberately NOT in <see cref="ResetToDefaults"/>'s stat re-seed list.</b> It is a
+        /// difficulty cell, not a perk target: no <c>&lt;sk&gt;</c> row names it, so a recompute must
+        /// not reset it to 1 — that would silently promote every save back to Normal's addiction rate
+        /// on the next <c>RecalculateStats</c>. Same reasoning as <c>organMult</c>/<c>dieDamage</c>.</para>
+        /// </remarks>
+        [HideInInspector] public float himBadDif = 1f;
+
 
         /// <summary>
         /// AS3 <c>Pers.ad1</c> (<c>Pers.as:489</c>, default <b>100</b>) — the severity at which the first
@@ -1206,9 +1341,10 @@ namespace PFE.Systems.RPG
         /// (<c>AllData.as:6325</c>). Folding it into <c>healMult</c> would make the metabolism perk
         /// enlarge the instant heal as well, which the oracle never does.</para>
         ///
-        /// <para><b>Left at its declaration value by <see cref="ResetToDefaults"/></b>, exactly like
-        /// <see cref="healMult"/> and for the same reason: AS3 assigns both in <c>resetParams()</c>
-        /// (<c>Pers.as:912,915</c>), not in <c>defaultParams()</c>, and only the latter is ported.</para>
+        /// <para><b>Re-seeded by <see cref="ResetToDefaults"/>, like <see cref="healMult"/>.</b>
+        /// <c>Pers.as:912</c> has <c>this.metaMult = 1</c> inside <c>defaultParams()</c> — the same
+        /// function that seeds <c>shitArmor</c> and <c>activateTrap</c> — so a <c>ref='mult'</c> row
+        /// that scaled it must be undone on the next recompute or it compounds.</para>
         /// </summary>
         [HideInInspector] public float metaMult = 1f;
 
@@ -2337,11 +2473,20 @@ namespace PFE.Systems.RPG
         /// has no perk points at level 1, so the old guard refused the grant on every run: the tutorial
         /// announced a perk that never arrived, and the player could not double-jump.</para>
         ///
-        /// <para><b>Eligibility is still enforced — where the Oracle enforces it.</b> The four UI paths
-        /// call <see cref="Data.PerkDefinition.CanUnlock"/> themselves for display and for the commit
-        /// guard (<c>PerkSelectionView</c>, <c>CharacterStatsViewModel.CanUnlockPerk</c>,
-        /// <c>PlayerPipStatSource</c>, <c>SkillDefinitionDatabase.GetSelectablePerks</c>). Keeping a
-        /// second copy here meant a script could be refused by a rule no script is subject to.</para>
+        /// <para><b>Eligibility is still enforced — where the Oracle enforces it.</b> The picker's two
+        /// call sites check <see cref="Data.PerkDefinition.CanUnlock"/> themselves before committing:
+        /// <c>PlayerPipStatSource.TryCommitPerk</c> (the write seam — it also refuses a
+        /// <c>tip='0'</c> perk and an unknown id) and <c>SkillDefinitionDatabase.GetSelectablePerks</c>
+        /// (the list). Keeping a second copy here meant a script could be refused by a rule no script
+        /// is subject to.</para>
+        ///
+        /// <para><b>The five <c>UI/Menus/RPG</c> views that used to be listed here are gone.</b> They
+        /// were an unused second implementation of the character sheet — <c>CharacterStatsView</c>,
+        /// <c>PerkSelectionView</c>, <c>SkillSelectionView</c>, <c>LevelUpNotificationView</c>,
+        /// <c>StatFactorDisplayView</c> and the <c>CharacterStatsViewModel</c> they all shared. Nothing
+        /// referenced any of them: no scene, no prefab, no asset, and only comments elsewhere in the
+        /// code. They were deleted rather than kept as a stale claim about where eligibility is
+        /// checked.</para>
         ///
         /// <para><b>Unknown perks are still accepted.</b> <c>perkDef == null</c> skips the ceiling
         /// entirely, which is what lets a mod or a test grant an id the database has never heard of —
@@ -2396,6 +2541,17 @@ namespace PFE.Systems.RPG
         {
             return perkRanks.TryGetValue(perkId, out int rank) ? rank : 0;
         }
+
+        // ── The four members of Data.ICharacterStats that are not already public methods ─────────
+        //
+        // `himLevel`, `ad2` and `ad3` are public FIELDS, and a field does not satisfy an interface
+        // PROPERTY — so they need explicit implementations. The interface exists so the Pip-Boy's
+        // effect formatter can read the addiction table without referencing a MonoBehaviour; these
+        // four are the readers `PipPage.effStr`'s `him` branch needs.
+        int Data.ICharacterStats.himLevel => himLevel;
+        int Data.ICharacterStats.ad2      => ad2;
+        int Data.ICharacterStats.ad3      => ad3;
+        float Data.ICharacterStats.Addiction(string chemId) => Addiction(chemId);
 
         /// <summary>
         /// AS3 <c>Pers.addictions[id]</c> (<c>Pers.as:29</c>) — accumulated severity for one chem, or
@@ -2739,6 +2895,34 @@ namespace PFE.Systems.RPG
             {
                 _unitStats.ShitArmor = 20f;
             }
+
+            // The twelve perk payload ids (see the field block near alicornVulner). Same class as
+            // the block above: every one is written by a set-type <sk> row, so re-seeding the v0
+            // declaration value reproduces "perk absent → AS3's pre-perk value" exactly, and it stops
+            // a dropped perk from leaving its value behind on the next recompute. `autoExpl` is the
+            // one that matters most in play: without this line, dropping `friendly` would keep the
+            // player at 0.25 self-damage forever.
+            //
+            // `activateTrap` is NOT re-seeded here: it is the thirteenth id but its destination is the
+            // unit, and the landed reset above (`activateTrap = 2;`, Pers.as:893) already owns it.
+            bigGunsSlow = 1;
+            drotMult = 1f;
+            grenader = 0;
+            explRadMult = 1f;
+            sapper = 1f;
+            autoExpl = 1f;
+            bitsMult = 1f;
+            barahlo = 0;
+            armorVulner = 1f;
+            metaMult = 1f;
+            himTimeMult = 1f;
+            himBadMult = 1f;
+
+            // Not one of the thirteen, but the same defect and the same function: `Pers.as:915` has
+            // `this.healMult = 0.4` inside `defaultParams()`, next to `metaMult` at `:912`. Without this
+            // line a `ref='mult'` row that scaled `healMult` would compound a little further on every
+            // recompute — the exact failure the twelve above were re-seeded to stop.
+            healMult = 0.4f;
             // knocked and tormoz are in defaultParams() proper — Pers.as:881 and :883 both set 1 —
             // so unlike the five "not in the oracle" ids just above they MUST be re-seeded. They
             // were not, and both are ref='mult' targets (AllData.as:5314, :5919), so every recompute
@@ -2920,6 +3104,10 @@ namespace PFE.Systems.RPG
             dieDamage = table.DieDamage;
             teleMana = table.TeleMana;
             difCapsMult = table.DifCapsMult;
+            // `Pers.as:773-835` sets `himBadDif` in the same five-branch table as the four above, and
+            // `Invent.as:495` multiplies the addiction roll by it. It used to be "spec only" here
+            // because no field existed; one does now.
+            himBadDif = table.HimBadDif;
 
             // petRes is deliberately NOT assigned: the oracle's defaultParams() overwrites it with the
             // literal 30 on every setParameters() (Pers.as:861), so the table's per-difficulty value is a
@@ -2949,25 +3137,25 @@ namespace PFE.Systems.RPG
         bool ILootPersFlags.Freel => freel != 0;
 
         /// <summary>
-        /// AS3 <c>pers.barahlo</c> — extra component rolls in <c>wbattle</c>.
+        /// AS3 <c>pers.barahlo</c> — extra component rolls in <c>wbattle</c>, granted by the
+        /// <c>sparepart</c> perk (<c>&lt;sk id='barahlo' v0='0' v1='1'/&gt;</c>).
         ///
-        /// <para><b>Always false, and that is a recorded gap rather than a guess.</b> The port has no
-        /// <c>barahlo</c> field: no statId writes it, so there is nothing to read. Returning false keeps
-        /// the oracle's "perk not taken" behaviour instead of handing out extra loot nobody earned.</para>
+        /// <para>This used to be a hardcoded <c>false</c> with a note that the port had no field to
+        /// read. It has one now, so the flag follows the perk.</para>
         /// </summary>
-        bool ILootPersFlags.Barahlo => false;
+        bool ILootPersFlags.Barahlo => barahlo != 0;
 
         /// <summary>AS3 <c>pers.capsMult</c> (<c>Pers.as:283</c>) — scales <c>money</c> stacks.</summary>
         float ILootPersFlags.CapsMult => capsMult;
 
         /// <summary>
-        /// AS3 <c>pers.bitsMult</c> (<c>Pers.as:285</c>) — scales <c>bit</c> stacks.
+        /// AS3 <c>pers.bitsMult</c> (<c>Pers.as:285</c>) — scales <c>bit</c> stacks. The
+        /// <c>fortune</c> perk is the only writer (1.5 at rank 1, 2 at rank 2).
         ///
-        /// <para><b>Always 1, and that is a recorded gap.</b> The port has no <c>bitsMult</c> field — the
-        /// oracle sets it from perks, and no ported perk writes it. Returning 1 leaves bit stacks at their
-        /// rolled size rather than inventing a multiplier.</para>
+        /// <para>This used to be a hardcoded <c>1f</c> for the same reason as
+        /// <see cref="PFE.Systems.Loot.ILootPersFlags.Barahlo"/>; the field exists now.</para>
         /// </summary>
-        float ILootPersFlags.BitsMult => 1f;
+        float ILootPersFlags.BitsMult => bitsMult;
 
         /// <summary>
         /// AS3 <c>pers.difCapsMult</c> — the difficulty term on money and bits, written by
@@ -3428,6 +3616,9 @@ namespace PFE.Systems.RPG
         float IWeaponStatSource.BackPenalty  => backPenalty;
         float IWeaponStatSource.StayBonus    => stayBonus;
         float IWeaponStatSource.MazilAdd     => mazilAdd;
+
+        /// <summary>AS3 <c>pers.drotMult</c> — the `bigsize` perk's barrel-tracking rate (1 -> 2).</summary>
+        float IWeaponStatSource.WeaponRotationMultiplier => drotMult;
 
         // The composed value: the five raw fields above through the four locomotion terms of
         // UnitPlayer.as:1181-1200. `PrecisionMultiplier` is the same property the player's own
@@ -4332,6 +4523,55 @@ namespace PFE.Systems.RPG
                     TrackFactor("ddyPlav", sourceId ?? "stat", sourceType, val, ddyPlav);
                     break;
 
+                // The twelve perk payload ids that used to reach the default arm and warn — see the
+                // field block near alicornVulner. Every one arrives from a *set*-type <sk> row (the
+                // perk's rank-1 value is `v1`, and `Evaluate` reads it by rank), so `ApplyFloatOp`
+                // assigns on the first rank and the ref='mult' variants would still multiply.
+                case "bigGunsSlow":
+                    bigGunsSlow = Mathf.RoundToInt(ApplyFloatOp(bigGunsSlow, refType, val));
+                    TrackFactor("bigGunsSlow", sourceId ?? "stat", sourceType, val, bigGunsSlow);
+                    break;
+                case "drotMult":
+                    drotMult = ApplyFloatOp(drotMult, refType, val);
+                    TrackFactor("drotMult", sourceId ?? "stat", sourceType, val, drotMult);
+                    break;
+                case "grenader":
+                    grenader = Mathf.RoundToInt(ApplyFloatOp(grenader, refType, val));
+                    TrackFactor("grenader", sourceId ?? "stat", sourceType, val, grenader);
+                    break;
+                case "explRadMult":
+                    explRadMult = ApplyFloatOp(explRadMult, refType, val);
+                    TrackFactor("explRadMult", sourceId ?? "stat", sourceType, val, explRadMult);
+                    break;
+                case "sapper":
+                    sapper = ApplyFloatOp(sapper, refType, val);
+                    TrackFactor("sapper", sourceId ?? "stat", sourceType, val, sapper);
+                    break;
+                case "autoExpl":
+                    autoExpl = ApplyFloatOp(autoExpl, refType, val);
+                    TrackFactor("autoExpl", sourceId ?? "stat", sourceType, val, autoExpl);
+                    break;
+                case "bitsMult":
+                    bitsMult = ApplyFloatOp(bitsMult, refType, val);
+                    TrackFactor("bitsMult", sourceId ?? "stat", sourceType, val, bitsMult);
+                    break;
+                case "barahlo":
+                    barahlo = Mathf.RoundToInt(ApplyFloatOp(barahlo, refType, val));
+                    TrackFactor("barahlo", sourceId ?? "stat", sourceType, val, barahlo);
+                    break;
+                case "armorVulner":
+                    armorVulner = ApplyFloatOp(armorVulner, refType, val);
+                    TrackFactor("armorVulner", sourceId ?? "stat", sourceType, val, armorVulner);
+                    break;
+                case "himTimeMult":
+                    himTimeMult = ApplyFloatOp(himTimeMult, refType, val);
+                    TrackFactor("himTimeMult", sourceId ?? "stat", sourceType, val, himTimeMult);
+                    break;
+                case "himBadMult":
+                    himBadMult = ApplyFloatOp(himBadMult, refType, val);
+                    TrackFactor("himBadMult", sourceId ?? "stat", sourceType, val, himBadMult);
+                    break;
+
                 default:
                     // AS3 Pers is dynamic: a perk's <sk id='pistolPrec'> becomes pers.pistolPrec, which
                     // Weapon.setPers reads back through `pers[perk + "Prec"]` (Weapon.as:1002-1040).
@@ -4361,6 +4601,27 @@ namespace PFE.Systems.RPG
         // One line per unmapped statId, not one per application: a skill or perk is re-evaluated on
         // every RecalculateStats, which happens on every stage change and every level-up.
         private readonly HashSet<string> _warnedUnmappedStats = new HashSet<string>();
+
+        /// <summary>
+        /// Every statId that has reached <see cref="ApplyNamedStat"/>'s <c>default</c> arm since this
+        /// instance was created, i.e. every modifier the class silently dropped.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why the warning alone is not enough.</b> <see cref="WarnUnmappedStat"/> is the
+        /// only signal that a stat has no destination, and it is a <c>Debug.LogWarning</c> — a log
+        /// line, once per id, that no assertion can read deterministically and that a player never
+        /// sees. Twelve perk payloads were dropped this way for the whole life of the port while the
+        /// log said so, because nothing ever <i>failed</i>. This property is the same set as data, so
+        /// <c>PerkEffectCoverageTests</c> can assert it is empty over all 84 perks at every rank —
+        /// which turns a warning nobody read into a red test.</para>
+        ///
+        /// <para>It is a live view, not a copy: <see cref="ClearUnmappedStatIds"/> exists so a test
+        /// can reset between cases without a new instance.</para>
+        /// </remarks>
+        public IReadOnlyCollection<string> UnmappedStatIds => _warnedUnmappedStats;
+
+        /// <summary>Forgets the recorded ids. For tests that apply several scenarios on one instance.</summary>
+        public void ClearUnmappedStatIds() => _warnedUnmappedStats.Clear();
 
         private void WarnUnmappedStat(string statId, string sourceId)
         {

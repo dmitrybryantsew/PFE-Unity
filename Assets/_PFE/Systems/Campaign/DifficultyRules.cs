@@ -19,15 +19,18 @@ namespace PFE.Systems.Campaign
     /// scale, <c>CharacterStats.organMult</c>), <see cref="DieDamage"/> (fatal fraction,
     /// <c>CharacterStats.dieDamage</c>), <see cref="TeleMana"/> (telekinesis organ upkeep,
     /// <c>CharacterStats.teleMana</c>), <see cref="DifCapsMult"/> (the loot money/bits multiplier,
-    /// <c>LootGen.as:245-252</c>).</description></item>
+    /// <c>LootGen.as:245-252</c>), and <see cref="HimBadDif"/> (the chem-addiction roll,
+    /// <c>CharacterStats.himBadDif</c> → <c>PlayerInventory.RollAddiction</c>,
+    /// <c>Invent.as:495</c>).</description></item>
     /// <item><term>applied elsewhere</term><description>the five <c>Price*</c> values. They are not
     /// written onto <c>CharacterStats</c> — the doctor's price list reads the table directly
     /// (<c>PipMedPrices.ForDifficulty</c>), so they are live even though the applier skips
     /// them.</description></item>
-    /// <item><term>spec only</term><description><see cref="CritHeal"/> and <see cref="HimBadDif"/>. The
-    /// oracle reads both (critical healing, chem addiction) but the port has no destination field for
-    /// either yet, so they are carried here so that the day a consumer lands the value is already correct
-    /// rather than re-derived from a guess.</description></item>
+    /// <item><term>spec only</term><description><see cref="CritHeal"/>. The oracle reads it (critical
+    /// healing) but the port has no destination field for it yet, so it is carried here so that the day
+    /// a consumer lands the value is already correct rather than re-derived from a guess.
+    /// <see cref="HimBadDif"/> was in this bucket until <c>CharacterStats.himBadDif</c> gave it a
+    /// destination; see the <c>applied</c> row above.</description></item>
     /// <item><term>not reproduced</term><description><see cref="PetRes"/> — the oracle assigns it per
     /// difficulty and then <c>defaultParams()</c> overwrites it with the literal 30 on every
     /// <c>setParameters()</c> (<c>Pers.as:861</c>), so the effective value is always 30. The cell is

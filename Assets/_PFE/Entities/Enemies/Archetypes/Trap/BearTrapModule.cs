@@ -93,8 +93,10 @@ namespace PFE.Entities.Enemies.Archetypes
                 UnitController other = live[i];
                 if (other == null || ReferenceEquals(other, self)) continue;
 
-                // Live stat, not a definition field (`Pers.as:893`, written by `potion_immun`'s
-                // `<sk id="activateTrap" op="set" v="1">`). The virtual carries the `: 2` fallback.
+                // `UnitController.ActivateTrap`, not `Definition.activateTrap`: AS3's value comes from
+                // `gg`, which `Pers.setParameters` resets and then overwrites from any
+                // `<sk id='activateTrap'>` row (Pers.as:893, :1531-1545). Reading the definition here
+                // is what made `lightstep` and the stealth potions inert.
                 int activateTrap = other.ActivateTrap;
 
                 // `!(_loc1_ == null || _loc1_.activateTrap <= 1 || !isMeet(_loc1_) ||

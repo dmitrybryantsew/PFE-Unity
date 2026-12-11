@@ -250,6 +250,20 @@ namespace PFE.Systems.Weapons.Controllers
             _ammoResolver  = ammoResolver;
             _rng           = rng != null ? rng.GetStream(PFE.Core.Rng.RngStream.Combat) : new PFE.Core.Rng.PcgRngService().GetStream(PFE.Core.Rng.RngStream.Combat);
 
+            // AS3 `Weapon.as:727-730` — `<phis drot>` is authored in DEGREES and converted once, here,
+            // to the radians-per-frame the ease below works in. 0 is AS3's "snap" branch, which is what
+            // every weapon did before the attribute was imported, so an un-authored row is unchanged.
+            //
+            // Seeded rather than read live because the turret family OVERWRITES `Drot` per aiState
+            // (`UnitTurret.control():661/673/702`), which is exactly the oracle's relationship: the
+            // definition is the default and the AI is the override.
+            Drot = _def.drot * Mathf.PI / 180f;
+
+            // AS3 `Weapon.setPers:973` — `this.drotMult = param2.drotMult`, read live here for the same
+            // reason the spread's skill terms are (see CalculateDeviation): a point spent mid-fight
+            // should take effect on the next frame rather than at the next re-equip.
+            DrotMultiplier = _statSource != null ? _statSource.WeaponRotationMultiplier : 1f;
+
             // Weapons with rechargeFrames start with a full magazine.
             if (_def.rechargeFrames > 0)
                 State.CurrentAmmo = _def.magazineSize;

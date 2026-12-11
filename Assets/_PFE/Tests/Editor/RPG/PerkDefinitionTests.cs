@@ -52,6 +52,14 @@ namespace PFE.Tests.Editor.RPG
             {
                 return perks.TryGetValue(perkId, out int rank) ? rank : 0;
             }
+
+            // The four readers the Pip-Boy's effect formatter needs. A mock has no addictions and no
+            // chem intensity, so it answers AS3's defaults: 0 severity, himLevel 1, and the ad2/ad3
+            // thresholds that `Pers.as:491-493` declares.
+            public float Addiction(string chemId) => 0f;
+            public int himLevel => 1;
+            public int ad2 => 250;
+            public int ad3 => 500;
         }
 
         [Test]

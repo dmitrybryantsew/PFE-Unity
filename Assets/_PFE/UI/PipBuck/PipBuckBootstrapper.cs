@@ -426,6 +426,19 @@ namespace PFE.UI.PipBuck
 
                 // `pip.snd(1|2|3)` — the device's interface sounds, which the shell owns.
                 SoundRequested = index => _manager.Play(index),
+
+                // ── The info pane's two inputs ──
+                //
+                // The STAT page has no pane in the Oracle (`visPipStat` has no `info` child), so this
+                // is the port's addition — but it is filled by the SAME formatter and from the SAME
+                // stat block as the inventory page's pane, which is the whole point: a perk's
+                // `<eff>`/`<textvar>`/`<req>` children are the only description it has (its
+                // `description` field is empty on all 84 rows), and before this pane they were
+                // unreachable from the one page that lists perks.
+                PlayerStatsProvider = () => ResolvePlayer()?.CharacterStats,
+
+                // World.w.hardInv — gates the pane's mass line, same flag as the inventory's.
+                HardInventoryProvider = ResolveHardInventory,
             };
 
             statPage.Configure(_composition, _font);
