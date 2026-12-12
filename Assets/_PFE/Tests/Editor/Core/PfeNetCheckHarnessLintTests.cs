@@ -1,7 +1,9 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
+using PFE.Core.Profiling;
 using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.Editor.Core
@@ -88,6 +90,138 @@ namespace PFE.Tests.Editor.Core
             string full = Path.Combine(ToolsDir, file);
             Assert.IsTrue(File.Exists(full), "Harness tool missing: " + full);
             return File.ReadAllText(full);
+        }
+
+        /// <summary>A file under <c>Assets/PfeNet</c> — the shipping session's own assembly, which is
+        /// outside <c>Assets/_PFE</c> and so cannot go through <see cref="Read"/>.</summary>
+        private static string ReadNet(string file)
+        {
+            string full = Path.Combine(Root, "Assets", "PfeNet", file);
+            Assert.IsTrue(File.Exists(full), "Lint target missing: " + full);
+            string stripped = SourceLint.StripCommentsKeepStrings(File.ReadAllText(full));
+            Assert.That(stripped, Does.Not.Contain("///"),
+                "The stripper did not strip; a comment could satisfy every assertion below.");
+            return stripped;
+        }
+
+        // ── The host's peer body animation must be OBSERVED, not assumed. ──────────────────────
+
+        [Test]
+        public void Animation_TheHostBodyIsSampledBecauseItsCounterLivesOnTheOtherPath()
+        {
+            // Play-test #13 read `frames=0` on the host beside 473 px of peer travel and called it
+            // "the peer slides as a still image". It was the counter, not the picture: the host's peer
+            // body is driven by its own CharacterAnimationDriver and returns from ApplyState before
+            // the display counters are reachable, so `AnimFrameChanges` is structurally zero there.
+            //
+            // The fix has three parts, and every one of them is a place this can silently revert to:
+            // a counter that the simulated path can move, a per-frame caller that feeds it, and a
+            // published token that reads the shape-aware value. Each is pinned separately.
+            string body = ReadNet("PfeRemoteBody.cs");
+            string session = ReadSession();
+            string panel = ReadOverlay();
+
+            Assert.That(body, Does.Contain("public int DrawnFrameChanges"),
+                "The simulated body needs its own frame counter; without it `frames=` on the host is "
+                + "a zero from an absent source.");
+
+            // The shape-aware selector, pinned as an EXPRESSION rather than as a name: a property
+            // that returned `AnimFrameChanges` unconditionally would still be called
+            // `AnimationFrameChanges` and would still read 0 on the host.
+            Assert.That(body, Does.Contain("public int AnimationFrameChanges => _simulated ? DrawnFrameChanges : AnimFrameChanges;"),
+                "AnimationFrameChanges must select the drawn-rig counter for a simulated body and the "
+                + "applied-pose delta for a view body.");
+
+            string sample = SourceLint.MethodBody(body, "public void SampleDrawnAnimation()");
+            // Guarded on `_simulated`, because a view body's rig is advanced by SetState from the
+            // snapshot and sampling it too would count frames this machine did not decide to draw.
+            Assert.That(sample, Does.Contain("if (!_simulated || _assembler == null) return;"),
+                "SampleDrawnAnimation must only observe simulated bodies that have a rig.");
+            Assert.That(sample, Does.Contain("_assembler.CurrentFrame"),
+                "The sample must read the rig's own frame, which is the frame its quads were built from.");
+            // The first read is a BASELINE. Counting it would report one advance no body ever drew,
+            // which is the same class of lie as the zero this counter exists to remove.
+            Assert.That(sample, Does.Contain("_lastDrawnFrame < 0"),
+                "The first sample must seed the baseline rather than count a change.");
+            // And the change must be COUNTED. Reading the frame and discarding it leaves the counter
+            // at 0 for a body that is animating — a silent no-op that satisfies every assertion
+            // above, which is what the mutation harness caught on the first pass.
+            Assert.That(sample, Does.Contain("DrawnFrameChanges++;"),
+                "The sample must increment DrawnFrameChanges; observing the frame is not counting it.");
+
+            // The caller. Pinned inside TickDisplayBodyVisuals, which is the one loop that runs on
+            // BOTH roles: sampling from the client-only path would leave the host as blind as before.
+            string visuals = SourceLint.MethodBody(session, "private void TickDisplayBodyVisuals()");
+            Assert.That(visuals, Does.Contain("body.SampleDrawnAnimation();"),
+                "The session must sample a simulated body's rig once per render frame.");
+            Assert.That(visuals, Does.Contain("if (body.IsSimulated)"),
+                "Simulated bodies must be branched on explicitly - they are sampled, not skipped.");
+            // And the old shape, which skipped them entirely, must be gone. Pinned as the whole
+            // statement because a substring of it would still match a longer condition.
+            Assert.That(Regex.IsMatch(visuals, @"(?m)^\s*if \(body != null && !body\.IsSimulated\) body\.TickVisual\(Time\.deltaTime\);\s*$"),
+                Is.False,
+                "The one-line `!IsSimulated -> TickVisual` form skips authority bodies entirely, which "
+                + "is what made the host's animation unobservable.");
+
+            // The published token. `AnimFrameChanges` here would compile, read 0 on the host, and
+            // reproduce the original misdiagnosis with a counter that is now correct elsewhere.
+            Assert.That(panel, Does.Contain("\" frames=\" + body.AnimationFrameChanges +"),
+                "The panel's `frames=` token must publish the shape-aware counter.");
+            Assert.That(panel, Does.Not.Contain("\" frames=\" + body.AnimFrameChanges +"),
+                "`frames=` must not publish the display-path counter: it is structurally 0 on the host.");
+        }
+
+        // ── The camera is the one view element the artifacts could not see. ────────────────────
+
+        [Test]
+        public void Camera_IsSampledOnlyFromTheNetCheckTickAndPublishedBesideTheSchema()
+        {
+            // Play-test #13 lost the client's whole game view for 250 frames with every counter
+            // healthy. The camera was unpublished, so the only evidence was the video, and a pixel
+            // shift cannot separate "the camera left the player" from "the view zoomed out".
+            string scenario = Read(ScenarioRel);
+            string check = Read(CheckRel);
+            string checker = ReadTool("netcheck.py");
+
+            // The call site, pinned INSIDE the netcheck tick. A bare `Does.Contain("SampleCamera();")`
+            // would also match a call placed in the shared per-frame path, where it would add a
+            // camera read to every -Perf run and put a native property access inside the measurement
+            // window. This is the "not guarded" trap in its usual shape: the substring cannot say
+            // WHERE the call is.
+            string tick = SourceLint.MethodBody(scenario, "void NetCheckTick()");
+            Assert.That(tick, Does.Contain("SampleCamera();"),
+                "The camera must be sampled from the netcheck tick, which is the only path a perf "
+                + "run does not take.");
+
+            string sample = SourceLint.MethodBody(scenario, "void SampleCamera()");
+            Assert.That(sample, Does.Contain("_camera.orthographicSize"),
+                "The sample must read the framing, or a zoom is indistinguishable from a move.");
+            Assert.That(sample, Does.Contain("follow.target == _player.transform"),
+                "The sample must say whether the driver follows the player - that is the cause datum.");
+
+            // Published where the checker looks. `r()` reads the forensics report and coerces to int;
+            // these are floats written to the STATUS sidecar beside `net_csv_schema`, so a reader
+            // that put them in the report would be invisible and one that read them with `s()` would
+            // see every value as missing.
+            Assert.That(check, Does.Contain("camera.max_dist = "),
+                "PfeNetCheck must publish the camera distance beside net_csv_schema.");
+            Assert.That(check, Does.Contain("camera.follows_player = "),
+                "PfeNetCheck must publish whether the driver follows the player.");
+
+            Assert.That(checker, Does.Contain("\"visual/camera-follows-player\""),
+                "The checker must gate on the camera readback; an unpublished readback is a readback "
+                + "nobody reads.");
+            Assert.That(checker, Does.Contain("side.status.get(\"camera.max_dist\")"),
+                "The checker must read the camera keys from the STATUS sidecar, where they are written.");
+            // The accessor trap: `r()` coerces to int and reads the other artifact, so it would
+            // silently return the default for every one of these keys and the gate would pass on
+            // absence. Pinned as the exact call that must not appear.
+            Assert.That(checker, Does.Not.Contain("side.r(\"camera.max_dist\")"),
+                "camera.max_dist is a float in the status sidecar; r() reads the report and returns "
+                + "an int, so it would read every value as absent.");
+
+            Assert.That(checker, Does.Contain("\"control/camera-parked\": camera_parked"),
+                "The camera gate needs its negative control, or it is a pass that cannot fail.");
         }
 
         // ── The recorder may be armed in exactly two places, and they must differ. ─────────────
@@ -1474,16 +1608,17 @@ namespace PFE.Tests.Editor.Core
                 "The peak has to be captured in the pump, which is the only place the session is still " +
                 "publishing; a peak sampled at dump time is a peak of nothing.");
 
-            // The cache must not accept a SHORTER snapshot. `Publish` clears and replaces, so a pump
-            // that runs while the session is tearing itself down publishes fewer rows - and copying
-            // it replaces a complete set with a partial one. Measured 2026-12-09 on a `-Record
-            // -VisualDebug` run: the client's last pump carried no client section and no unit-mirror
-            // section, and three assertions reported "the session never published these" about a run
-            // that had published them on every earlier frame.
-            Assert.That(refresh, Does.Contain("if (live.Count <= _rowCache.Count) return;"),
-                "RefreshRows must refuse a snapshot no larger than the one it holds: the final pump of " +
-                "a tearing-down session is a strictly smaller list.");
-            int keepGuard = refresh.IndexOf("if (live.Count <= _rowCache.Count) return;",
+            // The cache must refuse a STRICTLY SHORTER snapshot (teardown), while STILL refreshing
+            // on equal size so the sidecar carries end-of-run counters. Measured 2026-12-11 on a
+            // `-Perf` run: `<=` froze `_rowCache` on the first 34-row publish at tick 17 (leaving
+            // `mirroring=0`, `world=unknown` for a 25,000-frame run).
+            Assert.That(refresh, Does.Contain("if (live.Count < _rowCache.Count) return;"),
+                "RefreshRows must refuse a strictly shorter snapshot while refreshing equal-size " +
+                "updates so live counters do not freeze at boot.");
+            AssertAbsent(refresh, "live.Count <= _rowCache.Count",
+                "<= freezes the row cache on the first full-size publish (tick 17), dropping every " +
+                "later counter update.");
+            int keepGuard = refresh.IndexOf("if (live.Count < _rowCache.Count) return;",
                                             System.StringComparison.Ordinal);
             int clearAt = refresh.IndexOf("_rowCache.Clear()", System.StringComparison.Ordinal);
             Assert.IsTrue(clearAt >= 0, "RefreshRows must still replace the cache when it does accept.");
@@ -1554,6 +1689,25 @@ namespace PFE.Tests.Editor.Core
             Assert.GreaterOrEqual(calls, 2, "Expected at least the self-test and the verdict calls.");
             AssertAbsent(script, "Invoke-Native 'python'",
                 "A positional string first argument means the two-argument shape is back.");
+        }
+
+        [Test]
+        public void AppendRowKeys_TwoRowsSharingALabelKeepTheFirst()
+        {
+            // The exact client pair from run 20261211_213308. `world contract …` also opens with the
+            // bare label `world`, and last-wins replaced the checker's row with one that has no
+            // `world=` in it — `check_world`'s split then raised IndexError and the assertion reported
+            // a checker crash instead of the match the first row carried.
+            string text = RowKeysFor(
+                "world=match  localRooms=4  hostRooms=4",
+                "world contract rx=1  tx=0  bad=0  blocked=0");
+
+            Assert.That(text, Does.Contain("rowtext.world = world=match"),
+                "the first row under a name must win, so the checker reads the verdict row");
+            Assert.That(text, Does.Not.Contain("rowtext.world = world contract"),
+                "absent control: the second row must not overwrite the first");
+            Assert.That(text, Does.Contain("row.rx = 1"),
+                "the losing row's own keys must still be published — only its name is taken");
         }
 
         // ── Helpers ─────────────────────────────────────────────────────────────────────────────
@@ -2118,6 +2272,68 @@ namespace PFE.Tests.Editor.Core
                 "The local projector's counter must not feed the peer-round readback.");
         }
 
+        // ── Row naming: the label a checker addresses, not the first key ────────────────────────
+        //
+        // The rest of this fixture pins source text because the harness needs two live players.
+        // These do not need that crutch: `AppendRowKeys` is a pure function of its arguments, so the
+        // naming rule is executed here rather than read.
+        //
+        // It earns the attention because its drift is invisible in a log. Measured 2026-12-11: the
+        // client published `drops spawned=0 …` and `projView spawned=11 …`, both named after their
+        // first key, so the second silently overwrote the first under `rowtext.spawned` — and
+        // `visual/projectile-origin` reported "published no projView row" while the row it wanted sat
+        // in the file under a name nobody asks for.
+
+        /// <summary>Run the real formatter over the given rows, as the sidecar writer does.</summary>
+        private static string RowKeysFor(params string[] rows)
+        {
+            var text = new StringBuilder();
+            var seen = new HashSet<string>();
+            foreach (string row in rows) PfeNetCheck.AppendRowKeys(text, row, seen);
+            return text.ToString();
+        }
+
+        [Test]
+        public void AppendRowKeys_ALabelLedRowIsNamedAfterItsLabel()
+        {
+            // The exact shape the client published in run 20261211_201631.
+            string text = RowKeysFor(
+                "projView spawned=11  updated=54  firstPeer=(1335,200)  catalog=213");
+
+            Assert.That(text, Does.Contain("rowtext.projView = projView spawned=11"),
+                "a label-led row must publish under its label; naming it after the first key " +
+                "(`spawned`) is a name no checker asks for");
+            Assert.That(text, Does.Not.Contain("rowtext.spawned"),
+                "absent control: with a label present, the first key must not name the row");
+        }
+
+        [Test]
+        public void AppendRowKeys_TwoLabelLedRowsDoNotCollide()
+        {
+            // Both of these open with `spawned=`, which is why the label has to win.
+            string text = RowKeysFor(
+                "drops spawned=0  removed=0  unknownContent=0",
+                "projView spawned=11  updated=54  firstPeer=(1335,200)");
+
+            Assert.That(text, Does.Contain("rowtext.drops = drops spawned=0"),
+                "the door-drop row must keep its own name");
+            Assert.That(text, Does.Contain("rowtext.projView = projView spawned=11"),
+                "the projectile-view row must not be overwritten by the door-drop row");
+        }
+
+        [Test]
+        public void AppendRowKeys_AKeyLedRowIsStillNamedAfterItsKey()
+        {
+            // The absent control for the change above: rows that open with `key=value` must be
+            // untouched, or every existing `rowtext.<key>` reader breaks at once.
+            string text = RowKeysFor("projUnits=27  projPlayers=0  localProj=1");
+
+            Assert.That(text, Does.Contain("rowtext.projUnits = projUnits=27"),
+                "a key-led row must still be named after its first key");
+            Assert.That(text, Does.Contain("row.projPlayers = 0"),
+                "the per-key lines must still be published");
+        }
+
         // ── Perf mode, the A/B gate and the review media ────────────────────────────────────────
         //
         // Three cross-language contracts, none of which a compile can check: the frame limiter's
@@ -2513,6 +2729,226 @@ namespace PFE.Tests.Editor.Core
         }
 
         // ── Positive control ────────────────────────────────────────────────────────────────────
+
+        [Test]
+        public void Camera_TheReadbackJudgesTheMeasuredWindowNotTheBoot()
+        {
+            // The run of 2026-12-11 07:39 was red because its worst camera distance was at frame 320
+            // on the host (phase 11) and frame 23 on the client (phase 10) - both before the first
+            // steady row. The camera has to be judged over the same window the rest of the suite uses.
+            string scenario = Read("Core/Profiling/PfeScenarioTest.cs");
+            string camera = SourceLint.MethodBody(scenario, "void SampleCamera()");
+            Assert.That(camera, Does.Contain("if (_netPhase < PhaseNetEnemies) return;"),
+                "Boot frames must not decide the camera gate: the player spawns after the camera, so "
+                + "phases 10-12 report a large distance while the world is still being assembled.");
+            string tick = SourceLint.MethodBody(scenario, "void NetCheckTick()");
+            Assert.That(tick, Does.Contain("SampleCamera();"),
+                "The camera readback must be taken inside the netcheck tick, not in a render hook "
+                + "that a perf run also pays for.");
+            Assert.That(tick, Does.Contain("SampleScriptGate();"),
+                "A closed gate must be sampled next to the camera, or the next stuck-run report still "
+                + "cannot say who held the lock.");
+        }
+
+        [Test]
+        public void Camera_ATeleportOpensASettleWindowSoTheCatchUpIsNotAFollowDefect()
+        {
+            // The run of 2026-12-11 17:52 went red on the host with `max 7.55 units at frame 343`.
+            // Frame 343 was the FIRST sampled frame and frame 342 was the spawn: the player jumped
+            // from x=0 to x=8.4, and `CameraFollow` is a first-order lag (smoothSpeed 5), so the
+            // camera was legitimately still 7.55 units behind while it caught up. That is a spawn
+            // transient, not the Phase-15 drop the gate exists to catch.
+            //
+            // The fix must be a TIME window opened by a detected teleport, not a phase or frame
+            // index: a room change mid-run teleports just as the spawn does, and the frame at which
+            // either happens is not fixed. Both halves are pinned - the detection AND the gate on
+            // the maximum - because a window that is opened but not consulted hides nothing.
+            string scenario = Read("Core/Profiling/PfeScenarioTest.cs");
+            string camera = SourceLint.MethodBody(scenario, "void SampleCamera()");
+
+            Assert.That(camera, Does.Contain("CamTeleportUnits"),
+                "A teleport must be detected by distance, so a spawn and a room change are both "
+                + "recognised without knowing when either happens.");
+            Assert.That(camera, Does.Contain("_camSettleUntil = UnityEngine.Time.unscaledTime + CamSettleSeconds;"),
+                "A teleport must OPEN a settle window; without it the catch-up is charged to the "
+                + "follow and the gate is red on every spawn.");
+            Assert.That(camera, Does.Contain("UnityEngine.Time.unscaledTime >= _camSettleUntil"),
+                "The maximum must be gated on the window CLOSING, or the window is decorative. A "
+                + "camera that never catches up still reports its distance once it closes, so the "
+                + "gate keeps its teeth.");
+
+            // The window must not swallow a whole run. `CamSettleSeconds` has to be a real fraction
+            // of a second: a settle of seconds would hide the very drop this gate was added for.
+            // Pinned on the FILE, not the method body: the constant is a field.
+            Assert.That(scenario, Does.Contain("const float CamSettleSeconds = 0.75f;"),
+                "The settle window must be short. A long one would hide a camera that stays off its "
+                + "player, which is the fault the gate exists for.");
+        }
+
+        [Test]
+        public void NetCheck_KeepsInjectedInputAliveWhenTheWindowIsUnfocused()
+        {
+            // The run of 2026-12-11 17:52: the host armed its walk and held D for 34 s, yet `inputX`
+            // was 0.000 on all 19,091 rows while `control` was 1 - the key never reached the action -
+            // and the foreground client walked 495 px. Unity's Input System resets and disables
+            // devices on focus loss, and a netcheck run launches TWO windowed players: the host
+            // first, the client 5 s later, which takes the foreground.
+            //
+            // `PfePerfScenario` has set IgnoreFocus since it was written; the netcheck harness did
+            // not, so the result depended on which window the OS happened to focus. The guard must
+            // be in this harness too, and it must be unconditional - gating it on a mode would put
+            // the bug straight back on the `-Perf` path, which is the windowed one.
+            string scenario = Read("Core/Profiling/PfeScenarioTest.cs");
+            string configure = SourceLint.MethodBody(scenario, "void Configure(string[] args)");
+
+            Assert.That(configure, Does.Contain(
+                    "InputSystem.settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;"),
+                "The netcheck harness must keep injected input alive when its window is unfocused, "
+                + "or a two-window run drops the host's keys whenever the client takes focus.");
+        }
+
+        /// <summary>
+        /// The same defect, second half: the Configure-time write is not sufficient on its own.
+        ///
+        /// <para><b>Measured 2026-12-11 across four runs of ONE build:</b> two hosts walked 495 px,
+        /// and two read <c>inputX=0.000</c> on every one of 21,642 move rows while their client read
+        /// <c>1.000</c> on 20,369 of 20,371. A write that lands before the Input System has installed
+        /// the settings object the player ends up using is silently discarded, so the guard has to be
+        /// re-applied on the path that injects — and the failure has to name the device, because
+        /// <c>Keyboard.current</c> stays non-null while a disabled device eats every queued state.</para>
+        /// </summary>
+        [Test]
+        public void NetCheck_ReassertsTheInputBackgroundBehaviourEveryFrame()
+        {
+            string scenario = Read("Core/Profiling/PfeScenarioTest.cs");
+            string inject = SourceLint.MethodBody(scenario, "void InjectNetKeyboard()");
+
+            Assert.That(inject, Does.Contain("KeepDevicesAlive();"),
+                "InjectNetKeyboard must re-assert the background behaviour every frame; without it a "
+                + "replaced settings object silently disables the unfocused peer's keyboard.");
+
+            string keep = SourceLint.MethodBody(scenario, "void KeepDevicesAlive()");
+            Assert.That(keep, Does.Contain(
+                    "settings.backgroundBehavior != InputSettings.BackgroundBehavior.IgnoreFocus"),
+                "The re-assert must compare before writing, so a healthy run does not churn the "
+                + "setting — and its change event — every frame.");
+            Assert.That(keep, Does.Contain(
+                    "settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;"),
+                "The re-assert must actually set it.");
+            Assert.That(keep, Does.Contain("EnsureDeviceEnabled(Keyboard.current"),
+                "KeepDevicesAlive must re-enable a Keyboard that Unity disabled before AfterSceneLoad; "
+                + "setting IgnoreFocus does not re-enable already-disabled devices.");
+            Assert.That(keep, Does.Contain("EnsureDeviceEnabled(Mouse.current"),
+                "KeepDevicesAlive must re-enable a Mouse that Unity disabled before AfterSceneLoad; "
+                + "setting IgnoreFocus does not re-enable already-disabled devices.");
+
+            string ensure = SourceLint.MethodBody(
+                scenario, "void EnsureDeviceEnabled(InputDevice device, ref bool logged, string name)");
+            Assert.That(ensure, Does.Contain("if (device == null || device.enabled) return;"),
+                "EnsureDeviceEnabled must compare before enabling so a healthy frame does zero work.");
+            Assert.That(ensure, Does.Contain("InputSystem.EnableDevice(device);"),
+                "EnsureDeviceEnabled must call InputSystem.EnableDevice to clear DisabledWhileInBackground.");
+
+            // Read with string literals KEPT: the token lives inside an interpolated string, and
+            // ReadStripped blanks those, so a stripped-body assertion here could never match.
+            string raw = File.ReadAllText(Path.Combine(
+                SourceLint.ProjectRoot(), "Assets", "_PFE", "Core", "Profiling", "PfeScenarioTest.cs"));
+            string gate = SourceLint.MethodBody(
+                SourceLint.StripCommentsKeepStrings(raw), "string GateText()");
+
+            Assert.That(gate, Does.Contain("Keyboard={KeyboardToken()}"),
+                "GateText must report the keyboard's state: a disabled device accepts "
+                + "QueueStateEvent and discards it while every other gate reads open.");
+        }
+
+        [Test]
+        public void ScriptGate_TheSkipIsARightClickEdgeAndSharesOneMouseState()
+        {
+            // E feeds ActionKeyPressed (one dialogue line). Only RMB feeds AdvancePressed, which is
+            // the oracle's "run past the last line" branch. A harness that presses E for 18,708 frames
+            // and never releases a script has not tried the one input that can release it.
+            string scenario = Read("Core/Profiling/PfeScenarioTest.cs");
+            string inject = SourceLint.MethodBody(scenario, "void InjectNetKeyboard()");
+            Assert.That(inject, Does.Contain("InjectScriptSkip(gateClosed && pulse);"),
+                "The skip must be pressed only while the gate is shut, and as an edge - a held RMB "
+                + "would be one press, not a skip per frame.");
+
+            string skip = SourceLint.MethodBody(scenario, "void InjectScriptSkip(bool pressed)");
+            Assert.That(skip, Does.Contain("_netSkipHeld = pressed;"),
+                "The skip must remember its level so the attack half can carry it in the same frame.");
+            Assert.That(skip, Does.Contain("state.WithButton(MouseButton.Right, pressed);"),
+                "The skip has to be the RIGHT button. The left button is Attack and would add a shot "
+                + "to every dialogue the harness tried to read.");
+            Assert.That(skip, Does.Contain("if (_netAttackQueued) return;"),
+                "Two MouseState events in one frame means the device sees only the last one: if the "
+                + "fire step already queued, the skip must ride in that state instead.");
+
+            string attack = SourceLint.MethodBody(scenario, "void InjectAttack(bool pressed)");
+            Assert.That(attack, Does.Contain("_netAttackQueued = true;"),
+                "The attack half must declare the frame's mouse state, or the skip can overwrite it.");
+            Assert.That(attack, Does.Contain("state.WithButton(MouseButton.Right, _netSkipHeld);"),
+                "A skip issued on a frame that already fired must survive in the attack's state.");
+            Assert.That(SourceLint.MethodBody(scenario, "void AdvanceNetCheck(NetReadbacks rb)"),
+                Does.Contain("_netAttackQueued = false;"),
+                "The per-frame flag must be reset at the frame boundary, not left from the last shot.");
+        }
+
+        [Test]
+        public void ScriptGate_TheOwnerOfTheLockIsPublishedAsWellAsTheLockItself()
+        {
+            // `scriptLock` in the CSV only says the gate is shut. These four sidecar keys say who shut
+            // it, how long it has been shut, and whether a key ever reached the probe - the three
+            // questions that decided nothing in the 07:39 run.
+            string system = Read("Systems/Map/Scripting/ScriptSystem.cs");
+            // A substring is NOT enough: `ControlLockHoldersDisabled` contains the old name, so a
+            // mutant that renames the property away would otherwise satisfy this assertion while
+            // publishing nothing. Pin the whole declaration line.
+            Assert.That(Regex.IsMatch(system, @"(?m)^\s*public int ControlLockHolders\s*$"),
+                "Without a holder count, a stale lock and a live blocking dialogue both look like "
+                + "control=0 and get the same wrong fix.");
+            Assert.That(system, Does.Contain("public bool InputActionLatched"),
+                "The harness must be able to tell a script waiting for a key from a script that never "
+                + "got one.");
+            Assert.That(system, Does.Contain("public bool InputAdvanceLatched"),
+                "The skip latch needs the same readback as the action latch.");
+
+            string scenario = Read("Core/Profiling/PfeScenarioTest.cs");
+            string sample = SourceLint.MethodBody(scenario, "void SampleScriptGate()");
+            Assert.That(sample, Does.Contain("scripts.ControlLockHolders"),
+                "The sample must read the system, not a cached copy.");
+            Assert.That(sample, Does.Contain("scripts.InputActionLatched"),
+                "The action latch must be sampled on the same frame as the holder count.");
+
+            string status = SourceLint.MethodBody(Read(CheckRel), "string BuildStatus(string reason)");
+            foreach (string key in new[]
+                     {
+                         "script.lock_holders", "script.lock_frames",
+                         "script.action_latched", "script.advance_latched",
+                     })
+            {
+                Assert.That(status, Does.Contain(key),
+                    "The status sidecar must publish " + key + " or the next stuck gate is silent.");
+            }
+        }
+
+        [Test]
+        public void FirePhase_EquipsFireableStarterWeaponWhenCurrentIsRefused()
+        {
+            string scenario = Read(ScenarioRel);
+            string fire = SourceLint.MethodBody(scenario, "case PhaseNetFire:");
+            Assert.That(fire, Does.Contain("EnsureNetFireWeapon();"),
+                "PhaseNetFire must verify the held weapon passes HitAvoidance.CanFire before " +
+                "pulling the trigger; otherwise SampleScene's level-4 minigun fires 0 rounds on " +
+                "a level-1 Littlepip.");
+
+            string helper = SourceLint.MethodBody(scenario, "void EnsureNetFireWeapon()");
+            Assert.That(helper, Does.Contain("HitAvoidance.CanFire("),
+                "EnsureNetFireWeapon must ask the same skill gate RangedWeaponController uses.");
+            Assert.That(helper, Does.Contain("\"Weapons/r32\""),
+                "Fallback must load Littlepip's level-0 starter pistol r32 (matched by StartingLoadout's p32 ammo).");
+            Assert.That(helper, Does.Contain("loadout.Equip("),
+                "EnsureNetFireWeapon must equip the starter weapon onto PlayerWeaponLoadout.");
+        }
 
         [Test]
         public void Control_TheLintCanActuallyFail()        {

@@ -267,7 +267,7 @@ namespace PFE.Core.Profiling
             if (_quitAfterDump) Quit();
         }
 
-        /// <summary>Copy the live rows into the cache, but only when they are MORE than it holds.</summary>
+        /// <summary>Copy the live rows into the cache whenever they are at least as large as what it holds.</summary>
         void RefreshRows()
         {
             int publishers = NetReplicationDebugPanel.PublisherCount;
@@ -276,18 +276,19 @@ namespace PFE.Core.Profiling
             IReadOnlyList<string> live = NetReplicationDebugPanel.Lines;
             if (live.Count == 0) return;
 
-            // LARGEST wins, not latest. `Publish` clears and replaces, so a pump that runs after the
-            // session has begun tearing itself down publishes a SHORTER list - and copying it would
-            // overwrite a complete set with a partial one. Measured 2026-12-09 on a `-Record
-            // -VisualDebug` run: the client's final pump published no client section and no
-            // unit-mirror section at all, and three assertions reported "the session never published
-            // these" about a run that had published them on every earlier frame.
+            // LARGEST wins, and LATEST among equal sizes. `Publish` clears and replaces, so a pump
+            // that runs after the session has begun tearing itself down publishes a strictly SHORTER
+            // list - and copying it would overwrite a complete set with a partial one. Measured
+            // 2026-12-09 on a `-Record -VisualDebug` run: the client's final pump published no client
+            // section and no unit-mirror section at all, and three assertions reported "the session
+            // never published these" about a run that had published them on every earlier frame.
             //
-            // The trade-off is deliberate and one-directional: a run that genuinely loses bodies
-            // keeps the earlier, larger snapshot. That is the safe side, because every counter the
-            // checker reads out of these rows is a peak or a cumulative total - `bodies live=` being
-            // one tick stale reads as a body that was there, never as a fault that was not.
-            if (live.Count <= _rowCache.Count) return;
+            // Strictly `<` and NEVER `<=`. Measured 2026-12-11 on a `-Perf` run: `<=` froze `_rowCache`
+            // on the very first 34-row publish at tick 17 (before `UnitMirror` mirrored any units and
+            // before the world contract resolved), so a 25,000-frame run dumped `ticks=17`,
+            // `mirroring=0`, `world=unknown` and failed `units/no-motor-fight`. Equal size MUST
+            // refresh so the sidecar carries the end-of-run counters.
+            if (live.Count < _rowCache.Count) return;
 
             _rowCache.Clear();
             for (int i = 0; i < live.Count; i++) _rowCache.Add(live[i]);
@@ -450,6 +451,39 @@ namespace PFE.Core.Profiling
             // `record_frames` line in the scenario summary; this is only the request.
             text.AppendLine("record_fps = " + PfeScenarioTest.RecordFpsRequested.ToString(CultureInfo.InvariantCulture));
             text.AppendLine("net_csv_schema = " + PfeScenarioTest.NetCsvSchema.ToString(CultureInfo.InvariantCulture));
+
+            // ── The camera ───────────────────────────────────────────────────────────────
+            // Where this machine's view was pointed, which no other artifact published. Play-test #13
+            // lost the client's entire game view for 250 frames — the room became a strip along the
+            // top of the screen — and the only evidence was the video, because a pixel shift in a
+            // 640x360 capture cannot separate "the camera left the player" from "the view zoomed
+            // out". `max_dist` answers the first, `ortho_min/max` the second, `follows_player` names
+            // the cause when the target itself is wrong. -1 = never sampled (a non-netcheck run).
+            text.AppendLine("camera.max_dist = " +
+                            PfeScenarioTest.CameraMaxDistance.ToString("F2", CultureInfo.InvariantCulture));
+            text.AppendLine("camera.max_dist_frame = " +
+                            PfeScenarioTest.CameraMaxDistanceFrame.ToString(CultureInfo.InvariantCulture));
+            text.AppendLine("camera.ortho_min = " +
+                            PfeScenarioTest.CameraOrthoMin.ToString("F3", CultureInfo.InvariantCulture));
+            text.AppendLine("camera.ortho_max = " +
+                            PfeScenarioTest.CameraOrthoMax.ToString("F3", CultureInfo.InvariantCulture));
+            text.AppendLine("camera.static = " + (PfeScenarioTest.CameraStaticSeen ? "1" : "0"));
+            text.AppendLine("camera.follows_player = " +
+                            PfeScenarioTest.CameraFollowsPlayer.ToString(CultureInfo.InvariantCulture));
+
+            // ── The cutscene gate ────────────────────────────────────────────────────────
+            // `scriptLock` in the CSV says only that the player's control flag is off. These four say
+            // who owns it: a live runner still holding it, how long it has been held, and whether the
+            // frame-boundary probe ever latched a key. The 07:39 run pressed E for 18,708 frames and
+            // never cleared the gate; without these keys the next run would repeat the same measurement.
+            text.AppendLine("script.lock_holders = " +
+                            PfeScenarioTest.ScriptLockHolders.ToString(CultureInfo.InvariantCulture));
+            text.AppendLine("script.lock_frames = " +
+                            PfeScenarioTest.ScriptLockFrames.ToString(CultureInfo.InvariantCulture));
+            text.AppendLine("script.action_latched = " +
+                            PfeScenarioTest.ScriptActionLatched.ToString(CultureInfo.InvariantCulture));
+            text.AppendLine("script.advance_latched = " +
+                            PfeScenarioTest.ScriptAdvanceLatched.ToString(CultureInfo.InvariantCulture));
             text.AppendLine("git_rev = " + _gitRev);
             text.AppendLine("git_dirty = " + _gitDirty.ToString(CultureInfo.InvariantCulture));
 
@@ -527,10 +561,16 @@ namespace PFE.Core.Profiling
 
         /// <summary>
         /// One published row → <c>row.&lt;key&gt; = &lt;value&gt;</c> per <c>key=value</c> token, plus the
-        /// whole row under <c>rowtext.&lt;firstkey&gt;</c> for anything a checker wants to read as text
-        /// (the <c>world=</c> verdict, which is a phrase rather than a number).
+        /// whole row under <c>rowtext.&lt;name&gt;</c> for anything a checker wants to read as text
+        /// (the <c>world=</c> verdict, which is a phrase rather than a number, and the
+        /// <c>projView</c> row, which a checker addresses by name).
+        ///
+        /// <para><b>Public and static so the naming rule can be tested.</b> The rule below is the
+        /// only thing standing between a checker and the wrong row, and it is a pure function of its
+        /// arguments — there is no reason to prove it by reading the source when it can be executed
+        /// offline.</para>
         /// </summary>
-        void AppendRowKeys(StringBuilder text, string row, HashSet<string> seen)
+        public static void AppendRowKeys(StringBuilder text, string row, HashSet<string> seen)
         {
             string prefix = null;
 
@@ -544,7 +584,22 @@ namespace PFE.Core.Profiling
 
                 string token = row.Substring(start, at - start);
                 int eq = token.IndexOf('=');
-                if (eq <= 0) continue;
+
+                // A row may open with a bare LABEL rather than a key: `projView spawned=11 …`,
+                // `drops spawned=0 …`. The label is the row's name, and it is the name a checker
+                // addresses it by (`rowtext.projView`), so it claims the prefix slot.
+                //
+                // Without this the label was skipped and the FIRST REAL KEY named the row, which is
+                // not merely cosmetic — it collides. Measured 2026-12-11, client side: the `drops`
+                // row and the `projView` row both published as `rowtext.spawned`, the second silently
+                // overwrote the first, and `visual/projectile-origin` could not find its row at all
+                // ("published no projView row") while the data it wanted sat right there in the file.
+                if (eq < 0)
+                {
+                    if (prefix == null && IsKey(token)) prefix = token;
+                    continue;
+                }
+                if (eq == 0) continue;
 
                 string key = token.Substring(0, eq);
                 string value = token.Substring(eq + 1);
@@ -563,7 +618,16 @@ namespace PFE.Core.Profiling
                 }
             }
 
-            if (prefix != null)
+            // FIRST occurrence wins here too, for exactly the reason the per-key lines above do: two
+            // rows can resolve to the same name. Measured 2026-12-11 on the client side —
+            // `world=match …` and `world contract rx=1 …` both name themselves `rowtext.world`, and
+            // last-wins handed the checker the SECOND one, which contains no `world=` at all. Its
+            // `split("world=", 1)[1]` then raised IndexError and the verdict read "checker raised
+            // IndexError" instead of the `match` the first row had already published.
+            //
+            // `IsKey` refuses '.', so a `rowtext.` name can never collide with a per-key entry in the
+            // same set.
+            if (prefix != null && seen.Add("rowtext." + prefix))
             {
                 text.Append("rowtext.").Append(prefix).Append(" = ").AppendLine(row);
             }

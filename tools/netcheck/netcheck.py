@@ -192,6 +192,20 @@ SMOOTH_TELEPORT_PX = 64.0
 # barely happened. The client's own walk in a healthy run covers ~0.87 units, so this bar is met
 # whenever the two machines actually walk together.
 ANIM_MIN_TRAVEL_UNITS = 0.30
+# How far the camera may sit from its own player, in world units (100 px/unit).
+#
+# `CameraFollow` is a first-order lag: `Lerp(pos, target, smoothSpeed * dt)` with smoothSpeed 5, so a
+# player walking at ~3 units/s trails the camera by ~0.6 units and the lag collapses the moment the
+# player stops. A bound of 2 units is therefore loose against a healthy follow and still an order of
+# magnitude below the fault it exists for: in play-test #13 the client's camera sat 5.5 units BELOW
+# its player for 250 frames, the room became a strip along the top of the screen, and no counter in
+# the artifact could see it - the only evidence was the video.
+CAMERA_MAX_DIST_UNITS = 2.0
+# Orthographic size may not change during a run. Nothing outside `CameraFollow`'s room-static branch
+# writes it, so a healthy run reports one value twice; a change means that branch engaged (the F2 tab
+# or a mode flip), which repositions the camera as well as reframing it. The ratio, not the size, so
+# the bound does not have to know the scene's authored framing.
+CAMERA_MAX_ZOOM_RATIO = 1.10
 # Wire. Bytes/sec are measured, not estimated, so the bound is a runaway detector rather than a
 # budget: a snapshot stream for one peer is a few KB/s and the spike this catches is an order up.
 BANDWIDTH_MAX_BPS = 512 * 1024
@@ -643,6 +657,7 @@ class Checker(object):
             ("move/smoothness", self.check_smoothness, "control/rubber-band"),
             ("reconcile/health", self.check_reconcile, "control/reconcile-snapping"),
             ("visual/animation-alive", self.check_animation, "control/frozen-animation"),
+            ("visual/camera-follows-player", self.check_camera, "control/camera-parked"),
             ("visual/facing-agrees", self.check_facing, "control/facing-flipped"),
             ("visual/weapon-attached", self.check_weapon, "control/detached-weapon"),
             ("visual/projectile-origin", self.check_projectile_origin, "control/projectile-at-origin"),
@@ -776,10 +791,16 @@ class Checker(object):
         return True, "client snapshots received=%d refused=%d" % (received, refused)
 
     def check_world(self):
-        text = self.client.status.get("rowtext.world") or self.client.status.get("row.world")
-        if not text:
+        rowtext = self.client.status.get("rowtext.world")
+        row_val = self.client.status.get("row.world")
+        if rowtext and "world=" in rowtext:
+            verdict = rowtext.split("world=", 1)[1].split("  ")[0].strip()
+        elif row_val:
+            verdict = row_val.strip()
+        elif rowtext:
+            return False, "client `rowtext.world` has no `world=` token: %s" % rowtext
+        else:
             return False, "client published no `world=` row"
-        verdict = text.split("world=", 1)[1].split("  ")[0].strip()
         if "MISMATCH" in verdict.upper() or "diverged" in verdict.lower():
             return False, "client world verdict: %s" % verdict
         if "pending" in verdict.lower():
@@ -1549,23 +1570,35 @@ class Checker(object):
                 continue
             _, my_first, my_last = mine
             _, peer_first, peer_last = theirs
-            # Overlap of the MOTION, not of the spans. Two ranges that merely touch - my last step at
-            # the same index as the peer's first - are not two bodies walking together: that is one
-            # stopping exactly as the other starts, which is the skew this assertion is about.
-            # Measured 2026-12-09: a span test passed that boundary case on the control written to
-            # fail it.
-            my_moves = set(_motion_indices(shared, "posX", "posY"))
-            peer_moves = set(_motion_indices(shared, "peerX", "peerY"))
-            together = my_moves & peer_moves
-            if not together:
+            # Overlap of the ACTUAL MOTION INTERVALS, strictly interior. Two ranges that merely touch
+            # (my last motion step at the same index as the peer's first, so overlap_start == overlap_end)
+            # are one stopping as the other starts, which is the skew this assertion catches.
+            #
+            # Exact single-frame index intersection (`set(my_moves) & set(peer_moves)`) fails healthy
+            # unthrottled `-Perf` runs: `posX` steps at 30 Hz (SimTick, every ~20 render frames at
+            # 600+ FPS) while `peerX` steps at 4 Hz (the debug panel's 0.25 s rebuild, every ~165
+            # frames). Measured 2026-12-11: host walked rows 164..1774 while peer moved 288..1823
+            # (92% simultaneous overlap, 65 local and 9 peer steps inside [288, 1774]), yet exact
+            # same-frame coincidence was 0. Requiring `overlap_start < overlap_end` over actual
+            # motion indices AND motion steps from BOTH sides inside that shared interval proves
+            # simultaneous travel at any frame rate while still failing both disjoint and
+            # boundary-touching walks.
+            my_moves = _motion_indices(shared, "posX", "posY")
+            peer_moves = _motion_indices(shared, "peerX", "peerY")
+            overlap_start = max(my_moves[0], peer_moves[0])
+            overlap_end = min(my_moves[-1], peer_moves[-1])
+            mine_in = [i for i in my_moves if overlap_start <= i <= overlap_end]
+            peer_in = [i for i in peer_moves if overlap_start <= i <= overlap_end]
+            if not (overlap_start < overlap_end and mine_in and peer_in):
                 problems.append("%s: this side walked on rows %d..%d but the peer's body moved on "
-                                "rows %d..%d, and no row has both moving - the two machines did not "
+                                "rows %d..%d, with no overlapping travel - the two machines did not "
                                 "walk together, so nothing here says how the peer's body behaves "
                                 "while it is being driven"
                                 % (side.name, my_first, my_last, peer_first, peer_last))
                 continue
-            summary.append("%s walked %d..%d, peer %d..%d, %d shared row(s)"
-                           % (side.name, my_first, my_last, peer_first, peer_last, len(together)))
+            summary.append("%s walked %d..%d, peer %d..%d, overlap %d..%d (%d/%d steps)"
+                           % (side.name, my_first, my_last, peer_first, peer_last,
+                              overlap_start, overlap_end, len(mine_in), len(peer_in)))
 
         if problems:
             return False, "; ".join(problems)
@@ -1619,10 +1652,17 @@ class Checker(object):
     def check_animation(self):
         """The peer's animation must ADVANCE while its body travels.
 
-        `animFrames` is `PfeRemoteBody.AnimFrameChanges` - frames the display body was actually moved
+        `animFrames` is `PfeRemoteBody.AnimationFrameChanges` - frames the body's rig actually moved
         to. `anim=` counts poses that took, which a single frozen pose also does, so a body drawn at
         frame 0 for the whole run satisfies every position assertion and every pose counter while
         being a still image. This is the only readback that can tell the two apart.
+
+        The number is SHAPE-AWARE, and both halves are needed: a view body counts applied pose
+        deltas (it is drawn from snapshots), a simulated host body counts its own rig's frame
+        changes (it animates under its own driver and never applies a snapshot). Before that split
+        the host published the view counter, which is structurally 0 on that path - so a host row
+        read "0 frames over 473 px" for a body that was animating correctly, and this assertion
+        could only ever have judged the client.
 
         Measured over the peer's OWN travel (`_travel_window`), and only when that travel is worth
         judging: a body that stepped 15 px over half a second may legitimately have stayed on one
@@ -1658,12 +1698,82 @@ class Checker(object):
                                   ANIM_MIN_TRAVEL_UNITS * PIXELS_PER_UNIT, advance))
                 continue
             if advance < 1:
+                # Name the path the number came from. On the host this is the simulated body's own
+                # rig (a frozen body: the driver never advanced, or it has no assembler); on the
+                # client it is the applied-pose stream (a frozen POSE: the host's PoseFrame never
+                # changed, which is a capture fault rather than a draw fault).
+                path = ("the simulated body's own rig" if side is self.host
+                        else "the applied pose stream")
                 problems.append("%s: the peer's animation advanced 0 frames over %.0f px of travel "
-                                "across %d row(s): the body is a still image"
-                                % (side.name, travel * PIXELS_PER_UNIT, len(values)))
+                                "across %d row(s) on %s: the body is a still image"
+                                % (side.name, travel * PIXELS_PER_UNIT, len(values), path))
                 continue
             summary.append("%s +%d frames over %.0f px" % (side.name, advance,
                                                            travel * PIXELS_PER_UNIT))
+
+        if problems:
+            return False, "; ".join(problems)
+        return True, "; ".join(summary)
+
+    def check_camera(self):
+        """The camera must stay on its own player, at one framing, for the whole run.
+
+        The camera was the one view element nothing observed: `PfeScenarioTest` publishes the peer's
+        position, its facing, its animation and its gun, but not where the picture is pointed. That
+        gap is why play-test #13's "the client's view dropped" could only be described from the video
+        - and a pixel shift measured in a 640x360 capture cannot say whether the camera left the
+        player (a follow defect) or the view zoomed out (a mode defect).
+
+        Three readbacks, three different faults:
+          * `camera.max_dist` - how far the camera ever got from its player. A follow defect.
+          * `camera.follows_player` - whether the driver's target IS the player at all.
+          * `camera.ortho_min/max` - whether the framing changed. Only `CameraFollow`'s room-static
+            branch writes orthographic size, so a change means that branch engaged, which repositions
+            the camera too.
+        """
+        problems = []
+        summary = []
+        for side in (self.host, self.client):
+            # Read from the STATUS sidecar, not the forensics report: these are written by
+            # PfeNetCheck.BuildStatus beside `net_csv_schema`, and `r()` reads the other artifact.
+            # Floats, so `s()` (int-only) would turn every one of them into a missing key.
+            dist = _float(side.status.get("camera.max_dist"), -1.0)
+            if dist < 0.0:
+                problems.append("%s: the sidecar carries no camera readback (camera.max_dist), so "
+                                "nothing says where this machine's view was pointed" % side.name)
+                continue
+
+            # ONE claim - "the camera is on this machine's player" - and every way of being off it
+            # reported together. Three separate gates would need three controls to prove each can
+            # fail, and only one of them describes a fault that has actually happened; reporting
+            # them as one failure with a message that names the cause keeps the gate honest and the
+            # diagnosis specific.
+            faults = []
+            static = side.s("camera.static") == 1
+            where = " while the room-static branch was engaged" if static else ""
+
+            if side.s("camera.follows_player") == 0:
+                target = side.status.get("camera.target") or "something else"
+                faults.append("the driver is following %s, not the local player" % target)
+
+            lo = _float(side.status.get("camera.ortho_min"), -1.0)
+            hi = _float(side.status.get("camera.ortho_max"), -1.0)
+            if lo > 0.0 and hi > 0.0 and hi > lo * CAMERA_MAX_ZOOM_RATIO:
+                faults.append("the view zoomed from ortho %.2f to %.2f (ratio %.2f, bound %.2f)%s"
+                              % (lo, hi, hi / lo, CAMERA_MAX_ZOOM_RATIO, where))
+
+            if dist > CAMERA_MAX_DIST_UNITS:
+                frame = side.s("camera.max_dist_frame")
+                faults.append("it was %.2f units from its player at frame %s (bound %.2f)%s"
+                              % (dist, frame if frame is not None else "?",
+                                 CAMERA_MAX_DIST_UNITS, where))
+
+            if faults:
+                problems.append("%s: the camera left the body it is supposed to follow - %s"
+                                % (side.name, "; ".join(faults)))
+                continue
+
+            summary.append("%s max %.2f units, ortho %.2f-%.2f" % (side.name, dist, lo, hi))
 
         if problems:
             return False, "; ".join(problems)
@@ -2563,6 +2673,16 @@ def _fixture_status(role, build="build 12345678 v0.1", perf_mode=1, unthrottled=
         "git_dirty = 0",
         "panel_lines = 24",
         "panel_publishers = 1",
+        # The camera readback. Healthy shape: the follow lag while walking (~0.6 units at the
+        # harness's walk speed), one framing for the whole run, and the driver's target is the
+        # player. `camera.target` is prose for a human; the checker reads `follows_player`.
+        "camera.target = Player [the player]",
+        "camera.max_dist = 0.61",
+        "camera.max_dist_frame = 420",
+        "camera.ortho_min = 5.000",
+        "camera.ortho_max = 5.000",
+        "camera.static = 0",
+        "camera.follows_player = 1",
         # `row.room` is the first key of the room row; `rowtext.room` is the whole row, which is what
         # check_world and a human both read.
         "row.room = 11:7",
@@ -3188,6 +3308,22 @@ def self_test(verbose=False):
         c.status["unthrottled"] = "0"
         c.status["target_frame_rate"] = "60"
 
+    def camera_parked(h, c):
+        """The client's camera stopped following its player and sat 5.5 units away.
+
+        This is play-test #13's shape, taken from the artifact rather than invented: the room became
+        a strip along the top of the screen for 250 frames because the camera was 5.5 units BELOW the
+        body it follows, and every other counter in the run stayed healthy. Only the distance moves -
+        the framing is untouched - so this control fails `visual/camera-follows-player` without
+        touching the zoom half of the same check.
+        """
+        c.status["camera.max_dist"] = "5.53"
+        c.status["camera.max_dist_frame"] = "119"
+        c.status["camera.follows_player"] = "1"
+        c.status["camera.ortho_min"] = "5.000"
+        c.status["camera.ortho_max"] = "5.000"
+        c.status["camera.static"] = "0"
+
     def no_steady_window(h, c):
         """The recorder's window never opened, so every row describes boot."""
         c.frames_scalars["scalar.steady_state_frame"] = "-1"
@@ -3249,6 +3385,7 @@ def self_test(verbose=False):
         "control/detached-weapon": detached_weapon,
         "control/projectile-at-origin": projectile_at_origin,
         "control/bandwidth-runaway": bandwidth_runaway,
+        "control/camera-parked": camera_parked,
         "control/throttled-perf": throttled_perf,
         "control/no-steady-window": no_steady_window,
         "control/no-frame-timings": no_frame_timings,

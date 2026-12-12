@@ -63,7 +63,13 @@ using System.IO;
 using System.Text;
 using PFE.Core.Input;
 using PFE.Core.Scripting;
+using PFE.Data.Definitions;
 using PFE.Entities.Player;
+using PFE.Systems.Combat;
+// The cutscene lock's owner. `scriptLock` in the CSV says a gate is SHUT; only the system that owns
+// the runners can say whether a runner is still waiting for a key or the lock is stale.
+using PFE.Systems.Map.Scripting;
+using PFE.Systems.Weapons;
 // The PipBuck's open flag, which is the ONLY safe way to decide whether to press Tab: the key is a
 // toggle, so a press made to "make sure" is a press that opens the device instead of closing it.
 using PFE.UI.PipBuck;
@@ -345,6 +351,19 @@ namespace PFE.Core.Profiling
         /// <summary>The device, resolved from the container. Null until the HUD has been built.</summary>
         PipBuckManager _pipBuck;
 
+        /// <summary>Where the fire step aims the cursor, in screen pixels. Set once, when the step
+        /// arms, so the click is an attack rather than an interact with whatever stands next to the
+        /// player. See <see cref="NetFireAimPoint"/>.</summary>
+        Vector2 _netAimScreen;
+        bool _netAimSet;
+        bool _netFireWeaponIsAuto = true;
+        // One mouse state per frame. The skip latch is the RIGHT button (ScriptInputProbe.Poll),
+        // while the fire step owns the LEFT button; both write through QueueStateEvent, and the last
+        // event in a frame is the state the device sees. A per-frame field keeps the two halves from
+        // silently overwriting each other on a frame where both want a press.
+        bool _netAttackQueued;
+        bool _netSkipHeld;
+
         /// <summary>
         /// The key the netcheck steps knock on the door with while the player is not in control.
         ///
@@ -553,6 +572,83 @@ namespace PFE.Core.Profiling
         ByteRate _rateOut;
         ByteRate _rateIn;
 
+        // ── Camera readback ──────────────────────────────────────────────────────────────────────
+        // The camera was the one view element no artifact could see, and play-test #13 lost the whole
+        // game view on the client for 250 frames with every counter healthy: the camera sat ~5.5
+        // units BELOW its own player, so the room became a strip at the top of the screen. Recovering
+        // that from a 640x360 capture meant measuring pixel shifts, and a shift cannot distinguish
+        // "the camera left the player" from "the camera zoomed out" - which are different bugs with
+        // different owners.
+        //
+        // Kept as run-level scalars rather than CSV columns: the question is a MAXIMUM and the frame
+        // it happened on, not a series, and a series would have needed a schema bump to answer a
+        // one-line question. `_camMaxDist` is -1 until the first sample, so "never sampled" and
+        // "sampled and never moved" stay different facts.
+        float _camMaxDist = -1f;
+        int _camMaxDistFrame = -1;
+        float _camMinOrtho = -1f;
+        float _camMaxOrtho = -1f;
+        bool _camStaticSeen;
+        string _camTargetName;
+
+        // A camera is a LAG, not a snap: `CameraFollow` is `Lerp(pos, target, smoothSpeed*dt)` with
+        // smoothSpeed 5, so when the world TELEPORTS the player — the boot spawn, or a room change —
+        // the camera is legitimately several units behind for a moment while it catches up. That
+        // catch-up is not a follow defect, and counting it let the spawn frame decide the gate:
+        // measured 2026-12-11, the host spawned at x=8.4 on frame 342 and the first sampled frame
+        // (343) read 7.55 units, so `visual/camera-follows-player` went red on a run where nothing
+        // was wrong with the follow at all.
+        //
+        // So a TELEPORT — a per-frame jump no walk can produce — opens a settle window during which
+        // the distance is not recorded. A camera that is genuinely off its player never catches up,
+        // so once the window closes its distance is still large and the gate still fails: the window
+        // hides the transient, not the fault.
+        Vector3 _camLastPlayerPos;
+        bool _camHasLastPos;
+
+        /// <summary>Set once, the first time <see cref="KeepDevicesAlive"/> has to correct the
+        /// background-input behaviour — the proof that the Configure-time write did not stick.</summary>
+        bool _backgroundBehaviourReasserted;
+        /// <summary>Set once per device when <see cref="KeepDevicesAlive"/> has to re-enable a
+        /// device Unity disabled while unfocused before <c>AfterSceneLoad</c>.</summary>
+        bool _keyboardReenabled;
+        bool _mouseReenabled;
+        float _camSettleUntil;
+        const float CamSettleSeconds = 0.75f;
+        // A walk is ~1.25 units/s (measured: 495 px over 4 s); even at 10 fps that is 0.125 units a
+        // frame, so 1 unit in a single frame is a teleport and cannot be mistaken for movement.
+        const float CamTeleportUnits = 1.0f;
+        // -1 until sampled, then 1/0 for "the driver's target IS the local player". A tri-state
+        // because "the camera follows something else" and "there was no camera to ask" are
+        // different findings, and a default 0 would report the second as the first.
+        int _camFollowsPlayer = -1;
+
+        int _scriptLockHolders = -1;
+        int _scriptLockFrames = -1;
+        int _scriptActionLatched = -1;
+        int _scriptAdvanceLatched = -1;
+
+        // The same six numbers, readable by `PfeNetCheck`'s sidecar writer at teardown. -1 means
+        // "never sampled", which is what a non-netcheck run and a run with no camera both report —
+        // and what the checker reads as "this artifact cannot answer the question" rather than as a
+        // healthy zero.
+        public static float CameraMaxDistance { get; private set; } = -1f;
+        public static int CameraMaxDistanceFrame { get; private set; } = -1;
+        public static float CameraOrthoMin { get; private set; } = -1f;
+        public static float CameraOrthoMax { get; private set; } = -1f;
+        public static bool CameraStaticSeen { get; private set; }
+        public static int CameraFollowsPlayer { get; private set; } = -1;
+
+        // The cutscene lock, named. `control=0` alone says a gate is shut but not who shut it: a
+        // runner still WAITING can be advanced, a runner with no key latch cannot, and a lock with
+        // no holder at all is stale. -1 means "never sampled", so a player without these keys is
+        // visibly different from a healthy zero. Mirrored onto statics for the teardown sidecar,
+        // exactly like the camera numbers.
+        public static int ScriptLockHolders { get; private set; } = -1;
+        public static int ScriptLockFrames { get; private set; } = -1;
+        public static int ScriptActionLatched { get; private set; } = -1;
+        public static int ScriptAdvanceLatched { get; private set; } = -1;
+
         int[] _shotIndex;
         int[] _unityFrame;
 
@@ -691,6 +787,29 @@ namespace PFE.Core.Profiling
         void Configure(string[] args)
         {
             _instance = this;
+
+            // Keep injected keyboard/mouse events alive even if this windowed player launches or
+            // runs unfocused. A netcheck run launches TWO players: the host first, the client 5 s
+            // later, and the client window takes the foreground. Unity's Input System default
+            // (`ResetAndDisableNonBackgroundDevices`) then resets and DISABLES the host's devices on
+            // focus loss, and every `QueueStateEvent` the host's walk step sends is silently dropped.
+            //
+            // Measured 2026-12-11 on a `-Perf` run: the host armed its walk and held D for 34 s while
+            // `inputX` stayed 0.000 on all 19,091 rows and `control` was 1 - the key never reached the
+            // action - while the foreground client walked 495 px. The harness is the only player with
+            // no hands, so it must not depend on which window the OS happened to focus.
+            //
+            // `PfePerfScenario` has carried this guard since it was written; the netcheck harness did
+            // not, and a `-Perf` netcheck run is exactly the windowed case that needs it.
+            if (InputSystem.settings != null)
+            {
+                InputSystem.settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
+            }
+            // Re-enable Keyboard/Mouse immediately if Unity's InputManager already disabled them
+            // before AfterSceneLoad (when the player launched unfocused under the default
+            // ResetAndDisableNonBackgroundDevices). ApplySettings() never re-enables already-
+            // disabled devices, and once IgnoreFocus is set OnFocusChanged(true) returns early too.
+            KeepDevicesAlive();
 
             // Cleared BEFORE the flags are read, so a second scenario in one process (an EditMode
             // test that constructs one, or a scene reload) cannot inherit the previous run's mode and
@@ -1207,6 +1326,9 @@ namespace PFE.Core.Profiling
             _netReconcileSnaps[_frame] = rb.ReconcileSnaps;
             _netSnapJitterMs[_frame] = rb.SnapJitterMs;
 
+            SampleCamera();
+            SampleScriptGate();
+
             float nowUnscaled = UnityEngine.Time.unscaledTime;
             _netBytesOutBps[_frame] = _rateOut.Sample(rb.BytesOut, nowUnscaled);
             _netBytesInBps[_frame] = _rateIn.Sample(rb.BytesIn, nowUnscaled);
@@ -1261,6 +1383,11 @@ namespace PFE.Core.Profiling
 
         void AdvanceNetCheck(NetReadbacks rb)
         {
+            // A new frame starts with no mouse state queued. The walk/skip/release writers below all
+            // contribute to ONE MouseState; without this reset a late skip would inherit the previous
+            // frame's "attack queued" flag and silently drop its own press.
+            _netAttackQueued = false;
+
             // Seconds, never frames. See _netStartTime for why: the frame rate of a Development
             // player is unbounded, so a frame count is not a duration.
             float waited = UnityEngine.Time.unscaledTime - _netPhaseStartTime;
@@ -1599,16 +1726,29 @@ namespace PFE.Core.Profiling
                         _netPeerShots0 = rb.PeerShots;
                         _netPeerFire0 = rb.PeerFire;
                         _netPeerProjectiles0 = rb.PeerProjectiles;
+                        // Aim before pulling the trigger, once. A click with an interactable under
+                        // the cursor is an INTERACT, not a shot - see NetFireAimPoint - so the step
+                        // would otherwise measure whatever happens to be standing next to the
+                        // player this run.
+                        _netAimScreen = NetFireAimPoint();
+                        _netAimSet = true;
+                        EnsureNetFireWeapon();
+                        Debug.Log($"[Scenario] netcheck fire: aiming at ({_netAimScreen.x:0},{_netAimScreen.y:0}) " +
+                                  $"of {Screen.width}x{Screen.height}, clear of the action reach");
                         _netMouseHeld = true;
                     }
 
                     // Re-queued every tick for the same reason the walk key is: a state event is
                     // overwritten by the device's own source on the next update, so a single press
-                    // is a press the game never sees. Holding the button is what this phase means,
-                    // and Attack.started fires once whether the state is queued once or sixty times.
+                    // is a press the game never sees. Automatic weapons hold the button continuously;
+                    // semi-auto weapons (such as Littlepip's starter `r32`, rapid=16) need a brief
+                    // release so RangedWeaponController's 3-tick `t_auto` debounce clears between
+                    // rounds, ensuring multiple rounds cross the wire even under WAN loss.
                     // Attack's binding is <Mouse>/leftButton - see InjectAttack for why the previous
                     // Key.Enter press could never fire anything.
-                    InjectAttack(true);
+                    bool triggerDown = _netFireWeaponIsAuto || (waited % 0.60f) < 0.35f;
+                    if (triggerDown) InjectAttack(true);
+                    else InjectAttack(false);
 
                     // Role-split evidence, and neither side can produce the other's. The HOST owns the
                     // peer's simulated body, so it can count the rounds that body actually fired. The
@@ -1703,8 +1843,75 @@ namespace PFE.Core.Profiling
         /// pulses are on even frames while the walk keys stay in every event, so a press never
         /// interrupts a walk already in progress.</para>
         /// </summary>
+        /// <summary>
+        /// Re-assert the background-input behaviour every frame, and say so the first time it has to.
+        ///
+        /// <para><b>Why per frame, when <c>Configure</c> already sets it.</b> Measured 2026-12-11
+        /// across four runs of the SAME build: two had the host walk 495 px, and two had the host's
+        /// <c>inputX</c> read 0.000 on every one of 21,642 move rows while the client read 1.000 on
+        /// 20,369 of 20,371. A single assignment in <c>Configure</c> is therefore not reliable — it
+        /// lands before the Input System has necessarily installed the settings object the player
+        /// ends up using, and a later replacement discards it silently. The comparison is what keeps
+        /// this cheap: it writes only when the value has actually drifted.</para>
+        ///
+        /// <para><b>Why it matters.</b> A netcheck run launches the host first and the client five
+        /// seconds later; the client's window takes the foreground, and under the default
+        /// <c>ResetAndDisableNonBackgroundDevices</c> Unity disables the host's devices. Every
+        /// <c>QueueStateEvent</c> then goes to a live-but-DISABLED keyboard and is discarded without
+        /// a word — <c>Keyboard.current</c> is not null, so <c>InjectKeys</c>' own warning never
+        /// fires, and the run reports "the walk itself never happened" about a key it did send.</para>
+        /// </summary>
+        void KeepDevicesAlive()
+        {
+            if (!Application.runInBackground) Application.runInBackground = true;
+
+            InputSettings settings = InputSystem.settings;
+            if (settings != null && settings.backgroundBehavior != InputSettings.BackgroundBehavior.IgnoreFocus)
+            {
+                // Once per run, and only when it was needed: this is the evidence that the Configure-time
+                // assignment did not stick, which no other readback can show.
+                if (!_backgroundBehaviourReasserted)
+                {
+                    _backgroundBehaviourReasserted = true;
+                    Debug.LogWarning(
+                        "[Scenario] input backgroundBehaviour was '" + settings.backgroundBehavior +
+                        "' at frame " + _frame + " despite Configure setting IgnoreFocus - re-asserting. " +
+                        "Without this an unfocused peer's injected keys are silently dropped.");
+                }
+
+                settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
+            }
+
+            // Setting IgnoreFocus stops FUTURE focus losses from disabling devices, but Unity's
+            // InputManager.ApplySettings() does NOT re-enable devices that were ALREADY disabled
+            // before AfterSceneLoad (when the player launched unfocused under the default
+            // ResetAndDisableNonBackgroundDevices — InputManager.cs:1287-1294, 3018). Worse, once
+            // IgnoreFocus is set, OnFocusChanged(true) returns early (InputManager.cs:2989), so even
+            // regaining focus later never re-enables them and every QueueStateEvent is dropped at
+            // InputManager.cs:3355. Explicitly re-enable any disabled Keyboard/Mouse here.
+            EnsureDeviceEnabled(Keyboard.current, ref _keyboardReenabled, "Keyboard");
+            EnsureDeviceEnabled(Mouse.current, ref _mouseReenabled, "Mouse");
+        }
+
+        void EnsureDeviceEnabled(InputDevice device, ref bool logged, string name)
+        {
+            if (device == null || device.enabled) return;
+            if (!logged)
+            {
+                logged = true;
+                Debug.LogWarning(
+                    "[Scenario] " + name + " was disabled at frame " + _frame +
+                    " (isFocused=" + Application.isFocused + ", backgroundBehavior=" +
+                    (InputSystem.settings != null ? InputSystem.settings.backgroundBehavior.ToString() : "null") +
+                    ") - calling InputSystem.EnableDevice so queued input is not dropped.");
+            }
+            InputSystem.EnableDevice(device);
+        }
+
         void InjectNetKeyboard()
         {
+            KeepDevicesAlive();
+
             bool gateClosed = _player != null && !_player.ControlActive;
             bool pipOpen = PipOpenNow();
             bool pulse = (_frame & 1) == 0;
@@ -1719,6 +1926,12 @@ namespace PFE.Core.Profiling
             // F7 and E into every healthy run, and a key pressed for no reason is a second variable
             // in the one phase that measures movement.
             if (gateClosed && pulse) mask |= 2;
+
+            // The same closed gate gets a right-click EDGE once every other frame. `ScriptInputProbe`
+            // latches both the line-advance and the skip flag on RMB; E (in the chord above) only
+            // sets the first. A script that has run past its authored dialogue — or one that simply
+            // has more lines than the run has patience for — is released by the skip, not by E.
+            InjectScriptSkip(gateClosed && pulse);
 
             // The PipBuck is a TOGGLE. A press made "to be sure" opens it, freezes the world and
             // covers the view, so the only safe gate is the device's own open flag.
@@ -1942,6 +2155,13 @@ namespace PFE.Core.Profiling
         }
 
         static string Fmt(int value) => value < 0 ? "(absent)" : value.ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>A camera measurement, or <c>-1</c> kept verbatim as the "never sampled" sentinel
+        /// so a checker can see the difference between "0 units of drift" and "no camera at all".
+        /// Invariant culture because these are parsed by the Python checker, not by a human.</summary>
+        static string Fmt2(float value) => value.ToString("F2", CultureInfo.InvariantCulture);
+
+        static string Fmt3(float value) => value.ToString("F3", CultureInfo.InvariantCulture);
 
         /// <summary>
         /// The session's own readbacks, read out of the published panel rows.
@@ -2307,6 +2527,7 @@ namespace PFE.Core.Profiling
                 Debug.LogWarning("[Scenario] Keyboard.current is null and AddDevice failed - cannot inject input.");
                 return;
             }
+            EnsureDeviceEnabled(keyboard, ref _keyboardReenabled, "Keyboard");
             InputSystem.QueueStateEvent(keyboard, new KeyboardState(keys));
         }
 
@@ -2326,6 +2547,7 @@ namespace PFE.Core.Profiling
         /// </summary>
         void InjectAttack(bool pressed)
         {
+            _netAttackQueued = true;
             var mouse = Mouse.current;
             if (mouse == null) mouse = InputSystem.AddDevice<Mouse>();
             if (mouse == null)
@@ -2333,9 +2555,108 @@ namespace PFE.Core.Profiling
                 Debug.LogWarning("[Scenario] Mouse.current is null and AddDevice failed - cannot inject Attack.");
                 return;
             }
+            EnsureDeviceEnabled(mouse, ref _mouseReenabled, "Mouse");
             var state = new MouseState();
+            // WHERE the click lands is not decoration: `PlayerCommandExecutor.HandleAttackStart`
+            // turns a left-click into an INTERACT when the cursor is over an interactable within
+            // reach, and a click that becomes an interact is not a shot. Measured 2026-12-09: the
+            // device position was never set, so the cursor sat wherever the virtual mouse was
+            // created, a vendor happened to be within reach of it, and BOTH sides' fire steps
+            // clicked the vendor instead of firing - the host opened its trade page and the client
+            // threw HostWriteGuard on the turn-to-face.
+            if (_netAimSet) state.position = _netAimScreen;
             state.WithButton(MouseButton.Left, pressed);
+            state.WithButton(MouseButton.Right, _netSkipHeld);
             InputSystem.QueueStateEvent(mouse, state);
+        }
+
+        /// <summary>
+        /// Press or release the SAME latch the oracle's right click sets — both `keyPressed` and
+        /// `keyPressed2` (`Ctr.as:586-587`). E alone advances one dialogue line and never takes the
+        /// skip branch, so a script with enough lines (or one whose dialogue id never resolves) can
+        /// hold the cutscene lock for the whole run while the harness keeps pressing E. A right-click
+        /// edge is the one input that is guaranteed to walk past the last line in a single press.
+        ///
+        /// <para>The attack and skip halves share one MouseState per frame: if the fire step already
+        /// queued a state, the right button is carried there instead of queued again, because the
+        /// device keeps the LAST event in a frame.</para>
+        /// </summary>
+        void InjectScriptSkip(bool pressed)
+        {
+            _netSkipHeld = pressed;
+            if (_netAttackQueued) return;
+
+            var mouse = Mouse.current;
+            if (mouse == null) mouse = InputSystem.AddDevice<Mouse>();
+            if (mouse == null)
+            {
+                Debug.LogWarning("[Scenario] Mouse.current is null and AddDevice failed - cannot inject the script skip.");
+                return;
+            }
+            EnsureDeviceEnabled(mouse, ref _mouseReenabled, "Mouse");
+            var state = new MouseState();
+            if (_netAimSet) state.position = _netAimScreen;
+            state.WithButton(MouseButton.Right, pressed);
+            InputSystem.QueueStateEvent(mouse, state);
+        }
+
+        /// <summary>
+        /// Where the fire step points the cursor, in screen pixels: the top of the window.
+        ///
+        /// <para><b>Why the top, and why that is provably out of reach.</b>
+        /// <c>PlayerController.FindCursorTarget</c> rejects any hit whose closest point is further
+        /// than <c>WorldConstants.ACTION_REACH</c> from the player, and the camera follows the player,
+        /// so the top of the window is at least half the visible height away from them - several
+        /// tiles, against a reach measured in one. Nothing a player could walk up to is under it.
+        /// That is the difference between "the click means fire" and "the click means whatever
+        /// happens to be next to the player this run".</para>
+        ///
+        /// <para><b>Not the screen centre.</b> The player is at the centre, and so is everything
+        /// standing next to them, which is exactly the vendor that swallowed the click.</para>
+        /// </summary>
+        Vector2 NetFireAimPoint() => new Vector2(Screen.width * 0.5f, Screen.height - 2f);
+
+        /// <summary>
+        /// Ensure the local player holds a weapon that <see cref="HitAvoidance.CanFire"/> actually
+        /// permits at its current skill tier before <see cref="PhaseNetFire"/> pulls the trigger.
+        ///
+        /// <para><b>Why this exists.</b> Measured 2026-12-11 on a fresh build: <c>SampleScene</c>'s
+        /// Player prefab ships with <c>_startingWeaponDef = minigun</c> (<c>weaponLevel = 4</c>,
+        /// <c>ammoType = p5</c>), while a fresh Level 1 Littlepip starts at skill tier 0 with
+        /// <c>StartingLoadout</c> weapon <c>r32</c> (<c>weaponLevel = 0</c>, <c>ammoType = p32</c>
+        /// × 16). <c>RangedWeaponController.CheckAvail()</c> legitimately refuses <c>minigun</c>
+        /// (<c>gap = 4 &gt; 2</c>) on both the local player and the host's simulated peer body, so
+        /// <c>fire/peer-saw-shot</c> stayed red with 0 rounds fired despite <c>FireHeld = true</c>
+        /// arriving 306 times.</para>
+        /// </summary>
+        void EnsureNetFireWeapon()
+        {
+            _netFireWeaponIsAuto = true;
+            if (_player == null) return;
+
+            PlayerWeaponLoadout loadout = _player.GetComponent<PlayerWeaponLoadout>()
+                ?? _player.GetComponentInChildren<PlayerWeaponLoadout>();
+            if (loadout == null) return;
+
+            IWeaponStats def = loadout.Current?.State?.Def;
+            int ownerTier = loadout.WeaponStatSource != null && def != null
+                ? loadout.WeaponStatSource.OwnerWeaponSkillLevel(def.skillLevel)
+                : HitAvoidance.UnknownOwnerSkillLevel;
+
+            if (def == null || def.IsUnarmed || !HitAvoidance.CanFire(def.weaponLevel, ownerTier))
+            {
+                WeaponDefinition starter = Resources.Load<WeaponDefinition>("Weapons/r32");
+                if (starter != null)
+                {
+                    string prev = def != null ? $"{def.weaponId} (lvl {def.weaponLevel}, tier {ownerTier})" : "none";
+                    loadout.Equip(starter);
+                    def = loadout.Current?.State?.Def;
+                    Debug.Log($"[Scenario] netcheck fire: swapped {prev} -> '{starter.weaponId}' " +
+                              $"(lvl {starter.weaponLevel}) so CheckAvail permits firing");
+                }
+            }
+
+            if (def != null) _netFireWeaponIsAuto = def.IsAuto;
         }
 
         static readonly Key[] NoKeys = new Key[0];
@@ -3112,6 +3433,136 @@ namespace PFE.Core.Profiling
         /// no frame says where it stopped — which is the difference between a genuinely broken wire
         /// and a client that joined after the room request had already been answered by nothing.</para>
         /// </summary>
+        /// <summary>
+        /// Read where the camera is and how big its view is, once per netcheck frame.
+        ///
+        /// <para><b>Why this exists at all.</b> Play-test #13 lost the client's entire game view for
+        /// 250 frames — the room became a strip along the top of the screen — while every counter in
+        /// the artifact stayed healthy. Nothing published the camera, so the only evidence was the
+        /// video, and a pixel shift measured in a 640x360 capture cannot separate "the camera left the
+        /// player" from "the camera zoomed out": one is a follow defect, the other a mode defect, and
+        /// they live in different branches of <see cref="CameraFollow"/>.</para>
+        ///
+        /// <para>Two numbers separate them. The distance from the camera to the player says whether it
+        /// is still following; the orthographic range says whether the framing changed at all. Both are
+        /// maxima over the MEASURED window (phase 13 and later), not over boot: the player spawns after
+        /// the camera exists, so phases 10-12 can legitimately report 8 units while the world is being
+        /// assembled. The run of 2026-12-11 07:39 was red only because its maximum was at frame 320
+        /// (phase 11) on the host and frame 23 (phase 10) on the client — both before the first steady
+        /// row. Scoping the readback to the same phases the checker judges removes that false red
+        /// without weakening the gate on the Phase-15 drop this readback was added to catch.</para>
+        /// </summary>
+        void SampleCamera()
+        {
+            if (_camera == null || _player == null) return;
+            if (_netPhase < PhaseNetEnemies) return;
+
+            Vector3 camPos = _camera.transform.position;
+            Vector3 playerPos = _player.transform.position;
+
+            // Teleport detection, before the distance is charged to the follow. The boot spawn and a
+            // room change move the body further in one frame than any walk can, and `CameraFollow`
+            // needs ~5/s to close that gap — so the catch-up is excluded from the maximum by opening
+            // a settle window, and the camera is judged on how it follows a body it can actually
+            // track. See the field comment for the measured false red this removes.
+            bool teleported = !_camHasLastPos ||
+                              (playerPos - _camLastPlayerPos).sqrMagnitude >
+                              CamTeleportUnits * CamTeleportUnits;
+            _camLastPlayerPos = playerPos;
+            _camHasLastPos = true;
+            if (teleported)
+            {
+                _camSettleUntil = UnityEngine.Time.unscaledTime + CamSettleSeconds;
+            }
+
+            float dx = camPos.x - playerPos.x;
+            float dy = camPos.y - playerPos.y;
+            float dist = Mathf.Sqrt(dx * dx + dy * dy);
+
+            // The maximum is the run's worst STEADY distance. A camera that never catches up still
+            // reports its distance once the window closes, so the gate keeps its teeth.
+            if (UnityEngine.Time.unscaledTime >= _camSettleUntil && dist > _camMaxDist)
+            {
+                _camMaxDist = dist;
+                _camMaxDistFrame = _frame;
+            }
+
+            // Orthographic on purpose: this is a 2D game and every camera in it is ortho. On a
+            // perspective camera this property would still return a number, and it would mean
+            // nothing — so the value is only ever read beside `static=`, which says which branch of
+            // the driver produced the framing.
+            float ortho = _camera.orthographicSize;
+            if (_camMinOrtho < 0f || ortho < _camMinOrtho) _camMinOrtho = ortho;
+            if (ortho > _camMaxOrtho) _camMaxOrtho = ortho;
+
+            if (CameraFollow.StaticRoomCamera) _camStaticSeen = true;
+
+            // Which transform the driver is ACTUALLY following — the one datum a pixel shift cannot
+            // recover. Read once: a target that changes mid-run is its own event, and this name is
+            // meant to say what it was for the bulk of the run.
+            if (_camTargetName == null)
+            {
+                CameraFollow follow = _camera.GetComponent<CameraFollow>();
+                if (follow == null)
+                {
+                    _camTargetName = "(no CameraFollow on the camera)";
+                    _camFollowsPlayer = 0;
+                }
+                else if (follow.target == null)
+                {
+                    _camTargetName = "(no target)";
+                    _camFollowsPlayer = 0;
+                }
+                else
+                {
+                    _camFollowsPlayer = follow.target == _player.transform ? 1 : 0;
+                    _camTargetName = _camFollowsPlayer == 1
+                        ? follow.target.name + " [the player]"
+                        : follow.target.name + " [NOT the player]";
+                }
+            }
+
+            // Published to the status sidecar's writer. Static for the same reason `NetCsvSchema` is:
+            // the sidecar is dumped at teardown, from a component that may outlive this harness
+            // instance, so an instance field would be unreachable at the moment it is needed. Written
+            // on every sample rather than once at the end, so the value the dump sees is the last one
+            // the run actually measured and not a number remembered from an earlier phase.
+            CameraMaxDistance = _camMaxDist;
+            CameraMaxDistanceFrame = _camMaxDistFrame;
+            CameraOrthoMin = _camMinOrtho;
+            CameraOrthoMax = _camMaxOrtho;
+            CameraStaticSeen = _camStaticSeen;
+            CameraFollowsPlayer = _camFollowsPlayer;
+        }
+
+        /// <summary>
+        /// Names the owner of a closed input gate. The CSV already carries `scriptLock` per frame, but
+        /// it cannot say whether a runner is still waiting for a key, whether the harness's key ever
+        /// reached the probe, or whether the lock is stale after its runner went away. Those are three
+        /// different fixes, and the run of 2026-12-11 07:39 had all three hidden behind one `control=0`.
+        /// Called from the netcheck tick only, so a perf run pays no polling cost.
+        /// </summary>
+        void SampleScriptGate()
+        {
+            ScriptSystem scripts = ScriptSystem.Current;
+            if (scripts != null)
+            {
+                _scriptLockHolders = scripts.ControlLockHolders;
+                _scriptActionLatched = scripts.InputActionLatched ? 1 : 0;
+                _scriptAdvanceLatched = scripts.InputAdvanceLatched ? 1 : 0;
+            }
+
+            if (_player != null && !_player.ScriptControlEnabled)
+            {
+                _scriptLockFrames = _scriptLockFrames < 0 ? 1 : _scriptLockFrames + 1;
+            }
+
+            ScriptLockHolders = _scriptLockHolders;
+            ScriptLockFrames = _scriptLockFrames;
+            ScriptActionLatched = _scriptActionLatched;
+            ScriptAdvanceLatched = _scriptAdvanceLatched;
+        }
+
         void AppendNetCheckSection(List<string> lines)
         {
             lines.Add("--- netcheck ---");
@@ -3144,7 +3595,26 @@ namespace PFE.Core.Profiling
                       $"   (targetFrameRate={Application.targetFrameRate} " +
                       $"vSync={QualitySettings.vSyncCount})");
             lines.Add($"visual_debug = {(VisualDebugRequested ? 1 : 0)}");
+            // Where the fire step pointed the cursor. A shot that never happened is either "the
+            // click was refused" or "the click meant something else", and an aim point over an
+            // interactable within reach is the second one - `HandleAttackStart` interacts instead.
+            lines.Add("fire_aim = " + (_netAimSet
+                ? $"{_netAimScreen.x:0},{_netAimScreen.y:0}   (screen {Screen.width}x{Screen.height})"
+                : "(not aimed — the fire step never armed)"));
             lines.Add($"steady_state_frame = {(_netSteadyNotified ? _netEnemiesFrame : -1)}");
+            // The camera, in prose for a human. The machine-readable half of these six numbers is in
+            // the status sidecar (`camera.*`), written by PfeNetCheck from the same statics - one
+            // writer per key, so the two artifacts cannot disagree about what the camera did.
+            lines.Add($"camera                     : target={_camTargetName ?? "(never sampled — no camera or no player)"}" +
+                      $"  maxDist={Fmt2(_camMaxDist)}  ortho={Fmt3(_camMinOrtho)}..{Fmt3(_camMaxOrtho)}" +
+                      $"  static={(_camStaticSeen ? 1 : 0)}");
+            // One line, four answers. `holders=0` with `lockFrames>0` is a stale lock; `action=0`
+            // with `holders>0` is a key that never reached the probe; both are actionable from the
+            // verdict alone. Numeric keys are in the sidecar for the checker.
+            lines.Add($"script gate                : holders={_scriptLockHolders}" +
+                      $"  lockFrames={_scriptLockFrames}" +
+                      $"  actionLatched={_scriptActionLatched}" +
+                      $"  advanceLatched={_scriptAdvanceLatched}");
         }
 
         static string Frame(int frame) => frame < 0 ? "(never)" : frame.ToString(CultureInfo.InvariantCulture);
@@ -3205,7 +3675,25 @@ namespace PFE.Core.Profiling
                    // ControlActive open and only freezes the world, so "paused=1" alone cannot say
                    // whether a device is on screen or S.A.T.S. has the world.
                    $"PipOpen={(PipOpenNow() ? 1 : 0)} " +
-                   $"Sim={_player.SimulationAttached}";
+                   $"Sim={_player.SimulationAttached} " +
+                   // The device itself, and the one operand no player flag can report: a disabled
+                   // keyboard accepts QueueStateEvent and discards it, so every gate above reads
+                   // open while the key never arrives. Measured 2026-12-11: two runs of one build
+                   // failed exactly this way and the verdict could only say "the walk itself never
+                   // happened" about a key that had been sent 21,642 times.
+                   $"Keyboard={KeyboardToken()}";
+        }
+
+        /// <summary>
+        /// The injected device's state, for <see cref="GateText"/>: <c>null</c> when there is no
+        /// keyboard at all, <c>off</c> when it exists but is disabled (the focus-loss case), and
+        /// <c>on</c> when it can actually receive a queued state.
+        /// </summary>
+        static string KeyboardToken()
+        {
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard == null) return "null";
+            return keyboard.enabled ? "on" : "off";
         }
 
         static float MaxAbs(float[] values, int from, int to)
