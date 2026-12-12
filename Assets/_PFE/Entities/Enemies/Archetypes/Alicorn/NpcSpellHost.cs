@@ -4,6 +4,7 @@ using PFE.Systems.Audio;
 using PFE.Systems.Combat;
 using PFE.Systems.Magic;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.TileQuery;
 using UnityEngine;
 
@@ -200,6 +201,116 @@ namespace PFE.Entities.Enemies.Archetypes
             }
 
             SpellBlastExecutor.Execute(_unit, radius, damage, power, alertRoom: false);
+        }
+
+        // ---- the four late effects (Spell.as:299-483) ----------------------------------------------
+
+        /// <summary>
+        /// <c>1</c>: this host already answers <see cref="MagicX"/>/<c>MagicY</c> in pixels, so the
+        /// cast's range clamp needs no conversion.
+        /// </summary>
+        float ISpellHost.PixelsPerHostUnit => 1f;
+
+        /// <summary><c>loc.levitOn</c> — true unless the caster's room authors <c>levitoff</c>.</summary>
+        bool ISpellHost.LevitationAllowed
+        {
+            get
+            {
+                RoomInstance room = _unit != null ? _unit.Room : null;
+                return room == null || room.environment == null || !room.environment.levitationOff;
+            }
+        }
+
+        /// <summary><c>pers.bloodHP</c> — the player's organ. <c>cast_invulner</c> never reads it for an NPC.</summary>
+        float ISpellHost.BloodHp => 0f;
+
+        /// <summary><c>pers.bloodDamage</c> — unreachable for an NPC (<c>cast_invulner</c> is player-only).</summary>
+        void ISpellHost.DamageBlood(float amount) { }
+
+        /// <summary>
+        /// <c>cast_kdash</c> (<c>Spell.as:335-369</c>) — the same head-to-aim impulse the player path
+        /// uses, with the target already in pixels.
+        /// </summary>
+        void ISpellHost.ApplyDash(float targetX, float targetY, float damage, float power)
+        {
+            if (_unit == null) return;
+
+            Vector2 targetPx = new Vector2(targetX, targetY);
+            Vector2 feetPx = new Vector2(FeetX, FeetY);
+
+            // AS3 `dx = cx - X; dy = cy - Y + scY` (from the HEAD). Port y-up: `aim - (feet + scY)`.
+            float dx = targetPx.x - feetPx.x;
+            float dy = targetPx.y - feetPx.y - _unit.SpriteSizePixels.y;
+
+            float speed = SpellEffectMath.KdashSpeed(damage, power);
+            float distance = (float)System.Math.Sqrt(dx * dx + dy * dy);
+            int frames = SpellEffectMath.KdashFrames(speed, distance);
+
+            SpellEffectMath.ClampIncrement(ref dx, ref dy, speed);
+            _unit.ApplySpellDash(new Vector2(dx, dy), frames);
+        }
+
+        /// <summary>
+        /// <c>cast_mwall</c> (<c>Spell.as:299-308</c>) — spawn a wall below the aim with the caster's
+        /// faction. <b>Reachable in principle</b> (nothing gates <c>cast_mwall</c> on the player), so it
+        /// is implemented rather than refused.
+        /// </summary>
+        bool ISpellHost.SpawnMagicWall(float targetX, float targetY, float hp)
+        {
+            if (_unit == null) return false;
+
+            RoomInstance room = _unit.Room;
+            RoomVisualController view = RoomVisualController.FindForRoom(room);
+            if (room == null || view == null) return false;
+
+            var instance = new UnitInstance
+            {
+                entityId = PFE.Core.RuntimeEntityIdContext.AllocateRuntimeId().ToString(),
+                unitId = "mwall",
+                unitType = "mwall",
+                isDead = false,
+                maxHealth = hp,
+                currentHealth = hp,
+                hasRuntimeHealth = true,
+                controllerId = string.Empty,
+                attributes = new System.Collections.Generic.List<MapObjectAttributeData>(),
+                facingDirection = 1,
+                digger = 0,
+            };
+
+            // AS3 `cy + 60` is 60 px toward the floor; the aim here is already world pixels.
+            Vector3 world = new Vector3(targetX, targetY - SpellEffectMath.MagicWallDropPixels, 0f) /
+                            TileQueryConstants.UnitToPixel;
+
+            if (!view.SpawnUnitNow(instance, world)) return false;
+
+            if (view.TryGetSpawnedUnit(instance, out GameObject spawned) && spawned != null &&
+                spawned.TryGetComponent(out UnitController wall))
+            {
+                wall.SetRuntimeFaction(_unit.Faction);
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// <c>cast_gwall</c> (<c>Spell.as:441-466</c>) — the aim is already world pixels.
+        ///
+        /// <para><b>The creation flash is emitted; the player body is not protected.</b> The flash goes
+        /// through this unit's own <see cref="UnitController.EmitParticle"/>, the seam every brain uses.
+        /// The player's body is left out because an NPC host has no reference to the player — AS3's
+        /// <c>testTile</c> would refuse a wall inside the player, and here it will not. Named rather than
+        /// silently divergent: an Alicorn's ghost wall can still be stamped onto the player. Fixing it
+        /// needs a player handle on this host, which is a wiring change, not a math one.</para>
+        /// </summary>
+        int ISpellHost.PlaceGhostWalls(float targetX, float targetY, int seconds)
+        {
+            RoomInstance room = _unit != null ? _unit.Room : null;
+            if (room == null) return 0;
+
+            return GhostWallPlacer.Place(
+                room, new Vector2(targetX, targetY), seconds,
+                onProbe: cell => _unit?.EmitParticle(GhostWallPlacer.ParticleId, cell));
         }
 
         /// <summary>

@@ -113,6 +113,61 @@ namespace PFE.Entities.Units
         /// </summary>
         public bool indestructible;
 
+        // ── Concealment (Armor.as:36, :269-272; Pers.as:2024-2029) ────────────────────────────────
+        //
+        // The plate's stealth contribution travels with the projection for the same reason the
+        // ratings do: the consumer is `Pers.armorParameters`, which runs inside `setParameters` and
+        // has no handle on the item. Both fields are per-armour rather than per-unit, and both are
+        // neutral on a unit-pool projection — an NPC has no plate to hide behind.
+
+        /// <summary>
+        /// AS3 <c>Armor.sneak</c> — the concealment fraction. Folded as
+        /// <c>visiMult *= 1 - sneak</c> (<c>Pers.as:2025-2029</c>), so <b>0.3 means 30 % less
+        /// visible</b> and 0 is neutral. Positive values only; see
+        /// <see cref="PFE.Data.Definitions.EquipmentData.sneak"/>.
+        /// </summary>
+        public float sneak;
+
+        /// <summary>
+        /// AS3 <c>Armor.showObsInd</c> — whether wearing this plate turns the player's awareness
+        /// meter on. Set by the <b>presence</b> of <c>@sneak</c> on an <c>&lt;upd&gt;</c> element
+        /// (<c>Armor.as:269-272</c>), never by its value, and never cleared once set — so it is a
+        /// property of the armour, not of the level being worn.
+        /// </summary>
+        public bool showObsInd;
+
+        // ── The active ability (Armor.as:56-68, :162-164, :274-289) ──────────────────────────────
+        //
+        // AS3 keeps the ability id and its four mana numbers on the Armor instance, and
+        // `UnitPlayer.armorAbil()` (:3873-3896) toggles the effect by spending them. They travel in
+        // the projection for the same reason the ratings do: the caller that owns the projection
+        // (UnitStats) is the one that has to tick the pool, and it has no handle on the definition.
+        //
+        // A unit-pool projection leaves all five at their neutral values, which is correct — an NPC
+        // has no plate to spend, and AS3's `currentArmor` is player-only.
+
+        /// <summary>AS3 <c>Armor.abil</c> — the effect id the ability applies. Null/empty = no ability.</summary>
+        public string ability;
+
+        /// <summary>AS3 <c>Armor.maxmana</c>. 0 = no pool, and therefore no ability.</summary>
+        public float manaCapacity;
+
+        /// <summary>AS3 <c>Armor.dmana_act</c> — mana to switch the ability ON.</summary>
+        public float activateCost;
+
+        /// <summary>AS3 <c>Armor.dmana_use</c> — mana drained per tick while ON.</summary>
+        public float upkeepCost;
+
+        /// <summary>AS3 <c>Armor.dmana_res</c> — mana restored per tick while OFF.</summary>
+        public float restoreRate;
+
+        /// <summary>
+        /// Whether this armour has a usable ability at all — AS3's
+        /// <c>currentArmor != null &amp;&amp; currentArmor.abil != null</c> plus the pool gate
+        /// <c>maxmana &gt; 0</c> (<c>UnitPlayer.as:1424</c>).
+        /// </summary>
+        public bool HasAbility => !string.IsNullOrEmpty(ability) && manaCapacity > 0f;
+
         /// <summary>No armour. Also the value that clears a projection.</summary>
         public static readonly ArmourState None = default;
 
@@ -188,7 +243,14 @@ namespace PFE.Entities.Units
             float reliability,
             ResistTable resists = default,
             bool indestructible = false,
-            bool bodyArmour = false)
+            bool bodyArmour = false,
+            string ability = null,
+            float manaCapacity = 0f,
+            float activateCost = 0f,
+            float upkeepCost = 0f,
+            float restoreRate = 0f,
+            float sneak = 0f,
+            bool showObsInd = false)
         {
             // Armor.as:180-183 — the array is zeroed and then, for tip == 1 only, pink is set to -0.5.
             // AS3 has no @pink attribute, so this assignment is unconditional, not a default.
@@ -205,6 +267,13 @@ namespace PFE.Entities.Units
                 resists = resists,
                 indestructible = indestructible,
                 model = ArmourModel.EquippedItem,
+                ability = ability,
+                manaCapacity = Mathf.Max(0f, manaCapacity),
+                activateCost = Mathf.Max(0f, activateCost),
+                upkeepCost = Mathf.Max(0f, upkeepCost),
+                restoreRate = Mathf.Max(0f, restoreRate),
+                sneak = Mathf.Max(0f, sneak),
+                showObsInd = showObsInd,
             };
         }
 

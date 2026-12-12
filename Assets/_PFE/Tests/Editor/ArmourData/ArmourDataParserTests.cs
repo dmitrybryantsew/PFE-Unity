@@ -248,15 +248,110 @@ namespace PFE.Tests.Editor.ArmourData
         {
             // Armor.as:262-266 reads @sneak straight; :250-253 reads @radx as its COMPLEMENT into radVul.
             // Reading radx into radVul unmodified would invert the sign of every armour that sets one.
+            //
+            // @sneak is POSITIVE in the shipped data (0.1…0.4) — `Pers.armorParameters` folds it as
+            // `visiMult *= 1 - sneak`, so 0.3 is a 30 % visibility REDUCTION. This fixture used to say
+            // '-0.2', which read as "negative is better" and is the opposite of the data.
             ArmourDefinitionData data = ParseFirst(
-                "<armor id='x'><upd armor='1' sneak='-0.2' radx='0.3'/></armor>");
+                "<armor id='x'><upd armor='1' sneak='0.2' radx='0.3'/></armor>");
 
-            Assert.AreEqual(-0.2f, data.levels[0].sneak, 1e-4f);
+            Assert.AreEqual(0.2f, data.levels[0].sneak, 1e-4f);
             Assert.AreEqual(0.7f, data.levels[0].radVul, 1e-4f, "radVul = 1 - radx = 1 - 0.3.");
 
             CollectionAssert.IsEmpty(
                 data.warnings.FindAll(w => w.Contains("@sneak=") || w.Contains("@radx=")),
                 "@sneak/@radx are read now, not dropped.");
+        }
+
+        [Test]
+        public void SneakPresenceIsCarriedSeparatelyFromItsValue()
+        {
+            // Armor.as:269-272 — `if(param1.@sneak.length()) { this.sneak = param1.@sneak;
+            // this.showObsInd = true; }`. The flag is set by the attribute being PRESENT, so a
+            // `sneak='0'` row differs from a row with no `@sneak` at all: the first turns the awareness
+            // meter on and contributes nothing, the second leaves the meter off. No shipped row declares
+            // `sneak='0'`, which is exactly why deriving the flag from the value would look correct
+            // forever and be wrong the first time someone authored one.
+            ArmourDefinitionData declared = ParseFirst("<armor id='x'><upd armor='1' sneak='0'/></armor>");
+            Assert.IsTrue(declared.levels[0].sneakDeclared, "Presence, not value.");
+            Assert.AreEqual(0f, declared.levels[0].sneak, 1e-4f);
+
+            ArmourDefinitionData absent = ParseFirst("<armor id='x'><upd armor='1'/></armor>");
+            Assert.IsFalse(absent.levels[0].sneakDeclared);
+        }
+
+        [Test]
+        public void ReadsTheAbilityIdAndItsManaPool()
+        {
+            // Armor.as:162-164 reads @abil off the <armor> root; :274-289 reads the pool and its three
+            // rates off <upd>. Exactly one shipped row sets all five (`astealth` → 1000/100/1/1), and
+            // `UnitPlayer.armorAbil()` (:3873-3896) is the only consumer — so a silent drop here is a
+            // plate whose N key does nothing with no error anywhere.
+            ArmourDefinitionData data = ParseFirst(
+                "<armor id='astealth' abil='stealth_armor'>" +
+                "<upd armor='12' mana='1000' act='100' used='1' res='1'/>" +
+                "</armor>");
+
+            Assert.AreEqual("stealth_armor", data.ability);
+            Assert.AreEqual(1000f, data.levels[0].manaCapacity, 1e-4f, "@mana is the CAPACITY (Armor.maxmana).");
+            Assert.AreEqual(100f, data.levels[0].activateCost, 1e-4f);
+            Assert.AreEqual(1f, data.levels[0].upkeepCost, 1e-4f);
+            Assert.AreEqual(1f, data.levels[0].restoreRate, 1e-4f);
+
+            CollectionAssert.IsEmpty(
+                data.warnings.FindAll(w => w.Contains("@abil=") || w.Contains("@mana=") ||
+                                           w.Contains("@act=") || w.Contains("@used=") ||
+                                           w.Contains("@res=")),
+                "@abil and the four pool attributes are read now, not dropped.");
+        }
+
+        [Test]
+        public void TheAbilityIdAndPoolAreWrittenThroughToTheDefinition()
+        {
+            // `ApplyTo` is the only writer of `ItemDefinition.armorAbility`, and it is the one field on
+            // the per-item half that is a string — a copy-paste of the float block beside it would skip
+            // it silently, and the failure mode is a plate whose N key does nothing with no error
+            // anywhere.
+            //
+            // Asserted by reading the SERIALISED ASSET TEXT, not by loading the asset: both
+            // `Resources.Load` and `ScriptableObject.CreateInstance` are ECalls and throw
+            // `SecurityException` offline, so a test built on either is a red that says nothing about
+            // the code. The text is the stronger check anyway — it covers `ApplyTo` AND the YAML
+            // round-trip, which is the half a "does the field exist" assertion misses.
+            string path = FindResourceAsset(Path.Combine("Armor", "astealth.asset"));
+            if (path == null)
+            {
+                Assert.Ignore("Assets/_PFE/Data/Resources/Armor/astealth.asset is not next to this project.");
+            }
+
+            string text = File.ReadAllText(path);
+            Assert.That(text, Does.Contain("armorAbility: stealth_armor"),
+                "astealth's abil='stealth_armor' must reach the asset — see Armor.as:162-164.");
+            Assert.That(text, Does.Contain("manaCapacity: 1000"),
+                "@mana is the pool CAPACITY (Armor.maxmana), written per <upd> level.");
+            Assert.That(text, Does.Contain("activateCost: 100"));
+            Assert.That(text, Does.Contain("upkeepCost: 1"));
+            Assert.That(text, Does.Contain("restoreRate: 1"));
+            Assert.That(text, Does.Contain("sneak: 0.3"),
+                "Level 0's @sneak — the value `Pers.armorParameters` folds as `visiMult *= 1 - sneak`.");
+        }
+
+        /// <summary>
+        /// Locate a file under <c>Assets/_PFE/Data/Resources</c> by searching the project roots. Returns
+        /// <c>null</c> when it is not there, so the caller can skip rather than fail — the asset is
+        /// tracked, but a test that hard-fails on a missing working copy would be red for the wrong
+        /// reason on a bare checkout.
+        /// </summary>
+        private static string FindResourceAsset(string relative)
+        {
+            foreach (string root in CandidateProjectRoots())
+            {
+                string candidate = Path.Combine(root, "Assets", "_PFE", "Data", "Resources", relative);
+                if (File.Exists(candidate))
+                    return Path.GetFullPath(candidate);
+            }
+
+            return null;
         }
 
         [Test]
@@ -296,10 +391,17 @@ namespace PFE.Tests.Editor.ArmourData
             // as READS by ReadsThePerItemMultipliersOffTheRootElement / ReadsSneakAndInvertsRadxIntoRadVul
             // above; leaving them here would have made this test demand a warning for a value the port
             // now uses.
+            //
+            // @abil and the four pool attributes (@mana/@act/@used/@res) left the list the same way on
+            // 2026-12-12, when the armour's ACTIVE ABILITY was ported: `Armor.abil` is the effect id
+            // `astealth` applies (Armor.as:162-164) and the four numbers are the pool it spends
+            // (Armor.as:274-289). They are asserted as reads by
+            // ReadsTheAbilityIdAndItsManaPool below — and note they must NOT appear in the block here
+            // any more, because a value the parser consumes cannot also be a documented drop.
             const string block =
                 "<armor id='x' clo='1' tre='3' h2o='0.25' " +
-                "comp='metal_comp' kolcomp='4' abil='stealth_armor' fly='1' lvl='1'>" +
-                "<upd armor='1' kol='10' mana='1000' act='100' used='1' res='1'/>" +
+                "comp='metal_comp' kolcomp='4' fly='1' lvl='1'>" +
+                "<upd armor='1' kol='10'/>" +
                 "</armor>";
 
             ArmourDefinitionData data = ParseFirst(block);
@@ -307,7 +409,7 @@ namespace PFE.Tests.Editor.ArmourData
             foreach (string attribute in new[]
                      {
                          "clo", "tre", "h2o", "comp", "kolcomp",
-                         "abil", "fly", "kol", "mana", "act", "used", "res",
+                         "fly", "kol",
                      })
                 Assert.IsNotNull(WarningsFor(data, $"@{attribute}='"),
                     $"@{attribute} is a known omission and must say so — otherwise it looks like a bug.");

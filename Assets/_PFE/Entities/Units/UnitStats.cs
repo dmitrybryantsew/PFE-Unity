@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using R3;
 using UnityEngine;
 using PFE.Data.Definitions;
+using PFE.Sim.Combat;
 using PFE.Systems.Combat;
 using PFE.Systems.Effects;
 
@@ -476,6 +477,112 @@ private float _overkill;
         // contributor. Routing it through the one write point means equip, unequip and a plate-for-plate
         // swap all recompute, so a resistance is replaced rather than multiplied in again.
         RecalculateVulnerabilities();
+
+        // AS3 `changeArmor()` also drops the ability and empties its pool —
+        // `currentArmor.abilActive = false; currentArmor.mana = 0;` (`UnitPlayer.as:3811-3812`).
+        // Deliberately here and not in `RecalculateVulnerabilities`: a *repair* re-projects the
+        // armour's condition without going through this method, and the oracle does not refill the
+        // pool on repair either.
+        ArmourAbilityActive = false;
+        ArmourMana = 0f;
+
+        // The `Pers.setParameters()` half of `changeArmor()`. AS3 runs it at `UnitPlayer.as:3805-3817`
+        // — `currentArmor = a; ...; pers.setParameters()` — and it is what re-folds the plate's
+        // *non-combat* contributions (sneak into `visiMult`, dexter, crit, showObsInd). Without this
+        // hook nothing recomputes on equip: the inventory-dirty handlers only fire on a bag mutation,
+        // so a plate swapped from the Pip-Buck would keep the previous suit's concealment until the
+        // next level-up.
+        //
+        // Deliberately after the pool reset above, so a listener that reads `ArmourAbilityActive`
+        // during its recompute sees the cleared value rather than the outgoing suit's.
+        ArmourChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Raised by <see cref="SetArmour"/> after the projection and the ability pool are both written —
+    /// the port's "run <c>Pers.setParameters()</c>" half of AS3's <c>changeArmor()</c>
+    /// (<c>UnitPlayer.as:3805-3817</c>).
+    ///
+    /// <para><b>Why an event and not a direct call.</b> The listener is
+    /// <c>CharacterStats.RecalculateStats</c>, and <c>CharacterStats</c> holds this object — the
+    /// dependency runs the other way, so <see cref="UnitStats"/> cannot name it. Same constraint and
+    /// same shape as <see cref="EffectResetSink"/>; installed at the one place the two halves are
+    /// joined, <c>CharacterStats.BindUnitStats</c>.</para>
+    ///
+    /// <para>Null is the honest state for an NPC pool projection, which has no character block to
+    /// recompute.</para>
+    /// </summary>
+    public Action ArmourChanged { get; set; }
+
+    // ── The armour's active ability (AS3 Armor.mana / .abilActive) ───────────────────────────────
+    //
+    // The pool and the flag live here rather than in ArmourState because they are runtime state: the
+    // projection is the item's static stats, and two units wearing the same plate must not share a
+    // pool. `ArmourAbilityMath` owns every comparison; this is only storage plus the projection read.
+
+    /// <summary>
+    /// AS3 <c>Armor.mana</c> — the armour's own pool, not the character's mana. Reset to <b>0</b> by
+    /// every equip (<c>UnitPlayer.as:3812</c>), so a freshly worn suit cannot be switched on until it
+    /// has charged.
+    /// </summary>
+    public float ArmourMana { get; private set; }
+
+    /// <summary>AS3 <c>Armor.abilActive</c> — whether the armour's effect is currently applied.</summary>
+    public bool ArmourAbilityActive { get; private set; }
+
+    /// <summary>
+    /// The equipped armour's ability id, or <c>null</c>. Read by the player ticker to add and remove
+    /// the effect; empty for 34 of the 35 shipped rows.
+    /// </summary>
+    public string ArmourAbilityId => _armour.IsEquipped ? _armour.ability : null;
+
+    /// <summary>
+    /// Toggle the equipped armour's ability — AS3 <c>UnitPlayer.armorAbil()</c>
+    /// (<c>UnitPlayer.as:3873-3896</c>), reached from the <c>keyArmor</c> press (<c>:2450-2454</c>).
+    /// </summary>
+    /// <returns>
+    /// <c>true</c> when the effect should now be ON, <c>false</c> when it should be OFF, and
+    /// <c>null</c> when nothing happened (no ability, or the pool cannot pay the activation cost).
+    /// </returns>
+    public bool? ToggleArmourAbility()
+    {
+        var state = new ArmourAbilityState { Mana = ArmourMana, Active = ArmourAbilityActive };
+        state = ArmourAbilityMath.Toggle(_armour, state, out bool? applied);
+
+        ArmourMana = state.Mana;
+        ArmourAbilityActive = state.Active;
+        return applied;
+    }
+
+    /// <summary>
+    /// One tick of the armour's pool — AS3's block at <c>UnitPlayer.as:1424-1445</c>.
+    /// </summary>
+    /// <returns>
+    /// <c>true</c> on the tick the ability must be removed because the pool ran dry. The caller owns
+    /// the effect set, which is why this reports instead of unsetting.
+    /// </returns>
+    public bool TickArmourAbility()
+    {
+        if (!_armour.HasAbility)
+        {
+            return false;
+        }
+
+        var state = new ArmourAbilityState { Mana = ArmourMana, Active = ArmourAbilityActive };
+        state = ArmourAbilityMath.Tick(_armour, state, out bool ended);
+
+        ArmourMana = state.Mana;
+        ArmourAbilityActive = state.Active;
+        return ended;
+    }
+
+    /// <summary>
+    /// Force the ability off — the effect was removed by something other than the pool (a manual
+    /// removal, or the player unequipped mid-effect). Keeps the flag from lying about a live effect.
+    /// </summary>
+    public void ClearArmourAbility()
+    {
+        ArmourAbilityActive = false;
     }
 
     /// <summary>
@@ -710,6 +817,66 @@ private float _overkill;
     /// <c>PFE.Systems.Particles.EffectVisualRules</c> for the ids, gates and offsets.</para>
     /// </summary>
     public IEffectVisualSink EffectVisualSink { get; set; }
+
+    // ── inhibitor's slow ──────────────────────────────────────────────────────
+
+    /// <summary>
+    /// AS3 <c>Unit.slow</c> (<c>Unit.as:258</c>) — the remaining slow frames, in <b>30 Hz</b> units.
+    ///
+    /// <para><b>It lives on the stats and not on the controller</b> because that is where the writer
+    /// is: <c>inhibitor</c>'s payload reaches its victims through
+    /// <see cref="EffectAuraSink"/>, which is a stats-level hook, and a victim is reached through
+    /// <c>UnitViewRegistry</c> as a controller whose stats are the only shared surface. The reader is
+    /// the movement path (<c>TilePhysicsController</c>'s force pass and <c>UnitController.Move</c>),
+    /// which reaches it through <c>UnitController.IsSlowed</c>.</para>
+    ///
+    /// <para><b>Not replicated.</b> It is derived state: the aura that sets it is host-authoritative
+    /// (the caster's effect ticks on the host) and a client recomputes it from the same pulse, exactly
+    /// as it recomputes a burn from the effect set. Putting it on the wire would be a second source of
+    /// truth for a value with a one-second lifetime.</para>
+    /// </summary>
+    public int SlowFrames;
+
+    /// <summary>True while this unit's movement is damped — AS3 <c>if(this.slow &gt; 0)</c>.</summary>
+    public bool IsSlowed => SlowFrames > 0;
+
+    /// <summary>
+    /// <c>_loc1_.slow = 40</c> (<c>Effect.as:463</c>) — a <b>plain assignment</b>, so a pulse can shorten
+    /// a longer slow. See <see cref="PFE.Systems.Effects.InhibitorAuraMath.SlowFrames"/>.
+    /// </summary>
+    public void ApplySlow(int frames)
+    {
+        SlowFrames = frames;
+    }
+
+    /// <summary>
+    /// One frame of the slow countdown — <c>if(this.slow &gt; 0) --this.slow;</c>
+    /// (<c>Unit.as:3210-3212</c>). Called from <c>UnitController.RunPreMoveLifecyclePasses</c>, which is
+    /// the one body both movement drivers share.
+    /// </summary>
+    public void TickSlow()
+    {
+        SlowFrames = PFE.Systems.Effects.InhibitorAuraMath.Decay(SlowFrames);
+    }
+
+    /// <summary>
+    /// The payload extension for an effect that must act on <b>other</b> units — today only
+    /// <c>inhibitor</c>, whose payload walks the room and slows every nearby enemy
+    /// (<c>Effect.as:458-467</c>).
+    ///
+    /// <para><b>Why a sink and not code in <see cref="PFE.Systems.Effects.EffectPayloads"/>.</b> That
+    /// dispatcher holds a <c>UnitStats</c> and nothing else — no room, no unit list, no way to reach a
+    /// victim's stats. Same shape as <see cref="EffectDamageSink"/>: the reference runs from the owner
+    /// (which has the room) to the stats, never back, and the dispatcher calls it or records the gap.</para>
+    ///
+    /// <para><b>Null is the honest state for a bare stats object</b> in an offline fixture, or for a
+    /// unit whose controller never wired it. The dispatcher then records the id as unmapped rather than
+    /// pretending the aura ran.</para>
+    /// </summary>
+    public Action<ActiveEffect> EffectAuraSink { get; set; }
+
+    /// <summary>Whether <see cref="EffectAuraSink"/> is installed — see <see cref="HasEffectResetSink"/>.</summary>
+    public bool HasEffectAuraSink => EffectAuraSink != null;
 
     /// <summary>
     /// Advance every live effect by one simulation tick — the effect half of AS3 <c>Unit.step</c>.

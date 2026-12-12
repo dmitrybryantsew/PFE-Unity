@@ -4,6 +4,7 @@ using PFE.Character.Animation;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
+using PFE.Sim.Units;
 using PFE.Systems.Magic;
 using R3;
 using UnityEngine;
@@ -73,6 +74,40 @@ namespace PFE.Entities.Player
         /// decision.
         /// </summary>
         bool _shieldVisible;
+
+        /// <summary>
+        /// The last wing visibility this view pushed — the same rise/fall memo as
+        /// <see cref="_shieldVisible"/>, for the same reason (the context is a struct copied into the
+        /// assembler, so reading it back reports the assembler's state rather than this view's last
+        /// decision).
+        /// </summary>
+        bool _wingsVisible;
+
+        /// <summary>
+        /// Whether the Alicorn Armor's art set is forced on — <c>World.w.alicorn</c>'s visual half
+        /// (<c>Obj.as:81</c>). Kept here rather than read from a provider because
+        /// <see cref="ApplyArmour"/> is the only method that decides which armour set is drawn, and it
+        /// must be re-runnable from <see cref="SetAlicornArmour"/> at the moment the armour is granted.
+        /// </summary>
+        bool _alicornArmour;
+
+        /// <summary>
+        /// The opacity this view last pushed, so the stealth edge is a comparison rather than a
+        /// per-frame context rebuild. 1 = opaque, <see cref="StealthAlpha"/> = cloaked.
+        /// </summary>
+        float _stealthAlpha = 1f;
+
+        /// <summary>
+        /// The <c>f_shad</c> state this view last pushed, so the shadow edge is a comparison rather
+        /// than a per-frame context rebuild. See <see cref="UpdateShadowForm"/>.
+        /// </summary>
+        bool _shadowForm;
+
+        /// <summary>
+        /// AS3's cloaked body opacity — <c>vis.alpha = 0.5</c> (<c>UnitPlayer.as:4133</c>), a literal
+        /// in the oracle and therefore a literal here.
+        /// </summary>
+        const float StealthAlpha = 0.5f;
 
         /// <summary>
         /// Levitation source for the horn aura. Resolved lazily and allowed to be null: a player rig
@@ -176,6 +211,125 @@ namespace PFE.Entities.Player
             }
 
             UpdateHornAura();
+            UpdateWings();
+            UpdateStealthAlpha();
+            UpdateShadowForm();
+        }
+
+        /// <summary>
+        /// The cloak's opacity — AS3 <c>UnitPlayer.as:4127-4138</c>:
+        /// <c>if(f_stealth) { filters.push(stealthFilter); vis.alpha = 0.5; } else vis.alpha = 1;</c>,
+        /// with <c>f_stealth = stealthMult &lt; 1</c> (<c>:1070</c>).
+        ///
+        /// <para><b>This is what <c>potion_shadow</c> and the <c>stealth</c> field effect look
+        /// like.</b> Before this, the port had <see cref="SetTransparent"/> — an all-or-nothing flag
+        /// with no callers — so a cloaked player was either fully drawn or fully gone, and the shadow
+        /// potion drew nothing at all. AS3 dims to half and keeps the player visible to
+        /// <i>themselves</i>, which is the only way stealth is playable.</para>
+        ///
+        /// <para><b>The blur is not reproduced.</b> The oracle also pushes
+        /// <c>BlurFilter(3,3)</c> (<c>:4129</c>, constructed at <c>:374</c>). The port draws the
+        /// character as one mesh with one vertex-coloured material, so a blur is a shader change
+        /// rather than a filter assignment — a different piece of work from this one, and inventing a
+        /// half-blur would be worse than the honest dim. Recorded here rather than silently
+        /// dropped.</para>
+        /// </summary>
+        void UpdateStealthAlpha()
+        {
+            var stats = _player != null ? _player.CharacterStats : null;
+            if (stats == null)
+            {
+                return;
+            }
+
+            // `stealthMult < 1` is the oracle's own test — a STRICT comparison, so the default 1 is
+            // fully opaque and only a real concealment value dims. potion_shadow writes 0.01.
+            float wanted = stats.stealthMult < 1f ? StealthAlpha : 1f;
+            if (Mathf.Approximately(wanted, _stealthAlpha))
+            {
+                return;
+            }
+
+            _stealthAlpha = wanted;
+            _context.alpha = wanted;
+            PushContext();
+        }
+
+        /// <summary>
+        /// Push AS3's <c>f_shad</c> — the <c>potion_shadow</c> silhouette (<c>Effect.as:260</c>/
+        /// <c>:360</c>, consumed at <c>UnitPlayer.as:4119-4122</c>).
+        ///
+        /// <para><b>Derived from the live effect set, not stored.</b> The oracle keeps a mutable
+        /// <c>f_shad</c> and must clear it in <c>visDeEff</c>; a missed clear leaves the player
+        /// permanently silhouetted. <c>ActiveEffectSet</c> already knows what is live, so the flag is
+        /// read back each time the set could have changed rather than remembered.</para>
+        ///
+        /// <para><b>Why the id walk instead of a list.</b> <see cref="ShadowFormRules.IsShadowForm"/>
+        /// takes ids, and the port's effects carry an <c>Id</c>; looping the live list with
+        /// <see cref="ShadowFormRules.IsShadowFormId"/> keeps this per-frame check allocation-free.
+        /// Only the two edges push, because pushing every frame rebuilds the sprite composition.</para>
+        /// </summary>
+        void UpdateShadowForm()
+        {
+            var stats = _player != null ? _player.Stats : null;
+            if (stats == null)
+            {
+                return;
+            }
+
+            var effects = stats.Effects.Effects;
+            bool wants = false;
+            for (int i = 0; i < effects.Count; i++)
+            {
+                if (ShadowFormRules.IsShadowFormId(effects[i].Id))
+                {
+                    wants = true;
+                    break;
+                }
+            }
+
+            if (wants == _shadowForm)
+            {
+                return;
+            }
+
+            _shadowForm = wants;
+            _context.shadowForm = wants;
+            PushContext();
+        }
+
+        /// <summary>
+        /// Show or hide the wing parts off <c>pers.ableFly</c> — AS3 <c>UnitPlayer.as:4853-4915</c>.
+        ///
+        /// <para><b>The oracle's gate is <c>ableFly</c>, not <c>isFly</c>.</b> A player who drinks
+        /// <c>potion_fly</c> grows wings for the whole 120 seconds and only the <i>flap</i> follows
+        /// the flight toggle: <c>:4882-4892</c> plays the wing clip when <c>isFly &amp;&amp; !stay</c>
+        /// and parks it on frame 1 otherwise. The port draws a static wing part — the flap needs a
+        /// two-frame clip the character atlas does not carry — so this method drives the visibility
+        /// half only, which is the half that makes the potion visible at all.</para>
+        ///
+        /// <para><b>Polled, like the shield and the horn.</b> <c>ableFly</c> is a plain field on
+        /// <c>CharacterStats</c> whose only writers are the effect replay and
+        /// <c>Pers.defaultParams</c>, so there is no single write to subscribe to. Only the two edges
+        /// are pushed, because pushing every frame would rebuild the sprite composition 60 times a
+        /// second.</para>
+        /// </summary>
+        void UpdateWings()
+        {
+            var stats = _player != null ? _player.CharacterStats : null;
+            if (stats == null)
+            {
+                return;
+            }
+
+            bool wants = stats.ableFly > 0;
+            if (wants == _wingsVisible)
+            {
+                return;
+            }
+
+            _wingsVisible = wants;
+            SetWingsVisible(wants);
         }
 
         /// <summary>
@@ -260,12 +414,40 @@ namespace PFE.Entities.Player
             string id = _stats != null ? _stats.ArmourId.CurrentValue : string.Empty;
             IArmourItem item = _stats != null ? _stats.ArmourItem : null;
 
+            // AS3 picks the sprite's armour id by precedence, not from the worn slot alone
+            // (Obj.as:75-90): pip preview, then the armour bench, then `World.w.alicorn` → "ali",
+            // and only then the equipped id. The alicorn branch is the one that matters here because
+            // `alicornOn` deliberately empties the slot (`changeArmor("")`), so without this override
+            // the endgame armour — the whole point of the last sequence — renders as no armour at all.
+            if (_alicornArmour)
+            {
+                id = PFE.Sim.RPG.AlicornArmorRules.ArmorVisualId;
+            }
+
             SetArmor(id);
 
             // A broken plate arrives here as empty id + null item, because UnitStats.ApplyDamage
             // unequips on break — which is how the sprite comes off, the job AS3 gives
             // changeArmor("off") inside Armor.damage() (Armor.as:331-334).
             SetHideMane(item != null && item.HideMane);
+        }
+
+        /// <summary>
+        /// Draw the Alicorn Armor's art on or off, independently of the worn slot —
+        /// <c>Obj.as:81</c>'s <c>if(World.w.alicorn) aid = "ali"</c>.
+        ///
+        /// <para><b>Why a flag here rather than a provider read.</b> The visual must re-render at the
+        /// exact moment the armour is granted, and <see cref="ApplyArmour"/> only runs when
+        /// <c>UnitStats.ArmourId</c> changes. The alicorn sequence changes that id too (it empties it),
+        /// but it also has to work on a save load, where the slot was <i>already</i> empty and no
+        /// notification fires. An explicit setter covers both, and keeps the precedence rule in the one
+        /// method that already owns "which armour set is drawn".</para>
+        /// </summary>
+        public void SetAlicornArmour(bool on)
+        {
+            if (_alicornArmour == on) return;
+            _alicornArmour = on;
+            ApplyArmour();
         }
 
         /// <summary>
