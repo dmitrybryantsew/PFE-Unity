@@ -143,6 +143,7 @@ namespace PFE.Net
                 HasCheckpoint = hasCheckpoint,
                 CheckpointCode = checkpointCode,
                 Difficulty = GlobalDifficulty.Value,
+                RuleFlags = RunRules.Value,
                 LandStage = landStage,
                 LandVisited = landVisited,
                 LandMbaseVisited = landMbaseVisited,
@@ -212,7 +213,100 @@ namespace PFE.Net
             }
 
             _host = contract;
+
+            // BEFORE the comparison, not after. Four of the six rules change what this process builds
+            // and how it progresses, so a client that compared first would report a mismatch caused
+            // entirely by its own menu and then refuse every snapshot — a dead session whose only
+            // clue is a verdict string.
+            AdoptHostRules(contract);
+
             Refresh();
+        }
+
+        /// <summary>
+        /// Take the host's new-game rule set, so both machines play the same run.
+        ///
+        /// <para><b>Idempotent by value, not by a latch.</b> The host re-broadcasts its contract on
+        /// land changes, and <c>RunRules.Seed</c> fires <c>Changed</c> unconditionally, so adopting an
+        /// unchanged set would rebuild every listener's curve for nothing. Comparing the value keeps a
+        /// genuine mid-session change adoptable.</para>
+        ///
+        /// <para><b>What the client does with it.</b> <c>RunRules.Changed</c> already reaches
+        /// <c>PlayerController</c>, which rebuilds the level curve, the bag's limits and the
+        /// authoritative hardcore flag — so adoption needs no second code path.</para>
+        ///
+        /// <para><b>Slow learner is not here on purpose.</b> It belongs to the character
+        /// (<c>RPGSaveData.slowLearner</c>): a client brings its own sheet, and the host has no
+        /// business retuning it.</para>
+        /// </summary>
+        private void AdoptHostRules(PfeWorldContract contract)
+        {
+            int local = RunRules.Value;
+            if (local == contract.RuleFlags) return;
+
+            RunRules.SeedFromSave(contract.RuleFlags);
+
+            Debug.Log("[PfeNet] Run rules adopted from host: "
+                      + (PFE.UI.MainMenu.NewGameRuleFlags)local + " -> "
+                      + (PFE.UI.MainMenu.NewGameRuleFlags)contract.RuleFlags + ".");
+
+            // The one rule that changes the WORLD rather than a number. A client that booted into a
+            // different start land than the host built different rooms, and the verdict will say so
+            // until it moves. Naming it here means the next reader does not have to rediscover that
+            // `SkipTraining` is the only rule with a map consequence.
+            if (((local ^ contract.RuleFlags) & (int)PFE.UI.MainMenu.NewGameRuleFlags.SkipTraining) != 0)
+            {
+                RepairStartLand(contract);
+            }
+        }
+
+        /// <summary>
+        /// Move this client onto the host's start land, because <c>SkipTraining</c> disagreed.
+        ///
+        /// <para><b>Why the client has to move at all.</b> <c>CampaignManager.Initialize</c> picks the
+        /// start land from the local menu long before a contract can arrive, and the two choices are
+        /// different lands with different room counts. <c>PfeWorldContractRules.Compare</c> then reports
+        /// a world mismatch, and <c>CanApplyHostState</c> refuses every snapshot — a session that is
+        /// alive, connected and permanently inert, whose only symptom is a verdict string that reads
+        /// like a determinism failure.</para>
+        ///
+        /// <para><b>Why a land transition and not a rebuild.</b> It is the same path the host's own
+        /// scripted transitions take: prediction history cleared, interest invalidated, the host's
+        /// difficulty and stage carried in. A second, bespoke "rebuild the world" path would be a
+        /// second set of those five steps, and the one that forgot one would desync silently.</para>
+        ///
+        /// <para><b>What it costs.</b> The client's first land is thrown away, so a player who joins a
+        /// session started with different rules sees one short build flash before the host's land
+        /// arrives. That is the price of the client choosing before it can know, and it is why the
+        /// log names the repair rather than performing it quietly.</para>
+        /// </summary>
+        private void RepairStartLand(in PfeWorldContract contract)
+        {
+            if (string.IsNullOrEmpty(contract.LandId)) return;
+
+            CampaignManager campaign = CampaignManager.Current;
+            string current = campaign != null && campaign.CurrentLandId != null
+                ? campaign.CurrentLandId.CurrentValue
+                : null;
+
+            // The two start-land choices can coincide (both rules can resolve to the same authored
+            // land); moving then would rebuild an identical world for nothing.
+            if (!string.IsNullOrEmpty(current) && current == contract.LandId) return;
+
+            Debug.LogWarning("[PfeNet] Skip-training differs from the host: this client built '" + current +
+                             "' and the host is in '" + contract.LandId + "'. Repairing the start land — " +
+                             "the session would otherwise refuse every snapshot as a world mismatch.");
+
+            _session.ApplyHostLandTransition(new SimLandTransition
+            {
+                LandId = contract.LandId,
+                WorldSeed = contract.WorldSeed,
+                LandStage = contract.LandStage,
+                LandVisited = contract.LandVisited,
+                LandMbaseVisited = contract.LandMbaseVisited,
+                HasEntryCoord = false,
+                RunDifficulty = contract.Difficulty,
+            });
         }
 
         internal void Refresh()

@@ -1,8 +1,9 @@
-﻿using UnityEngine;
+using UnityEngine;
 using VContainer;
 using MessagePipe;
 using PFE.Character;
 using PFE.Core;
+using PFE.Core.Endgame;
 using PFE.Core.Input;
 using PFE.Core.Messages;
 using PFE.Entities.Units;
@@ -11,6 +12,7 @@ using PFE.Systems.Effects;
 using PFE.Systems.Interaction;
 using PFE.Systems.Inventory;
 using PFE.Systems.Audio;
+using PFE.Systems.Campaign;
 using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Magic;
@@ -267,6 +269,25 @@ namespace PFE.Entities.Player
         private PlayerManaTicker _manaTicker;
 
         /// <summary>
+        /// Runs the equipped armour's active ability — AS3's <c>keyArmor</c> press
+        /// (<c>UnitPlayer.as:2450-2454</c>), <c>armorAbil()</c> (<c>:3873-3896</c>) and the pool block
+        /// at <c>:1423-1445</c>. Created here for the same reason as <see cref="PlayerManaTicker"/>:
+        /// the player is motor-driven, so <c>UnitController.SimTick</c> returns early for it and a
+        /// separate <see cref="ISimTickable"/> is the only per-tick hook.
+        /// </summary>
+        [LocalOnly(Note = "Wiring reference; sim-tick component, never replicated")]
+        private PlayerArmourAbilityTicker _armourAbilityTicker;
+
+        /// <summary>
+        /// AS3's lurk (take-cover) verb — <c>lurk()</c>/<c>unlurk()</c>
+        /// (<c>UnitPlayer.as:2992-3055</c>), the tap-Up trigger (<c>:2892-2917</c>) and the per-tick
+        /// drive/exit (<c>:1030-1056</c>). Created here for the same reason as
+        /// <see cref="PlayerManaTicker"/>; see <see cref="PlayerLurkController"/>.
+        /// </summary>
+        [LocalOnly(Note = "Wiring reference; sim-tick component, never replicated")]
+        private PlayerLurkController _lurk;
+
+        /// <summary>
         /// Runs AS3's radiation block (<c>UnitPlayer.as:898-960</c>) once per sim tick and owns the
         /// player's exposure state. Created here for the same reason as <see cref="PlayerManaTicker"/>:
         /// the player is motor-driven, so <c>UnitController.SimTick</c> returns early for it and a
@@ -283,6 +304,28 @@ namespace PFE.Entities.Player
         /// </summary>
         [LocalOnly(Note = "Wiring reference; sim-tick component, never replicated")]
         private PlayerHealthRegenTicker _regenTicker;
+
+        /// <summary>
+        /// Runs AS3's air-supply block (<c>UnitPlayer.as:1362-1389</c>) once per sim tick — the lung
+        /// drains under <c>isPlav</c>, drowns at zero, refills in the open air. Created here for the
+        /// same reason as <see cref="PlayerManaTicker"/>: the player is motor-driven, so a separate
+        /// <see cref="ISimTickable"/> is the only per-tick hook. It is what reads
+        /// <c>CharacterStats.h2oPlav</c>, i.e. what makes <c>potion_swim</c> do anything.
+        /// </summary>
+        [LocalOnly(Note = "Wiring reference; sim-tick component, never replicated")]
+        private PlayerBreathTicker _breathTicker;
+
+        /// <summary>
+        /// The co-op bleedout's per-tick hook. Created in <c>Awake</c> like the other vitals tickers —
+        /// the player is motor-driven, so <see cref="ISimTickable"/> is the only per-tick hook it has.
+        /// </summary>
+        [LocalOnly(Note = "Wiring reference; sim-tick component, never replicated")]
+        private PlayerCoopDeathTicker _coopDeathTicker;
+
+        /// <summary>The revive verb on this body. Created with the ticker; see
+        /// <see cref="ReviveInteractable"/> for why it hangs off the downed body.</summary>
+        [LocalOnly(Note = "Wiring reference; interact component, never replicated")]
+        private ReviveInteractable _reviveInteractable;
 
         /// <summary>
         /// The player's live radiation state — <c>gg.rad</c> and the accumulators around it. Read by the
@@ -324,6 +367,13 @@ namespace PFE.Entities.Player
         /// </summary>
         [LocalOnly(Note = "Wiring reference; companion manager, never replicated")]
         private PFE.Entities.Pets.PetCompanion _petCompanion;
+
+        /// <summary>
+        /// The Alicorn Armor — AS3 <c>gg.alicornOn()/alicornOff()</c> (<c>UnitPlayer.as:3964-4002</c>).
+        /// Created last in <c>Awake</c> because its sequence touches every other player component.
+        /// </summary>
+        [LocalOnly(Note = "Wiring reference; alicorn armour sequence, never replicated")]
+        private PlayerAlicornArmor _alicornArmor;
 
         /// <summary>
         /// The player's inventory. Created in <c>Awake</c> like the caster, and wired from both
@@ -518,6 +568,12 @@ namespace PFE.Entities.Player
         /// </summary>
         public PFE.Entities.Pets.PetCompanion Pets => _petCompanion;
 
+        /// <summary>
+        /// The Alicorn Armor switch — never null after <c>Awake</c>. The script host resolves it
+        /// through the container; the debug overlay uses it to equip the armour without a save.
+        /// </summary>
+        public PlayerAlicornArmor AlicornArmor => _alicornArmor;
+
         // VContainer Injection
         [Inject]
         public void Construct(
@@ -641,6 +697,18 @@ namespace PFE.Entities.Player
         public override void SetEffectResolver(IEffectDefinitionResolver resolver)
         {
             base._unitStats?.EnsureEffects(resolver, PFE.Data.Definitions.PersMode.Player);
+
+            // The Alicorn Armor's stat block is an effect ROW applied at level 1 rather than a live
+            // effect (`Pers.as:2232` reads `AllData.d.eff.(@id == "alicorn")` and calls
+            // `setSkillParam(xml, 1)`), so `CharacterStats` needs the row itself, not a set entry.
+            // Handing it over here — the one place the player receives the resolver — means the row
+            // arrives by the same injection as the effect set and a rig without content simply gets
+            // no block instead of a null reference.
+            if (_characterStats != null)
+            {
+                _characterStats.AlicornEffectSource =
+                    () => resolver?.Resolve(PFE.Sim.RPG.AlicornArmorRules.EffectId);
+            }
         }
 
         /// <summary>
@@ -812,6 +880,11 @@ namespace PFE.Entities.Player
             // Awake than this can run), so WireRadiationTickerIfReady sets it again from the other side.
             _inventoryComponent.Radiation = Radiation;
 
+            // AS3 `Invent.useItem` refuses food, chems and zebra potions while `World.w.alicorn`
+            // (`Invent.as:624-700`, via the `alicornNot` tip). The flag is read per use, so the armour
+            // taking effect mid-run changes the answer without re-wiring anything.
+            _inventoryComponent.AlicornProvider = () => _isAlicornForm;
+
             // See WireRadiationTickerIfReady: the wound counters are this controller's own, so the
             // provider is the controller itself.
             _inventoryComponent.WoundProvider = () => this;
@@ -843,6 +916,13 @@ namespace PFE.Entities.Player
             _characterStats = GetComponent<CharacterStats>() ?? gameObject.AddComponent<CharacterStats>();
             _characterStats.BindUnitStats(base._unitStats);
 
+            // AS3 `Pers.setParameters` branches on the GLOBAL `World.w.alicorn` (`Pers.as:2191`,
+            // `:2207`). The port's equivalent is this controller's own flag, so the RPG block asks
+            // for it live rather than caching a bool: the armour is switched on mid-campaign, and a
+            // cached copy would leave the next recompute (a level-up, a dropped item) applying the
+            // ordinary armour/skill branch again.
+            _characterStats.AlicornFormProvider = () => _isAlicornForm;
+
             // Where a code-spawned loot pickup finds the room it must fall through. A pickup is built with
             // `new GameObject` and has no injection point, so this is the same settable-static idiom
             // `LootRuntime` uses for the loot tables. The player is the one who opens containers and drops
@@ -859,16 +939,55 @@ namespace PFE.Entities.Player
             _characterStats.ApplyGlobalDifficulty(PFE.Systems.Campaign.GlobalDifficulty.Value);
             PFE.Systems.Campaign.GlobalDifficulty.Changed += OnGlobalDifficultyChanged;
 
+            // The six optional rules change two things on this character: the level curve
+            // (fastxp/hardskills) and, through the bag, whether it is measured (hardinv). Both are
+            // re-derived here so a boot seed, a save restore and a console toggle all reach the same
+            // one place.
+            _characterStats.ApplyRunRules();
+            PFE.Systems.Campaign.RunRules.Changed += OnRunRulesChanged;
+
             // The player builds its own stats rather than receiving them from RoomUnitSpawner, so it
             // does not pass through UnitController.Initialize — and without this the player's effect
             // payload damage (a burn tick, an acid tick) would fall back to the raw HP subtraction:
             // no vulnerability, no armour, no damage number, and no death check.
-            AttachEffectDamageSink();
+            AttachEffectSinks();
 
             // AS3's mana block. Registered on the sim clock by AttachSimulation below; until that
             // runs it falls back to FixedUpdate and warns, so it is never silently absent.
             _manaTicker = GetComponent<PlayerManaTicker>() ?? gameObject.AddComponent<PlayerManaTicker>();
             _manaTicker.Construct(_characterStats, _locomotion, _telekinesis);
+
+            // AS3's armour ability — the `N` toggle and the armour's own mana pool. Created here and
+            // constructed with the UNIT stats (not the character block): the pool, the ability id and
+            // the effect set all live on UnitStats, and the effect it applies is a unit effect. It
+            // reads `UnitStats.Effects` per tick rather than caching it, because `SetEffectResolver`
+            // rebuilds that set when the content resolver arrives.
+            _armourAbilityTicker = GetComponent<PlayerArmourAbilityTicker>()
+                ?? gameObject.AddComponent<PlayerArmourAbilityTicker>();
+            _armourAbilityTicker.Construct(base._unitStats);
+
+            // AS3's lurk verb. Wired with delegates rather than references because the three things it
+            // asks about live in three different places: `stay` is the motor's grounded answer, the
+            // position has to be converted to AS3 pixels with Y flipped, and the tile predicate needs
+            // the room's tile array. `boxes` answers empty until a prop-geometry source exists — no
+            // shipped room authors `lurk` on an `<obj>` placement, so the tile fallback is the live
+            // path (2 tile forms carry `lurk`).
+            _lurk = GetComponent<PlayerLurkController>() ?? gameObject.AddComponent<PlayerLurkController>();
+            _lurk.Construct(
+                stay: () => _locomotion != null && _locomotion.CurrentSnapshot.IsGrounded,
+                positionAs3: () =>
+                {
+                    Vector3 p = transform.position;
+                    // AS3's Y runs DOWN and the port's runs UP (project rule #18: a mirror, never a
+                    // floor). Pixels, not Unity units — LurkMath's thresholds are all AS3 px.
+                    return new Vector2(
+                        p.x * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel,
+                        -p.y * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel);
+                },
+                tileIsLurk: TileIsLurk,
+                boxes: null,
+                locomotion: _locomotion);
+            _commandExecutor?.BindLurkDrive(() => _lurk != null ? _lurk.DriveInputX : null);
 
             // AS3's radiation block. Created here and wired from BOTH sides, because the land map and
             // the sound service arrive in Construct while `_characterStats`/`_unitStats` are built here
@@ -880,6 +999,22 @@ namespace PFE.Entities.Player
             // `regenFew`/`regenMax` off CharacterStats, which is built above, and the hp off UnitStats.
             _regenTicker = GetComponent<PlayerHealthRegenTicker>() ?? gameObject.AddComponent<PlayerHealthRegenTicker>();
             _regenTicker.Construct(_characterStats);
+
+            // AS3's air supply. Created here, and `this` is the unit half: `isPlav` is the motor's
+            // 75 % water sample, which only the player's own controller can answer.
+            _breathTicker = GetComponent<PlayerBreathTicker>() ?? gameObject.AddComponent<PlayerBreathTicker>();
+            _breathTicker.Construct(_characterStats, this);
+
+            // The co-op bleedout. Created unconditionally and driven by `this`: in a single-player run
+            // it finds the phase at `Alive` on every tick and costs one branch, which is cheaper than a
+            // component that has to be added the moment a peer joins.
+            _coopDeathTicker = GetComponent<PlayerCoopDeathTicker>() ?? gameObject.AddComponent<PlayerCoopDeathTicker>();
+            _coopDeathTicker.Construct(this);
+
+            // The revive verb lives on the downed body, so a teammate's cursor finds it and the downed
+            // player's own does not (FindCursorTarget skips the caller's GameObject).
+            _reviveInteractable = GetComponent<ReviveInteractable>() ?? gameObject.AddComponent<ReviveInteractable>();
+            _reviveInteractable.Construct(this);
 
             // AS3's spell half. The component is created here so `GetComponentInParent<PlayerSpellCaster>`
             // finds it the moment the inventory asks to select a spell, but its dependencies are wired by
@@ -903,8 +1038,17 @@ namespace PFE.Entities.Player
             // lesson, see PlayerInventory.Construct); OnItemRemoved covers a spent stack, whose row
             // lingers at Quantity 0 and must stop granting.
             _characterStats.ItemSkillSource = _inventoryComponent;
+
+            // The carry-weight half of the same seam: Pers.invMassParam() (Pers.as:2077-2150) reads
+            // World.w.invent's mass and writes maxSpeed/accelMult/speedShtr/jumpMult/noStairs, which
+            // the locomotion layer then obeys. Two directions, because the bag needs the character's
+            // maxm* ceilings and the character needs the bag's mass — wiring one without the other
+            // leaves the caps at zero or the mass unread.
+            _characterStats.MassSource = _inventoryComponent;
+            _characterStats.MassPenaltiesApply = MassPenaltiesApply;
             if (_inventoryComponent.Inventory != null)
             {
+                _inventoryComponent.Inventory.MassCaps = _characterStats;
                 _inventoryComponent.Inventory.ItemQuantityAdded += OnInventoryStatsDirty;
                 _inventoryComponent.Inventory.OnItemRemoved += OnItemRemovedRecalc;
             }
@@ -920,6 +1064,27 @@ namespace PFE.Entities.Player
             _petCompanion = GetComponent<PFE.Entities.Pets.PetCompanion>()
                             ?? gameObject.AddComponent<PFE.Entities.Pets.PetCompanion>();
             _petCompanion.Construct(this);
+
+            // AS3 `UnitPlayer.callPet` refuses while `World.w.alicorn` (`:3906`), and `alicornOn`
+            // recalls the companion (`:3979`). Both halves read the same live flag.
+            _petCompanion.AlicornProvider = () => _isAlicornForm;
+
+            // AS3 `loc.petOn` — `World.w.loc` is the PLAYER's room, and this is the one binding of it.
+            // Three rules clear the flag and all three land on `RoomEnvironment.petsOff`: an authored
+            // `<options petoff>` (`Location.as:495-498`), a conf-2 land's cells below row 1
+            // (`Land.as:568-571`), and every challenge room whose prob is not `tip="2"`
+            // (`Probation.as:100-103`). A room with no environment is the permissive answer, which is
+            // AS3's declaration default.
+            _petCompanion.PetsAllowedProvider = room =>
+                room == null || room.environment == null || !room.environment.petsOff;
+
+            // The Alicorn Armor. Created here, last of the player's components, because its sequence
+            // touches all of them: `alicornOn` unequips the armour, grants five weapons, recalls the
+            // pet, ends every effect, heals and recomputes the stat block. Built earlier it would
+            // hold nulls for the pieces `Awake` has not created yet.
+            _alicornArmor = GetComponent<PlayerAlicornArmor>() ?? gameObject.AddComponent<PlayerAlicornArmor>();
+            _alicornArmor.Construct(this, _characterStats, base._unitStats,
+                _inventoryComponent, _petCompanion, _loadout, _pendingSoundService);
 
             // The land's `eve='take'` item scripts. Built after the inventory for the same reason
             // `_autoPickup` is: it subscribes to that inventory's OnItemAdded/OnWeaponAdded. The
@@ -986,12 +1151,35 @@ namespace PFE.Entities.Player
                 _manaTicker.Attach(clock, loop);
             }
 
+            // Same order and the same reason: the pool must be decremented before the motor reads it,
+            // and AS3 has the pool block at `UnitPlayer.as:1423` — above the movement that follows.
+            if (_armourAbilityTicker != null)
+            {
+                _armourAbilityTicker.Attach(clock, loop);
+            }
+
+            // The lurk verb's tap window is a frame count (7 ticks ≈ 0.23 s), so it has to ride the
+            // sim clock like the mana pool does rather than a fixed step.
+            if (_lurk != null)
+            {
+                _lurk.Attach(clock, loop);
+            }
+
             // Registered after the mana block, at the same PlayerMotor order, so exposure is billed
             // after the motor has placed the player for this tick — walking into a reactor costs the
             // frame you walked in, not the one before it.
             if (_radiationTicker != null)
             {
                 _radiationTicker.Attach(clock, loop);
+            }
+
+            // The co-op bleedout counts sim ticks, so it has to ride the loop rather than a render
+            // rate. Registered at the same order as the vitals blocks: a hit that puts the player down
+            // resolves at `SimTickOrder.Damage`, which is later in the tick, so the countdown cannot
+            // spend a tick on the frame the player fell.
+            if (_coopDeathTicker != null)
+            {
+                _coopDeathTicker.Attach(clock, loop);
             }
 
             // Registered immediately after the radiation block, at the same order: AS3 has the
@@ -1001,6 +1189,16 @@ namespace PFE.Entities.Player
             if (_regenTicker != null)
             {
                 _regenTicker.Attach(clock, loop);
+            }
+
+            // Last of the vitals blocks, at the same order. AS3's breath test is the tail of
+            // `control()` — after the mana block and after the exposure/regen pair — so it reads the
+            // position the motor has already committed for this tick. Registered after regen for the
+            // same registration-order reason: a drowning frame must not be healed back in the same
+            // tick it was billed.
+            if (_breathTicker != null)
+            {
+                _breathTicker.Attach(clock, loop);
             }
 
             // Registered after the mana ticker on purpose: both sit at SimTickOrder.PlayerMotor, and at
@@ -1041,6 +1239,7 @@ namespace PFE.Entities.Player
             }
 
             PFE.Systems.Campaign.GlobalDifficulty.Changed -= OnGlobalDifficultyChanged;
+            PFE.Systems.Campaign.RunRules.Changed -= OnRunRulesChanged;
 
             if (_characterStats != null)
             {
@@ -1074,6 +1273,57 @@ namespace PFE.Entities.Player
             _characterStats.ApplyGlobalDifficulty(globalDif);
             Debug.Log($"[PlayerController] globalDif changed to {globalDif}; the Pers parameter table was " +
                       "re-applied (organMult/dieDamage/teleMana/difCapsMult).");
+        }
+
+        /// <summary>
+        /// The optional-rule half of the same idea: rebuild the run-adjusted curve (fastxp/hardskills)
+        /// and re-evaluate the bag's limits (hardinv). Subscribed in <c>Awake</c>, dropped in
+        /// <c>OnDestroy</c>.
+        /// </summary>
+        private void OnRunRulesChanged(int flags)
+        {
+            // Hardcore first, and before the stats guard: a load into a scene where the stats block
+            // has not been built yet still must not come back with permadeath silently switched off.
+            // Host only — `SetHardcoreRun` is an [Authoritative] write and throws on a client.
+            if (SimAuthorityContext.PeerRole == SimPeerRole.Host)
+            {
+                SetHardcoreRun(PFE.Systems.Campaign.RunRules.WeLiveOnce);
+            }
+
+            if (_characterStats == null) return;
+
+            _characterStats.ApplyRunRules();
+
+            if (_inventoryComponent != null && _inventoryComponent.Inventory != null)
+            {
+                _inventoryComponent.Inventory.HardInventory = PFE.Systems.Campaign.RunRules.LimitedInventory;
+                _characterStats.InvMassParam();
+            }
+
+            Debug.Log($"[PlayerController] runRules changed to " +
+                      $"{(PFE.UI.MainMenu.NewGameRuleFlags)flags}.");
+        }
+
+        /// <summary>
+        /// AS3 <c>World.w.loc &amp;&amp; !loc.base &amp;&amp; !loc.train &amp;&amp; !World.w.alicorn</c>
+        /// (<c>Pers.as:2120</c>) — the location gate on the carry-weight SPEED tiers.
+        ///
+        /// <para><b>No land means no penalty, which is the oracle's own answer.</b> AS3's guard starts
+        /// with <c>World.w.loc</c>: between lands there is no <c>loc</c> and the tiers do not run. The
+        /// port's equivalent "no land" is a missing campaign (main menu, boot), so this returns false
+        /// there rather than penalising a character standing nowhere.</para>
+        ///
+        /// <para><b>Two arms have no port data.</b> <c>loc.train</c> is a land type the campaign does
+        /// not model, and <c>World.w.alicorn</c> is the player-as-alicorn mode, which does not exist
+        /// here (<c>AlicornProvider</c> is unwired and answers false everywhere). Only the base arm is
+        /// read, so an overloaded player can still fix their bag in a base — which is the arm that
+        /// matters, because it is where the vault is.</para>
+        /// </summary>
+        private bool MassPenaltiesApply()
+        {
+            PFE.Systems.Campaign.CampaignManager campaign =
+                _pendingCampaign ?? PFE.Systems.Campaign.CampaignManager.Current;
+            return campaign != null && !campaign.IsCurrentLandBase;
         }
 
         /// <summary>
@@ -1279,14 +1529,36 @@ namespace PFE.Entities.Player
         /// <summary>
         /// Turn a world-space aim point into the facing angle and hand it to the loadout. Split out of
         /// <see cref="HandleAiming"/> so the forced-aim path and the cursor path cannot drift apart.
-        /// </summary>
+        ///
+        /// <para><b>The angle is measured from the GUN, not from the feet.</b> AS3 computes the
+        /// weapon's rotation from its own <c>X/Y</c> toward <c>celX/celY</c>
+        /// (<c>Weapon.actions</c>, <c>Weapon.as:1450-1460</c>), and <c>X/Y</c> is the hold point
+        /// <c>setWeaponPos</c> just derived — so the round leaves along "gun → cursor". This method
+        /// used to measure "feet → cursor" instead, which is a different line: the gun sits up to half
+        /// a body-width off the body's centre, and at close range the two directions differ by 3°-7°.
+        /// Locally that only tilted the drawn weapon slightly; across the wire it was the whole of
+        /// "the host's copy of my rounds lands somewhere else", because <c>AimAngle</c> is the only aim
+        /// channel a command carries and the host reconstructs the mount's direction from it. Measuring
+        /// it here means the reported angle, the locally fired angle and the host's reconstructed
+        /// angle are one number.</para>
+        ///
+        /// <para><b>Order: target first, then the origin.</b> The hold point is a function of the aim
+        /// target (AS3's <c>setWeaponPos</c> reads <c>celX/celY</c> to decide whether the gun reaches
+        /// past the snout), so the loadout must know this frame's point before it can answer where the
+        /// gun is. The reverse order would measure from last frame's hold point — a frame of lag in
+        /// exactly the value that decides the shot's direction.</para>
         private void ApplyAimTarget(Vector3 targetWorld)
         {
-            Vector2 aimDirection = (Vector2)(targetWorld - transform.position);
-            _aimAngle = Mathf.Atan2(aimDirection.y, aimDirection.x) * Mathf.Rad2Deg;
-
-            // Push the aim target into the loadout; the controller and the presenter read it from there.
+            // Push the aim target into the loadout; the controller, the presenter and the hold-point
+            // rule below all read it from there.
             _loadout?.SetAimTarget(targetWorld);
+
+            Vector2 origin = transform.position;
+            if (_loadout != null && _loadout.TryGetAimOrigin(out Vector2 gunOrigin))
+                origin = gunOrigin;
+
+            Vector2 aimDirection = (Vector2)targetWorld - origin;
+            _aimAngle = Mathf.Atan2(aimDirection.y, aimDirection.x) * Mathf.Rad2Deg;
         }
 
         /// <summary>
@@ -1377,6 +1649,8 @@ namespace PFE.Entities.Player
             public float AttackForever =>
                 _owner._characterStats != null ? _owner._characterStats.attackForever : 0f;
 
+            public bool AttackPossible => _owner.AttackPossible;
+
             public bool SatsHasQueuedShots => _owner._sats != null && _owner._sats.HasQueuedShots;
 
             public bool SatsIsActive => _owner._sats != null && _owner._sats.IsActive;
@@ -1456,6 +1730,11 @@ namespace PFE.Entities.Player
         /// </remarks>
         bool IDamageContextSink.OnDamageContext(in DamageContext context)
         {
+            // The Debt pays differently for a boss than for a mob (see CoopDeathRules.DebtCredit), and
+            // the landed-damage path has no attacker on it — this pre-hit inspection is the only place
+            // the source is still known. One-shot: the damage call that follows consumes it.
+            _lastHitFromBoss = IsBossAttacker(context.OwnerId);
+
             if (PsyEffectRules.IsPsyHit(context.DopEffect))
             {
                 // The draw is passed, not pre-computed: AS3's second `isrnd()` is conditional, and
@@ -1465,6 +1744,26 @@ namespace PFE.Entities.Player
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Whether the entity that owns an incoming hit is a boss.
+        ///
+        /// <para><b>Answered by type, not by a flag on the hit.</b> <c>DamageOutcome</c> carries no
+        /// attacker — it is the resolved numbers, not the source — so the only place the source is
+        /// still known is the pre-hit <see cref="DamageContext"/>. A lookup that misses (the attacker
+        /// died, or the hit came from a hazard with no entity) answers <c>false</c>, which charges the
+        /// hit at the ordinary cap: under-crediting a hazard is harmless, over-crediting it would let a
+        /// fire clear a Debt in one tick.</para>
+        /// </summary>
+        private static bool IsBossAttacker(PFE.Core.Ids.EntityId ownerId)
+        {
+            if (!ownerId.IsValid) return false;
+
+            PFE.Core.Ids.IEntityRegistry registry = PFE.Core.RuntimeEntityIdContext.Registry;
+            if (registry == null) return false;
+
+            return registry.TryGetEntity<PFE.Entities.Enemies.Bosses.BossController>(ownerId, out _);
         }
 
         /// <summary>
@@ -1521,7 +1820,12 @@ namespace PFE.Entities.Player
 
             if (forced)
             {
-                _loadout?.BeginAttack();
+                // `atkPoss` is on the same `&&` chain as `keyAttack || autoAttack` (:2318), so a
+                // shadow-potioned player cannot be made to fire by the `vote` effect either.
+                if (AttackPossible)
+                {
+                    _loadout?.BeginAttack();
+                }
             }
             else if (_input == null || !_input.IsAttackHeld)
             {
@@ -1691,14 +1995,177 @@ namespace PFE.Entities.Player
         protected override bool StealthTelekinesisSource => _telekinesis != null && _telekinesis.IsHoldingObject;
 
         /// <summary>
+        /// AS3 <c>Pers.visiMult</c> — the armour/perk concealment multiplier, and the first of the two
+        /// channels <c>potion_shadow</c> needs.
+        ///
+        /// <para><b>Why the player and not the base class.</b> <c>visiMult</c> is a <c>Pers</c> field
+        /// (<c>Pers.as:305</c>) with no unit-side counterpart, so only the player stack can answer it.
+        /// The base class was neutral on purpose ("overridden by the player once the Armor.sneak
+        /// channel exists"); this override is that channel's first half, and it is what makes
+        /// <c>potion_shadow</c>'s <c>visiMult ×0</c> actually hide anything — the demask floor
+        /// (<c>UnitPlayer.as:1100-1102</c>) and the move-suspicion term (<c>:3124</c>) both read it.
+        /// </para>
+        /// </summary>
+        protected override float StealthVisiMultSource =>
+            _characterStats != null ? _characterStats.visiMult : base.StealthVisiMultSource;
+
+        /// <summary>
+        /// AS3 <c>Unit.stealthMult</c> for the player — the second half of <c>potion_shadow</c>, and
+        /// the cloak's own value.
+        ///
+        /// <para><b>This was the port's recorded "stealth does not reach perception" gap.</b> The hook
+        /// existed with the comment "nothing overrides it today"; the stat it was meant to read
+        /// (<c>CharacterStats.stealthMult</c>) was written by the <c>stealth</c> effect and by
+        /// <c>potion_shadow</c> (<c>×0.01</c>) and read by nothing. With this override the value
+        /// reaches <c>StealthMath.Tick</c>, which is where AS3's
+        /// <c>visibility × stealthMult × visMult + demask</c> formula already lives — and
+        /// <c>stealthMult &lt; 0.5</c> also deletes the point-blank tier (<c>UnitPlayer.as:1129</c>).
+        /// </para>
+        /// </summary>
+        protected override float StealthMultSource =>
+            _characterStats != null ? _characterStats.stealthMult : base.StealthMultSource;
+
+        /// <summary>
+        /// "Is the tile at this absolute AS3 pixel position lurk floor" — the predicate
+        /// <c>LurkMath.FlankTilesLurk</c> calls (<c>unit/UnitPlayer.as:3036</c>:
+        /// <c>loc.getAbsTile(X - 20, Y - 10).lurk</c>).
+        ///
+        /// <para><b>Why the conversion is <c>(x, -y)</c> and nothing else.</b> The two coordinate
+        /// systems are mirrors: AS3's Y runs down, the port's runs up, and the port mirrors the whole
+        /// land grid vertically (<c>WorldCoordinates.LandRowToWorldPixelY</c>). Whatever constant that
+        /// mirror introduces, it cancels when the point is expressed <i>relative to the player</i>,
+        /// whose own AS3 position is <c>(p.x·100, −p.y·100)</c> — so an absolute AS3 point maps to
+        /// <c>(x, −y)</c> world pixels. Deriving it this way rather than from a global formula is
+        /// deliberate: the constant is not observable from the player, and the project's rule is a
+        /// mirror, never a floor.</para>
+        ///
+        /// <para><b>Room-local, not world.</b> <see cref="RoomInstance.GetTileAt"/> indexes the room's
+        /// own array, so the room origin comes off. Skipping that is correct only for a room at land
+        /// (0,0) — the classic "looks fine in every test built on an origin room".</para>
+        /// </summary>
+        private bool TileIsLurk(float as3X, float as3Y)
+        {
+            RoomInstance room = CurrentRoom;
+            if (room == null || room.tiles == null)
+            {
+                return false;
+            }
+
+            float originX = WorldCoordinates.RoomOriginPixelX(room.landPosition.x, room.borderOffset);
+            float originY = WorldCoordinates.RoomOriginPixelY(room.landPosition.y, room.borderOffset);
+
+            TileData tile = room.GetTileAt(new Vector2(as3X - originX, -as3Y - originY));
+            return tile != null && tile.lurk != 0;
+        }
+
+        /// <summary>
+        /// AS3 <c>Pers.sneakLurk</c> for the player — the flat subtraction from the suspicion
+        /// contribution while lurking, and a fifth of it while crouched
+        /// (<c>UnitPlayer.as:3125</c>, <c>:3131</c>).
+        ///
+        /// <para><b>Read from the stat, not the constant.</b> The base hook answers the declaration
+        /// value (5); the value that actually applies in the oracle is the sneak skill's
+        /// <c>2.5 + 0.5·tier</c> (<c>AllData.as:5281</c>, an assignment, so it always runs). Leaving
+        /// the base value in place would have made lurking twice as strong as the original at tier 0
+        /// and scale with nothing.</para>
+        /// </summary>
+        protected override float SneakLurkSource =>
+            _characterStats != null ? _characterStats.sneakLurk : base.SneakLurkSource;
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.lurked</c> — whether the player is holding cover. Set by the lurk verb
+        /// (tap Up while standing still, <c>UnitPlayer.as:2913-2916</c>) and cleared by the per-tick
+        /// exit block (<c>:1038-1055</c>).
+        /// </summary>
+        protected override bool StealthLurkedSource => _lurk != null && _lurk.IsLurked;
+
+        /// <summary>
+        /// AS3 <c>Unit.isSit</c> — crouched. The port keeps this latch on the locomotion controller
+        /// (<c>PlayerLocomotionController.IsCrouching</c>), which is where the hold debounce, the roll
+        /// and the low-ceiling override live.
+        ///
+        /// <para>It reaches the stealth model only as the <c>sneakLurk / 5</c> subtraction — crouching
+        /// does <b>not</b> halve <c>visibility</c> or zero <c>detecting</c>, so it is not a substitute
+        /// for taking cover.</para>
+        /// </summary>
+        protected override bool StealthSitSource => _locomotion != null && _locomotion.IsCrouching;
+
+        /// <summary>
+        /// AS3 <c>Unit.noiseRun</c> for the player — the stat, not the definition.
+        ///
+        /// <para>The oracle has one field and the sneak skill writes it
+        /// (<c>&lt;sk id='noiseRun' v0='300' vd='-60'/&gt;</c>, applied through
+        /// <c>Pers.setSkillParam</c>'s <c>gg[id]</c> branch). The port kept the stat on
+        /// <c>CharacterStats</c> and the definition value on the unit, so the stat was dead — and
+        /// <c>potion_shadow</c>/<c>potion_rat</c>'s <c>noiseRun ×0</c> with it. 300 at sneak tier 0 is
+        /// the oracle's own value, louder than the 200 declaration default.</para>
+        /// </summary>
+        public override int NoiseRun =>
+            _characterStats != null ? Mathf.RoundToInt(_characterStats.noiseRun) : base.NoiseRun;
+
+        /// <summary>
+        /// AS3 <c>Unit.activateTrap</c> for the player — the shadow and rat potions multiply it to
+        /// <b>0</b>, which is what lets them walk over mines without arming them
+        /// (<c>Mine.as:315</c>, <c>Trap.as:156</c>).
+        /// </summary>
+        public override int ActivateTrap =>
+            _characterStats != null ? _characterStats.activateTrap : base.ActivateTrap;
+
+        /// <summary>
+        /// AS3 <c>Unit.allVulnerMult</c> for the player — the <c>Pers</c> half of the field, which the
+        /// base class cannot reach.
+        ///
+        /// <para><b>Derived, so the setter is a no-op.</b> Nothing writes this on the player: the
+        /// alicorn shield and a pet write it on their own controllers, and the player's value is
+        /// recomputed from identity by <c>CharacterStats.RecalculateStats</c> on every stat change.
+        /// Keeping it settable would invite a second writer and a second truth — the exact shape the
+        /// base class's comment warns about.</para>
+        /// </summary>
+        public override float AllVulnerabilityMultiplier
+        {
+            get => _characterStats != null ? _characterStats.allVulnerMult : base.AllVulnerabilityMultiplier;
+            set { }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.atkPoss</c> — <b>false</b> makes every attack arm refuse.
+        ///
+        /// <para>The oracle declares it on the player only (<c>UnitPlayer.as:205</c>) and seeds it
+        /// from <c>Pers.defaultParams</c> (<c>Pers.as:889</c>), so it is a <c>Pers</c> field with no
+        /// unit-side counterpart — the base class cannot answer it, exactly like
+        /// <see cref="StealthVisiMultSource"/>. <c>potion_shadow</c> and <c>potion_rat</c> set it to
+        /// 0 (<c>AllData.as:6152</c>, <c>:6191</c>); nothing else in the game writes it.</para>
+        ///
+        /// <para><b>Read as "not zero", not "&gt; 0".</b> <c>Pers.setSkillParam</c>'s plain
+        /// <c>gg[id] = v</c> branch assigns, so a hypothetical negative would still be "attack
+        /// possible" in the oracle's <c>if(this.atkPoss)</c> truthiness test — matching that here
+        /// keeps the port honest if a mod ever authors one.</para>
+        /// </summary>
+        public bool AttackPossible => _characterStats == null || _characterStats.atkPoss != 0;
+
+        /// <summary>
         /// Apply damage to the player.
         /// Overrides base implementation to add player-specific death handling.
         /// </summary>
         public override void TakeDamage(float damage)
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
+
+            // While downed the body is untouchable: the bleedout is the timer that decides this death,
+            // and a hit that killed a downed player outright would make the ten seconds decorative.
+            // The Debt still pays for the hit — standing in fire is supposed to be how it clears.
+            if (_coopPhase == CoopDownedPhase.Downed)
+            {
+                CreditDebt(damage, _lastHitFromBoss);
+                _lastHitFromBoss = false;
+                return;
+            }
+
             // Call base implementation (handles UnitStats damage and death check)
             base.TakeDamage(damage);
+
+            CreditDebt(damage, _lastHitFromBoss);
+            _lastHitFromBoss = false;
 
             if (_characterStats != null)
             {
@@ -1714,7 +2181,19 @@ namespace PFE.Entities.Player
         public override bool ApplyDamage(in DamageOutcome outcome)
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
+
+            if (_coopPhase == CoopDownedPhase.Downed)
+            {
+                CreditDebt(outcome.HpDamage, _lastHitFromBoss);
+                _lastHitFromBoss = false;
+                return false;
+            }
+
             bool broke = base.ApplyDamage(outcome);
+
+            CreditDebt(outcome.HpDamage, _lastHitFromBoss);
+            _lastHitFromBoss = false;
+
             if (_characterStats != null && outcome.HpDamage > 0f)
             {
                 _characterStats.ApplyOrganDamage(outcome.HpDamage);
@@ -1822,13 +2301,407 @@ namespace PFE.Entities.Player
         [Authoritative(Note = "Once-only organ-death latch; host-owned Sim truth (F-02)")]
         private bool _characterDeathHandled;
 
+        /// <summary>Once-only latch for the hardcore death save. Local bookkeeping, but it is written
+        /// from an [Authoritative] path (<see cref="OnDeath"/>), so it is marked like its neighbour.</summary>
+        [Authoritative(Note = "Once-only hardcore death save latch")]
+        private bool _hardcoreDeathSaved;
+
+        // AS3 `Pers.die()` sets `gg.sost = 3` (via `die(10)` or directly if already dying), which
+        // routes `World.ggDieStep()` at `t_die == 150` to Base Camp (`rbl`) instead of a checkpoint.
+        [Authoritative(Note = "Whether the current death escalated to sost = 3 base-camp evacuation")]
+        private bool _pendingOrganEvacuation;
+
+        // AS3 `Pers.hardcore` — "We live once" permadeath rule flag.
+        [Authoritative(Note = "AS3 Pers.hardcore one-life mode flag")]
+        private bool _isHardcoreRun;
+
+        // AS3 `World.w.alicorn` — true only during the final Stable Pi / Thunderhead alicorn-armor
+        // sequence (`stablePi4` → `vse`), which is the sole gameplay path to `gameover` / `end_bad`.
+        [Authoritative(Note = "AS3 World.w.alicorn final-sequence alicorn armor state")]
+        private bool _isAlicornForm;
+
+        /// <summary>AS3 <c>Pers.hardcore</c> — true only when the run was started with "We live once".</summary>
+        public bool IsHardcoreRun => _isHardcoreRun;
+
+        /// <summary>Sets <see cref="IsHardcoreRun"/> (seeded from <c>NewGameRuleFlags.WeLiveOnce</c> at boot).</summary>
+        public void SetHardcoreRun(bool hardcore)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            _isHardcoreRun = hardcore;
+        }
+
+        /// <summary>AS3 <c>World.w.alicorn</c> — true only during the Stable Pi / Thunderhead alicorn sequence.</summary>
+        public bool IsAlicornForm => _isAlicornForm;
+
+        /// <summary>Sets <see cref="IsAlicornForm"/> (AS3 <c>alicornOn</c>/<c>alicornOff</c>).</summary>
+        public void SetAlicornForm(bool active)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            _isAlicornForm = active;
+        }
+
+        // ── Co-op death: downed, bleedout, revive, Debt, reroll ─────────────────
+
+        /// <summary>Where this body is in the co-op death model. Single player never leaves
+        /// <see cref="CoopDownedPhase.Alive"/> — <see cref="TryEnterCoopDowned"/> refuses when the
+        /// session has one player, which is what keeps the oracle's death paths untouched.</summary>
+        [Authoritative(Note = "Co-op downed phase; host-owned")]
+        private CoopDownedPhase _coopPhase;
+
+        /// <summary>Ticks left before the bleedout resolves. Host-owned; the countdown itself is
+        /// driven by <c>PlayerCoopDeathTicker</c> at <c>SimTickOrder.PlayerMotor</c>.</summary>
+        [Authoritative(Note = "Co-op bleedout countdown; host-owned")]
+        private int _bleedoutTicksLeft;
+
+        /// <summary>Debt damage absorbed since the last revive. Host-owned; only the fraction reaches
+        /// the wire (<c>SimUnitState.DebtProgress</c>).</summary>
+        [Authoritative(Note = "Co-op Debt absorbed so far; host-owned")]
+        private float _debtCredited;
+
+        /// <summary>The Debt total this revive has to absorb. Host-owned.</summary>
+        [Authoritative(Note = "Co-op Debt total; host-owned")]
+        private float _debtRequired;
+
+        /// <summary>Whether the hit being applied right now came from a boss — set by
+        /// <see cref="IDamageContextSink.OnDamageContext"/> and consumed once by the damage path.
+        /// Boss hits pay their whole damage into the Debt; ordinary hits are capped.</summary>
+        [Authoritative(Note = "One-shot flag for the current hit's source; host-owned")]
+        private bool _lastHitFromBoss;
+
+        /// <summary>Where this body is in the co-op death model.</summary>
+        public CoopDownedPhase CoopPhase => _coopPhase;
+
+        /// <summary>Whether this body is on the floor waiting for a teammate.</summary>
+        public bool IsDowned => _coopPhase == CoopDownedPhase.Downed;
+
+        /// <summary>Ticks left in the bleedout, for the HUD and for readbacks.</summary>
+        public int BleedoutTicksLeft => _bleedoutTicksLeft;
+
+        /// <summary>Whether a Debt is currently on this character — the gate on a second revive.</summary>
+        public bool HasDebt => DebtProgressState > 0;
+
+        /// <summary>0…1, the share of the Debt already paid. 1 when there is none.</summary>
+        public float DebtPaidFraction
+        {
+            get
+            {
+                byte progress = DebtProgressState;
+                return progress <= 0 ? 1f : 1f - progress / 255f;
+            }
+        }
+
+        /// <summary>
+        /// The tick the co-op death model runs on: hold the downed body at
+        /// <see cref="CoopDeathRules.DownedHp"/> and count the bleedout down.
+        ///
+        /// <para><b>Why the hold is here and not in the damage path.</b> Four separate drains can take
+        /// a body below zero — a hit, radiation, drowning, a wound — and each has its own entry point.
+        /// Clamping in one tick is the only version that cannot miss a fifth one added later.</para>
+        /// </summary>
+        public void TickCoopDowned()
+        {
+            if (_coopPhase != CoopDownedPhase.Downed) return;
+
+            HoldDownedBody();
+
+            if (_bleedoutTicksLeft > 0) _bleedoutTicksLeft--;
+            if (_bleedoutTicksLeft > 0) return;
+
+            ResolveBleedoutExpiry();
+        }
+
+        /// <summary>
+        /// A teammate picked this player up — the verb behind <c>ReviveInteractable</c>.
+        ///
+        /// <para><b>Host-authoritative, like every other write on this body.</b> The interact sink runs
+        /// the host's copy of the verb, so a client's press is a request that reaches this method only
+        /// through the host.</para>
+        ///
+        /// <returns><c>true</c> when the player got up. <c>false</c> when there was nobody down, or
+        /// when the Debt forbids it — a revived player in permadeath cannot be picked up a second
+        /// time, and that refusal is the rule rather than a missing feature.</returns>
+        /// </summary>
+        public bool TryRevive()
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+
+            if (_coopPhase != CoopDownedPhase.Downed) return false;
+
+            if (HasDebt)
+            {
+                Debug.Log("[PlayerController] revive refused: this character is still carrying the Debt " +
+                          "from the last one. In a permadeath run that is permanent.");
+                return false;
+            }
+
+            _coopPhase = CoopDownedPhase.Alive;
+            _bleedoutTicksLeft = 0;
+            IsDownedState = false;
+
+            UnitStats stats = Stats;
+            if (stats != null)
+            {
+                float floor = stats.MaxHp.Value * CoopDeathRules.ReviveHpFraction;
+                if (floor < CoopDeathRules.DownedHp) floor = CoopDeathRules.DownedHp;
+                stats.CurrentHp.Value = floor;
+            }
+
+            // Only permadeath makes the revive cost something. Without it a revive is free and
+            // repeatable, which is the "player never loses a character" half of the rule.
+            if (_isHardcoreRun) BeginDebt();
+
+            Debug.Log($"[PlayerController] revived{(HasDebt ? " with a Debt of " + _debtRequired : string.Empty)}.");
+            CoopDeathFeedback.Show("Revived.");
+            return true;
+        }
+
+        /// <summary>The Debt a revive leaves behind — <c>maxHp × 3</c>, paid down by taking damage.</summary>
+        private void BeginDebt()
+        {
+            UnitStats stats = Stats;
+            _debtRequired = CoopDeathRules.RequiredDebtDamage(stats != null ? stats.MaxHp.Value : 0f);
+            _debtCredited = 0f;
+            DebtProgressState = _debtRequired > 0f ? (byte)255 : (byte)0;
+        }
+
+        /// <summary>Credits one landed hit against the Debt and clears it when it is paid.</summary>
+        private void CreditDebt(float damage, bool fromBoss)
+        {
+            if (_debtRequired <= 0f || damage <= 0f) return;
+
+            _debtCredited += CoopDeathRules.DebtCredit(damage, _debtRequired, fromBoss);
+
+            if (CoopDeathRules.DebtCleared(_debtCredited, _debtRequired))
+            {
+                _debtCredited = 0f;
+                _debtRequired = 0f;
+                DebtProgressState = 0;
+                Debug.Log("[PlayerController] the Debt is paid off; this character can be revived again.");
+                CoopDeathFeedback.Show("Debt paid off.");
+                return;
+            }
+
+            float remaining = 1f - _debtCredited / _debtRequired;
+            int scaled = UnityEngine.Mathf.RoundToInt(remaining * 255f);
+            if (scaled < 1) scaled = 1;
+            if (scaled > 255) scaled = 255;
+            DebtProgressState = (byte)scaled;
+        }
+
+        /// <summary>Clamps a downed body back to <see cref="CoopDeathRules.DownedHp"/>.</summary>
+        private void HoldDownedBody()
+        {
+            UnitStats stats = Stats;
+            if (stats == null) return;
+            if (stats.CurrentHp.Value < CoopDeathRules.DownedHp)
+            {
+                stats.CurrentHp.Value = CoopDeathRules.DownedHp;
+            }
+        }
+
+        /// <summary>
+        /// The co-op branch of <see cref="OnDeath"/>: decides which arm this zero belongs to and, when
+        /// it is not an ordinary death, takes it.
+        ///
+        /// <returns><c>true</c> when the death was handled here and the ordinary sequence must not
+        /// run.</returns>
+        /// </summary>
+        private bool TryEnterCoopDowned()
+        {
+            int total = global::MapBridge.CoopPartyTotal?.Invoke() ?? 1;
+            if (!CoopDeathRules.IsCoop(total)) return false;
+
+            // Resolving means the bleedout already decided this death; Alive means this is a new one.
+            if (_coopPhase != CoopDownedPhase.Alive) return false;
+
+            int othersOut = global::MapBridge.CoopOtherPlayersDownedOrDead?.Invoke() ?? 0;
+            bool allDown = othersOut + 1 >= total;
+
+            CoopDownedOutcome outcome =
+                CoopDeathRules.ResolveDowned(_isHardcoreRun, HasDebt, allDown);
+
+            switch (outcome)
+            {
+                case CoopDownedOutcome.BleedOut:
+                    EnterDowned();
+                    return true;
+
+                case CoopDownedOutcome.Reroll:
+                    BeginRerolledDeath();
+                    return true;
+
+                case CoopDownedOutcome.PartyRespawn:
+                    BeginPartyRespawn();
+                    return true;
+
+                case CoopDownedOutcome.PartyWipe:
+                    BeginPartyWipe();
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>Puts the body on the floor with the bleedout running.</summary>
+        private void EnterDowned()
+        {
+            _coopPhase = CoopDownedPhase.Downed;
+            _bleedoutTicksLeft = CoopDeathRules.BleedoutTicks;
+            IsDownedState = true;
+            HoldDownedBody();
+
+            int seconds = CoopDeathRules.BleedoutTicks / 30;
+            Debug.Log($"[PlayerController] downed — {seconds} s to be revived, or the bleedout resolves.");
+            CoopDeathFeedback.Show($"Down — {seconds} s. Hold E on a teammate to revive.", bottom: true);
+        }
+
+        /// <summary>
+        /// The bleedout ran out. Without permadeath this is the ordinary death (checkpoint restore,
+        /// character intact); with it, the character is lost and the reroll begins.
+        /// </summary>
+        private void ResolveBleedoutExpiry()
+        {
+            CoopDownedOutcome outcome = CoopDeathRules.ResolveBleedoutExpiry(_isHardcoreRun);
+
+            Debug.Log(outcome == CoopDownedOutcome.Reroll
+                ? "[PlayerController] bleedout expired — permadeath, the character is lost."
+                : "[PlayerController] bleedout expired — returning to the checkpoint.");
+
+            if (outcome == CoopDownedOutcome.Reroll)
+            {
+                BeginRerolledDeath();
+                return;
+            }
+
+            AnnounceCoopDeath(coopReroll: false, partyWipe: false);
+        }
+
+        /// <summary>Everyone went down at once with permadeath off: the whole party returns together.</summary>
+        private void BeginPartyRespawn()
+        {
+            Debug.Log("[PlayerController] the whole party went down at once — returning to the checkpoint.");
+            AnnounceCoopDeath(coopReroll: false, partyWipe: false);
+        }
+
+        /// <summary>Everyone went down at once with permadeath on: the run is over.</summary>
+        private void BeginPartyWipe()
+        {
+            Debug.LogWarning("[PlayerController] the whole party went down at once in a permadeath run — " +
+                             "the co-op run is lost.");
+            AnnounceCoopDeath(coopReroll: false, partyWipe: true);
+        }
+
+        /// <summary>
+        /// This player is out for good while the party lives: reroll the character, then run the
+        /// ordinary death delay so the new body comes back at the checkpoint.
+        /// </summary>
+        private void BeginRerolledDeath()
+        {
+            ApplyCoopReroll();
+            AnnounceCoopDeath(coopReroll: true, partyWipe: false);
+        }
+
+        /// <summary>
+        /// Leaves the downed state and announces the death that follows it.
+        ///
+        /// <para><b>The order is load-bearing.</b> The phase has to leave <c>Downed</c> first, or the
+        /// <see cref="OnDeath"/> that this call ends in would be read as a second downing and put the
+        /// body straight back on the floor. The health is zeroed because the body really is a corpse —
+        /// the checkpoint restore at <c>t_die == 150</c> is what brings it back.</para>
+        /// </summary>
+        private void AnnounceCoopDeath(bool coopReroll, bool partyWipe)
+        {
+            _coopPhase = CoopDownedPhase.Resolving;
+            _bleedoutTicksLeft = 0;
+            IsDownedState = false;
+
+            UnitStats stats = Stats;
+            if (stats != null) stats.CurrentHp.Value = 0f;
+
+            // `RaiseDeath` is the one funnel every death goes through, and its latch was released when
+            // the downed body was left alive — so this re-enters `OnDeath`, which now sees `Resolving`
+            // and takes the ordinary path with the co-op flags attached.
+            _coopDeathReroll = coopReroll;
+            _coopDeathPartyWipe = partyWipe;
+            RaiseDeath();
+        }
+
+        /// <summary>Carried into <see cref="BuildDeathContext"/> for the announcement that follows a
+        /// co-op resolution. Cleared as soon as it is read.</summary>
+        [Authoritative(Note = "Co-op death kind for the announcement in flight; host-owned")]
+        private bool _coopDeathReroll;
+
+        [Authoritative(Note = "Co-op party-wipe flag for the announcement in flight; host-owned")]
+        private bool _coopDeathPartyWipe;
+
+        /// <summary>
+        /// Rebuilds the character at two thirds of its level, as the permadeath cost.
+        ///
+        /// <para><b>What survives and what does not.</b> The character keeps its identity (name,
+        /// appearance) and its learning rate — a slow learner stays a slow learner — and loses the
+        /// levels, the skills, the perks and the gear, which converts to caps at two thirds of its sell
+        /// value. That is the trade the rule is making: the run continues, the character does not.</para>
+        /// </summary>
+        private void ApplyCoopReroll()
+        {
+            if (_characterStats == null)
+            {
+                Debug.LogWarning("[PlayerController] reroll: no CharacterStats, so the character was not " +
+                                 "rebuilt. The party continues with the old sheet.");
+                return;
+            }
+
+            // The bag first: it is the OLD character's, and `CoopRerollLiquidation` values it against
+            // the same @sell table the vendor's Sell page reads, so the caps credit is two thirds of
+            // what the party would have got for selling it by hand.
+            int caps = CoopRerollLiquidation.Liquidate(
+                _inventoryComponent != null ? _inventoryComponent.Inventory : null,
+                PlayerInventory.ItemRowAttrsOrNull);
+
+            int oldLevel = _characterStats.Level;
+            int newLevel = CoopDeathRules.RerollLevel(oldLevel);
+            _characterStats.ApplyCoopReroll(newLevel);
+
+            Debug.Log($"[PlayerController] character rerolled: level {oldLevel} -> {newLevel}, " +
+                      $"gear sold for {caps} caps.");
+            CoopDeathFeedback.Show($"Your character is gone. A new one starts at level {newLevel} " +
+                                   $"with {caps} caps from the old one's gear.");
+        }
+
+        /// <summary>
+        /// Forces the flight state — AS3 <c>isFly</c>, which <c>alicornOff</c> clears
+        /// (<c>UnitPlayer.as:3994</c>) and <c>alicornOn</c> does not set (the player still has to
+        /// double-jump into the air). Forwarded to the locomotion controller, which owns the mode.
+        /// </summary>
+        public void SetFlying(bool flying)
+        {
+            _locomotion?.SetFlying(flying);
+        }
+
+        /// <summary>AS3 <c>UnitPlayer.isFly</c> — whether the player is currently in flight.</summary>
+        public bool IsFlying => _locomotion != null && _locomotion.IsFlying;
+
+        /// <summary>
+        /// The Alicorn Armor does not bleed — AS3 <c>if(!(this.player &amp;&amp; World.w.alicorn))</c>
+        /// wrapping the whole blood block (<c>Unit.as:3861</c>).
+        ///
+        /// <para>Note the shape: the oracle's test is <b>both</b> terms, and this override is the player
+        /// half while <see cref="IsAlicornForm"/> is the other. It is a suppression of the <i>spray
+        /// only</i> — the damage itself still lands, which is why this is not a damage-modifier
+        /// hook.</para>
+        /// </summary>
+        public override bool SuppressesBloodSpray => _isAlicornForm;
+
         /// <summary>
         /// Organ-level death — AS3's <c>Pers.die()</c>. Distinct from the <c>UnitStats.CurrentHp</c>
         /// path that already reaches <see cref="OnDeath"/>: in AS3 an organ hitting zero kills you
-        /// even while the outer HP bar still has points in it.
+        /// even while the outer HP bar still has points in it, and escalates the death to
+        /// <c>sost = 3</c> (MAS emergency evacuation to Base Camp).
         /// </summary>
         private void OnCharacterDeath()
         {
+            _pendingOrganEvacuation = true;
             if (_characterDeathHandled) return;
 
             // Funnel through RaiseDeath so this path consults the same multiplayer authority seam as
@@ -1846,29 +2719,224 @@ namespace PFE.Entities.Player
         protected override bool DropsLootOnDeath => false;
 
         /// <summary>
-        /// Override OnDeath to handle player-specific death logic.
+        /// The player's death — AS3 <c>UnitPlayer.die()</c>'s entry (<c>UnitPlayer.as:3384-3455</c>).
+        ///
+        /// <para><b>This method announces the death; it does not run the sequence.</b> Everything the
+        /// oracle does after <c>die()</c> — the <c>t_die</c> countdown, the fade, the checkpoint restore
+        /// or base-camp evacuation, <c>resurect()</c>, or the <c>gameover</c> script — lives in
+        /// <see cref="GameOverFlowLogic"/>, which has no Unity in it and is therefore testable offline.</para>
+        ///
+        /// <para><b>The authority gate stays first, and the mirror body must not announce.</b>
+        /// <c>HostWriteGuard.Check(SimAuthority.Authoritative)</c> throws on a client that originates an
+        /// authoritative write, and a replicated mirror is not the local player — so a client that saw
+        /// its peer die shows the death through the snapshot, not through this path. The headless
+        /// harness has no sink at all; <see cref="GameOverFlow.RequestDeath"/> records the request and
+        /// returns false, which is what makes "the player died" observable in a run with no overlay.</para>
         /// </summary>
         protected override void OnDeath()
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
-            base.OnDeath();
 
-            // Player-specific death handling
-            Debug.Log("[PlayerController] LittlePip has died!");
+            // A body already on the floor is not dying again: the bleedout owns what happens next. The
+            // clamp is what keeps a radiation tick or a wound from turning the wait into a corpse — and
+            // leaving the body ALIVE is also what makes `RaiseDeath` release its once-only latch, so the
+            // bleedout can still resolve into a real death later.
+            if (_coopPhase == CoopDownedPhase.Downed)
+            {
+                HoldDownedBody();
+                return;
+            }
 
-            // TODO: Show game over screen
-            // TODO: Reload last save
+            // Co-op decides first: downed, reroll, party respawn or party wipe. A single-player run
+            // falls straight through, which is what keeps the oracle's paths untouched.
+            if (TryEnterCoopDowned())
+            {
+                return;
+            }
+
+            ResolveDeath();
         }
 
         /// <summary>
-        /// Handle player death.
+        /// The ordinary death — everything <c>UnitPlayer.die()</c> does once the outcome is decided.
+        ///
+        /// <para><b>Split out of <see cref="OnDeath"/> so the co-op bleedout can reach it.</b> A missed
+        /// bleedout has to announce a death that no damage event produced, and re-entering
+        /// <c>OnDeath</c> through <c>RaiseDeath</c> would re-run the co-op branch that just decided
+        /// against it. This body is the part that must run exactly once per death.</para>
         /// </summary>
-        private void Die()
+        private void ResolveDeath()
         {
-            Debug.Log("[Player] LittlePip has died!");
+            base.OnDeath();
 
-            // TODO: Show game over screen
-            // TODO: Reload last save
+            Debug.Log("[PlayerController] LittlePip has died!");
+
+            // AS3 UnitPlayer.die() (:3408-3411): on an ordinary HP death (`param1 < 10`), apply the
+            // difficulty-scaled death organ injury (`pers.damage(0, 0, true)`). If that drops an organ
+            // to zero, CharacterStats raises `onDeath` → `OnCharacterDeath()`, setting
+            // `_pendingOrganEvacuation` so `sost = 3` evacuates the player to Base Camp (`rbl`).
+            if (!_pendingOrganEvacuation && !_isAlicornForm && _characterStats != null)
+            {
+                _characterStats.ApplyOrganDamage(0f, 0, forceFatal: true);
+            }
+
+            // AS3 `die()` calls `controlOff()` first (`UnitPlayer.as:3413`). The port cannot write
+            // `ScriptControlEnabled` here: `PlayerScriptControlLock` is a reconciler that re-asserts its
+            // remembered value every frame it disagrees, so a direct write would be undone on the next
+            // Update. The lock therefore travels the one path that owns it — the sink publishes
+            // `ScriptControlLockMessage(false)` through `IScriptPresentationHost`, exactly as a script's
+            // `control off` does.
+
+            // AS3 `die()` on a hardcore run saves the world before it announces anything
+            // (`UnitPlayer.as:3413-3420`: `if(this.pers.hardcore && param1 >= 0) this.world.saveGame(-2)`),
+            // so the run's own file ends at the death and an older save cannot be used to rewind a
+            // permadeath. The port has one autosave slot per run instead of the oracle's numbered
+            // cells, so that is the slot finalised here.
+            if (_isHardcoreRun && !_coopDeathReroll && !_coopDeathPartyWipe)
+            {
+                FinaliseHardcoreDeath();
+            }
+
+            bool delivered = GameOverFlow.RequestDeath(BuildDeathContext());
+            if (!delivered)
+            {
+                // Named once, because "the player died and nothing happened" and "the player never died"
+                // must not look the same in a headless log.
+                Debug.LogWarning("[PlayerController] The player died but no game-over screen is " +
+                                 "listening, so nothing was shown. See GameOverFlow.");
+            }
+        }
+
+        /// <summary>
+        /// The hardcore death save — AS3 <c>world.saveGame(-2)</c> from <c>UnitPlayer.die()</c>.
+        ///
+        /// <para><b>Named, because "nothing happened" and "the save failed" must not look the same.</b>
+        /// A hardcore run whose final save silently failed is a run a player can rewind by loading an
+        /// older file — the exact thing the rule promises cannot happen.</para>
+        /// </summary>
+        private void FinaliseHardcoreDeath()
+        {
+            // The organ-evacuation path re-enters OnDeath (CharacterStats.onDeath → RaiseDeath), so
+            // without this latch a single death would serialise the world twice.
+            if (_hardcoreDeathSaved) return;
+            _hardcoreDeathSaved = true;
+
+            PFE.Systems.Map.Serialization.SaveManager saves =
+                PFE.Systems.Map.Serialization.SaveManager.Instance;
+            if (saves == null)
+            {
+                Debug.LogWarning("[PlayerController] hardcore death: no SaveManager in this scene, so " +
+                                 "the run was not finalised. An older save can still be loaded.");
+                return;
+            }
+
+            bool ok = saves.SaveGame(PFE.Systems.Map.Serialization.SaveManager.AutoSaveSlotId);
+            Debug.Log(ok
+                ? "[PlayerController] hardcore death: the run was finalised in the autosave slot."
+                : "[PlayerController] hardcore death: the final save FAILED (no LandMap, or the " +
+                  "serializer refused). The run is not finalised.");
+        }
+
+        /// <summary>
+        /// The facts <c>UnitPlayer.die()</c> branches on: hardcore ("We live once"), alicorn form
+        /// (final Stable Pi / Thunderhead sequence only), death cause (ordinary HP death vs.
+        /// organ/blood evacuation), reputation, and whether a checkpoint is currently active.
+        /// </summary>
+        private DeathContext BuildDeathContext()
+        {
+            // The co-op kind is consumed once: it describes the death being announced right now, and a
+            // stale `true` would make the next, ordinary death a reroll.
+            bool coopReroll = _coopDeathReroll;
+            bool coopPartyWipe = _coopDeathPartyWipe;
+            _coopDeathReroll = false;
+            _coopDeathPartyWipe = false;
+
+            return new DeathContext(
+                hardcore: _isHardcoreRun,
+                alicorn: _isAlicornForm,
+                cause: _pendingOrganEvacuation ? DeathCause.Disintegrated : DeathCause.Health,
+                reputation: 0,
+                repGood: EndgameRules.RepGoodThreshold,
+                checkpointAvailable: PFE.Systems.Campaign.CampaignManager.Current?.CurrentCheckpoint != null,
+                coopReroll: coopReroll,
+                coopPartyWipe: coopPartyWipe);
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.resurect()</c> (<c>UnitPlayer.as:3456-3495</c>), called at
+        /// <c>t_die == 100</c> during a non-hardcore, non-alicorn MAS rescue.
+        ///
+        /// <para>Restores HP to <c>min(100, maxhp / 2)</c>, clamps radiation to <c>[0, maxhp - 40]</c>
+        /// with 250-frame source grace, clears wounds and timed effects, refills mana, raises the mana
+        /// organ to at least 50, grants the stackable <c>"dead"</c> ("ERS User") perk, and clears the
+        /// death latches so a future death is handled cleanly.</para>
+        /// </summary>
+        public void Resurrect()
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+
+            ResetDeathLatch();
+            _characterDeathHandled = false;
+            _pendingOrganEvacuation = false;
+
+            ReviveFromCorpse();
+            SetVelocityX(0f);
+            SetVelocityY(0f);
+
+            float maxHp = base._unitStats != null ? base._unitStats.MaxHp.Value : 100f;
+
+            // AS3 :3461-3468, :3481, :3485 — clamp rad to [0, maxhp - 40], t_nogas = 250, drad2 = 0.
+            if (Radiation != null)
+            {
+                Radiation.OnResurrect(maxHp);
+                if (base._unitStats != null)
+                {
+                    base._unitStats.HpCeiling = Mathf.Max(1f, maxHp - Radiation.Rad);
+                }
+            }
+
+            if (base._unitStats != null)
+            {
+                // AS3 :3469-3475 — hp = 0; heal(min(100, maxhp / 2)). Write directly so stale overkill
+                // from the killing blow cannot swallow the resurrection HP, then read Overkill to clear it.
+                float ceiling = base._unitStats.HpCeiling < maxHp ? base._unitStats.HpCeiling : maxHp;
+                float targetHp = Mathf.Clamp(EndgameRules.ResurrectHp(maxHp), 1f, Mathf.Max(1f, ceiling));
+                if (base._unitStats.CurrentHp.Value < targetHp)
+                {
+                    base._unitStats.CurrentHp.Value = targetHp;
+                }
+                _ = base._unitStats.Overkill;
+
+                // AS3 :3484 — mana = h2o = stam = 1000 (clamped to pool max).
+                base._unitStats.Mana.Value = base._unitStats.MaxMana.Value;
+
+                // AS3 :3492 — endAllEffect().
+                base._unitStats.Effects.Clear();
+            }
+
+            // AS3 :3473 — cut = poison = 0.
+            ClearStatus();
+
+            if (_characterStats != null)
+            {
+                // AS3 :3474 — pers.addPerk("dead") ("ERS User").
+                _characterStats.AddPerk(EndgameRules.ResurrectionPerkId);
+
+                // AS3 :3476-3479 — if (pers.manaHP < 50) pers.heal(min(50, 50 - pers.manaHP), 6).
+                if (_characterStats.manaHp < EndgameRules.ResurrectManaOrganFloor)
+                {
+                    float missing = EndgameRules.ResurrectManaOrganFloor - _characterStats.manaHp;
+                    _characterStats.HealOrgan(
+                        Mathf.Min(EndgameRules.ResurrectManaOrganFloor, missing),
+                        PFE.Sim.Campaign.CheckpointRules.ManaOrganIndex);
+                }
+
+                // AS3 :3484 — refill magic mana pool.
+                _characterStats.MagicMana = _characterStats.MaxMagicMana;
+
+                // AS3 :3494 — pers.setParameters().
+                _characterStats.RecalculateStats();
+            }
         }
 
         /// <summary>
@@ -1909,6 +2977,25 @@ namespace PFE.Entities.Player
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
             ReportEffectDamage(damage, type);
+        }
+
+        /// <summary>
+        /// The drowning wound — AS3 <c>damage(maxhp / 500, D_INSIDE, null, true)</c>
+        /// (<c>UnitPlayer.as:1375</c>), paid once per frame of a spent lung by
+        /// <see cref="PlayerBreathTicker"/>.
+        ///
+        /// <para><b>Same route as <see cref="ApplyRadiationElementalDamage"/> and for the same
+        /// reason.</b> The oracle's fourth argument is <c>true</c> — the armour bypass — but the
+        /// <i>type</i> still matters: <c>D_INSIDE</c> is a real vulnerability channel
+        /// (<c>DamageType.Internal</c>, 100) and a mod can resist it. Writing
+        /// <c>UnitStats.CurrentHp</c> directly, the way the regeneration block does, would make the
+        /// wound unresistable and unnumbered — a silent divergence that only shows up on a build
+        /// where drowning is meant to be survivable.</para>
+        /// </summary>
+        public void ApplyDrownDamage(float damage)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            ReportEffectDamage(damage, PFE.Data.Definitions.DamageType.Internal);
         }
 
         // There is deliberately no serialized interaction radius any more. The reach is AS3's

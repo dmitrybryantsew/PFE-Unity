@@ -56,6 +56,29 @@ namespace PFE.Core
             _pending = false;
             _roomHash = 0UL;
             _objectIndex = 0;
+            _revivePending = false;
+        }
+
+        private static bool _revivePending;
+
+        /// <summary>
+        /// Record a press aimed at a <b>downed teammate</b>.
+        ///
+        /// <para><b>Why it is separate from <see cref="Raise"/>.</b> A revive has no room hash and no
+        /// spawn index — the target is a player body, and the interact uplink is keyed on room objects.
+        /// Squeezing it into the object pair would mean inventing a sentinel index, and
+        /// <c>SimInteractRules.TryRead</c> refuses negative indices precisely so that a bare edge cannot
+        /// be read as "object 0 of room 0". A second latch carries the one thing that is true instead:
+        /// a press happened, aimed at a person.</para>
+        /// </summary>
+        public static void RaiseRevive() => _revivePending = true;
+
+        /// <summary>Take the pending revive edge, if any. Exactly one consumer gets it.</summary>
+        public static bool TryConsumeRevive()
+        {
+            if (!_revivePending) return false;
+            _revivePending = false;
+            return true;
         }
     }
 }

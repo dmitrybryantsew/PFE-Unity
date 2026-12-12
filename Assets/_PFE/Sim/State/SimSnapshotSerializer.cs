@@ -141,8 +141,30 @@ namespace PFE.Sim.State
         /// dungeons. The fields are appended, so the bump is again about the guard — a v14 peer would
         /// read a complete v14 record and be refused for trailing bytes rather than build a
         /// plausible world that is not the host's.</para>
+        /// <para>v16 (2026-12-11, zebra cloak): <c>SimUnitState</c> gained <c>CloakAlpha</c>, one byte
+        /// appended after <c>AimAngle</c>. The zebra's invisibility is the enemy's whole mechanic, and
+        /// it is a per-tick <i>fade</i> the client cannot derive: a mirrored zebra's brain is stopped,
+        /// so nothing on that machine advances it. Left local, the host drew a vanishing assassin and
+        /// every client drew a solid one. Appended, so a v15 peer reads a complete v15 record and is
+        /// then refused for trailing bytes — the strict decoder turns a missing field into a counted
+        /// malformed snapshot instead of an enemy that is always visible.</para>
+        /// <para>v17 (2026-12-12, script presentation): a new message kind,
+        /// <c>SimReplicationMessageKind.ScriptPresentation</c> (18). Scripts became host-only so that
+        /// two peers could not author the same quest flag, which also took the cutscene's dialogue, its
+        /// control lock and its blackout away from the client. The kind carries them back as
+        /// presentation only. A v16 peer would refuse kind 18 at the admission ceiling and count it as
+        /// an unknown envelope, so the handshake must refuse the pairing outright — hence the bump.
+        /// The snapshot record itself is unchanged, which is exactly why the guard, not the layout, is
+        /// the reason.</para>
+        /// <para>v18 (2026-12-12, co-op Debt): <c>SimUnitState</c> gained <c>DebtProgress</c>, one byte
+        /// appended after <c>CloakAlpha</c>. A permadeath revive leaves a Debt on the player, and while
+        /// it is there the host refuses to let a teammate revive them again — so a client that could not
+        /// see it would draw a live "hold E" prompt over a body the host will not accept. Appended, so a
+        /// v17 peer reads a complete v17 record and is then refused for trailing bytes, which turns a
+        /// missing field into a counted malformed snapshot rather than a revive prompt that never
+        /// works.</para>
         /// </remarks>
-        public const uint CurrentProtocolVersion = 15;
+        public const uint CurrentProtocolVersion = 18;
 
         /// <summary>"PFES" — PFE Snapshot. Rejects a payload that is not a snapshot at all before the
         /// version is even read.</summary>

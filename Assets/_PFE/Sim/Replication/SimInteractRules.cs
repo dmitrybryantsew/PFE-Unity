@@ -56,6 +56,18 @@ namespace PFE.Sim.Replication
         /// host-assigned controller slot for the peer, i.e. the body that should be doing the
         /// opening.</summary>
         void Apply(uint peerId, byte slot, in SimInteractRequest request);
+
+        /// <summary>
+        /// One admitted <b>revive</b> edge: this peer pressed the action key at a downed teammate.
+        ///
+        /// <para><b>Why it is a second method rather than a <see cref="SimInteractRequest"/> with a
+        /// sentinel index.</b> A revive has no room hash and no spawn index — the target is a player
+        /// body — and <see cref="TryRead"/> refuses exactly the values a sentinel would need. Keeping
+        /// the two edges apart means neither can be mistaken for the other, and the implementation is
+        /// free to resolve "which downed teammate" the way the game actually answers it: the one at the
+        /// caller's feet.</para>
+        /// </summary>
+        void ApplyRevive(uint peerId, byte slot);
     }
 
     /// <summary>
@@ -123,6 +135,34 @@ namespace PFE.Sim.Replication
                 if (!TryRead(commands[i], out SimInteractRequest request)) continue;
 
                 sink.Apply(peerId, slot, in request);
+                delivered++;
+            }
+
+            return delivered;
+        }
+
+        /// <summary>
+        /// Deliver every fresh <b>revive</b> edge in an admitted window. Separate from
+        /// <see cref="Dispatch"/> because the two edges are read from different bits: an interact names
+        /// a room object, a revive names a person, and a command can legitimately carry both.
+        ///
+        /// <para><b>Same redundancy rule.</b> Only the window's fresh suffix may fire — a revive that
+        /// fired from the repeated prefix would pick the same teammate up once per resend.</para>
+        /// </summary>
+        public static int DispatchRevive(PlayerCommand[] commands, int firstNewIndex, uint peerId, byte slot,
+            ISimInteractSink sink)
+        {
+            if (sink == null || commands == null || firstNewIndex < 0 || firstNewIndex >= commands.Length)
+            {
+                return 0;
+            }
+
+            int delivered = 0;
+            for (int i = firstNewIndex; i < commands.Length; i++)
+            {
+                if (!commands[i].RevivePressed) continue;
+
+                sink.ApplyRevive(peerId, slot);
                 delivered++;
             }
 

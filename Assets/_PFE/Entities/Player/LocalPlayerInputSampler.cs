@@ -427,7 +427,10 @@ namespace PFE.Entities.Player
                 // mount on the peer's simulated body fires while the flag is set. What the peer holds
                 // is intent the host cannot derive — the local rig's trigger state lives in the
                 // InputReader, not in any Sim record.
-                fireHeld: _input.IsAttackHeld);
+                fireHeld: _input.IsAttackHeld,
+                // A press aimed at a downed teammate. It cannot ride the interact pair above (a player
+                // body has no room hash and no spawn index), so it is its own bit and its own latch.
+                revivePressed: SimInteractCommandLatch.TryConsumeRevive());
 
             // The tape always contains this frame's intent for the tick — the per-tick fold replaces
             // the buffered entry in place rather than duplicating it (PlayerCommandTape).

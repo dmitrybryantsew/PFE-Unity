@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 using PFE.Core;
 using PFE.Core.Input;
@@ -48,6 +49,24 @@ namespace PFE.Entities.Player
 
             /// <summary>AS3 <c>attackForever</c> — the `vote` effect's lock on throwing and striking.</summary>
             float AttackForever { get; }
+
+            /// <summary>
+            /// AS3 <c>UnitPlayer.atkPoss</c> (<c>UnitPlayer.as:205</c>, seeded to 1 by
+            /// <c>Pers.defaultParams</c> at <c>Pers.as:889</c>) — <b>every</b> attack arm refuses while
+            /// it is 0.
+            ///
+            /// <para><b>Why it exists.</b> <c>potion_shadow</c> and <c>potion_rat</c> both open with
+            /// <c>&lt;sk id='atkPoss' v1='0'/&gt;</c> (<c>AllData.as:6152</c>, <c>:6191</c>): the point
+            /// of the potion is that you become unable to attack at all. The oracle reads it at the
+            /// four input arms — <c>:2318</c> (attack), <c>:2186</c> (grenade), <c>:2206</c> (magic),
+            /// <c>:2377</c> (punch) — and again in <c>attack(target)</c> at <c>:3600</c>, so a script
+            /// cannot route around it.</para>
+            ///
+            /// <para>The port previously had no such gate, which is why the shadow potion read as
+            /// "damage becomes 0": <c>allDamMult</c> is <c>ref='mult' v1='0'</c>, so the shots still
+            /// left the barrel and did nothing, instead of never being fired.</para>
+            /// </summary>
+            bool AttackPossible { get; }
 
             /// <summary>Whether a S.A.T.S. plan is queued (the manual-fire swallow decision).</summary>
             bool SatsHasQueuedShots { get; }
@@ -109,6 +128,31 @@ namespace PFE.Entities.Player
             _context = context;
         }
 
+        /// <summary>
+        /// A per-frame override for the command's horizontal axis, or <c>null</c> for "no opinion" —
+        /// AS3's lurk peek drive (<c>unit/UnitPlayer.as:1030-1038</c>).
+        ///
+        /// <para><b>Why here and not in the sampler.</b> The drive is not a device reading; it is the
+        /// game moving the player toward the cover's snap point while the entry animation plays, and it
+        /// has to survive into the command or the motor never sees it. Applying it on the command — the
+        /// last point before <c>SetIntent</c> — keeps the sampler a pure device reader and puts the
+        /// override where the movement intent is final.</para>
+        ///
+        /// <para><b>Multiplayer caveat.</b> The nudge is local-only: a host re-running the command it
+        /// received sees the unmodified <c>MoveX</c> and will correct the client back out of the snap.
+        /// That is a genuine divergence rather than a hidden one — the lurk verb has no replication
+        /// channel yet, so a remote session gets the flag and the cover geometry but not the 20-tick
+        /// slide. Written down here because it is invisible in single player, where it works.</para>
+        /// </summary>
+        [LocalOnly]
+        private Func<float?> _lurkDriveX;
+
+        /// <summary>Install the lurk peek-drive provider. Called by <c>PlayerController</c>.</summary>
+        public void BindLurkDrive(Func<float?> provider)
+        {
+            _lurkDriveX = provider;
+        }
+
         /// <summary>Bind the debug settings. Called from <c>Construct</c> (either injection order).</summary>
         public void BindDebugSettings(PfeDebugSettings debugSettings)
         {
@@ -155,6 +199,16 @@ namespace PFE.Entities.Player
                 }
 
                 PlayerCommand command = frame.Command;
+
+                // AS3's peek drive replaces `dx` outright while `work == "lurk"` (`:1030-1038`), so the
+                // override is an assignment on the axis and not a blend — and `MoveX` is the command's
+                // own sbyte, i.e. the same quantity AS3's `dx` stands in for at this point in the frame.
+                float? lurkDrive = _lurkDriveX?.Invoke();
+                if (lurkDrive.HasValue)
+                {
+                    command.MoveX = (sbyte)Mathf.RoundToInt(Mathf.Clamp(lurkDrive.Value, -1f, 1f) * 127f);
+                }
+
                 _locomotion.SetIntent(in command);
                 _context.MirrorLocomotionState(
                     _locomotion.CurrentSnapshot.IsGrounded,
@@ -232,6 +286,17 @@ namespace PFE.Entities.Player
                 return;
             }
 
+            // AS3 `:2318` — `if((ctr.keyAttack || autoAttack) && … && this.atkPoss && …)`. The gate
+            // sits *below* the interact decision on purpose: a shadow-potioned player can still open
+            // the door they are standing at, they just cannot shoot it. Refusing earlier would make
+            // the potion a movement lock instead of an attack lock.
+            if (!_context.AttackPossible)
+            {
+                if (_debugSettings != null && _debugSettings.LogWeaponLifecycle)
+                    Debug.Log("[PlayerCommandExecutor] HandleAttackStart — refused: atkPoss == 0 (UnitPlayer.as:2318).");
+                return;
+            }
+
             _loadout?.BeginAttack();
         }
 
@@ -250,15 +315,16 @@ namespace PFE.Entities.Player
         /// <summary>G — AS3 `keyGrenad`: throws the player's `throwWeapon`, a slot of its own.</summary>
         public void GrenadePressed()
         {
-            // AS3 `:2186` — the grenade arm is gated on `this.attackForever <= 0`, so the `vote`
-            // effect locks throwing out entirely while it runs. The gate is a *player control* rule,
-            // not a weapon rule: the same `ThrowGrenade()` is what a script or a test calls.
-            if (_context.AttackForever > 0)
+            // AS3 `:2186` — `… && this.atkPoss && (atkWeapon == 0 || atkWeapon == 2)`, on the same
+            // line as the `attackForever` term. The gate is a *player control* rule, not a weapon
+            // rule: the same `ThrowGrenade()` is what a script or a test calls.
+            if (_context.AttackForever > 0 || !_context.AttackPossible)
             {
                 if (_debugSettings != null && _debugSettings.LogWeaponLifecycle)
                 {
-                    Debug.Log("[PlayerCommandExecutor] GrenadePressed — refused: attackForever > 0 " +
-                              "(AS3 UnitPlayer.as:2186).");
+                    Debug.Log("[PlayerCommandExecutor] GrenadePressed — refused: " +
+                              (_context.AttackForever > 0 ? "attackForever > 0" : "atkPoss == 0") +
+                              " (AS3 UnitPlayer.as:2186).");
                 }
                 return;
             }
@@ -283,12 +349,17 @@ namespace PFE.Entities.Player
         /// <param name="kicked">AS3's `keyRun` sampled at the press — the back kick versus the front strike.</param>
         public void PunchPressed(bool kicked)
         {
-            // AS3 `:2377` gates the whole block on `attackForever <= 0` — the `vote` effect locks
-            // striking out, the same gate the grenade arm honours (:2186).
-            if (_context.AttackForever > 0)
+            // AS3 `:2377` gates the whole block on `attackForever <= 0 && Boolean(this.atkPoss)` —
+            // the `vote` effect and the shadow potion both lock striking out, the same pair the
+            // grenade arm honours (:2186).
+            if (_context.AttackForever > 0 || !_context.AttackPossible)
             {
                 if (_debugSettings != null && _debugSettings.LogWeaponLifecycle)
-                    Debug.Log("[PlayerCommandExecutor] PunchPressed — refused: attackForever > 0 (UnitPlayer.as:2377).");
+                {
+                    Debug.Log("[PlayerCommandExecutor] PunchPressed — refused: " +
+                              (_context.AttackForever > 0 ? "attackForever > 0" : "atkPoss == 0") +
+                              " (UnitPlayer.as:2377).");
+                }
                 return;
             }
 

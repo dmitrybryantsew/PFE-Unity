@@ -195,6 +195,71 @@ namespace PFE.Net
             return body.Unit != null ? body.Unit.gameObject : null;
         }
 
+        /// <summary>How many peer revive presses became an authoritative revive.</summary>
+        public int AppliedRevives { get; private set; }
+
+        /// <summary>How many peer revive presses the host declined — nothing downed at the caller's
+        /// feet, or the target's Debt forbade it.</summary>
+        public int RefusedRevives { get; private set; }
+
+        /// <summary>
+        /// The host-side half of a peer's revive press: pick up whichever downed player is standing —
+        /// lying — at that peer's feet.
+        ///
+        /// <para><b>Why "at their feet" and not a target id.</b> A revive names a person, and a person is
+        /// not addressable on the interact uplink (no room hash, no spawn index). Proximity is also the
+        /// rule the cursor already applies on the host's own screen — <c>ACTION_REACH</c> — so both
+        /// directions of the verb measure the same distance.</para>
+        ///
+        /// <para><b>The acting body must be simulated here.</b> A press from a peer whose body this host
+        /// never built is a press from nowhere: there is no position to measure from, and reviving from
+        /// it would let a player who has not finished joining pick up a teammate across the map.</para>
+        /// </summary>
+        public void ApplyRevive(uint peerId, byte slot)
+        {
+            PfeRemoteBody body = _bodyBySlot(slot);
+            if (body == null || !body.IsSimulated || body.Unit == null)
+            {
+                RefusedRevives++;
+                LastRefusal = "revive: no simulated body for slot " + slot + " (peer " + peerId + ")";
+                return;
+            }
+
+            PFE.Entities.Player.PlayerController target = FindDownedPlayerNear(body.Unit.transform.position);
+            if (target == null)
+            {
+                RefusedRevives++;
+                LastRefusal = "revive: nothing downed within reach of slot " + slot + " (peer " + peerId + ")";
+                return;
+            }
+
+            if (target.TryRevive())
+            {
+                AppliedRevives++;
+                LastRefusal = "none";
+                return;
+            }
+
+            RefusedRevives++;
+            LastRefusal = "revive: the target refused (carrying a Debt, or no longer downed)";
+        }
+
+        /// <summary>
+        /// The downed player nearest <paramref name="from"/>, within <c>ACTION_REACH</c>, or null.
+        ///
+        /// <para>Only the local player is a <c>PlayerController</c> on this machine — a peer's body is a
+        /// plain unit — so this is a one-candidate search today. It is written as a search anyway
+        /// because the day peer bodies carry the downed state, this is the line that has to change.</para>
+        /// </summary>
+        private static PFE.Entities.Player.PlayerController FindDownedPlayerNear(Vector3 from)
+        {
+            PFE.Entities.Player.PlayerController player = MapBridge.LocalPlayer;
+            if (player == null || !player.IsDowned) return null;
+
+            float reach = WorldConstants.ACTION_REACH;
+            return Vector3.Distance(player.transform.position, from) <= reach ? player : null;
+        }
+
         private static ObjectInstance FindBySpawnIndex(RoomInstance room, int spawnIndex)
         {
             // List order is not stable (RemoveObject closes gaps), which is exactly why the wire

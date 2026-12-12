@@ -190,6 +190,50 @@ namespace PFE.Sim.State
         [SimReconcile(SimReconcileRule.Snap)]
         public bool IsHidden;
 
+        /// <summary>
+        /// The drawn opacity of this unit's body, 0..255 — AS3 <c>UnitZebra</c>'s <c>vis.alpha</c>
+        /// (<c>UnitZebra.as:76-87</c>), which is the zebra's invisibility cloak.
+        ///
+        /// <para><b>Why it had to reach the wire.</b> A cloaked zebra's brain is stopped on a client
+        /// (<c>EnemyBrain.SetReplicatedMirror</c>), so nothing on that machine ever advances the fade.
+        /// Left local, every client drew every zebra solid while the host drew them fading — the
+        /// single most visible divergence the multiplayer port could have, because it is exactly the
+        /// mechanic the enemy exists for.</para>
+        ///
+        /// <para><b>Why it is a byte of its own rather than a second flag bit.</b> The v10 flags byte
+        /// is full — bit 7 is <see cref="IsHidden"/> and every other bit was already assigned. A fade
+        /// also needs more than one bit: the oracle's whole point is that a moving zebra is <i>slightly</i>
+        /// visible and a stationary one is not.</para>
+        ///
+        /// <para><b>The encoding fails open.</b> The stored value is <c>1 + round(alpha * 254)</c>, so
+        /// <b>0 means "not stamped" and decodes as fully opaque</b>. A zeroed record must never hide a
+        /// unit: an invisible enemy is a far worse failure than a visible one, and this record is built
+        /// in a dozen places. <see cref="DecodeCloakAlpha"/> is the only reader, and it answers 1 for 0.
+        /// </para>
+        /// </summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public byte CloakAlpha;
+
+        /// <summary>
+        /// How much of a permadeath revive's <b>Debt</b> is still to be paid off, on a 0..255 scale —
+        /// 0 means no debt at all, 255 means none of it is paid.
+        ///
+        /// <para><b>Why this had to reach the wire.</b> The Debt is host truth and it is the gate on the
+        /// revive verb: while a player carries one, the host refuses to let a teammate pick them up, so
+        /// a second downing is permanent. A client that could not see the debt would draw a live
+        /// "hold E" prompt over a body the host will not accept — the worst kind of disagreement,
+        /// because the player blames the input rather than the rule.</para>
+        ///
+        /// <para><b>Why a byte of its own rather than a flag bit.</b> The v10 flag byte is full (see
+        /// <see cref="FlagIsHidden"/>), and a debt is a <i>bar</i>, not a state: 1/255 is fine
+        /// resolution for a debuff indicator and it keeps the record blittable.</para>
+        ///
+        /// <para><b>The encoding fails open.</b> A zeroed record must mean "no debt", because the
+        /// consequence of the opposite is a freshly spawned peer who can never be revived.</para>
+        /// </summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public byte DebtProgress;
+
         // ── Avatar view state (animation / aim / weapon; separated from motion per F-12) ──
         /// <summary>The body animation state as a compiled-in id from the view-layer
         /// <c>RemoteAnimStateIds</c> table (the <c>CharacterAnimationDriver</c> state-name vocabulary).
@@ -265,7 +309,9 @@ namespace PFE.Sim.State
         //   PoseId u8, PoseFrame u16, PoseSequence u32,
         //   WeaponIdHash u64 (the content hash stays a hash — only the COMMAND carries the interned key),
         //   AimAngle i16 (fixed point, 1/64 degree; atan2's ±180° maps to ±11 520, far inside short;
-        //     max wire error 1/128 degree)
+        //     max wire error 1/128 degree),
+        //   CloakAlpha u8 (v16; 1 + alpha*254, so 0 = "not stamped" = opaque; see the field)
+        //   DebtProgress u8 (v18; 0 = no debt, 1..255 = un-paid fraction; see the field)
         //
         // Fields whose gameplay range cannot be proven from code (positions, velocities, health,
         // support carry, overhang) stay f32 — a clamp firing in gameplay would be a desync.
@@ -319,6 +365,8 @@ namespace PFE.Sim.State
             writer.Write(PoseSequence);
             writer.Write(WeaponIdHash);
             writer.Write(EncodeAimAngle(AimAngle));
+            writer.Write(CloakAlpha);
+            writer.Write(DebtProgress);
         }
 
         /// <summary>Reads one record from <paramref name="reader"/> in the same order
@@ -359,6 +407,8 @@ namespace PFE.Sim.State
                 PoseSequence = reader.ReadUInt32(),
                 WeaponIdHash = reader.ReadUInt64(),
                 AimAngle = reader.ReadInt16() / AimAngleWireScale,
+                CloakAlpha = reader.ReadByte(),
+                DebtProgress = reader.ReadByte(),
             };
 
             state.IsGrounded = (flags & FlagIsGrounded) != 0;
@@ -402,6 +452,30 @@ namespace PFE.Sim.State
             return (short)Math.Round(angleDegrees * AimAngleWireScale, MidpointRounding.AwayFromZero);
         }
 
+        /// <summary><see cref="CloakAlpha"/>'s wire scale — the 0..1 contract maps onto 1..255, leaving
+        /// 0 free to mean "not stamped".</summary>
+        public const float CloakAlphaWireScale = 254f;
+
+        /// <summary>
+        /// Encodes a 0..1 body opacity for the wire: <c>1 + round(alpha * 254)</c>, i.e. 1..255.
+        /// <b>Never returns 0</b>, because 0 is the record's "this field was never written" value and
+        /// must read back as opaque. Maximum wire error is 1/508.
+        /// </summary>
+        public static byte EncodeCloakAlpha(float alpha)
+        {
+            float clamped = alpha < 0f ? 0f : (alpha > 1f ? 1f : alpha);
+            return (byte)(1 + Math.Round(clamped * CloakAlphaWireScale, MidpointRounding.AwayFromZero));
+        }
+
+        /// <summary>
+        /// Decodes <see cref="CloakAlpha"/> back to 0..1, answering <b>1</b> for 0 — a record that was
+        /// never stamped draws the unit fully opaque. See the field's remarks for why this fails open.
+        /// </summary>
+        public static float DecodeCloakAlpha(byte encoded)
+        {
+            return encoded == 0 ? 1f : (encoded - 1) / CloakAlphaWireScale;
+        }
+
         public readonly bool Equals(SimUnitState other)
         {
             return EntityHash == other.EntityHash
@@ -428,6 +502,8 @@ namespace PFE.Sim.State
                 && Digger == other.Digger
                 && AmbushArmed == other.AmbushArmed
                 && IsHidden == other.IsHidden
+                && CloakAlpha == other.CloakAlpha
+                && DebtProgress == other.DebtProgress
                 && PoseId == other.PoseId
                 && PoseFrame == other.PoseFrame
                 && PoseSequence == other.PoseSequence
@@ -468,6 +544,8 @@ namespace PFE.Sim.State
                 hash = (hash * 397) ^ Digger;
                 hash = (hash * 397) ^ AmbushArmed.GetHashCode();
                 hash = (hash * 397) ^ IsHidden.GetHashCode();
+                hash = (hash * 397) ^ CloakAlpha.GetHashCode();
+                hash = (hash * 397) ^ DebtProgress.GetHashCode();
                 hash = (hash * 397) ^ PoseId.GetHashCode();
                 hash = (hash * 397) ^ PoseFrame.GetHashCode();
                 hash = (hash * 397) ^ (int)PoseSequence;

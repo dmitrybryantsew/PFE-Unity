@@ -293,6 +293,26 @@ namespace PFE.Systems.Campaign
             if (string.IsNullOrEmpty(_currentLandId.Value) && _catalog != null)
             {
                 string startLand = !string.IsNullOrEmpty(_catalog.startingLandId) ? _catalog.startingLandId : "begin";
+
+                // AS3 `Game.init` (`Game.as:279-286`): a new game WITHOUT `propusk` starts in the
+                // tutorial land `begin`; with it the start land stays at the hub and the Calamity
+                // conversation is marked as already played — `triggers["dial_dialCalam2"] = 1` — which
+                // is what unlocks the camp on the travel map without making the player sit through the
+                // intro. `Pers.as:692-695` grants `levitation` for the same reason (the `begin` land's
+                // `beginLevit` script is its only other source), and `Invent.as:102-110` deals
+                // `addBegin` instead of `addMin`.
+                //
+                // The trigger is written BEFORE the land builds: `UnitNPCController` reads `dial_<id>`
+                // when it picks a dialogue, and a write that landed after the room's NPCs were built
+                // would be a write the first conversation never sees.
+                if (PFE.Systems.Campaign.RunRules.SkipTraining)
+                {
+                    startLand = BaseLandId;
+                    SetTrigger("dial_dialCalam2", 1);
+                    Debug.Log("[CampaignManager] Skip training: starting in " + startLand +
+                              " with the Calamity dialogue marked as played.");
+                }
+
                 TransitionToLand(startLand);
             }
         }

@@ -66,6 +66,21 @@ namespace PFE.Core.Input
             /// <c>t_attack</c>/<c>t_auto</c> pacing decides how many rounds a held tick produces,
             /// exactly as it does for the local rig.</summary>
             FireHeld = 1 << 7,
+
+            /// <summary>
+            /// The interact key was pressed while pointing at a <b>downed teammate</b> this tick.
+            ///
+            /// <para><b>Why this is its own bit and not a bare <see cref="InteractPressed"/>.</b> That
+            /// edge is documented as meaningless without a room hash and an object index — "a bare edge
+            /// names nothing to act on and is refused rather than defaulted to object 0 of room 0" — and
+            /// a player body has neither. Reusing the bare edge would have made every un-targeted press
+            /// in the game a revive attempt; a separate bit says exactly what happened.</para>
+            ///
+            /// <para><b>Why it costs no wire change.</b> <see cref="Button"/> is a <c>ushort</c> and bits
+            /// 0..7 are the eight existing flags, so bit 8 rides the field that was already being sent.
+            /// </para>
+            /// </summary>
+            RevivePressed = 1 << 8,
         }
 
         /// <summary>Monotonic simulation tick this command applies to. The only time source.</summary>
@@ -149,6 +164,10 @@ namespace PFE.Core.Input
         public readonly bool InteractPressed => (Buttons & Button.InteractPressed) != 0;
         public readonly bool FireHeld => (Buttons & Button.FireHeld) != 0;
 
+        /// <summary>Whether the press this tick was aimed at a downed teammate — see
+        /// <see cref="Button.RevivePressed"/>.</summary>
+        public readonly bool RevivePressed => (Buttons & Button.RevivePressed) != 0;
+
         /// <summary>
         /// Builds a command from the same intent <c>SetIntent</c> receives today. This is the bridge
         /// that lets <c>PlayerController</c> construct a command and <c>PlayerLocomotionController</c>
@@ -171,6 +190,9 @@ namespace PFE.Core.Input
         /// <param name="fireHeld">Attack/fire level at build time. The host-side weapon mount on the
         /// peer's simulated body fires while the flag is set; the weapon's own pacing decides the
         /// round cadence. Defaults to false so every existing call site and fixture keeps its shape.</param>
+        /// <param name="revivePressed">The press this tick was aimed at a downed teammate — see
+        /// <see cref="Button.RevivePressed"/>. Defaults to false, which is what every caller that has no
+        /// co-op player under the cursor means.</param>
         public static PlayerCommand FromIntent(
             int tickIndex,
             byte slotIndex,
@@ -190,7 +212,8 @@ namespace PFE.Core.Input
             ulong targetRoomHash = 0UL,
             int targetObjectIndex = 0,
             ushort weaponKey = 0,
-            bool fireHeld = false)
+            bool fireHeld = false,
+            bool revivePressed = false)
         {
             Button buttons = Button.None;
             if (jumpHeld) buttons |= Button.JumpHeld;
@@ -201,6 +224,7 @@ namespace PFE.Core.Input
             if (teleportHeld) buttons |= Button.TeleportHeld;
             if (interactPressed) buttons |= Button.InteractPressed;
             if (fireHeld) buttons |= Button.FireHeld;
+            if (revivePressed) buttons |= Button.RevivePressed;
 
             return new PlayerCommand
             {

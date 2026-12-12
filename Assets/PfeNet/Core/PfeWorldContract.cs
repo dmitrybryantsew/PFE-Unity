@@ -96,6 +96,23 @@ namespace PFE.Net
 
         /// <summary><see cref="LandStage"/> — the campaign-wide <c>mbase_visited</c> trigger.</summary>
         public bool LandMbaseVisited;
+
+        /// <summary>
+        /// The host's new-game rule set — <c>RunRules.Value</c>, a <c>NewGameRuleFlags</c> mask.
+        ///
+        /// <para><b>Why it rides the run contract and not the peer loadout.</b> These rules are
+        /// properties of the <i>run</i>: the start land, the XP curve, the auto-pump and the bag's
+        /// limits have to agree on both machines or the session contradicts itself.
+        /// <c>SkipTraining</c> is the sharp one — it picks the START LAND, so a host that skipped the
+        /// tutorial and a client that did not build different room sets, and
+        /// <see cref="PfeWorldContractRules.Compare"/> can only report that as a world mismatch after
+        /// the fact. Carrying the flags here lets the client adopt them <i>before</i> it compares.</para>
+        ///
+        /// <para><b>Slow learner is deliberately absent.</b> It travels with the character
+        /// (<c>RPGSaveData.slowLearner</c>): a client brings its own sheet, and a host has no business
+        /// retuning somebody else's learning rate.</para>
+        /// </summary>
+        public int RuleFlags;
     }
 
     /// <summary>
@@ -119,8 +136,13 @@ namespace PFE.Net
         /// different maps from the same seed — so they ride the contract and are compared before the
         /// digest. Appending keeps every v2 offset valid; a v2 frame is still refused by the version
         /// check rather than misread.</para>
+        ///
+        /// <para>v4 appends <c>RuleFlags</c>, the host's new-game rule set. Same rule as v3: append,
+        /// and let the version check refuse an older peer. It is not merely informational — the client
+        /// adopts the flags before it compares worlds, because <c>SkipTraining</c> decides the start
+        /// land and therefore the room set.</para>
         /// </summary>
-        public const int CurrentVersion = 3;
+        public const int CurrentVersion = 4;
 
         /// <summary>A sanity bound on <c>RoomCount</c>, not an array capacity any more.</summary>
         public const int MaxRooms = 4096;
@@ -170,6 +192,7 @@ namespace PFE.Net
                 writer.Write(value.LandStage);
                 writer.Write((byte)(value.LandVisited ? 1 : 0));
                 writer.Write((byte)(value.LandMbaseVisited ? 1 : 0));
+                writer.Write(value.RuleFlags);
                 writer.Flush();
                 bytes = stream.ToArray();
                 return true;
@@ -237,6 +260,12 @@ namespace PFE.Net
                     if (mbaseFlag > 1)
                         return Refuse(out reason, "bad world contract mbase visited flag " + mbaseFlag);
 
+                    // No bit validation, deliberately: an unknown bit is inert by construction, because
+                    // every reader tests a specific flag (`RunRules.Has`), and a genuinely new flag
+                    // arrives with a version bump that this check already refuses.
+                    if (!HasBytes(reader, 4)) return Refuse(out reason, "truncated world contract (rule flags)");
+                    int ruleFlags = reader.ReadInt32();
+
                     // A well-formed prefix followed by garbage is still a malformed frame. Refusing it
                     // keeps a future field append from silently reading the old layout.
                     if (reader.BaseStream.Position != reader.BaseStream.Length)
@@ -256,6 +285,7 @@ namespace PFE.Net
                         LandStage = landStage,
                         LandVisited = visitedFlag == 1,
                         LandMbaseVisited = mbaseFlag == 1,
+                        RuleFlags = ruleFlags,
                     };
                     reason = "none";
                     return true;

@@ -148,6 +148,16 @@ namespace PFE.Core
             if (debugSettings.LogGameManagerLifecycle)
                 Debug.Log($"[GameManager] globalDif = {GlobalDifficulty.Value} (0..4, Normal = 2).");
 
+            // The six optional rules (MainMenu.as:822-830) are seeded at the same moment and for the
+            // same reason: the first land build already reads them (the start land is chosen below,
+            // the carry-weight table and the vendors are built from them), so a seed that ran later
+            // would be a seed that arrived after the thing it decides. A load overwrites this in
+            // `SaveManager.LoadGame` from the save's own bits.
+            PFE.Systems.Campaign.RunRules.Seed(GameBootData.PendingRuleFlags());
+            if (debugSettings.LogGameManagerLifecycle)
+                Debug.Log($"[GameManager] runRules = " +
+                          $"{(PFE.UI.MainMenu.NewGameRuleFlags)PFE.Systems.Campaign.RunRules.Value}.");
+
             // AS3 World.w.enemyAct (World.as:170) — a fresh `World` per run starts at 3, but a C# static
             // outlives the run, so a console freeze from the previous session would otherwise carry
             // over. Reset here, at the same point the other run-wide knobs are seeded.
@@ -189,8 +199,20 @@ namespace PFE.Core
             PfeProfiler.Mark("game.generators.ready");
 
             // Build the world (skipped when a debug room override is active)
+            //
+            // A pending load names the land it was saved in, and restoring into the wrong land is not
+            // a cosmetic problem: the save's room coordinates belong to that land's grid, so they land
+            // on cells the boot world does not have. The saved land is therefore BUILT first and the
+            // default world is only built when there is nothing to honour — see
+            // TryBuildPendingSaveLandAsync for the rule and the citations.
             if (!skipWorldBuild)
-                await BuildWorldAsync();
+            {
+                bool builtSavedLand = await TryBuildPendingSaveLandAsync();
+                if (!builtSavedLand)
+                {
+                    await BuildWorldAsync();
+                }
+            }
             else if (debugSettings.LogGameManagerLifecycle)
                 Debug.Log("[GameManager] Skipping full world generation (room override active).");
 
@@ -205,12 +227,213 @@ namespace PFE.Core
             // this is the one place guaranteed to run before a save is possible, and the only place that
             // knows which builder produced the map and which seed the container chose.
             SaveManager.Instance.SetWorldContext(worldSeed, worldBuiltAtRandom);
+
+            // The content registry, so a save can record which mods produced it
+            // (ModSaveMetadata.FromCurrentState) and a load can say which of them are gone
+            // (ValidateCompatibility). Same seam and same reason as the two calls above: this is the
+            // one place guaranteed to run before a save or load is possible, and the only place that
+            // has the registry. Handed in rather than resolved from a static so a headless harness
+            // and a modded build can pass different registries through the same code.
+            SaveManager.Instance.SetContentRegistry(gameDatabase.Registry);
             PfeProfiler.Mark("game.save.wired");
+
+            // A boot with no pending load is a fresh world, and the camp vault is world furniture:
+            // without this, a second new game in the same session inherits the previous run's box —
+            // SaveManager survives the return-to-menu scene load, so scene teardown does not clear
+            // it. A pending load does NOT reset here: its vault arrives with RestoreVault.
+            if (!GameBootData.HasPendingLoad)
+            {
+                SaveManager.Instance.ResetVault();
+            }
 
             isInitialized = true;
             PfeProfiler.Mark("game.world.ready");
+
+            // The menu's other hand-off: `Continue` / `Load game` asked for a specific slot. This is
+            // the only place that can honour it, because it is the only place that runs after the
+            // world exists AND after SaveManager has been given the map.
+            //
+            // The order is not cosmetic. A load restores room coordinates and a player position, so it
+            // needs a built LandMap and a wired SaveManager; running it before `BuildWorldAsync` would
+            // write into an empty map that the build then overwrites, and the player would arrive at
+            // the new game's start with the save's progress bolted on.
+            //
+            // Consumed rather than peeked: the boot happens once per scene load, and leaving the
+            // request standing would reopen the same save on every later boot in this process.
+            if (GameBootData.HasPendingLoad)
+            {
+                string pendingSaveId = GameBootData.ConsumePendingLoad();
+
+                // The load restores the PLAYER as well as the map, and `RestorePlayerState` finds the
+                // player by type. `MapBridge` spawns it from its own `Start` — a plain MonoBehaviour
+                // Start, which races this IStartable Start with no defined order. Without this wait a
+                // menu load could restore the map and the campaign, find no player, silently skip the
+                // whole snapshot (`RestorePlayerState` returns on `player == null`), and drop the
+                // player at the spawn point wearing the save's quests and none of its health.
+                bool playerReady = await WaitForPlayerAsync();
+
+                bool loaded = SaveManager.Instance.LoadGame(pendingSaveId, landMap);
+
+                if (loaded && !playerReady)
+                {
+                    // Map and campaign are in, the body is not. Named, because the symptom — a player
+                    // at the spawn point with the right quests and the wrong health — reads as a
+                    // save-corruption bug rather than an ordering one.
+                    Debug.LogWarning("[GameManager] loaded the save before a player existed, so the " +
+                                     "player snapshot was not applied. The map and campaign state did load.");
+                }
+
+                if (loaded)
+                {
+                    Debug.Log($"[GameManager] Booted into save '{pendingSaveId}'.");
+                }
+                else
+                {
+                    // Named, and loud: the player picked a save and got a fresh world instead. Silent
+                    // fallback here is the failure that reads as "the save was deleted".
+                    Debug.LogError($"[GameManager] the menu asked to load save '{pendingSaveId}', but " +
+                                   "the load failed. The world was built fresh; the save is still on disk.");
+                }
+            }
+
             if (debugSettings.LogGameManagerLifecycle)
                 Debug.Log($"[GameManager] Game initialized successfully!");
+        }
+
+        /// <summary>
+        /// Wait, bounded, until a player body exists. Returns <c>false</c> if none appeared.
+        ///
+        /// <para><b>Bounded, not unbounded.</b> A headless or override boot can legitimately have no
+        /// player at all, and an unbounded wait there would hang boot forever instead of finishing with
+        /// a report. The frame cap is generous enough to cover a land build and short enough that a
+        /// broken spawn does not look like a freeze.</para>
+        /// </summary>
+        private static async UniTask<bool> WaitForPlayerAsync(int maxFrames = 600)
+        {
+            for (int i = 0; i < maxFrames; i++)
+            {
+                if (UnityEngine.Object.FindFirstObjectByType<PFE.Entities.Player.PlayerController>() != null)
+                {
+                    return true;
+                }
+
+                await UniTask.Yield();
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Builds the land a pending load was saved in, instead of the default boot world.
+        ///
+        /// <para><b>Why this exists.</b> Before it, every boot built the same default world
+        /// (<c>BuildRandomWorld(currentStage)</c>, a synthetic land id) and a load from the main menu
+        /// then restored the save's rooms into it. The restore did not fail — it produced a land whose
+        /// grid bounds came from the save but whose land id, backdrop, config and difficulty came from
+        /// the default world, and <c>SaveManager.WarnOnCrossLandLoad</c> said so in the log while
+        /// nothing acted on it.</para>
+        ///
+        /// <para><b>The three inputs that decide the map.</b> A procedural land's layout is
+        /// <c>WorldRng.ForLand(seed, landId, stage)</c> — <c>WorldBuilder.BuildLand</c>'s own words —
+        /// so rebuilding at the wrong stage produces a different map, not the same one. The stage and
+        /// the <c>visited</c> flag therefore come from the save header
+        /// (<see cref="SaveMetadata.landStage"/>, <see cref="SaveMetadata.landVisited"/>), and the run
+        /// difficulty from the saved player level, exactly as a live land entry would.</para>
+        ///
+        /// <para><b>Returns false for every reason it cannot act</b>, and each reason is logged. False
+        /// is not an error: a save with no campaign land, a world with no campaign, an unknown land id
+        /// or an empty template collection all mean the default world is the only thing that can be
+        /// built, and boot must still finish.</para>
+        /// </summary>
+        private async UniTask<bool> TryBuildPendingSaveLandAsync()
+        {
+            if (!GameBootData.HasPendingLoad) return false;
+
+            string saveId = GameBootData.PeekPendingLoadSaveId();
+            if (string.IsNullOrEmpty(saveId)) return false;
+
+            SaveMetadata metadata = WorldDeserializer.GetSaveMetadata(saveId);
+            if (metadata == null)
+            {
+                Debug.LogWarning($"[GameManager] the pending load names save '{saveId}', but its header " +
+                                 "could not be read, so the default world is being built. The load will " +
+                                 "then fail and say so.");
+                return false;
+            }
+
+            BootLandPlan plan = BootLoadLandRules.Resolve(metadata);
+            if (!plan.UseSavedLand)
+            {
+                // A pre-campaign save: it records no land, so there is nothing to build.
+                return false;
+            }
+
+            CampaignManager campaign = CampaignManager.Current;
+            if (campaign == null)
+            {
+                Debug.LogWarning($"[GameManager] save '{saveId}' was made in land '{plan.LandId}', but no " +
+                                 "CampaignManager exists to resolve it. Building the default world; the " +
+                                 "load will restore into it.");
+                return false;
+            }
+
+            var session = new LandSessionService();
+            string collectionName = session.ResolveCollectionName(plan.LandId);
+            List<RoomTemplate> templates = GetTemplatesForCollection(collectionName);
+            if (templates == null || templates.Count == 0)
+            {
+                Debug.LogWarning($"[GameManager] save '{saveId}' was made in land '{plan.LandId}' " +
+                                 $"(collection '{collectionName}'), which has no room templates. Building " +
+                                 "the default world instead; the load will restore into it.");
+                return false;
+            }
+
+            // The same decision a live land entry makes, so the rebuilt land's difficulty and entry
+            // cell are the ones the save was made under rather than a level-1 assumption.
+            LandEntryPlan entry = session.BuildEntryPlan(
+                plan.LandId, templates, campaign, plan.PlayerLevel, targetPosition: null);
+
+            bool success;
+            using (PfeProfiler.Region("game.boot.buildSavedLand",
+                "boot: build the land a pending load was saved in, before restoring into it"))
+            {
+                if (entry.Land != null && entry.Land.isProcedural)
+                {
+                    success = worldBuilder.BuildLand(
+                        entry.Land, templates, plan.LandStage, plan.Visited,
+                        forceRegenerate: false,
+                        mbaseVisited: campaign.GetTrigger("mbase_visited").IsGreaterThanZero(),
+                        runDifficulty: entry.RunDifficulty);
+                }
+                else
+                {
+                    // Authored land (or one the catalogue does not know): its rooms carry their own
+                    // coordinates, so the entry cell is the land's declared one.
+                    success = worldBuilder.BuildSpecificWorld(
+                        templates, entry.StartPos, worldBuilder.EnterLand(entry.Land, entry.RunDifficulty));
+                }
+            }
+
+            if (!success)
+            {
+                Debug.LogError($"[GameManager] failed to build land '{plan.LandId}' for save '{saveId}'. " +
+                               "Building the default world; the load will restore into it and the land " +
+                               "will not match the save.");
+                return false;
+            }
+
+            // Deterministic from the seed and the land id, not drawn from every template — which is
+            // what SetWorldContext records so a later save knows whether anything but the seed can
+            // rebuild its map.
+            worldBuiltAtRandom = false;
+
+            Debug.Log($"[GameManager] built saved land '{plan.LandId}' for the pending load " +
+                      $"({plan}) — the save is restored into it.");
+
+            // The build path is synchronous apart from this yield, kept for the same reason
+            // BuildWorldAsync yields: a loading screen needs a frame between the build and the load.
+            await UniTask.Yield();
+            return true;
         }
 
         /// <summary>
@@ -400,28 +623,15 @@ namespace PFE.Core
             if (debugSettings.LogGameManagerLifecycle)
                 Debug.Log("[GameManager] Loading game...");
 
-            // QuickLoad restores the map from disk itself, so the in-memory SaveState()/LoadState()
-            // snapshot round-trip that used to be here would only be overwritten. LoadState() is
-            // still what non-serialised room streaming uses, so it is called for that path.
+            // Everything the load needs — the map restore, the player snapshot, the room re-render
+            // (`LoadState` then `ApplyRestoredRoom`) — happens inside SaveManager.LoadGame now.
+            //
+            // It used to be split: QuickLoad restored the map and this method re-rendered the room
+            // afterwards. That made the re-render reachable only from in-game loads, because a load
+            // started from the main menu boots the scene and calls SaveManager.LoadGame directly,
+            // never passing through here. The refresh moved into the funnel so no caller can miss it;
+            // doing it again here would only re-activate a room that is already active.
             bool loaded = SaveManager.Instance.QuickLoad(landMap);
-
-            if (loaded)
-            {
-                landMap.LoadState();
-
-                // A load is a room swap, and the swap is three steps, not one. RestoreToMap's
-                // SwitchRoom only updated the LandMap's own bookkeeping, so RoomStreamingManager
-                // still had the OLD room active and the visual controller still drew the OLD room:
-                // loading into a different room left the player standing at the new room's
-                // coordinates over the old room's tiles, with the new room's units frozen (an
-                // inactive RoomInstance does not tick). Deliberately AFTER LoadState() - the
-                // re-render reads tile state, so it has to see the restored tiles.
-                var transitionManager = RoomTransitionManager.Instance;
-                if (transitionManager != null)
-                {
-                    transitionManager.ApplyRestoredRoom(landMap.currentRoom);
-                }
-            }
 
             if (debugSettings.LogGameManagerLifecycle)
                 Debug.Log(loaded ? "[GameManager] Game loaded" : "[GameManager] Game load FAILED (no quick save?)");

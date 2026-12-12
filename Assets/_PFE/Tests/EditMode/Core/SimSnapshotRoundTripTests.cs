@@ -366,15 +366,18 @@ namespace PFE.Tests.EditMode.Core
         // ── v4 (§10.2 gaps 1 and 2) ───────────────────────────────────────────
 
         [Test]
-        public void V15ProtocolVersion_IsFifteen()
+        public void V18ProtocolVersion_IsEighteen()
         {
             // The literal, not the symbol: a test that compares CurrentProtocolVersion against itself
             // stays green through a silent rollback to v14, which is precisely the change this pins.
             // This pin was left at 11 through the v12-v14 bumps, so it had stopped guarding anything;
-            // v15 is the bump that restored it (procedural launch on SimLandTransition).
-            Assert.AreEqual(15u, SimSnapshotSerializer.CurrentProtocolVersion,
-                "The replication handshake shares this constant. Rolling back to 14 would let a v14 " +
-                "peer join and then read the procedural launch fields as trailing bytes.");
+            // v15 is the bump that restored it (procedural launch on SimLandTransition), v16 is the
+            // zebra's `CloakAlpha` — one appended byte — v17 the `ScriptPresentation` kind (snapshot
+            // record unchanged: the bump is the guard), and v18 the co-op `DebtProgress` byte.
+            Assert.AreEqual(18u, SimSnapshotSerializer.CurrentProtocolVersion,
+                "The replication handshake shares this constant. Rolling back to 17 would let a v17 " +
+                "peer join and then read the debt-progress byte as a trailing byte — or, worse, align " +
+                "every record after it one byte early.");
         }
 
         /// <summary>
@@ -388,11 +391,13 @@ namespace PFE.Tests.EditMode.Core
         public void V10RecordWireSizes_ArePinned()
         {
             var unit = new SimUnitState();
-            Assert.AreEqual(82, WireSize(in unit),
+            Assert.AreEqual(84, WireSize(in unit),
                 "v10 SimUnitState = hash 8 + generation 4 + lifecycle 4 + slot-bias 2 + definition 2 " +
                 "+ flags 1 + pos 8 + facing 1 + vel 8 + overhang 8 + carry 8 + health 8 + dissolve 1 " +
-                "+ faction 1 + digger 1 + pose 1+2+4 + weapon-hash 8 + aim 2. A different width means " +
-                "a field changed width without the version bump that must accompany it.");
+                "+ faction 1 + digger 1 + pose 1+2+4 + weapon-hash 8 + aim 2 + cloak-alpha 1 + " +
+                "debt-progress 1. A different width means a field changed width without the version " +
+                "bump that must accompany it — `CloakAlpha` is the 83rd byte (protocol 16) and " +
+                "`DebtProgress` the 84th (protocol 18).");
 
             var motor = new SimMotorState();
             Assert.AreEqual(64, WireSize(in motor),

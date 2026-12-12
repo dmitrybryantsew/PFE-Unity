@@ -42,11 +42,21 @@ namespace PFE.Tests.EditMode.Core
             public uint LastPeerId;
             public byte LastSlot;
 
+            /// <summary>How many revive edges arrived — the co-op half of the same uplink.</summary>
+            public int Revives;
+
             public void Apply(uint peerId, byte slot, in SimInteractRequest request)
             {
                 LastPeerId = peerId;
                 LastSlot = slot;
                 Requests.Add(request);
+            }
+
+            public void ApplyRevive(uint peerId, byte slot)
+            {
+                LastPeerId = peerId;
+                LastSlot = slot;
+                Revives++;
             }
         }
 
@@ -61,7 +71,7 @@ namespace PFE.Tests.EditMode.Core
         }
 
         private static PlayerCommand Command(int tick, uint sequence,
-            bool interact = false, ulong room = 0UL, int objectIndex = 0)
+            bool interact = false, ulong room = 0UL, int objectIndex = 0, bool revive = false)
         {
             PlayerCommand command = PlayerCommand.FromIntent(
                 tickIndex: tick,
@@ -77,7 +87,8 @@ namespace PFE.Tests.EditMode.Core
                 aimAngle: 0f,
                 interactPressed: interact,
                 targetRoomHash: room,
-                targetObjectIndex: objectIndex);
+                targetObjectIndex: objectIndex,
+                revivePressed: revive);
             return command;
         }
 
@@ -208,6 +219,50 @@ namespace PFE.Tests.EditMode.Core
         }
 
         // ── The redundancy window ─────────────────────────────────────────────
+
+        [Test]
+        public void TheReviveEdgeRidesItsOwnBitAndItsOwnDispatch()
+        {
+            // A revive names a person, so it has no room hash and no object index — the interact
+            // reader must not see it, and the revive reader must not see an ordinary open.
+            PlayerCommand revive = Command(40, 7u, revive: true);
+            PlayerCommand open = Command(41, 8u, interact: true, room: RoomA, objectIndex: 3);
+
+            Assert.That(revive.RevivePressed, Is.True);
+            Assert.That(SimInteractRules.TryRead(revive, out _), Is.False,
+                "a revive is not a room-object interact and must not be dispatched as one");
+
+            var sink = new RecordingInteractSink();
+            int delivered = SimInteractRules.DispatchRevive(
+                new[] { revive, open }, firstNewIndex: 0, PeerId, Slot, sink);
+
+            Assert.That(delivered, Is.EqualTo(1), "one press, one revive");
+            Assert.That(sink.Revives, Is.EqualTo(1));
+            Assert.That(sink.Requests, Is.Empty,
+                "the revive reader must not deliver the ordinary open — the two edges are separate");
+            Assert.That(sink.LastPeerId, Is.EqualTo(PeerId));
+            Assert.That(sink.LastSlot, Is.EqualTo(Slot));
+        }
+
+        [Test]
+        public void AReviveInTheRepeatedPrefixDoesNotFire()
+        {
+            // Same redundancy rule as a container open: a revive that fired from the overlap would pick
+            // the same teammate up once per resend.
+            PlayerCommand[] window =
+            {
+                Command(10, 1u, revive: true),
+                Command(11, 2u),
+                Command(12, 3u),
+                Command(13, 4u),
+            };
+
+            var sink = new RecordingInteractSink();
+            int delivered = SimInteractRules.DispatchRevive(window, firstNewIndex: 3, PeerId, Slot, sink);
+
+            Assert.That(delivered, Is.Zero);
+            Assert.That(sink.Revives, Is.Zero);
+        }
 
         [Test]
         public void InteractRules_DispatchesOnlyTheFreshSuffix()
