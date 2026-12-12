@@ -175,10 +175,13 @@ namespace PFE.Entities.Units
         /// <list type="number">
         /// <item><b>A turret mount</b> — a DisplayObject whose origin is neither the frame's centre nor
         /// a 10 px gap. <see cref="TurretSpriteOrigin"/> carries the solved origin.</item>
-        /// <item><b>Any other DisplayObject unit</b> (<c>visualClassName</c> set and no sheet — 40 of
-        /// the definitions, including <c>bossnecr</c>, <c>bossraider</c>, <c>bloat*</c>, <c>dron*</c>) —
-        /// AS3 places it with <c>vis.x = X; vis.y = Y</c>, so the anchor is the symbol's origin as
-        /// measured in <see cref="VisualSpriteOrigins"/>.</item>
+        /// <item><b>Any other DisplayObject unit</b> (no sheet, and a visual name the table knows —
+        /// 40 of the definitions, including <c>bossnecr</c>, <c>bossraider</c>, <c>bloat*</c>,
+        /// <c>dron*</c>, and every trap) — AS3 places it with <c>vis.x = X; vis.y = Y</c>, so the anchor
+        /// is the symbol's origin as measured in <see cref="VisualSpriteOrigins"/>. The name is resolved
+        /// through <see cref="UnitVisualNaming"/>, because only a minority of those units declare
+        /// <c>visualClassName</c>; the rest are named by convention or by the oracle's
+        /// <c>"vis" + id</c>.</item>
         /// <item><b>Everything else</b> — a sheet-blitted unit, where the bitmap rule
         /// (<c>-blitY + 10</c>) and the definition's declared <c>sprDX</c>/<c>sprDY</c> apply.</item>
         /// </list>
@@ -202,18 +205,30 @@ namespace PFE.Entities.Units
                 return;
             }
 
-            // A DisplayObject unit's origin is the symbol's, not the bitmap rule's. `TryGetFeetGap`
-            // answers false for an unknown visual or a frame whose crop it does not recognise, which
-            // falls through to the sheet rule rather than guessing.
+            // A DisplayObject unit's origin is the symbol's, not the bitmap rule's. Which symbol is
+            // asked in the same order the importer used to export it, so the sprite and its anchor
+            // always describe the same art; the table is the probe, because at runtime there are no
+            // folders to look in.
+            //
+            // A sheet-blitted unit is excluded: its sprite is a cell, and the bitmap rule plus the
+            // declared `sprDX`/`sprDY` is the oracle's answer for a cell. Measured before adding the
+            // guard — no definition carries both a sheet and a visual name, so this cannot move a
+            // unit that works today.
             if (sprite != null && definition != null
-                && !string.IsNullOrEmpty(definition.visualClassName)
-                && !TurretSpriteOrigin.TryGet(unitId, out _)
-                && VisualSpriteOrigins.TryGetFeetGap(definition.visualClassName,
-                                                     sprite.rect.width, sprite.rect.height,
-                                                     out float visualFeetGap))
+                && string.IsNullOrEmpty(definition.spriteSheetId)
+                && !TurretSpriteOrigin.TryGet(unitId, out _))
             {
-                ApplyWithFeetGap(visualRenderer, sprite, visualFeetGap, Vector2.one);
-                return;
+                string[] candidates = UnitVisualNaming.CandidatesFor(unitId, definition.visualClassName);
+                for (int i = 0; i < candidates.Length; i++)
+                {
+                    if (VisualSpriteOrigins.TryGetFeetGap(candidates[i],
+                                                          sprite.rect.width, sprite.rect.height,
+                                                          out float visualFeetGap))
+                    {
+                        ApplyWithFeetGap(visualRenderer, sprite, visualFeetGap, Vector2.one);
+                        return;
+                    }
+                }
             }
 
             ApplyTo(visualRenderer, sprite,

@@ -20,6 +20,12 @@ namespace PFE.Data.Definitions.Campaign
     /// ponies and shopkeepers it is <b>~4.7 px</b> above the bottom edge, not 10. Drawing them at 10
     /// sinks each one 5.3 px into the floor.</para>
     ///
+    /// <para><b>Which names are in here.</b> Every <c>visual*</c> symbol, plus <c>vis{id}</c> for the
+    /// trap and damager families, whose visual name is derived from the unit's id in the constructor
+    /// rather than declared in data (<c>UnitTrap.as:22</c>, <c>UnitTrigger.as:56</c>,
+    /// <c>UnitDamager.as:54</c>). A 394 px trigger can has its anchor <b>150.76 px</b> above its
+    /// bottom edge, not 10 — that unit was drawn 140 px into the air.</para>
+    ///
     /// <para><b>How each value was solved.</b> FFDec exports a DefineSprite cropped to the union of
     /// its frames' bounds, so the symbol's origin sits at <c>(-minX, -minY)</c> inside the PNG. When
     /// the persona's art is the <c>osn</c> child the placement matrix moves it again:
@@ -72,6 +78,16 @@ namespace PFE.Data.Definitions.Campaign
 
         static readonly Entry[] Table =
         {
+            new Entry("visdamexpl1", 22.65f, 0.00f, 45.0f, 40.0f),
+            new Entry("visdamgren", 17.50f, 0.20f, 30.6f, 44.9f),
+            new Entry("visdamshot", 20.00f, 0.20f, 40.0f, 47.4f),
+            new Entry("visencl", 21.00f, 21.77f, 83.1f, 45.7f),
+            new Entry("vismtrap", 20.08f, 1.02f, 40.1f, 20.8f),
+            new Entry("vismwall", 20.00f, 15.00f, 40.0f, 150.0f),
+            new Entry("vistrigcans", 197.26f, 150.76f, 394.6f, 394.6f),
+            new Entry("vistriglaser", 15.00f, 0.00f, 30.0f, 45.0f),
+            new Entry("vistrigplate", 20.00f, 1.65f, 40.0f, 5.2f),
+            new Entry("vistrigridge", 6.95f, 0.00f, 11.9f, 25.0f),
             new Entry("visualAbs", 25.50f, 0.75f, 51.0f, 51.0f),
             new Entry("visualAcid", 20.00f, 11.50f, 40.0f, 20.1f),
             new Entry("visualAcidExpl", 96.94f, 96.94f, 193.9f, 193.9f),
@@ -249,9 +265,16 @@ namespace PFE.Data.Definitions.Campaign
 
         static readonly Dictionary<string, Entry> ByVisual = Build();
 
+        /// <summary>
+        /// Keyed <b>case-insensitively</b>, because the name this is looked up with is usually derived
+        /// from a <i>folder</i> and the folder is a filesystem artefact: `ponpon`'s art sits in
+        /// `Art/Units/Visuals/visualPonpon/` while the SWF symbol — the authority — is `visualPonPon`.
+        /// An ordinal lookup missed it, so that NPC kept the 10 px rule and floated 5.3 px high. No
+        /// two symbols in <c>symbols.csv</c> differ only by case, so this cannot merge two visuals.
+        /// </summary>
         static Dictionary<string, Entry> Build()
         {
-            var map = new Dictionary<string, Entry>(Table.Length, StringComparer.Ordinal);
+            var map = new Dictionary<string, Entry>(Table.Length, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < Table.Length; i++)
             {
                 map[Table[i].Visual] = Table[i];
@@ -264,6 +287,26 @@ namespace PFE.Data.Definitions.Campaign
         public static int Count => Table.Length;
 
         /// <summary>
+        /// Whether <paramref name="visual"/> has a solved entry, regardless of the frame being drawn.
+        ///
+        /// <para><b>Not the same question as <see cref="TryGet"/>.</b> That one also answers "is this
+        /// frame the crop the entry describes". This one answers only "does the table know the name",
+        /// which is what a caller needs when it is deciding <i>whether</i> to treat a unit as a
+        /// DisplayObject at all — and what a test needs to tell a missing entry apart from a refused
+        /// frame, since the two have completely different causes.</para>
+        /// </summary>
+        public static bool TryGetEntry(string visual, out Entry entry)
+        {
+            if (string.IsNullOrEmpty(visual))
+            {
+                entry = default;
+                return false;
+            }
+
+            return ByVisual.TryGetValue(visual, out entry);
+        }
+
+        /// <summary>
         /// How far a frame's aspect ratio may drift from the solved canvas's before the entry is
         /// treated as describing a <i>different crop</i>.
         ///
@@ -271,8 +314,26 @@ namespace PFE.Data.Definitions.Campaign
         /// 255.333 px symbol exports as 435 px at zoom 1.704, and 255.3/255.3 against 435/435 is
         /// exactly 1.0 while 130/125 against 80/77 is 1.040 against 1.039. A crop that actually
         /// changed — <c>visualScythe</c>, 48x61 against 58x61 — lands at 21.7 % and is refused.</para>
+        ///
+        /// <para><b>Not the whole test any more.</b> Two percent is a <i>relative</i> bound, so it
+        /// tightens as the sprite shrinks: on the 40x5 trigger plate a single truncated pixel is 3 %,
+        /// and on the 11x25 ridge it is 7 %. See <see cref="IntegerTruncationPixels"/>.</para>
         /// </summary>
         public const float AspectTolerance = 0.02f;
+
+        /// <summary>
+        /// How far a frame may differ from the solved canvas on <b>each axis</b> and still be the same
+        /// crop, in pixels.
+        ///
+        /// <para><b>Why a pixel count and not a wider percentage.</b> FFDec writes whole-pixel frames,
+        /// so a canvas solved at 40.1 x 20.8 exports as 40 x 20 — a 3.7 % aspect difference that no
+        /// crop change could explain, because the frame is <i>smaller than the symbol</i> by less than
+        /// a pixel on each axis. Loosening <see cref="AspectTolerance"/> instead would start accepting
+        /// real crop changes: <c>visualScythe</c> is 10.2 px off on one axis, <c>visualMoon</c> 27.8,
+        /// <c>visualSentinel2</c> 433.8. Those stay refused, because a frame that is a pixel away on
+        /// both axes cannot be a different crop.</para>
+        /// </summary>
+        public const float IntegerTruncationPixels = 1f;
 
         /// <summary>
         /// The anchor for <paramref name="visual"/>, in <b>pixels of the frame being drawn</b>, or
@@ -294,13 +355,20 @@ namespace PFE.Data.Definitions.Campaign
                 return false;
             }
 
+            // A frame that is within a pixel of the solved canvas on BOTH axes is that same canvas,
+            // truncated — the aspect difference is an artefact of writing whole pixels, not another
+            // crop. Every other frame falls through to the aspect test below.
+            bool truncated =
+                Math.Abs(frameWidth - entry.Width) <= IntegerTruncationPixels &&
+                Math.Abs(frameHeight - entry.Height) <= IntegerTruncationPixels;
+
             // A size mismatch on its own is benign — the exporter's zoom differs per pass, and
             // `visualNecrBoss` ships at 435 px against a 255.3 px child. What is not benign is a
             // different aspect: that is another crop, and the anchor solved for one crop does not
             // describe it.
             float entryAspect = entry.Width / entry.Height;
             float frameAspect = frameWidth / frameHeight;
-            if (Math.Abs(frameAspect - entryAspect) > AspectTolerance * entryAspect)
+            if (!truncated && Math.Abs(frameAspect - entryAspect) > AspectTolerance * entryAspect)
             {
                 return false;
             }
