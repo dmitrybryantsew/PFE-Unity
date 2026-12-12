@@ -189,6 +189,20 @@ namespace PFE.Systems.Weapons
         /// </remarks>
         public int ShotsFired { get; private set; }
 
+        /// <summary>
+        /// How many of <see cref="ShotsFired"/> were <b>ranged</b> shots — everything except a melee
+        /// sweep. The zebra's cloak reads this: AS3 sets <c>owner.isShoot</c> in
+        /// <c>Weapon.shoot()</c> (<c>Weapon.as:1583</c>) and in <c>WThrow.shoot()</c>
+        /// (<c>WThrow.as:206</c>), but <c>WClub.shoot()</c> overrides the base method <i>without</i>
+        /// calling it, so a sword swing does not reveal a cloaked zebra and a gunshot does.
+        /// </summary>
+        /// <remarks>
+        /// A second counter rather than a predicate over <see cref="ShotsFired"/> because the plans are
+        /// cleared every tick: "was the last batch melee?" is not answerable after the tick that
+        /// produced it, and the brain needs a delta across ticks.
+        /// </remarks>
+        public int RangedShotsFired { get; private set; }
+
         /// <summary>The equipped definition, or null when unarmed.</summary>
         public WeaponDefinition Definition => _def;
 
@@ -222,8 +236,21 @@ namespace PFE.Systems.Weapons
             PFE.Core.Rng.IRngService rng = null,
             IAmmoSource ammoSource = null,
             IWeaponStatSource statSource = null,
-            IManaSource manaSource = null)
+            IManaSource manaSource = null,
+            IAmmoResolver ammoResolver = null)
         {
+            // ── One mount, one gun: tear the previous one down first ────────────────────────────
+            //
+            // `Initialize` is not a constructor — it runs again whenever the weapon changes, and (on
+            // a multiplayer peer body) whenever the peer's economy is re-announced. The old code
+            // built the new controller and the new "vis" child beside the old ones, so every call
+            // leaked a controller (timers, state, a disposed-event nobody detached) and stacked
+            // another SpriteRenderer under the mount: the peer's gun was drawn twice, offset by a
+            // frame's worth of easing. Re-arming is now rare (see
+            // `PfeRemoteBody.AttachWeaponEconomy`), but a weapon SWAP still takes this path and must
+            // not leave the previous gun behind.
+            DisposeWeapon();
+
             _owner = GetComponentInParent<UnitController>();
             _def   = def;
             _sound = sound;
@@ -265,7 +292,11 @@ namespace PFE.Systems.Weapons
                 ammoSource: ammoSource,
                 rng: rng,
                 statSource: statSource,
-                ammoResolver: null,
+                // Null for an NPC — the documented "training" state, where every round carries the
+                // weapon's own numbers. A multiplayer peer body passes the container's registry-backed
+                // resolver so the peer's announced round supplies its precision, damage, pierce and
+                // `extraDurabilityCost` exactly as it does on the peer's own machine.
+                ammoResolver: ammoResolver,
                 manaSource: manaSource,
                 npcOwner: npcOwner);
 
@@ -939,6 +970,17 @@ namespace PFE.Systems.Weapons
             // that drops it is a different failure with its own report. See ShotsFired.
             ShotsFired++;
 
+            // The ranged half, for the zebra's `isShoot` (see RangedShotsFired). One plan of any
+            // non-melee kind is enough: a burst and a single round are both "the weapon went off".
+            for (int i = 0; i < _plans.Count; i++)
+            {
+                if (_plans[i].Kind != ShotKind.MeleeSweep)
+                {
+                    RangedShotsFired++;
+                    break;
+                }
+            }
+
             // The melee plan's only job is to carry the swing's DamageContext to the volume — the
             // spawner ignores `MeleeSweep` outright. Same loop, and the same "take the last plan"
             // tie-break, as `PlayerWeaponLoadout.FixedUpdate`; it runs before the spawner call so a
@@ -1010,8 +1052,41 @@ namespace PFE.Systems.Weapons
 
         private void OnDestroy()
         {
+            DisposeWeapon();
+        }
+
+        /// <summary>
+        /// Release everything one <see cref="Initialize"/> built: the controller (timers and state),
+        /// the presenter's <c>"vis"</c> child and the melee volume. Called at the top of
+        /// <see cref="Initialize"/> and from <see cref="OnDestroy"/>, so a re-arm and a teardown cannot
+        /// disagree about what a mount owns.
+        ///
+        /// <para><b>Why the children are destroyed and not reused.</b> Both are built by
+        /// <c>AddComponent</c> and both cache their collaborators in <c>Awake</c> with a single
+        /// non-retrying <c>GetComponent</c> — <c>WeaponPresenter</c> resolves its renderer, and
+        /// <c>MeleeHitVolume</c> resolves its collider and then disables its own GameObject. Reusing
+        /// one across a weapon change would keep a presenter bound to the previous controller's
+        /// <c>State</c> (it is passed by reference at build time), so the drawn gun would track a state
+        /// nothing ticks any more. Rebuilding is the honest answer, and the cost is one frame of a
+        /// deferred <c>Destroy</c>.</para>
+        /// </summary>
+        private void DisposeWeapon()
+        {
             _controller?.Dispose();
             _controller = null;
+
+            if (_presenter != null)
+            {
+                Destroy(_presenter.gameObject);
+                _presenter = null;
+            }
+
+            if (_meleeVolume != null)
+            {
+                Destroy(_meleeVolume.gameObject);
+                _meleeVolume = null;
+            }
+
             _initialised = false;
         }
     }

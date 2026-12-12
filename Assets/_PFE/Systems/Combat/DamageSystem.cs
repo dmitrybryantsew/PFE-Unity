@@ -469,6 +469,26 @@ namespace PFE.Systems.Combat
                 return DamageVerdict.Refused;
             }
 
+            // ── The target's own multiplier on the shot ──────────────────────────────────────────
+            // AS3 `UnitZebra.damage():114-120` — `if(param3 && param3.owner && param3.owner.fraction
+            // == 4) return super.damage(param1 * 0.3, …)`. Today that is the only implementation, and
+            // it is why a zebra shrugs off four fifths of a robot's fire.
+            //
+            // **Here, and not folded into `AllVulnerabilityMultiplier`, because of the flat armour
+            // term.** `param1 * 0.3` happens in the override, i.e. before `super.damage()` subtracts
+            // the target's armour rating (`:3629-3637`); `allVulner` is applied at `:3681`, after it.
+            // On a 0.3 hit against 5 points of armour the two orders differ by 3.5 points of damage
+            // per shot, so this is a real difference and not a stylistic one.
+            //
+            // It also has to sit AFTER the spread draw for the same reason the sink does: the
+            // oracle's `param1` here is already the spread value (`udarBullet():4085`), and moving
+            // the call above `DamageVariance.Roll` would consume the tick's rolls in a different
+            // order — a replication bug, not a rounding one.
+            if (target is IIncomingDamageScaler scaler)
+            {
+                incoming *= scaler.IncomingDamageScale(in ctx);
+            }
+
             // ── Vulnerability ───────────────────────────────────────────────────────────────────
             // AS3 `Unit.damage():3527-3530` — `if(param2 < kolVulners) param1 *= this.vulner[param2]`.
             // It is the FIRST term applied, and that ordering is load-bearing: the armour pool block
@@ -720,6 +740,12 @@ namespace PFE.Systems.Combat
             // A damageable that is not a unit — a crate, a mine — does not implement this, and the
             // oracle agrees: its blood block is a Unit behaviour, so those targets draw no blood.
             if (!(target is IBloodSpraySource bloodSource)) return;
+
+            // AS3 `if(!(this.player && World.w.alicorn))` (`Unit.as:3861`) — the whole blood block,
+            // including the gib, sits inside that test. The unit answers it because only the unit can:
+            // see `IBloodSpraySource.SuppressesBloodSpray` for why a world-level flag here would
+            // suppress every enemy's spray too.
+            if (bloodSource.SuppressesBloodSpray) return;
 
             if (!_particleEmitter.TryToAs3Local(bloodSource.WorldPosition, out Vector2 unitLocal))
                 return;

@@ -73,5 +73,22 @@ namespace PFE.Systems.Combat
         /// would put a room dependency on every damageable in the game.</para>
         /// </remarks>
         Vector3 WorldPosition { get; }
+
+        /// <summary>
+        /// AS3's <c>if(!(this.player &amp;&amp; World.w.alicorn))</c> (<c>Unit.as:3861</c>) — this unit
+        /// draws <b>no</b> blood at all while the Alicorn Armor is on.
+        ///
+        /// <para><b>Why this is a member of the source and not a term in the caller.</b> The guard needs
+        /// both halves of one specific unit's identity — "is this the player" and "is the armour on" —
+        /// and only that unit can answer either. A world-level flag in <c>DamageSystem</c> would
+        /// suppress the spray from every enemy on screen for as long as the player wore the armour,
+        /// which is the opposite of the oracle.</para>
+        ///
+        /// <para>The port used to omit this test on the grounds that no playable alicorn existed, so
+        /// <c>World.w.alicorn</c> was permanently false. That is no longer true:
+        /// <c>PlayerController.SetAlicornForm</c> is the producer, so the guard is now reachable and
+        /// its absence would show as a bleeding alicorn — the one target the wiki says never bleeds.</para>
+        /// </summary>
+        bool SuppressesBloodSpray { get; }
     }
 }

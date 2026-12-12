@@ -136,6 +136,29 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public Transform Owner { get; set; }
 
+        /// <summary>
+        /// Refuse to create the ranged <see cref="Projectile"/> objects for the plans this spawner is
+        /// handed, while still spending every other part of the shot.
+        ///
+        /// <para><b>Only the local player's spawner ever sets this, and only on a joined client.</b>
+        /// The round that exists is the host's: a client's trigger reaches the host as a command, the
+        /// host re-simulates the shot from the peer's own weapon state and replicates the resulting
+        /// <c>SimProjectileState</c> back. Before this flag the client ALSO fired locally, from its own
+        /// RNG stream, so one trigger produced two rounds at two deviations — the "my bullets land
+        /// somewhere else" report. The cues are untouched: <see cref="SpawnFromPlans"/> announces the
+        /// noise, raises the shooter's reveal and emits the muzzle flare before it reaches
+        /// <see cref="SpawnProjectile"/>, so the player still sees and hears their own shot.</para>
+        ///
+        /// <para>Thrown objects and mines are unaffected — see <see cref="SpawnOne"/>'s dispatch — so a
+        /// client's grenade still exists on its own screen.</para>
+        /// </summary>
+        public bool SuppressPhysicsProjectiles { get; set; }
+
+        /// <summary>Rounds refused by <see cref="SuppressPhysicsProjectiles"/>. Zero on a host, and
+        /// non-zero on a client that fired — the readback that separates "the flag is wrong" from
+        /// "the trigger never reached the spawner".</summary>
+        public int SuppressedRounds { get; private set; }
+
         /// <summary>Initialize with DI dependencies. Called by PlayerWeaponLoadout.Start().</summary>
         public void Initialize(IProjectileFactory factory, IObjectResolver resolver = null, PfeDebugSettings debugSettings = null)
         {
@@ -382,6 +405,28 @@ namespace PFE.Systems.Weapons
             if (_factory == null)
             {
                 Debug.LogWarning("[ProjectileSpawner] SpawnProjectile aborted because IProjectileFactory is null.");
+                return;
+            }
+
+            // ── A client does not fire its own bullets ────────────────────────────────────────────
+            //
+            // Both machines run this whole stack, so a joined client's trigger used to produce a local
+            // round — with its own `RangedWeaponController.CalculateDeviation` roll from the local
+            // combat RNG — while the host, re-simulating the same trigger from the peer's command,
+            // produced a second one from ITS stream. Two rounds left one muzzle at two angles, and the
+            // client's copy could damage something the host never hit. Authority is the host's, so the
+            // only round that exists is the host's, drawn on the client from the replicated
+            // `SimProjectileState` set (`PfeRemoteProjectileDisplay`).
+            //
+            // Set by `PlayerWeaponLoadout` — the LOCAL PLAYER's spawner only. An NPC's mount leaves it
+            // false on both machines, because an NPC's rounds are simulated identically everywhere and
+            // its detonations carry the impact and explosion visuals this client would otherwise lose.
+            // Thrown objects and mines are not gated by it either: a client's grenade has no uplink at
+            // all (`PlayerCommand` carries no throw intent), so suppressing it would delete the feature
+            // rather than de-duplicate it.
+            if (SuppressPhysicsProjectiles)
+            {
+                SuppressedRounds++;
                 return;
             }
 

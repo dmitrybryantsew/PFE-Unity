@@ -200,6 +200,58 @@ namespace PFE.Tests.Editor.Combat
             }
         }
 
+        /// <summary>
+        /// A target that also answers <see cref="IIncomingDamageScaler"/> — the seam
+        /// <c>UnitZebra.damage()</c> occupies, and the only implementation of it in the game.
+        /// </summary>
+        /// <remarks>
+        /// <b>Derived from <see cref="FakeTarget"/> for the same reason <see cref="SinkTarget"/> is:</b>
+        /// the resolver needs one object to be both the <see cref="IDamageable"/> and the scaler, so a
+        /// wrapper would have to forward every member and would stop testing the real defaults.
+        /// </remarks>
+        private sealed class ScalerTarget : FakeTarget, IIncomingDamageScaler
+        {
+            /// <summary>How many times the resolver asked. The question, not just the answer.</summary>
+            public int AskedCount;
+
+            /// <summary>The multiplier to answer with — <c>0.3</c> for a zebra against a robot.</summary>
+            public float Scale = 1f;
+
+            /// <summary>The owner faction the resolver handed over, for the routing assertions.</summary>
+            public FactionType LastOwnerFaction;
+
+            public float IncomingDamageScale(in DamageContext context)
+            {
+                AskedCount++;
+                LastOwnerFaction = context.OwnerFaction;
+                return Scale;
+            }
+        }
+
+        /// <summary>
+        /// A target that answers <b>both</b> seams, so the ordering between them is observable: a
+        /// refusal must skip the scale, and the scale must not be able to un-refuse.
+        /// </summary>
+        private sealed class SinkAndScalerTarget : FakeTarget, IDamageContextSink, IIncomingDamageScaler
+        {
+            public int SinkAskedCount;
+            public int ScalerAskedCount;
+            public bool Refuse;
+            public float Scale = 0.3f;
+
+            public bool OnDamageContext(in DamageContext context)
+            {
+                SinkAskedCount++;
+                return Refuse;
+            }
+
+            public float IncomingDamageScale(in DamageContext context)
+            {
+                ScalerAskedCount++;
+                return Scale;
+            }
+        }
+
 
         private static DamageContext Context(
             float baseDamage = 10f,
@@ -214,7 +266,8 @@ namespace PFE.Tests.Editor.Combat
             bool isMelee = false,
             float knockback = 0f,
             Vector2 knockbackDir = default,
-            string dopEffect = null)
+            string dopEffect = null,
+            FactionType ownerFaction = FactionType.Neutral)
             => new DamageContext(
                 ownerId: default,
                 weapon: null,
@@ -234,7 +287,8 @@ namespace PFE.Tests.Editor.Combat
                 dopChance: 1f,
                 missChance: missChance,
                 precision: precision,
-                isMelee: isMelee);
+                isMelee: isMelee,
+                ownerFaction: ownerFaction);
 
         /// <summary>
         /// An RNG that returns scripted values and counts the rolls consumed. Needed for the avoidance
@@ -1032,8 +1086,97 @@ namespace PFE.Tests.Editor.Combat
             Assert.AreEqual(90f, target.Health, 1e-4f, "40 * 0.25 = 10, resolved inline.");
         }
 
-        // ── Hit avoidance (Unit.udarBullet, Unit.as:4067-4131) ───────────────
+        // ── The target's own multiplier (UnitZebra.damage, UnitZebra.as:114-120) ─────
 
+        [Test]
+        public void ScalerTerm_IsAskedOnceAndScalesTheHit()
+        {
+            // The only implementation is the zebra's `param1 * 0.3` against a robot-faction owner, so
+            // this is the seam that makes a zebra shrug off four fifths of the Enclave's fire.
+            var system = MakeTickAligned();
+            var target = new ScalerTarget { Health = 100f, Scale = 0.3f };
+
+            system.Report(PendingDamage.Direct(Context(baseDamage: 10f), target, Vector3.zero));
+            system.SimTick(1);
+
+            Assert.AreEqual(1, target.AskedCount, "asked exactly once per hit, not once per term");
+            Assert.AreEqual(97f, target.Health, 1e-4f, "10 * 0.3 = 3");
+        }
+
+        [Test]
+        public void ScalerTerm_DefaultsToOne_SoATargetWithoutTheInterfaceIsUntouched()
+        {
+            // The negative control for the test above. If this also lost 70 %, the previous assertion
+            // would be measuring "damage is broken", not "the scaler is consulted".
+            var system = MakeTickAligned();
+            var target = new FakeTarget { Health = 100f };
+
+            system.Report(PendingDamage.Direct(Context(baseDamage: 10f), target, Vector3.zero));
+            system.SimTick(1);
+
+            Assert.AreEqual(90f, target.Health, 1e-4f, "a plain target takes the full 10");
+        }
+
+        [Test]
+        public void ScalerTerm_IsAppliedBeforeTheArmourWear_BecauseThatIsWhereTheOverrideSits()
+        {
+            // The ordering assertion. AS3's `UnitZebra.damage()` multiplies `param1` and then calls
+            // `super.damage()`, whose FIRST act on the pool is `_loc9_ = param1` (`:3580`) — so the
+            // plate wears the scaled number. Folding the multiplier in at `:3681`
+            // (`allVulnerabilityMultiplier`, after the wear and after the flat rating) passes the two
+            // tests above and fails here.
+            var system = MakeTickAligned();
+            var target = new ScalerTarget
+            {
+                Health = 100f,
+                Scale  = 0.3f,
+                // reliability 0 so the flat rating never applies — see the vulnerability ordering test.
+                Armour = ArmourState.FromItem(100f, 100f, 20f, 0f, 0f),
+            };
+
+            system.Report(PendingDamage.Direct(Context(baseDamage: 50f), target, Vector3.zero));
+            system.SimTick(1);
+
+            Assert.AreEqual(15f, target.LastOutcome.ArmourIntegrityDamage, 1e-4f,
+                "The plate wears the scaled 15, not the raw 50.");
+            Assert.AreEqual(85f, target.Health, 1e-4f);
+        }
+
+        [Test]
+        public void ScalerTerm_CarriesTheOwnerFactionThroughToTheTarget()
+        {
+            // The routing half: the scale is a function of WHO fired, so the context has to arrive
+            // intact. A defaulted faction would silently turn every zebra into a full-damage target.
+            var system = MakeTickAligned();
+            var target = new ScalerTarget { Health = 100f, Scale = 1f };
+
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 10f, ownerFaction: FactionType.Robot), target, Vector3.zero));
+            system.SimTick(1);
+
+            Assert.AreEqual(FactionType.Robot, target.LastOwnerFaction,
+                "F_ROBOT is 4 — see FactionType for why the numbers are AS3's");
+            Assert.AreEqual(90f, target.Health, 1e-4f, "scale 1 is a no-op even for a robot owner");
+        }
+
+        [Test]
+        public void ScalerTerm_IsNotAskedWhenTheSinkRefusesTheHit()
+        {
+            // The two seams share a position in the pipeline, so their order is a decision, not an
+            // accident: a refused hit was never going to land, and asking "how hard" about it would be
+            // a question with no answer. Pinned because swapping the two blocks is invisible otherwise.
+            var system = MakeTickAligned();
+            var target = new SinkAndScalerTarget { Health = 100f, Refuse = true };
+
+            system.Report(PendingDamage.Direct(Context(baseDamage: 10f), target, Vector3.zero));
+            system.SimTick(1);
+
+            Assert.AreEqual(1, target.SinkAskedCount);
+            Assert.AreEqual(0, target.ScalerAskedCount, "a refusal short-circuits the scale");
+            Assert.AreEqual(100f, target.Health, 1e-4f);
+        }
+
+        // ── Hit avoidance (Unit.udarBullet, Unit.as:4067-4131) ───────────────
         [Test]
         public void EvadedHit_AppliesNothingAtAll_NotEvenArmourWear()
         {

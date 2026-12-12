@@ -238,10 +238,17 @@ namespace PFE.Systems.Weapons.Controllers
         {
             // ── t_auto tap debounce (WMagic.as:23-27) ─────────────────────────
             //   if(!param1 && !World.w.alicorn && !auto && t_auto > 0) { t_auto = 3; return false; }
-            // The port has no alicorn state, so that term is false. `param1` — the "called by a system,
-            // not by a click" flag — now HAS a port equivalent: `State.AutomaticTrigger`, set for an
-            // NPC's weapon, where `attack()` is called every frame and the debounce would otherwise
-            // become a permanent lockout after one shot. See WeaponRuntimeState.AutomaticTrigger.
+            // `param1` — the "called by a system, not by a click" flag — has a port equivalent:
+            // `State.AutomaticTrigger`, set for an NPC's weapon, where `attack()` is called every frame
+            // and the debounce would otherwise become a permanent lockout after one shot. See
+            // WeaponRuntimeState.AutomaticTrigger.
+            //
+            // The `World.w.alicorn` term is NOT reproduced: the port has no world-level flag object,
+            // and this controller holds only `IWeaponStatSource` (a per-owner read of `Pers`), which
+            // is the wrong shape for a global. The consequence is narrow and bounded — an alicorn
+            // firing a non-auto magic weapon keeps the 3-frame tap lockout the oracle drops — so it
+            // is recorded here rather than papered over with a per-owner guess that would also fire
+            // for an NPC's weapon. A world-flags service is the seam that would close it.
             if (!_def.IsAuto && State.TAuto > 0 && !State.AutomaticTrigger)
             {
                 State.TAuto = 3;

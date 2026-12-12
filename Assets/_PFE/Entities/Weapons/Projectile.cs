@@ -670,7 +670,7 @@ namespace PFE.Entities.Weapons
                 _traveledDistancePixels += unitDistancePx - lastUnitDistancePx;
                 lastUnitDistancePx       = unitDistancePx;
 
-                _simPosition = unitHitPx * TileQueryConstants.PixelToUnit;
+                _simPosition = ParkAtContactPx(unitHitPx);
                 _viewDirty   = true;
 
                 // Stopped: impact frames playing, or already handed back to the pool.
@@ -706,7 +706,11 @@ namespace PFE.Entities.Weapons
             if (tileHit)
             {
                 // contactPx comes back in world pixels; the sim's own position is in units.
-                _simPosition = contactPx * TileQueryConstants.PixelToUnit;
+                //
+                // Parked at the ART's leading edge, not at the contact point — see
+                // ParkAtContactPx. The decal still uses `contactPx`, which is the wall face; only the
+                // drawn centre moves.
+                _simPosition = ParkAtContactPx(contactPx);
                 _viewDirty   = true;
                 _traveledDistancePixels += tileDistancePx;
                 ResolveTileImpact(contactPx);
@@ -782,6 +786,58 @@ namespace PFE.Entities.Weapons
             _lastContactNormal = normal;
             contactPx          = point;
             return true;
+        }
+
+        /// <summary>
+        /// The sim position a round is <b>parked at</b> when it stops on <paramref name="contactPx"/>:
+        /// the contact point pulled back along the flight by the sprite's own leading reach, so the
+        /// <i>art</i> stops on the surface instead of the origin.
+        ///
+        /// <para><b>Why the collision was never the problem.</b> <c>TrySweepTiles</c> reports the
+        /// tangency point on the wall face and this class used to write it straight into
+        /// <c>_simPosition</c>, which is the round's <b>centre</b>. The art is centred on that transform
+        /// (<c>ProjectileVisualDefinition.localOffset</c> is never authored — it is always zero), so half
+        /// of it landed inside the wall: for <c>b/f001</c> that is 57 px of tracer against a 40 px tile.
+        /// The impact decal was already correct because <see cref="ResolveTileImpact"/> takes
+        /// <c>contactPx</c> separately.</para>
+        ///
+        /// <para><b>Applied to the unit-hit path too</b> — AS3's bullet stops on the target's box edge
+        /// exactly as it stops on a wall face, and the same overhang is visible there.</para>
+        /// </summary>
+        private Vector2 ParkAtContactPx(Vector2 contactPx)
+        {
+            Vector2 facing = _velocity.sqrMagnitude > 0.0001f ? _velocity.normalized : Vector2.right;
+
+            return ProjectilePhysicsMath.ContactParkPx(contactPx, facing, VisualLeadingExtentPx())
+                   * TileQueryConstants.PixelToUnit;
+        }
+
+        /// <summary>
+        /// How far this round's art reaches from its own origin toward its <b>front</b>, in world pixels.
+        ///
+        /// <para><b>Read off the sprite's own bounds, which are in sprite-local units and therefore
+        /// <i>unscaled</i>.</b> That is deliberate: the view's <c>scaleX</c> is a motion-blur smear for
+        /// <c>spring == 1</c> rounds above 100 px/frame (<c>Bullet.as:219</c>) and reaches 20× on a
+        /// 2000 px/frame round. Parking by the <i>scaled</i> reach would stop such a round ~1150 px —
+        /// 28 tiles — short of the wall, which is a far louder defect than the one being fixed.</para>
+        ///
+        /// <para><b>Symmetric max rather than the +X bound.</b> The pivot is meant to be centred, and the
+        /// measured tracer is (±57 px); taking the larger of the two reaches is exact for a centred
+        /// sprite and conservative for a lopsided one — it can leave a small gap, never a new
+        /// overhang.</para>
+        ///
+        /// <para>Zero when there is no art yet (a pooled round before <see cref="ApplyVisual"/>), which
+        /// leaves the old behaviour in place rather than guessing an extent.</para>
+        /// </summary>
+        private float VisualLeadingExtentPx()
+        {
+            Sprite sprite = _visualRenderer != null ? _visualRenderer.sprite : null;
+            if (sprite == null) return 0f;
+
+            Bounds bounds = sprite.bounds;
+            float reachUnits = Mathf.Max(bounds.max.x, -bounds.min.x);
+
+            return reachUnits > 0f ? reachUnits * TileQueryConstants.UnitToPixel : 0f;
         }
 
         /// <summary>

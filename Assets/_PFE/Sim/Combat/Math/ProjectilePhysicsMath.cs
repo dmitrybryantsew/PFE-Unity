@@ -391,6 +391,42 @@ namespace PFE.Systems.Weapons
             return ViewScaleTarget.View;
         }
 
+        /// <summary>
+        /// Where the round's <b>centre</b> has to sit so that its <i>leading edge</i> — not its origin —
+        /// rests on the surface it just hit. AS3 never needs this because its bullet art is anchored on
+        /// the registration point at the far end; the port's export is centre-pivoted, so parking the
+        /// centre on the contact point buries half the tracer in the wall.
+        ///
+        /// <para><b>The measured defect.</b> <c>TrySweepTiles</c> returns <c>cast.point</c>, the tangency
+        /// point <i>on the wall face</i>, and <c>Projectile.SimTick</c> assigns it to
+        /// <c>_simPosition</c> — the round's centre. For <c>Art/Projectiles/b/f001</c> (404×21 canvas,
+        /// 115 px of opaque tracer) that leaves ±57 px of sprite past the face on a 40 px tile, i.e. the
+        /// whole tracer length sticking through the wall. Reported as "bullets go through walls" when
+        /// the collision was correct all along and only the <i>image</i> was wrong.</para>
+        ///
+        /// <para><b>Both endpoints of the subtraction are in world pixels</b>, like every other value in
+        /// this file's contact arithmetic; the caller converts once, at the seam.</para>
+        /// </summary>
+        /// <param name="contactPx">The contact point the sweep reported, world pixels.</param>
+        /// <param name="facing">
+        /// The direction of travel. Normalised here, so a caller may pass the raw velocity. A zero vector
+        /// yields no parking at all — the honest answer for a round that is not moving, which is also
+        /// the only case where "leading edge" has no meaning.
+        /// </param>
+        /// <param name="leadingExtentPx">
+        /// How far the sprite reaches from its own origin toward the <i>front</i>, in world pixels —
+        /// <b>unscaled</b>. See <c>Projectile.VisualLeadingExtentPx</c> for why the view's smear scale is
+        /// deliberately excluded: it is a motion-blur factor that reaches 20× on a 2000 px/frame round,
+        /// and parking by it would stop the round tens of tiles short of the wall.
+        /// </param>
+        public static Vector2 ContactParkPx(Vector2 contactPx, Vector2 facing, float leadingExtentPx)
+        {
+            if (facing.sqrMagnitude <= 0.0001f) return contactPx;
+            if (leadingExtentPx <= 0f) return contactPx;
+
+            return contactPx - facing.normalized * leadingExtentPx;
+        }
+
         // ── The thrown object's spin ──────────────────────────────────────────────────────────
 
         /// <summary>

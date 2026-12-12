@@ -268,9 +268,13 @@ namespace PFE.Tests.Editor.Combat
             public Vector3 Origin = UnitOrigin;
             public Vector2 SpriteSize = UnitSpriteSize;
 
+            /// <summary>The Alicorn Armor's half of AS3's guard — see the suppression test below.</summary>
+            public bool SuppressSpray;
+
             BloodType IBloodSpraySource.BloodType => Blood;
             Vector2 IBloodSpraySource.SpriteSizePixels => SpriteSize;
             Vector3 IBloodSpraySource.WorldPosition => Origin;
+            bool IBloodSpraySource.SuppressesBloodSpray => SuppressSpray;
         }
 
         // ── Harness ──────────────────────────────────────────────────────────────────────────
@@ -561,6 +565,41 @@ namespace PFE.Tests.Editor.Combat
                 Context(), control.Target, control.Target.Origin));
 
             Assert.AreEqual(1, control.World.Emits.Count);
+        }
+
+        /// <summary>
+        /// The Alicorn Armor does not bleed — AS3 <c>if(!(this.player &amp;&amp; World.w.alicorn))</c>
+        /// wrapping the entire blood block (<c>Unit.as:3861</c>).
+        ///
+        /// <para><b>The damage still lands.</b> This is a presentation gate, not a damage modifier, and
+        /// the assertion below is what separates the two: a wiring that swallowed the hit instead of
+        /// the spray would pass "no blood" and fail <c>HpDamage</c>.</para>
+        /// </summary>
+        [Test]
+        public void AlicornTarget_EmitsNothing_ButStillTakesTheDamage()
+        {
+            var h = new Harness(0.5f, 0.5f, 0.5f, 0.5f, 0.5f);
+            h.Target.SuppressSpray = true;
+
+            DamageVerdict verdict = h.System.Report(PendingDamage.Direct(
+                Context(damageType: DamageType.PhysicalMelee), h.Target, h.Target.Origin));
+
+            Assert.AreEqual(DamageVerdict.Landed, verdict);
+            Assert.AreEqual(20f, h.Target.LastOutcome.HpDamage, 0.001f,
+                "the armour stops the spray, not the hit");
+
+            Assert.AreEqual(0, h.World.Emits.Count, "Unit.as:3861 — no spray and no gib");
+            Assert.AreEqual(0, h.Presentation.RollsConsumed,
+                "the gate sits above every draw, or a hit on the armour would shift the gib rolls of " +
+                "the next bleeding hit in the same tick");
+
+            // Positive control: the same target with the armour off does bleed, so the assertion is
+            // about the flag rather than about the harness being inert.
+            h.Target.SuppressSpray = false;
+            h.System.Report(PendingDamage.Direct(
+                Context(damageType: DamageType.PhysicalMelee), h.Target, h.Target.Origin));
+
+            Assert.AreEqual(1, h.World.Emits.Count, "armour off — the spray returns");
         }
 
         /// <summary>

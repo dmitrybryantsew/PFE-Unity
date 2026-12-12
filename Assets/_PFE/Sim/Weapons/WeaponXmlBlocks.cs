@@ -420,6 +420,34 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public static bool AttrPresent(string src, string name)
             => !string.IsNullOrEmpty(src) && Regex.IsMatch(src, Pattern(name, @"'[^']*'"));
+
+        /// <summary><c>Weapon.as:166</c> — <c>public var critCh:Number = 0.1;</c>, the declaration default.</summary>
+        public const float DefaultCritChance = 0.1f;
+
+        /// <summary>
+        /// AS3's <c>crit</c> → <c>critCh</c> rule: <c>Weapon.as:803-808</c>,
+        /// <c>if(param1.@crit.length()) { this.critM = param1.@crit - 1; this.critCh = 0.1 * param1.@crit; }</c>.
+        ///
+        /// <para><b>The attribute's PRESENCE decides, not its value.</b> <c>crit='0'</c> is a real
+        /// zero — "this weapon can never crit" — and 30 of the 204 weapon rows say exactly that,
+        /// including <c>a_expl</c>, the Alicorn Armor's own launcher. Testing the value instead sent
+        /// every one of them down the absent branch and gave them the 10 % class default, so the
+        /// endgame's grenades critted. That is the bug this function exists to make unrepresentable,
+        /// which is why it lives here (executable by <c>PFE.Tests</c>) rather than inside the editor
+        /// importer, where no offline fixture can reach it.</para>
+        ///
+        /// <para><b>The multiplier is deliberately not derived here.</b> <c>critM</c> is assigned at
+        /// <c>:805</c> and read nowhere in the oracle — crit damage comes from <c>critDamMult</c>,
+        /// the player's <c>gg.critDamMult</c> (<c>Pers.as:880</c>, default 2) plus the weapon's
+        /// <c>critdam</c> (<c>Weapon.as:1698</c>). Returning only the chance keeps a caller from
+        /// re-introducing the "crit is also the damage multiplier" confusion that made
+        /// <c>crit='1.5'</c> deal 1.5× here and 2× in the oracle.</para>
+        /// </summary>
+        /// <param name="charAttrs">The attribute text of the weapon's base <c>&lt;char&gt;</c> element.</param>
+        public static float CritChance(string charAttrs)
+            => AttrPresent(charAttrs, "crit")
+                ? DefaultCritChance * AttrF(charAttrs, "crit", 0f)
+                : DefaultCritChance;
     }
 
     /// <summary>

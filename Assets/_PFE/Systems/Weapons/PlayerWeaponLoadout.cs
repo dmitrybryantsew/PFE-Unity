@@ -393,6 +393,35 @@ namespace PFE.Systems.Weapons
         public void SetAimTarget(Vector2 worldTarget) => _aimTarget = worldTarget;
 
         /// <summary>
+        /// Where the gun in hand actually is, in world units — the origin the aim angle must be
+        /// measured from, and the point the round leaves along.
+        ///
+        /// <para><b>Why the caller cannot just use the body.</b> <see cref="ResolveHoldPoint"/> is the
+        /// port of AS3's <c>UnitPlayer.setWeaponPos</c>: it reads the body box, the facing and the aim
+        /// target and decides whether the weapon is held at the waist, reached out past the snout, or
+        /// pulled back for a stair or a swap. <c>Weapon.actions()</c> then aims from <i>that</i> point
+        /// toward the cursor, so "gun → cursor" — not "feet → cursor" — is the angle the round follows.
+        /// <see cref="PFE.Entities.Player.PlayerController.ApplyAimTarget"/> is the one caller, and it
+        /// reports the result as the command's <c>AimAngle</c>; the host reconstructs the same
+        /// direction from the peer's own hold point. One reference on both sides.</para>
+        ///
+        /// <para>False when nothing is equipped (the bare hooves are aimed by the same call but have no
+        /// hold point of their own — the caller then keeps the body origin, which is AS3's own
+        /// behaviour for an unarmed unit).</para>
+        /// </summary>
+        public bool TryGetAimOrigin(out Vector2 origin)
+        {
+            if (_current == null)
+            {
+                origin = default;
+                return false;
+            }
+
+            origin = ResolveHoldPoint();
+            return true;
+        }
+
+        /// <summary>
         /// The current world-space aim target, in <b>Unity units</b>. Read by the spell caster, which
         /// needs the same point the weapon is aiming at: AS3 casts at <c>World.w.celX</c>/<c>celY</c>
         /// (<c>UnitPlayer.as:2234</c>), the cursor, and this is the port's equivalent.
@@ -507,9 +536,10 @@ namespace PFE.Systems.Weapons
             // that tiers exist, and a caller that passes an id the bag does not hold gets tier 0 — which
             // is AS3's own state for a weapon the player does not own.
             int variant = 0;
+            GameWeaponInstance held = null;
             if (_ammoSource is PlayerInventory inventoryOwner && inventoryOwner.Inventory != null)
             {
-                GameWeaponInstance held = inventoryOwner.Inventory.GetWeapon(def.weaponId);
+                held = inventoryOwner.Inventory.GetWeapon(def.weaponId);
                 if (held != null) variant = held.Variant;
             }
 
@@ -529,6 +559,29 @@ namespace PFE.Systems.Weapons
                 Debug.LogWarning($"[PlayerWeaponLoadout] No controller for '{def.weaponId}' — nothing equipped.");
                 return;
             }
+
+            // ── The magazine comes out of the bag, not out of the constructor ───────────────────────
+            //
+            // AS3 has ONE `Weapon` object per id: `invent.weapons[id]` *is* `currentWeapon`, so the
+            // rounds in it are the same `hold` whether the gun is in hand or in the bag. The port
+            // splits the two — `WeaponRuntimeState.CurrentAmmo` is the live magazine and
+            // `GameWeaponInstance.CurrentAmmo` is the bag's copy — and `WeaponRuntimeState`'s
+            // constructor starts every weapon FULL (`CurrentAmmo = def.magazineSize`).
+            //
+            // The consequence was the reported "picking the gun up again fully reloads it": taking a
+            // weapon you already own repairs it and keeps its rounds (`Invent.as:1076-1094`), but the
+            // next equip built a fresh state and refilled the magazine for free. It also pinned the
+            // PipBuck's ROUNDS column at 0, because the bag's copy was never written.
+            //
+            // Two AS3 facts set the rule:
+            //   * `Weapon.getXmlParam` pre-fills ONLY a self-recharging weapon — `if(this.recharg)
+            //     this.hold = this.holder` (Weapon.as:575-578) — and a new weapon is born with
+            //     `hold = 0` (Weapon.as:88). That is why `addWeapon`/`addMin` leave a fresh gun empty
+            //     and the player must reload it.
+            //   * a gun the bag does not hold has no `hold` to inherit; the state keeps its own full
+            //     magazine, which is the pre-existing behaviour for a debug equip by id.
+            if (held != null && effective.rechargeFrames <= 0)
+                _current.State.CurrentAmmo = held.CurrentAmmo;
 
             BindState(_current.State);
 
@@ -919,6 +972,31 @@ namespace PFE.Systems.Weapons
             _currentDurability.Value = state.CurrentDurability;
             _isReloading.Value       = state.IsReloading;
             _reloadProgress.Value    = state.ReloadProgress;
+
+            // ── Keep the bag's copy of the magazine current ───────────────────────────────────────
+            //
+            // The mirror half of the seed in `Equip`. In AS3 there is nothing to mirror: the held
+            // weapon IS `invent.weapons[id]`, so every shot, reload and recharge moves the one `hold`
+            // that the PipBuck prints and the save writes. The port's split makes this write the only
+            // thing keeping `GameWeaponInstance.CurrentAmmo` from being a number that is always 0 —
+            // which is what the Weapons page's ROUNDS column showed for a loaded gun.
+            //
+            // `PushState` is the funnel every ammo change already runs through: `SetReloadState` is
+            // called after each shot and at the end of a reload, so one write here covers fire,
+            // reload and the recharging weapons' per-frame trickle.
+            //
+            // Silently skipped when the bag does not hold the id — a debug equip of a weapon the
+            // player does not own has nowhere to write, and inventing a bag row here would make the
+            // weapon appear in the PipBuck as a side effect of firing it.
+            if (_ammoSource is PlayerInventory ownerInventory && ownerInventory.Inventory != null)
+            {
+                string weaponId = state.Def != null ? state.Def.weaponId : null;
+                if (!string.IsNullOrEmpty(weaponId))
+                {
+                    GameWeaponInstance held = ownerInventory.Inventory.GetWeapon(weaponId);
+                    if (held != null) held.CurrentAmmo = state.CurrentAmmo;
+                }
+            }
         }
 
         // ── Unity lifecycle ───────────────────────────────────────────────────
@@ -1091,6 +1169,28 @@ namespace PFE.Systems.Weapons
             // no trigger pull, no timer tick, no reload, and — the case that matters — no queued
             // S.A.T.S. shot released while the mode is still open.
             if (IsWorldPaused) return;
+
+            // ── The host owns the bullet ──────────────────────────────────────────────────────────
+            //
+            // On a joined client this machine is NOT the authority for the round its own trigger
+            // produces: the trigger rides `PlayerCommand` to the host, the host re-simulates the shot
+            // from the peer's weapon state and replicates the round back. Firing locally as well gave
+            // one trigger two rounds at two deviations — the client's from its own `RngStream.Combat`,
+            // the host's from the shared one — which is the "my bullets land somewhere else" report.
+            //
+            // Set here rather than at construction because the role is pushed when the session
+            // initialises, which is AFTER this component's `Construct` on a client that booted
+            // single-player and then joined. Re-read every tick, like the pause gate above: it costs
+            // one property read and cannot go stale.
+            //
+            // Only the ranged object is suppressed — see `ProjectileSpawner.SuppressPhysicsProjectiles`.
+            // The cues (noise, reveal, muzzle flare, fire sound), the recoil and the ammo bookkeeping
+            // are all still local, so the player's own screen behaves exactly as before.
+            if (_projectileSpawner != null)
+            {
+                _projectileSpawner.SuppressPhysicsProjectiles =
+                    PFE.Core.SimAuthorityContext.PeerRole == PFE.Core.SimPeerRole.Client;
+            }
 
             // S.A.T.S.'s turn, and it comes FIRST: in AS3 this block is the head of `control()`, which
             // runs before the weapon's own `actions()` in the same unit step. It reads the `is_shoot`

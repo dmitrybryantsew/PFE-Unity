@@ -171,11 +171,16 @@ namespace PFE.Systems.Combat.Sats
         /// <c>World.w.loc.base || World.w.alicorn</c> (<c>Sats.as:84-88</c>) — the two places S.A.T.S.
         /// silently refuses to open.
         ///
-        /// <para><b>A seam with no implementation yet, and that is recorded rather than hidden.</b>
-        /// The port has neither a <c>loc.base</c> flag on <see cref="PFE.Systems.Map.RoomInstance"/>
-        /// nor a world-level alicorn-fight flag; <c>10_SATS_TACTICAL_MODE.md</c> §8 lists the lockout
-        /// as absent. Until both land this returns <c>false</c>, which is the honest reading of
-        /// "the exclusion does not exist in the port" — <i>not</i> "the exclusion is unnecessary".
+        /// <para><b>The alicorn half is wired</b> (<c>SatsBootstrapper.Start</c> reads
+        /// <c>PlayerController.IsAlicornForm</c>), which is the endgame lockout the wiki calls out: no
+        /// V.A.T.S. in the armour.</para>
+        ///
+        /// <para><b>The <c>loc.base</c> half is still absent, and that is recorded rather than
+        /// hidden.</b> <see cref="PFE.Systems.Map.RoomInstance"/> has no <c>base</c> flag — the room
+        /// importer has never carried the <c>&lt;options base/&gt;</c> row — so base camp is not
+        /// excluded. <c>10_SATS_TACTICAL_MODE.md</c> §8 lists the lockout as absent. This returns
+        /// <c>false</c> when unset, which is the honest reading of "no exclusion is known" —
+        /// <i>not</i> "the exclusion is unnecessary".</para>
         /// </summary>
         public System.Func<bool> IsRoomExcluded { get; set; }
 

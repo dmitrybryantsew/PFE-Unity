@@ -43,6 +43,7 @@ namespace PFE.Tests.Editor.Combat
         private const string DoorPresenterPath = "Systems/Map/Rendering/DoorPropPresenter.cs";
         private const string EnemyBrainPath = "Entities/Enemies/Core/EnemyBrain.cs";
         private const string SecurityPath = "Systems/Security/SecurityRuntime.cs";
+        private const string UnitControllerPath = "Entities/Units/UnitController.cs";
 
         // ── 1. The barricade: the hooves must get the owner's stats ─────────────
 
@@ -462,6 +463,117 @@ namespace PFE.Tests.Editor.Combat
 
             Assert.That(source, Does.Contain("_hasAuthoredAlarmScript = PlacementAuthorsAlarmScript"),
                 "and the flag has to be resolved from the placement, not guessed");
+        }
+
+        // ── 7. The swing that could not find a wall (play-test 2026-12-11) ──────
+
+        /// <summary>
+        /// A unit's tile query must answer through its <b>own motor</b> when no spawner handed one
+        /// over — otherwise a player's melee swing cannot see the grid at all.
+        ///
+        /// <para><b>The defect.</b> Play-test: "using the melee weapon crowbar in begin, can't hit the
+        /// wall". <c>MeleeHitVolume.GridTileAtPixel</c> asks the tile grid through
+        /// <c>UnitController.TileQuery</c>, and that property used to be the handover and nothing else
+        /// (<c>=> _tileQuery</c>). Two construction paths exist and <b>only one hands anything
+        /// over</b>: <c>RoomUnitSpawner</c> calls <c>SetTileQuery</c> for every unit it builds, while the
+        /// <b>player is a scene object</b> — a <c>Player.prefab</c> instance that
+        /// <c>MapBridge.SpawnPlayer</c> repositions, so <c>PlayerRigBuilder</c> (the only other
+        /// production caller) never runs for it. <c>_tileQuery</c> was therefore null for the whole
+        /// single-player session, <c>GridTileAtPixel</c> answered "no tile here" for every plain tile,
+        /// and <c>SweepTilesForImpact</c> returned before it could latch, spark, sound or damage —
+        /// <b>a swing could not break a wall</b>, while the swing sample still played and a door prop
+        /// (found by a physics overlap, not the grid) still took the hit.</para>
+        ///
+        /// <para><b>Why the motor is the right second source.</b> <c>TilePhysicsController.SetRoom</c>
+        /// rebuilds its own query on every room binding, and the player's motor is re-bound per room by
+        /// <c>RoomTransitionManager</c> → <c>RepositionForRoom</c>, including same-land door
+        /// transitions that never re-enter <c>MapBridge.SpawnPlayer</c>. Reading through the motor is
+        /// live; copying the query into the field at spawn would freeze it to the room the land was
+        /// entered in.</para>
+        ///
+        /// <para><b>Why a lint.</b> The behaviour needs a <c>GameObject</c>, a motor and a room, which
+        /// throw <c>ECall methods must be packaged into a system module</c> outside the editor before
+        /// the first assertion. The arithmetic downstream is pinned offline by
+        /// <c>MeleeTileSweepMathTests</c>; what no behavioural test in this harness can see is
+        /// <i>whether the source is ever read</i>, which is exactly what was missing.</para>
+        /// </summary>
+        [Test]
+        public void UnitTileQuery_AnswersThroughTheUnitsOwnMotor()
+        {
+            string source = SourceLint.ReadStripped(UnitControllerPath);
+
+            Assert.That(source, Does.Contain("public virtual void SetTileQuery(ITileQueryService tileQuery)"),
+                "positive control: this has to be UnitController's own handover");
+
+            // Not MethodBody: an expression-bodied property has no braces, so a brace match would run
+            // on into the next member. Pin the declaration itself, through its semicolon.
+            int decl = source.IndexOf("public ITileQueryService TileQuery =>", System.StringComparison.Ordinal);
+            Assert.That(decl, Is.GreaterThanOrEqualTo(0),
+                "positive control: the read side has to still be declared here");
+
+            int end = source.IndexOf(';', decl);
+            Assert.That(end, Is.GreaterThan(decl), "no semicolon after the TileQuery declaration");
+
+            string expression = source.Substring(decl, end - decl);
+            Assert.That(expression, Does.Contain("?? MotorTileQuery"),
+                "the handover alone is null for the shipped player — nothing in the spawn chain hands " +
+                "it a query, so the blade can never see a wall tile");
+
+            Assert.That(source, Does.Contain("_cachedTilePhysics != null ? _cachedTilePhysics.TileQuery : null"),
+                "and the second source has to be the motor's live query, not a copy taken at spawn " +
+                "(a stale room is the same defect one door later)");
+        }
+
+        /// <summary>
+        /// …and <see cref="Room"/> has to be read through that same property, because the tile damage
+        /// path uses it for the decal layer and the mutation notification.
+        /// </summary>
+        [Test]
+        public void UnitRoom_FollowsTheTileQueryRatherThanTheRawField()
+        {
+            string source = SourceLint.ReadStripped(UnitControllerPath);
+
+            int decl = source.IndexOf("public RoomInstance Room =>", System.StringComparison.Ordinal);
+            Assert.That(decl, Is.GreaterThanOrEqualTo(0), "positive control: Room is still declared here");
+
+            int end = source.IndexOf(';', decl);
+            string expression = source.Substring(decl, end - decl);
+
+            Assert.That(expression, Does.Contain("TileQuery"),
+                "reading _tileQuery directly here would leave a null room for the player while " +
+                "TileQuery answered — two answers to one question");
+            Assert.That(expression, Does.Not.Contain("_tileQuery"),
+                "the field is the handover, not the binding");
+        }
+
+        /// <summary>
+        /// The consumer end: the melee sweep must keep asking the <b>wielder</b> for the grid.
+        ///
+        /// <para>If <c>GridTileAtPixel</c> ever grows a query of its own (a cached room, a container
+        /// lookup), this whole section stops guarding anything — the fallback above would be correct
+        /// and unused. Pinned together with its positive controls so a rename cannot quietly retire
+        /// the guard.</para>
+        /// </summary>
+        [Test]
+        public void TheMeleeSweep_ResolvesTheGridThroughTheWielder()
+        {
+            string source = SourceLint.ReadStripped(HitVolumePath);
+
+            string body = SourceLint.MethodBody(source, "private TileData GridTileAtPixel(");
+
+            Assert.That(body, Does.Contain("OwnerQuery"),
+                "positive control: the grid lookup goes through the unit's seam");
+            Assert.That(body, Does.Contain("Room.GetTileAtCoord"),
+                "positive control: this has to be the tile lookup's real body");
+
+            int owner = source.IndexOf("private ITileQueryService OwnerQuery", System.StringComparison.Ordinal);
+            Assert.That(owner, Is.GreaterThanOrEqualTo(0),
+                "positive control: the seam has to still be declared here");
+
+            int end = source.IndexOf(';', owner);
+            Assert.That(source.Substring(owner, end - owner), Does.Contain("_ownerUnit.TileQuery"),
+                "the volume must read the wielder's query, not carry its own — that is what makes " +
+                "the unit's room binding the one answer for a swing, a door and a decal");
         }
     }
 }

@@ -97,6 +97,17 @@ namespace PFE.Systems.Combat.Sats
             _sats.Feedback = new FeedbackSink(this);
             _sats.World = new WorldQuery(this);
 
+            // `World.w.loc.base || World.w.alicorn` (Sats.as:84-88). Only the alicorn half has a
+            // producer: `loc.base` is an `<options base/>` room flag the room importer has never
+            // carried, so the base-camp lockout stays absent and is recorded on the property.
+            //
+            // A closure rather than a pushed bool because the armour goes on mid-sequence and the
+            // player is resolved lazily (`ResolveScene` retries every frame). `IsAlicornForm` reads
+            // `PlayerController`'s authoritative field, so this is the same question AS3's global
+            // answers — and the answer has to be live, or S.A.T.S. would stay open through the one
+            // fight the oracle closes it for.
+            _sats.IsRoomExcluded = () => _player != null && _player.IsAlicornForm;
+
             BuildCanvas();
 
             _loop?.Register(_sats);
@@ -522,12 +533,22 @@ namespace PFE.Systems.Combat.Sats
         /// </summary>
         private Font ResolveFont()
         {
-            if (_composition != null && _composition.terminalFont != null) return _composition.terminalFont;
+            // The composition's font is the Oracle's face, but it cannot draw CJK — see
+            // PfeLocalisationFonts. When the language needs those glyphs the authentic face is the
+            // wrong answer, so the script-correct chain wins.
+            if (_composition != null && _composition.terminalFont != null &&
+                PFE.UI.Common.PfeLocalisationFonts.IsUsableForCurrentLanguage(_composition.terminalFont))
+            {
+                return _composition.terminalFont;
+            }
 
-            Debug.LogWarning("[SatsBootstrapper] The composition has no terminalFont. Falling back to an " +
-                             "OS font — the S.A.T.S. labels will not render in the authentic typeface.");
-            return Font.CreateDynamicFontFromOSFont(
-                new[] { "Lucida Console", "Consolas", "Courier New", "DejaVu Sans Mono" }, 16);
+            if (_composition == null || _composition.terminalFont == null)
+            {
+                Debug.LogWarning("[SatsBootstrapper] The composition has no terminalFont. Falling back to an " +
+                                 "OS font — the S.A.T.S. labels will not render in the authentic typeface.");
+            }
+
+            return PFE.UI.Common.PfeLocalisationFonts.CreateInterfaceFont(16);
         }
 
         // ── ISatsFeedback ───────────────────────────────────────────────────────────────

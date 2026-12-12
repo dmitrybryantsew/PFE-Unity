@@ -163,9 +163,29 @@ namespace PFE.Systems.Weapons.Controllers
         // AS3 copies these four onto the weapon in setPers (Weapon.as:973-977) and the weapon then
         // reads its own copy. The port reads the live source instead, so a perk taken mid-fight
         // applies to the next shot without re-equipping.
-        private float ReloadMult => _statSource != null ? _statSource.ReloadMult : 1f;
+        private float ReloadMult => (_statSource != null ? _statSource.ReloadMult : 1f) * ReloadMultOverride;
         private float RecoilMult => _statSource != null ? _statSource.RecoilMult : 1f;
         private float JammedMult => _statSource != null ? _statSource.JammedMult : 1f;
+
+        /// <summary>
+        /// A per-weapon reload multiplier that is <b>not</b> an owner stat — AS3's
+        /// <c>weapon.reloadMult</c> written directly by a unit that owns the weapon rather than by
+        /// <c>Pers</c>.
+        ///
+        /// <para><b>Who writes it.</b> Thunder Head's bound turrets:
+        /// <c>UnitThunderTurret.control</c> sets <c>currentWeapon.reloadMult = 1 / head.reloadDiv</c>
+        /// every tick (<c>:88</c>). An enemy has no <c>Pers</c> at all, so <c>_statSource</c> is null and
+        /// the owner-stat channel cannot carry it — but <c>Weapon.as:1939</c> reads
+        /// <c>t_reload = round(reload * reloadMult)</c> from the same field either way. This is that
+        /// field, and it composes with the stat source rather than replacing it (multiply, never
+        /// assign, so a weapon could carry both).</para>
+        ///
+        /// <para><b>Read at reload start, like the oracle.</b> AS3 computes <c>t_reload</c> once when
+        /// the reload begins; changing <c>reloadMult</c> mid-reload does not retime the reload already
+        /// in flight. <see cref="ReloadMult"/> is only consumed by <c>_reloadTotal</c>'s computation,
+        /// so that falls out for free.</para>
+        /// </summary>
+        public float ReloadMultOverride { get; set; } = 1f;
 
         /// <summary>
         /// The owner's weapon-skill <b>tier</b> for this weapon's skill code — AS3

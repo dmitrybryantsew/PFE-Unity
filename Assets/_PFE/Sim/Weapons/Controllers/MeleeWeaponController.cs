@@ -15,31 +15,26 @@ namespace PFE.Systems.Weapons.Controllers
     /// swept geometry, and the damage/knock shape (<c>meleeDamMult</c> on damage only, knock =
     /// <c>storona, -0.2</c>).</para>
     ///
-    /// <para><b>What is still an approximation</b> — each named at its site and tracked in
-    /// <c>TOPIC_weapons_dispatch</c>: the durability <i>wear rate</i> (a flat 1 per swing here vs
-    /// <c>crash()</c>-on-hit there), the <c>rashod</c> ammo spend, the <c>weaponAttack()</c>
-    /// <c>else if(t_attack &gt; 10) combo = 0</c> branch (<c>WClub.as:688-691</c>, a combo reset when a
-    /// swing is requested too early), and the <c>lineCel()</c> tile clamp on the aim cell
-    /// (<c>WClub.as:258</c> / <c>:276</c>), which needs a tile query this controller does not have —
-    /// the same missing seam the <c>isLine</c> gate below records.</para>
+    /// <para><b>The <c>lineCel()</c> tile clamp on the aim cell is the one remaining approximation</b>
+    /// (<c>WClub.as:258</c> / <c>:276</c>): it needs a tile query this controller does not have, so a
+    /// cell inside a wall is not clamped. The <c>isLine</c> gate that used to be listed beside it is
+    /// <b>landed</b> — see below.</para>
     ///
-    /// <para><b>The one behavioural gap left: the <c>isLine</c> gate.</b> Every WClub weapon sets
-    /// <c>checkLine = true</c> on its bullet (<c>WClub.as:161-162</c>), and <c>Bullet.run()</c> then
-    /// refuses a unit hit whose line is blocked (<c>Bullet.as:517</c> →
-    /// <c>Weapon.isLine</c> → <c>Location.isLine</c>, <c>Location.as:2368-2388</c>: sub-step the
-    /// segment from the <b>weapon's</b> position to the <b>blade tip</b>, and if any sample lands in a
-    /// solid tile, the swing is cancelled — <c>this.off = true; return</c>). The port's trigger-volume
-    /// hit path has no equivalent, so a club can currently damage a unit through a wall.</para>
+    /// <para><b>The <c>isLine</c> gate lives in <c>MeleeHitVolume</c>, not here.</b> Every WClub weapon
+    /// sets <c>checkLine = true</c> on its bullet (<c>WClub.as:161-162</c>), and <c>Bullet.run()</c> then
+    /// refuses a unit hit whose line is blocked (<c>Bullet.as:517</c> → <c>Weapon.isLine</c> →
+    /// <c>Location.isLine</c>, <c>Location.as:2368-2388</c>: sub-step the segment from the weapon to the
+    /// blade tip, and if any sample lands in a <c>phis == 1</c> cell, the swing is cancelled —
+    /// <c>this.off = true; return</c>). The trigger-volume path had no equivalent, so a club could
+    /// damage a unit through a wall.</para>
     ///
-    /// <para>It is <b>not</b> landed here, deliberately, and the blocker is a missing seam rather than
-    /// the arithmetic: the check needs the blade's <i>base</i> as well as its tip, and
-    /// <see cref="IMeleeHitVolume.BindMove"/> carries only the two tips. Landing it means either
-    /// extending the plan/volume seam or moving the gate into the controller, and either way the
-    /// change lands in <c>MeleeHitVolume.OnTriggerEnter2D</c> — a <c>MonoBehaviour</c>, so it has
-    /// <b>zero</b> offline coverage (measured: <c>MeleeHitWindowTests</c> + <c>MeleeOwnerStatTests</c>
-    /// are 0-passed/26-failed in the wall, all <c>ECall</c>). A gate whose wrong answer <i>blocks a
-    /// legitimate hit</i> is worse than the bug it fixes, so it wants a real play-test, not a guess.
-    /// The predicate itself is trivial to extract and test when someone picks this up.</para>
+    /// <para><b>Why it is not in this class.</b> The check needs the blade's <i>base</i> as well as its
+    /// tip, and <see cref="IMeleeHitVolume.BindMove"/> carries only the two tips — but the volume is a
+    /// child of the wielder, so it can resolve the body itself and sample the room's grid through
+    /// <c>UnitController.TileQuery</c>, which the controller cannot reach at all (it is in
+    /// <c>PFE.Sim</c>, and <c>ITileQueryService</c> is not). The arithmetic is
+    /// <see cref="PFE.Systems.Weapons.MeleeLineOfSightMath"/>, which <i>is</i> covered offline; the
+    /// binding in <c>MeleeHitVolume</c> is a <c>MonoBehaviour</c> and is play-test-only.</para>
     ///
     /// <para>The melee <c>resultDamage</c> <i>shape</i> is complete: <c>param2</c> (the weapon-skill
     /// multiplier), <c>skillPlusDam</c> and <c>(1 - breaking*0.6)</c> all fold into the hit
@@ -554,8 +549,9 @@ namespace PFE.Systems.Weapons.Controllers
         /// <c>100*storona</c> behind the body, so a swing that sweeps across the character does not
         /// turn the weapon round mid-arc. Note AS3 also runs <c>lineCel()</c> here and ignores its
         /// return value, using only its side effect (clamping the cell to the first solid tile). The
-        /// port has no tile query on this path, so a cell inside a wall is not clamped — the same
-        /// missing seam as the <c>isLine</c> hit gate.</para>
+        /// port has no tile query on this path, so a cell inside a wall is not clamped — the last
+        /// remaining piece of the melee wall story, and a different one from the <c>isLine</c> hit gate
+        /// (which is landed in <c>MeleeHitVolume</c>).</para>
         ///
         /// <para><b>mtip 1 — thrust</b> (<c>:265-279</c>). The cell is captured from the cursor
         /// <b>once per attack</b> and then frozen for the whole swing, so a thrust commits to the

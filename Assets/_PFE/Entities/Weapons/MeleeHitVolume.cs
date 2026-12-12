@@ -294,6 +294,89 @@ namespace PFE.Entities.Weapons
                 : new Vector2(px, py);
         }
 
+        // ── The isLine gate (AS3 WClub.as:161-162 → Bullet.as:515-519 → Location.as:2368-2388) ──
+
+        /// <summary>
+        /// Would a wall stop this swing before it reaches <paramref name="target"/>? AS3 asks exactly
+        /// this question inside <c>Bullet.run()</c>'s unit loop and, on a "yes", sets
+        /// <c>this.off = true; return</c> — the swing is cancelled outright, not merely deflected.
+        ///
+        /// <para><b>The segment's two ends, and the one place this is an approximation.</b> AS3 walks
+        /// <c>Weapon.isLine(X, Y)</c> → <c>owner.loc.isLine(weaponX, weaponY, bulletX, bulletY)</c>
+        /// (<c>Weapon.as:1658-1665</c>), i.e. from the <i>weapon's sprung position</i> to the point the
+        /// blade has reached. This volume is never told the weapon's position — <see cref="BindMove"/>
+        /// carries the two tips and nothing else — so the segment starts at the <b>wielder's body
+        /// centre</b> and ends at the <b>target's collider centre</b>.</para>
+        ///
+        /// <para>That substitution is deliberately the <i>short</i> one: the blade base hovers out
+        /// toward the aim point, so the oracle's segment is always at least as long as this one. The
+        /// gate therefore fails <b>open</b> — it can miss a wall the oracle would have caught (a blade
+        /// base that has swung past a corner), but it cannot invent a block that the oracle would not
+        /// have made. A gate that blocks a legitimate hit is worse than the bug it fixes, and this file
+        /// has no offline coverage: <c>MeleeHitVolume</c> is a <c>MonoBehaviour</c> and every fixture
+        /// that touches one dies with an <c>ECall</c>. The arithmetic itself is covered by
+        /// <see cref="MeleeLineOfSightMath"/>; only this binding is play-test-only.</para>
+        ///
+        /// <para><b>A closed door counts, and that is the oracle's answer.</b> AS3's <c>Box.initDoor</c>
+        /// stamps a door's cells <c>phis == 1</c> (<c>Box.as:666</c>), so <c>isLine</c> stops on a closed
+        /// door. The port has no tile on those cells (they are <c>_</c> in the shipped room maps), so the
+        /// door box's own surface stands in for them — the same substitution
+        /// <see cref="IsSurfaceAtPixel"/> already makes for the tile sweep, and for the same reason:
+        /// without it the swing passes through a shut door exactly as a bullet did.</para>
+        /// </summary>
+        private bool IsLineBlockedTo(Collider2D target)
+        {
+            ResolveOwner();
+            if (_ownerUnit == null || OwnerQuery == null || OwnerQuery.Room == null) return false;
+
+            Vector2 fromPx = (Vector2)_ownerUnit.transform.position * TileQueryConstants.UnitToPixel;
+            Vector2 toPx   = (Vector2)target.bounds.center      * TileQueryConstants.UnitToPixel;
+
+            return MeleeLineOfSightMath.IsBlocked(fromPx.x, fromPx.y, toPx.x, toPx.y, IsLineBlockingAtPixel);
+        }
+
+        /// <summary>
+        /// "Is there a <c>phis == 1</c> surface at this world-pixel position?" — the predicate
+        /// <see cref="MeleeLineOfSightMath"/> samples over.
+        ///
+        /// <para><b><see cref="SurfaceKind.Solid"/> and nothing else.</b> The classification already
+        /// splits AS3's <c>phis</c> correctly — <c>Solid</c> is <c>phis == 1</c>, a closed grate is
+        /// <see cref="SurfaceKind.LevelTwoSolid"/> (<c>phis == 2</c>), a shelf and a ramp are neither —
+        /// so this must not be written as a <see cref="TilePhysicsType"/> test. That enum collapses
+        /// <c>phis == 2</c> into <see cref="TilePhysicsType.Wall"/>, which would make a club bounce off
+        /// a grate the oracle swings straight through.</para>
+        /// </summary>
+        private bool IsLineBlockingAtPixel(float px, float py)
+        {
+            ITileQueryService query = OwnerQuery;
+            if (query != null && query.Room != null)
+            {
+                Vector2 localPx = new Vector2(px, py) - query.OriginPixel;
+                Vector2Int coord = WorldCoordinates.PixelToTile(localPx);
+
+                if (query.ClassifySurface(coord) == SurfaceKind.Solid)
+                {
+                    TileData tile = query.Room.GetTileAtCoord(coord);
+
+                    // AS3 tests the sample against the tile's physical bounds (phX1..phX2), not
+                    // against its cell. For a full wall they coincide; the test is kept because a
+                    // `Solid` cell that is not a full box exists (a form row), and the oracle's
+                    // answer there is "the point missed the shape".
+                    if (tile != null)
+                    {
+                        Rect bounds = tile.GetBounds();
+                        if (localPx.x >= bounds.xMin && localPx.x <= bounds.xMax &&
+                            localPx.y >= bounds.yMin && localPx.y <= bounds.yMax)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return DoorPropAtPixel(px, py) != null;
+        }
+
         private ITileQueryService OwnerQuery =>
             _ownerUnit != null ? _ownerUnit.TileQuery : null;
 
@@ -407,6 +490,11 @@ namespace PFE.Entities.Weapons
                     return;
                 }
             }
+
+            // AS3's `isLine` gate — a swing cannot reach through a wall. See
+            // <see cref="IsLineBlockedTo"/> for the oracle and for why the segment starts at the
+            // wielder's body rather than at the blade.
+            if (IsLineBlockedTo(other)) return;
 
             if (_hasDamageContext && _damageSystem != null)
             {
@@ -540,10 +628,14 @@ namespace PFE.Entities.Weapons
         /// silent; AS3 stamped those cells with the door's own material, which the port never imported,
         /// and inventing one here would be a guess.</para>
         ///
-        /// <para><b>The alicorn count reduction is not wired.</b> <see cref="BulletImpactRules"/> takes
-        /// the flag, but the port has no alicorn state on the player —
-        /// <c>PlayerInventory.AlicornProvider</c> defaults to <c>false</c> and nothing sets it — so
-        /// <c>false</c> here is the current world's answer rather than a missing branch.</para>
+        /// <para><b>The alicorn count reduction reads the wielder.</b> AS3's test is
+        /// <c>World.w.alicorn</c> (<c>Bullet.as:348-351</c>), which is set by exactly one thing —
+        /// the player donning the Alicorn Armor — so asking the swing's own unit is the same question
+        /// and the only one this component can answer. It used to be hard-coded <c>false</c> on the
+        /// grounds that no playable alicorn existed; <c>PlayerController.SetAlicornForm</c> is now the
+        /// producer, so <c>false</c> there would have meant a full spark budget through the endgame
+        /// sequence. Note this scales the <i>count</i> only — the velocity is untouched, which is why
+        /// the oracle applies it before the emit rather than in it.</para>
         /// </summary>
         /// <param name="tileData">The grid tile the swing stopped on, or null for a door prop (a door
         /// answers material 0 and stays silent, exactly as before — AS3 never imported the material
@@ -564,7 +656,8 @@ namespace PFE.Entities.Weapons
                 as3Material,
                 _damageContext.BaseDamage,
                 UnityEngine.Random.value,
-                alicorn: false,
+                // `World.w.alicorn` — the wielder is the only unit whose state can set it.
+                alicorn: _ownerUnit != null && _ownerUnit.SuppressesBloodSpray,
                 // AS3 Y runs down; the port's does not. This is the one conversion the rule cannot do,
                 // because it also serves callers that already hold an AS3-space delta.
                 as3DeltaX: deltaPx.x,

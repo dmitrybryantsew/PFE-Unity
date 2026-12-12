@@ -505,6 +505,52 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.IsFalse(WeaponXmlAttrs.AttrPresent(" datk='1'", "atk"),
                 "a name that merely ENDS in the attribute name must not match");
         }
+
+        // ── crit: `Weapon.as:803-808` ─────────────────────────────────────────
+
+        /// <summary>
+        /// <b><c>crit='0'</c> is a real zero, not "no crit row".</b> AS3 guards the assignment with
+        /// <c>if(param1.@crit.length())</c> — the attribute's <i>presence</i> — and then writes
+        /// <c>critCh = 0.1 * @crit</c> unconditionally. The importer tested the value instead, so all
+        /// 30 <c>crit='0'</c> rows took the absent branch and got the 10 % class default.
+        ///
+        /// <para><b>This was not academic.</b> <c>a_expl</c> — the Alicorn Armor's own launcher, one
+        /// of the five weapons <c>alicornOn()</c> grants — is one of the 30, so the endgame's grenades
+        /// critted at 10 % for double damage while the oracle's never could. The verbatim strings
+        /// below are <c>dronlaser</c>'s and <c>fireball</c>'s tier-0 rows, two more of the 30.</para>
+        /// </summary>
+        [Test]
+        public void CritChance_ReadsPresenceSoZeroIsAZero()
+        {
+            Assert.AreEqual(0f, WeaponXmlAttrs.CritChance(DronlaserChar), 1e-6f,
+                "crit='0' means 'can never crit' — the absent-branch default of 0.1 is the bug");
+            Assert.AreEqual(0f, WeaponXmlAttrs.CritChance(FireballChar), 1e-6f);
+
+            // Positive control: a present non-zero value still scales by 0.1, so the fixture is not
+            // simply asserting "everything is zero".
+            Assert.AreEqual(0.2f, WeaponXmlAttrs.CritChance(" damage='60' crit='2' tipdam='1'"), 1e-6f,
+                "a_melee: crit='2' -> 0.2");
+            Assert.AreEqual(0.15f, WeaponXmlAttrs.CritChance(" rapid='8' crit='1.5'"), 1e-6f,
+                "zsword: crit='1.5' -> 0.15, fractional and not truncated");
+        }
+
+        /// <summary>
+        /// An <b>absent</b> <c>crit</c> keeps the class default, which is the one case where the
+        /// value test and the presence test agreed — 148 of the 204 rows. Pinned so a future
+        /// "simplify to a single branch" cannot turn them all into zeros.
+        /// </summary>
+        [Test]
+        public void CritChance_AbsentKeepsTheClassDefault()
+        {
+            Assert.AreEqual(0.1f, WeaponXmlAttrs.CritChance(" damage='20' rapid='10'"), 1e-6f,
+                "Weapon.as:166 — `public var critCh:Number = 0.1`");
+            Assert.AreEqual(0.1f, WeaponXmlAttrs.CritChance(""), 1e-6f, "empty source");
+            Assert.AreEqual(0.1f, WeaponXmlAttrs.CritChance(null), 1e-6f, "null source, no throw");
+
+            // The boundary rule again: `critdam` must not satisfy a read of `crit`.
+            Assert.AreEqual(0.1f, WeaponXmlAttrs.CritChance(" critdam='0.4'"), 1e-6f,
+                "a name that merely STARTS with 'crit' must not match");
+        }
     }
 
     /// <summary>

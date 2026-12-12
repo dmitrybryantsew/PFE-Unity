@@ -176,12 +176,14 @@ namespace PFE.Systems.Particles
     /// coin flip, then the variant, the lateral jitter and the drop. Reproducing them in any other
     /// order would hand every later draw a different number.</para>
     ///
-    /// <para><b>Deliberately absent: the <c>World.w.alicorn</c> guard.</b> AS3 wraps all three
-    /// emissions in <c>if(!(this.player &amp;&amp; World.w.alicorn))</c> (<c>:3861</c>). The port models
-    /// no playable alicorn, and says so in one place — <c>ISpellWorld.Alicorn</c>, which
-    /// <c>LiveSpellWorld</c> returns <c>false</c> from with the reasoning recorded there. So the guard
-    /// is already satisfied on every path and reproducing the test would be reproducing a constant.
-    /// When a playable alicorn lands, this is one of the call sites to revisit.</para>
+    /// <para><b>The <c>World.w.alicorn</c> guard is not a term here — it is a term at the call
+    /// site.</b> AS3 wraps all three emissions in <c>if(!(this.player &amp;&amp; World.w.alicorn))</c>
+    /// (<c>:3861</c>). Both halves of that test are properties of the <i>target</i>, so they cannot be
+    /// asked of a rule that only sees a <see cref="BloodSprayContext"/>:
+    /// <c>IBloodSpraySource.SuppressesBloodSpray</c> carries the answer and
+    /// <c>DamageSystem.EmitBloodSpray</c> applies it <i>before</i> this class is called, so a
+    /// suppressed hit costs no draw — the same placement, and the same reason, as the
+    /// non-bleeding-type gate.</para>
     ///
     /// <para><b>Not ported here: the combat half of <c>blood == 0</c>.</b> The same field that
     /// suppresses the spray also makes a target <b>immune to bleed</b>
