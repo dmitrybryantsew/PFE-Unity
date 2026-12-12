@@ -104,15 +104,11 @@ namespace PFE.UI.PipBuck
                 snapshot.WeaponMass = inventory.WeaponMass;
                 snapshot.MagicMass = inventory.MagicMass;
 
-                // The Oracle's own maxima are the player's (`Pers.maxmW` / `maxmM`), not the
-                // inventory's; GameInventory carries fallbacks (100 / 50) for when the character
-                // stats are not available. Preferring the stats above and falling back here keeps a
-                // single denominator rather than two disagreeing ones.
-                if (stats == null)
-                {
-                    snapshot.MaxWeaponMass = inventory.MaxWeaponMass;
-                    snapshot.MaxMagicMass = inventory.MaxMagicMass;
-                }
+                // No fallback denominators. The Oracle's maxima are the player's (`Pers.maxmW` /
+                // `pers.maxmM`) and nothing else — the inventory used to carry a fabricated 100 / 50
+                // pair that matched no character and that only this branch read. Both are deleted, so
+                // a snapshot taken with no CharacterStats leaves the maxima at the struct's 0, which
+                // is the honest "there is no character to ask" answer rather than a made-up ceiling.
 
                 // Categories 1..3 are the Oracle's `inv.mass[1..3]`; index 0 is the untracked
                 // money/special bucket, which is why the offsets are +1 rather than 0..2.

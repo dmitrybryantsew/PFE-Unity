@@ -845,6 +845,23 @@ namespace PFE.Systems.Map.Serialization
         public string parameters;
         public float posX;
         public float posY;
+
+        /// <summary>
+        /// AS3 <c>Box.begX/begY</c> — the prop's authored position, so a save written while a prop was
+        /// out of the world can still put it back. See
+        /// <see cref="ObjectInstance.spawnPosition"/>.
+        /// </summary>
+        public float spawnX;
+        public float spawnY;
+
+        /// <summary>
+        /// AS3 <c>Box.invis</c> in the one case that matters — this prop fell out of a bottomless room.
+        /// Saved so the flag survives a save/load inside such a room; without it the prop would come
+        /// back inactive with no marker, and nothing would ever restore it. See
+        /// <see cref="ObjectInstance.fellOutOfWorld"/>.
+        /// </summary>
+        public bool fellOutOfWorld;
+
         public bool isActive;
         public MapObjectAttributeData[] attributes;
         public MapObjectItemSnapshot[] items;
@@ -868,6 +885,9 @@ namespace PFE.Systems.Map.Serialization
                 parameters = obj.parameters ?? "",
                 posX = obj.position.x,
                 posY = obj.position.y,
+                spawnX = obj.spawnPosition.x,
+                spawnY = obj.spawnPosition.y,
+                fellOutOfWorld = obj.fellOutOfWorld,
                 isActive = obj.isActive,
                 attributes = CreateAttributes(obj.attributes),
                 items = MapObjectItemSnapshot.CreateArray(obj.items),
@@ -888,6 +908,9 @@ namespace PFE.Systems.Map.Serialization
                 uid = uid ?? "",
                 parameters = parameters ?? "",
                 position = new Vector2(posX, posY),
+                spawnPosition = new Vector2(spawnX, spawnY),
+                spawnPositionCaptured = true,
+                fellOutOfWorld = fellOutOfWorld,
                 isActive = isActive,
                 attributes = RestoreAttributes(attributes),
                 items = MapObjectItemSnapshot.RestoreArray(items),
@@ -1145,7 +1168,26 @@ namespace PFE.Systems.Map.Serialization
     public class MapObjectRuntimeStateSnapshot
     {
         public bool isDestroyed;
+
+        /// <summary>
+        /// AS3 <c>param1.open = this.saveOpen</c> (<c>Interact.as:605</c>) — the <b>durable</b> open
+        /// state, not the live one.
+        ///
+        /// <para><b>Not <c>runtimeState.isOpen</c>.</b> An autoclosing button
+        /// (<c>AllData</c>'s <c>knop2</c> with a placement-level <c>autoclose</c>) is open for a couple
+        /// of seconds by design and only writes <c>saveOpen</c> when it has no countdown at all
+        /// (<c>:846-849</c>). Writing the live state here would reload such a button open with the
+        /// window already spent — permanently open, which is the whole puzzle of
+        /// <c>rooms_prob/buttons2</c> defeated by saving. See
+        /// <c>MapObjectRuntimeStateData.savedOpen</c>.</para>
+        ///
+        /// <para><b>The field name is kept</b> so an existing save still loads: an old file's value is
+        /// the live state, which for every object that does not auto-close is the same number, and for
+        /// one that does it reproduces exactly the pre-existing behaviour rather than inventing a new
+        /// one.</para>
+        /// </summary>
         public bool isOpen;
+
         public bool isExploded;
         public int lootState;
         public bool hasLockValue;
@@ -1186,7 +1228,7 @@ namespace PFE.Systems.Map.Serialization
             return new MapObjectRuntimeStateSnapshot
             {
                 isDestroyed = state.isDestroyed,
-                isOpen = state.isOpen,
+                isOpen = state.savedOpen,
                 isExploded = state.isExploded,
                 lootState = state.lootState,
                 hasLockValue = state.hasLockValue,
@@ -1220,7 +1262,12 @@ namespace PFE.Systems.Map.Serialization
             return new MapObjectRuntimeStateData
             {
                 isDestroyed = isDestroyed,
+                // The load path is AS3's `if(param1.open != null) this.setAct("open", param1.open)`
+                // (Interact.as:1385-1388): the restored value is the object's state, and it is also the
+                // value `saveOpen` now holds — the two agree until the next autoclose press moves one
+                // of them.
                 isOpen = isOpen,
+                savedOpen = isOpen,
                 isExploded = isExploded,
                 lootState = lootState,
                 hasLockValue = hasLockValue,

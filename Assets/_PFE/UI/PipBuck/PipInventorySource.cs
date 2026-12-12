@@ -274,7 +274,7 @@ namespace PFE.UI.PipBuck
                 if (definition.isHidden) continue;
 
                 string id = definition.itemId;
-                InventoryPage page = InventoryPageRules.PageOf(definition.type);
+                InventoryPage page = InventoryPageRules.PageOf(definition.type, definition.legacyTip);
                 int subPage = PipInventoryList.SubPageFor(page);
 
                 // PipPageInv.as:283-288 — the primary key is the item's category, and on the ammo
@@ -322,10 +322,11 @@ namespace PFE.UI.PipBuck
                     ShowPrice = definition.type == ItemType.Valuable,
                     Extra = definition.basePrice.ToString(),
 
-                    // PipPageInv.as:491 — the Oracle writes `cat.substring(2)`, stripping the
-                    // localisation prefix off the category string. With no localised category the port
-                    // writes the raw `@tip`, which is the same token minus the prefix.
-                    ExtraTip = definition.legacyTip ?? string.Empty,
+                    // PipPageInv.as:485-492 — `obj.cat.substring(2)`, where `cat` is
+                    // `Res.pipText(@tip)` with a `Res.pipText("stuff")` fallback. The rule lives in
+                    // PipBuckReadoutFormat so it can be executed offline; the raw `@tip` used to be
+                    // written here, which printed "a"/"e" in a column meant to read "ammunition".
+                    ExtraTip = PipBuckReadoutFormat.CategoryLabel(definition.legacyTip, TextTable),
 
                     IsLoadedAmmo = isLoadedAmmo,
 

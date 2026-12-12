@@ -447,6 +447,50 @@ namespace PFE.UI.PipBuck
         }
 
         /// <summary>
+        /// Raised when the player confirmed a load that has to happen in another land. The device has
+        /// already closed itself by the time this fires.
+        ///
+        /// <para><b>Why a reload and not an in-place load.</b> A save's rooms belong to the land it was
+        /// made in, and the live <c>LandMap</c> is the current land's. Rebuilding a land is an
+        /// asynchronous coroutine that replaces the whole map (<c>MapBridge.PerformLandTransition</c>),
+        /// so it cannot run inside a load. Reloading the gameplay scene lets boot build the saved land
+        /// <i>first</i> and restore into it — see <c>BootLoadLandRules</c> and
+        /// <c>GameManager.TryBuildPendingSaveLandAsync</c>.</para>
+        ///
+        /// <para><b>Same ordering contract as <see cref="RequestMainMenu"/>.</b> Close, release the
+        /// world gate, then ask — for the same reason: a scene load that began with the device open
+        /// would run with the simulation suspended.</para>
+        /// </summary>
+        public event Action GameReloadRequested;
+
+        /// <summary>
+        /// Asks the shell's owner to reload the gameplay scene, so a pending cross-land load can be
+        /// honoured at boot. Closes the device first; see <see cref="GameReloadRequested"/>.
+        /// </summary>
+        /// <returns>
+        /// True when the request was accepted and <see cref="GameReloadRequested"/> fired. False when
+        /// the device is not open, or the key-capture popup owns the keyboard — the same two refusals
+        /// <see cref="RequestMainMenu"/> makes, and for the same reasons.
+        /// </returns>
+        public bool RequestGameReload()
+        {
+            if (IsInputCaptureActive())
+            {
+                return false;
+            }
+
+            if (!IsOpen)
+            {
+                return false;
+            }
+
+            OnOff(-1);
+
+            GameReloadRequested?.Invoke();
+            return true;
+        }
+
+        /// <summary>
         /// The port of <c>PipPage.page2Click</c> (<c>PipPage.as:883-892</c>) — a sub-tab was clicked.
         ///
         /// <para><b>This is not <see cref="SetPage"/>, and the difference is load-bearing.</b>

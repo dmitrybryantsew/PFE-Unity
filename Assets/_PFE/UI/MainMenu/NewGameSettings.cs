@@ -17,7 +17,10 @@ namespace PFE.UI.MainMenu
     {
         None = 0,
 
-        // TODO: Hook these into actual gameplay/new-game initialization rules.
+        // AS3 `MainMenu.as:822-830` — `dialNew.checkOpt1..6` → `propusk / hardcore / fastxp /
+        // rndpump / hardskills / hardinv`. The effects live in `RunRules` (the run-scoped static this
+        // bitset feeds), not here: this type is the menu's capture, and a flag that grew behaviour
+        // would make the settings object a gameplay owner.
         SkipTraining = 1 << 0,
         FasterLevelUps = 1 << 1,
         WeLiveOnce = 1 << 2,
@@ -94,9 +97,28 @@ namespace PFE.UI.MainMenu
             };
         }
 
+        /// <summary>
+        /// The <c>gui</c> key for a difficulty — <c>dif0</c>…<c>dif4</c>, the same five the Oracle
+        /// writes as <c>guiText("dif" + n)</c> over its <c>kolDifs</c> loop (<c>MainMenu.as:288-293</c>).
+        ///
+        /// <para><b>A key, not a label.</b> This type is a model: it has no business reaching into a
+        /// localisation document, and the enum's numeric order is already the document's order
+        /// (<c>VeryEasy = 0</c> … <c>SuperHard = 4</c>). The UI turns the key into words and keeps the
+        /// English label above as its fallback.</para>
+        /// </summary>
+        public static string DifficultyKey(NewGameDifficulty difficulty)
+        {
+            int index = (int)difficulty;
+            return index >= 0 && index <= 4 ? "dif" + index : null;
+        }
+
         public static string GetRuleLabel(NewGameRuleFlags flag)
         {
-            string label = flag switch
+            // No trailing TODO marker any more: each of the six has a consumer — `RunRules` carries the
+            // bitset, and the start land, the level curve, the auto-pump, the bag's limits and the
+            // death path all read it. A label that still said TODO would be the one place the UI lied
+            // about the run it is about to start.
+            return flag switch
             {
                 NewGameRuleFlags.SkipTraining => "Skip training",
                 NewGameRuleFlags.FasterLevelUps => "Faster level ups",
@@ -106,8 +128,29 @@ namespace PFE.UI.MainMenu
                 NewGameRuleFlags.LimitedInventory => "Limited inventory",
                 _ => flag.ToString()
             };
+        }
 
-            return $"{label} (TODO)";
+        /// <summary>
+        /// The <c>gui</c> key for a rule flag — <c>opt1</c>…<c>opt6</c>, in the Oracle's own order
+        /// (<c>MainMenu.as:296-300</c>).
+        ///
+        /// <para><b>The mapping is not the enum's numeric order.</b> <c>opt2</c> is "We live once" and
+        /// <c>opt3</c> is "Faster level ups", while the port's flags declare them the other way round.
+        /// Taking <c>"opt" + (int)flag</c> would put the wrong sentence under the wrong checkbox in
+        /// every language — a mistake that reads as a translation error and is not one.</para>
+        /// </summary>
+        public static string RuleKey(NewGameRuleFlags flag)
+        {
+            return flag switch
+            {
+                NewGameRuleFlags.SkipTraining => "opt1",
+                NewGameRuleFlags.WeLiveOnce => "opt2",
+                NewGameRuleFlags.FasterLevelUps => "opt3",
+                NewGameRuleFlags.RandomSkills => "opt4",
+                NewGameRuleFlags.SlowLearner => "opt5",
+                NewGameRuleFlags.LimitedInventory => "opt6",
+                _ => null
+            };
         }
 
         public static NewGameSettings CreateDefault()

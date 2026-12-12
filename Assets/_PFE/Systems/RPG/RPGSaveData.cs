@@ -20,6 +20,23 @@ namespace PFE.Systems.RPG
         public int perkPoints;
         public int perkPointsExtra;
 
+        /// <summary>
+        /// AS3 <c>Pers.levelSkAdd</c> — this character learns slowly: three skill points per level
+        /// instead of the curve's five (<c>Pers.as:673-676</c>).
+        ///
+        /// <para><b>Why it is on the character and not on the run.</b> The other five new-game
+        /// checkboxes describe the <i>run</i>; this one describes the <i>person</i>, and the oracle
+        /// agrees — <c>levelSkAdd</c> is a <c>Pers</c> field that a character save carries, while
+        /// <c>hardcore</c>/<c>rndpump</c> are read from the same object but reset per new game. In
+        /// co-op that distinction is load-bearing: a client brings its own character, so a host that
+        /// forced this rule would be rewriting somebody else's sheet.</para>
+        ///
+        /// <para><b>No migration.</b> A save written before this field has no key, <c>JsonUtility</c>
+        /// leaves it <c>false</c>, and <c>false</c> is "learns at the normal rate" — which is what
+        /// every such save was created with.</para>
+        /// </summary>
+        public bool slowLearner;
+
         [Header("Health")]
         public float maxHp;
         public float maxMana;
@@ -90,6 +107,7 @@ namespace PFE.Systems.RPG
                 skillPoints = stats.SkillPoints,
                 perkPoints = stats.PerkPoints,
                 perkPointsExtra = stats.PerkPointsExtra,
+                slowLearner = stats.SlowLearner,
                 maxHp = stats.MaxHp,
                 maxMana = stats.MaxMana,
                 organMaxHp = stats.OrganMaxHp,

@@ -98,6 +98,19 @@ internal static class EngineWiringInstaller
 
         builder.RegisterInstance(resolvedGameSettings);
 
+        // Adopt the player's persisted settings BEFORE anything reads them. Two reasons the order is
+        // load-bearing rather than tidy:
+        //
+        //   * `SimClock` is constructed from `SimulationTicksPerSecond` a few lines below, so a load
+        //     after that point would leave the clock on the asset's default for the whole session.
+        //   * `AudioVolumeSync` polls the settings object and force-applies on its first tick, so
+        //     loading here is what makes the saved volume audible from frame one instead of the
+        //     defaults playing for a moment and then jumping.
+        //
+        // `SettingsRuntime` also mirrors `MatureContentFilter` into `PipTextTable`, which is the static
+        // the text readers actually consult.
+        PFE.UI.Common.SettingsRuntime.Load(resolvedGameSettings);
+
         // === Simulation Clock (P1) ===
         // The canonical constants (30 Hz, px-per-frame units) are compile-time values on SimClock.
         // The tick rate is per-match state rather than process state, so it is a registered

@@ -232,6 +232,25 @@ namespace PFE.Systems.Map.Serialization
                     return null;
                 }
 
+                // The saved land's own runtime row — the stage and the visited flag a rebuild needs to
+                // reproduce the map the save's room coordinates refer to. Read here rather than in the
+                // boot path so a save file is parsed once, not twice.
+                int landStage = 0;
+                bool landVisited = false;
+                if (saveData.landStates != null && !string.IsNullOrEmpty(saveData.campaignLandId))
+                {
+                    for (int i = 0; i < saveData.landStates.Length; i++)
+                    {
+                        if (string.Equals(saveData.landStates[i].id, saveData.campaignLandId,
+                                          StringComparison.OrdinalIgnoreCase))
+                        {
+                            landStage = saveData.landStates[i].st;
+                            landVisited = saveData.landStates[i].vis;
+                            break;
+                        }
+                    }
+                }
+
                 return new SaveMetadata
                 {
                     saveId = saveData.saveId,
@@ -239,7 +258,18 @@ namespace PFE.Systems.Map.Serialization
                     saveVersion = saveData.saveVersion,
                     gameVersion = saveData.gameVersion,
                     roomCount = saveData.rooms != null ? saveData.rooms.Length : 0,
-                    fileSize = new FileInfo(filePath).Length
+                    fileSize = new FileInfo(filePath).Length,
+
+                    // What the main menu's slot cards display, and what a cross-land load needs.
+                    // All three come off the object already parsed above; nothing extra is read.
+                    playerName = saveData.player?.characterName ?? string.Empty,
+                    landId = saveData.campaignLandId ?? string.Empty,
+                    playTime = saveData.playTime > 0 ? saveData.playTime : 0,
+                    landStage = landStage,
+                    landVisited = landVisited,
+                    playerLevel = saveData.player != null && saveData.player.level > 0
+                        ? saveData.player.level
+                        : 1
                 };
             }
             catch (Exception e)
@@ -352,12 +382,62 @@ namespace PFE.Systems.Map.Serialization
         public long fileSize;
 
         /// <summary>
+        /// The saved character's name, or <c>""</c> for a save written before names were stored.
+        /// </summary>
+        /// <remarks>
+        /// The main menu's slot cards show this because the id alone is unreadable: a player choosing
+        /// between two saves of the same run cannot tell which is which from a GUID prefix and a
+        /// timestamp. Free to read — <see cref="WorldDeserializer.GetSaveMetadata"/> already parses the
+        /// whole file to count rooms, so this is one more field off an object it has in hand.
+        /// </remarks>
+        public string playerName;
+
+        /// <summary>
+        /// The land the save was made in (<c>campaignLandId</c>), or <c>""</c> when the save predates
+        /// the campaign block. Shown on the slot card, and the value a load needs in order to build the
+        /// right land before restoring (see <c>SaveManager.WarnOnCrossLandLoad</c>).
+        /// </summary>
+        public string landId;
+
+        /// <summary>Played time in seconds. 0 for a save written before it was tracked.</summary>
+        public int playTime;
+
+        /// <summary>
+        /// The land's descent stage at the moment of the save (<c>LandRuntimeStateSaveData.st</c>),
+        /// or 0 when the save has no row for <see cref="landId"/>.
+        ///
+        /// <para><b>Why boot needs it.</b> A procedural land's layout is a pure function of
+        /// (world seed, land id, stage) — <c>WorldBuilder.BuildLand</c> derives its stream from
+        /// exactly those three. Rebuilding a saved land at stage 0 would produce a different map from
+        /// the one the save's room coordinates refer to.</para>
+        /// </summary>
+        public int landStage;
+
+        /// <summary>
+        /// Whether the saved land had already been visited. Restored so a cross-land boot build does
+        /// not take the "first visit" layout branch and generate a fresh map under the save's rooms.
+        /// </summary>
+        public bool landVisited;
+
+        /// <summary>
+        /// The player's level at the moment of the save. Boot passes it to the land entry plan so the
+        /// rebuilt land's run difficulty is the one the save was made at, not a level-1 assumption.
+        /// </summary>
+        public int playerLevel;
+
+        /// <summary>
         /// Get display name for this save.
         /// </summary>
         public string GetDisplayName()
         {
             DateTime saveTime = DateTimeOffset.FromUnixTimeSeconds(timestamp).LocalDateTime;
-            return $"Save {saveId.Substring(0, 8)} - {saveTime:yyyy-MM-dd HH:mm}";
+            // Guarded: `Substring(0, 8)` throws on an id shorter than eight characters, and a
+            // hand-edited or imported save can carry any id at all. A menu that throws while listing
+            // slots is worse than a short label.
+            string shortId = string.IsNullOrEmpty(saveId)
+                ? "unknown"
+                : (saveId.Length <= 8 ? saveId : saveId.Substring(0, 8));
+            return $"Save {shortId} - {saveTime:yyyy-MM-dd HH:mm}";
         }
 
         /// <summary>

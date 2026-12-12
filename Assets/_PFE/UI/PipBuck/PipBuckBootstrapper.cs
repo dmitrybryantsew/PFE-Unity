@@ -7,6 +7,7 @@ using PFE.Core;
 using PFE.Core.Input;
 using PFE.Core.Messages;
 using PFE.Data.Definitions;
+using PFE.Data.Localisation;
 using PFE.Entities.Player;
 using PFE.Systems.Campaign;
 using PFE.Systems.Inventory;
@@ -14,6 +15,7 @@ using PFE.Systems.Map;
 using PFE.Systems.Map.Serialization;
 using PFE.Systems.Trade;
 using PFE.UI.MainMenu;
+using PFE.UI.Common;
 using PFE.UI.PipBuck.Pages;
 
 namespace PFE.UI.PipBuck
@@ -147,6 +149,19 @@ namespace PFE.UI.PipBuck
         /// cast. Also the only page whose context (<c>pip.workTip</c>) is written from outside it.</summary>
         private PipPageWorkView _workPage;
 
+        /// <summary>The vault page, kept so the transfer handlers can repaint it after a move —
+        /// the Oracle's <c>setStatus(false)</c> keeps the scroll and sub-page (<c>PipPage.as:917-956</c>).</summary>
+        private PipPageVaultView _vaultPage;
+
+        /// <summary>The vault source, kept so <see cref="DumpToVault"/> can ask for the dump plan —
+        /// <see cref="PipVaultList.DumpIds"/> — without rebuilding the entries by hand.</summary>
+        private PlayerPipVaultSource _vaultSource;
+
+        /// <summary>The save host, cached like <see cref="_player"/>: the vault page resolves the
+        /// box on every rebuild, and an uncached <c>FindFirstObjectByType</c> per click is a full
+        /// scene walk per event.</summary>
+        private SaveManager _saveManager;
+
         /// <summary>
         /// The container's campaign singleton (thread E) — quest grants, mission begins, vendor and
         /// clinic lookups, trigger reads and the <c>loc.base</c> travel half all read it. Injected
@@ -182,6 +197,47 @@ namespace PFE.UI.PipBuck
         private void Start()
         {
             Build();
+            LocalisationCatalog.Changed += OnLanguageChanged;
+        }
+
+        private void OnDisable()
+        {
+            // The event is static and outlives this object; an un-unsubscribed handler would keep a
+            // destroyed bootstrapper alive and call into its dead views on the next language change.
+            LocalisationCatalog.Changed -= OnLanguageChanged;
+        }
+
+        /// <summary>
+        /// Re-resolves everything this device drew from the document when the language changes.
+        ///
+        /// <para><b>Why this is needed even though the picker lives in the main menu.</b> The tab
+        /// captions, the sub-tab captions and every page body are written once, during <c>Build</c> and
+        /// <c>setStatus</c>. <c>_text</c> is the live document handle, so a lookup made <i>now</i>
+        /// returns the new language — but nothing re-asks. Without this pass the device would keep the
+        /// language it was built in until the scene reloaded, which is precisely the "hot swap that is
+        /// not hot" the plumbing exists to avoid.</para>
+        ///
+        /// <para><b>Order.</b> Tabs, then the shell (which re-reads them), then the open page's body,
+        /// then the fonts — the last because a caption that just became Chinese needs a face that can
+        /// draw it, and doing it after the text means one pass instead of two.</para>
+        /// </summary>
+        private void OnLanguageChanged(string languageId)
+        {
+            if (_manager == null || _view == null) return;
+
+            for (int pageId = 0; pageId <= PipBuckPages.MaxPageId; pageId++)
+            {
+                _manager.SetTabLabel(pageId, PipBuckPages.TabLabelFor(pageId, _text));
+            }
+
+            _manager.SetButtons();
+            _view.RefreshShell();
+
+            IPipPage current = _manager.PageFor(_manager.CurrentPage);
+            if (current != null && current.IsImplemented) current.SetStatus(0);
+
+            PfeLocalisationFonts.RepairFonts(gameObject,
+                _composition != null ? _composition.terminalFont : null);
         }
 
         private void Build()
@@ -480,12 +536,24 @@ namespace PFE.UI.PipBuck
 
                 SkillProvider = ResolveSkillLevel,
 
+                // World.w.pers.speedShtr — the carry-weight count the travel pane warns about
+                // (PipPageInfo.as:405-419). It used to be left null because CharacterStats had no
+                // speedShtr at all; Pers.invMassParam now computes it, so the three "overloaded"
+                // lines and the hint under them are live. Lazy for the same reason as the rest: the
+                // player is assembled in PlayerController.Awake.
+                SpeedShooterProvider = () =>
+                {
+                    var player = ResolvePlayer();
+                    return player != null && player.CharacterStats != null
+                        ? player.CharacterStats.speedShtr
+                        : 0;
+                },
+
                 // Deliberately left null, each for a reason recorded on the provider itself:
-                // RevealAllMapProvider (the console's drawAllMap — no port path can set it), TestModeProvider
-                // (World.w.testMode — the shipped game's value is false and nothing in the port turns it
-                // on), HelpMessProvider (the options screen owns it and page 5 is still a stub), and
-                // SpeedShooterProvider (CharacterStats records speedShtr as unported — a row that
-                // guessed would be worse than a row that is absent).
+                // RevealAllMapProvider (the console's drawAllMap — no port path can set it) and
+                // TestModeProvider (World.w.testMode — the shipped game's value is false and nothing
+                // in the port turns it on). HelpMessProvider is the options screen's, and page 5
+                // still has no page for it.
             };
 
             var infoPage = new PipPageInfoView(infoSource)
@@ -572,18 +640,30 @@ namespace PFE.UI.PipBuck
             _manager.RegisterPage(vendPage);
             _vendorPage = vendPage;
 
-            // ── Page 5: the tab captioned "Main menu" ─────────────────────────
+            // ── Page 5: PipPageOpt — Load / Save / Options / Control / Log ────
             //
-            // The Oracle's page 5 is PipPageOpt — options, key bindings and ten save slots
-            // (PipPageOpt.as:142-348) — and none of it is ported. What the tab's own caption
-            // (`main5`) promises is the one thing this page does: confirm, then leave the session.
-            // Registering a stub here instead would have kept the tab lit over a screen that says it
-            // has no contents, which is what it said before this landed.
+            // The Oracle's page 5 is PipPageOpt (PipPageOpt.as:142-348). Load and Save list ten slots
+            // each, Options carries the volumes, the content filter and this port's tick rate, and
+            // Control/Log state honestly that they are not ported. The Return to Main Menu action the
+            // page shipped with is still here, on the Options sub-tab.
             var mainMenuPage = new PipPageMainMenuView
             {
                 // The page does not load anything itself: the manager owns the ordering (close the
                 // device, release the world gate, then ask), and this class owns the scene.
                 ReturnRequested = () => _manager.RequestMainMenu(),
+
+                // A save from another land cannot be restored into this land's room grid, so the page
+                // reports it and the scene is reloaded with the request parked in GameBootData. Boot
+                // then builds the saved land before restoring into it.
+                CrossLandLoadRequested = OnCrossLandLoadRequested,
+
+                // The device's own handler for a sub-tab press (PipPage.as:891 plays sound 2).
+                SubPageClicked = subPage => _manager.SubPageClick(subPage),
+
+                // The options sub-tab edits the live settings object. Resolved here rather than
+                // injected because this component is constructed by a scene installer that does not
+                // register GameSettings on every path (a fixture builds the bootstrapper directly).
+                Settings = ResolveGameSettings(),
             };
             mainMenuPage.Configure(_composition, _font, _text);
             _manager.RegisterPage(mainMenuPage);
@@ -592,6 +672,9 @@ namespace PFE.UI.PipBuck
             // The one subscriber to the return-to-title request. Subscribed here rather than in Build
             // so it lands with the page it belongs to; released in OnDestroy.
             _manager.MainMenuRequested += OnMainMenuRequested;
+
+            // The cross-land reload's scene half, subscribed for the same reason.
+            _manager.GameReloadRequested += OnGameReloadRequested;
 
             // ── Page 6: the doctor (PipPageMed) ───────────────────────────────
             //
@@ -652,7 +735,50 @@ namespace PFE.UI.PipBuck
             _workPage = workPage;
 
             RegisterStub(8, "PipPageApp — Item I12 (appearance)");
-            RegisterStub(9, "PipPageVault — Item I12 (container)");
+
+            // ── Page 9: the camp vault (PipPageVault) ─────────────────────────
+            //
+            // The source reads the live bag and the live box — both resolved lazily for the same
+            // reason the inventory's source is (the player is assembled in PlayerController.Awake;
+            // the box is owned by SaveManager, which the game scene adopts and a fixture may lack).
+            var vaultSource = new PlayerPipVaultSource(ResolveInventory, ResolveVault)
+            {
+                TextTable = _text,
+                HardInventoryProvider = ResolveHardInventory,
+            };
+
+            var vaultPage = new PipPageVaultView(_manager.ViewModel, vaultSource)
+            {
+                TextTable = _text,
+                FooterProvider = BuildVaultFooter,
+
+                // The Oracle's row clicks — `chKol(int.MAX_VALUE)` stashes the whole carried stack,
+                // `chKol(0)` takes the whole stored stack back (PipPageVault.as:221-244). The write
+                // goes through VaultStorage, which owns the equipped-gear guard and the instance
+                // moves; the page repaints on success.
+                RowActivated = ActivateVaultRow,
+
+                // `transOk` → `sbrosHlam` (PipPageVault.as:274-311): the dump button on the
+                // Ammunition and Stuff sub-pages.
+                DumpClicked = DumpToVault,
+
+                // The device's own handler for a sub-tab press (PipPage.page2Click plays sound 2).
+                SubPageClicked = subPage => _manager.SubPageClick(subPage),
+
+                // The Oracle's tail on a moved row — `pip.snd(1); showBottext(); pip.setRPanel();`
+                // (PipPageVault.as:231-233). The monitor is the only surface that shows the bag's
+                // new weight without leaving the page.
+                TransferCommitted = () =>
+                {
+                    _monitor?.Refresh();
+                    _manager.Play(1);
+                },
+            };
+
+            vaultPage.Configure(_composition, _font);
+            _manager.RegisterPage(vaultPage);
+            _vaultPage = vaultPage;
+            _vaultSource = vaultSource;
 
             // Built after every page is registered, so the device's first open can reveal any of them.
             inventoryPage.Build(_view.PageRoot);
@@ -661,6 +787,7 @@ namespace PFE.UI.PipBuck
             vendPage.Build(_view.PageRoot);
             medPage.Build(_view.PageRoot);
             workPage.Build(_view.PageRoot);
+            vaultPage.Build(_view.PageRoot);
         }
 
         /// <summary>
@@ -958,8 +1085,68 @@ namespace PFE.UI.PipBuck
             Debug.Log("[PipBuckBootstrapper] Return to main menu confirmed — loading " +
                       PipPageMainMenuView.MainMenuSceneName + ".");
 
-            SceneLoader.LoadSceneAsync(PipPageMainMenuView.MainMenuSceneName, useFade: true,
-                fadeDuration: 0.35f).Forget();
+            // The scene half lives in SceneTransition, which the game-over overlay calls too: one
+            // place that knows the fade duration and the scene constant, rather than a third copy of
+            // both. The device has already closed itself (RequestMainMenu → OnOff(-1)), so the world
+            // gate is free by the time this runs.
+            SceneTransition.ReturnToMainMenu();
+        }
+
+        /// <summary>
+        /// The shipped settings asset. Loaded from Resources rather than injected because this
+        /// component is also built by a fixture (no container), and because the asset is a singleton
+        /// the installer registers as-is — so the same instance is reached either way.
+        /// </summary>
+        private static GameSettings ResolveGameSettings()
+        {
+            GameSettings settings = Resources.Load<GameSettings>("GameSettings");
+            if (settings == null)
+            {
+                Debug.LogWarning("[PipBuckBootstrapper] No GameSettings asset in Resources, so page 5's " +
+                                 "Options sub-tab will be read-only.");
+            }
+
+            return settings;
+        }
+
+        /// <summary>
+        /// Page 5 asked for a load that has to happen in another land.
+        ///
+        /// <para><b>The request is parked before the reload, not passed through it.</b> A scene load
+        /// destroys every object in this scene, including the page that made the request, so the only
+        /// way to carry it across is <c>GameBootData</c> — the same static bridge the main menu uses
+        /// for Continue. Boot reads it, builds the saved land, and restores into it.</para>
+        ///
+        /// <para><b>Cleared when the reload is refused.</b> A refused request means no scene load will
+        /// run; leaving the pending load standing would make the next unrelated boot open this save.</para>
+        /// </summary>
+        private void OnCrossLandLoadRequested(string saveId, string landId)
+        {
+            GameBootData.SetPendingLoad(saveId, landId);
+
+            if (_manager == null || !_manager.RequestGameReload())
+            {
+                GameBootData.ClearPendingLoad();
+                Debug.LogWarning("[PipBuckBootstrapper] A cross-land load of '" + saveId + "' was " +
+                                 "refused (the device is not open, or a key is being captured), so " +
+                                 "nothing was reloaded.");
+            }
+        }
+
+        /// <summary>Reloads the gameplay scene so boot can build the pending save's land.</summary>
+        private void OnGameReloadRequested()
+        {
+            // Read back what OnCrossLandLoadRequested parked rather than carrying it through the
+            // event: the request has already been written to GameBootData by the time this fires, and
+            // re-deriving it from a second source is how the two halves drift. SceneTransition
+            // re-parks the same pair (idempotent) and then loads the scene.
+            string saveId = GameBootData.PeekPendingLoadSaveId();
+            string landId = GameBootData.PeekPendingLoadLandId();
+
+            Debug.Log("[PipBuckBootstrapper] Cross-land load confirmed — reloading " +
+                      PipPageMainMenuView.GameSceneName + " with a pending load.");
+
+            SceneTransition.ReloadGameSceneWithPendingLoad(saveId, landId);
         }
 
         /// <summary>
@@ -1382,19 +1569,16 @@ namespace PFE.UI.PipBuck
         /// </summary>
         private bool ActivateStatRow(PipStatRow row)
         {
-            string itemId = MedicineForStatRow(row.Id);
-            if (itemId == null) return false;
-
             PlayerController player = ResolvePlayer();
             PlayerInventory inventory = player != null ? player.GetComponent<PlayerInventory>() : null;
             if (inventory == null)
             {
-                Debug.LogWarning("[PipBuckBootstrapper] Cannot use '" + itemId + "' for row '" +
+                Debug.LogWarning("[PipBuckBootstrapper] Cannot use the medicine for row '" +
                                  row.Id + "': the player has no PlayerInventory component.");
                 return false;
             }
 
-            bool used = inventory.UseItem(itemId);
+            bool used = UseMedicineForRow(row.Id, inventory);
 
             if (used)
             {
@@ -1409,34 +1593,45 @@ namespace PFE.UI.PipBuck
 
         /// <summary>
         /// The medicine a Health row uses — the Oracle's <c>substr</c> ladder
-        /// (<c>PipPageStat.as:909-951</c>), term for term.
+        /// (<c>PipPageStat.as:900-951</c>), term for term.
         ///
-        /// <para><b>Three rows are deliberately absent.</b> <c>hp</c> calls <c>inv.usePotion()</c> with
-        /// no id, and the three organ rows call <c>inv.getMed(1|2|3)</c>: both <i>choose</i> a medicine
-        /// from what the player holds (the closest <c>horgan</c> to the organ's deficit + 25,
-        /// <c>Invent.as:152-196</c>). The port has no such selector, and a fixed guess would spend the
-        /// wrong stim out of the player's bag — a worse answer than saying so. Those four rows fall
-        /// through to the page's report.</para>
+        /// <para><b>Five rows name an item and four choose one.</b> <c>hp</c> calls
+        /// <c>inv.usePotion()</c> with no id and the three organ rows call <c>inv.getMed(1|2|3)</c>
+        /// followed by <c>usePotion(id, organ)</c>: both <i>pick</i> a medicine from what the player
+        /// holds. Those four used to fall through to the page's "no command" report, because the port
+        /// had no selector; they now reach <c>PlayerInventory</c>'s auto-selectors, whose choice rule
+        /// is <c>PFE.Sim.RPG.PotionChoiceRules</c>.</para>
+        ///
+        /// <para><b><c>statMana</c> is the <c>usePotion("mana")</c> arm, not a mana-organ row.</b> The
+        /// Oracle sends it to the same selector family as <c>hp</c> — <c>@heal == "mana"</c> rows
+        /// measured against the mana ORGAN's deficit — which is why it is not simply
+        /// <c>UseItem("potm1")</c>.</para>
         /// </summary>
-        private static string MedicineForStatRow(string rowId)
+        private static bool UseMedicineForRow(string rowId, PlayerInventory inventory)
         {
-            if (string.IsNullOrEmpty(rowId)) return null;
+            if (string.IsNullOrEmpty(rowId)) return false;
 
+            // The rows that name their medicine outright (`PipPageStat.as:900-921`).
             switch (rowId)
             {
-                case "rad": return "antiradin";
-                case "cut": return "pot0";
-                case "poison": return "antidote";
-                case "phoenix": return "radcookie";
+                case "hp": return inventory.UseBestHealthPotion();
+                case "rad": return inventory.UseItem("antiradin");
+                case "cut": return inventory.UseItem("pot0");
+                case "poison": return inventory.UseItem("antidote");
+                case "phoenix": return inventory.UseItem("radcookie");
             }
 
-            // `substr(0, 9) == "statBlood"` / `substr(0, 8) == "statMana"` — the ids carry their
-            // trauma stage, so a prefix test is what the Oracle uses and what this keeps.
-            if (rowId.StartsWith("statBlood", StringComparison.Ordinal)) return "bloodpak";
-            if (rowId.StartsWith("statMana", StringComparison.Ordinal)) return "mana";
-            if (rowId.StartsWith("post_", StringComparison.Ordinal)) return "detoxin";
+            // The prefixed rows. The ids carry their trauma stage, so a prefix test is what the
+            // Oracle uses (`substr(0, 9) == "statBlood"`, `substr(0, 8) == "statHead"`, …) and what
+            // this keeps — `statHead2` and `statHead3` must both reach the head row's medicine.
+            if (rowId.StartsWith("statBlood", StringComparison.Ordinal)) return inventory.UseItem("bloodpak");
+            if (rowId.StartsWith("statMana", StringComparison.Ordinal)) return inventory.UseBestManaPotion();
+            if (rowId.StartsWith("statHead", StringComparison.Ordinal)) return inventory.UseBestMedicine(1);
+            if (rowId.StartsWith("statTors", StringComparison.Ordinal)) return inventory.UseBestMedicine(2);
+            if (rowId.StartsWith("statLegs", StringComparison.Ordinal)) return inventory.UseBestMedicine(3);
+            if (rowId.StartsWith("post_", StringComparison.Ordinal)) return inventory.UseItem("detoxin");
 
-            return null;
+            return false;
         }
 
         /// <summary>
@@ -1565,6 +1760,161 @@ namespace PFE.UI.PipBuck
         {
             CampaignManager campaign = Campaign;
             return campaign != null && campaign.IsCurrentLandBase;
+        }
+
+        // ── Vault transfer handlers ──────────────────────────────────────────
+        //
+        // PipPageVault.itemClick / itemRightClick (PipPageVault.as:221-244): the page hands the row
+        // and the direction over, the device performs the write through VaultStorage (which owns the
+        // equipped-gear guard and the instance moves), then repaints — the Oracle's setStatus(false),
+        // keeping the scroll and the sub-page.
+
+        /// <summary>The camp vault — the box page 9 transfers into and out of. Resolved through the
+        /// save host that owns it, cached like <see cref="_player"/> because the page rebuilds read
+        /// it and a scene walk per click is a per-event full walk.</summary>
+        private PFE.Systems.Inventory.VaultStorage ResolveVault() => ResolveSaveManager()?.Vault;
+
+        private SaveManager ResolveSaveManager()
+        {
+            if (_saveManager == null)
+            {
+                if (UnityEngine.Time.unscaledTime < _nextSaveManagerRescanTime) return null;
+                _nextSaveManagerRescanTime = UnityEngine.Time.unscaledTime + RescanInterval;
+
+                // Found, not created: the singleton property would stand a stray save host up in a
+                // scene that has none — the same reason OnProgressionCommitted looks the type up.
+                _saveManager = FindFirstObjectByType<SaveManager>(FindObjectsInactive.Include);
+            }
+
+            return _saveManager;
+        }
+
+        /// <summary><see cref="SaveManager"/> rescan timer — a separate latch from the player's, so a
+        /// player lookup cannot delay the box's by half a second and vice versa.</summary>
+        private float _nextSaveManagerRescanTime;
+
+        /// <summary>
+        /// Performs the Oracle's row-click action for a vault row, or reports that it could not.
+        /// Returning <c>false</c> leaves the click to the page's own refusal report.
+        /// </summary>
+        private bool ActivateVaultRow(PipVaultRow row, PipVaultTransfer transfer)
+        {
+            GameInventory inventory = ResolveInventory();
+            if (inventory == null)
+            {
+                Debug.LogWarning("[PipBuckBootstrapper] Cannot move '" + row.Id + "': there is no " +
+                                 "player inventory to move it in.");
+                return false;
+            }
+
+            PFE.Systems.Inventory.VaultStorage vault = ResolveVault();
+            if (vault == null)
+            {
+                Debug.LogWarning("[PipBuckBootstrapper] Cannot move '" + row.Id + "': there is no " +
+                                 "save host in this scene, so the camp vault does not exist.");
+                return false;
+            }
+
+            bool moved;
+            switch (row.Kind)
+            {
+                case PipInventoryKind.Weapon:
+                    // The instance moves whole; the equipped guard lives in VaultStorage.
+                    moved = transfer == PipVaultTransfer.PutToVault
+                        ? vault.PutWeapon(inventory, row.Id)
+                        : vault.TakeWeapon(inventory, row.Id);
+                    break;
+
+                case PipInventoryKind.Armor:
+                    moved = transfer == PipVaultTransfer.PutToVault
+                        ? vault.PutArmor(inventory, row.Id)
+                        : vault.TakeArmor(inventory, row.Id);
+                    break;
+
+                default:
+                    // Stackables: the Oracle's chKol(int.MAX_VALUE) / chKol(0) — "the whole side",
+                    // with the clamp inside VaultStorage turning "everything" into "everything this
+                    // side actually holds".
+                    moved = transfer == PipVaultTransfer.PutToVault
+                        ? vault.PutItems(inventory, row.Id, int.MaxValue) > 0
+                        : vault.TakeItems(inventory, row.Id, int.MaxValue) > 0;
+                    break;
+            }
+
+            if (!moved)
+            {
+                // The refusal reasons are VaultStorage's: the equipped weapon/armour guard, a click
+                // in the direction the row has nothing to give, or an id already on the far side.
+                Debug.Log("[PipBuckBootstrapper] The vault refused '" + row.Id + "' (" +
+                          (transfer == PipVaultTransfer.PutToVault ? "stash" : "take back") +
+                          ") — nothing moved. Equipped gear must be unequipped first " +
+                          "(PipPageVault.as has no stash of what is worn; the port guards it).");
+                return false;
+            }
+
+            // `setStatus(false)` — a repaint that keeps the scroll and the sub-page, so the row's
+            // new counts and the equipped frame follow immediately.
+            _vaultPage?.SetStatus(0);
+            return true;
+        }
+
+        /// <summary>
+        /// <c>transOk</c> → <c>sbrosHlam</c> (<c>PipPageVault.as:305-311</c>): dump every dumpable
+        /// row of the current sub-page into the vault. The plan is <see cref="PipVaultList.DumpIds"/> —
+        /// keep-whitelisted and checkAmmo-protected rows stay in the bag.
+        /// </summary>
+        private bool DumpToVault()
+        {
+            GameInventory inventory = ResolveInventory();
+            PFE.Systems.Inventory.VaultStorage vault = ResolveVault();
+            if (inventory == null || vault == null)
+            {
+                Debug.LogWarning("[PipBuckBootstrapper] Cannot run the vault dump: there is no " +
+                                 (inventory == null ? "player inventory" : "camp vault") + " to dump into.");
+                return false;
+            }
+
+            int subPage = _vaultPage?.SubPage ?? PipVaultList.AmmunitionSubPage;
+            System.Collections.Generic.List<string> ids = PipVaultList.DumpIds(
+                _vaultSource?.Read(), subPage, _vaultSource?.Probes());
+
+            int moved = 0;
+            for (int i = 0; i < ids.Count; i++)
+            {
+                moved += vault.DumpItems(inventory, ids[i]);
+            }
+
+            if (moved == 0)
+            {
+                Debug.Log("[PipBuckBootstrapper] The vault dump moved nothing — every carried row " +
+                          "on this sub-page is keep-whitelisted or feeds a carried weapon " +
+                          "(PipPageVault.as:274-303).");
+                return false;
+            }
+
+            _vaultPage?.SetStatus(0);
+            Debug.Log("[PipBuckBootstrapper] Vault dump moved " + moved + " unit(s) across " +
+                      ids.Count + " stack row(s) (PipPageVault.as:274-311).");
+            return true;
+        }
+
+        /// <summary>
+        /// The vault page's bottom strip — the Oracle's <c>inv.retMass(page2)</c> against
+        /// <c>pers["maxm" + page2]</c> (<c>Invent.as:1504-1526</c>), read through the live bag.
+        /// </summary>
+        private PipVaultFooter BuildVaultFooter()
+        {
+            GameInventory inventory = ResolveInventory();
+            if (inventory == null) return default;
+
+            int subPage = _vaultPage?.SubPage ?? PipVaultList.EquipmentSubPage;
+
+            return new PipVaultFooter
+            {
+                HardInventory = ResolveHardInventory(),
+                Mass = inventory.GetCategoryMass(subPage),
+                Max = inventory.GetCategoryMax(subPage),
+            };
         }
 
         /// <summary>
@@ -1764,16 +2114,24 @@ namespace PFE.UI.PipBuck
         /// </summary>
         private Font ResolveFont()
         {
-            if (_composition != null && _composition.terminalFont != null)
+            // The composition's face is the authentic one and stays the answer for every language it
+            // can draw — Latin and Cyrillic, which is eight of the nine packs. A CJK pack needs glyphs
+            // LucidaConsole.ttf does not have, so the script-correct chain takes over; without that
+            // the PipBuck would open onto a screen of empty boxes in Chinese or Japanese.
+            if (_composition != null && _composition.terminalFont != null &&
+                PFE.UI.Common.PfeLocalisationFonts.IsUsableForCurrentLanguage(_composition.terminalFont))
             {
                 return _composition.terminalFont;
             }
 
-            Debug.LogWarning("[PipBuckBootstrapper] The composition has no terminalFont " +
-                             "(Lucida Console). Falling back to an OS font — the PipBuck will not " +
-                             "render in its authentic typeface.");
-            return Font.CreateDynamicFontFromOSFont(
-                new[] { "Lucida Console", "Consolas", "Courier New", "DejaVu Sans Mono" }, 16);
+            if (_composition == null || _composition.terminalFont == null)
+            {
+                Debug.LogWarning("[PipBuckBootstrapper] The composition has no terminalFont " +
+                                 "(Lucida Console). Falling back to an OS font — the PipBuck will not " +
+                                 "render in its authentic typeface.");
+            }
+
+            return PFE.UI.Common.PfeLocalisationFonts.CreateInterfaceFont(16);
         }
 
         private void OnDestroy()
@@ -1802,6 +2160,10 @@ namespace PFE.UI.PipBuck
             // scope), so an un-removed handler would fire into a destroyed bootstrapper on the next
             // return-to-title request — and would be a second, stale load request behind the live one.
             if (_manager != null) _manager.MainMenuRequested -= OnMainMenuRequested;
+
+            // Same hazard, same fix: a stale reload handler would start a second scene load behind
+            // the live one on the next cross-land load.
+            if (_manager != null) _manager.GameReloadRequested -= OnGameReloadRequested;
         }
     }
 }

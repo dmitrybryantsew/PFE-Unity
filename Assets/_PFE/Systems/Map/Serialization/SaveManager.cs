@@ -83,6 +83,35 @@ namespace PFE.Systems.Map.Serialization
         }
 
         /// <summary>
+        /// The content registry, so the save can record which mods produced it and a load can report
+        /// which of them are missing.
+        ///
+        /// <para><b>Handed in like <see cref="SetLandMap"/>, not injected.</b> This component is created
+        /// by its own static <see cref="Instance"/> and is not in the container, so a
+        /// <c>[Inject]</c> field would never be filled. <c>GameManager</c> owns the
+        /// <c>GameDatabase</c> and its <c>Registry</c>, and is the one place guaranteed to run before a
+        /// save is possible.</para>
+        /// </summary>
+        public void SetContentRegistry(PFE.Data.ContentRegistry registry)
+        {
+            _contentRegistry = registry;
+        }
+
+        private PFE.Data.ContentRegistry _contentRegistry;
+
+        /// <summary>
+        /// The camp vault's instance storage — the box page 9 of the PipBuck transfers into and out
+        /// of. Owned here (rather than by the player) because the vault is a piece of world furniture
+        /// in the Oracle (<c>AllData.as:5022</c>, <c>allact='vault'</c>), one box per world, and this
+        /// manager is the one world-level object that already survives scene loads and already writes
+        /// the save the box must round-trip through. Created in <see cref="Awake"/> so it exists
+        /// before any boot path can touch it; the stackable half of the vault lives per-item on the
+        /// player's <see cref="PFE.Systems.Inventory.GameItemInstance.VaultQuantity"/> and needs no
+        /// owner here.
+        /// </summary>
+        public PFE.Systems.Inventory.VaultStorage Vault { get; private set; }
+
+        /// <summary>
         /// Slot id that <see cref="QuickSave"/> and <see cref="QuickLoad"/> address. Public so the
         /// developer console (and tests) can name the slot without duplicating the literal.
         /// </summary>
@@ -165,6 +194,12 @@ namespace PFE.Systems.Map.Serialization
                 // first because `isRandomWorld` is decided by whether a land id came back with it.
                 CaptureCampaignState(saveData);
                 CaptureWorldMetadata(saveData);
+                CaptureModMetadata(saveData);
+
+                // The camp vault's weapon/armour instances — AS3's Invent.save writes the vault
+                // block beside the inventory (Invent.as:1795-1833); the port's stackable half rides
+                // the inventory snapshot, and this is the instance half that cannot.
+                CaptureVault(saveData);
 
                 // Set save ID
                 saveData.saveId = saveId;
@@ -223,6 +258,10 @@ namespace PFE.Systems.Map.Serialization
                     return false;
                 }
 
+                // Report a missing-mod save BEFORE anything is restored, so the warning is in the log
+                // ahead of the effects/weapons it explains the absence of.
+                ValidateModMetadata(saveData);
+
                 // Use provided map or current map
                 LandMap map = landMap ?? currentLandMap;
                 if (map == null)
@@ -230,6 +269,11 @@ namespace PFE.Systems.Map.Serialization
                     Debug.LogError("No LandMap available for load");
                     return false;
                 }
+
+                // A save records the land it was made in; the live map holds exactly one land. Say so
+                // before the room coordinates are written, because a mismatch is what turns the
+                // restore below into a player standing at coordinates in a land they are not in.
+                WarnOnCrossLandLoad(saveData);
 
                 // Restore save data to map
                 saveData.RestoreToMap(map);
@@ -239,6 +283,11 @@ namespace PFE.Systems.Map.Serialization
                 RestoreWorldMetadata(saveData);
                 RestoreCampaignState(saveData);
 
+                // The vault block restores independently of the player: the box is world furniture,
+                // and a save written before the vault existed has no block here — which must leave
+                // the live box alone, not clear it (VaultSaveCodec.Restore's null arm).
+                RestoreVault(saveData);
+
                 // AS3 Game.load's difficulty arm (Game.as:181-190) — restore the run's setting BEFORE the
                 // player snapshot, so the Pers parameter table (organMult/dieDamage/teleMana/difCapsMult)
                 // is already the saved difficulty's when the snapshot's own HP/level land on top of it.
@@ -247,6 +296,17 @@ namespace PFE.Systems.Map.Serialization
                 PFE.Systems.Campaign.GlobalDifficulty.SeedFromSave(saveData.dif);
                 Debug.Log($"[SaveManager] restored globalDif = " +
                           $"{PFE.Systems.Campaign.GlobalDifficulty.Value} (saved dif = {saveData.dif}).");
+
+                // The run's optional rules, restored before the player snapshot for the same reason the
+                // difficulty is: `hardcore` decides what the death path does, `hardinv` decides whether
+                // the bag is measured, and `fastxp`/`hardskills` change the very curve the snapshot's
+                // level lands on. Seeded here rather than inside `RestorePlayerState` so the
+                // `RunRules.Changed` listeners (PlayerController → CharacterStats) have already run
+                // when the snapshot's own numbers are applied on top.
+                PFE.Systems.Campaign.RunRules.SeedFromSave(saveData.ruleFlags);
+                Debug.Log($"[SaveManager] restored runRules = " +
+                          $"{(PFE.UI.MainMenu.NewGameRuleFlags)PFE.Systems.Campaign.RunRules.Value} " +
+                          $"(saved flags = {saveData.ruleFlags}).");
 
                 // A load is not a new game, so the menu's new-game hand-off must stop seeding identity.
                 //
@@ -261,6 +321,23 @@ namespace PFE.Systems.Map.Serialization
                 // Restore player state
                 RestorePlayerState(saveData.player);
 
+                // ── Re-render the restored room ──────────────────────────────────────────────────────
+                //
+                // `WorldSaveData.RestoreToMap` ends with `LandMap.SwitchRoom`, which only flips the
+                // LandMap's own bookkeeping: `RoomStreamingManager` still has the previous room active
+                // and `RoomVisualController` is still drawing it. The result is a player standing at
+                // the loaded room's coordinates over the OLD room's tiles, with the loaded room's units
+                // frozen — an inactive `RoomInstance` does not tick.
+                //
+                // Deliberately LAST, after `RestorePlayerState`: `ApplyRestoredRoom` snaps the camera
+                // to the player, so refreshing first would pan the view to wherever the player happened
+                // to be before the load.
+                //
+                // Until this existed the refresh lived only in `GameManager.LoadGame`, which meant a
+                // load from the main menu — a path that never goes through GameManager — came back with
+                // the wrong room drawn.
+                RefreshRestoredRoom(map);
+
                 // Update current save ID
                 currentSaveId = saveId;
 
@@ -273,6 +350,88 @@ namespace PFE.Systems.Map.Serialization
                 Debug.LogError($"Exception during load: {e.Message}");
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Say so when a save belongs to a different land than the one currently built.
+        ///
+        /// <para><b>This is a report, not a repair, and that is deliberate.</b> Rebuilding a land is
+        /// <c>CampaignManager.TransitionToLand</c> → <c>LandBuildRequestMessage</c> → <c>MapBridge</c>,
+        /// i.e. an asynchronous build that replaces the whole <see cref="LandMap"/>. Issuing that from
+        /// inside a load would destroy the very map the load is about to write into, and there is no
+        /// synchronous land build to call instead. So the load cannot fix a cross-land save from here —
+        /// but it can refuse to be silent about it, which is the failure mode that actually shipped:
+        /// room coordinates from one land written into another, with nothing in the log.</para>
+        ///
+        /// <para><b>Where a cross-land load is genuinely handled</b> is boot: the main menu records the
+        /// save's land in <c>GameBootData</c> before loading the game scene, and
+        /// <c>GameManager</c> builds that land before calling into this method. So in the shipped
+        /// flow this warning should not fire; when it does, something restored a save into a live
+        /// world of the wrong land and the player needs to know.</para>
+        /// </summary>
+        private void WarnOnCrossLandLoad(WorldSaveData saveData)
+        {
+            if (saveData == null || string.IsNullOrEmpty(saveData.campaignLandId)) return;
+
+            PFE.Systems.Campaign.CampaignManager campaign = PFE.Systems.Campaign.CampaignManager.Current;
+            string liveLandId = campaign?.CurrentLandId?.CurrentValue;
+            if (string.IsNullOrEmpty(liveLandId)) return;
+
+            if (string.Equals(liveLandId, saveData.campaignLandId, StringComparison.OrdinalIgnoreCase)) return;
+
+            Debug.LogWarning(
+                $"[SaveManager] cross-land load: save '{saveData.saveId}' was made in land " +
+                $"'{saveData.campaignLandId}', but the live world is land '{liveLandId}'. Its room " +
+                "coordinates refer to rooms this land does not have. The land has to be rebuilt " +
+                "before this save can be restored faithfully.");
+        }
+
+        /// <summary>
+        /// Make the restored room the live one: rebuild its runtime layers, then hand it to the
+        /// streaming manager and the visual controller.
+        ///
+        /// <para><b>Why this is here and not in <c>GameManager.LoadGame</c>.</b> It used to live only
+        /// there, which meant the only path that ever re-rendered a load was the in-game one. A load
+        /// started from the main menu never goes through <c>GameManager.LoadGame</c> at all — it boots
+        /// the game scene and calls <see cref="LoadGame"/> directly — so it restored the right room
+        /// into the map and then drew, ticked and collided against whatever room had been built at
+        /// boot. Putting it in the single funnel that every load passes through is the only version of
+        /// this that cannot be bypassed.</para>
+        ///
+        /// <para><b>Order is load-bearing.</b> <c>LoadState</c> first: it calls
+        /// <c>RebuildRuntimeLayers</c>, which rebuilds <c>ObjectPhysicsLayer</c> and the moving
+        /// platforms from the restored object list. Without it a door restored as closed stays
+        /// non-solid and a platform restored mid-run keeps its pre-load position. Then the re-render,
+        /// because <c>RoomVisualController.Initialize</c> reads the room's tile state.</para>
+        /// </summary>
+        private static void RefreshRestoredRoom(LandMap map)
+        {
+            if (map == null) return;
+
+            RoomInstance room = map.currentRoom;
+            if (room == null)
+            {
+                // Reachable when the save's room coordinates are outside the live map's grid — the
+                // symptom of a cross-land load. Reported rather than silently skipped, because the
+                // alternative is a player standing at coordinates in a room that is not drawn.
+                Debug.LogWarning("[SaveManager] the loaded save has no room in the live map at its " +
+                                 "saved coordinates; the room was not re-rendered. This normally means " +
+                                 "the save belongs to a different land than the one that is built.");
+                return;
+            }
+
+            map.LoadState();
+
+            PFE.Systems.Map.Streaming.RoomTransitionManager transition =
+                PFE.Systems.Map.Streaming.RoomTransitionManager.Instance;
+            if (transition == null)
+            {
+                Debug.LogWarning("[SaveManager] no RoomTransitionManager is wired; the restored room " +
+                                 "is live in the map but was not re-rendered.");
+                return;
+            }
+
+            transition.ApplyRestoredRoom(room);
         }
 
         /// <summary>
@@ -374,6 +533,55 @@ namespace PFE.Systems.Map.Serialization
         }
 
         /// <summary>
+        /// Record which mods produced this save — <c>ModSaveMetadata.FromCurrentState</c>.
+        ///
+        /// <para><b>Why this is worth a field.</b> A save made with a mod that added a weapon, an effect
+        /// or a room template is <i>not</i> the same save once that mod is gone: rows resolve to nothing
+        /// and the player silently loses whatever they carried. The metadata is the only record that
+        /// can tell a load "this file expected content you do not have", and the field on
+        /// <see cref="WorldSaveData"/> had existed since the format was written without anything ever
+        /// filling it.</para>
+        ///
+        /// <para><b>A no-op without a registry</b>, which is the console/test case: writing an empty
+        /// metadata block would claim "no mods were active", which is a stronger statement than
+        /// "nobody told me".</para>
+        /// </summary>
+        private void CaptureModMetadata(WorldSaveData saveData)
+        {
+            if (saveData == null || _contentRegistry == null) return;
+
+            saveData.modMetadata = PFE.Data.ModSaveMetadata.FromCurrentState(_contentRegistry);
+        }
+
+        /// <summary>
+        /// Report the saved mod set against the live one — <c>ModSaveMetadata.ValidateCompatibility</c>.
+        ///
+        /// <para><b>A warning, never a refusal.</b> The oracle has no mods and so has no rule here; the
+        /// port's only defensible behaviour is to load the save and say what is missing. Refusing would
+        /// strand a player whose cosmetic load order changed, and a missing non-cosmetic mod usually
+        /// costs them a weapon rather than the run.</para>
+        /// </summary>
+        private void ValidateModMetadata(WorldSaveData saveData)
+        {
+            if (saveData?.modMetadata == null || _contentRegistry == null) return;
+
+            System.Collections.Generic.List<string> warnings =
+                saveData.modMetadata.ValidateCompatibility(_contentRegistry);
+
+            if (warnings == null || warnings.Count == 0) return;
+
+            Debug.LogWarning(
+                $"[SaveManager] save '{saveData.saveId}' was written with " +
+                $"{saveData.modMetadata.activeMods?.Count ?? 0} active mod(s); " +
+                $"{warnings.Count} are missing or incompatible. Content from them will not resolve.");
+
+            for (int i = 0; i < warnings.Count; i++)
+            {
+                Debug.LogWarning("[SaveManager] " + warnings[i]);
+            }
+        }
+
+        /// <summary>
         /// Write the campaign block into <paramref name="saveData"/> — AS3's <c>Game.save</c> payload
         /// (<c>Game.as:86-309</c>) plus the per-land <c>LandAct.save</c> block (<c>LandAct.as:267-301</c>).
         /// A no-op when there is no campaign (a bare world save, or a test).
@@ -451,6 +659,81 @@ namespace PFE.Systems.Map.Serialization
                 saveData.checkpointRoomY,
                 saveData.checkpointRoomZ,
                 saveData.checkpointCode);
+        }
+
+        /// <summary>
+        /// Write the camp vault into <paramref name="saveData"/> — the instance half only; stackable
+        /// vault counts ride the inventory snapshot the player block already carries.
+        ///
+        /// <para><b>Empty writes null, on purpose.</b> An empty box produces no block, so a
+        /// <c>null</c> <see cref="WorldSaveData.vault"/> keeps meaning "this save predates the
+        /// vault" rather than "every save written since the feature landed" — the same discipline
+        /// as <see cref="PlayerRuntimeSaveCodec.IsEmpty"/>.</para>
+        /// </summary>
+        private void CaptureVault(WorldSaveData saveData)
+        {
+            if (saveData == null) return;
+
+            VaultSaveData captured = VaultSaveCodec.Capture(Vault);
+            saveData.vault = VaultSaveCodec.IsEmpty(captured) ? null : captured;
+        }
+
+        /// <summary>
+        /// Push a loaded save's vault block back into the live box — the mirror of
+        /// <see cref="CaptureVault"/>. A <c>null</c> block (a pre-feature save) is a no-op by
+        /// contract; a present block overwrites, and any row whose definition no longer resolves is
+        /// reported rather than rebuilt as a phantom.
+        /// </summary>
+        private void RestoreVault(WorldSaveData saveData)
+        {
+            if (saveData?.vault == null) return;
+
+            int restored = VaultSaveCodec.Restore(Vault, saveData.vault,
+                VaultWeaponResolver,
+                VaultArmorResolver);
+
+            int expected = (saveData.vault.weapons?.Count ?? 0) + (saveData.vault.armors?.Count ?? 0);
+            if (restored != expected)
+            {
+                // The ids-with-no-definition case: a save written with a mod and loaded without it.
+                // Named, because the symptom is otherwise a stash that silently shrinks on load.
+                Debug.LogWarning(
+                    $"[SaveManager] restored {restored} of {expected} vaulted weapon/armour row(s); " +
+                    "the rest have no definition in the current content registry (a missing mod, or a " +
+                    "renamed row).");
+            }
+        }
+
+        /// <summary>The vault's weapon rows — AS3's <c>AllData.d.weapon</c>, read off the same
+        /// content registry the mod metadata is recorded from. Null-safe so a save host built
+        /// without one (a fixture) restores into an empty box instead of throwing.</summary>
+        private PFE.Data.Definitions.WeaponDefinition VaultWeaponResolver(string id)
+        {
+            if (string.IsNullOrEmpty(id) || _contentRegistry == null) return null;
+            return _contentRegistry.Get<PFE.Data.Definitions.WeaponDefinition>(
+                PFE.ModAPI.ContentType.Weapon, id);
+        }
+
+        /// <summary>The vault's armour rows — the armour-only filter, for the same reason
+        /// <c>PlayerInventory</c> keeps a separate resolver: a general item lookup would happily
+        /// build an "armour" out of a potion.</summary>
+        private PFE.Data.Definitions.ItemDefinition VaultArmorResolver(string id)
+        {
+            if (string.IsNullOrEmpty(id) || _contentRegistry == null) return null;
+            PFE.Data.Definitions.ItemDefinition definition =
+                _contentRegistry.Get<PFE.Data.Definitions.ItemDefinition>(
+                    PFE.ModAPI.ContentType.Item, id);
+            return definition != null && definition.IsArmour ? definition : null;
+        }
+
+        /// <summary>
+        /// Empty the camp vault — the new-game half of the vault lifecycle. A load never calls this
+        /// (its vault arrives through <see cref="RestoreVault"/>); only a boot that is building a
+        /// fresh world does, via <c>GameManager</c>.
+        /// </summary>
+        public void ResetVault()
+        {
+            Vault?.Clear();
         }
 
         /// <summary>
@@ -567,6 +850,11 @@ namespace PFE.Systems.Map.Serialization
             }
             _instance = this;
             DontDestroyOnLoad(gameObject);
+
+            // The camp vault exists from the moment the save host does, so every boot path — a new
+            // game, a load, a debug room that never saves — holds the same empty box rather than
+            // whichever path happened to create it.
+            Vault = new PFE.Systems.Inventory.VaultStorage();
         }
 
         // Active inventory reference
@@ -656,6 +944,24 @@ namespace PFE.Systems.Map.Serialization
                     snapshot.characterName = player.Character.DisplayName;
                     snapshot.appearance = player.Character.Appearance?.ToSaveData();
                 }
+
+                // The live counters — radiation, wounds/stun, active timed effects.
+                //
+                // Written only when there is something to write. `IsEmpty` returning true leaves the
+                // field null, which is the same shape a pre-feature save has, so the loader's "no block
+                // means leave the player alone" rule keeps working for a clean player instead of
+                // quietly becoming "the block exists and says everything is zero".
+                PlayerRuntimeSaveData runtime = PlayerRuntimeSaveCodec.Capture(
+                    player.Radiation != null ? player.Radiation.Rad : 0f,
+                    player.Radiation != null ? player.Radiation.Drad2 : 0f,
+                    player.Status,
+                    player.Effects,
+                    // `World.w.alicorn`. Its own regeneration keeps a player in the armour perfectly
+                    // clean, so this is the only term that can make the block worth writing in the
+                    // endgame — see `PlayerRuntimeSaveCodec.IsEmpty`.
+                    alicorn: player.IsAlicornForm);
+
+                snapshot.runtime = PlayerRuntimeSaveCodec.IsEmpty(runtime) ? null : runtime;
             }
 
             return snapshot;
@@ -707,6 +1013,22 @@ namespace PFE.Systems.Map.Serialization
                     player.transform.position = worldPos;
                 }
 
+                // The Alicorn Armor, restored BEFORE the stats. `stablePi4` runs once, so a reload
+                // inside the final sequence has nothing left to grant the armour — without this the
+                // player walks into the endgame with none of the stats, weapons or flight the
+                // cutscene just described, and no error anywhere.
+                //
+                // Position matters twice over. It must be before `ApplyRpgSaveData` below, whose
+                // final `RecalculateStats()` is what applies the alicorn stat row; and it must be
+                // `RestoreOnLoad` rather than `TurnOn`, because the teardown half has already
+                // happened before the save was written and re-running it would re-grant five weapons
+                // over the restored ones, heal the player to full and clear the effects this method
+                // is about to restore.
+                if (playerState.runtime != null && playerState.runtime.alicorn)
+                {
+                    player.AlicornArmor?.RestoreOnLoad();
+                }
+
                 // Health. UnitController.CurrentHealth is a read-only expression over
                 // Stats.CurrentHp (see UnitController.cs), so there is nothing to assign on the
                 // controller - which is why this was captured on save and then silently dropped.
@@ -720,6 +1042,39 @@ namespace PFE.Systems.Map.Serialization
                     }
 
                     unitStats.CurrentHp.Value = Mathf.Clamp(playerState.health, 0f, unitStats.MaxHp.Value);
+                }
+
+                // The live counters — radiation, wounds/stun, active timed effects.
+                //
+                // A null block means the save predates this feature, and the live player is left exactly
+                // as the spawn path left them. That is the OLD behaviour, deliberately: the alternative
+                // — treating "no block" as "clean" — would cure a pre-feature save's radiation on load,
+                // which is a silent buff.
+                //
+                // Order matters inside the block. Radiation first (it is a ceiling, independent of the
+                // rest), then the status counters, then the effects: `RestoreEffects` clears the set
+                // before rebuilding it, so anything that had applied an effect earlier in this method
+                // would be wiped.
+                if (playerState.runtime != null)
+                {
+                    if (player.Radiation != null)
+                    {
+                        player.Radiation.Restore(playerState.runtime.rad, playerState.runtime.drad2);
+                    }
+
+                    player.RestoreStatus(PlayerRuntimeSaveCodec.RestoreStatus(playerState.runtime));
+
+                    int restoredEffects = PlayerRuntimeSaveCodec.RestoreEffects(player.Effects, playerState.runtime);
+                    if (restoredEffects != playerState.runtime.effects?.Length)
+                    {
+                        // An id with no definition is the "save made with a mod, loaded without it"
+                        // case. Named rather than silent, because the symptom is otherwise a buff the
+                        // player simply does not have any more.
+                        Debug.LogWarning(
+                            $"[SaveManager] restored {restoredEffects} of " +
+                            $"{playerState.runtime.effects?.Length ?? 0} active effects; the rest have no " +
+                            "definition in the current content registry (a missing mod, or a renamed row).");
+                    }
                 }
 
                 var stats = player.GetComponent<PFE.Systems.RPG.CharacterStats>();
@@ -736,17 +1091,106 @@ namespace PFE.Systems.Map.Serialization
                 // that cast yields null. Left alone, the inventory would be written empty and read back
                 // empty with no error anywhere — the silent-data-loss shape this project keeps hitting.
                 // The other two arms stay for a rig that has no PlayerInventory component.
-                var inv = player.GetComponent<PFE.Systems.Inventory.PlayerInventory>()?.Inventory
+                var playerInventory = player.GetComponent<PFE.Systems.Inventory.PlayerInventory>();
+                var inv = playerInventory?.Inventory
                           ?? (loadout?.AmmoSource as PFE.Systems.Inventory.GameInventory)
                           ?? CurrentInventory;
                 if (inv != null && playerState.inventory != null)
                 {
-                    inv.RestoreFromSaveData(playerState.inventory);
+                    // Both tables, and the reason is not symmetry: a weapon row lives in
+                    // `ContentType.Weapon`, which the item resolver cannot answer for. Handing it only
+                    // the item resolver built every weapon from a synthetic item shell, so the row was
+                    // listed but carried no `WeaponDefinition` — and the equip below, which resolves
+                    // through `inv.GetWeapon(id).WeaponDefinition`, found nothing and left the player
+                    // empty-handed (logged, and reported from play). `ResolveItem`/`ResolveWeapon` are
+                    // the same two lookups `PlayerInventory.Construct` hands its command sink.
+                    inv.RestoreFromSaveData(
+                        playerState.inventory,
+                        playerInventory != null ? playerInventory.ResolveItem : (Func<string, PFE.Data.Definitions.ItemDefinition>)null,
+                        playerInventory != null ? playerInventory.ResolveWeapon : (Func<string, PFE.Data.Definitions.WeaponDefinition>)null);
+
+                    // The bag's limits are run state, not bag state — `RunRules` was restored above, so
+                    // this is the authoritative re-assert. `PlayerController` does the same on
+                    // `RunRules.Changed`; doing it here as well makes the load independent of whether
+                    // that subscription had been established yet (a load into a scene that has not
+                    // finished spawning the player would otherwise leave the bag unlimited).
+                    inv.HardInventory = PFE.Systems.Campaign.RunRules.LimitedInventory;
+
+                    // ── ...and the boot kit must NOT be dealt on top of it ─────────────────────────
+                    //
+                    // A load is a scene reload, so the PlayerInventory running this restore is a fresh
+                    // component whose starting-loadout latch is false: `SeedStartingLoadout` retries
+                    // from `Update` until the registry is populated, and by then this method has
+                    // already filled the bag. The seed then granted `addMin` a second time — armour
+                    // `pip` refused as "Already have armor" (the red error a player reported after
+                    // death → "Load last save"), the four item rows added on top of the saved stacks,
+                    // the four weapons REPLACED by fresh instances (saved condition and loaded rounds
+                    // gone), and `items["money"].kol = 50` overwriting the saved caps. Ordering is
+                    // load-bearing: after the restore, so the skip can only ever describe an inventory
+                    // this method actually filled.
+                    playerInventory?.SkipStartingLoadout();
+                }
+
+                // ── Put the weapon back in the hand, before the runtime state ────────────────────────
+                //
+                // `GameInventory.RestoreFromSaveData` restores `CurrentWeaponId` — the inventory's
+                // bookkeeping of what is equipped — and nothing else. `PlayerWeaponLoadout` is a
+                // separate object that only learns of a weapon when `Equip` is called, so without this
+                // the player reloaded bare-handed while the Pip-Buck happily highlighted the saved gun.
+                //
+                // The order is load-bearing: `weaponRuntime.RestoreTo(loadout.Current.State)` needs
+                // `loadout.Current` to exist, and the guard below (`loadout.Current?.State != null`)
+                // silently SKIPS the restore when it does not. So a missing equip did not just lose the
+                // weapon — it also dropped the saved ammo, durability and fire-mode on the floor with
+                // no error anywhere.
+                if (loadout != null)
+                {
+                    string weaponId = !string.IsNullOrEmpty(playerState.equippedWeaponId)
+                        ? playerState.equippedWeaponId
+                        : inv?.CurrentWeaponId;
+
+                    // Resolved through the INVENTORY ROW, not through a content resolver. Two reasons:
+                    // the row is what the player actually owns, so a save whose weapon row no longer
+                    // resolves (a mod removed it, or the item was dropped before the save) must not
+                    // conjure one from a definition; and the row carries the saved condition, so the
+                    // equip below starts from the weapon the player had rather than a fresh one.
+                    PFE.Data.Definitions.WeaponDefinition weapon =
+                        inv?.GetWeapon(weaponId)?.WeaponDefinition;
+
+                    if (weapon != null)
+                    {
+                        loadout.Equip(weapon);
+                    }
+                    else if (!string.IsNullOrEmpty(weaponId))
+                    {
+                        Debug.LogWarning(
+                            $"[SaveManager] the save's equipped weapon '{weaponId}' has no row in the " +
+                            "restored inventory, so the player loads empty-handed. A missing mod, a " +
+                            "renamed weapon row, or an inventory that lost it before the save.");
+                    }
                 }
 
                 if (loadout != null && playerState.weaponRuntime != null && loadout.Current?.State != null)
                 {
                     playerState.weaponRuntime.RestoreTo(loadout.Current.State);
+                }
+
+                // ── And the plate ───────────────────────────────────────────────────────────────────
+                //
+                // Equipped FROM THE INVENTORY ROW rather than from a fresh definition: the row is a
+                // `GameArmorInstance` that already carries the saved condition, so a battered plate
+                // comes back battered. Building a new instance from the item definition would restore
+                // the armour and quietly repair it — the same "load is a free buff" shape as the
+                // radiation loss above. This is the path the Pip-Buck's own wear action takes
+                // (`PipBuckBootstrapper.WearArmourRow`).
+                if (player.Stats != null
+                    && inv != null
+                    && !string.IsNullOrEmpty(playerState.equippedArmorId)
+                    && inv.Armors != null
+                    && inv.Armors.TryGetValue(playerState.equippedArmorId, out var restoredArmour)
+                    && restoredArmour != null)
+                {
+                    player.Stats.EquipArmour(restoredArmour);
                 }
 
                 // The companion. Restored BEFORE the room is entered would be wrong (the pet is

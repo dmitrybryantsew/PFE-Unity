@@ -182,6 +182,22 @@ namespace PFE.Core
             return best;
         }
 
+        /// <summary>
+        /// The next rate in <see cref="SupportedTicksPerSecond"/>, wrapping to the first — what a
+        /// "Change" button on the options screen steps through.
+        ///
+        /// <para><b>Wraps rather than stops.</b> A four-value control with no wrap would strand the
+        /// player at 120 Hz with no way back without knowing to press it three more times. An
+        /// unsupported <paramref name="current"/> starts the cycle at the canonical rate.</para>
+        /// </summary>
+        public static int NextSupported(int current)
+        {
+            int index = System.Array.IndexOf(SupportedTicksPerSecond, current);
+            if (index < 0) return SupportedTicksPerSecond[0];
+
+            return SupportedTicksPerSecond[(index + 1) % SupportedTicksPerSecond.Length];
+        }
+
         public override string ToString()
         {
             return IsCanonical

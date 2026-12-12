@@ -59,6 +59,25 @@ namespace PFE.Systems.Map.Serialization
         /// </summary>
         public int dif = PFE.Systems.Campaign.GlobalDifficulty.NotSaved;
 
+        /// <summary>
+        /// The run's optional-rule bitset — the six new-game checkboxes
+        /// (<c>PFE.UI.MainMenu.NewGameRuleFlags</c>), interpreted by
+        /// <see cref="PFE.Systems.Campaign.RunRules"/>.
+        ///
+        /// <para><b>One integer instead of the oracle's five scattered fields.</b> AS3 persists
+        /// <c>hardInv</c> on the world block (<c>World.as:1645</c>) and
+        /// <c>hardcore</c>/<c>rndpump</c>/<c>xpDelta</c>/<c>levelSkAdd</c> on the character block
+        /// (<c>Pers.as:735-742</c>). All five are decided once at the menu and never change mid-run, so
+        /// the port keeps them as one bitset on the world block, where a load can restore them before
+        /// the player is built.</para>
+        ///
+        /// <para><b>No migration needed, and that is not an accident.</b> A save written before the
+        /// rules existed has no key here, <c>JsonUtility</c> leaves it at 0, and 0 is
+        /// <c>NewGameRuleFlags.None</c> — which is exactly the state such a run was played in. Unlike
+        /// <see cref="dif"/>, 0 is not a meaningful choice that has to be told apart from "absent".</para>
+        /// </summary>
+        public int ruleFlags;
+
         // ---- Campaign state (AS3 Game.save / LandAct.save, Game.as:86-309 / LandAct.as:267-301) ----
         //
         // Without these the descent is lost on reload: `landStage` resets to 0, every `openland` and
@@ -120,6 +139,16 @@ namespace PFE.Systems.Map.Serialization
         public ModSaveMetadata modMetadata;
 
         /// <summary>
+        /// The camp vault's weapon and armour instances — <see cref="VaultSaveData"/>. <c>null</c>
+        /// means the save predates the vault (a pre-feature file has no key here, and
+        /// <c>JsonUtility</c> leaves the absent key at null), in which case a load must leave the live
+        /// box alone; the stackable half of the vault rides the inventory snapshot as per-item
+        /// <c>vaultQuantity</c> counts, exactly as in the Oracle's <c>Invent.save</c>
+        /// (<c>Invent.as:1795-1833</c>).
+        /// </summary>
+        public VaultSaveData vault;
+
+        /// <summary>
         /// Create save data from a LandMap.
         /// </summary>
         public static WorldSaveData CreateFromMap(LandMap landMap, PlayerStateSnapshot playerState)
@@ -154,6 +183,11 @@ namespace PFE.Systems.Map.Serialization
                 // AS3 Game.as:99 — `_loc1_.dif = this.globalDif`. Stamped here rather than at the call
                 // site so every writer (named slot, quick save, checkpoint autosave) carries it.
                 dif = PFE.Systems.Campaign.GlobalDifficulty.Value,
+
+                // The six optional rules, stamped for the same reason: every writer (named slot, quick
+                // save, checkpoint autosave, the hardcore death save) must carry the run's rules, or a
+                // reload would come back with a normal death and a normal bag.
+                ruleFlags = PFE.Systems.Campaign.RunRules.Value,
 
                 // A save is written in the CURRENT format. Without this the field would keep its declared
                 // 1 and every fresh save would be run through the v1→v2 migrator on load, which would
@@ -357,6 +391,19 @@ namespace PFE.Systems.Map.Serialization
         /// into a load failure.</para>
         /// </summary>
         public PFE.Character.CharacterAppearanceSaveData appearance;
+
+        /// <summary>
+        /// The live counters — radiation, the wound/stun state and the active timed effects.
+        ///
+        /// <para><b><c>null</c> means "this save carries no runtime state", not "the player was
+        /// clean".</b> A file written before this block existed has no key here, and the loader must
+        /// leave the live player alone rather than curing their radiation on load. An <i>empty</i>
+        /// <see cref="PlayerRuntimeSaveData"/> is the "nothing was active" answer, and
+        /// <see cref="PlayerRuntimeSaveCodec.IsEmpty"/> is what keeps a save from writing the block for
+        /// a player who has nothing to record — otherwise the two cases would be indistinguishable the
+        /// moment the feature shipped.</para>
+        /// </summary>
+        public PlayerRuntimeSaveData runtime;
 
         /// <summary>
         /// Create snapshot from player controller.
