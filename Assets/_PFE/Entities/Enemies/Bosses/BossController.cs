@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using PFE.Data.Definitions;
+using PFE.Entities.Enemies.Archetypes;
 using PFE.Entities.Units;
 using PFE.Systems.Campaign;
 using PFE.Systems.Combat;
@@ -8,6 +10,7 @@ using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Security;
 using PFE.Systems.Weapons;
+using PFE.Systems.Weapons.Controllers;
 using UnityEngine;
 
 namespace PFE.Entities.Enemies.Bosses
@@ -1124,6 +1127,19 @@ namespace PFE.Entities.Enemies.Bosses
         }
     }
 
+    /// <summary>
+    /// The Mega-Drone's controller — the <c>bossdron1</c> boss. Its behaviour is
+    /// <see cref="BossDronBrain"/>; this class owns what the brain cannot: the body's flight flag, the
+    /// two weapon mounts, the difficulty scaling and the death burst.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>The shield is deliberately not wired.</b> <c>UnitBossDron</c> declares
+    /// <c>shitMaxHp = 500</c> and <c>shitArmor = 15</c> (<c>:21</c>, <c>:58</c>) and even has a
+    /// <c>castShit()</c> (<c>:271-278</c>) — but nothing in the file calls it, so <c>shithp</c> stays at
+    /// zero for the whole fight. See <see cref="BossDronRules.ShieldIsDeadCode"/>. The port therefore
+    /// leaves <c>UnitStats.ShitHp</c> at its zero default instead of building a dome the original never
+    /// showed.</para>
+    /// </remarks>
     [RequireComponent(typeof(BossDronBrain))]
     public class BossDronController : BossController
     {
@@ -1131,11 +1147,141 @@ namespace PFE.Entities.Enemies.Bosses
         public new const string ControllerAlias = "bossdron";
 
         /// <summary>
-        /// <c>UnitBossDron.as:60</c> — <c>collisionTip = 0</c>. The megadron is a floating chassis; its
+        /// <c>UnitBossDron.as:60</c> — <c>collisionTip = 0</c>. The megadrone is a floating chassis; its
         /// contact hit does not exchange momentum. See
         /// <see cref="PFE.Entities.Units.UnitController.CollisionTip"/>.
         /// </summary>
         public override bool CollisionTip => false;
+
+        /// <summary>
+        /// <c>isFly = true</c> in the constructor (<c>:55</c>) — the megadrone never lands.
+        /// </summary>
+        /// <remarks>
+        /// <b>Without this override the boss falls.</b> <see cref="UnitController.IsFlying"/> is
+        /// <c>protected virtual bool IsFlying =&gt; false</c>, and <c>ApplyGravity</c>'s <c>isFly</c> arm
+        /// is what skips gravity and applies the flyer's speed cap and brake deadzone. A boss with
+        /// <c>brake = 0.3</c> and no such arm sinks to the floor and stays there — the exact bug
+        /// <c>FlyerController</c> shipped with, and the one <c>BossUltraController</c> documents.
+        /// </remarks>
+        protected override bool IsFlying => true;
+
+        /// <summary><c>expl()</c> (<c>:101-104</c>) — <c>newPart("metal", 22)</c>.</summary>
+        public const int MetalPartsOnDeath = BossDronRules.MetalPartsOnDeath;
+
+        /// <summary>
+        /// Build both mounts — the constructor half of <c>UnitBossDron</c> (<c>:61-64</c>).
+        /// </summary>
+        /// <remarks>
+        /// <b>Both guards are load-bearing.</b> <c>RoomUnitSpawner</c> hands the weapon services over
+        /// <i>before</i> <c>Initialize</c>, and <c>Faction</c> derives from <c>Stats</c>, so the early call
+        /// must be a no-op and <c>Initialize</c> must be the one that works; a late
+        /// <c>OnWeaponServicesReady</c> covers the reverse order. <c>EquipWeapon</c> is idempotent per id,
+        /// so neither order double-equips.
+        /// </remarks>
+        void EquipBossWeapons()
+        {
+            if (Stats == null || !HasWeaponServices) return;
+
+            for (int i = 0; i < BossDronBrain.WeaponIds.Length; i++)
+            {
+                EquipWeapon(BossDronBrain.WeaponIds[i]);
+            }
+        }
+
+        protected override void OnWeaponServicesReady() => EquipBossWeapons();
+
+        /// <summary>
+        /// <c>setLevel()</c> (<c>:76-99</c>) on top of the spawner's own HP scaling.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Three terms, two of them the oracle's.</b> <c>RoomUnitSpawner</c> has already applied
+        /// <c>DifficultyRules.EnemyHpMultiplier</c> — the constructor's cut (<c>Unit.as:1130-1141</c>) —
+        /// and <c>UnitController.ApplySpawnLevel</c> has applied the room's level. <c>UnitBossDron</c>
+        /// then multiplies <i>that</i> by 1.2 on Hard and 1.5 on Very Hard (<c>:83-91</c>), which is the
+        /// boss's own buff.</para>
+        ///
+        /// <para><b>The grenade launcher is the only mount that grows.</b> <c>:96-97</c> scales
+        /// <c>thWeapon.damage</c> and <c>damageExpl</c> by <c>(1 + level*0.07) * difficulty</c>; the rocket
+        /// launcher is never touched. Scaling both — the obvious shortcut — would make the rockets level
+        /// with the room, which the oracle does not do.</para>
+        /// </remarks>
+        public override void Initialize(UnitDefinition definition, UnitStats stats)
+        {
+            base.Initialize(definition, stats);
+
+            float difficultyMultiplier = BossDronRules.DifficultyHpMultiplier(GlobalDifficulty.Value);
+
+            if (stats != null && !Mathf.Approximately(difficultyMultiplier, 1f))
+            {
+                stats.MaxHp.Value *= difficultyMultiplier;
+                stats.CurrentHp.Value = stats.MaxHp.Value;
+            }
+
+            EquipBossWeapons();
+
+            float grenadeScale = BossDronRules.GrenadeDamageScale(
+                Mathf.RoundToInt(LocationDifficulty), difficultyMultiplier);
+            EnemyWeaponMount grenades = GetWeaponMount(BossDronBrain.WeaponGrenade);
+            if (grenades?.Controller != null && !Mathf.Approximately(grenadeScale, 1f))
+            {
+                grenades.Controller.State.DamageScale *= grenadeScale;
+            }
+
+            // `dam *= _loc3_;` (:93) — the body's own contact damage takes the difficulty term alone.
+            if (!Mathf.Approximately(difficultyMultiplier, 1f))
+            {
+                ScaleMeleeDamage(difficultyMultiplier);
+            }
+        }
+
+        /// <summary>
+        /// <c>command("off"/"on")</c> (<c>:314-325</c>) — recognised, and deliberately inert.
+        /// </summary>
+        /// <remarks>
+        /// <b><c>controlOn</c> has no reader.</b> The oracle writes it in the command handler and never
+        /// consults it anywhere in <c>UnitBossDron</c>, so an authored <c>off</c> stops nothing. The verb
+        /// is still accepted — a script that sends it must not be reported as an unmatched uid — but it
+        /// changes no state, because inventing a freeze here would be a behaviour the original never
+        /// had. Contrast <c>ThunderHeadController</c>, whose <c>vsos</c> verb <i>is</i> read.
+        /// </remarks>
+        public override bool Command(string verb, string value)
+        {
+            string trimmed = verb != null ? verb.Trim().ToLowerInvariant() : string.Empty;
+            if (trimmed == "off" || trimmed == "on")
+            {
+                return true;
+            }
+
+            return base.Command(verb, value);
+        }
+
+        /// <summary>
+        /// The death that sticks: <c>expl()</c>'s 22 debris parts and <c>dropLoot()</c>'s burst
+        /// (<c>:69-74</c>, <c>:101-104</c>).
+        /// </summary>
+        /// <remarks>
+        /// <c>Unit.die()</c> calls <c>expl()</c> at <c>Unit.as:4366</c> and <c>dropLoot()</c> after it, so
+        /// the hull comes apart and <i>then</i> the loot burst plays. Both gatling-style held sprites are
+        /// hidden by the base's corpse handling, so there is nothing to do about the mounts here.
+        /// </remarks>
+        protected override void OnFinalDeath()
+        {
+            Vector2 worldPixels =
+                (Vector2)transform.position * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel;
+
+            for (int i = 0; i < MetalPartsOnDeath; i++)
+            {
+                EmitParticle("metal", worldPixels);
+            }
+
+            EmitParticle("baleblast", worldPixels);
+
+            // `Snd.ps("bale_e")` — the same positional one-shot the alicorn's and the sentinel's deaths
+            // play, and already in the port's catalog.
+            Sound?.Play("bale_e", transform.position);
+
+            base.OnFinalDeath();
+        }
     }
 
     /// <summary>
@@ -1379,6 +1525,18 @@ namespace PFE.Entities.Enemies.Bosses
         }
     }
 
+    /// <summary>
+    /// Thunder Head's controller — the scripted colossus. Its behaviour is
+    /// <see cref="ThunderHeadBrain"/>; this class owns what the brain cannot: the body's flight flag, the
+    /// 29-turret swarm and the reload penalty the swarm's losses inflict.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>Why the swarm lives here and not on the brain.</b> <c>UnitThunderHead.putLoc</c> creates
+    /// the turrets (<c>:160-188</c>) and <c>dieTurret</c> (<c>:219-222</c>) is called <i>by</i> each
+    /// turret's own <c>expl()</c> — a call from a child back into the parent. That is controller-to-
+    /// controller traffic (spawning and a shared counter), not a decision, so it sits on the controller
+    /// where the spawner seam already is.</para>
+    /// </remarks>
     [RequireComponent(typeof(ThunderHeadBrain))]
     public class ThunderHeadController : BossController
     {
@@ -1390,11 +1548,399 @@ namespace PFE.Entities.Enemies.Bosses
         /// <see cref="PFE.Entities.Units.UnitController.CollisionTip"/>.
         /// </summary>
         public override bool CollisionTip => false;
+
+        /// <summary>
+        /// <c>isFly = true</c> in the constructor (<c>:137</c>) — the colossus floats on its track and
+        /// never lands. See <c>BossDronController.IsFlying</c> for why the override is load-bearing.
+        /// </summary>
+        protected override bool IsFlying => true;
+
+        readonly List<ThunderTurretController> _turrets = new List<ThunderTurretController>(
+            ThunderHeadRules.TurretCount);
+
+        /// <summary>
+        /// <c>reloadDiv</c> (<c>:63</c>) — <c>1</c> plus 0.1 for every turret lost.
+        /// </summary>
+        /// <remarks>
+        /// <b>It speeds the survivors up, and the name is a trap.</b> <c>UnitThunderTurret.control</c>
+        /// sets <c>reloadMult = 1 / head.reloadDiv</c> (<c>:88</c>), and <c>Weapon.as:1939</c> computes
+        /// <c>t_reload = round(reload * reloadMult)</c> — so losing a turret takes a 120-tick reload to
+        /// 109, not to 132. Dividing by a number above 1 makes the reload <i>shorter</i>. The swarm
+        /// compensates for its losses; it is not punished for them. This was implemented the other way
+        /// round first (and the doc here said "slower"), so
+        /// <see cref="ThunderHeadRules.TurretReloadMult"/> carries the correction and the fixture pins
+        /// 109.
+        /// </remarks>
+        public float ReloadDiv { get; private set; } = 1f;
+
+        /// <summary>The bound turrets, in <c>putLoc</c>'s order. Empty until the first tick builds them.</summary>
+        public IReadOnlyList<ThunderTurretController> Turrets => _turrets;
+
+        /// <summary><c>dieTurret()</c> (<c>:219-222</c>) — one more 0.1 on the reload divisor.</summary>
+        public void OnTurretDied()
+        {
+            ReloadDiv += ThunderHeadRules.TurretReloadDivStep;
+        }
+
+        /// <summary>
+        /// <c>putLoc():160-188</c> — bind the 29 turrets to this body.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The row order is the bind.</b> <see cref="ThunderHeadRules.Turrets"/> is the oracle's
+        /// call order, and row <c>i</c> is turret <c>i</c>'s offset. Shuffling the spawns would still
+        /// produce 29 turrets, all in the wrong places.</para>
+        ///
+        /// <para><b>The turret's <c>tr</c> becomes its weapon, not its id.</b> AS3 passes the tier as the
+        /// cid (<c>:206</c>) and the class builds <c>"ttweap" + tr</c> (<c>:30</c>); the port spawns the
+        /// one <c>ttur</c> row and equips the tier's weapon on the controller, because the port's unit id
+        /// has no per-tier variants.</para>
+        /// </remarks>
+        public void BuildTurretSwarm(RoomInstance room)
+        {
+            if (room == null || _turrets.Count > 0) return;
+
+            for (int i = 0; i < ThunderHeadRules.TurretCount; i++)
+            {
+                ThunderHeadRules.TurretBind bind = ThunderHeadRules.TurretAt(i);
+
+                UnitController spawned = FlyerSpawner.Spawn(
+                    room, ThunderHeadBrain.TurretUnitId, transform.position, Faction);
+
+                if (spawned is ThunderTurretController turret)
+                {
+                    turret.Configure(this, bind, UnityEngine.Random.value);
+                    _turrets.Add(turret);
+                }
+            }
+        }
+
+        /// <summary>
+        /// <c>setLevel()</c> (<c>:257-271</c>) and the constructor's constants (<c>:134-141</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>No level term.</b> <c>UnitThunderHead.setLevel</c> never calls <c>super.setLevel</c>,
+        /// so the colossus's health grows only by the difficulty multiplier — 1.1 on Hard, 1.2 on Very
+        /// Hard — and not at all with the room's level. That is the opposite of the other two bosses and
+        /// is the oracle's text.</para>
+        ///
+        /// <para><b>The drone budget is difficulty-driven too</b> (<c>:261-269</c>): 5/15 normally, 3/18 on
+        /// Hard, 1/21 on Very Hard. A lower starting budget with a higher ceiling means the harder
+        /// difficulties send <i>more</i> drones over the fight.</para>
+        /// </remarks>
+        public override void Initialize(UnitDefinition definition, UnitStats stats)
+        {
+            base.Initialize(definition, stats);
+
+            int difficulty = GlobalDifficulty.Value;
+            float multiplier = ThunderHeadRules.DifficultyHpMultiplier(difficulty);
+
+            if (stats != null && !Mathf.Approximately(multiplier, 1f))
+            {
+                stats.MaxHp.Value *= multiplier;
+                stats.CurrentHp.Value = stats.MaxHp.Value;
+            }
+
+            // `dexter = 0` (:140) is DATA, not code — `dexterity: 0` on thunderhead.asset — because the
+            // port models the same field: `UnitDefinition.dexterity` reaches
+            // `EvasionState.CannotEvade` (`Dexterity <= 0`), which is AS3's `this.dexter <= 0 ||` short
+            // circuit at `Unit.as:4072`. It was left at the importer default of 1, i.e. the colossus
+            // was dodging.
+            //
+            // `mat = 10` (:141) has no port equivalent and is recorded rather than invented: AS3's `mat`
+            // is the bullet's IMPACT CLASS — `udarBullet` returns 1 / 10 / 12 by it (`Unit.as:4096-4104`)
+            // and `mat == 10` also emits the `pole2` hit flash — not a stat. The port's hit resolution
+            // is not built on that return code, so a field holding 10 would be a number nothing reads.
+            //
+            // The four `vulner` writes (:142-145) are split. `necro = 0.8` is representable and lives on
+            // the asset; `bale`/`astro`/`friend` are not — VulnerabilityData has no slot for them, for
+            // the reason its own remarks give (AS3's `<vulner>` reader cannot reach slots 15/17/18 and
+            // `D_FRIEND` is out of range), and GetVulnerability answers 1 for all three. Same gap, same
+            // wording, as EliteEnemyRules.VulnerabilityMultiplier, which also has to name balefire and
+            // astral as unreachable rather than silently ignore them.
+
+            if (BossBrain is ThunderHeadBrain brain)
+            {
+                brain.SetEmitTuning(
+                    ThunderHeadRules.EmitBudgetFor(difficulty),
+                    ThunderHeadRules.MaxEmitFor(difficulty));
+            }
+        }
+
+        /// <summary>
+        /// <c>command()</c> (<c>:441-456</c>) — <c>vsos</c> is the one verb with a reader.
+        /// </summary>
+        /// <remarks>
+        /// <b><c>off</c>/<c>on</c> are accepted and inert.</b> <c>controlOn</c> is written by the handler
+        /// and read nowhere, exactly as on the megadrone. <c>vsos</c> sets <c>vsosOn</c>, which
+        /// <c>control()</c> reads every tick (<c>:290-293</c>) — that one is real, and it is the boss's
+        /// scripted "the field is on now" cue.
+        /// </remarks>
+        public override bool Command(string verb, string value)
+        {
+            string trimmed = verb != null ? verb.Trim().ToLowerInvariant() : string.Empty;
+
+            if (trimmed == "vsos")
+            {
+                if (BossBrain is ThunderHeadBrain brain) brain.EnableVsos();
+                return true;
+            }
+
+            if (trimmed == "off" || trimmed == "on")
+            {
+                return true;
+            }
+
+            return base.Command(verb, value);
+        }
     }
 
+    /// <summary>
+    /// One of Thunder Head's 29 bound turrets — AS3 <c>UnitThunderTurret</c>
+    /// (<c>fe/unit/UnitThunderTurret.as</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para><b>Driven by the head, not by a brain of its own.</b> The oracle's turret has a
+    /// <c>control()</c> (<c>:71-102</c>) that reads <c>head.isAtt</c>, <c>head.reloadDiv</c> and
+    /// <c>head.sost</c>, and a <c>run()</c> (<c>:50-62</c>) that assigns its position from the head's.
+    /// Both are calls <i>into</i> the head's state, so the head's brain ticks them — one loop over a
+    /// list, instead of 29 <c>MonoBehaviour</c> brains each reaching back up.</para>
+    ///
+    /// <para><b><c>fixed = true</c> is <see cref="UnitController.IsFixed"/>, not a flyer.</b> AS3 sets
+    /// <c>fixed</c> in the constructor (<c>:32</c>), not in the <c>&lt;move&gt;</c> node — the turret's
+    /// authored row is a bare <c>&lt;move/&gt;</c> — which is why <c>ttur.asset</c> correctly carries
+    /// <c>isFixed: 0</c> and the flag is overridden here instead. <c>UnitDefinition.isFixed</c>'s own
+    /// remarks name <c>UnitThunderTurret</c> as one of the subclasses that flips it from behaviour
+    /// code, and <c>UnitController.IsFixed</c> is virtual for exactly this.</para>
+    ///
+    /// <para><b>It is a correctness gate before it is a performance one.</b> The motor's
+    /// <c>SyncUnityPosition</c> writes the transform from <c>MotorData.Px/Py</c> every non-fixed step,
+    /// and <see cref="SyncToHead"/> writes the transform from the head's position. Without the gate the
+    /// two fight and the motor wins — every turret would snap back to its spawn pixel one physics step
+    /// after the head moved it, so all 29 would sit in a pile at the spawn point. Skipping
+    /// <c>MoveWithCollision</c>, <c>CheckRoomBoundaryExit</c> and the ladder probe for 29 bodies is the
+    /// side benefit.</para>
+    /// </remarks>
     public class ThunderTurretController : EnemyController
     {
         public const string ControllerId = "UnitThunderTurret";
         public const string ControllerAlias = "ttur";
+
+        ThunderHeadController _head;
+        Vector2 _as3Position;
+        string _weaponId;
+        int _tier;
+        int _waitTicks;
+        bool _mega;
+
+        /// <summary><c>mega()</c> — <c>invulner = true</c> and <c>hp *= 10</c> (<c>:44-48</c>).</summary>
+        public bool IsMega => _mega;
+
+        /// <summary>The weapon tier, 1..6 — AS3 <c>tr</c>, which builds <c>"ttweap" + tr</c>.</summary>
+        public int WeaponTier => _tier;
+
+        /// <summary>The turret's position in AS3 room-local pixels, written by <see cref="SyncToHead"/>.</summary>
+        public Vector2 As3Position => _as3Position;
+
+        /// <summary>Ticks left before this turret may fire — AS3 <c>t_wait</c>.</summary>
+        public int WaitTicks => _waitTicks;
+
+        /// <summary>
+        /// <c>fixed = true</c> (<c>:32</c>) — the turret never falls and never drifts, and the motor
+        /// never overwrites the position <see cref="SyncToHead"/> wrote.
+        /// </summary>
+        public override bool IsFixed => true;
+
+        /// <summary>
+        /// <c>isFly</c> is <b>not</b> authored for the turret — <c>fixed</c> is what keeps it in
+        /// place — but the flyer arm is kept anyway, for one reason that <c>fixed</c> does not cover:
+        /// <see cref="PFE.Entities.Enemies.Archetypes.Alicorn.AlicornTelekinesis"/> skips a
+        /// <c>IsFlyingUnit</c> target, and a telekinetic that latched onto a turret the motor then
+        /// refuses to move would sit holding an action on a body that cannot budge. "Ungrabbable" is
+        /// the same answer <c>fixed</c> gives, so the two flags agree.
+        /// </summary>
+        protected override bool IsFlying => true;
+
+        /// <summary><c>invulner = true</c> for a <c>mega()</c> turret (<c>:46</c>).</summary>
+        public override bool IsInvulnerable => _mega || base.IsInvulnerable;
+
+        /// <summary>
+        /// <c>createTurret</c>'s per-turret half (<c>:204-217</c>): the tier, the flags and the opening
+        /// stagger.
+        /// </summary>
+        /// <param name="head">The body this turret is bound to.</param>
+        /// <param name="bind">Its row from <see cref="ThunderHeadRules.Turrets"/>.</param>
+        /// <param name="waitRoll">One <c>Math.random()</c> for <c>t_wait = round(random*100)</c>.</param>
+        public void Configure(ThunderHeadController head, ThunderHeadRules.TurretBind bind, float waitRoll)
+        {
+            _head = head;
+            _tier = bind.Tier;
+            _weaponId = "ttweap" + bind.Tier;
+            _waitTicks = ThunderHeadRules.TurretWaitTicks(waitRoll);
+
+            // `setLevel` (:90-100) runs before `mega()` would multiply by 10 in AS3's own order —
+            // `createTurret` calls `mega()` after the unit is constructed, and `setLevel` is called by
+            // the location when it places the unit. Applying the difficulty term first and the ×10
+            // second keeps a mega turret at 10 × (4000 × difficulty) instead of 10 × 4000 then × 1.5.
+            ApplyDifficultyHp();
+
+            if (bind.Mega)
+            {
+                Mega();
+            }
+
+            // `currentWeapon = new Weapon(this, "ttweap" + tr)` (:30). Equipped here rather than in
+            // `Initialize` because the tier only exists once the head has read the row.
+            EquipWeapon(_weaponId);
+        }
+
+        /// <summary>
+        /// <c>setLevel</c> (<c>:90-100</c>) — ×1.5 on Hard, ×2 on Very Hard, nothing on Normal.
+        /// </summary>
+        /// <remarks>
+        /// Read from <see cref="GlobalDifficulty"/> rather than threaded in from the head, because the
+        /// oracle reads <c>World.w.game.globalDif</c> directly and the turret's spawn is a runtime event
+        /// that has no placement to carry a level. Same reasoning as
+        /// <c>ThunderHeadController.Initialize</c>.
+        /// </remarks>
+        void ApplyDifficultyHp()
+        {
+            float multiplier = ThunderHeadRules.TurretDifficultyHpMultiplier(GlobalDifficulty.Value);
+            if (Mathf.Approximately(multiplier, 1f)) return;
+
+            UnitStats stats = this.UnitStats;
+            if (stats == null) return;
+
+            stats.MaxHp.Value *= multiplier;
+            stats.CurrentHp.Value = stats.MaxHp.Value;
+        }
+
+        /// <summary><c>mega()</c> — ten times the health and total invulnerability.</summary>
+        void Mega()
+        {
+            _mega = true;
+
+            UnitStats stats = this.UnitStats;
+            if (stats == null) return;
+
+            stats.MaxHp.Value *= 10f;
+            stats.CurrentHp.Value = stats.MaxHp.Value;
+        }
+
+        /// <summary>
+        /// <c>run()</c> (<c>:50-62</c>) — assign the position from the head plus the bind offset.
+        /// </summary>
+        /// <param name="worldPosition">The pre-converted Unity position, computed by the head's brain.</param>
+        /// <param name="as3Position">The same point in AS3 room-local pixels, for the arena gate.</param>
+        public void SyncToHead(Vector3 worldPosition, Vector2 as3Position)
+        {
+            _as3Position = as3Position;
+            SetVelocityPixelsPerFrame(Vector2.zero);
+            transform.position = new Vector3(
+                worldPosition.x, worldPosition.y, transform.position.z);
+        }
+
+        /// <summary>
+        /// <c>control()</c> (<c>:71-102</c>) — the fire gate.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Five gates, and each one is in the oracle.</b> The head must be alive
+        /// (<c>head.sost &gt; 1</c>), the head must be attacking (<c>head.isAtt</c>), the turret must be
+        /// 200 px inside the room, its <c>t_wait</c> stagger must have expired, and its weapon must be
+        /// ready to fire again. The last one is <b>not</b> a gate this class implements: the mount's own
+        /// controller owns the magazine, the <c>rapid</c> cadence and the reload, exactly as
+        /// <c>Weapon.attack()</c> does, and all this class does is feed it
+        /// <c>reloadMult = 1/head.reloadDiv</c> — see <see cref="RangedWeaponController.ReloadMultOverride"/>.
+        /// </para>
+        ///
+        /// <para><b><c>head.attTur = 15</c> is not modelled.</b> The turret writes it on every shot
+        /// (<c>:85</c>) and the head decrements it every tick (<c>:333</c>), and nothing anywhere reads
+        /// it. A field with a writer and no reader is a decoy, not a mechanic.</para>
+        /// </remarks>
+        public void TickTurret(
+            bool headAttacking, UnitController player, float roomWidthPixels, float roomHeightPixels,
+            float dt)
+        {
+            // The mount is advanced here because this turret has no brain of its own, and a mount whose
+            // `Tick` never runs consumes `FireOnce` and produces nothing — the shot would be set and
+            // silently dropped. `EnemyBrain.TickWeapons` does exactly this line for every armed brain.
+            TickWeaponMounts(dt);
+
+            if (_head == null || player == null) return;
+            if (!IsAlive || !_head.IsAlive) return;
+
+            // `if(sost > 1 || this.head.sost > 1) return;` (:67-70). `sost > 1` is the oracle's
+            // "dying or incapacitated" state, and the two halves are the port's `!IsAlive` (above) and
+            // `IsStunned` (here). The stun half only became reachable when `ttur.asset` was given
+            // `isMechanical: 1` — AS3 authors `robot='1'` on the row, which is what makes the turret
+            // the one thing an EMP/spark hit can knock out (`UnitStatusMath.CanReceiveElectricalStun`).
+            // Without this line the flag would grant immunity to nothing and the stun would tick down
+            // while the turret kept firing.
+            //
+            // It sits BEFORE the `t_wait` decrement on purpose: AS3 returns above `--this.t_wait`, so a
+            // stunned turret's opening stagger freezes rather than expiring while it is out.
+            if (IsStunned) return;
+
+            if (!headAttacking) return;
+            if (!ThunderHeadRules.TurretInArena(_as3Position, roomWidthPixels, roomHeightPixels)) return;
+
+            if (_waitTicks > 0)
+            {
+                _waitTicks--;
+                return;
+            }
+
+            EnemyWeaponMount mount = GetWeaponMount(_weaponId);
+            if (mount == null) return;
+
+            // `setCel(World.w.gg); storona = celDX > 0 ? 1 : -1;` (:90-91).
+            Vector3 target = player.transform.position;
+            SetWeaponAimPoint(target);
+            SetFacing(target.x >= transform.position.x ? 1 : -1);
+
+            // `currentWeapon.reloadMult = 1 / this.head.reloadDiv;` (:88) — set every tick, inside the
+            // same gate as the shot, so a reload that starts this tick already carries the head's
+            // current value. `Weapon.as:1939` then computes `t_reload = round(reload * reloadMult)`,
+            // which is why the survivors reload FASTER as the swarm dies (see
+            // ThunderHeadRules.TurretReloadMult for the sign).
+            //
+            // The mount's own controller owns the magazine, the `rapid` cadence and the reload — this
+            // is a multiplier into that machine, not a second timer. A cooldown here as well would
+            // gate every shot twice and made `ttweap1` fire once per 120 ticks instead of a 30-round
+            // belt at `rapid` 3.
+            if (mount.Controller is RangedWeaponController ranged)
+            {
+                ranged.ReloadMultOverride = ThunderHeadRules.TurretReloadMult(_head.ReloadDiv);
+            }
+
+            mount.FireOnce();
+        }
+
+        /// <summary>
+        /// <c>expl()</c> (<c>:104-108</c>) — the head's reload penalty and the debris.
+        /// </summary>
+        /// <remarks>
+        /// <b>The call goes to the head, not to a shared static.</b> <c>reloadDiv</c> is the head's field,
+        /// and a turret that outlived its head (a room teardown ordering) must not resurrect it — the
+        /// <c>?.</c> is the whole guard. This is <c>OnDeath</c> and not <c>OnFinalDeath</c> because the
+        /// turret is an <see cref="EnemyController"/>: a turret has no second life, so the two coincide
+        /// for it and the base class it derives from only declares the first.
+        /// </remarks>
+        protected override void OnDeath()
+        {
+            _head?.OnTurretDied();
+
+            // `expl()` (:102-108): `newPart("metal",4); newPart("expl");` — debris, then the blast. Both
+            // at the turret's own position, which is the head's plus its bind offset.
+            Vector2 worldPixels =
+                (Vector2)transform.position * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel;
+            for (int i = 0; i < ThunderHeadRules.TurretMetalPartsOnDeath; i++)
+            {
+                EmitParticle("metal", worldPixels);
+            }
+
+            EmitParticle("expl", worldPixels);
+
+            base.OnDeath();
+        }
     }
 }

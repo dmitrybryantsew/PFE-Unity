@@ -32,13 +32,19 @@ namespace PFE.Entities.Enemies.Archetypes
         /// Build <paramref name="unitId"/> at <paramref name="worldPosition"/> and hand back its
         /// controller, or <c>null</c> when the room, the definition or the spawner is missing.
         /// </summary>
+        /// <param name="faction">
+        /// The caster's faction, for a spawn that inherits its parent's side — AS3
+        /// <c>_loc1_.fraction = fraction</c> (<c>UnitBossDron.as:171</c>). <c>null</c> leaves the unit on
+        /// its definition's, which is what every nest wants.
+        /// </param>
         /// <remarks>
         /// <b>Null is a legal answer, not an exception.</b> A room with no live visual controller (a
         /// headless fixture, a room mid-teardown) cannot spawn anything; the oracle would have had a
         /// <c>loc</c> because it is the location. The nest reports it once rather than per emit, the same
         /// way <c>ObjectShineEmitter</c> does for a missing particle emitter.
         /// </remarks>
-        public static UnitController Spawn(RoomInstance room, string unitId, Vector3 worldPosition)
+        public static UnitController Spawn(
+            RoomInstance room, string unitId, Vector3 worldPosition, FactionType? faction = null)
         {
             if (room == null || string.IsNullOrEmpty(unitId))
             {
@@ -84,6 +90,8 @@ namespace PFE.Entities.Enemies.Archetypes
                 controllerId = string.Empty,
                 attributes = new List<MapObjectAttributeData>(),
                 facingDirection = 1,
+                // `_loc1_.fraction = fraction` for a boss's child; null keeps the row's own.
+                fraction = faction,
                 // 0 = never buries: a nest's child must be on screen the moment it is made.
                 digger = 0,
             };
