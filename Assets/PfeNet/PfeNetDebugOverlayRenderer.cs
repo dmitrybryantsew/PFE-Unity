@@ -370,8 +370,13 @@ namespace PFE.Net
                     " anim=" + body.AnimStatesApplied +
                     // `frames` is the animation's own proof of life: `anim` counts poses that
                     // took, which a single frozen frame also does. Zero here beside a healthy
-                    // `anim` is a still image, and it names the producer as the owner.
-                    " frames=" + body.AnimFrameChanges +
+                    // `anim` is a still image, and it names the producer as the owner. It is the
+                    // SHAPE-AWARE counter — the drawn rig on a `sim` body, the applied poses on a
+                    // `view` one — because the display-path counter is structurally 0 on the host
+                    // and a host body reading `frames=0` while animating normally was the whole of
+                    // play-test #9's "the peer is a still image". The row names the shape, so the
+                    // number is attributable to one path.
+                    " frames=" + body.AnimationFrameChanges +
                     // `samples` is counted on ENTRY to ApplyState, so unlike the three above it is
                     // meaningful for a simulated body too — those return before their counters are
                     // reachable and therefore always read 0 on the host. `face` is drawn/recorded

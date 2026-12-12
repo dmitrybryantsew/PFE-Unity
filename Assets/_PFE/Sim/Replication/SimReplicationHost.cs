@@ -376,6 +376,28 @@ namespace PFE.Sim.Replication
             }
         }
 
+        /// <summary>
+        /// Broadcast one script presentation call reliably to all joined peers.
+        ///
+        /// <para><b>Reliable, and ordered on the same channel as the land transitions.</b> A cutscene
+        /// line dropped by an unreliable channel is a client that misses the story; a line reordered is
+        /// a client that reads it under the wrong speaker. Presentation is cheap and rare, so there is
+        /// nothing to gain from anything but the reliable path.</para>
+        ///
+        /// <para>No peers is the overwhelmingly common case — single-player — and returns before
+        /// serializing, so a solo session pays nothing for this existing.</para>
+        /// </summary>
+        public void BroadcastScriptPresentation(in SimScriptPresentation presentation)
+        {
+            if (_peers.Count == 0) return;
+            byte[] payload = SimReplicationPayloadSerializer.Serialize(presentation);
+            uint[] ids = JoinedPeerIds();
+            for (int i = 0; i < ids.Length; i++)
+            {
+                Send(_peers[ids[i]], SimReplicationMessageKind.ScriptPresentation, payload);
+            }
+        }
+
         private void BroadcastPeerLeft(uint leftPeerId, byte leftSlot)
         {
             if (_peers.Count == 0) return;

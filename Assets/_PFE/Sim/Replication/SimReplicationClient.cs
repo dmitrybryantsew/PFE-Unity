@@ -30,6 +30,18 @@ namespace PFE.Sim.Replication
         private readonly Queue<SimLandTransition> _pendingLandTransitions = new Queue<SimLandTransition>(2);
         private readonly Queue<SimPeerLeft> _pendingPeersLeft = new Queue<SimPeerLeft>(4);
 
+        /// <summary>
+        /// Script presentation calls waiting to be replayed on this client's own
+        /// <c>IScriptPresentationHost</c>.
+        ///
+        /// <para><b>A queue, and drained in order, because a cutscene is a sequence.</b> <c>beginBeg</c>
+        /// is a control lock, then four dialogue lines, then a blackout and a camera turn; reordering
+        /// any two of them shows the wrong line under the wrong lock. The drain is on the view side
+        /// (<c>PfeReplicationSession</c>), which is the first place a real UI exists.</para>
+        /// </summary>
+        private readonly Queue<SimScriptPresentation> _pendingPresentations =
+            new Queue<SimScriptPresentation>(16);
+
         private SimSnapshotReceiver _receiver = new SimSnapshotReceiver();
 
         private uint _envelopeSequence;
@@ -109,6 +121,7 @@ namespace PFE.Sim.Replication
         public int LandExpansionsReceived { get; private set; }
         public int LandTransitionsReceived { get; private set; }
         public int PeersLeftReceived { get; private set; }
+        public int PresentationsReceived { get; private set; }
         public int HeartbeatsSent { get; private set; }
 
         /// <summary>
@@ -144,6 +157,13 @@ namespace PFE.Sim.Replication
         {
             if (_pendingPeersLeft.Count > 0) { peerLeft = _pendingPeersLeft.Dequeue(); return true; }
             peerLeft = default;
+            return false;
+        }
+
+        public bool TryDequeuePresentation(out SimScriptPresentation presentation)
+        {
+            if (_pendingPresentations.Count > 0) { presentation = _pendingPresentations.Dequeue(); return true; }
+            presentation = default;
             return false;
         }
 
@@ -435,7 +455,8 @@ namespace PFE.Sim.Replication
                 || envelope.Kind == SimReplicationMessageKind.GrantItem
                 || envelope.Kind == SimReplicationMessageKind.LandExpansion
                 || envelope.Kind == SimReplicationMessageKind.LandTransition
-                || envelope.Kind == SimReplicationMessageKind.PeerLeft;
+                || envelope.Kind == SimReplicationMessageKind.PeerLeft
+                || envelope.Kind == SimReplicationMessageKind.ScriptPresentation;
             if (!isHostKind)
             {
                 RejectedEnvelopeCount++;
@@ -492,6 +513,11 @@ namespace PFE.Sim.Replication
                     case SimReplicationMessageKind.PeerLeft:
                         _pendingPeersLeft.Enqueue(SimReplicationPayloadSerializer.ReadPeerLeft(envelope.Payload));
                         PeersLeftReceived++;
+                        break;
+                    case SimReplicationMessageKind.ScriptPresentation:
+                        _pendingPresentations.Enqueue(
+                            SimReplicationPayloadSerializer.ReadScriptPresentation(envelope.Payload));
+                        PresentationsReceived++;
                         break;
                 }
             }

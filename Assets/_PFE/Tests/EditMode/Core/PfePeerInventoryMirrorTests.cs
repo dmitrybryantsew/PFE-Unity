@@ -212,5 +212,135 @@ namespace PFE.Tests.EditMode.Core
             // host only ever needs the total it may spend.
             Assert.AreEqual(42, mirror.GetAmmoCount("10mm"));
         }
+
+        // ── Which gun, and how worn ───────────────────────────────────────────────────────────
+        //
+        // `PfePeerLoadoutBuilder.ToWeapons` has always written the weapon's tier and its durability
+        // into `SimPeerItemStack.Variant`/`Condition`, and this mirror used to keep only the summed
+        // quantity. The host therefore armed every peer with the BASE tier at FULL durability while
+        // the peer carried the tier it had picked up and the wear it had earned — and both numbers
+        // feed the spread: the tier overrides `deviation`/`projectilesPerShot`/`recoilFrames`, and the
+        // wear is `WeaponWearMath.Breaking`, the 0..1 fraction that scales spread by up to 3x.
+
+        private static SimPeerLoadout LoadoutWithWeapon(string weaponId, int variant, float condition)
+        {
+            return new SimPeerLoadout
+            {
+                Revision = 4,
+                Level = 5,
+                MaxHp = 120f,
+                MaxMana = 100f,
+                OrganMaxHp = 120f,
+                Items = new SimPeerItemStack[0],
+                Weapons = new[]
+                {
+                    new SimPeerItemStack
+                    {
+                        Id = weaponId,
+                        Quantity = 12,
+                        Variant = variant,
+                        Condition = condition,
+                    },
+                },
+                Armors = new SimPeerItemStack[0],
+            };
+        }
+
+        [Test]
+        public void Replace_KeepsTheWeaponsTierAndWear()
+        {
+            var mirror = new PfePeerInventoryMirror();
+            mirror.Replace(LoadoutWithWeapon("pistol10mm", variant: 1, condition: 73f));
+
+            Assert.IsTrue(mirror.TryGetWeaponInstance("pistol10mm", out int variant, out float condition),
+                "the announced instance must survive the mirror, or the host arms a different gun");
+            Assert.AreEqual(1, variant, "a tier-1 gun must not be mounted as the base row");
+            Assert.AreEqual(73f, condition, "the wear is the spread multiplier's input");
+        }
+
+        [Test]
+        public void TryGetWeaponInstance_IsFalseForAnIdThePeerNeverAnnounced()
+        {
+            var mirror = new PfePeerInventoryMirror();
+            mirror.Replace(LoadoutWithWeapon("pistol10mm", variant: 0, condition: 90f));
+
+            Assert.IsFalse(mirror.TryGetWeaponInstance("minigun", out int variant, out float condition),
+                "an id the peer does not hold has no instance numbers to report");
+            Assert.AreEqual(0, variant);
+            Assert.AreEqual(0f, condition, "0 is the documented 'nothing announced', not 'broken'");
+        }
+
+        [Test]
+        public void TryGetWeaponInstance_RefusesAnEmptyId()
+        {
+            var mirror = new PfePeerInventoryMirror();
+            mirror.Replace(LoadoutWithWeapon("pistol10mm", variant: 0, condition: 90f));
+
+            Assert.IsFalse(mirror.TryGetWeaponInstance(null, out _, out _));
+            Assert.IsFalse(mirror.TryGetWeaponInstance(string.Empty, out _, out _));
+        }
+
+        [Test]
+        public void Replace_DropsTheInstancesOfWeaponsThePeerNoLongerHolds()
+        {
+            var mirror = new PfePeerInventoryMirror();
+            mirror.Replace(LoadoutWithWeapon("pistol10mm", variant: 1, condition: 40f));
+
+            // The peer swapped guns. A merge would leave the old tier behind and the host would arm a
+            // weapon the peer is not holding — the same "ghost of an item they have since used" the
+            // quantity bag already avoids by replacing.
+            mirror.Replace(LoadoutWithWeapon("rifle", variant: 0, condition: 100f));
+
+            Assert.IsFalse(mirror.TryGetWeaponInstance("pistol10mm", out _, out _),
+                "the previous announcement's weapon must not survive a replace");
+            Assert.IsTrue(mirror.TryGetWeaponInstance("rifle", out int variant, out float condition));
+            Assert.AreEqual(0, variant);
+            Assert.AreEqual(100f, condition);
+        }
+
+        [Test]
+        public void Replace_KeepsTheFirstRowOfADuplicatedWeaponId()
+        {
+            // Two copies of the same gun at different tiers. The quantity bag SUMS them because both
+            // are spendable, but only one is in hand: the client writes its weapons in inventory
+            // order, equipped first, so the first row is the gun being fired. Last-wins would arm the
+            // host with the spare in the bag.
+            var mirror = new PfePeerInventoryMirror();
+            mirror.Replace(new SimPeerLoadout
+            {
+                Revision = 5,
+                Level = 5,
+                MaxHp = 120f,
+                MaxMana = 100f,
+                OrganMaxHp = 120f,
+                Weapons = new[]
+                {
+                    new SimPeerItemStack { Id = "pistol10mm", Quantity = 12, Variant = 1, Condition = 30f },
+                    new SimPeerItemStack { Id = "pistol10mm", Quantity = 12, Variant = 0, Condition = 100f },
+                },
+            });
+
+            Assert.IsTrue(mirror.TryGetWeaponInstance("pistol10mm", out int variant, out float condition));
+            Assert.AreEqual(1, variant, "the equipped (first) row wins");
+            Assert.AreEqual(30f, condition);
+
+            // And the two bags stay separate: a weapon's Quantity is its magazine, which is not reserve
+            // ammo and must not be spendable as rounds. This is the control that the instance bag was
+            // not quietly routed through the ammo bag.
+            Assert.AreEqual(0, mirror.GetAmmoCount("pistol10mm"),
+                "a weapon's Quantity is its magazine, not reserve ammo; reserve stays under the ammo id");
+        }
+
+        [Test]
+        public void AWeaponWithNoAnnouncedWearReadsAsNoWear()
+        {
+            // A zero condition is what a malformed or older row degrades to. The mount must read it as
+            // "nothing announced" and keep the definition's full durability, not as "broken".
+            var mirror = new PfePeerInventoryMirror();
+            mirror.Replace(LoadoutWithWeapon("pistol10mm", variant: 0, condition: 0f));
+
+            Assert.IsTrue(mirror.TryGetWeaponInstance("pistol10mm", out _, out float condition));
+            Assert.AreEqual(0f, condition);
+        }
     }
 }

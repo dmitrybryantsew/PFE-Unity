@@ -202,6 +202,72 @@ namespace PFE.Tests.Editor.Core
                 "Changing the role on the Connect panel must re-derive the default.");
         }
 
+        /// <summary>
+        /// An autostarted network peer must take its role's character, not the free-form body.
+        ///
+        /// <para><b>The gap this closes.</b> <c>-pfe-autostart</c> calls <c>OnStartPressed</c>
+        /// directly, skipping the Connect panel — the only caller of
+        /// <see cref="ApplyRoleDefaultCharacter"/>. So both machines seeded the same free-form
+        /// "Littlepip", and a two-machine log could not tell the host's shots from the client's
+        /// without reading a peer id, which is the whole reason Blackjack carries <c>anti</c> and
+        /// Glory <c>plar</c> (<c>CharacterRosterTests.Blackjack_IsTheHostPreset</c>).</para>
+        /// </summary>
+        [Test]
+        public void Autostart_DefaultsTheCharacterByRole()
+        {
+            string start = SourceLint.MethodBody(
+                SourceLint.ReadStripped(BootstrapperFile), "void Start()");
+
+            // Anchored on CODE, not on "-pfe-autostart": ReadStripped blanks string literals, so a
+            // pin on the quoted flag could never match. Both names below are unique to this branch.
+            AssertContains(start, "ApplyRoleDefaultCharacter(autostartRole)",
+                "An autostarted network peer must take its role's character; without this both " +
+                "machines spawn the same free-form body and identity is never exercised on the wire.");
+
+            // Ordering, not presence: OnStartPressed clones `_settings` into the pending hand-off, so
+            // a default applied afterwards never reaches the spawned body.
+            int apply = start.IndexOf("ApplyRoleDefaultCharacter(autostartRole)", StringComparison.Ordinal);
+            int startPressed = start.IndexOf("OnStartPressed();", StringComparison.Ordinal);
+            Assert.GreaterOrEqual(apply, 0,
+                "The autostart branch no longer applies the role default.");
+            Assert.Less(apply, startPressed,
+                "The role default must be applied BEFORE OnStartPressed clones the settings, or the " +
+                "pending new game still carries the free-form body.");
+
+            // Gated on a real role. `DefaultFor(Off)` falls through to the HOST preset, so an ungated
+            // call would hand a perf run Blackjack's level-17 sheet and silently change what the perf
+            // harness measures.
+            AssertContains(start, "autostartRole != PfeNetLaunchRole.Off",
+                "The role default must be skipped when no net role was named, or a perf autostart " +
+                "silently swaps in a preset body.");
+        }
+
+        /// <summary>
+        /// The two launch flags are duplicated in the menu because <c>PFE.View.asmdef</c> cannot
+        /// reference the net assembly. This pins the copy to the original: if either side is renamed,
+        /// the harness launches as one role and boots as another, and nothing else would notice.
+        /// </summary>
+        [Test]
+        public void AutostartRole_MatchesTheNetAssembliesOwnFlags()
+        {
+            string adapter = ReadAdapterKeepStrings("Core/PfeReplicationCodec.cs");
+            string hostFlag = QuotedAfter(adapter, "HostArg");
+            string clientFlag = QuotedAfter(adapter, "ClientArg");
+
+            string body = SourceLint.MethodBody(
+                ReadBootstrapperKeepStrings(),
+                "static PfeNetLaunchRole AutostartRole(string[] args)");
+
+            AssertContains(body, "\"" + hostFlag + "\"",
+                "The menu's host flag must be the net assembly's own HostArg.");
+            AssertContains(body, "\"" + clientFlag + "\"",
+                "The menu's client flag must be the net assembly's own ClientArg.");
+
+            // Absent control: the predicate can go false, so a green result is not vacuous.
+            Assert.IsFalse(body.Replace("\"" + clientFlag + "\"", "").Contains("\"" + clientFlag + "\""),
+                "Mutation control failed: the flag predicate cannot go false.");
+        }
+
         // ── dungeon difficulty belongs to the host ──────────────────────────────────────────────
 
         [Test]
@@ -371,6 +437,47 @@ namespace PFE.Tests.Editor.Core
         }
 
         // ── helpers ────────────────────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// The adapter source with comments removed but STRING LITERALS KEPT — the inverse of
+        /// <see cref="ReadAdapter"/>, for the one subject that <em>is</em> a literal: the flag names
+        /// <c>PfeReplicationCodec</c> owns and the menu duplicates.
+        /// </summary>
+        private static string ReadAdapterKeepStrings(string file)
+        {
+            string full = Path.Combine(SourceLint.ProjectRoot(), "Assets", "PfeNet", file);
+            Assert.IsTrue(File.Exists(full), "Adapter source missing: " + file);
+            return SourceLint.StripCommentsKeepStrings(File.ReadAllText(full));
+        }
+
+        /// <summary>This assembly's bootstrapper, same treatment — comments gone, literals kept.</summary>
+        private static string ReadBootstrapperKeepStrings()
+        {
+            string full = Path.Combine(
+                SourceLint.ProjectRoot(), "Assets", "_PFE",
+                BootstrapperFile.Replace('/', Path.DirectorySeparatorChar));
+
+            Assert.IsTrue(File.Exists(full), "Lint target missing: " + full);
+            return SourceLint.StripCommentsKeepStrings(File.ReadAllText(full));
+        }
+
+        /// <summary>
+        /// The first string literal after <paramref name="constant"/> — used to read a flag name out
+        /// of the net assembly, which this fixture can see only as text.
+        /// </summary>
+        private static string QuotedAfter(string source, string constant)
+        {
+            int at = source.IndexOf(constant, StringComparison.Ordinal);
+            Assert.GreaterOrEqual(at, 0, "Missing constant: " + constant);
+
+            int open = source.IndexOf('"', at);
+            Assert.GreaterOrEqual(open, 0, "No quoted literal after " + constant);
+
+            int close = source.IndexOf('"', open + 1);
+            Assert.That(close, Is.GreaterThan(open), "Unterminated literal after " + constant);
+
+            return source.Substring(open + 1, close - open - 1);
+        }
 
         private static void AssertContains(string haystack, string needle, string why)
         {

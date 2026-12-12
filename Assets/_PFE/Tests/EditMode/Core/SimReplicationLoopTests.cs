@@ -1216,10 +1216,11 @@ namespace PFE.Tests.EditMode.Core
                 declared++;
             }
 
-            Assert.AreEqual(17, declared,
-                "JoinRequest..PeerLoadout, no gaps. The literal went stale at 16 when PeerLoadout (17) "
-                + "was added, so it had stopped counting the top of the range; a new member must be "
-                + "declared after PeerLoadout so HighestKnownKind moves with it.");
+            Assert.AreEqual(18, declared,
+                "JoinRequest..ScriptPresentation, no gaps. The literal went stale at 16 when PeerLoadout "
+                + "(17) was added and again at 17 when ScriptPresentation (18) was, so it had stopped "
+                + "counting the top of the range; a new member must be declared after "
+                + "ScriptPresentation so HighestKnownKind moves with it.");
 
             var above = (SimReplicationMessageKind)((byte)SimReplicationProtocolRules.HighestKnownKind + 1);
             Assert.IsFalse(SimReplicationProtocolRules.IsKnownKind(above),

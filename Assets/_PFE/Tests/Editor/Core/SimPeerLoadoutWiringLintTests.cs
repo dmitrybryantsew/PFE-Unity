@@ -100,6 +100,28 @@ namespace PFE.Tests.Editor.Core
             Assert.That(source, Does.Not.Contain(needle), why);
         }
 
+        /// <summary>
+        /// The parameter list of the method that <paramref name="marker"/> opens, from the marker up to
+        /// the opening brace.
+        ///
+        /// <para><b>Why this exists.</b> <see cref="SourceLint.MethodBody"/> brace-matches, so it starts
+        /// at the first <c>{</c> after the signature — the parameter list is not in the slice it
+        /// returns. A lint that asserted a parameter through <c>MethodBody</c> could therefore never
+        /// pass, whatever the code said: the assertion was unfalsifiable in the wrong direction, which
+        /// is the same defect as a condition no input can falsify, just wearing a green-looking test.
+        /// </para>
+        /// </summary>
+        private static string SignatureOf(string source, string marker)
+        {
+            int at = source.IndexOf(marker, StringComparison.Ordinal);
+            Assert.IsTrue(at >= 0,
+                "Lint target signature not found: " + marker + ". A rename must update this fixture " +
+                "rather than quietly drop the method from coverage.");
+            int open = source.IndexOf('{', at);
+            Assert.IsTrue(open > at, "No body after " + marker);
+            return source.Substring(at, open - at);
+        }
+
         private static int CountOf(string source, string needle)
         {
             int count = 0;
@@ -365,6 +387,166 @@ namespace PFE.Tests.Editor.Core
             AssertAbsent(init, "npcOwner: true",
                 "A hard-coded true sends a peer that HAS an inventory down the NPC counter branch, so " +
                 "their announced ammo is ignored — and the mount reports itself armed and healthy.");
+        }
+
+        // ── Host: the same gun, not merely the same weapon id ────────────────────────────────
+        //
+        // The announced sheet repeats every half second while a peer fires (the magazine and the wear
+        // are in the payload), and every accepted announcement used to re-arm the mount. Initialize
+        // builds a fresh controller and a fresh WeaponRuntimeState, so RotUp (the recoil the shot
+        // angle is computed from) and CurrentDurability (the wear fraction spread is scaled by) were
+        // reset twice a second mid-burst, while the peer's own gun accumulated both.
+
+        [Test]
+        public void ARepeatedAnnouncementDoesNotRebuildTheGun()
+        {
+            string body = ReadAdapter(BodyFile);
+            string attach = SourceLint.MethodBody(body, "public void AttachWeaponEconomy(");
+
+            AssertContains(attach, "MountedTierChanged()",
+                "Without the tier comparison a re-announcement either rebuilds for nothing (resetting " +
+                "recoil and wear) or misses a genuine weapon-tier change.");
+            AssertContains(attach, "_weaponMount.IsArmed",
+                "The guard must also let a mount that is NOT armed through, or a transient arm failure " +
+                "is never retried by the next announcement.");
+
+            int guard = attach.IndexOf("MountedTierChanged()", StringComparison.Ordinal);
+            int arm = attach.IndexOf("TryArmMount(_mountedWeaponHash)", StringComparison.Ordinal);
+            Assert.GreaterOrEqual(guard, 0, "the change guard moved; this lint must follow it");
+            Assert.GreaterOrEqual(arm, 0, "AttachWeaponEconomy no longer arms the mount at all");
+            Assert.Less(guard, arm,
+                "The guard must be evaluated BEFORE the re-arm. Reading it afterwards is a rebuild with " +
+                "a comment saying it is not one.");
+
+            string tier = SourceLint.MethodBody(body, "private bool MountedTierChanged(");
+            AssertContains(tier, "AnnouncedVariant(",
+                "The comparison must come from the announced instance, not from the hash: the hash " +
+                "names the weapon id, which does not change when the same id is picked up at a new tier.");
+        }
+
+        [Test]
+        public void TheMountedGunCarriesThePeersTierAndWear()
+        {
+            string body = ReadAdapter(BodyFile);
+            string arm = SourceLint.MethodBody(body, "private void TryArmMount(");
+
+            AssertContains(arm, "TryGetWeaponInstance(",
+                "The tier and the wear ride the announcement and used to be dropped: the host mounted " +
+                "the base row at full durability.");
+            AssertContains(arm, "WeaponVariantStats.Effective(def, variant)",
+                "The tier's own <char> node overrides deviation, projectilesPerShot, rapid, recoilFrames " +
+                "and maxDurability — mounting the base row fires a different gun.");
+            AssertContains(arm, "state.CurrentDurability = Mathf.Clamp(",
+                "A worn gun must arrive worn: Breaking() scales spread by up to 3x and also gates the " +
+                "jam chance and the damage multiplier.");
+            AssertContains(arm, "effective.maxDurability",
+                "The wear must be clamped into the TIER's ceiling — a tier-1 gun has its own maxDurability.");
+
+            // The initial state must be built from the effective definition, not the base one.
+            AssertContains(arm, "armable ? effective : null",
+                "The mount must be initialised with the tier-resolved definition.");
+        }
+
+        // ── Host: the round's own ballistics reach the peer's gun ───────────────────────────
+
+        [Test]
+        public void TheMountIsGivenAnAmmoResolver()
+        {
+            string body = ReadAdapter(BodyFile);
+            string arm = SourceLint.MethodBody(body, "private void TryArmMount(");
+            AssertContains(arm, "_ammoResolver)",
+                "The mount must receive the resolver; a null one silently drops the round's precision, " +
+                "damage, pierce and extraDurabilityCost terms.");
+
+            string mount = ReadPfe(MountPath);
+            // The parameter lives in the SIGNATURE, which MethodBody does not return (it starts at the
+            // opening brace), so this half reads the signature slice directly.
+            string initSig = SignatureOf(mount, "public void Initialize(");
+            AssertContains(initSig, "IAmmoResolver ammoResolver = null",
+                "The mount needs the parameter; without it the body has nothing to pass.");
+
+            string init = SourceLint.MethodBody(mount, "public void Initialize(");
+            AssertContains(init, "ammoResolver: ammoResolver",
+                "A hard-coded null in the factory call is the defect this guards: it compiles, arms and " +
+                "quietly fires every round with the weapon's own numbers.");
+            AssertAbsent(init, "ammoResolver: null",
+                "A literal null here reverts the peer's gun to the NPC training path.");
+
+            // The producer: the session has the container, the body context is the only way in.
+            string session = ReadAdapter(SessionFile);
+            string build = SourceLint.MethodBody(session, "private void BuildBody(");
+            AssertContains(build, "new PFE.Systems.Weapons.ContentRegistryAmmoResolver(registry)",
+                "The resolver must be built from the container's ContentRegistry — the same table the " +
+                "player's own loadout resolves rounds through, so a modded round behaves identically.");
+            AssertContains(build, "context.AmmoResolver = _ammoResolver;",
+                "Resolving it and never handing it to the context is the same as not resolving it.");
+        }
+
+        [Test]
+        public void ReArmingReleasesWhatTheLastArmBuilt()
+        {
+            string mount = ReadPfe(MountPath);
+            string init = SourceLint.MethodBody(mount, "public void Initialize(");
+
+            int dispose = init.IndexOf("DisposeWeapon();", StringComparison.Ordinal);
+            int build = init.IndexOf("_controller = factoryBuilder.Create(", StringComparison.Ordinal);
+            Assert.GreaterOrEqual(dispose, 0,
+                "Initialize must tear the previous weapon down first; it is called again on a swap.");
+            Assert.GreaterOrEqual(build, 0, "the controller build moved; this lint must follow it");
+            Assert.Less(dispose, build,
+                "Disposing after the build would destroy the controller that was just created.");
+
+            string teardown = SourceLint.MethodBody(mount, "private void DisposeWeapon(");
+            AssertContains(teardown, "_controller?.Dispose();",
+                "A controller owns timers and a state; leaving it alive leaks both.");
+            AssertContains(teardown, "Destroy(_presenter.gameObject)",
+                "The old code leaked a new 'vis' child per arm — the peer's gun was drawn twice, " +
+                "offset by a frame of easing.");
+            AssertContains(teardown, "Destroy(_meleeVolume.gameObject)",
+                "The melee volume is built the same way and leaks the same way.");
+        }
+
+        // ── Host: an injured peer's trauma reaches its body ──────────────────────────────────
+
+        /// <summary>
+        /// <c>trauma_head</c>'s <c>mazilAdd</c> is <c>+5</c> at stage 2 and <c>+15</c> at stage 3, and it
+        /// is applied by <c>ApplyTraumaModifiers</c>, which reads <c>headSt</c>. Nothing derived the
+        /// stages on the save-load path, so a head-injured peer's body came back with a tighter cone
+        /// than the character whose sheet it was simulating — a spread divergence that appeared only
+        /// after an injury, which is exactly the shape of report that never reproduces in a test.
+        /// </summary>
+        [Test]
+        public void TheSaveLoadPathReDerivesTheOrganStages()
+        {
+            string stats = ReadPfe("Systems/RPG/CharacterStats.cs");
+            string apply = SourceLint.MethodBody(stats, "public void ApplyRpgSaveData(");
+
+            AssertContains(apply, "SeedSkillIds();",
+                "FromCharacterStats saves only NON-ZERO skills, so a cleared dictionary drops every " +
+                "authored skill at level 0 — and a level-0 skill still contributes its v0 base value.");
+
+            int organ = apply.IndexOf("headHp = data.headHp;", StringComparison.Ordinal);
+            int stage = apply.IndexOf("headSt = PFE.Sim.RPG.OrganStageRules.StageFor(headHp, inMaxHP);",
+                StringComparison.Ordinal);
+            int recalc = apply.LastIndexOf("RecalculateStats();", StringComparison.Ordinal);
+
+            Assert.GreaterOrEqual(organ, 0, "the organ values must still be restored from the save");
+            Assert.GreaterOrEqual(stage, 0,
+                "Without re-deriving headSt the trauma perk is never applied and the peer's spread " +
+                "diverges — the whole point of this guard.");
+            Assert.GreaterOrEqual(recalc, 0, "the recalc that applies trauma moved; follow it");
+
+            Assert.Less(organ, stage,
+                "The stage must be derived from the RESTORED organ health, not from the component's " +
+                "born-with values.");
+            Assert.Less(stage, recalc,
+                "The recalculation must come after the stages: ApplyTraumaModifiers reads them, so the " +
+                "other order applies last load's trauma to this load's health.");
+
+            Assert.AreEqual(2, CountOf(apply, "RecalculateStats();"),
+                "Two passes are load-bearing: the first derives inMaxHP for the saved level (organ " +
+                "fractions are preserved against it), the second applies the trauma now that the " +
+                "stages exist. One pass means one of the two is missing.");
         }
 
         // ── Host: the peer's perks reach the roll ───────────────────────────────────────────

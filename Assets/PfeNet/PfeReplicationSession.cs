@@ -182,6 +182,17 @@ namespace PFE.Net
         private PfeLootAndLandReplicationHandler Loot =>
             _loot ?? (_loot = new PfeLootAndLandReplicationHandler(this));
 
+        /// <summary>
+        /// Build the host's land on this client — the same path a host-driven land transition takes.
+        ///
+        /// <para><b>Used by the contract's start-land repair.</b> A client picks its own start land
+        /// before the host has ever been heard from, so a <c>SkipTraining</c> difference means the two
+        /// machines built different rooms and every snapshot is refused as a world mismatch. The
+        /// contract carries the host's land, and this is the one call that can move the client onto
+        /// it.</para>
+        /// </summary>
+        internal void ApplyHostLandTransition(in SimLandTransition tx) => Loot.ApplyHostLandTransition(in tx);
+
         internal int _lootTakeRefused;
         internal int _lootDropsSpawned;
         internal int _lootGrantsApplied;
@@ -259,6 +270,19 @@ namespace PFE.Net
         private GameLifetimeScope _scope;
         internal int _staleScopeFrames;
 
+        /// <summary>
+        /// The ammo-id → ballistics lookup handed to every peer body's weapon mount, built once from
+        /// the container's <c>ContentRegistry</c>.
+        ///
+        /// <para><b>Why the body cannot build its own.</b> <c>PlayerWeaponLoadout.Construct</c> gets
+        /// this by injection because it is a scene component; a peer body is assembled from code, so
+        /// the only place that has both the container and the body context is here. Without it the
+        /// mount was handed a literal <c>null</c> and every round the host fired for a peer skipped its
+        /// ammo row — precision, damage, armour-piercing AND the round's <c>extraDurabilityCost</c>,
+        /// which is the wear term the spread multiplier is computed from.</para>
+        /// </summary>
+        private PFE.Systems.Weapons.IAmmoResolver _ammoResolver;
+
         // ── The debug panel ─────────────────────────────────────────────────────────────
         // The panel is NOT a floating box any more. Its rows are published to
         // PFE.Core.Scripting.NetReplicationDebugPanel at 4 Hz, and the character debug overlay
@@ -322,6 +346,15 @@ namespace PFE.Net
         internal bool _started;
         internal bool _transportStarted;
         private bool _joinSent;
+
+        /// <summary>
+        /// Whether <see cref="InstallScriptPresentationSink"/> has bound the host's presentation relay.
+        /// Retried from the host tick until the DI container has built <c>ScriptSystem</c>.
+        /// </summary>
+        private bool _scriptSinkInstalled;
+
+        /// <summary>One-shot guard for the "the presentation host is not a relay" warning.</summary>
+        private bool _scriptSinkWarned;
         // True only while no config owns the process yet and the menu may still supply one.
         private bool _awaitMenu;
         internal string _launchSource = "waiting for menu";
@@ -706,9 +739,21 @@ namespace PFE.Net
                 // unchanged idle NPCs every 6 snapshots (well below PfeUnitMirror's 30-snapshot window).
                 _host.UnitHeartbeatInterval = 6;
 
+                // Scripts run only on the host now (campaign authority), which also took the cutscene's
+                // dialogue, control lock and blackout away from the client. The relay puts them back on
+                // the wire. Installed here and retried from the tick: the DI container may not have
+                // constructed ScriptSystem yet at session start.
+                InstallScriptPresentationSink();
+
                 MapBridge.IsClientMultiplayer = null;
                 MapBridge.OnHostLandExpanded = HandleHostLandExpanded;
                 MapBridge.OnHostLandTransitionStarted = HandleHostLandTransitionStarted;
+
+                // The co-op death model asks these two questions at the moment a player reaches zero,
+                // so they are live reads rather than stamps: peers join and drop mid-run, and a body
+                // that went down five seconds ago may already be back on its feet.
+                MapBridge.CoopPartyTotal = () => 1 + (_host != null ? _host.JoinedPeerCount : 0);
+                MapBridge.CoopOtherPlayersDownedOrDead = CountOtherPlayersOut;
 
                 // requireAuthentication MUST be false: there is no authenticator in this bootstrap.
                 // FishNet's default true drops every client-to-server broadcast and kicks the sender.
@@ -737,6 +782,11 @@ namespace PFE.Net
                 WorldItemPickup.OnReplicatedPickupRequested = HandleClientReplicatedPickupRequested;
                 PlayerInventory.ReplicatedDropHandler = HandleClientReplicatedDropRequested;
                 MapBridge.IsClientMultiplayer = () => _client != null;
+
+                // A client never originates a death, so these stay null: the reader falls back to
+                // "one player", which keeps the single-player death paths in force on this process.
+                MapBridge.CoopPartyTotal = null;
+                MapBridge.CoopOtherPlayersDownedOrDead = null;
 
                 _manager.ClientManager.RegisterBroadcast<PfeReplicationBroadcast>(OnClientBroadcast);
                 _manager.ClientManager.RegisterBroadcast<PfeWorldContractBroadcast>(OnClientWorldContract);
@@ -797,6 +847,10 @@ namespace PFE.Net
 
             if (_config.IsHost)
             {
+                // Cheap no-op once installed: the container may finish constructing ScriptSystem after
+                // the session starts, so the install is retried until the relay is reachable.
+                if (!_scriptSinkInstalled) InstallScriptPresentationSink();
+
                 // A peer can be admitted before the host's world build has produced a room. The bind
                 // callback tries once; retry here until every joined slot has a body.
                 BuildPendingBodies();
@@ -1004,6 +1058,19 @@ namespace PFE.Net
                 PfeDebugSettings debug;
                 if (_scope.Container.TryResolve(out debug)) context.Debug = debug;
                 context.Resolver = _scope.Container;
+
+                // The round's own ballistics. Resolved from the same registry the player's loadout
+                // builds its resolver from (`ContentRegistryAmmoResolver`), and cached on the session
+                // so a body built per slot does not allocate one each: the resolver holds a registry
+                // reference and one "empty table" warning latch, both of which are per-registry facts.
+                if (_ammoResolver == null)
+                {
+                    PFE.Data.ContentRegistry registry;
+                    if (_scope.Container.TryResolve(out registry) && registry != null)
+                        _ammoResolver = new PFE.Systems.Weapons.ContentRegistryAmmoResolver(registry);
+                }
+
+                context.AmmoResolver = _ammoResolver;
             }
 
             string error;
@@ -1284,6 +1351,31 @@ namespace PFE.Net
             return _bodyBySlot.TryGetValue(slot, out body) ? body : null;
         }
 
+        /// <summary>
+        /// How many <b>other</b> players are out of the fight — downed or dead — for the "everyone is
+        /// down at once" arm of the co-op death model.
+        ///
+        /// <para><b>Reads the live sim record, not a bookkeeping counter.</b> A peer's downed state is
+        /// host truth written into its <c>SimUnitState.IsDown</c> and mirrored to every client; a second
+        /// copy kept here would be the thing that goes stale. A body with no unit yet (joined, body not
+        /// built) counts as <i>not</i> out, because treating an unfinished join as a corpse would end a
+        /// run the moment a friend connected.</para>
+        /// </summary>
+        private int CountOtherPlayersOut()
+        {
+            int outCount = 0;
+            foreach (PfeRemoteBody body in _bodyBySlot.Values)
+            {
+                if (body == null || !body.HasUnit) continue;
+                PFE.Entities.Units.UnitController unit = body.Unit;
+                if (unit == null) continue;
+
+                PFE.Sim.State.SimUnitState state = unit.UnitState;
+                if (state.IsDown || state.IsDead || !unit.IsAlive) outCount++;
+            }
+            return outCount;
+        }
+
         private static PFE.Systems.Map.Generation.ProbRoomSessions ProbSessions()
         {
             RoomTransitionManager manager = RoomTransitionManager.Instance;
@@ -1516,13 +1608,31 @@ namespace PFE.Net
         /// these transform writes happen on the display's clock — that separation is the whole
         /// point of F-12's interpolation buffer. Simulated host bodies are skipped: they are
         /// authority and their motor owns the transform every sim tick.
+        ///
+        /// <para>A simulated body is not skipped entirely — it is sampled. Its rig animates under its
+        /// own driver, on a path no snapshot counter can see, so this loop is the one place per frame
+        /// that can report whether that picture is moving. See
+        /// <see cref="PfeRemoteBody.SampleDrawnAnimation"/>.</para>
         /// </summary>
         private void TickDisplayBodyVisuals()
         {
             for (int i = 0; i < _bodies.Count; i++)
             {
                 PfeRemoteBody body = _bodies[i];
-                if (body != null && !body.IsSimulated) body.TickVisual(Time.deltaTime);
+                if (body == null) continue;
+
+                if (body.IsSimulated)
+                {
+                    // Authority bodies ease nothing, but their rig still has to be OBSERVED: the
+                    // host's peer animation is driven by its own CharacterAnimationDriver, and the
+                    // `frames=` readback was only ever written on the display path, so it read 0 on
+                    // the host for a body that was animating normally. One sample per render frame
+                    // here is what makes the same token mean the same thing on both machines.
+                    body.SampleDrawnAnimation();
+                    continue;
+                }
+
+                body.TickVisual(Time.deltaTime);
             }
 
             // The mirrored NPCs ease on the same clock, for the same reason: their records arrive at
@@ -1684,7 +1794,9 @@ namespace PFE.Net
         /// <summary>The loot and land handlers live in
         /// <see cref="PfeLootAndLandReplicationHandler"/>. These delegations stay because four of
         /// them are wired as method groups from <c>EnsureInitialized</c>, two implement
-        /// <see cref="ISimLootSink"/>, and two are called from the reliable-event pump below.</summary>
+        /// <see cref="ISimLootSink"/>, and two are called from the reliable-event pump below —
+        /// <c>ApplyGrantedItem</c> here, and <c>ApplyHostLandTransition</c>, which is defined at the
+        /// top of the class because the contract's start-land repair calls it as session API.</summary>
         public void OnTakeDrop(uint peerId, byte slot, in SimTakeDropRequest request) =>
             Loot.OnTakeDrop(peerId, slot, request);
 
@@ -1700,7 +1812,8 @@ namespace PFE.Net
 
         private void ApplyGrantedItem(in SimGrantItem grant) => Loot.ApplyGrantedItem(grant);
 
-        private void ApplyHostLandTransition(in SimLandTransition tx) => Loot.ApplyHostLandTransition(tx);
+        // ApplyHostLandTransition is not declared here: it sits near the top of the class (the
+        // contract's start-land repair entry point) and the pump below calls that one method.
 
         private void HandleHostLandExpanded(string landId, Vector2Int triggerPos, Vector2Int minBounds, Vector2Int maxBounds) =>
             Loot.HandleHostLandExpanded(landId, triggerPos, minBounds, maxBounds);
@@ -1777,6 +1890,85 @@ namespace PFE.Net
                 {
                     RemoveBody(peerLeft.LeftSlot);
                 }
+            }
+
+            // Replayed in arrival order: a cutscene is a sequence (lock, then lines, then blackout), and
+            // the queue preserves the host's order across envelope boundaries.
+            SimScriptPresentation presentation;
+            while (_client.TryDequeuePresentation(out presentation))
+            {
+                ApplyScriptPresentation(in presentation);
+            }
+        }
+
+        /// <summary>
+        /// Installs the sink that turns the host's script presentation into
+        /// <see cref="SimReplicationMessageKind.ScriptPresentation"/> envelopes.
+        ///
+        /// <para>Idempotent, and safe to call before the container has built <c>ScriptSystem</c>: it
+        /// simply reports "not installed" and the host tick retries.</para>
+        /// </summary>
+        private void InstallScriptPresentationSink()
+        {
+            PFE.Systems.Map.Scripting.ScriptSystem system =
+                PFE.Systems.Map.Scripting.ScriptSystem.Current;
+            if (system == null) return;
+
+            var relay = system.Presentation as PFE.Systems.Map.Scripting.ScriptPresentationRelay;
+            if (relay == null)
+            {
+                // The presentation host was registered without the relay. Not fatal — the host's own
+                // cutscene still plays — but no peer will see it, which is exactly the bug the relay
+                // exists to prevent, so say so once.
+                if (!_scriptSinkWarned)
+                {
+                    _scriptSinkWarned = true;
+                    Debug.LogWarning(
+                        "[PfeReplicationSession] the script presentation host is not a " +
+                        "ScriptPresentationRelay, so cutscene dialogue, the control lock and blackouts " +
+                        "will not reach connected peers. Check CampaignAndScriptingInstaller.");
+                }
+                return;
+            }
+
+            relay.Sink = new HostScriptPresentationSink(this);
+            _scriptSinkInstalled = true;
+        }
+
+        /// <summary>
+        /// Shows one replayed host presentation on this client.
+        ///
+        /// <para><b>Targets the relay's inner host, not the relay.</b> The relay's own publish is gated on
+        /// campaign authority, so a replay would not echo even through it — but routing around the gate
+        /// entirely means there is only one thing to keep true instead of two.</para>
+        /// </summary>
+        private void ApplyScriptPresentation(in SimScriptPresentation presentation)
+        {
+            PFE.Systems.Map.Scripting.ScriptSystem system =
+                PFE.Systems.Map.Scripting.ScriptSystem.Current;
+            if (system == null) return;
+
+            var relay = system.Presentation as PFE.Systems.Map.Scripting.ScriptPresentationRelay;
+            PFE.Systems.Map.Scripting.IScriptPresentationHost host =
+                relay != null ? relay.Inner : system.Presentation;
+
+            PFE.Systems.Map.Scripting.ScriptPresentationReplay.Apply(host, in presentation);
+        }
+
+        /// <summary>The host's end of <see cref="PFE.Systems.Map.Scripting.IScriptPresentationSink"/>.</summary>
+        private sealed class HostScriptPresentationSink
+            : PFE.Systems.Map.Scripting.IScriptPresentationSink
+        {
+            private readonly PfeReplicationSession _session;
+
+            public HostScriptPresentationSink(PfeReplicationSession session)
+            {
+                _session = session;
+            }
+
+            public void Publish(in SimScriptPresentation presentation)
+            {
+                _session._host?.BroadcastScriptPresentation(in presentation);
             }
         }
 
@@ -2426,6 +2618,8 @@ namespace PFE.Net
             WorldItemPickup.OnReplicatedPickupRequested = null;
             PlayerInventory.ReplicatedDropHandler = null;
             MapBridge.IsClientMultiplayer = null;
+            MapBridge.CoopPartyTotal = null;
+            MapBridge.CoopOtherPlayersDownedOrDead = null;
             MapBridge.OnHostLandExpanded = null;
             MapBridge.OnHostLandTransitionStarted = null;
             if (_visualController != null)

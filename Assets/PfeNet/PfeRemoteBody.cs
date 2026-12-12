@@ -71,6 +71,18 @@ namespace PFE.Net
         public PFE.Systems.Audio.ISoundService Sound;
         public PFE.Core.Rng.IRngService Rng;
         public PfeDebugSettings Debug;
+
+        /// <summary>
+        /// The ammo-id → ballistics-row lookup the mount's shots need. The player's loadout builds one
+        /// from the container's <c>ContentRegistry</c>; a peer body has no loadout, and the mount used
+        /// to be handed a literal <c>null</c> here — so every round the host fired for a peer resolved
+        /// no ammo row, which skips the round's precision/damage/pierce terms AND its
+        /// <c>extraDurabilityCost</c>. The second one is a spread divergence over time: the peer's own
+        /// gun wears one point per shot faster than the host's copy of it. Null is still legal (a test
+        /// container), and then a shot simply carries the weapon's own numbers, which is AS3's own
+        /// "неправильный патрон" branch.
+        /// </summary>
+        public PFE.Systems.Weapons.IAmmoResolver AmmoResolver;
     }
 
     /// <summary>
@@ -141,6 +153,23 @@ namespace PFE.Net
         private IWeaponStatSource _statSource;
         private IManaSource _manaSource;
 
+        /// <summary>
+        /// The per-instance numbers of the peer's carried weapon — its tier and its wear. The same
+        /// mirror that answers ammo answers these (<see cref="IWeaponInstanceSource"/>), so a body
+        /// either has both facts or neither.
+        /// </summary>
+        private IWeaponInstanceSource _instanceSource;
+
+        /// <summary>The tier <see cref="_mountedWeaponHash"/> was armed at, and the wear applied to
+        /// it. Kept so a re-announcement can tell "the same gun" from "a different tier of the same
+        /// gun" without rebuilding the controller for the first case.</summary>
+        private int _mountedVariant;
+        private float _mountedCondition;
+
+        /// <summary>The ammo lookup handed to the mount — see
+        /// <see cref="PfeRemoteBodyContext.AmmoResolver"/>.</summary>
+        private PFE.Systems.Weapons.IAmmoResolver _ammoResolver;
+
         // Display-only interpolation buffer (F-12 Wave 2A): the newest usable snapshot is the
         // target, the position the viewer last saw is the origin, and TickVisual eases between
         // them every render frame. Simulated host bodies never touch these — their motor owns
@@ -158,7 +187,8 @@ namespace PFE.Net
             VContainer.IObjectResolver resolver,
             PFE.Systems.Audio.ISoundService sound,
             PFE.Core.Rng.IRngService rng,
-            PfeDebugSettings debug)
+            PfeDebugSettings debug,
+            PFE.Systems.Weapons.IAmmoResolver ammoResolver = null)
         {
             Slot = slot;
             _id = id;
@@ -176,6 +206,7 @@ namespace PFE.Net
             _sound = sound;
             _rng = rng;
             _debug = debug;
+            _ammoResolver = ammoResolver;
         }
 
         public byte Slot { get; }
@@ -245,25 +276,79 @@ namespace PFE.Net
 
         /// <summary>
         /// Give the weapon mount the peer's economy: their inventory (ammo), their stat multipliers
-        /// (damage/reload/recoil perks) and their mana. Re-arms immediately so the change is not
-        /// deferred until the peer happens to fire again.
+        /// (damage/reload/recoil perks), their mana, and — through the same mirror — the tier and wear
+        /// of the gun in their hands. Re-arms when any of that is NEW; a repeat of the same objects
+        /// with the same numbers changes nothing.
         /// </summary>
-        public void AttachWeaponEconomy(IAmmoSource ammo, IWeaponStatSource stats, IManaSource mana)
+        /// <remarks>
+        /// <para><b>Why "only when it changed" is the fix, not an optimisation.</b> The client
+        /// re-announces its sheet every half second whenever the encoded bytes differ, and firing
+        /// changes them every shot: the magazine and the wear are both in the payload. Each accepted
+        /// announcement lands here, and this method used to re-arm unconditionally —
+        /// <c>EnemyWeaponMount.Initialize</c> builds a fresh controller and a fresh
+        /// <c>WeaponRuntimeState</c>, which resets <c>RotUp</c> (the recoil climb the shot angle is
+        /// computed from), <c>CurrentDurability</c> (the wear fraction that scales spread by up to 3x),
+        /// <c>TAttack</c>/<c>TAuto</c>/<c>TReload</c>/<c>TPrep</c> and the magazine. So during sustained
+        /// fire the host's copy of the peer's gun was rebuilt twice a second while the peer's own gun
+        /// accumulated recoil and wear — the two spread cones diverged by construction, and the
+        /// divergence grew the longer the burst lasted.</para>
+        ///
+        /// <para><b>The guard is on identity plus the two announced numbers.</b> The mirror and the
+        /// sheet are the same instances for the life of a slot (the applier reuses them), so a
+        /// reference compare answers "did the peer's economy change" — except for the tier and the
+        /// wear, which are values inside the mirror and are what the mount actually consumes. A tier
+        /// change must rebuild (the definition's deviation/pellets/recoil come from the tier's own
+        /// <c>&lt;char&gt;</c> node); a wear change must NOT, because that is just the same gun
+        /// getting older and the state already tracks it.</para>
+        /// </remarks>
+        public void AttachWeaponEconomy(IAmmoSource ammo, IWeaponStatSource stats, IManaSource mana,
+            IWeaponInstanceSource instances = null)
         {
+            bool sourcesChanged = !ReferenceEquals(_ammoSource, ammo)
+                || !ReferenceEquals(_statSource, stats)
+                || !ReferenceEquals(_manaSource, mana)
+                || !ReferenceEquals(_instanceSource, instances);
+
             _ammoSource = ammo;
             _statSource = stats;
             _manaSource = mana;
+            _instanceSource = instances;
 
             if (!_simulated || _weaponMount == null) return;
 
             // Re-arm through the same path a weapon change takes, so there is exactly one place that
             // builds a controller. The retry latch is cleared because this is a NEW reason to arm, not
             // a repeat of the last failed attempt.
-            if (_mountedWeaponHash != 0UL)
-            {
-                _mountArmRetried = false;
-                TryArmMount(_mountedWeaponHash);
-            }
+            if (_mountedWeaponHash == 0UL) return;
+
+            // A repeat announcement that names the same gun at the same tier is not a reason to
+            // rebuild: see the remarks above.
+            if (!sourcesChanged && _weaponMount.IsArmed && !MountedTierChanged()) return;
+
+            _mountArmRetried = false;
+            TryArmMount(_mountedWeaponHash);
+        }
+
+        /// <summary>
+        /// Whether the announced tier for the mounted weapon differs from the one it was armed at. The
+        /// wear is deliberately not part of this: a worn gun is the same gun, and rebuilding it for
+        /// every point of durability would reset the recoil the wear is meant to be judged against.
+        /// </summary>
+        private bool MountedTierChanged()
+        {
+            WeaponDefinition mounted = PfeRemoteWeaponCatalog.Resolve(_mountedWeaponHash);
+            if (mounted == null) return false;
+            return AnnouncedVariant(mounted.weaponId) != _mountedVariant;
+        }
+
+        /// <summary>The tier the peer announced for <paramref name="weaponId"/>, or 0 when this body
+        /// has no instance source or the mirror has never heard of the id.</summary>
+        private int AnnouncedVariant(string weaponId)
+        {
+            return _instanceSource != null
+                && _instanceSource.TryGetWeaponInstance(weaponId, out int variant, out _)
+                    ? variant
+                    : 0;
         }
 
         /// <summary>
@@ -276,6 +361,11 @@ namespace PFE.Net
         /// or not anything arrived — three zeros that read as three faults and diagnose none. This
         /// counter separates "no channel" from "channel but nothing applied", which is the difference
         /// between a transport gap and a wiring gap.</para>
+        ///
+        /// <para><see cref="DrawnFrameChanges"/> closes the third of those three: a host body's
+        /// animation is now measured on the path it actually takes, so <c>frames=</c> is meaningful
+        /// for both shapes. <c>state=</c> and <c>anim=</c> stay at 0 on the host by construction, and
+        /// that is correct rather than diagnostic — nothing is applied from a snapshot there.</para>
         /// </summary>
         public int StateSamples { get; private set; }
 
@@ -433,8 +523,41 @@ namespace PFE.Net
 
         /// <summary>How many applied poses carried a frame this body had not shown yet. This is the
         /// number that separates "the pose took" from "the avatar moves": a still image applies one
-        /// state forever and scores 0 here while <see cref="AnimStatesApplied"/> looks healthy.</summary>
+        /// state forever and scores 0 here while <see cref="AnimStatesApplied"/> looks healthy.
+        /// <b>View bodies only</b> — it is written inside <see cref="ApplyState"/>, which a simulated
+        /// body returns from before reaching it. Use <see cref="AnimationFrameChanges"/> for the
+        /// shape-aware answer.</summary>
         public int AnimFrameChanges { get; private set; }
+
+        /// <summary>How many frames the rig this machine DRAWS has advanced, sampled off the
+        /// assembler's own <c>CurrentFrame</c> once per render frame.
+        ///
+        /// <para><b>Why a simulated body needs its own counter.</b> The host's peer body is driven by
+        /// its own <c>CharacterAnimationDriver</c> — the same FSM the local rig runs — and never by
+        /// <see cref="ApplyState"/>, which it returns from immediately. Every counter below that
+        /// return therefore reads 0 on the host, and `frames=0` there was being read as "the peer
+        /// slides as a still image over 473 px" when it only ever meant "this counter is not on the
+        /// path a host body takes". A zero from an absent source is not a measurement — the same
+        /// trap <see cref="StateSamples"/> exists to close, one layer up.</para>
+        ///
+        /// <para>Sampled, not inferred: the frame the assembler reports is the frame its quads were
+        /// last built from, so this moves exactly when the picture does.</para>
+        /// </summary>
+        public int DrawnFrameChanges { get; private set; }
+
+        /// <summary>The frame-advance count that applies to THIS body shape: the drawn-rig sample for
+        /// a simulated body, the applied-pose delta for a view body.
+        ///
+        /// <para>They are two different measurements of one question — "is the peer's avatar moving" —
+        /// and each is the only one its shape can produce, so publishing either alone would report
+        /// the other's zero as a fault. The overlay row names the shape beside the number
+        /// (`slot N sim` / `slot N view`), which is what makes the value attributable.</para></summary>
+        public int AnimationFrameChanges => _simulated ? DrawnFrameChanges : AnimFrameChanges;
+
+        /// <summary>The rig frame last counted by <see cref="SampleDrawnAnimation"/>. -1 until the
+        /// first sample, because the first read is a baseline and not a change — counting it would
+        /// make every body report one advance it never drew.</summary>
+        private int _lastDrawnFrame = -1;
 
         /// <summary>The slice-4 fire readbacks, straight off the host-side mount: armed at all, the
         /// trigger as last admitted, and how many shot batches the mount has produced. "The peer
@@ -519,6 +642,26 @@ namespace PFE.Net
                     motor = go.AddComponent<TilePhysicsController>();
                     motor.SetRoom(ctx.Room);
                     if (ctx.Clock != null && ctx.Loop != null) motor.AttachSimulation(ctx.Clock, ctx.Loop);
+
+                    // ── The body box ───────────────────────────────────────────────────────────────
+                    //
+                    // Not optional, and not only for physics. `UnitController` answers every question
+                    // about WHERE its body is from its own `Collider2D`: the ground probe, the tile
+                    // query, the prop overhang, the F6 overlay — and `RoomLocalBoundsPixels`, which
+                    // `TriggerTrapModule.ScanRoom` calls for EVERY unit in `UnitViewRegistry.Live`.
+                    // This body joins that registry (see the attach below), so a room containing a
+                    // plate, a tripwire or a laser plus the peer standing in it threw
+                    // `MissingComponentException` out of `SimLoop.StepOnce` and aborted the entire
+                    // tick — the host's world froze, not just the peer's avatar. A bare GameObject
+                    // gets no collider from `[RequireComponent(typeof(Rigidbody2D))]`; only the
+                    // Rigidbody2D comes for free, which is why the null body threw loudly in
+                    // `Move` while the null collider degraded quietly everywhere else.
+                    //
+                    // Bare and unsized on purpose: `Initialize` below runs `ApplyDefinitionToBody`,
+                    // which writes `size = (Width, Height)` and `offset.y = Height * 0.5` — AS3's
+                    // `Y1 = Y - scY; Y2 = Y` box — exactly as it does for the local player built by
+                    // `PlayerRigBuilder`. Sizing it here as well would give one box two writers.
+                    go.AddComponent<BoxCollider2D>();
 
                     unit = go.AddComponent<UnitController>();
                     unit.Initialize(ctx.Definition, new UnitStats());
@@ -613,7 +756,8 @@ namespace PFE.Net
                 go.SetActive(true);
                 return new PfeRemoteBody(ctx.Slot, id, go.transform, ctx.Simulated, unit, locomotion,
                     motor, assembler, weaponView, avatarSource, weaponMount,
-                    ctx.ProjectileFactory, ctx.Resolver, ctx.Sound, ctx.Rng, ctx.Debug);
+                    ctx.ProjectileFactory, ctx.Resolver, ctx.Sound, ctx.Rng, ctx.Debug,
+                    ctx.AmmoResolver);
             }
             catch (Exception ex)
             {
@@ -802,8 +946,8 @@ namespace PFE.Net
 
             if (!_weaponMount.IsArmed) return;
 
-            // The mount wants a target point, not an angle: push the body position out along the
-            // aim ray. The distance is arbitrary (10 units) — only the direction is read.
+            // The mount wants a target point, not an angle: push a point out along the aim ray. The
+            // distance is arbitrary (10 units) — only the direction is read.
             //
             // The COMMAND is the authority here, not the locomotion's snapshot. The snapshot is an
             // echo of the same angle, republished on the body's own FixedUpdate, so reading it added
@@ -812,8 +956,24 @@ namespace PFE.Net
             // command, and the mount was pointed by a field that had not been written yet. The
             // command is the only channel that carries the peer's intent, so it is what the mount
             // is pointed with.
+            //
+            // The ORIGIN is the gun, not the feet. `RangedWeaponController` computes the shot angle
+            // from the weapon's own `State.X/Y` toward this point (AS3 `Weapon.as:1450-1460` does the
+            // same from `this.X/this.Y`), and `PlayerController.ApplyAimTarget` now measures the angle
+            // it reports from the same hold point. Projecting from the feet instead put a second,
+            // different origin into the chain: the mount aimed a point 10 units along the FEET ray and
+            // then re-derived the direction from a gun that sits up to half a body-width away, which
+            // is the 3°-7° "my crosshair is on him and the round misses" offset — and, when the aim
+            // is close enough that the gun is on the far side of that point, it also flips
+            // `Mathf.Sign(State.X - aimTarget.x)` and the recoil lift pushes the wrong way.
             float aimRad = command.AimAngle * Mathf.Deg2Rad;
             Vector3 origin = _root != null ? _root.position : Vector3.zero;
+            Vector2? hold = _weaponView != null ? _weaponView.ComputeHoldWorldPosition() : null;
+            if (hold.HasValue)
+            {
+                origin = new Vector3(hold.Value.x, hold.Value.y, 0f);
+            }
+
             Vector3 target = origin +
                 new Vector3(Mathf.Cos(aimRad), Mathf.Sin(aimRad), 0f) * 10f;
             _weaponMount.SetAimTarget(target);
@@ -837,18 +997,56 @@ namespace PFE.Net
             WeaponDefinition def = weaponHash == 0UL
                 ? null
                 : PfeRemoteWeaponCatalog.Resolve(weaponHash);
-            bool armable = def != null && !def.IsUnarmed && _projectileFactory != null;
+
+            // ── The peer's tier and wear, folded into the definition the mount fires ─────────────
+            //
+            // `PlayerWeaponLoadout.Equip` resolves `WeaponVariantStats.Effective` from the tier on
+            // `GameWeaponInstance`, so the client fires the tier it picked up. The host armed every
+            // peer with the BASE tier, whose `deviation`, `projectilesPerShot`, `rapid`,
+            // `recoilFrames` and `maxDurability` can all differ — the first two are spread, directly.
+            // `Effective(def, 0)` returns the asset itself, so a tier-0 gun costs nothing extra.
+            _mountedVariant = 0;
+            _mountedCondition = 0f;
+            WeaponDefinition effective = def;
+            if (def != null && _instanceSource != null
+                && _instanceSource.TryGetWeaponInstance(def.weaponId, out int variant, out float condition))
+            {
+                _mountedVariant = variant;
+                _mountedCondition = condition;
+                effective = WeaponVariantStats.Effective(def, variant);
+            }
+
+            bool armable = effective != null && !effective.IsUnarmed && _projectileFactory != null;
             _weaponMount.Initialize(
-                armable ? def : null,
+                armable ? effective : null,
                 FactionType.Player,
                 armable ? _projectileFactory : null,
                 _resolver, _sound, _debug, _rng,
-                // The peer's own economy. All three are null until a loadout arrives, which is the
+                // The peer's own economy. All of them are null until a loadout arrives, which is the
                 // mount's documented training state — the same behaviour every body had before the
                 // loadout kind existed, so an old peer or a failed announcement degrades rather than
                 // breaks.
-                _ammoSource, _statSource, _manaSource);
+                _ammoSource, _statSource, _manaSource,
+                // Without this the mount resolves no ammo row for any round: the round's
+                // precision/damage/pierce terms and its `extraDurabilityCost` are all skipped, so the
+                // host's copy of the gun wore one point per shot slower than the peer's — a spread
+                // divergence that grows with the length of the fight.
+                _ammoResolver);
             _weaponMount.SetHeldVisualVisible(false);
+
+            // ── The wear the peer announced, applied to the state the shot is computed from ─────
+            //
+            // `State.Breaking()` is `WeaponWearMath.Breaking(maxDurability, CurrentDurability)`, and
+            // the spread, the jam chance and the damage multiplier all read it. `Initialize` builds a
+            // state at full durability, so a worn peer gun would fire on the host as if it were new.
+            // Clamped into the tier's own ceiling, and skipped when the announcement carries no
+            // condition (0 = "nothing announced", which is what a malformed row degrades to).
+            if (_weaponMount.IsArmed && effective != null && _mountedCondition > 0f)
+            {
+                var state = _weaponMount.Controller.State;
+                state.CurrentDurability = Mathf.Clamp(
+                    Mathf.RoundToInt(_mountedCondition), 0, Mathf.Max(0, effective.maxDurability));
+            }
 
             // The play-test readback: "the peer fired and nothing came out" is invisible without
             // a record of whether the mount ever armed. Log the arm, and log a non-zero hash
@@ -991,6 +1189,32 @@ namespace PFE.Net
             _targetPy = py;
             _interpElapsed = 0f;
             _hasInterpTarget = true;
+        }
+
+        /// <summary>
+        /// Host: read the frame the simulated body's rig is on and count a change. Called once per
+        /// render frame by the session, which otherwise only ticks display bodies.
+        ///
+        /// <para>This observes and never drives: the driver advances the rig in its own
+        /// <c>FixedUpdate</c>, and writing a frame from here would fight it. A body built without a
+        /// visual source has no assembler and counts nothing, rather than reporting a frame it does
+        /// not have.</para>
+        /// </summary>
+        public void SampleDrawnAnimation()
+        {
+            if (!_simulated || _assembler == null) return;
+
+            int frame = _assembler.CurrentFrame;
+            if (_lastDrawnFrame < 0)
+            {
+                _lastDrawnFrame = frame;
+                return;
+            }
+
+            if (frame == _lastDrawnFrame) return;
+
+            _lastDrawnFrame = frame;
+            DrawnFrameChanges++;
         }
 
         /// <summary>

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using PFE.Sim.Replication;
 using PFE.Systems.Inventory;
+using PFE.Systems.Weapons;
 
 namespace PFE.Net
 {
@@ -25,11 +26,36 @@ namespace PFE.Net
     /// <para><b>Threading.</b> Touch it from the sim/render thread only, like every other net state
     /// here; it holds plain dictionaries and does no locking.</para>
     /// </summary>
-    public sealed class PfePeerInventoryMirror : IAmmoSource
+    public sealed class PfePeerInventoryMirror : IAmmoSource, IWeaponInstanceSource
     {
         private readonly Dictionary<string, int> _items = new Dictionary<string, int>();
         private readonly Dictionary<string, int> _weapons = new Dictionary<string, int>();
         private readonly Dictionary<string, int> _armors = new Dictionary<string, int>();
+
+        /// <summary>
+        /// The per-instance numbers of each announced weapon — its tier and its wear. Keyed by the same
+        /// id as <see cref="_weapons"/>, and kept apart from it on purpose: the quantity bag answers
+        /// "how many", which is a spendable count, while these two answer "which gun", which is what
+        /// <c>WeaponVariantStats.Effective</c> and <c>WeaponWearMath.Breaking</c> read.
+        ///
+        /// <para><b>They arrive on the wire already and used to be dropped.</b>
+        /// <c>PfePeerLoadoutBuilder.ToWeapons</c> has written <c>Variant</c> and <c>Condition</c> into
+        /// <c>SimPeerItemStack</c> since the loadout kind landed, and <see cref="Fill"/> kept only the
+        /// summed quantity — so the host armed every peer with the base tier at full durability while
+        /// the peer was carrying a worn tier-1 gun. Spread, pellet count, recoil frames and the
+        /// breaking multiplier all follow those two numbers, which is why the divergence showed up as
+        /// "my bullets go somewhere else" rather than as an inventory problem.</para>
+        /// </summary>
+        private readonly Dictionary<string, WeaponInstance> _weaponInstances =
+            new Dictionary<string, WeaponInstance>();
+
+        /// <summary>One announced weapon instance. A private struct so the two numbers travel together
+        /// and a future third field cannot be added to only one of the two lookups.</summary>
+        private struct WeaponInstance
+        {
+            public int Variant;
+            public float Condition;
+        }
 
         /// <summary>The revision of the announcement this mirror was built from. 0 = never announced.</summary>
         public uint Revision { get; private set; }
@@ -56,10 +82,12 @@ namespace PFE.Net
             _items.Clear();
             _weapons.Clear();
             _armors.Clear();
+            _weaponInstances.Clear();
 
             Fill(_items, loadout.Items);
             Fill(_weapons, loadout.Weapons);
             Fill(_armors, loadout.Armors);
+            FillWeaponInstances(loadout.Weapons);
 
             Revision = loadout.Revision;
             AppliedAnnouncements++;
@@ -79,6 +107,48 @@ namespace PFE.Net
                 into.TryGetValue(row.Id, out int existing);
                 into[row.Id] = existing + row.Quantity;
             }
+        }
+
+        /// <summary>
+        /// Keep the tier and wear of each announced weapon. <b>First row wins</b>, and that is the
+        /// deliberate half: the quantity bag sums duplicates because a second copy is spendable, but
+        /// there is exactly one gun in hand, and the client's own save orders its weapon list with the
+        /// equipped one first (<c>GameInventorySaveData.weapons</c> is written in inventory order). A
+        /// last-wins rule would silently arm the host with a spare in the bag instead.
+        /// </summary>
+        private void FillWeaponInstances(SimPeerItemStack[] rows)
+        {
+            if (rows == null) return;
+            for (int i = 0; i < rows.Length; i++)
+            {
+                SimPeerItemStack row = rows[i];
+                if (string.IsNullOrEmpty(row.Id) || row.Quantity <= 0) continue;
+                if (_weaponInstances.ContainsKey(row.Id)) continue;
+
+                _weaponInstances[row.Id] = new WeaponInstance
+                {
+                    Variant = row.Variant < 0 ? 0 : row.Variant,
+                    // A negative condition is not "very worn", it is a malformed row: the reader
+                    // already refuses non-finite values, and 0 is the documented "nothing announced".
+                    Condition = row.Condition > 0f ? row.Condition : 0f,
+                };
+            }
+        }
+
+        // ── IWeaponInstanceSource: which gun, and how worn ──────────────────────────────────
+
+        /// <inheritdoc/>
+        public bool TryGetWeaponInstance(string weaponId, out int variant, out float condition)
+        {
+            variant = 0;
+            condition = 0f;
+
+            if (string.IsNullOrEmpty(weaponId)) return false;
+            if (!_weaponInstances.TryGetValue(weaponId, out WeaponInstance instance)) return false;
+
+            variant = instance.Variant;
+            condition = instance.Condition;
+            return true;
         }
 
         // ── IAmmoSource: the mount spends the peer's rounds ─────────────────────────────────────

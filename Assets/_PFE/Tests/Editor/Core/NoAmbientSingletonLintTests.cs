@@ -82,6 +82,10 @@ namespace PFE.Tests.Editor.Core
             ("Assets/_PFE/Systems/Map/Streaming/RoomTransitionManager.cs", "Instance",
              "[thread-E seam] scene-placed with inspector wiring; consumers are physics/AddComponent/" +
              "per-unit and the boot-order lint pins the lazy find"),
+            ("Assets/_PFE/Core/Endgame/GameOverFlow.cs", "Current",
+             "[thread-E seam] PlayerController is AddComponent-built by a spawner and ScriptRunner is " +
+             "built per room with optional fakes, so neither can hold the overlay; the overlay " +
+             "registers itself in OnEnable and clears in OnDisable/OnDestroy"),
 
             // ── Push-at-build ambient contexts (pre-date thread E, deliberate) ──────────
             ("Assets/_PFE/Core/SinglePlayerSlotContext.cs", "Current",

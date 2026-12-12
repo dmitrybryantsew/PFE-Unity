@@ -173,7 +173,13 @@ namespace PFE.Net
             // The same sheet is the weapon's stat source AND its mana source: CharacterStats implements
             // both, and handing over two different objects would let the mount's damage multipliers and
             // its mana pool describe different characters.
-            body.AttachWeaponEconomy(MirrorFor(slot), sheet, sheet);
+            //
+            // The mirror is handed over twice for the same reason. It is the peer's inventory (ammo to
+            // spend) and the only record of WHICH gun they hold — its tier and its wear, which the
+            // announcement already carried and the host used to drop. Both facts live on one object, so
+            // a body either has both or neither.
+            PfePeerInventoryMirror mirror = MirrorFor(slot);
+            body.AttachWeaponEconomy(mirror, sheet, sheet, mirror);
             EconomyAttachedCount++;
             body.NoteLoadoutApplied();
         }

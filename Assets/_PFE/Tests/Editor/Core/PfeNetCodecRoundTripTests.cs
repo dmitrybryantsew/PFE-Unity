@@ -249,6 +249,10 @@ namespace PFE.Tests.Editor.Core
                 LandStage = 1,
                 LandVisited = true,
                 LandMbaseVisited = false,
+                // SkipTraining (1) | LimitedInventory (32). A non-zero, non-uniform mask: a codec that
+                // wrote or read the wrong offset would still produce 0 for a clean value, so the
+                // fixture has to carry bits that can be seen to move.
+                RuleFlags = 33,
             };
         }
 
@@ -271,6 +275,9 @@ namespace PFE.Tests.Editor.Core
             Assert.AreEqual(1, read.LandStage);
             Assert.IsTrue(read.LandVisited);
             Assert.IsFalse(read.LandMbaseVisited);
+            Assert.AreEqual(33, read.RuleFlags,
+                "the host's rule set must survive the contract — the client adopts it before comparing " +
+                "worlds, and SkipTraining is what decides the start land");
         }
 
         [Test]

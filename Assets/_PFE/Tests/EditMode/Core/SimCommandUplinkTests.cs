@@ -1045,9 +1045,9 @@ namespace PFE.Tests.EditMode.Core
         // ── Protocol v5 / v6 / v7 / v8 / v9 ─────────────────────────────────────
 
         [Test]
-        public void ProtocolV15_CommandKindAndVersionArePinnedByLiterals()
+        public void ProtocolV18_CommandKindAndVersionArePinnedByLiterals()
         {
-            Assert.AreEqual(15u, SimSnapshotSerializer.CurrentProtocolVersion,
+            Assert.AreEqual(18u, SimSnapshotSerializer.CurrentProtocolVersion,
                 "The literal, not the symbol: a symbol compared against itself cannot see a rollback. " +
                 "v12 added the PeerLoadout kind (17) so the host can simulate a peer's body with the " +
                 "peer's own stats, perks and gear instead of a default UnitStats. v13 added " +
@@ -1056,7 +1056,12 @@ namespace PFE.Tests.EditMode.Core
                 ".Appearance so a remote body is drawn as the peer's character instead of as a copy " +
                 "of the local rig. v15 added the procedural launch to SimLandTransition (seed, biome, " +
                 "frozen settings) so a mod land is the same land on both machines instead of two " +
-                "dungeons rolled from two clocks.");
+                "dungeons rolled from two clocks. v16 added SimUnitState.CloakAlpha so a mirrored " +
+                "zebra fades on every client, not just the host's. v17 added the ScriptPresentation " +
+                "kind (18): scripts became host-only so two peers could not author the same quest " +
+                "flag, and this kind carries the cutscene's dialogue, control lock and blackout back " +
+                "to the client as presentation only. v18 added SimUnitState.DebtProgress so a client " +
+                "knows a revived teammate is not revivable again.");
             Assert.AreEqual(SimSnapshotSerializer.CurrentProtocolVersion,
                 SimReplicationProtocolRules.CurrentProtocolVersion,
                 "The handshake must share the codec version, not maintain a second number.");
@@ -1066,12 +1071,15 @@ namespace PFE.Tests.EditMode.Core
                 "The room-transition kind must have a stable wire value.");
             Assert.AreEqual(17, (int)SimReplicationMessageKind.PeerLoadout,
                 "The loadout kind must have a stable wire value: it is what makes a peer's stats real.");
-            Assert.AreEqual(SimReplicationMessageKind.PeerLoadout,
+            Assert.AreEqual(18, (int)SimReplicationMessageKind.ScriptPresentation,
+                "The presentation kind must have a stable wire value: it is the only thing that tells " +
+                "a client a cutscene is happening at all.");
+            Assert.AreEqual(SimReplicationMessageKind.ScriptPresentation,
                 SimReplicationProtocolRules.HighestKnownKind,
                 "HighestKnownKind is the transport boundary's admission ceiling; a kind above it is " +
                 "silently dropped by the adapter while the pure endpoint believes it is legal.");
-            Assert.AreEqual(18, Enum.GetValues(typeof(SimReplicationMessageKind)).Length,
-                "None plus seventeen real kinds; a dead or skipped value is a protocol defect.");
+            Assert.AreEqual(19, Enum.GetValues(typeof(SimReplicationMessageKind)).Length,
+                "None plus eighteen real kinds; a dead or skipped value is a protocol defect.");
         }
 
         [Test]

@@ -121,6 +121,11 @@ namespace PFE.Sim.Replication
         /// player never pressed" from "the host never acted".</summary>
         public int DispatchedInteractCount { get; private set; }
 
+        /// <summary>How many fresh <b>revive</b> edges reached the sink — the co-op counterpart of
+        /// <see cref="DispatchedInteractCount"/>, and the readback that separates "the client never
+        /// pressed" from "the host never picked anyone up".</summary>
+        public int DispatchedReviveCount { get; private set; }
+
         public int LastAppliedTick(uint peerId)
         {
             return _peers.TryGetValue(peerId, out PeerState peer) && peer.HasApplied
@@ -249,6 +254,12 @@ namespace PFE.Sim.Replication
                 if (_interacts != null)
                 {
                     DispatchedInteractCount += SimInteractRules.Dispatch(
+                        commands, firstNew, envelope.PeerId, slot, _interacts);
+
+                    // The revive edge is its own bit on its own method: it names a person rather than a
+                    // room object, so it cannot ride the interact request. Same fresh suffix, same
+                    // exactly-once reason.
+                    DispatchedReviveCount += SimInteractRules.DispatchRevive(
                         commands, firstNew, envelope.PeerId, slot, _interacts);
                 }
             }

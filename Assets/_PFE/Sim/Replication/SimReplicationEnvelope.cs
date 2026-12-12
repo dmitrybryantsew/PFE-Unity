@@ -54,6 +54,17 @@ namespace PFE.Sim.Replication
         /// it carries inputs rather than derived stats.</para>
         /// </summary>
         PeerLoadout = 17,
+        /// <summary>
+        /// Host → client (reliable): one script presentation call — a dialogue row, the message banner,
+        /// the control lock, a blackout, a camera turn.
+        ///
+        /// <para><b>Why this kind had to exist.</b> Scripts are host-only now, because they mutate
+        /// campaign state. But a script is also how a cutscene <i>speaks</i>: gating the interpreter
+        /// without replicating its output left a client watching a silent, frozen, input-locked
+        /// cutscene. This kind is the presentation half of that split — it carries no state, only "put
+        /// this on screen", so it is safe to replay on every peer.</para>
+        /// </summary>
+        ScriptPresentation = 18,
     }
 
     /// <summary>Why a join was refused. There is deliberately no "accepted anyway" member.</summary>
@@ -100,7 +111,7 @@ namespace PFE.Sim.Replication
         /// touching the enum and this line — and the enum's last member <i>is</i> this line, so the
         /// two cannot disagree.</para>
         /// </summary>
-        public const SimReplicationMessageKind HighestKnownKind = SimReplicationMessageKind.PeerLoadout;
+        public const SimReplicationMessageKind HighestKnownKind = SimReplicationMessageKind.ScriptPresentation;
 
         /// <summary>Whether a kind is one this build defines. Used by the transport boundary
         /// before a payload is interpreted.</summary>

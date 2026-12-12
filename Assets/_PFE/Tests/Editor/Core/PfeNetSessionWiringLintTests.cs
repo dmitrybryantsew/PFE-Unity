@@ -2630,6 +2630,153 @@ namespace PFE.Tests.Editor.Core
                 "aims every round due east, exactly the reported fault.");
         }
 
+        /// <summary>
+        /// The aim the mount is pointed with must be projected from the GUN, not from the feet.
+        ///
+        /// <para><b>The defect this closes.</b> <c>RangedWeaponController</c> derives the shot angle
+        /// from the weapon's own <c>State.X/Y</c> toward the target point (AS3
+        /// <c>Weapon.as:1450-1460</c> does the same from <c>this.X/this.Y</c>). Projecting the target
+        /// ten units along the ray from the body's <i>feet</i> therefore put a second origin into the
+        /// chain: the mount aimed a point derived at the feet and then re-derived the direction from a
+        /// gun up to half a body-width away. That is a 3°-7° offset at close range — and when the aim
+        /// is close enough that the gun sits on the far side of the point, it also flips
+        /// <c>Mathf.Sign(State.X - aimTarget.x)</c> and the recoil lift pushes the wrong way.</para>
+        /// </summary>
+        [Test]
+        public void TheMountIsAimedFromTheGunAndNotFromTheFeet()
+        {
+            string body = ReadSource(Path.Combine(AdapterDir, BodyFile));
+            string drive = SourceLint.MethodBody(body,
+                "private void DriveWeapon(in PlayerCommand command, ulong weaponHash)");
+
+            AssertContains(drive, "ComputeHoldWorldPosition()",
+                "The projection origin must be the weapon's own hold point: that is the point the " +
+                "controller measures the shot angle from on both sides.");
+            AssertContains(drive, "origin = new Vector3(hold.Value.x, hold.Value.y, 0f);",
+                "Resolving the hold point and not using it is the same as not resolving it.");
+
+            int hold = drive.IndexOf("ComputeHoldWorldPosition()", StringComparison.Ordinal);
+            int project = drive.IndexOf("* 10f", StringComparison.Ordinal);
+            Assert.GreaterOrEqual(hold, 0, "the hold-point lookup moved; this lint must follow it");
+            Assert.GreaterOrEqual(project, 0, "the aim projection moved; this lint must follow it");
+            Assert.Less(hold, project,
+                "The origin must be resolved BEFORE the point is projected along the ray, or the " +
+                "projection still starts at the feet.");
+        }
+
+        /// <summary>
+        /// The player's own reported aim angle must be measured from the same origin the mount uses.
+        ///
+        /// <para><b>One number, three consumers.</b> <c>PlayerController._aimAngle</c> is the command's
+        /// <c>AimAngle</c> (the host's only aim channel), the avatar's replicated aim (what every other
+        /// machine draws the gun at) and the local animation's aim input. Measuring it from the feet
+        /// while the local weapon fired from the gun meant the reported angle was not the angle the
+        /// player's own round followed — so the host's reconstruction could never match it, however
+        /// carefully it was projected.</para>
+        /// </summary>
+        [Test]
+        public void TheReportedAimAngleIsMeasuredFromTheSameGunOrigin()
+        {
+            string player = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Entities", "Player",
+                "PlayerController.cs"));
+            string apply = SourceLint.MethodBody(player, "private void ApplyAimTarget(Vector3 targetWorld)");
+
+            AssertContains(apply, "_loadout.TryGetAimOrigin(out Vector2 gunOrigin)",
+                "The angle must be measured from the loadout's hold point; the body's transform is the " +
+                "feet and is a different origin whenever a weapon is held.");
+            AssertContains(apply, "(Vector2)targetWorld - origin",
+                "The direction must be taken from the resolved origin — resolving it and then " +
+                "subtracting transform.position is the defect with extra steps.");
+
+            // The target has to reach the loadout FIRST: the hold point is a function of it.
+            int target = apply.IndexOf("_loadout?.SetAimTarget(targetWorld);", StringComparison.Ordinal);
+            int origin = apply.IndexOf("TryGetAimOrigin(", StringComparison.Ordinal);
+            Assert.GreaterOrEqual(target, 0, "the aim target push moved; this lint must follow it");
+            Assert.GreaterOrEqual(origin, 0, "the origin lookup moved; this lint must follow it");
+            Assert.Less(target, origin,
+                "AS3's setWeaponPos reads celX/celY to decide whether the gun reaches past the snout, " +
+                "so the loadout must know this frame's target before it can answer where the gun is.");
+
+            // The ASSIGNMENT is the dataflow, and pinning only the call and the subtraction is not
+            // enough: a mutant that keeps `TryGetAimOrigin(...)` and `(Vector2)targetWorld - origin`
+            // but writes `origin = transform.position;` over the answer passed every assertion above
+            // while aiming from the feet again — the exact defect, with the fix still visibly present.
+            // So the resolved value must be shown to REACH the variable the direction is taken from.
+            int assign = apply.IndexOf("origin = gunOrigin;", StringComparison.Ordinal);
+            int subtract = apply.IndexOf("(Vector2)targetWorld - origin", StringComparison.Ordinal);
+            Assert.GreaterOrEqual(assign, 0,
+                "`origin` must be assigned the resolved hold point. Calling TryGetAimOrigin and then " +
+                "leaving `origin` at transform.position is the defect with extra steps.");
+            Assert.Greater(assign, origin,
+                "The override must follow the lookup that produces it, not precede it.");
+            Assert.Less(assign, subtract,
+                "The direction must be taken after `origin` holds the hold point; subtracting first " +
+                "and resolving later measures the angle from the feet.");
+
+            string loadout = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Systems", "Weapons",
+                "PlayerWeaponLoadout.cs"));
+            string getOrigin = SourceLint.MethodBody(loadout, "public bool TryGetAimOrigin(out Vector2 origin)");
+            AssertContains(getOrigin, "ResolveHoldPoint()",
+                "The origin must be the same hold-point rule the presenter draws at and the controller " +
+                "eases toward — a second copy of that rule would drift.");
+        }
+
+        /// <summary>
+        /// A joined client must not create ranged rounds of its own.
+        ///
+        /// <para><b>Two machines, one trigger.</b> Both sides run the whole weapon stack, so a client's
+        /// trigger produced a local round (deviation rolled from the client's own
+        /// <c>RngStream.Combat</c>) while the host, re-simulating the same trigger from the peer's
+        /// command, produced a second one from its stream. One muzzle, two angles, and which of them
+        /// hit was decided by which machine's damage system ran. The client's round was never the
+        /// authority, only a second opinion.</para>
+        ///
+        /// <para><b>What must stay local.</b> Only the projectile object is refused. The cues run
+        /// before <c>SpawnProjectile</c> is reached, so the noise, the shooter's reveal, the muzzle
+        /// flare and the fire sound all still happen — a client that fired silently and flashed nothing
+        /// would be a worse bug than the duplicate round.</para>
+        /// </summary>
+        [Test]
+        public void AJoinedClientDoesNotFireItsOwnRangedRounds()
+        {
+            string loadout = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Systems", "Weapons",
+                "PlayerWeaponLoadout.cs"));
+            string tick = SourceLint.MethodBody(loadout, "private void FixedUpdate()");
+
+            AssertContains(tick, "_projectileSpawner.SuppressPhysicsProjectiles =",
+                "The local player's spawner is the only one allowed to set this, and it must be set " +
+                "from the process role — the host's authority is what makes the round real.");
+            AssertContains(tick, "SimPeerRole.Client",
+                "The flag must follow the peer role, not a launch argument or a latched bool: the role " +
+                "is pushed when the session initialises, which is after this component's Construct.");
+
+            string spawner = ReadSource(Path.Combine(Root, "Assets", "_PFE", "Systems", "Weapons",
+                "ProjectileSpawner.cs"));
+            string spawn = SourceLint.MethodBody(spawner, "private void SpawnProjectile(ShotPlan plan)");
+
+            int gate = spawn.IndexOf("if (SuppressPhysicsProjectiles)", StringComparison.Ordinal);
+            int create = spawn.IndexOf("_factory.Create(", StringComparison.Ordinal);
+            Assert.GreaterOrEqual(gate, 0, "the client gate is gone; a client fires a second bullet again");
+            Assert.GreaterOrEqual(create, 0, "the projectile creation moved; this lint must follow it");
+            Assert.Less(gate, create,
+                "The gate must precede creation — checking afterwards spawns the round and then " +
+                "reports that it did not.");
+
+            // The cues must remain outside the gate. This is the half that a "suppress the whole
+            // SpawnFromPlans call" fix would silently delete.
+            string fromPlans = SourceLint.MethodBody(spawner, "public void SpawnFromPlans(");
+            int flare = fromPlans.IndexOf("SpawnMuzzleFlare(plan);", StringComparison.Ordinal);
+            int noise = fromPlans.IndexOf("AnnounceShot(plan);", StringComparison.Ordinal);
+            int one = fromPlans.IndexOf("SpawnOne(plan);", StringComparison.Ordinal);
+            Assert.GreaterOrEqual(noise, 0, "the shot's noise announcement moved; follow it");
+            Assert.GreaterOrEqual(flare, 0, "the muzzle flare moved; follow it");
+            Assert.GreaterOrEqual(one, 0, "the dispatch moved; follow it");
+            Assert.Less(noise, one,
+                "Noise must still be spent on a client: a silent shot is a stealth-design regression.");
+            Assert.Less(flare, one,
+                "The muzzle flare must still be drawn on a client: only the physics object is suppressed.");
+        }
+
         [Test]
         public void TheAimPairAndTheFrameCountAreReadable()
         {
@@ -2891,6 +3038,56 @@ namespace PFE.Tests.Editor.Core
             // exact shape of M12, which survived for a whole round because its expected value was the
             // same on both sides of the boundary. A guard that cannot fail is worse than no guard: it
             // reports a regression where there is none and hides the ones that are real.
+        }
+
+        /// <summary>
+        /// The simulated peer body must carry a <c>Collider2D</c>, exactly like every unit the
+        /// spawner and the player rig build.
+        ///
+        /// <para><b>The defect.</b> <c>TryCreate</c> added a <c>TilePhysicsController</c> and a
+        /// <c>UnitController</c> to a bare <c>new GameObject</c>. <c>UnitController</c> declares
+        /// <c>[RequireComponent(typeof(Rigidbody2D))]</c>, so the Rigidbody2D appeared on its own —
+        /// but nothing requires, and nothing added, a <b>collider</b>. Every bounds question in
+        /// <c>UnitController</c> reads <c>_collider</c>, and the one a room-wide sweep reaches is
+        /// <c>RoomLocalBoundsPixels</c>, which <c>TriggerTrapModule.ScanRoom</c> calls for every unit
+        /// in <c>UnitViewRegistry.Live</c> — a list this body joins a few lines later. So a room
+        /// containing a plate, a tripwire or a laser, with the peer standing in it, threw
+        /// <c>MissingComponentException: There is no 'Collider2D' attached to the "PfeRemotePlayer"
+        /// game object</c> out of <c>SimLoop.StepOnce</c>. That aborts the tick: the host's world
+        /// stopped, not just the peer's avatar.</para>
+        ///
+        /// <para><b>Why the size is not asserted here.</b> The collider is added bare and sized by
+        /// <c>UnitController.ApplyDefinitionToBody</c> from the definition, the same single writer the
+        /// local player relies on. Pinning a size at the construction site would pin a second writer
+        /// that must not exist.</para>
+        /// </summary>
+        [Test]
+        public void TheSimulatedPeerBodyCarriesABodyBox()
+        {
+            string create = ReadTryCreate();
+
+            int simulated = create.IndexOf("if (ctx.Simulated)", StringComparison.Ordinal);
+            int activate = create.IndexOf("go.SetActive(true);", StringComparison.Ordinal);
+
+            Assert.That(simulated, Is.GreaterThanOrEqualTo(0),
+                "The simulated arm is gone; this lint can no longer tell the two body shapes apart.");
+            Assert.That(activate, Is.GreaterThan(simulated),
+                "Activation must follow the simulated arm, or the substring below is empty and every " +
+                "assertion on it is vacuous.");
+
+            string arm = create.Substring(simulated, activate - simulated);
+            AssertContains(arm, "go.AddComponent<BoxCollider2D>();",
+                "A simulated peer body needs the body box every other unit has: UnitController reads " +
+                "it for the ground probe, the tile query, the F6 overlay, and the room-wide bounds " +
+                "sweep a trap performs — the one that crashed the host's tick.");
+
+            // The absent control, and it is the other half of the rule rather than a bonus: the
+            // client's ghost is display-only. A collider on it would block bullets and fire area
+            // triggers a second time on the peer's own machine, where the host's snapshot is the
+            // only authority.
+            AssertAbsent(create.Substring(0, simulated), "BoxCollider2D",
+                "The view body must stay non-colliding: it is a drawn copy of a body the host already " +
+                "simulates, and a collider there double-counts every trigger and hit.");
         }
 
         /// <summary>

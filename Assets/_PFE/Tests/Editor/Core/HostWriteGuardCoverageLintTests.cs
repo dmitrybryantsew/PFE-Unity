@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
@@ -35,6 +35,7 @@ namespace PFE.Tests.Editor.Core
         private const string GuardFile = "Core/SimAuthorityContext.cs";
         private const string LoopFile = "Core/SimLoop.cs";
         private const string ScopeFile = "Core/Installers/GameLifetimeScope.cs";
+        private const string MapBridgeFile = "Systems/Map/MapBridge.cs";
 
         /// <summary>
         /// Every public/protected method reviewed in Phase 2.4 as an <b>originating</b> write to
@@ -52,6 +53,8 @@ namespace PFE.Tests.Editor.Core
             UnitController + "::public void SetVelocityX(float velocityX)",
             UnitController + "::public void SetVelocityY(float velocityY)",
             UnitController + "::public void SetLevitated(bool levitated)",
+            UnitController + "::public void ApplySpellDash(Vector2 velocityPixelsPerFrame, int frames)",
+            UnitController + "::public void ApplySlow(int frames)",
             UnitController + "::public virtual void SetDropThroughPlatforms(bool shouldDropThrough)",
             UnitController + "::public void SetGrounded(bool grounded)",
             UnitController + "::public void SetRuntimeFaction(FactionType faction)",
@@ -64,8 +67,16 @@ namespace PFE.Tests.Editor.Core
             PlayerController + "::public override bool ApplyDamage(in DamageOutcome outcome)",
             PlayerController + "::public override bool TryReplic(PFE.Sim.Units.ReplicKind kind)",
             PlayerController + "::protected override void OnDeath()",
+            PlayerController + "::public void SetHardcoreRun(bool hardcore)",
+            PlayerController + "::public void SetAlicornForm(bool active)",
+            PlayerController + "::public void Resurrect()",
             PlayerController + "::public void KillFromRadiation()",
             PlayerController + "::public void ApplyRadiationElementalDamage(float damage, PFE.Data.Definitions.DamageType type)",
+            PlayerController + "::public void ApplyDrownDamage(float damage)",
+            // The co-op revive is an originating write: it clears `IsDown`, raises the health to the
+            // revive fraction and (in permadeath) writes the Debt. A client runs the verb through the
+            // interact sink, so this method only ever executes on the host's copy.
+            PlayerController + "::public bool TryRevive()",
         };
 
         /// <summary>
@@ -155,8 +166,17 @@ namespace PFE.Tests.Editor.Core
         {
             // A new guard line added without review, or one silently deleted, must fail here rather
             // than drift the contract. Restore lines are included in the per-file totals.
-            AssertCount(UnitController, 19);
-            AssertCount(PlayerController, 6);
+            //
+            // UnitController = 19 originating + 2 restore. The two spell mutators arrived with the
+            // last four cast-from-inventory spells: ApplySpellDash is `sp_kdash`'s impulse (writes the
+            // motor velocity, which this file classifies as originating — same as AddForce/SetVelocity),
+            // and ApplySlow is `inhibitor`'s cross-unit slow write.
+            AssertCount(UnitController, 21);
+            // 10, not 9: the reviewed list above already names all ten PlayerController mutators
+            // (the last is ApplyDrownDamage); only this constant was left behind, so the count failed
+            // on a set that was fully reviewed. Every guard line in the file maps to an entry.
+            // 11 with the co-op revive (`TryRevive`), the only mutator the death model added.
+            AssertCount(PlayerController, 11);
             AssertCount(TilePhysicsController, 1);
         }
 
@@ -250,6 +270,40 @@ namespace PFE.Tests.Editor.Core
                 Assert.IsFalse(defines.Replace("UNITY_ASSERTIONS", "").Contains("UNITY_ASSERTIONS"),
                     "Mutation control failed: the define predicate cannot go false.");
             }
+        }
+
+        [Test]
+        public void SpawnPlayer_GatesTheHardcoreFlagOnTheHostPeerRole()
+        {
+            // The 2026-12-11 netcheck run (`20261211_200658`): the CLIENT threw HostWriteGuard out of
+            // the MIDDLE of `MapBridge.SpawnPlayer` at `PlayerController.SetHardcoreRun`, so the whole
+            // seed block below it never ran — the client reported `localProj=0 ... baseline FAILED`
+            // and 16 assertions went red behind it, none of them about hardcore mode.
+            //
+            // `Pers.hardcore` is [Authoritative] (`PlayerController:1832`), so only the host process
+            // may originate it. The character itself must stay local: nothing mirrors identity down to
+            // a client yet, so gating the whole block would leave a client with no name and no body.
+            const string gate = "if (SimAuthorityContext.PeerRole == SimPeerRole.Host)";
+            const string call = "player.SetHardcoreRun(";
+
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(MapBridgeFile), "private void SpawnPlayer(RoomInstance room)");
+
+            // Presence: the gate must exist at all. Without this, the ordering assertion below could
+            // be satisfied by IndexOf returning -1, which is less than every real index.
+            Assert.That(body, Does.Contain(gate),
+                "SpawnPlayer no longer gates the hardcore flag on the host peer role, so a client " +
+                "originates an [Authoritative] write and dies halfway through spawning.");
+
+            // Ordering, not mere presence: `Does.Contain` cannot express "guarded", because a gate
+            // mentioned after the call (or in a branch the call does not sit in) reads identically.
+            Assert.That(body.IndexOf(gate, StringComparison.Ordinal),
+                Is.LessThan(body.IndexOf(call, StringComparison.Ordinal)),
+                "the peer-role gate must wrap the SetHardcoreRun call, not sit after it");
+
+            // Mutation control: drop the gate and the presence predicate must go false.
+            Assert.IsFalse(body.Replace(gate, "").Contains(gate),
+                "Mutation control failed: the gate predicate cannot go false.");
         }
 
         // ── Helpers ───────────────────────────────────────────────────────────
