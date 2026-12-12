@@ -54,12 +54,12 @@ namespace PFE.Systems.Magic
     ///
     /// <para><b>What is ported here, and what is not.</b> The <b>whole prologue</b> is ported — the gate
     /// order, the mana cost, the line test, the range clamp, the cooldown stamp — because that is the
-    /// shared logic and the part a test can pin down. Of the nine effects, four need no subsystem the
-    /// port lacks: <c>sp_cryst</c> (pure state), <c>sp_slow</c> (<c>AddEffect("inhibitor")</c>),
-    /// <c>sp_mshit</c> (a single stat write) and <c>sp_blast</c> (a radial velocity pulse over the room's
-    /// units). The other five return
-    /// <see cref="SpellCastRefusal.EffectNotPorted"/> rather than pretending to succeed — they need
-    /// unit spawns, ghost tiles, pets, the blood pool, or a levitation impulse, each its own slice.</para>
+    /// shared logic and the part a test can pin down. <b>All nine effects are now dispatched</b>:
+    /// <c>sp_cryst</c> (pure state), <c>sp_slow</c> (<c>AddEffect("inhibitor")</c>), <c>sp_mshit</c> (a
+    /// single stat write), <c>sp_blast</c> (a radial velocity pulse), <c>sp_moon</c> (the companion),
+    /// <c>sp_mwall</c> (a spawned unit), <c>sp_kdash</c> (a clamped impulse), <c>sp_gwall</c> (three
+    /// ghost tiles) and <c>sp_invulner</c> (a blood-paid shield). The arithmetic of the last four lives
+    /// in <see cref="SpellEffectMath"/>; the live writes sit behind <see cref="ISpellHost"/>.</para>
     ///
     /// <para><b>No Unity type appears in this file</b>, so the entire cast path runs offline. That is
     /// deliberate: the alternative is a fixture that constructs a live unit and dies on the
@@ -180,9 +180,7 @@ namespace PFE.Systems.Magic
         }
 
         /// <summary>The subset whose effect this port implements — see the class remarks.</summary>
-        private static bool IsPortedEffect(string id)
-            => id == "sp_cryst" || id == "sp_mshit" || id == "sp_slow" || id == "sp_blast" ||
-               id == "sp_moon";
+        private static bool IsPortedEffect(string id) => IsKnownSpellId(id);
 
         /// <summary>
         /// AS3 <c>step()</c> (<c>Spell.as:172-178</c>): the cooldown ticks down one frame at a time.
@@ -254,8 +252,14 @@ namespace PFE.Systems.Magic
             // ---- range clamp, Spell.as:270-279 ----
             // Through locals: Cx/Cy are properties, so they cannot be passed by ref. The oracle
             // mutates this.cx/this.cy in place; the observable result is identical.
+            //
+            // `dist` is a raw PIXEL attribute while Cx/Cy are in the host's own space, so the radius
+            // has to be converted: 300 px is three tiles for the player (100 px per Unity unit) and
+            // 300 px for an NPC host (already pixels). Without this the player's clamp ran at 300
+            // Unity units — 30 000 px — and a wall could be placed across the whole room.
+            float rangeInHostUnits = _data.dist / (_host.PixelsPerHostUnit > 0f ? _host.PixelsPerHostUnit : 1f);
             float targetX = Cx, targetY = Cy;
-            SpellCastRules.ClampToRange(X, Y, _data.dist, ref targetX, ref targetY);
+            SpellCastRules.ClampToRange(X, Y, rangeInHostUnits, ref targetX, ref targetY);
             Cx = targetX;
             Cy = targetY;
 
@@ -404,6 +408,64 @@ namespace PFE.Systems.Magic
                     // goes through the host because it is the *player's* companion, not the caster's
                     // unit — see ISpellHost.CastMoonPet.
                     _host.CastMoonPet();
+                    break;
+
+                // Spell.as:299-308
+                case "sp_mwall":
+                    // `var _loc1_ = loc.createUnit("mwall", cx, cy + 60, true);
+                    //  _loc1_.fraction = owner.fraction;
+                    //  _loc1_.maxhp = hp * power; _loc1_.hp = _loc1_.maxhp;`
+                    // The spawn point, the faction copy and the health write are all the host's; the
+                    // only arithmetic here is hp × power.
+                    _host.SpawnMagicWall(Cx, Cy, SpellEffectMath.MagicWallHp(_data.hp, Power));
+                    break;
+
+                // Spell.as:335-369
+                case "sp_kdash":
+                    // `if(!this.owner.loc.levitOn) return;` — a BARE return, so `est` keeps its previous
+                    // value (normally 1) and the cast still charges mana and stamps its cooldown. The
+                    // oracle's dash simply does not happen in a levitation-off room. Reproduced rather
+                    // than "fixed" into a refusal.
+                    if (_host.LevitationAllowed)
+                        _host.ApplyDash(Cx, Cy, _data.dam, Power);
+                    break;
+
+                // Spell.as:441-466
+                case "sp_gwall":
+                    // `this.est = 0; gwall(cx, cy-40); gwall(cx, cy); gwall(cx, cy+40);
+                    //  if(this.est > 0) this.loc.t_gwall = World.fps;`
+                    // Each `gwall` sets est = 1 only when `testTile` passes, so "did any probe land"
+                    // decides whether the cast is charged at all.
+                    //
+                    // No hp is passed: `gwall()` writes the tile's hp so the wall can be shot down, but
+                    // a ghost wall lives on an air cell here and the hp would make it read as a
+                    // destroyed tile. See ISpellHost.PlaceGhostWalls.
+                    Est = EstFailed;
+                    if (_host.PlaceGhostWalls(Cx, Cy,
+                                              SpellEffectMath.GhostWallTicks(_data.dam, Power)) > 0)
+                    {
+                        Est = EstSuccess;
+                    }
+                    break;
+
+                // Spell.as:468-483
+                case "sp_invulner":
+                    // `if(owner && this.player) { if(pers.bloodHP <= dam*3) est = 0;
+                    //  else { owner.addEffect("bloodinv"); pers.bloodDamage(dam, D_BLEED); est = 1; } }`
+                    // The whole body is inside `this.player`, so an NPC caster leaves `est` untouched.
+                    if (_host.IsPlayer)
+                    {
+                        if (!SpellEffectMath.BloodShieldPayable(_host.BloodHp, _data.dam))
+                        {
+                            Est = EstFailed;
+                        }
+                        else
+                        {
+                            _host.AddEffect("bloodinv", 0f);
+                            _host.DamageBlood(_data.dam);
+                            Est = EstSuccess;
+                        }
+                    }
                     break;
             }
         }

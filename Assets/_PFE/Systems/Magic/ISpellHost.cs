@@ -115,6 +115,19 @@ namespace PFE.Systems.Magic
         /// </summary>
         bool IsLineVisible(float fromX, float fromY, float toX, float toY);
 
+        /// <summary>
+        /// How many <b>world pixels</b> one unit of this host's coordinate space is — <c>100</c> for the
+        /// player, whose <see cref="MagicX"/>/<c>MagicY</c> are Unity units, and <c>1</c> for an NPC host,
+        /// which already answers in pixels.
+        ///
+        /// <para><b>Why the cast needs this.</b> The row's <c>dist</c> is a raw pixel attribute
+        /// (<c>sp_mwall</c>/<c>sp_gwall</c> 300), but <see cref="Spell.Cast"/>'s range clamp runs on
+        /// <see cref="MagicX"/>/<see cref="MagicY"/> in whatever space the host answers. Dividing
+        /// <c>dist</c> by this factor puts the radius in the same space as the coordinates, so the clamp
+        /// is 300 px (three tiles) for both hosts instead of 300 Unity units for the player.</para>
+        /// </summary>
+        float PixelsPerHostUnit { get; }
+
         // ---- effect surface (only what the ported effects need) -------------------------------
 
         /// <summary>
@@ -147,6 +160,58 @@ namespace PFE.Systems.Magic
         /// used as a velocity ceiling — see <see cref="PFE.Systems.Combat.SpellBlastMath"/>.</para>
         /// </summary>
         void ApplyRadialBlast(float radius, float damage, float power);
+
+        // ---- the four late effects (Spell.as:299-483) ------------------------------------------
+
+        /// <summary>
+        /// AS3 <c>this.owner.loc.levitOn</c> (<c>Location.as:203</c>, default <c>true</c>; false in a
+        /// room authored <c>&lt;options levitoff/&gt;</c>). <c>cast_kdash</c> refuses to dash at all
+        /// when it is false.
+        /// </summary>
+        bool LevitationAllowed { get; }
+
+        /// <summary>
+        /// AS3 <c>World.w.pers.bloodHP</c> (<c>Pers.as:141</c>) — the blood organ, which
+        /// <c>cast_invulner</c> both reads (the affordability gate) and damages (the price).
+        /// </summary>
+        float BloodHp { get; }
+
+        /// <summary>AS3 <c>pers.bloodDamage(this.dam, Unit.D_BLEED)</c> (<c>Spell.as:479</c>).</summary>
+        void DamageBlood(float amount);
+
+        /// <summary>
+        /// AS3 <c>cast_kdash</c> (<c>Spell.as:335-369</c>) — the telekinetic dash. The host computes the
+        /// direction from the caster's head to the aim point, clamps it to
+        /// <see cref="SpellEffectMath.KdashSpeed"/> and adds it to the caster's velocity, then arms the
+        /// player's <c>kdash_t</c>.
+        ///
+        /// <para><b>The target arrives in the host's own space</b> — see <see cref="PixelsPerHostUnit"/>.
+        /// The adapter owns the conversion, because only it knows whether its aim is Unity units or
+        /// pixels.</para>
+        /// </summary>
+        void ApplyDash(float targetX, float targetY, float damage, float power);
+
+        /// <summary>
+        /// AS3 <c>cast_mwall</c> (<c>Spell.as:299-308</c>) — spawn a <c>mwall</c> unit below the aim with
+        /// <paramref name="hp"/> health and the caster's faction. Returns false when no room or spawner
+        /// is reachable.
+        /// </summary>
+        bool SpawnMagicWall(float targetX, float targetY, float hp);
+
+        /// <summary>
+        /// AS3 <c>cast_gwall</c> (<c>Spell.as:441-466</c>) — stamp the three ghost-wall tiles around the
+        /// aim. Returns <b>how many landed</b>, which is what decides <c>est</c>: the oracle's
+        /// <c>est = 0</c> becomes 1 on the first successful probe.
+        ///
+        /// <para><b>No hp parameter, unlike the oracle.</b> <c>gwall()</c> also writes
+        /// <c>tile.hp = round(hp * power)</c> so the wall can be shot down, but the port stamps onto an
+        /// <i>air</i> cell whose <c>indestructible</c> flag is the only thing keeping
+        /// <c>TileData.IsDestroyed</c> false — clearing it to make the cell damageable would make the
+        /// cell read as destroyed and stop drawing. A ghost wall therefore expires by timer only; see
+        /// <c>GhostWallPlacer</c>'s remarks for the whole gap.</para>
+        /// </summary>
+        /// <param name="seconds">AS3 <c>t_ghost</c> — the lifetime in seconds.</param>
+        int PlaceGhostWalls(float targetX, float targetY, int seconds);
 
         /// <summary>
         /// AS3 <c>gg.t_cryst</c> (<c>UnitPlayer.as:147</c>). Read and written by <c>cast_cryst</c>

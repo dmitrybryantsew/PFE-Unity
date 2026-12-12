@@ -116,6 +116,21 @@ namespace PFE.Systems.Magic
         // `PetCompanion`, where the cooldowns and the save field already live.
         void ISpellHost.CastMoonPet() => _caster.CastMoonPet();
 
+        // ---- the four late effects ---------------------------------------------------------------
+        // Every one of these is a forward, not an implementation: the live behaviour needs the
+        // caster's unit, its room or its tile grid, and this class deliberately names no Unity type.
+
+        float ISpellHost.PixelsPerHostUnit => _caster.PixelsPerHostUnit;
+        bool ISpellHost.LevitationAllowed => _caster.LevitationAllowed;
+        float ISpellHost.BloodHp => _caster.BloodHp;
+        void ISpellHost.DamageBlood(float amount) => _caster.DamageBlood(amount);
+        void ISpellHost.ApplyDash(float targetX, float targetY, float damage, float power)
+            => _caster.ApplyDash(targetX, targetY, damage, power);
+        bool ISpellHost.SpawnMagicWall(float targetX, float targetY, float hp)
+            => _caster.SpawnMagicWall(targetX, targetY, hp);
+        int ISpellHost.PlaceGhostWalls(float targetX, float targetY, int seconds)
+            => _caster.PlaceGhostWalls(targetX, targetY, seconds);
+
         // ---- refusal feedback ----------------------------------------------------------------------
 
         void ISpellHost.PlaySound(string soundId, float x, float y) => _world.PlaySound(soundId, x, y);

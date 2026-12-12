@@ -263,6 +263,15 @@ namespace PFE.Systems.Physics
         [LocalOnly(Note = "Content constant; never replicated")]
         [SerializeField] internal float acceleration = 2.0f;
 
+        /// <summary>
+        /// The runtime multiplier on <see cref="acceleration"/> — AS3 <c>pers.accelMult</c>
+        /// (<c>UnitPlayer.as:2456</c>), published through
+        /// <see cref="IMovementMotor.SetAccelerationMultiplier"/>. 1 unless a carry-weight tier or a
+        /// stat row moves it, so the serialized rate stays the content constant.
+        /// </summary>
+        [LocalOnly(Note = "Derived stat, republished every step; never replicated")]
+        internal float accelerationMultiplier = 1f;
+
         [Tooltip("Maximum horizontal speed (pixels/frame, maxdx in AS3)")]
         [LocalOnly(Note = "Content constant; never replicated")]
         [SerializeField] internal float maxSpeedX = 8f;
@@ -958,6 +967,18 @@ namespace PFE.Systems.Physics
             desiredHorizontalSpeed = speed;
         }
 
+        /// <summary>
+        /// AS3 <c>accel * pers.accelMult</c> (<c>UnitPlayer.as:2456</c>) — the ramp multiplier. A
+        /// non-positive value collapses to 0 (the body does not accelerate at all) rather than being
+        /// applied as a negative rate, which would shove it backwards. The rules never produce one:
+        /// the smallest tier is 0.1 and the overloaded tier reaches its ceiling through
+        /// <see cref="SetDesiredHorizontalSpeed"/> instead.
+        /// </summary>
+        public void SetAccelerationMultiplier(float multiplier)
+        {
+            accelerationMultiplier = multiplier > 0f ? multiplier : 0f;
+        }
+
         public void SetDesiredVerticalSpeed(float speed)
         {
             desiredVerticalSpeed = speed;
@@ -1042,6 +1063,63 @@ namespace PFE.Systems.Physics
         public void SetGravityScale(float scale)
         {
             gravityScale = Mathf.Max(0f, scale);
+        }
+
+        /// <summary>
+        /// <c>sp_kdash</c>'s impulse — AS3 <c>cast_kdash</c> (<c>Spell.as:360-368</c>).
+        ///
+        /// <code>
+        /// this.owner.levit = 0;
+        /// this.owner.dx += _loc4_.x;
+        /// this.owner.dy += _loc4_.y;
+        /// this.gg.kdash_t = _loc6_;
+        /// this.gg.t_levitfilter = 20;
+        /// </code>
+        ///
+        /// <para><b>Separate from <see cref="Dash"/> because the two dashes are different
+        /// operations.</b> The player's own dodge (<c>dash_t</c>) is a <i>floor</i> on horizontal speed —
+        /// <c>if(dx &lt; this.dash) dx = this.dash;</c> plus <c>dy += dash_dy</c>
+        /// (<c>UnitPlayer.as:2592-2604</c>) — while a spell dash is a plain <b>vector add</b> in both
+        /// axes. <see cref="Dash"/> assigns <c>dx/dy</c>, which is already a divergence for the dodge;
+        /// routing the spell through it as well made the spell overwrite a fall's velocity with its own,
+        /// so a dash cast mid-jump stopped the jump dead. This method adds.</para>
+        ///
+        /// <para><b>It cancels levitation, and that is the oracle's own line, not tidying.</b>
+        /// <c>levit = 0</c> is what makes <c>sp_kdash</c> the way out of a levitation field: without it
+        /// <c>forces()</c>'s <c>if(levit)</c> arm keeps damping both axes by 0.8 every frame and the
+        /// dash is eaten in three ticks.</para>
+        ///
+        /// <para><b>Drop-through is armed through <see cref="platformDropTimer"/>, not a new field.</b>
+        /// AS3 ORs the counter into <c>throu</c> (<c>UnitPlayer.as:2640</c>: <c>… || this.kdash_t &gt;
+        /// 3</c>), and the port's <c>CanFallThroughPlatformsNow</c> already consults that timer. Arming
+        /// it for <c>n - 3</c> frames reproduces the window exactly, needs no second counter, and — the
+        /// reason it matters — needs no change to <c>SimMotorState</c>, whose field order is a wire
+        /// format.</para>
+        ///
+        /// <para><b>Not modelled:</b> <c>t_levitfilter = 20</c>. That counter only drives the
+        /// levitation blur filter's alpha and <c>f_levit</c> (<c>UnitPlayer.as:4656-4678</c>); the port
+        /// has no levitation filter, so a field here would have no reader.</para>
+        /// </summary>
+        /// <param name="impulsePixelsPerFrame">AS3 <c>_loc4_</c> after <c>norma()</c> — the impulse in
+        /// px per 30 Hz frame, added to the current velocity.</param>
+        /// <param name="duration">AS3 <c>kdash_t</c> in seconds.</param>
+        /// <param name="dropThroughSeconds">The part of the dash that grants <c>throu</c>.</param>
+        public void SpellDash(Vector2 impulsePixelsPerFrame, float duration, float dropThroughSeconds)
+        {
+            // `dx += _loc4_.x; dy += _loc4_.y;` — added to what the body already has, then held
+            // constant for the dash by ApplyHorizontalMovement's re-pin, which is the oracle's
+            // "the kdash arm skips the whole else-chain, so nothing damps dx/dy".
+            dashVelocity = new Vector2(dx + impulsePixelsPerFrame.x, dy + impulsePixelsPerFrame.y);
+            dashTimer = Mathf.Max(0f, duration);
+
+            // `throu = … || this.kdash_t > 3`
+            platformDropTimer = Mathf.Max(platformDropTimer, Mathf.Max(0f, dropThroughSeconds));
+
+            // `this.owner.levit = 0`
+            Unit?.SetLevitated(false);
+
+            isOnLadder = false;
+            isGrounded = false;
         }
 
         /// <summary>
@@ -1333,6 +1411,21 @@ namespace PFE.Systems.Physics
             dx = Mathf.Clamp(dx, -horizontalClamp, horizontalClamp);
             dy = Mathf.Clamp(dy, -verticalClamp, verticalClamp);
 
+            // 4b. The inhibitor slow — AS3 `if(slow > 0) { dx *= 0.75; dy *= 0.75; }`
+            //     (Unit.as:2008-2012), which is the LAST thing `forces()` does before `run()` integrates
+            //     the position. After the clamp on purpose: the oracle clamps inside its force
+            //     computation and then scales, so a slowed unit's terminal speed really is three
+            //     quarters of its maximum rather than being re-clamped back up to it.
+            //
+            //     The multiplier is `InhibitorAuraMath.SlowMultiplier`, not a literal, because the
+            //     motor-less half of the same rule lives in `UnitController.Move` and the two must not
+            //     drift.
+            if (Unit != null && Unit.IsSlowed)
+            {
+                dx *= PFE.Systems.Effects.InhibitorAuraMath.SlowMultiplier;
+                dy *= PFE.Systems.Effects.InhibitorAuraMath.SlowMultiplier;
+            }
+
             // 5. Move with tile collision
             if (!fixedUnit)
             {
@@ -1521,7 +1614,8 @@ namespace PFE.Systems.Physics
             }
 
             float accelerationRate = isGrounded ? acceleration : acceleration * 0.35f;
-            dx = Mathf.MoveTowards(dx, desiredHorizontalSpeed, accelerationRate * RateFramesPerStep);
+            dx = Mathf.MoveTowards(dx, desiredHorizontalSpeed,
+                accelerationRate * accelerationMultiplier * RateFramesPerStep);
         }
 
         /// <summary>

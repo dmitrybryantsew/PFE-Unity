@@ -240,13 +240,32 @@ namespace PFE.Tests.EditMode.Systems.Magic
         // ── the alicorn flag ─────────────────────────────────────────────────────────────────────
 
         [Test]
-        public void Alicorn_IsFalse_BecauseThePortHasNoSuchGlobal()
+        public void Alicorn_IsFalse_WhenNoProviderIsGiven()
         {
             Assert.IsFalse(_world.Alicorn,
-                "The port has no playable alicorn. This is false rather than wired to " +
-                "UnitDefinition.isAlicorn (a per-unit-definition flag, a different thing) so the two " +
-                "alicorn branches stay visibly unimplemented. When a playable alicorn lands, this is " +
-                "the one assertion to change.");
+                "A fixture that never mentions the alicorn must not accidentally be an alicorn: the " +
+                "default has to mean 'the armour is off', or every spell-refusal test in the suite " +
+                "would start refusing for the wrong reason.");
+        }
+
+        [Test]
+        public void Alicorn_ForwardsTheProvider()
+        {
+            // The armour is put on and taken off mid-run by the `alicorn` script command, so the flag
+            // is a Func, not a captured bool. A captured bool would answer "on" for the rest of the
+            // session after the armour was removed — and `SpellCastRules` would keep refusing every
+            // spell with no way to see why.
+            bool armourOn = false;
+            ISpellWorld world = new LiveSpellWorld(() => _query, _sound, () => armourOn);
+
+            Assert.IsFalse(world.Alicorn);
+
+            armourOn = true;
+            Assert.IsTrue(world.Alicorn,
+                "`World.w.alicorn` — UnitPlayer.as:3964-4002 flips it and Spell.as:280-284 reads it");
+
+            armourOn = false;
+            Assert.IsFalse(world.Alicorn, "alicornOff must be as observable as alicornOn");
         }
     }
 }

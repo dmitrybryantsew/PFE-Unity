@@ -15,15 +15,16 @@ namespace PFE.Systems.Effects
     /// <c>&lt;eff&gt;</c> carries no "what does this do each second" attribute — so inventing one would
     /// be a divergence, not a generalisation.</para>
     ///
-    /// <para><b>What is ported and what is not.</b> The <i>damage</i> and <i>heal</i> payloads are:
-    /// they are the ones the effect system's consumers can act on today. The emitter payloads
-    /// (<c>flame</c>/<c>kap</c>/<c>blind</c>/<c>poison</c>/<c>slow</c>) are <b>visual</b> and are
+    /// <para><b>What is ported and what is not.</b> The <i>damage</i>, <i>heal</i> and <i>aura</i>
+    /// payloads are: they are the ones the effect system's consumers can act on today. The emitter
+    /// payloads (<c>flame</c>/<c>kap</c>/<c>blind</c>/<c>poison</c>/<c>slow</c>) are <b>visual</b> and are
     /// forwarded to <see cref="UnitStats.EffectVisualSink"/> when a unit has one; when it does not, they
     /// are recorded as unmapped on the set rather than silently dropped — the same discipline the param
     /// registry uses. That keeps the gap visible in the debug readback instead of pretending a burning
     /// unit is fully ported. <c>inhibitor</c> is the one payload that is neither: it is a
-    /// <i>simulation</i> effect (it slows every nearby enemy) and is still unported, so it stays
-    /// recorded even when a visual sink is installed.</para>
+    /// <i>simulation</i> effect (it slows every nearby enemy) and it goes through
+    /// <see cref="UnitStats.EffectAuraSink"/>, which a unit's controller installs — so it is recorded
+    /// when that sink is missing, but a visual sink does not satisfy it.</para>
     /// </summary>
     public static class EffectPayloads
     {
@@ -80,11 +81,24 @@ namespace PFE.Systems.Effects
                     owner.Heal(effect.Value);
                     break;
 
-                // AS3 `:448-459` — inhibitor slows nearby enemies within val^2 distance. Needs the room
-                // and the unit list; reported rather than approximated. This is NOT an emitter, so it is
-                // still unmapped even with a visual sink installed.
+                // AS3 `:458-467` — inhibitor re-slows every nearby enemy within `val²`. The rule is in
+                // InhibitorAuraMath (pure, fixture-pinned); reaching the victims needs the room and the
+                // unit list, which this class cannot name, so it goes through the owner's aura sink —
+                // the same seam shape as EffectDamageSink. A unit with no sink records the gap rather
+                // than looking ported.
+                //
+                // NOT an emitter, so this is the one payload that is still unmapped even with a visual
+                // sink installed. That distinction is the reason this case is separate from the
+                // emitter-only group below.
                 case "inhibitor":
-                    owner.Effects.RecordUnmappedName("payload:" + effect.Id);
+                    if (owner.EffectAuraSink != null)
+                    {
+                        owner.EffectAuraSink(effect);
+                    }
+                    else
+                    {
+                        owner.Effects.RecordUnmappedName("payload:" + effect.Id);
+                    }
                     break;
 
                 // AS3 `:428-431` (blindness), `:444-447` (namok), `:461-467` (fetter) — emitter-only,

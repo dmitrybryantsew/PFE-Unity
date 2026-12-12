@@ -25,34 +25,44 @@ namespace PFE.Systems.Magic
     {
         private readonly Func<ITileQueryService> _tileQuery;
         private readonly ISoundService _sound;
+        private readonly Func<bool> _alicorn;
 
         /// <param name="tileQuery">
         /// Resolves the tile query for the caster's <i>current</i> room, or returns <c>null</c> when no
         /// room is available. Called once per line-of-sight test, never cached here.
         /// </param>
         /// <param name="sound">The sound service, or <c>null</c> for a rig with no audio.</param>
-        public LiveSpellWorld(Func<ITileQueryService> tileQuery, ISoundService sound)
+        /// <param name="alicorn">
+        /// AS3 <c>World.w.alicorn</c>. <c>null</c> means "no alicorn", which is the honest answer for a
+        /// fixture or a rig with no player. A provider rather than a bool for the same reason
+        /// <paramref name="tileQuery"/> is: the armour is put on and taken off mid-run by the
+        /// <c>alicorn</c> script command, so a value captured at construction would be the answer for
+        /// the rest of the session.
+        /// </param>
+        public LiveSpellWorld(Func<ITileQueryService> tileQuery, ISoundService sound,
+                              Func<bool> alicorn = null)
         {
             _tileQuery = tileQuery;
             _sound = sound;
+            _alicorn = alicorn;
         }
 
         /// <summary>
-        /// AS3 <c>World.w.alicorn</c> — <b>always false, because the port has no such flag.</b>
+        /// AS3 <c>World.w.alicorn</c> — the endgame Alicorn Armor is on.
         ///
-        /// <para>This is a deliberate, recorded gap rather than an oversight. AS3's <c>alicorn</c> is a
-        /// global toggled when the player becomes the alicorn; the port has no playable alicorn, which
-        /// is the same reason <c>PlayerManaTicker</c> leaves its <c>AlicornRunning</c> branch false. The
-        /// nearest things the port does have are per-<i>definition</i> flags
-        /// (<c>UnitDefinition.isAlicorn</c>, <c>WeaponDefinition.alicornOnly</c>) — neither is this
-        /// runtime global.</para>
+        /// <para><b>What it gates, both in <c>SpellCastRules</c>.</b> Every spell except <c>sp_mshit</c>
+        /// is refused outright (<c>Spell.as:280-284</c>), and the Def key substitutes <c>sp_mshit</c>
+        /// for whatever was selected (<c>UnitPlayer.as:1642-1660</c>) — the wiki's "no other defensive
+        /// spells, but the shield is always available". <c>sp_mshit</c> itself is the armour's shield
+        /// and reads <c>UnitStats.ShitArmor</c>, which the <c>alicorn</c> effect row raises to 50.</para>
         ///
-        /// <para><b>Left false rather than wired to something plausible</b> so the two alicorn branches
-        /// (the global refusal and the Def-key substitution) stay visibly unimplemented instead of
-        /// becoming accidentally reachable. When a playable alicorn lands, this is the one member to
-        /// give a producer.</para>
+        /// <para><b>This used to be hard-coded <c>false</c></b>, with a note that the port had no
+        /// playable alicorn. That is no longer true: <c>PlayerAlicornArmor</c> is the producer, and it
+        /// forwards <c>CharacterStats.IsAlicornForm</c>. Left unwired, the two branches above were
+        /// unreachable in production while passing their own fixtures — the exact "gate that exists but
+        /// nothing feeds" shape this project keeps paying for.</para>
         /// </summary>
-        bool ISpellWorld.Alicorn => false;
+        bool ISpellWorld.Alicorn => _alicorn != null && _alicorn();
 
         /// <summary>
         /// AS3 <c>owner.loc.isLine(X, Y, cx, cy)</c>, <b>inverted</b> — true when something solid blocks

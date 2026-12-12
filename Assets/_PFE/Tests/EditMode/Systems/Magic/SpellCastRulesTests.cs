@@ -90,6 +90,63 @@ namespace PFE.Tests.EditMode.Systems.Magic
         void ISpellHost.ShowInfoText(string key) => InfoTexts.Add(key);
         void ISpellHost.ShowInfoText(string key, float number) => InfoTexts.Add(key + ":" + number);
         void ISpellHost.ShowBulb(float x, float y) => Bulbs.Add(x + "," + y);
+
+        // ---- the four late effects -------------------------------------------------------------
+        //
+        // Recorded rather than performed, for the same reason MoonCasts is: the live halves need a
+        // UnitController, a RoomInstance and a tile grid, none of which this fixture builds. What these
+        // prove is that `cast_*` dispatched with the right ARGUMENTS — which is the part the oracle's
+        // arithmetic decides and the part a live round-trip cannot isolate.
+
+        /// <summary>
+        /// <c>1</c>, i.e. this fake's <see cref="ISpellHost.MagicX"/>/<c>MagicY</c> are already pixels —
+        /// the NPC host's shape. The player's <c>100</c> is pinned by
+        /// <c>LiveSpellHostTests</c>, which runs against the real adapter.
+        /// </summary>
+        float ISpellHost.PixelsPerHostUnit => PixelsPerHostUnit;
+
+        public float PixelsPerHostUnit = 1f;
+
+        /// <summary>AS3 <c>loc.levitOn</c>. False makes <c>cast_kdash</c> return without dashing.</summary>
+        public bool LevitationAllowed = true;
+        bool ISpellHost.LevitationAllowed => LevitationAllowed;
+
+        /// <summary>AS3 <c>pers.bloodHP</c> — the affordability gate and the price of <c>sp_invulner</c>.</summary>
+        public float BloodHp = 1000f;
+        float ISpellHost.BloodHp => BloodHp;
+
+        public float BloodDamaged;
+        void ISpellHost.DamageBlood(float amount) => BloodDamaged += amount;
+
+        public readonly List<(float x, float y, float damage, float power)> Dashes =
+            new List<(float, float, float, float)>();
+        void ISpellHost.ApplyDash(float targetX, float targetY, float damage, float power)
+            => Dashes.Add((targetX, targetY, damage, power));
+
+        public readonly List<(float x, float y, float hp)> MagicWalls =
+            new List<(float, float, float)>();
+
+        /// <summary>What <see cref="ISpellHost.SpawnMagicWall"/> answers — false is "no room/spawner".</summary>
+        public bool MagicWallSpawns = true;
+        bool ISpellHost.SpawnMagicWall(float targetX, float targetY, float hp)
+        {
+            MagicWalls.Add((targetX, targetY, hp));
+            return MagicWallSpawns;
+        }
+
+        public readonly List<(float x, float y, int seconds)> GhostWalls =
+            new List<(float, float, int)>();
+
+        /// <summary>
+        /// How many of the three probes <see cref="ISpellHost.PlaceGhostWalls"/> reports as landed. The
+        /// oracle's <c>est</c> depends on this being non-zero, so 0 and 1 are both exercised.
+        /// </summary>
+        public int GhostWallsPlaced = 1;
+        int ISpellHost.PlaceGhostWalls(float targetX, float targetY, int seconds)
+        {
+            GhostWalls.Add((targetX, targetY, seconds));
+            return GhostWallsPlaced;
+        }
     }
 
     /// <summary>
@@ -548,22 +605,185 @@ namespace PFE.Tests.EditMode.Systems.Magic
         }
 
         [Test]
-        public void AnUnportedEffect_IsRefused_AndChargesNothing()
+        public void TheFourLateEffects_AreAllDispatched_NotRefused()
         {
-            // sp_mwall is one of the nine (so HasEffect) but its wall effect is not ported yet.
-            // (The fixture used to name sp_blast; the blast subsystem has since been written, and a
-            // fixture pinning "not ported" for a ported effect is vacuous — HasEffect minus
-            // IsEffectPorted is exactly the set {mwall, kdash, gwall, invulner} today.)
-            var host = new FakeSpellHost { Mana = 5000f, ManaHp = 5000f };
-            var spell = new Spell("sp_mwall", Data(dam: 20f, mana: 30f, magic: 300f, culd: 10f, rad: 500f, tele: true, atk: true, snd: "blast"), host);
+            // This replaces a fixture that pinned sp_mwall as "known but not ported". That assertion is
+            // now vacuous in the other direction — `IsPortedEffect` is `IsKnownSpellId`, so the refusal
+            // is unreachable — and a vacuous pin is worse than none: it stays green if a dispatch is
+            // deleted. So each of the four is CAST here and the host is asked what it received.
+            //
+            // The rows are the real ones (AllData.as:4009-4016): mwall hp 200 / magic 300 / mana 30 /
+            // culd 20 / dist 300 / line, kdash dam 20 / magic 100 / mana 10 / culd 3 / tele (and no
+            // `dist` at all, which is why the clamp is a no-op for it), gwall hp 100 / dam 10 / magic
+            // 500 / mana 50 / culd 6 / dist 300 / line, invulner dam 50 / magic 800 / mana 200 /
+            // culd 12.
+            foreach (string id in new[] { "sp_mwall", "sp_kdash", "sp_gwall", "sp_invulner" })
+            {
+                var host = new FakeSpellHost { Mana = 5000f, ManaHp = 5000f, BloodHp = 1000f };
+                var spell = new Spell(id, Data(hp: 100f, mana: 50f, magic: 500f, culd: 10f,
+                                               dist: 300f, dam: 50f, atk: true, line: true), host);
+
+                var r = spell.Cast(0f, 0f);
+
+                Assert.IsTrue(spell.HasEffect, id + " is one of the nine");
+                Assert.AreNotEqual(SpellCastRefusal.EffectNotPorted, r.Refusal,
+                    id + " is dispatched now — see Spell.RunEffect");
+                Assert.AreNotEqual(SpellCastRefusal.NoEffect, r.Refusal, id + " must be a known id");
+            }
+        }
+
+        [Test]
+        public void Mwall_SpawnsOneWall_WithHpTimesPower()
+        {
+            // sp_mwall's real row: hp 200, magic 300, mana 30, culd 20, dist 300, line, atk.
+            var host = new FakeSpellHost { Mana = 5000f, ManaHp = 5000f, SpellPower = 1.5f };
+            var spell = new Spell("sp_mwall",
+                Data(hp: 200f, mana: 30f, magic: 300f, culd: 20f, dist: 300f, atk: true, line: true), host);
+
+            var r = spell.Cast(10f, 20f);
+
+            Assert.IsTrue(r.Cast);
+            Assert.AreEqual(1, host.MagicWalls.Count, "one mwall unit per cast");
+            Assert.AreEqual(300f, host.MagicWalls[0].hp, 0.001f, "hp 200 * power 1.5");
+            Assert.AreEqual(10f, host.MagicWalls[0].x, 0.001f);
+            Assert.AreEqual(20f, host.MagicWalls[0].y, 0.001f);
+        }
+
+        [Test]
+        public void Mwall_HasNoEstBranch_SoAFailedSpawnStillCharges()
+        {
+            // `cast_mwall` (Spell.as:299-308) writes NO `est` at all — it is the only effect in this
+            // dispatcher that just calls out and returns. So the host's `false` (no room, no spawner) is
+            // deliberately discarded rather than turned into a refusal the oracle does not have, and the
+            // cast is charged whether or not a wall appeared.
+            //
+            // Pinned because it is the one place a reader expects a refusal and there is none: every
+            // sibling effect either sets `est` itself or is reached only after the gates.
+            var host = new FakeSpellHost { Mana = 5000f, ManaHp = 5000f, MagicWallSpawns = false };
+            var spell = new Spell("sp_mwall",
+                Data(hp: 200f, mana: 30f, magic: 300f, culd: 20f, dist: 300f, atk: true, line: true), host);
 
             var r = spell.Cast(0f, 0f);
 
-            Assert.IsTrue(spell.HasEffect, "it IS one of the nine");
-            Assert.IsFalse(spell.IsEffectPorted, "but the port has not written it");
-            Assert.AreEqual(SpellCastRefusal.EffectNotPorted, r.Refusal);
-            Assert.AreEqual(0f, host.ManaSpent, 0.001f);
-            Assert.AreEqual(0, spell.CooldownTicks);
+            Assert.IsTrue(r.Cast, "the oracle has no est write for mwall");
+            Assert.AreEqual(1, host.MagicWalls.Count, "the call still went out");
+            Assert.AreEqual(300f, host.ManaSpent, 0.001f, "magic 300 — the budget half");
+            Assert.AreEqual(30f, host.ManaOrganDamaged, 0.001f, "mana 30 — the organ half");
+        }
+
+        [Test]
+        public void Kdash_NoLevitation_LeavesEstAlone_SoTheCastStillCharges()
+        {
+            // `cast_kdash` opens with `if(!this.owner.loc.levitOn) return;` — a bare return, so `est`
+            // is left alone (normally 1) and the cast is still charged. Nothing may be dashed. This is
+            // the difference between "refused" and "did nothing", and it is the oracle's.
+            var host = new FakeSpellHost
+            {
+                Mana = 5000f, ManaHp = 5000f, LevitationAllowed = false, TelePower = 2f
+            };
+            // sp_kdash's real row: dam 20, magic 100, mana 10, culd 3, tele. It carries no `dist`.
+            var spell = new Spell("sp_kdash",
+                Data(dam: 20f, mana: 10f, magic: 100f, culd: 3f, tele: true), host);
+
+            var r = spell.Cast(10f, 10f);
+
+            Assert.IsTrue(r.Cast, "the bare return is not a refusal");
+            Assert.AreEqual(0, host.Dashes.Count, "the oracle returns before touching the velocity");
+        }
+
+        [Test]
+        public void Kdash_Dashes_WithDamAndPower()
+        {
+            var host = new FakeSpellHost
+            {
+                Mana = 5000f, ManaHp = 5000f, LevitationAllowed = true, TelePower = 2f
+            };
+            var spell = new Spell("sp_kdash",
+                Data(dam: 20f, mana: 10f, magic: 100f, culd: 3f, tele: true), host);
+
+            var r = spell.Cast(10f, 10f);
+
+            Assert.IsTrue(r.Cast);
+            Assert.AreEqual(1, host.Dashes.Count);
+            // `dam` is a velocity ceiling, not damage, and the host applies `KdashSpeed` itself.
+            Assert.AreEqual(20f, host.Dashes[0].damage, 0.001f);
+            Assert.AreEqual(2f, host.Dashes[0].power, 0.001f, "tele spell uses telePower");
+        }
+
+        [Test]
+        public void Gwall_StampsAndReportsSuccess_OnlyWhenAProbeLanded()
+        {
+            // sp_gwall's real row: hp 100, dam 10, magic 500, mana 50, culd 6, dist 300, line, atk.
+            var host = new FakeSpellHost { Mana = 5000f, ManaHp = 5000f, GhostWallsPlaced = 2 };
+            var spell = new Spell("sp_gwall",
+                Data(hp: 100f, mana: 50f, magic: 500f, culd: 6f, dist: 300f, dam: 10f,
+                     atk: true, line: true), host);
+
+            var r = spell.Cast(0f, 0f);
+
+            Assert.IsTrue(r.Cast);
+            Assert.AreEqual(1, host.GhostWalls.Count, "one call stamps all three probes");
+            Assert.AreEqual(10, host.GhostWalls[0].seconds, "round(dam 10 * power 1)");
+
+            // ...and the other half: zero probes landed means `est = 0`, which is a refusal.
+            var missHost = new FakeSpellHost { Mana = 5000f, ManaHp = 5000f, GhostWallsPlaced = 0 };
+            var missSpell = new Spell("sp_gwall",
+                Data(hp: 100f, mana: 50f, magic: 500f, culd: 6f, dist: 300f, dam: 10f,
+                     atk: true, line: true), missHost);
+
+            var miss = missSpell.Cast(0f, 0f);
+
+            Assert.IsFalse(miss.Cast, "`this.est = 0` when no gwall() landed");
+            Assert.AreEqual(0f, missHost.ManaSpent, 0.001f);
+        }
+
+        [Test]
+        public void Invulner_RefusedWhenBloodIsAtOrBelowThreeTimesThePrice()
+        {
+            // `if(this.gg.pers.bloodHP <= this.dam * 3) this.est = 0;` — INCLUSIVE, so exactly
+            // dam*3 is refused. sp_invulner's real dam is 50, so the boundary is 150.
+            var host = new FakeSpellHost { Mana = 5000f, ManaHp = 5000f, BloodHp = 150f };
+            var spell = new Spell("sp_invulner",
+                Data(mana: 200f, magic: 800f, culd: 12f, dam: 50f, atk: true, snd: "mshit"), host);
+
+            var r = spell.Cast(0f, 0f);
+
+            Assert.IsFalse(r.Cast, "bloodHP == dam * 3 is refused, not allowed");
+            Assert.AreEqual(0, host.Effects.Count);
+            Assert.AreEqual(0f, host.BloodDamaged, 0.001f, "a refused cast takes no blood");
+        }
+
+        [Test]
+        public void Invulner_AddsBloodinvAndPaysTheBlood()
+        {
+            var host = new FakeSpellHost { Mana = 5000f, ManaHp = 5000f, BloodHp = 151f };
+            var spell = new Spell("sp_invulner",
+                Data(mana: 200f, magic: 800f, culd: 12f, dam: 50f, atk: true, snd: "mshit"), host);
+
+            var r = spell.Cast(0f, 0f);
+
+            Assert.IsTrue(r.Cast, "one point of blood above the gate is enough");
+            Assert.AreEqual(1, host.Effects.Count);
+            Assert.AreEqual("bloodinv", host.Effects[0].id);
+            Assert.AreEqual(50f, host.BloodDamaged, 0.001f, "the price is `dam`, not `dam * 3`");
+        }
+
+        [Test]
+        public void Invulner_IsPlayerOnly()
+        {
+            // The whole body of `cast_invulner` is inside `if(owner && this.player)`, so an NPC caster
+            // leaves `est` untouched and nothing is written.
+            var host = new FakeSpellHost
+            {
+                Mana = 5000f, ManaHp = 5000f, BloodHp = 1000f, IsPlayer = false
+            };
+            var spell = new Spell("sp_invulner",
+                Data(mana: 200f, magic: 800f, culd: 12f, dam: 50f, atk: true, snd: "mshit"), host);
+
+            spell.Cast(0f, 0f);
+
+            Assert.AreEqual(0, host.Effects.Count, "no bloodinv for a non-player caster");
+            Assert.AreEqual(0f, host.BloodDamaged, 0.001f);
         }
 
         [Test]

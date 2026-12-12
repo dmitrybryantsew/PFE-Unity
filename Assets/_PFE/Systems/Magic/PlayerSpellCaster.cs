@@ -12,6 +12,7 @@ using PFE.ModAPI;
 using PFE.Systems.Audio;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.RPG;
 using PFE.Systems.Weapons;
@@ -170,7 +171,12 @@ namespace PFE.Systems.Magic
             _aimProvider = aimProvider;
 
             // The world is built once: it holds no state, and its own room tracking is the Func below.
-            _world = new LiveSpellWorld(ResolveTileQuery, _sound);
+            // `alicorn` is a provider because the armour is put on mid-run by the `alicorn` script
+            // command — see `LiveSpellWorld`'s own note.
+            _world = new LiveSpellWorld(
+                ResolveTileQuery,
+                _sound,
+                () => _stats != null && _stats.IsAlicornForm);
             _host = new LiveSpellHost(this, _world);
 
             // AS3 `Invent.spells` is a string-keyed collection built lazily as items are used
@@ -375,8 +381,8 @@ namespace PFE.Systems.Magic
 
         /// <summary>
         /// The world's alicorn flag, read once per tick rather than per member so the caster and the
-        /// host cannot disagree within a tick. See <see cref="LiveSpellWorld.Alicorn"/> — it is false
-        /// because the port has no such global.
+        /// host cannot disagree within a tick. See <see cref="LiveSpellWorld.Alicorn"/> — it forwards
+        /// the player's <c>IsAlicornForm</c>, i.e. the endgame Alicorn Armor.
         /// </summary>
         private bool AlicornFlag => _world != null && ((ISpellWorld)_world).Alicorn;
 
@@ -583,6 +589,159 @@ namespace PFE.Systems.Magic
             }
 
             companion.CastMoon();
+        }
+
+        // ── The four late effects (Spell.as:299-483) ────────────────────────────────────────────────
+        //
+        // Every member below is the last hop: the rule lives in SpellEffectMath or in the executor it
+        // names, and this class only resolves the live object the rule needs. The aim arrives in
+        // **Unity units** (see ISpellCaster.MagicX), so each adapter converts at its own boundary.
+
+        /// <summary>100 px per Unity unit — see <see cref="ISpellCaster.PixelsPerHostUnit"/>.</summary>
+        float ISpellCaster.PixelsPerHostUnit => TileQueryConstants.UnitToPixel;
+
+        /// <summary>
+        /// AS3 <c>loc.levitOn</c> (<c>Location.as:203</c>) — <b>true unless the room authors
+        /// <c>&lt;options levitoff/&gt;</c></b>. A missing room answers true, the oracle's default; a
+        /// dash with no room has nowhere to go anyway.
+        /// </summary>
+        bool ISpellCaster.LevitationAllowed
+        {
+            get
+            {
+                RoomInstance room = _landMap != null ? _landMap.currentRoom : null;
+                return room == null || room.environment == null || !room.environment.levitationOff;
+            }
+        }
+
+        /// <summary>AS3 <c>pers.bloodHP</c> — the blood organ's pool.</summary>
+        float ISpellCaster.BloodHp => _stats != null ? _stats.bloodHp : 0f;
+
+        /// <summary>
+        /// AS3 <c>pers.bloodDamage(dam, Unit.D_BLEED)</c>. <c>ApplyBloodDamage</c> already applies the
+        /// oracle's <c>×3 × organMult × random</c>, so this forwards the raw <c>dam</c> unchanged —
+        /// exactly what the oracle passes.
+        /// </summary>
+        void ISpellCaster.DamageBlood(float amount)
+        {
+            if (_stats == null || amount <= 0f) return;
+            _stats.ApplyBloodDamage(amount, (int)DamageType.Bleed);
+        }
+
+        /// <summary>
+        /// AS3 <c>cast_kdash</c> (<c>Spell.as:335-369</c>) — the impulse is measured <b>from the
+        /// caster's head to the aim</b> (<c>cy - Y + scY</c> in the oracle's y-down space), clamped to
+        /// the row's speed, and added to the caster's velocity. <c>kdash_t</c> is armed so the motor
+        /// holds the dash and ignores gravity for its duration.
+        /// </summary>
+        void ISpellCaster.ApplyDash(float targetX, float targetY, float damage, float power)
+        {
+            UnitController unit = GetComponent<UnitController>();
+            if (unit == null)
+            {
+                Debug.LogWarning("[PlayerSpellCaster] sp_kdash cast but no UnitController is on this " +
+                                 "GameObject, so the dash has no body. Nothing moved.");
+                return;
+            }
+
+            float ppu = TileQueryConstants.UnitToPixel;
+            Vector2 targetPx = new Vector2(targetX, targetY) * ppu;
+            Vector2 feetPx = (Vector2)unit.transform.position * ppu;
+
+            // AS3 `dx = cx - X; dy = cy - Y + scY`, with `Y` the feet and `+scY` moving the origin to
+            // the HEAD (y-down). The port's y runs up, so the same origin is feet + scY and the delta
+            // is `aim - head`.
+            float dx = targetPx.x - feetPx.x;
+            float dy = targetPx.y - feetPx.y - unit.SpriteSizePixels.y;
+
+            float speed = SpellEffectMath.KdashSpeed(damage, power);
+            float distance = Mathf.Sqrt(dx * dx + dy * dy);
+            int frames = SpellEffectMath.KdashFrames(speed, distance);
+
+            SpellEffectMath.ClampIncrement(ref dx, ref dy, speed);
+            unit.ApplySpellDash(new Vector2(dx, dy), frames);
+        }
+
+        /// <summary>
+        /// AS3 <c>cast_mwall</c> (<c>Spell.as:299-308</c>) — spawn a <c>mwall</c> below the aim with
+        /// <paramref name="hp"/> health and the caster's faction.
+        ///
+        /// <para><b>The spawn goes through the room's view, not a raw <c>Instantiate</c>.</b>
+        /// <c>RoomVisualController.SpawnUnitNow</c> is the port's <c>loc.createUnit</c>: it writes the
+        /// record into <c>room.units</c> and rebuilds the view, so the wall is replicated and saved like
+        /// any other unit. The faction copy is AS3's <c>_loc1_.fraction = owner.fraction</c>.</para>
+        /// </summary>
+        bool ISpellCaster.SpawnMagicWall(float targetX, float targetY, float hp)
+        {
+            RoomInstance room = _landMap != null ? _landMap.currentRoom : null;
+            RoomVisualController view = RoomVisualController.FindForRoom(room);
+            if (room == null || view == null)
+            {
+                Debug.LogWarning("[PlayerSpellCaster] sp_mwall cast but the current room has no " +
+                                 "RoomVisualController, so the wall could not be spawned.");
+                return false;
+            }
+
+            var instance = new UnitInstance
+            {
+                entityId = PFE.Core.RuntimeEntityIdContext.AllocateRuntimeId().ToString(),
+                unitId = "mwall",
+                unitType = "mwall",
+                isDead = false,
+                maxHealth = hp,
+                currentHealth = hp,
+                hasRuntimeHealth = true,
+                controllerId = string.Empty,
+                attributes = new System.Collections.Generic.List<MapObjectAttributeData>(),
+                facingDirection = 1,
+                digger = 0,
+            };
+
+            // AS3 `createUnit("mwall", cx, cy + 60, …)` — 60 px toward the FLOOR. The oracle's y runs
+            // down, so `+60` is `-60` in the port's y-up world.
+            var world = new Vector3(
+                targetX,
+                targetY - SpellEffectMath.MagicWallDropPixels / TileQueryConstants.UnitToPixel,
+                0f);
+
+            if (!view.SpawnUnitNow(instance, world))
+            {
+                Debug.LogWarning("[PlayerSpellCaster] sp_mwall: SpawnUnitNow refused (no spawner or " +
+                                 "no physical parent in the room). The cast is spent with no wall.");
+                return false;
+            }
+
+            if (view.TryGetSpawnedUnit(instance, out GameObject spawned) && spawned != null &&
+                spawned.TryGetComponent(out UnitController wall))
+            {
+                UnitController caster = GetComponent<UnitController>();
+                if (caster != null) wall.SetRuntimeFaction(caster.Faction);
+            }
+
+            return true;
+        }
+
+        /// <summary>AS3 <c>cast_gwall</c> (<c>Spell.as:441-466</c>) — three ghost tiles around the aim.</summary>
+        int ISpellCaster.PlaceGhostWalls(float targetX, float targetY, int seconds)
+        {
+            RoomInstance room = _landMap != null ? _landMap.currentRoom : null;
+            if (room == null) return 0;
+
+            Vector2 worldPx = new Vector2(targetX, targetY) * TileQueryConstants.UnitToPixel;
+
+            // The player's own body, so `testTile` can refuse a wall stamped into the caster. AS3 gets
+            // this for free: `Location.addPlayer` puts the player in `loc.units` (`Location.as:345`),
+            // which is the list `testTile` walks. The port's `room.units` is the spawner's record list
+            // and has no player in it, so the body is handed over explicitly.
+            UnitController unit = GetComponent<UnitController>();
+            Vector2 selfPx = new Vector2(transform.position.x, transform.position.y)
+                             * TileQueryConstants.UnitToPixel;
+
+            return GhostWallPlacer.Place(
+                room, worldPx, seconds,
+                // `Emitter.emit("gwall", this.loc, …)` — the creation flash, per probe cell.
+                onProbe: cell => unit?.EmitParticle(GhostWallPlacer.ParticleId, cell),
+                playerWorldPixels: selfPx);
         }
 
         // ── Test / debug seams for the three fields the port has no producer for ─────────────────────

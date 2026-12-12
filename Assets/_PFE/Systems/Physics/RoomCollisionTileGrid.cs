@@ -62,11 +62,14 @@ namespace PFE.Systems.Physics
                 yMinUp: bounds.yMin,
                 yMaxUp: bounds.yMax,
                 roomHeightPixels: _roomHeightPixels,
-                solid: data.physicsType == TilePhysicsType.Wall,
-                // `phis == 3` does not survive the importer (TileDecoder.MapPhysicsType collapses 1, 2
-                // and 3 into Wall) and nothing in the port creates a ghost wall at runtime yet, so this
-                // is always false. The parameter exists because the oracle's arm is part of the rule.
-                ghostWall: false,
+                // `BlocksMovement`, not `physicsType == Wall`: a runtime ghost wall (`sp_gwall`) is
+                // stamped onto an air cell, so the enum alone cannot see it. The rule needs it as
+                // *solid* — see the `ghostWall` argument below, which is what lets a body in the
+                // oracle's `transT` state through.
+                solid: data.BlocksMovement,
+                // AS3 `phis == 3`. It does not survive the importer (`TileDecoder.MapPhysicsType`
+                // collapses 1, 2 and 3 into Wall), so this can only be a runtime ghost wall.
+                ghostWall: data.IsGhostWall,
                 // `TilePhysicsType.Platform` is this port's `shelf` — see SurfaceKindRule and the
                 // shelf-over-air arm in TileDecoder.ApplyForm.
                 shelf: data.physicsType == TilePhysicsType.Platform);

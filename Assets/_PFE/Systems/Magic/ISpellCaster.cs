@@ -171,5 +171,31 @@ namespace PFE.Systems.Magic
         /// no-op.</para>
         /// </summary>
         void CastMoonPet();
+
+        // ---- the four late effects (Spell.as:299-483) --------------------------------------------
+
+        /// <summary>
+        /// How many world pixels one unit of this caster's coordinate space is. <c>100</c> for the player,
+        /// whose <see cref="MagicX"/>/<c>MagicY</c> are Unity units — see <see cref="ISpellHost.PixelsPerHostUnit"/>.
+        /// </summary>
+        float PixelsPerHostUnit { get; }
+
+        /// <summary>AS3 <c>loc.levitOn</c> (<c>Location.as:203</c>) — false in a <c>levitoff</c> room.</summary>
+        bool LevitationAllowed { get; }
+
+        /// <summary>AS3 <c>pers.bloodHP</c> — the blood organ's pool, read by <c>cast_invulner</c>.</summary>
+        float BloodHp { get; }
+
+        /// <summary>AS3 <c>pers.bloodDamage(amount, Unit.D_BLEED)</c> (<c>Spell.as:479</c>).</summary>
+        void DamageBlood(float amount);
+
+        /// <summary>AS3 <c>cast_kdash</c> (<c>Spell.as:335-369</c>). See <see cref="ISpellHost.ApplyDash"/>.</summary>
+        void ApplyDash(float targetX, float targetY, float damage, float power);
+
+        /// <summary>AS3 <c>cast_mwall</c> (<c>Spell.as:299-308</c>). See <see cref="ISpellHost.SpawnMagicWall"/>.</summary>
+        bool SpawnMagicWall(float targetX, float targetY, float hp);
+
+        /// <summary>AS3 <c>cast_gwall</c> (<c>Spell.as:441-466</c>). See <see cref="ISpellHost.PlaceGhostWalls"/>.</summary>
+        int PlaceGhostWalls(float targetX, float targetY, int seconds);
     }
 }

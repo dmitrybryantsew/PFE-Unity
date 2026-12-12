@@ -465,5 +465,64 @@ namespace PFE.Tests.Editor.Map
                 "A destroyed door tile must not keep the door's fractional value; if anything later made " +
                 "the tile solid again the stale value would come back to life.");
         }
+
+        // ── the runtime ghost wall (sp_gwall) ────────────────────────────────────────────────────
+
+        [Test]
+        public void AnAuthoredTile_IsNotAGhostWall_AndBlocksOnlyIfItIsAWall()
+        {
+            var air = new TileData { physicsType = TilePhysicsType.Air };
+            Assert.IsFalse(air.IsGhostWall, "every authored tile has 0 seconds");
+            Assert.IsFalse(air.BlocksMovement);
+
+            var wall = new TileData { physicsType = TilePhysicsType.Wall };
+            Assert.IsFalse(wall.IsGhostWall);
+            Assert.IsTrue(wall.BlocksMovement);
+        }
+
+        [Test]
+        public void AGhostWall_BlocksMovement_WhileStayingAir()
+        {
+            // The whole point of the flag: AS3's `phis == 3` blocks a body but is transparent to
+            // bullets, props and line of sight, and every one of those readers asks `physicsType`.
+            // So the tile must keep `Air` and answer `true` only to the movement question.
+            var tile = new TileData { physicsType = TilePhysicsType.Air, ghostWallSeconds = 30f };
+
+            Assert.IsTrue(tile.IsGhostWall);
+            Assert.IsTrue(tile.BlocksMovement);
+            Assert.AreEqual(TilePhysicsType.Air, tile.physicsType,
+                "flipping this to Wall would also make it opaque to fog and a bullet stopper");
+        }
+
+        [Test]
+        public void AGhostWall_OnAPlatform_StillBlocksMovement()
+        {
+            // `gwall` can be stamped on a shelf cell (`testTile` only rejects phis > 0, stair, water and
+            // door), and `BlocksMovement` must still answer true — the platform arms are separate and
+            // are not consulted for a cell that also carries the ghost flag.
+            var tile = new TileData { physicsType = TilePhysicsType.Platform, ghostWallSeconds = 5f };
+            Assert.IsTrue(tile.BlocksMovement);
+        }
+
+        [Test]
+        public void AnExpiredGhostWall_StopsBlocking()
+        {
+            var tile = new TileData { physicsType = TilePhysicsType.Air, ghostWallSeconds = 0f };
+            Assert.IsFalse(tile.IsGhostWall);
+            Assert.IsFalse(tile.BlocksMovement, "the timer reaching zero must release the cell");
+        }
+
+        [Test]
+        public void Destroy_ClearsTheGhostWallFlag()
+        {
+            // Without this a tile destroyed while it was a ghost wall would keep blocking forever:
+            // nothing is left to expire it, because the sweep only walks tiles with seconds > 0.
+            var tile = new TileData { physicsType = TilePhysicsType.Air, ghostWallSeconds = 30f };
+
+            tile.Destroy();
+
+            Assert.AreEqual(0f, tile.ghostWallSeconds, 0.0001f);
+            Assert.IsFalse(tile.BlocksMovement);
+        }
     }
 }

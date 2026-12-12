@@ -103,7 +103,7 @@ namespace PFE.Systems.Physics
                 for (int ty = tileBottom; ty <= tileTop; ty++)
                 {
                     TileData tile = room.GetTileAtCoord(new Vector2Int(tx, ty));
-                    if (tile == null || tile.physicsType != TilePhysicsType.Wall)
+                    if (tile == null || !tile.BlocksMovement)
                     {
                         continue;
                     }
@@ -153,7 +153,7 @@ namespace PFE.Systems.Physics
                 for (int ty = tileBottom; ty <= tileTop; ty++)
                 {
                     var tile = room.GetTileAtCoord(new Vector2Int(tx, ty));
-                    if (tile == null || tile.physicsType != TilePhysicsType.Wall)
+                    if (tile == null || !tile.BlocksMovement)
                     {
                         continue;
                     }
@@ -199,7 +199,7 @@ namespace PFE.Systems.Physics
                 var tile = room.GetTileAtCoord(new Vector2Int(tx, tileY));
                 if (tile == null) continue;
 
-                if (tile.physicsType == TilePhysicsType.Wall)
+                if (tile.BlocksMovement)
                 {
                     // Ground is "the probe is inside the solid part of the tile", not "there is a
                     // wall in this row". A half-height step's cell is air in its upper quarter, so a
@@ -354,7 +354,7 @@ namespace PFE.Systems.Physics
                     continue;
                 }
 
-                if (tile.physicsType == TilePhysicsType.Wall)
+                if (tile.BlocksMovement)
                 {
                     if (isOnLadder && tile.stairType != 0)
                     {
@@ -546,7 +546,7 @@ namespace PFE.Systems.Physics
 
             // For solid/platform tiles, ground is the tile's solid top — `phY1`, which a
             // `heightLevel > 0` tile lowers by a quarter cell per level.
-            if (tile.physicsType == TilePhysicsType.Wall || tile.physicsType == TilePhysicsType.Platform)
+            if (tile.BlocksMovement || tile.physicsType == TilePhysicsType.Platform)
             {
                 return tile.SolidTopY + roomWorldPixelY;
             }
@@ -558,8 +558,21 @@ namespace PFE.Systems.Physics
 
         /// <summary>
         /// Check if a tile at the given room-local coordinate is solid (Wall only).
-        /// This matches TilePhysicsController's definition of solid for horizontal/vertical
-        /// collision: only Wall tiles block, not platforms or stairs.
+        ///
+        /// <para><b>Deliberately <c>physicsType == Wall</c> and NOT
+        /// <see cref="TileData.BlocksMovement"/>.</b> Every other reader in this file asks the movement
+        /// question and therefore has to see a runtime ghost wall (<c>sp_gwall</c>, AS3
+        /// <c>phis == 3</c>). This one is asked by the <b>object</b> consumers — a thrown object's
+        /// bounce (<c>ThrownObjectPhysics</c>) and the pet/climber probes — and the oracle's object
+        /// clause rejects <c>phis</c> 0 <b>and</b> 3 (<c>loc/Box.as:1262</c>, quoted in
+        /// <see cref="PFE.Systems.Map.TileQuery.SurfaceKind"/>), while a bullet tests
+        /// <c>phis == 1</c> exactly (<c>weapon/Bullet.as:476</c>). So a ghost wall must be
+        /// <b>transparent here</b>, and a ghost tile keeps <c>physicsType == Air</c>, which this test
+        /// already answers correctly with no change.</para>
+        ///
+        /// <para>Widening this to <see cref="TileData.BlocksMovement"/> would make thrown knives and
+        /// pet paths see the wall the unit motor sees, and diverge from the oracle in both directions
+        /// at once.</para>
         /// </summary>
         public static bool IsSolidAt(RoomInstance room, Vector2Int tileCoord)
         {
@@ -601,8 +614,15 @@ namespace PFE.Systems.Physics
                     var tile = room.GetTileAtCoord(new Vector2Int(tx, ty));
                     if (tile == null) continue;
 
-                    // Air tiles: check slope if not transparent
-                    if (tile.physicsType == TilePhysicsType.Air)
+                    // Air tiles: check slope if not transparent.
+                    //
+                    // `!tile.IsGhostWall` is load-bearing, not defensive: a runtime ghost wall
+                    // (`sp_gwall`) is stamped onto an *air* cell and keeps `physicsType == Air` — that
+                    // is what makes it transparent to props, bullets and line of sight for free (see
+                    // `TileData.BlocksMovement`). Without this guard the slope arm's `continue` would
+                    // drop it before the `BlocksMovement` test below and the wall would not block a
+                    // body at all.
+                    if (tile.physicsType == TilePhysicsType.Air && !tile.IsGhostWall)
                     {
                         if (tile.IsSlopeSurface() && !isTransparent)
                         {
@@ -618,7 +638,7 @@ namespace PFE.Systems.Physics
                     }
 
                     // Wall: always collides if AABB overlaps
-                    if (tile.physicsType == TilePhysicsType.Wall)
+                    if (tile.BlocksMovement)
                     {
                         Rect tileBoundsLocal = tile.GetBounds();
                         Rect tileBoundsWorld = new Rect(
@@ -840,7 +860,7 @@ namespace PFE.Systems.Physics
             float platformThreshold,
             bool canFallThrough)
         {
-            if (tile.physicsType == TilePhysicsType.Wall)
+            if (tile.BlocksMovement)
             {
                 // Same predicate as CheckGroundCollisionAt's Wall branch — the test
                 // SupportSpan_IsFoundExactlyWhenIsOnGroundSaysSo pins the two together, so they must
@@ -952,7 +972,7 @@ namespace PFE.Systems.Physics
                 for (int ty = rowBottom; ty <= rowTop; ty++)
                 {
                     TileData tile = room.GetTileAtCoord(new Vector2Int(tx, ty));
-                    if (tile == null || tile.physicsType != TilePhysicsType.Wall)
+                    if (tile == null || !tile.BlocksMovement)
                     {
                         continue;
                     }

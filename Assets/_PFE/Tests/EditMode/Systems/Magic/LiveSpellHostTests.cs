@@ -77,6 +77,48 @@ namespace PFE.Tests.EditMode.Systems.Magic
         /// <summary>Recorded, not performed — this fixture has no player and no companion.</summary>
         public int MoonCasts;
         void ISpellCaster.CastMoonPet() => MoonCasts++;
+
+        // ---- the four late effects -------------------------------------------------------------
+        //
+        // Recorded, because the live halves need a UnitController / RoomInstance / tile grid that this
+        // fixture deliberately does not build. What `LiveSpellHost` has to prove is that each one is
+        // FORWARDED unchanged — a dropped forward is invisible otherwise, since the interface default
+        // does not exist and the cast path would simply do nothing.
+
+        public float PixelsPerHostUnit = 100f;
+        float ISpellCaster.PixelsPerHostUnit => PixelsPerHostUnit;
+
+        public bool LevitationAllowed = true;
+        bool ISpellCaster.LevitationAllowed => LevitationAllowed;
+
+        public float BloodHp = 1000f;
+        float ISpellCaster.BloodHp => BloodHp;
+
+        public float BloodDamaged;
+        void ISpellCaster.DamageBlood(float amount) => BloodDamaged += amount;
+
+        public readonly List<(float x, float y, float damage, float power)> Dashes =
+            new List<(float, float, float, float)>();
+        void ISpellCaster.ApplyDash(float targetX, float targetY, float damage, float power)
+            => Dashes.Add((targetX, targetY, damage, power));
+
+        public readonly List<(float x, float y, float hp)> MagicWalls =
+            new List<(float, float, float)>();
+        public bool MagicWallSpawns = true;
+        bool ISpellCaster.SpawnMagicWall(float targetX, float targetY, float hp)
+        {
+            MagicWalls.Add((targetX, targetY, hp));
+            return MagicWallSpawns;
+        }
+
+        public readonly List<(float x, float y, int seconds)> GhostWalls =
+            new List<(float, float, int)>();
+        public int GhostWallsPlaced = 1;
+        int ISpellCaster.PlaceGhostWalls(float targetX, float targetY, int seconds)
+        {
+            GhostWalls.Add((targetX, targetY, seconds));
+            return GhostWallsPlaced;
+        }
     }
 
     /// <summary>A plain <see cref="ISpellWorld"/>. Records the ray so the test can check the endpoints.</summary>
@@ -274,9 +316,10 @@ namespace PFE.Tests.EditMode.Systems.Magic
         [Test]
         public void CastingThroughTheAdapter_AsksTheWorldForLineOfSight_FromTheMagicOriginToTheTarget()
         {
-            // sp_gwall is a `line='1'` row (AllData.as:4015), so the LOS gate runs. Its effect is not
-            // ported yet, which is why the "clear" control below ends at EffectNotPorted rather than at
-            // success — the point of the pair is that the LOS gate is the only thing that changed.
+            // sp_gwall is a `line='1'` row (AllData.as:4015), so the LOS gate runs. The "clear" control
+            // used to end at EffectNotPorted because gwall was the last unported effect; now that all
+            // nine dispatch, the control ends at SUCCESS and the observable becomes the ghost-wall call
+            // itself — which is the stronger assertion anyway, since it also proves the effect ran.
             var data = new SpellData
             {
                 hp = 100f, dam = 10f, magic = 500f, mana = 50f, culd = 6f,
@@ -291,12 +334,15 @@ namespace PFE.Tests.EditMode.Systems.Magic
             Assert.AreEqual(SpellCastRefusal.NoLineOfSight, blocked.Refusal);
             Assert.AreEqual((40f, 60f, 340f, 60f), _world.Rays[0],
                 "the ray runs magicX/magicY -> the aim point, and is asked before the range clamp");
+            Assert.AreEqual(0, _caster.GhostWalls.Count,
+                "a refused cast must not reach the effect at all");
 
             _world.Blocked = false;
             var clear = new Spell("sp_gwall", data, _host).Cast(cx: 340f, cy: 60f);
             Assert.AreNotEqual(SpellCastRefusal.NoLineOfSight, clear.Refusal,
                 "with the way clear the cast gets past the LOS gate");
-            Assert.AreEqual(SpellCastRefusal.EffectNotPorted, clear.Refusal);
+            Assert.AreEqual(SpellCastRefusal.None, clear.Refusal, "and the effect is ported, so it runs");
+            Assert.AreEqual(1, _caster.GhostWalls.Count, "the only thing that changed is the LOS answer");
         }
 
         [Test]
