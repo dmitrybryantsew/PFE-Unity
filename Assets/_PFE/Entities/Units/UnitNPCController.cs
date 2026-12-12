@@ -1751,9 +1751,22 @@ namespace PFE.Entities.Units
             _tRef = UnitNpcRules.ReferenceCooldownFrames;
 
             // UnitNPC.as:304-314 — face the player, unless the persona is marked `noturn`.
+            //
+            // A joined client must NOT run this. `_facingDirection` is [Authoritative] Sim state, so
+            // `SetFacing` opens with HostWriteGuard — and because the guard throws, it aborts the
+            // whole caller: `PlayerCommandExecutor.HandleAttackStart` → `BeginOrPerformInteract` →
+            // here, so the attack callback never reached `_loadout.BeginAttack()`, the command's
+            // `FireHeld` bit was never set, and the client never fired a round at all. Measured
+            // 2026-12-09 in Logs/netcheck/20261209_223906/client.log.
+            //
+            // Skipping it is not a loss of behaviour: the turn is host truth, so the host's copy of
+            // this NPC turns and the new facing reaches every peer through the snapshot. The client
+            // that clicked sees the turn one round-trip later and every other peer sees it too,
+            // which is the correct outcome for a shared NPC - the local write would have turned it
+            // for one player's screen only.
             if (_persona == null || !_persona.noTurn)
             {
-                if (user != null)
+                if (user != null && PFE.Core.SimAuthorityContext.PeerRole != PFE.Core.SimPeerRole.Client)
                 {
                     SetFacing(user.transform.position.x >= transform.position.x ? 1 : -1);
                 }
@@ -2058,6 +2071,12 @@ namespace PFE.Entities.Units
         /// </remarks>
         void RunGreeting(NpcDialogueEntry entry, string dialogueId)
         {
+            // Campaign authority only. A greeting script is not presentation — it carries `openland`,
+            // quest flags and `@targ` object commands, so a client running its own copy would fork the
+            // two peers' campaign state on what looks like a local conversation. The client's dialogue
+            // arrives through presentation replication, not by re-running the script.
+            if (!PFE.Core.SimAuthorityContext.IsCampaignAuthority) return;
+
             ScriptSystem system = ScriptSystem.Current;
             if (system == null)
             {
@@ -2415,6 +2434,11 @@ namespace PFE.Entities.Units
 
         void RunOneNpcAction(string act, string val)
         {
+            // Same rule as RunGreeting: the vocabulary behind this is the full script interpreter, so
+            // `dialog` here can be the first action of a chain that changes the land. The host runs it
+            // and replicates the result.
+            if (!PFE.Core.SimAuthorityContext.IsCampaignAuthority) return;
+
             ScriptSystem system = ScriptSystem.Current;
             if (system == null)
             {

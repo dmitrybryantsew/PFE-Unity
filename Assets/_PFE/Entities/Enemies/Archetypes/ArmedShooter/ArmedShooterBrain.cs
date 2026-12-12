@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using PFE.Core;
 using PFE.Data.Definitions;
+using PFE.Entities.Player;
 using PFE.Entities.Units;
 using PFE.Systems.Campaign;
 using PFE.Systems.Combat;
@@ -108,6 +110,77 @@ namespace PFE.Entities.Enemies.Archetypes
         /// indistinguishable from a feature that was never ported — which is what it was.</para>
         /// </summary>
         [SerializeField] protected bool _isFlyer;
+
+        // ── The zebra cloak (UnitZebra.as:11-16, :35-112) ──────────────────────────────────────────
+        //
+        // `UnitZebra` is the one class in the family with a behaviour of its own beyond the constants:
+        // it wears an invisibility cloak. Everything mechanical below is in ZebraCloakMath; these
+        // fields are the wiring — which family, whether the placement opted out, and the live state.
+
+        /// <summary>
+        /// The family id this unit resolved to (<c>encl1</c> → <c>encl</c>) — AS3's <c>parentId</c>,
+        /// the key every per-class fact is looked up by. Stored because the cloak step needs to know
+        /// whether it should run at all, on every tick, after the tuning has already been applied.
+        /// </summary>
+        string _familyId = string.Empty;
+
+        /// <summary>AS3 <c>this is UnitZebra</c> — the family whose constructor builds the cloak.</summary>
+        protected bool _isZebra;
+
+        /// <summary>
+        /// AS3 <c>red</c> — the placement authored <c>red="1"</c>, so the zebra wears no cloak
+        /// (<c>UnitZebra.as:26-30</c>). Five shipped placements author it: the Centurion's bodyguards
+        /// and the Legion officer in <c>RoomsSerial2.as</c>.
+        /// </summary>
+        protected bool _isRedZebra;
+
+        /// <summary>The live cloak state — AS3 <c>shine</c>, <c>shine2</c> and <c>vis.alpha</c>.</summary>
+        ZebraCloakState _cloak;
+
+        /// <summary>
+        /// <c>EnemyWeaponMount.RangedShotsFired</c> as of the last cloak step — the port's
+        /// <c>isShoot</c>. A delta rather than a flag because the oracle clears <c>isShoot</c> in the
+        /// same frame it reads it, and the mount's counters are monotonic.
+        /// </summary>
+        int _lastRangedShots;
+
+        /// <summary>
+        /// AS3 <c>UnitZebra.invis</c> — <c>shine &lt; 15</c>. Pushed onto the controller each tick so
+        /// targeting can refuse it.
+        /// </summary>
+        public bool IsCloaked => _isZebra && ZebraCloakMath.IsInvisible(_cloak);
+
+        /// <summary>The drawn opacity — AS3 <c>vis.alpha</c>. 1 for every non-zebra.</summary>
+        public float CloakAlpha => _isZebra ? _cloak.Alpha : 1f;
+
+        /// <summary>
+        /// AS3 <c>UnitZebra.damage():114-120</c> — a zebra takes <b>30 %</b> of a robot-faction hit.
+        ///
+        /// <para><b>The second and last thing <c>UnitZebra</c> overrides</b>, and the one that is
+        /// easiest to mistake for a balance tweak. It is a faction vendetta: the raiders
+        /// (<c>fraction='2'</c>, which the zebra itself is) and the wildlife (<c>1</c>) hit it for
+        /// full value, the Enclave's machines (<c>4</c>) for 0.3, and the player (<c>100</c>) for
+        /// full value. A zebra that shrugs off a <c>sentinel</c>'s cannon but not your rifle is
+        /// correct.</para>
+        ///
+        /// <para><b>Gated on <c>_isZebra</c>, not on the placement.</b> <c>red="1"</c> disables the
+        /// cloak, not this: <c>damage()</c> is a separate override and the oracle's red zebras take
+        /// the same 0.3.</para>
+        ///
+        /// <para><b>Not applied to a corpse.</b> AS3 has no <c>sost</c> guard either, but the
+        /// resolver never reaches this method for a corpse — <c>DamageSystem</c> asks the scaler on
+        /// the way to <c>ApplyDamage</c>, and the corpse branch of that is a separate call. A corpse
+        /// that is dissolving is also no longer a zebra anyone is shooting at.</para>
+        /// </summary>
+        public override float IncomingDamageScale(in DamageContext context)
+        {
+            if (!_isZebra)
+            {
+                return 1f;
+            }
+
+            return ZebraCloakMath.DamageScaleAgainst(context.OwnerFaction);
+        }
 
         /// <summary>
         /// AS3 <c>stalkDist</c> — the radius inside which a flying unit stops approaching and hovers
@@ -392,6 +465,26 @@ namespace PFE.Entities.Enemies.Archetypes
             _isFlyer = constants.Flyer;
             _maxSpok = constants.MaxSpok;
 
+            // ── The cloak, for the one family that has one ────────────────────────────────────────
+            //
+            // `UnitZebra` is the only class in the family whose constructor does more than set
+            // constants: `UnitZebra.as:11-33` also seeds `shine`/`shine2` and reads the placement's
+            // `red`. `familyId` rather than the unit id, so `zebra1..5` and the template `zebra` all
+            // answer true — the variants set `parent='zebra'` and the template is its own family.
+            _familyId = familyId;
+            _isZebra = string.Equals(familyId, "zebra", StringComparison.Ordinal);
+            _isRedZebra = _isZebra && _controller.PlacementIsRed;
+
+            // A red zebra is seeded opaque in the constructor (`shine = 100`) and its `animate()` is
+            // skipped wholesale, so its state is a constant. Seeding it here rather than on the first
+            // tick means a red zebra is never drawn cloaked for one frame.
+            if (_isRedZebra)
+            {
+                _cloak = ZebraCloakMath.Opaque;
+                _controller.SetStealthAlpha(1f);
+                _controller.SetCloaked(false);
+            }
+
             if (_sensors != null)
             {
                 _sensors.VisionMultiplier = constants.VisionMultiplier;
@@ -465,9 +558,215 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         public void OnWeaponEquipped() => ApplyDefinitionTuning();
 
+        /// <summary>
+        /// Advance the invisibility cloak by one tick — AS3 <c>UnitZebra.control()</c> and
+        /// <c>UnitZebra.animate()</c> (<c>fe/unit/UnitZebra.as:35-112</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>What was missing, and why nobody noticed.</b> The whole of <c>UnitZebra</c> beyond
+        /// its five class constants — the fade, the <c>invis</c> flag, the reveal on firing and the
+        /// reveal by infra-vision — never reached the port. Every zebra in the game stood in plain
+        /// sight at 100 % opacity, which is the exact opposite of the enemy the wiki describes
+        /// ("masters of stealth … slightly visible when moving, invisible when stationary"). It read
+        /// as a tuning problem rather than a missing feature because a zebra that walks at 12 px/frame
+        /// and charges is scary either way.</para>
+        ///
+        /// <para><b>Two recorded approximations.</b> (1) AS3 reads <c>dx</c>/<c>dy</c> <i>after</i> the
+        /// frame's movement, because <c>animate()</c> runs at the end of the unit's step; the brain
+        /// ticks one slot <i>before</i> the motor, so this reads the previous frame's velocity — one
+        /// tick of lag on the fade, invisible at 30 Hz and identical in every other respect. (2) The
+        /// same one-tick lag applies to <c>isShoot</c>, because the mount is advanced at the tail of
+        /// <c>base.SimTick</c>.</para>
+        ///
+        /// <para><b>Clients do not run this.</b> A mirrored zebra's fade arrives on the snapshot
+        /// (<c>SimUnitState.CloakAlpha</c>); running the step here as well would fight it every tick.
+        /// </para>
+        /// </remarks>
+        void StepZebraCloak()
+        {
+            if (!_isZebra || _controller == null)
+            {
+                return;
+            }
+
+            if (_isRedZebra)
+            {
+                // `if(!this.red)` wraps the whole of `animate()`; the state is already Opaque and the
+                // controller was stamped in ApplyDefinitionTuning. Nothing to advance.
+                return;
+            }
+
+            if (IsReplicatedMirror)
+            {
+                return;
+            }
+
+            EnemyWeaponMount mount = ShooterController != null ? ShooterController.WeaponMount : null;
+            int rangedShots = mount != null ? mount.RangedShotsFired : 0;
+            bool fired = rangedShots > _lastRangedShots;
+            _lastRangedShots = rangedShots;
+
+            int weaponShine = mount != null && mount.Definition != null ? mount.Definition.shineRadius : 0;
+
+            // `dx`/`dy` in AS3's own units — pixels per 30 Hz frame, which is what the oracle's 2/10
+            // thresholds are expressed in.
+            Vector2 velocity = _controller.VelocityPixelsPerFrame;
+            bool moving = velocity.x > 2f || velocity.x < -2f || velocity.y > 2f || velocity.y < -2f;
+
+            // `showThis()` is only reached from inside the movement arm of `animate()`, so the ray is
+            // only cast when that arm can actually take its branch: a stationary zebra never pays for
+            // it, and neither does one whose fade is already at its ceiling.
+            bool needSight = _cloak.Shine < ZebraCloakMath.MaxShine && moving && _aiTCh % 10 == 5;
+
+            ZebraCloakInputs inputs = new ZebraCloakInputs(
+                isRed: false,
+                infravis: PlayerHasInfravis(),
+                isDown: !_controller.IsAlive,
+                fired: fired,
+                weaponShine: weaponShine,
+                dx: velocity.x,
+                dy: velocity.y,
+                lineOfSight: needSight && ZebraCanBeSeenByPlayer(),
+                aiTCh: _aiTCh,
+                attackerType: _attackerType,
+                attackHeld: ZebraCloakMath.IsAttacking(_familyState));
+
+            ZebraCloakResult result = ZebraCloakMath.Step(_cloak, inputs);
+            _cloak = result.State;
+
+            _controller.SetStealthAlpha(_cloak.Alpha);
+            _controller.SetCloaked(result.IsCloaked);
+        }
+
+        /// <summary>
+        /// <c>World.w.pers.infravis &gt; 0</c> — the player's see-through-cloak perk, which pins a
+        /// zebra's <c>shine</c> to 100 (<c>UnitZebra.as:102-105</c>).
+        /// </summary>
+        bool PlayerHasInfravis()
+        {
+            UnitController player = FindPlayerUnit();
+            return player is PlayerController pc && pc.CharacterStats != null && pc.CharacterStats.infravis > 0;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitZebra.showThis()</c> (<c>:123-148</c>) — "the player could see this body": within
+        /// 1000 px of the player's eye, and no wall between.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The oracle's own sampling bug is reproduced.</b> <c>UnitZebra.as:134</c> computes the
+        /// sample count from <c>_loc2_</c> (the <i>vertical</i> delta) twice instead of from both
+        /// components, so a nearly horizontal sight line gets one sample and the wall test never runs.
+        /// <see cref="ZebraCloakMath.ShowThisStepCount"/> carries that on purpose — "fixing" it here
+        /// would make zebras hide behind walls the original game lets them fade in through.</para>
+        ///
+        /// <para><b>No player means "visible".</b> AS3 always has a <c>loc.gg</c>, so its answer is
+        /// well defined; a headless fixture has none, and answering <c>false</c> would leave every zebra
+        /// permanently cloaked in any test or room the player has not entered. Failing open here is the
+        /// same choice <c>SimUnitState.IsHidden</c> makes: a visible enemy is a worse-looking bug than
+        /// an invisible one, but an invisible one is unfindable.</para>
+        /// </remarks>
+        bool ZebraCanBeSeenByPlayer()
+        {
+            UnitController player = FindPlayerUnit();
+            if (player == null)
+            {
+                return true;
+            }
+
+            // The two points AS3 compares: the zebra's chest (`Y - scY * 0.6`) and the player's eye
+            // (`eyeX = X + scX * 0.25 * storona`, `eyeY = Y - scY * 0.75`, Unit.as:3100-3101). The
+            // port's Y runs up where AS3's runs down, so both offsets are positive here.
+            Vector2 feetPx = WorldCoordinates.UnityToPixel(_controller.transform.position);
+            Vector2 chestPx = feetPx + new Vector2(0f, _controller.SpriteSizePixels.y * ZebraCloakMath.ChestFraction);
+
+            Vector2 playerFeetPx = WorldCoordinates.UnityToPixel(player.transform.position);
+            Vector2 playerSize = player.SpriteSizePixels;
+            float facing = player.FacingDirection >= 0 ? 1f : -1f;
+            Vector2 eyePx = playerFeetPx + new Vector2(playerSize.x * 0.25f * facing, playerSize.y * 0.75f);
+
+            Vector2 delta = eyePx - chestPx;
+            if (delta.sqrMagnitude > ZebraCloakMath.MaxSightDistancePixels * ZebraCloakMath.MaxSightDistancePixels)
+            {
+                return false;
+            }
+
+            RoomInstance room = _tileQuery != null ? _tileQuery.Room : null;
+            if (room == null)
+            {
+                return true;
+            }
+
+            int count = ZebraCloakMath.ShowThisStepCount(delta.y);
+            for (int i = 1; i < count; i++)
+            {
+                float t = ZebraCloakMath.ShowThisSampleFraction(i, count);
+                Vector2 samplePx = chestPx + delta * t;
+
+                if (IsWallAtPixel(room, samplePx))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// AS3's <c>tile.phis == 1 &amp;&amp; point inside phX1..phX2/phY1..phY2</c> test — the same
+        /// predicate <c>UnifiedTileQueryService.Raycast</c> applies per sample, exposed here because
+        /// <c>showThis()</c> walks its own (coarser, buggy) sample set rather than the shared ray.
+        /// </summary>
+        bool IsWallAtPixel(RoomInstance room, Vector2 worldPx)
+        {
+            Vector2 local = worldPx - _tileQuery.OriginPixel;
+            TileData tile = room.GetTileAtCoord(WorldCoordinates.PixelToTile(local));
+            if (tile == null || tile.physicsType != TilePhysicsType.Wall || tile.levelTwoSolid)
+            {
+                return false;
+            }
+
+            Rect box = tile.GetBounds();
+            return local.x >= box.xMin && local.x <= box.xMax &&
+                   local.y >= box.yMin && local.y <= box.yMax;
+        }
+
+        /// <summary>
+        /// The room's player, from the view registry the spawner hands every unit — the port has no
+        /// global <c>World.w.gg</c>, and <c>_blackboard.TargetUnit</c> cannot stand in for it (a
+        /// cloaked zebra has usually not seen the player yet, which is the whole point).
+        /// </summary>
+        UnitController FindPlayerUnit()
+        {
+            UnitViewRegistry registry = _controller != null ? _controller.ViewRegistry : null;
+            IReadOnlyList<UnitController> live = registry != null ? registry.Live : null;
+            if (live == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < live.Count; i++)
+            {
+                if (live[i] != null && live[i].IsPlayer)
+                {
+                    return live[i];
+                }
+            }
+
+            return null;
+        }
+
         public override void SimTick(int tickIndex)
         {
             SyncModules();
+
+            // The cloak, before anything else and outside every early-out below.
+            //
+            // AS3's `UnitZebra.control()`/`animate()` are part of the unit's own step, not of the AI:
+            // they run for a frozen enemy, a stunned one and a corpse. `EnemyBrain.SimTick` returns
+            // early in all three cases, so a step placed after `base.SimTick` would freeze a dying
+            // zebra mid-fade and leave a corpse at 5 % opacity. Placing it first is what makes the
+            // reveal-on-death (`sost > 1 → shine = 100`) actually happen.
+            StepZebraCloak();
 
             // Release last tick's triggers before the state machine runs. AS3's `attack()` is called
             // once per frame and decides from scratch whether `currentWeapon.attack()` happens, so a

@@ -64,6 +64,13 @@ namespace PFE.Entities.Pets
         private bool _reportedNoRoom;
 
         /// <summary>
+        /// What <see cref="PetsAllowedProvider"/> answered last tick, so the <c>noPetFollow</c> line is
+        /// printed once per entry rather than 30 times a second. Not a cached decision — the decision is
+        /// re-asked every tick; this is only the log's edge detector.
+        /// </summary>
+        private bool _petsAllowedInRoom = true;
+
+        /// <summary>
         /// AS3 <c>gg.atkPoss</c>. Defaults to <c>true</c> because the oracle's default is 1 and only two
         /// <c>&lt;sk id='atkPoss' v1='0'/&gt;</c> rows ever zero it; the port has the flag on
         /// <c>PlayerSpellCaster</c> with no producer yet, so reading it here would be a second source for
@@ -75,12 +82,13 @@ namespace PFE.Entities.Pets
         public Func<bool> AlicornProvider { get; set; }
 
         /// <summary>
-        /// AS3 <c>loc.petOn</c> — false in a room whose cell authors <c>&lt;options petoff/&gt;</c>.
+        /// AS3 <c>loc.petOn</c> — false in a room whose cell authors <c>&lt;options petoff/&gt;</c>, in a
+        /// conf-2 land's cells below the top two rows, and in every challenge room that is not a boss
+        /// room (<c>Probation.as:100-103</c>).
         ///
-        /// <para><b>Named gap.</b> The port generates that flag (<c>LandLayoutPlan.PetOn</c>) but never
-        /// carries it onto <see cref="RoomInstance"/>, so every room answers <c>true</c> today. The seam
-        /// is here, and <see cref="PetRules.DecideCall"/> already refuses and freezes on it, so
-        /// importing the flag is the only remaining work.</para>
+        /// <para><b>Bound by <c>PlayerController.Awake</c></b> to
+        /// <c>!room.environment.petsOff</c>. Unbound answers <c>true</c>, which is AS3's declaration
+        /// default (<c>Location.as:207</c>) and keeps an offline fixture permissive.</para>
         /// </summary>
         public Func<RoomInstance, bool> PetsAllowedProvider { get; set; }
 
@@ -160,6 +168,23 @@ namespace PFE.Entities.Pets
             // restores the HP fraction, which is the same picture.
             PetController pet = EnsureSpawned(_current.Value);
             if (pet == null) return;
+
+            // AS3 `UnitPlayer.inLoc`'s tail (`:634`): `pet.vis.visible = param1.petOn && pet.sost < 3`.
+            // Re-asserted every tick rather than on the room-change edge, because the pet is REBUILT on
+            // a room change and a rebuilt pet is visible again — an edge-only test would leave it on
+            // screen in a room that forbids it. `sost < 3` is the oracle's own second term, so a dead or
+            // dismissed pet stays hidden here too.
+            bool petsAllowedHere = PetsAllowed(_player.CurrentRoom);
+            pet.SetBodyVisible(petsAllowedHere && pet.Sost < 3);
+
+            if (!petsAllowedHere && _petsAllowedInRoom != false)
+            {
+                // AS3 prints `noPetFollow` on entry (`:620-627`) and does NOT re-parent the pet, so the
+                // pet stays behind in the room it came from. Logged on the edge only: a line per tick
+                // would bury it.
+                Debug.Log("[PetCompanion] this room forbids pets (`noPetFollow`); the pet is hidden.");
+            }
+            _petsAllowedInRoom = petsAllowedHere;
 
             // `if(pet && pet.sost == 4 && noPet <= 0 && pet.optAutores) pet.resurrect();` — the
             // phoenix's automatic revive (`UnitPlayer.as:1495-1497`).

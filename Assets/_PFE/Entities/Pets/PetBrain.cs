@@ -185,6 +185,21 @@ namespace PFE.Entities.Pets
                 return;
             }
 
+            // AS3 `UnitPet.step()` is `if(World.w.loc.petOn) super.step();` (`UnitPet.as:129-134`) — a
+            // pet in a room that forbids it does not tick AT ALL, so it freezes where it stands instead
+            // of walking through the puzzle. That is the point of the restriction: 32 of the 66 challenge
+            // rooms turn the companion off, and a pet that kept fighting would trivialise them.
+            //
+            // `World.w.loc` is the PLAYER's room, not the pet's: `UnitPlayer.inLoc` (`:620-633`)
+            // deliberately does not re-parent a pet into a forbidding room, so the pet stays bound to the
+            // room it came from while this test asks about the room the player walked into.
+            PlayerController petOwner = Owner;
+            RoomInstance ownerRoom = petOwner != null ? petOwner.CurrentRoom : null;
+            if (ownerRoom != null && ownerRoom.environment != null && ownerRoom.environment.petsOff)
+            {
+                return;
+            }
+
             if (_oduplenie > 0)
             {
                 _oduplenie--;

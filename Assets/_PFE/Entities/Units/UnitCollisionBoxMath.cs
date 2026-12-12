@@ -1,4 +1,5 @@
 using PFE.Systems.Map.TileQuery;
+using UnityEngine;
 
 namespace PFE.Entities.Units
 {
@@ -47,6 +48,46 @@ namespace PFE.Entities.Units
             }
 
             return worldUnits / TileQueryConstants.PixelToUnit;
+        }
+
+        /// <summary>
+        /// A unit's body box in <b>room-local pixels</b>, feet-anchored, derived from the definition's
+        /// world-unit size. This is the answer <c>UnitController.RoomLocalFeetBoundsPixels</c> gives
+        /// when the unit has no <see cref="Collider2D"/> to measure.
+        ///
+        /// <para><b>Why the definition is a legitimate second source and not a guess.</b> AS3 has no
+        /// physics collider at all: <c>Obj.areaTest</c>'s <c>X1/X2/Y1/Y2</c> are computed from the
+        /// row's <c>sX</c>/<c>sY</c> (<c>Obj.as:287-294</c>, written by <c>Unit.as:1872-1881</c> as
+        /// <c>Y1 = Y - scY; Y2 = Y</c>). The port reads the collider instead because the collider is
+        /// the authority <i>when it exists</i> — a crouch resizes it — but the oracle's own answer for
+        /// "where is this body" is the definition, so falling back to it invents no geometry.</para>
+        ///
+        /// <para><b>Centred on x, standing on the feet.</b> <c>X1 = X - sX/2</c>, <c>Y1 = Y - scY</c>,
+        /// <c>Y2 = Y</c>: the same shape <c>ApplyDefinitionToBody</c> writes into the collider
+        /// (<c>size = (Width, Height)</c>, <c>offset.y = Height * 0.5</c>). A box centred on the feet
+        /// would put half the body under the floor — the defect that method exists to prevent.</para>
+        ///
+        /// <para><b>Pure, so it can be pinned anywhere.</b> The caller is a <c>MonoBehaviour</c> read
+        /// that only runs inside the editor; this is the half of the rule an offline fixture can
+        /// falsify.</para>
+        /// </summary>
+        /// <param name="widthWorldUnits">The definition's <c>Width</c> — world units, e.g. <c>0.55</c>.</param>
+        /// <param name="heightWorldUnits">The definition's <c>Height</c> — world units, e.g. <c>0.70</c>.</param>
+        /// <param name="feetPixels">The unit's origin in <b>world</b> pixels: the transform is the feet.</param>
+        /// <param name="roomOriginPixels"><c>ITileQueryService.OriginPixel</c>; subtracted to reach
+        /// room-local, the same space <c>Collider2D.bounds</c> is converted into.</param>
+        public static Rect FeetBoundsPixels(
+            float widthWorldUnits, float heightWorldUnits, Vector2 feetPixels, Vector2 roomOriginPixels)
+        {
+            float widthPx = PixelsFromWorldUnits(widthWorldUnits);
+            float heightPx = PixelsFromWorldUnits(heightWorldUnits);
+
+            // Rect.y IS yMin, so the feet go in the `y` argument directly.
+            return new Rect(
+                feetPixels.x - widthPx * 0.5f - roomOriginPixels.x,
+                feetPixels.y - roomOriginPixels.y,
+                widthPx,
+                heightPx);
         }
     }
 }

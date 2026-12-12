@@ -470,6 +470,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public void AddForce(Vector2 force) => Forces.Add(force);
 
             public void SetDesiredVerticalSpeed(float speed) { }
+            public void SetAccelerationMultiplier(float multiplier) { }
             public void SetLadderInput(float verticalInput, bool wantsToClimb) { }
             public void SetDropThroughPlatforms(bool shouldDrop) { }
             public void SetCrouching(bool isCrouching) { }

@@ -17,7 +17,9 @@ namespace PFE.Entities.Enemies
     /// Base controller for living hostile enemies.
     /// Bridges <see cref="EnemyBrain"/> with <see cref="UnitController"/> locomotion and combat.
     /// </summary>
-    public class EnemyController : UnitController, PFE.Systems.Combat.IDamageContextSink
+    public class EnemyController : UnitController,
+        PFE.Systems.Combat.IDamageContextSink,
+        PFE.Systems.Combat.IIncomingDamageScaler
     {
         protected EnemyBrain _brain;
 
@@ -676,6 +678,20 @@ namespace PFE.Entities.Enemies
         bool PFE.Systems.Combat.IDamageContextSink.OnDamageContext(in PFE.Systems.Weapons.DamageContext context)
         {
             return _brain != null && _brain.OnDamageContext(in context);
+        }
+
+        /// <summary>
+        /// The shot's <i>magnitude</i>, scaled by the archetype — see
+        /// <see cref="PFE.Systems.Combat.IIncomingDamageScaler"/>.
+        ///
+        /// <para><b>Why the brain and not the controller owns the number.</b> Same reason as
+        /// <see cref="PFE.Systems.Combat.IDamageContextSink"/>: the rule is the archetype's
+        /// (<c>UnitZebra.damage()</c>), and the archetype is the brain. The controller is the object
+        /// the resolver holds and nothing more — a forward, not a policy.</para>
+        /// </summary>
+        float PFE.Systems.Combat.IIncomingDamageScaler.IncomingDamageScale(in PFE.Systems.Weapons.DamageContext context)
+        {
+            return _brain != null ? _brain.IncomingDamageScale(in context) : 1f;
         }
 
         protected override void OnDeath()

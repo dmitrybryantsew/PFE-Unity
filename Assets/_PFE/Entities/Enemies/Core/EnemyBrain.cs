@@ -267,6 +267,12 @@ namespace PFE.Entities.Enemies
 
             _sensors.Ear = _controller.Ear;
             _sensors.ObservationPower = _controller.ObservationPower;
+
+            // AS3 `Unit.vision` — the sight-RANGE scale, which is a different field from `observ`
+            // (the suspicion rate) and used to have no writer here at all. Two `<comb>` rows author it
+            // (0.8, 0.3) and every other unit keeps the neutral 1, so the omission made those two see
+            // normally instead of badly. See EnemySensors.VisionPower.
+            _sensors.VisionPower = _controller.VisionPower;
         }
 
         /// <summary>
@@ -821,6 +827,23 @@ namespace PFE.Entities.Enemies
         /// </summary>
         /// <returns><c>true</c> to refuse the hit entirely (AS3's <c>return 0</c>).</returns>
         public virtual bool OnDamageContext(in PFE.Systems.Weapons.DamageContext context) => false;
+
+        /// <summary>
+        /// How hard an incoming shot lands, as a multiplier — AS3's per-unit
+        /// <c>damage()</c> overrides that scale <c>param1</c> rather than refusing it
+        /// (<c>UnitZebra.damage():114-120</c> is the only one in the oracle).
+        ///
+        /// <para><b>The default is 1, and it has to be.</b> Every family that does not override this
+        /// keeps exactly the damage it had before the seam existed, and a target with no override
+        /// cannot silently start taking less. A multiplier that defaults to anything else is a
+        /// balance change nobody asked for.</para>
+        ///
+        /// <para><b>Asked through <c>EnemyController</c></b>, for the same reason
+        /// <see cref="OnDamageContext"/> is: the resolver holds an <c>IDamageable</c> and nothing
+        /// else. See <see cref="PFE.Systems.Combat.IIncomingDamageScaler"/> for why this is a second
+        /// interface and <c>DamageSystem.Apply</c> for why it sits before the vulnerability term.</para>
+        /// </summary>
+        public virtual float IncomingDamageScale(in PFE.Systems.Weapons.DamageContext context) => 1f;
 
         public virtual void OnDamaged(float amount, Vector2 damageSourcePx)
         {
@@ -1511,7 +1534,7 @@ namespace PFE.Entities.Enemies
                 return;
             }
 
-            int dir = diffX >= 0 ? 1 : -1;
+            int dir = ResolveChaseDirection(diffX, tickIndex);
             _blackboard.FacingDirection = dir;
             ApplyFacing(dir);
 
@@ -1519,7 +1542,26 @@ namespace PFE.Entities.Enemies
             // move, so a turn it performs is the direction this tick's move follows.
             HandleLedgeAhead(tickIndex);
 
-            MoveHorizontal(dir * _chaseSpeed);
+            MoveHorizontal(_blackboard.FacingDirection * _chaseSpeed);
+        }
+
+        /// <summary>
+        /// The direction to walk this tick, from the signed distance to the goal — AS3's
+        /// <c>aiNapr</c>, which the movement ladder reads instead of recomputing from <c>celDX</c>
+        /// every frame.
+        ///
+        /// <para><b>Why this is a seam and not an inline <c>Mathf.Sign</c>.</b> The base returns the
+        /// sign of the distance, which is "walk at the target" and is right for every archetype that
+        /// has no direction state of its own. <c>UnitZombie</c> does: its <c>aiNapr</c> is a
+        /// <b>latch</b>, re-asserted only at <c>aiTCh % 15 == 1</c> with <c>isrnd(0.8)</c> and
+        /// <c>|celDX| &gt; 100</c> (<c>UnitZombie.as:844-857</c>), which is what makes a turn it
+        /// commits at a wall survive the next tick instead of being undone by the live delta. See
+        /// <see cref="ZombieBrain"/>.</para>
+        /// </summary>
+        /// <param name="deltaXPx"><c>celDX</c> — the signed distance from this unit to its goal, in pixels.</param>
+        protected virtual int ResolveChaseDirection(float deltaXPx, int tickIndex)
+        {
+            return deltaXPx >= 0f ? 1 : -1;
         }
 
         protected virtual void TickCombatChase(int tickIndex)
@@ -1589,7 +1631,7 @@ namespace PFE.Entities.Enemies
 
             float currentX = transform.position.x * 100f;
             float diffX = _blackboard.LastKnownTargetPosition.x - currentX;
-            int chaseDir = diffX >= 0 ? 1 : -1;
+            int chaseDir = ResolveChaseDirection(diffX, tickIndex);
             _blackboard.FacingDirection = chaseDir;
             ApplyFacing(chaseDir);
 
@@ -1625,7 +1667,11 @@ namespace PFE.Entities.Enemies
             // decided and before it is applied — the same place this does.
             HandleLedgeAhead(tickIndex);
 
-            MoveHorizontal(chaseDir * _chaseSpeed);
+            // Facing, not the local `chaseDir`: an edge/wall hook is allowed to commit a turn
+            // (AS3's `aiNapr = storona = turnX`), and moving on the value captured before the hook is
+            // what made such a turn one tick late — or, against a live re-derived direction, no turn
+            // at all. TickPatrol has always moved on the blackboard for exactly this reason.
+            MoveHorizontal(_blackboard.FacingDirection * _chaseSpeed);
         }
 
         /// <summary>
@@ -2390,6 +2436,19 @@ namespace PFE.Entities.Enemies
                     continue;
                 }
 
+                // ── A cloaked zebra is not a candidate ────────────────────────────────────────────────
+                //
+                // AS3 `!u.invis` appears in exactly four target sweeps — `Sats.as:464`,
+                // `UnitPet.as:387`, `UnitTurret.as:549` and `UnitNPC.as:449` — and all four are the
+                // player's side looking for something to shoot. The base `Unit.findCel` does not carry
+                // it, but it does not need to: nothing else in the shipped game is ever `invis`, and a
+                // raider of the zebra's own faction is never a candidate anyway. One skip here covers
+                // the four without giving any raider a new blindness.
+                if (entry.Cloaked)
+                {
+                    continue;
+                }
+
                 // ── The invulnerable player is not a candidate at all. ─────────────────────────────
                 //
                 // AS3's base `Unit.findCel` admits the player only through
@@ -2429,6 +2488,10 @@ namespace PFE.Entities.Enemies
                 // a cutscene that starts while a unit is mid-engagement must break that engagement, not
                 // let the remembered target ride through the new admission test on a technicality.
                 !(_blackboard.TargetUnit.IsPlayer && _blackboard.TargetUnit.IsInvulnerable) &&
+                // ...and the same cloak refusal: `UnitTurret.as:557-558` clears `celUnit` when no
+                // candidate survives, so a zebra that fades out mid-fight must be dropped rather than
+                // kept as a remembered target through the technicality of already being one.
+                !_blackboard.TargetUnit.IsCloaked &&
                 !_targetCandidates.Contains(_blackboard.TargetUnit))
             {
                 _targetCandidates.Add(_blackboard.TargetUnit);

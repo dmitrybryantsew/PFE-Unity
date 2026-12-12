@@ -459,6 +459,29 @@ namespace PFE.Entities.Enemies.Archetypes
         private const float ChaseHopChance = 0.5f;
 
         /// <summary>
+        /// AS3 <c>aiNapr</c> — the chase's <b>desired direction</b>, as a latch rather than a
+        /// per-tick derivation. <c>0</c> means "never written", which the first chase tick fills from
+        /// the live delta; after that only <see cref="ZombieWallTurnMath.ShouldReassertDirection"/>
+        /// may move it.
+        ///
+        /// <para><b>This is the whole reason the wall turn used to be invisible.</b> The base chase
+        /// recomputed <c>chaseDir</c> from <c>LastKnownTargetPosition.x - currentX</c> on every tick,
+        /// so even a turn committed at a wall was undone on the very next one — the zombie stood in the
+        /// wall until the player walked through it and flipped the sign for it. AS3's <c>aiNapr</c> is
+        /// re-asserted at most every fifteenth tick, and only when the target is more than 100 px away,
+        /// which is what gives a committed turn time to matter.</para>
+        /// </summary>
+        private int _chaseDirection;
+
+        /// <summary>
+        /// AS3 <c>aiTTurn</c> (<c>Unit.as:352</c>) — the patience a zombie presses into a wall before
+        /// committing the turn. Two non-jumping ticks take it below zero
+        /// (<see cref="ZombieWallTurnMath.Advance"/>), which is what makes a blocked zombie go around
+        /// rather than bounce in place.
+        /// </summary>
+        private int _wallTurnTicks = ZombieWallTurnMath.InitialPatienceTicks;
+
+        /// <summary>
         /// The zombie's reaction to the edge of what it is standing on — AS3's three <c>shX</c> sites.
         /// Called by the base <i>before</i> the move in <c>TickPatrol</c>, <c>TickAlert</c> and
         /// <c>TickCombatChase</c>; see <see cref="EnemyBrain.HandleLedgeAhead"/> for why that placement
@@ -491,49 +514,89 @@ namespace PFE.Entities.Enemies.Archetypes
         }
 
         /// <summary>
-        /// AS3 <c>UnitZombie.as:789-835</c> — the patrol's hop-or-turn at a lip.
+        /// AS3 <c>UnitZombie.as:789-835</c> — the patrol's hop-or-turn at a lip, and the turn at a wall.
         /// </summary>
         private void HandlePatrolLedge(int facing)
         {
-            // `stay && shX1 > 0.25 && aiNapr < 0`, mirrored for shX2 (:789 / :808). `stay` is this port's
-            // IsGrounded; `aiNapr < 0` is the facing, which is what OverhangAhead selects on.
-            if (!_controller.IsGrounded
-                || !UnitOverhangMath.IsAtEdgeToward(
+            // `stay` is this port's IsGrounded, and it gates BOTH oracle arms — the lip tests
+            // (`:789`/`:808`) and the wall turn that reaches this method through `turnX`.
+            if (!_controller.IsGrounded)
+            {
+                return;
+            }
+
+            // `shX1 > 0.25 && aiNapr < 0`, mirrored for shX2 (:789 / :808). `aiNapr < 0` is the
+            // facing, which is what OverhangAhead selects on.
+            if (UnitOverhangMath.IsAtEdgeToward(
                     facing,
                     _controller.OverhangLeft,
                     _controller.OverhangRight,
                     UnitOverhangMath.PatrolEdgeThreshold))
             {
+                // :791-796 — the crate test, and it is the MINORITY branch. `isrnd(0.1)` gates both
+                // arms, so nine ticks in ten the zombie turns around without probing at all. A zombie
+                // therefore hops onto a crate only after a few visits to the same lip: it turns, walks
+                // away, comes back, rolls again. That is the oracle's behaviour and not a bug to
+                // "fix" — the play-test expectation is in doc 26 §6.
+                //
+                // `&&` and not a nested `if`: the short circuit is the oracle's, and it means the probe
+                // is only performed on the 10% of ticks the roll passes.
+                if (UnityEngine.Random.value < PatrolProbeChance && HasHopSurfaceAhead(facing))
+                {
+                    HalfHop();
+                    return;
+                }
+
+                TurnAroundAtLip(facing);
                 return;
             }
 
-            // :791-796 — the crate test, and it is the MINORITY branch. `isrnd(0.1)` gates both arms, so
-            // nine ticks in ten the zombie turns around without probing at all. A zombie therefore hops
-            // onto a crate only after a few visits to the same lip: it turns, walks away, comes back,
-            // rolls again. That is the oracle's behaviour and not a bug to "fix" — the play-test
-            // expectation is in doc 26 §6.
+            // ── A wall, not a lip. ────────────────────────────────────────────────────────────────
             //
-            // `&&` and not a nested `if`: the short circuit is the oracle's, and it means the probe is
-            // only performed on the 10% of ticks the roll passes.
-            if (UnityEngine.Random.value < PatrolProbeChance && HasHopSurfaceAhead(facing))
+            // AS3's physics pass writes `turnX = -sign(dx)` when a horizontal move is blocked
+            // (`Unit.as:2070`, `:2080`, `:2149`, `:2226`) and the patrol arm consumes it
+            // (`UnitZombie.as:830-835`). The base class implements exactly this — and this override
+            // used to return before it, so a zombie whose facing ran into geometry pressed at it for
+            // ever: the lip test can never fire while it is standing on solid ground. That is the
+            // reported "ghouls get stuck in a wall and only change direction after damaging the
+            // player", because the player's contact was the only thing left that could flip the
+            // direction.
+            //
+            // The flag comes from the motor's state, not from `UnitController` — `WallLeft`/
+            // `WallRight` live on `MovementMotorState`, the seam the brain already holds.
+            if (_motor != null)
             {
-                HalfHop();
-                return;
+                bool wallAhead = facing < 0 ? _motor.State.WallLeft : _motor.State.WallRight;
+                if (wallAhead)
+                {
+                    TurnAroundAtLip(facing);
+                }
             }
+        }
 
-            TurnAroundAtLip(facing);
+        /// <summary>
+        /// AS3 <c>UnitZombie.as:890-921</c> — the chase's two ground reactions. They are <b>independent
+        /// blocks</b> in the oracle, not an if/else: a zombie can hop at a lip and turn at a wall in
+        /// the same tick, because the lip test reads <c>shX</c> and the wall test reads <c>turnX</c>.
+        /// </summary>
+        private void HandleChaseLedge(int facing)
+        {
+            // `stay` gates both oracle blocks.
+            if (!_controller.IsGrounded) return;
+
+            HandleChaseLip(facing);
+            HandleChaseWall(facing);
         }
 
         /// <summary>
         /// AS3 <c>UnitZombie.as:890-900</c> — the chase's half hop at a lip.
         /// </summary>
-        private void HandleChaseLedge(int facing)
+        private void HandleChaseLip(int facing)
         {
             // :890 — `stay && (shX1 > 0.5 && aiNapr < 0 || shX2 > 0.5 && aiNapr > 0)`. The chase's
             // threshold is double the patrol's: by the time half the body is past the lip the zombie is
             // already committed, where the patrol acts at a quarter.
-            if (!_controller.IsGrounded
-                || !UnitOverhangMath.IsAtEdgeToward(
+            if (!UnitOverhangMath.IsAtEdgeToward(
                     facing,
                     _controller.OverhangLeft,
                     _controller.OverhangRight,
@@ -567,6 +630,110 @@ namespace PFE.Entities.Enemies.Archetypes
         }
 
         /// <summary>
+        /// AS3 <c>UnitZombie.as:901-921</c> — the chase's <b>wall turn-or-jump</b>, the block that makes
+        /// a chasing ghoul go around an obstacle instead of grinding against it.
+        ///
+        /// <code>
+        /// if(turnX != 0) {
+        ///    --aiTTurn;
+        ///    if(isrnd(0.03) || turnY > 0)                     aiTTurn -= 10;
+        ///    else if(isrnd(0.5) &amp;&amp; this.checkJump())            _loc2_ = 1;      // no penalty
+        ///    else                                             aiTTurn -= 10;
+        ///    if(aiTTurn &lt; 0 &amp;&amp; stay) { aiNapr = storona = turnX; aiTTurn = rand(20)+5; }
+        ///    turnX = turnY = 0;
+        /// }
+        /// </code>
+        ///
+        /// <para><b><c>turnX</c> is the motor's wall flag here, not a latch.</b> AS3 sets it from the
+        /// collision pass on the frame a horizontal move is blocked (<c>Unit.as:2149</c>/<c>:2226</c>)
+        /// and clears it at the end of this block, so it is re-set on every tick the unit keeps pushing
+        /// — which is what makes the timer drain while a zombie is stuck and stop draining the moment it
+        /// is not. Reading the flag the physics step just produced is the same fact, one frame earlier;
+        /// the raider's module does the same thing for the same reason.</para>
+        ///
+        /// <para><b>Why the turn must go through the blackboard.</b> <c>aiNapr = storona = turnX</c>
+        /// writes both the desired direction <i>and</i> the facing, and the base chase now moves on
+        /// <c>FacingDirection</c> after this hook runs — so the turn takes effect on this tick, which is
+        /// the oracle's order (its <c>dx</c> is accumulated from <c>aiNapr</c> on the following tick, and
+        /// one tick either way is inside the 9 px sub-step the movement is already quantised to).</para>
+        /// </summary>
+        private void HandleChaseWall(int facing)
+        {
+            if (_motor == null) return;
+
+            bool wallAhead = facing < 0 ? _motor.State.WallLeft : _motor.State.WallRight;
+            if (!wallAhead) return;
+
+            // `turnX` — the direction that turns away from the wall.
+            int turnX = facing < 0 ? 1 : -1;
+
+            bool tookJump = false;
+
+            // :904-906 — `isrnd(0.03) || turnY > 0`. `turnY` is never written in this family, so the
+            // roll is the only way into this arm; see ZombieWallTurnMath's remarks.
+            if (UnityEngine.Random.value >= ZombieWallTurnMath.InstantPenaltyChance)
+            {
+                // :907-913 — `isrnd(0.5) && this.checkJump()`. Both terms are required: the roll picks
+                // whether it even tries, and `checkJump` refuses when there is no headroom.
+                tookJump = UnityEngine.Random.value < ZombieWallTurnMath.JumpChance
+                           && HasJumpHeadroom();
+
+                if (tookJump) FullHop();
+            }
+
+            _wallTurnTicks = ZombieWallTurnMath.Advance(_wallTurnTicks, tookJump);
+
+            // :916-921
+            if (ZombieWallTurnMath.ShouldTurnAtWall(_wallTurnTicks, _controller.IsGrounded))
+            {
+                _wallTurnTicks = ZombieWallTurnMath.PatienceTicks(
+                    UnityEngine.Random.Range(0, ZombieWallTurnMath.PatienceRollRange));
+
+                _chaseDirection            = turnX;
+                _blackboard.FacingDirection = turnX;
+                ApplyFacing(turnX);
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitZombie.as:844-857</c> — the chase's direction, from the <c>aiNapr</c> latch rather
+        /// than from this tick's delta.
+        ///
+        /// <code>
+        /// if(aiTCh % 15 == 1) {
+        ///    if(isrnd(0.8)) {
+        ///       if(celDX > 100)  aiNapr = storona = 1;
+        ///       if(celDX &lt; -100) aiNapr = storona = -1;
+        ///    }
+        /// }
+        /// </code>
+        ///
+        /// <para><b>Three conditions, and each one is load-bearing.</b> The 15-tick cadence gives a
+        /// committed turn time to matter; the 80 % roll keeps the movement from being a metronome; and
+        /// the 100 px dead band stops a zombie standing on the player from shivering left and right as
+        /// the sign of the delta flickers. Dropping any one of them restores the original symptom in a
+        /// different way — which is why <see cref="ZombieWallTurnMath.ShouldReassertDirection"/> owns all
+        /// three and is pinned by its own fixture.</para>
+        /// </summary>
+        protected override int ResolveChaseDirection(float deltaXPx, int tickIndex)
+        {
+            // `aiNapr` is never zero in AS3 — it is aliased to `storona` at construction
+            // (`UnitZombie.as:128`, `aiNapr = storona`). Zero here means "this brain has not chased
+            // yet", and the first tick seeds it from the live delta, which is the same value.
+            if (_chaseDirection == 0)
+            {
+                _chaseDirection = deltaXPx >= 0f ? 1 : -1;
+            }
+            else if (ZombieWallTurnMath.ShouldReassertDirection(
+                         tickIndex, UnityEngine.Random.value, deltaXPx))
+            {
+                _chaseDirection = deltaXPx >= 0f ? 1 : -1;
+            }
+
+            return _chaseDirection;
+        }
+
+        /// <summary>
         /// AS3 <c>_loc2_ = 0.5</c> — the <b>half-strength</b> hop, shared by the crate site
         /// (<c>UnitZombie.as:796</c>) and the chase site (<c>:894</c>). <c>jump(param1)</c> applies
         /// <c>dy = -jumpdy * param1</c> (<c>:388-399</c>), so this reaches half the height of site 1's
@@ -582,7 +749,20 @@ namespace PFE.Entities.Enemies.Archetypes
         /// call <c>checkJump()</c>; sites 2 and 4 do not. A half hop's apex is about 40 px — under one
         /// tile — which is why the oracle can skip it here.</para>
         /// </summary>
-        private void HalfHop()
+        private void HalfHop() => Hop(UnitOverhangMath.CrateHopMagnitude);
+
+        /// <summary>
+        /// AS3 <c>_loc2_ = 1</c> — the <b>full</b> hop, which in this family is the wall site's
+        /// (<c>UnitZombie.as:909</c>, "jump out of the corner") and site 1's target-overhead jump.
+        /// It is the arm that is <i>gated</i> on <c>checkJump()</c>, unlike <see cref="HalfHop"/>.
+        /// </summary>
+        private void FullHop() => Hop(1f);
+
+        /// <summary>
+        /// <c>jump(param1)</c> — <c>dy = -jumpdy * param1</c> (<c>UnitZombie.as:388-399</c>), plus the
+        /// cooldown every call arms.
+        /// </summary>
+        private void Hop(float magnitude)
         {
             float jumpForce = (_controller != null && _controller.Stats != null)
                 ? _controller.Stats.JumpForce
@@ -596,7 +776,7 @@ namespace PFE.Entities.Enemies.Archetypes
                 return;
             }
 
-            JumpVertical(jumpForce * UnitOverhangMath.CrateHopMagnitude);
+            JumpVertical(jumpForce * magnitude);
 
             _jumpCooldownTicks = UnitJumpMath.CooldownTicks(
                 UnityEngine.Random.Range(0, UnitJumpMath.CooldownRollRange));
@@ -608,8 +788,8 @@ namespace PFE.Entities.Enemies.Archetypes
         ///
         /// <para><b>The oracle turns by flipping its desired direction, and commits in the same tick</b> —
         /// there is no timer in this branch. That is why the patrol does not need AS3's <c>aiTTurn</c>
-        /// model: <c>turnX</c> is written and consumed inside one branch. The timer belongs to site 3,
-        /// which stays unported (doc 26 §3).</para>
+        /// model: <c>turnX</c> is written and consumed inside one branch. The timer belongs to the chase
+        /// site, which is <see cref="HandleChaseWall"/>.</para>
         ///
         /// <para>The flip is what the base's subsequent <c>MoveHorizontal</c> follows, so the zombie walks
         /// away from the lip on this very tick rather than stepping off it.</para>

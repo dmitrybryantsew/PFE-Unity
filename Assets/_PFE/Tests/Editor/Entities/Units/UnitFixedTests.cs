@@ -5,6 +5,7 @@ using PFE.Data.Definitions;
 using PFE.Entities.Units;
 using PFE.Systems.Map;
 using PFE.Systems.Physics;
+using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.Editor.Entities.Units
 {
@@ -348,6 +349,43 @@ namespace PFE.Tests.Editor.Entities.Units
                 Object.DestroyImmediate(go);
                 Object.DestroyImmediate(definition);
             }
+        }
+
+        /// <summary>
+        /// The fourth route to <c>fixed</c>: a <b>subclass that sets it from behaviour code</b> —
+        /// <c>UnitThunderTurret.as:32</c>. It is the one route the definition tests cannot see, because
+        /// the row's own <c>&lt;move/&gt;</c> is empty and <c>ttur.asset</c> correctly reads
+        /// <c>isFixed: 0</c>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why this is a lint and not a behavioural test.</b> The failure is not "the turret
+        /// falls" — it is "the turret is drawn at its spawn point". The motor's
+        /// <c>SyncUnityPosition</c> writes the transform from <c>MotorData.Px/Py</c> on every non-fixed
+        /// step, and <c>ThunderTurretController.SyncToHead</c> writes it from the head's position. The
+        /// two race, and the motor wins, so all 29 turrets pile up where the swarm was built while the
+        /// head flies its orbit. Reproducing that needs a head, a room, a spawned swarm and a stepping
+        /// motor; the regression itself is one missing line.</para>
+        ///
+        /// <para><b>The positive control matters here.</b> <c>ReadStripped</c> blanks string literals,
+        /// so <c>ControllerId</c>'s value cannot be used to prove the body is the right class — the
+        /// method name <c>TickTurret</c> is used instead. Without it, a path typo would make the class
+        /// lookup return an empty string and the assertion would fail for the wrong reason.</para>
+        /// </remarks>
+        [Test]
+        public void TheThunderTurret_SetsFixedFromBehaviourCode()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped("Entities/Enemies/Bosses/BossController.cs"),
+                "public class ThunderTurretController : EnemyController");
+
+            Assert.That(body, Does.Contain("TickTurret"),
+                "positive control: this has to be ThunderTurretController's real body");
+
+            Assert.That(body, Does.Contain("public override bool IsFixed => true;"),
+                "UnitThunderTurret.as:32 sets fixed = true in the constructor, and the turret's " +
+                "position is owned by SyncToHead — without this override the motor's " +
+                "SyncUnityPosition overwrites it every step and the whole swarm sits at the spawn " +
+                "point. The authored row is a bare <move/>, so the asset cannot carry it either.");
         }
 
         /// <summary>
