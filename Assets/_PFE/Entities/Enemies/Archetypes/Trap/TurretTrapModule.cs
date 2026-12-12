@@ -440,5 +440,45 @@ namespace PFE.Entities.Enemies.Archetypes
             lampStateIndex = _ai.State;
             return true;
         }
+
+        /// <summary>
+        /// AS3 <c>UnitTurret.command("shoot")</c> → <c>currentWeapon.attack()</c>
+        /// (<c>UnitTurret.as:470-473</c>) — a scripted shot that ignores the AI ladder.
+        ///
+        /// <para><b>One trigger pulse, not a held trigger.</b> <c>currentWeapon.attack()</c> is the
+        /// oracle's "the trigger is down this frame"; the weapon's own <c>t_attack</c> is what decides
+        /// whether a round actually leaves, so a turret on cooldown still consumes the verb and still
+        /// fires nothing. <see cref="EnemyWeaponMount.FireOnce"/> is the port's spelling of exactly
+        /// that — a one-tick pulse kept deliberately apart from <c>SetFiring</c>, so it can neither
+        /// cancel nor be cancelled by the ladder's own <c>SetFiring(false)</c> at the top of
+        /// <see cref="Tick"/>. Calling <c>SetFiring(true)</c> here instead would be cleared before the
+        /// mount was ever advanced on most ticks, and would hold the trigger down for a burst weapon
+        /// on the rest.</para>
+        ///
+        /// <para><b>Aim is untouched.</b> The oracle's <c>attack()</c> resolves its direction from
+        /// <c>celX/celY</c> when <c>findCel</c> is set and from <c>rot</c> otherwise — so an unalarmed
+        /// turret fires along its barrel, and an engaged one fires at its target. Both are what the
+        /// mount already holds; forcing an aim here would be inventing a direction the script never
+        /// supplied.</para>
+        ///
+        /// <para><b>The no-mount fallback matches the tick's.</b> A turret whose weapon services never
+        /// arrived still runs <c>attack()</c> in AS3, so the damage still lands — see the
+        /// <c>else if (TurretAIStateMath.Fires(...))</c> arm in <see cref="Tick"/>. This deliberately
+        /// does <b>not</b> arm <c>Host.FireCooldown</c>: that countdown paces the AI's own fire, and a
+        /// scripted shot is not the AI firing.</para>
+        /// </summary>
+        public override bool TryShoot()
+        {
+            EnemyWeaponMount mount = Host.TurretMount;
+
+            if (mount != null)
+            {
+                mount.FireOnce();
+                return true;
+            }
+
+            Host.ExecuteAttackAction();
+            return true;
+        }
     }
 }

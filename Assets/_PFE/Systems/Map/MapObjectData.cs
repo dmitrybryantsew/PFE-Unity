@@ -226,6 +226,24 @@ namespace PFE.Systems.Map
     {
         public bool isDestroyed;
         public bool isOpen;
+
+        /// <summary>
+        /// <c>Interact.saveOpen</c> — the open state that <b>survives a save</b>, which is not the same
+        /// thing as <see cref="isOpen"/>.
+        ///
+        /// <para><b>Only objects that do not auto-close update it</b> (<c>Interact.as:846-849</c>:
+        /// <c>if(this.autoClose == 0) this.saveOpen = param2</c>). An autoclosing button is open for a
+        /// couple of seconds by design, so recording that in the save would reload it open with the
+        /// countdown already spent and leave it open for ever — the puzzle in
+        /// <c>rooms_prob/buttons2</c> would be solvable by saving and reloading.</para>
+        ///
+        /// <para><b>Written only through <c>SetOpen</c>.</b> AS3 has exactly one writer
+        /// (<c>Interact.as:849</c>) and one reader — <c>save()</c> (<c>:605</c>) — and the load path
+        /// restores it by calling <c>setAct("open", saved.open)</c> (<c>:1385-1388</c>), i.e. it
+        /// re-enters the same writer. Keeping the two in one method is what keeps the rule honest.</para>
+        /// </summary>
+        public bool savedOpen;
+
         public bool isExploded;
         public int lootState;
         public bool hasLockValue;
@@ -238,6 +256,41 @@ namespace PFE.Systems.Map
         public int difficultyState;
         public bool hasSignState;
         public int signState;
+
+        /// <summary>
+        /// <c>Interact.t_autoClose</c> — the live countdown, in 30 Hz frames, that
+        /// <see cref="PFE.Systems.Map.Actions.AutoCloseRule.Step"/> advances and that fires
+        /// <c>command("close")</c> when it reaches 1.
+        ///
+        /// <para><b>Deliberately NOT saved.</b> AS3's <c>Interact.save</c> writes seven fields
+        /// (<c>:601-610</c>) and the countdown is not one of them, because <see cref="savedOpen"/> is
+        /// already the durable answer: the object reloads in its resting state and re-arms the next time
+        /// it is pressed. Saving the counter would put a half-spent window into a save file that a
+        /// different frame rate would then finish at a different moment.</para>
+        ///
+        /// <para><b>Host-only in practice, not by construction.</b> The countdown is armed by
+        /// <c>SetOpen</c>, and a client never runs <c>SetOpen</c> for a press it did not author — see
+        /// <c>SimInteractCommandLatch</c>. It still advances on both peers, so a promoted host is not
+        /// left with a stale window; only the <c>close</c> decision is authority-gated.</para>
+        /// </summary>
+        public int autoCloseTicks;
+
+        /// <summary>
+        /// AS3 <c>Box.moln_t</c> — the live countdown of a periodic lightning emitter
+        /// (<c>Box.as:80</c>, advanced at <c>:554-560</c>).
+        ///
+        /// <para><b>Seeded from the placement's <c>phase</c>, not from zero.</b> <c>Box.as:371</c> is
+        /// <c>this.moln_t = xml.@phase</c> on the <i>placement</i> row — so a row of plates authored
+        /// with different phases discharges in sequence instead of as one wall. That is the only thing
+        /// that makes the <c>moln</c> room crossable at all, which is why the phase lives on the
+        /// instance and the period on the definition.</para>
+        ///
+        /// <para><b>Deliberately NOT saved</b>, for the same reason as <see cref="autoCloseTicks"/>:
+        /// AS3's <c>Box.save</c> writes the transform and the open bit, not this counter, so a reload
+        /// restarts the cycle from the authored phase. A half-spent period in a save file would finish
+        /// at a different moment on a machine stepping at a different rate.</para>
+        /// </summary>
+        public int molnTicks;
 
         // ── Security (locks, mines, hacking) ────────────────────────────────────────────────────
         //

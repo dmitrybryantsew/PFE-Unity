@@ -54,6 +54,23 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>The fused <c>ActivateDamager</c> arm — what a room script's <c>act="dam"</c>
         /// reaches. Only the damager understands it; every other family returns <c>false</c>.</summary>
         bool TryActivate();
+
+        /// <summary>
+        /// AS3 <c>UnitTurret.command("shoot")</c> → <c>currentWeapon.attack()</c>
+        /// (<c>UnitTurret.as:470-473</c>) — <b>pull the trigger once, this tick, regardless of what the
+        /// AI wants.</b>
+        ///
+        /// <para><b>Why it is not <c>TryActivate</c>.</b> They are the same <i>shape</i> (a script verb a
+        /// single family understands) but different verbs and different families: <c>dam</c> is the
+        /// damager's fuse and <c>shoot</c> is the turret's trigger, and a turret told <c>dam</c> must
+        /// still do nothing — which is exactly the gate <c>TrapController.Command</c> applies.</para>
+        ///
+        /// <para><b>Only the turret returns <c>true</c>.</b> <c>UnitTrap</c>, <c>UnitTrigger</c>,
+        /// <c>UnitDamager</c>, <c>UnitMWall</c> and <c>UnitTransmitter</c> have no <c>shoot</c> branch at
+        /// all, so a script addressing one of them is a content error and must fall through to the
+        /// ordinary "no such verb" path rather than silently firing something.</para>
+        /// </summary>
+        bool TryShoot();
     }
 
     /// <summary>
@@ -98,5 +115,7 @@ namespace PFE.Entities.Enemies.Archetypes
         public virtual void ApplySweepToWeapon(EnemyWeaponMount mount) { }
 
         public virtual bool TryActivate() => false;
+
+        public virtual bool TryShoot() => false;
     }
 }

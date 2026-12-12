@@ -405,7 +405,7 @@ namespace PFE.Tests.Editor.Campaign
             ProbEffects effects = state.Over(room, playerAboveTopThreshold: true);
             CollectionAssert.AreEquivalent(new[] { "begin" }, effects.ShowDoorUids);
             Assert.IsTrue(effects.ShowEnterMessage);
-            Assert.IsTrue(effects.EnterMessageAtTop);
+            Assert.IsTrue(effects.EnterMessageAtBottom);
             Assert.IsTrue(effects.SetBroom);
             Assert.IsFalse(effects.BroomValue);
         }
@@ -419,7 +419,7 @@ namespace PFE.Tests.Editor.Campaign
             ProbEffects effects = state.Over(room, playerAboveTopThreshold: false);
             Assert.AreEqual(0, effects.ShowDoorUids.Count);
             Assert.AreEqual(0, effects.HideDoorUids.Count);
-            Assert.IsFalse(effects.EnterMessageAtTop);
+            Assert.IsFalse(effects.EnterMessageAtBottom);
         }
 
         [Test]

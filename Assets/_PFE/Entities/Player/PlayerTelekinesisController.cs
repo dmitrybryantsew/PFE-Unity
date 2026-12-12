@@ -601,15 +601,24 @@ namespace PFE.Entities.Player
                 return false;
             }
 
-            // Line-of-sight check: required when telemaster == 0 (UnitPlayer.as:1792)
-            if (stats.Telemaster == 0)
+            // Line-of-sight check: required when telemaster == 0, OR when the ROOM forbids teleportation.
+            //
+            // AS3's condition is `(this.pers.telemaster == 0 || !loc.portOn) && !loc.isLine(…)`
+            // (UnitPlayer.as:1792) — a `<options portoff="1">` room makes every grab line-of-sight-bound
+            // even for a maxed telemaster. That second clause was missing: the port ran the test only on
+            // `telemaster == 0`, so a `portoff` challenge room let the player reach through walls.
+            bool roomForbidsTeleport = room != null && room.environment != null &&
+                                       room.environment.teleportOff;
+
+            if (stats.Telemaster == 0 || roomForbidsTeleport)
             {
                 ITileQueryService tileQuery = ResolveTileQuery();
                 if (tileQuery == null)
                 {
                     TelekinesisTrace.Log(
-                        "TryGrab: WARNING telemaster == 0 so the line-of-sight test SHOULD run, but no tile query " +
-                        "could be derived from the room -- the test is being SKIPPED. Grabs through walls would pass.");
+                        "TryGrab: WARNING the line-of-sight test SHOULD run (telemaster == 0 or the room " +
+                        "authors portoff), but no tile query could be derived from the room -- the test is " +
+                        "being SKIPPED. Grabs through walls would pass.");
                 }
                 else
                 {
@@ -806,7 +815,14 @@ namespace PFE.Entities.Player
             }
 
             CharacterStats stats = Stats;
-            if (stats != null && stats.Telemaster == 0 &&
+
+            // The same two-clause condition as the prop arm: `telemaster == 0 || !loc.portOn`
+            // (UnitPlayer.as:1792). A `portoff` room makes the grab line-of-sight-bound for everyone.
+            RoomInstance lootRoom = CurrentRoom;
+            bool lootRoomForbidsTeleport = lootRoom != null && lootRoom.environment != null &&
+                                           lootRoom.environment.teleportOff;
+
+            if (stats != null && (stats.Telemaster == 0 || lootRoomForbidsTeleport) &&
                 !LootLineOfSightClear(loot, playerEyePx, out string blocked))
             {
                 TelekinesisTrace.Log($"TryGrab REFUSED by line of sight (loot {loot.ItemId}): {blocked}");

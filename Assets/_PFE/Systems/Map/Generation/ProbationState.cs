@@ -31,12 +31,13 @@ namespace PFE.Systems.Map.Generation
     /// blocks the clear. The port's <c>UnitInstance.isDead</c> collapses 3 and 4. So a downed-but-not-dead
     /// enemy satisfies the con here and would not in the oracle. The mapping is on
     /// <see cref="ProbUnitView.IsStanding"/> and is asserted, not assumed.</item>
-    /// <item><b><c>inter.cont != "empty"</c> has no writer yet.</b> The oracle clears a container to
-    /// <c>"empty"</c> when it is looted (<c>Interact.as:840</c>); the port's equivalent is
+    /// <item><b><c>inter.cont != "empty"</c> has one writer, not two.</b> The oracle clears a container
+    /// to <c>"empty"</c> when it is looted (<c>Interact.as:840</c>); the port's live equivalent is
     /// <see cref="ProbBoxView.IsEmptied"/>, backed by <c>ObjectInstance.runtimeState.lootState</c> —
-    /// and <b>nothing in the port writes <c>lootState</c> today</b>. A box con therefore always reads
-    /// "not yet emptied" and never satisfies. That is the honest current state: the predicate is correct
-    /// and its input is inert. See <c>TOPIC_open_work.md</c>.</item>
+    /// written by <c>ContainerPropPresenter</c> when the loot roll resolves
+    /// (<c>lootState = anyImportant ? 2 : 1</c>). The adapter also ORs in
+    /// <c>ContainerRule.IsLooted(resolvedCont)</c>, which covers an authored <c>cont="empty"</c> and a
+    /// save load that restored it, because the oracle reads the string rather than a flag.</item>
     /// </list>
     /// </summary>
     public sealed class ProbationState
@@ -63,6 +64,21 @@ namespace PFE.Systems.Map.Generation
 
         /// <summary>AS3 <c>&lt;con&gt;</c> children, i.e. what has to be cleared.</summary>
         public List<ProbContentData> contents = new List<ProbContentData>();
+
+        // ── Authored event scripts (Probation.as:105-126, :222-225, :235-238, :255-258) ─────
+
+        /// <summary>AS3 <c>alarmScript</c> — started by <c>Location.signal</c> (<c>Location.as:2916-2919</c>).</summary>
+        public MapObjectScriptData alarmScript;
+
+        /// <summary>AS3 <c>inScript</c> — started by <c>over()</c> (<c>Probation.as:235-238</c>).</summary>
+        public MapObjectScriptData inScript;
+
+        /// <summary>AS3 <c>outScript</c> — started by <c>out()</c> on an <b>uncleared</b> room
+        /// (<c>Probation.as:255-258</c>).</summary>
+        public MapObjectScriptData outScript;
+
+        /// <summary>AS3 <c>closeScript</c> — started by <c>closeProb()</c> (<c>Probation.as:222-225</c>).</summary>
+        public MapObjectScriptData closeScript;
 
         // ── Runtime (AS3's own fields) ─────────────────────────────────────────────────────
 
@@ -129,6 +145,14 @@ namespace PFE.Systems.Map.Generation
             state.isClose = prob.close;
             state.tip = ParseTip(prob.tip);
             state.contents = prob.contents ?? new List<ProbContentData>();
+
+            // Probation.as:105-126 — the four event scripts, constructed with the land as their context
+            // and started from four different entry points. They travel as authored rows; who runs them
+            // is the adapter's business, which is why they are plain data here.
+            state.alarmScript = prob.alarmScript;
+            state.inScript = prob.inScript;
+            state.outScript = prob.outScript;
+            state.closeScript = prob.closeScript;
             return state;
         }
 
@@ -304,6 +328,11 @@ namespace PFE.Systems.Map.Generation
 
             if (!prizeActive) effects.UnlockAllPrizes = true;
 
+            // `if(this.closeScript) this.closeScript.start();` (:222-225) — the last statement of
+            // closeProb, after the doors are opened and the prizes unlocked. `barahlo` is its only
+            // author: a scripted cutscene that starts the moment the room is cleared.
+            if (closeScript != null) effects.RunCloseScript = true;
+
             return effects;
         }
 
@@ -401,10 +430,15 @@ namespace PFE.Systems.Map.Generation
             var effects = new ProbEffects();
 
             effects.ShowEnterMessage = true;
-            effects.EnterMessageAtTop = playerAboveTopThreshold;
+            effects.EnterMessageAtBottom = playerAboveTopThreshold;
 
             if (!closed) effects.Merge(DefaultProb(room));
             if (isClose) effects.Merge(ActivateProb(room));
+
+            // `if(this.inScript) this.inScript.start();` (:235-238) — between the door reset and the
+            // seal, and unconditionally: a CLEARED room re-runs `over()` on every entry and its in
+            // script runs again too. That is the oracle's behaviour, not an oversight.
+            if (inScript != null) effects.RunInScript = true;
 
             effects.SetBroom = true;
             effects.BroomValue = false;
@@ -431,7 +465,28 @@ namespace PFE.Systems.Map.Generation
                 return effects;
             }
 
+            // `if(this.outScript) this.outScript.start(); if(this.onWave) this.resetWave();`
+            // (:253-263) — the out script is in the UNCLEARED branch only, so a cleared room never runs
+            // it. `lasertag` and `robots` are its two authors, and both close doors behind the player.
+            if (outScript != null) effects.RunOutScript = true;
             if (onWave) effects.Merge(ResetWave());
+            return effects;
+        }
+
+        /// <summary>
+        /// AS3 <c>Location.signal</c>'s tail (<c>Location.as:2916-2919</c>): a prob room's
+        /// <c>&lt;scr eve='alarm'&gt;</c> starts whenever the room's alarm is raised.
+        ///
+        /// <para><b>Not a member of <c>Probation</c> in the oracle</b> — the call is the <i>location's</i>,
+        /// reaching into <c>this.prob</c>. It lives here anyway because the decision ("does this room
+        /// have one") is the state machine's, and the adapter should not have to know the field names.
+        /// Unlike <c>over</c>/<c>out</c>/<c>close</c> it touches no other state: the alarm's own timers
+        /// belong to <c>SecurityRuntime</c>, which is what calls it.</para>
+        /// </summary>
+        public ProbEffects Alarm()
+        {
+            var effects = new ProbEffects();
+            if (alarmScript != null) effects.RunAlarmScript = true;
             return effects;
         }
 
@@ -608,6 +663,188 @@ namespace PFE.Systems.Map.Generation
         public bool IsPrize;
     }
 
+    /// <summary>
+    /// Whether a prop has an AS3 <c>Interact</c> at all — the <c>inter != null</c> half of the box con
+    /// (<c>Probation.as:165</c>).
+    ///
+    /// <para><b>Why this is not "is a container".</b> The port answered this question with
+    /// <c>ContainerRule.IsContainer(resolvedCont)</c>, which is a <i>different</i> predicate: it asks
+    /// whether the prop has a loot table. A button has an <c>Interact</c> and no <c>cont</c>, so the
+    /// container reading said "not interactive" and every box con on a <c>knop</c> was satisfied
+    /// unconditionally — which is how <c>buttons1</c>–<c>buttons7</c> and <c>radioactive</c> cleared
+    /// without a single button being pressed (35 of the 65 shipped box cons).</para>
+    ///
+    /// <para><b>The predicate is transcribed from the constructor, not guessed.</b> AS3 builds an
+    /// <c>Interact</c> in exactly one place for a <c>Box</c> (<c>loc/Box.as:299</c>):</para>
+    /// <code>
+    /// if(Boolean(node.@inter.length()) || xml &amp;&amp; (xml.@inter.length() || xml.scr.length() || xml.@scr.length()))
+    ///    inter = new Interact(this, node, xml, loadObj);
+    /// </code>
+    /// <para>So: the <b>placement</b> authors <c>inter</c>, or the <b>definition</b> authors
+    /// <c>inter</c>, or the definition carries an inline <c>&lt;scr&gt;</c> child, or the definition
+    /// carries a <c>scr</c> attribute. Nothing else.</para>
+    ///
+    /// <para><b><c>inter="0"</c> still counts, and that is load-bearing.</b> The oracle tests
+    /// <i>presence</i> (<c>.length()</c>), not the value, so a prop placed with <c>inter="0"</c> — the
+    /// six <c>buttons4</c> knops, the <c>doors</c> and <c>data</c> barriers — has an <c>Interact</c> and
+    /// therefore still blocks its con. A value test would make those rooms clearable through a closed
+    /// door. Note this is the <i>opposite</i> reading from <c>DoorPropPresenter.IsInteractableDoor</c>,
+    /// which correctly tests <c>&gt; 0</c> because it is answering "may the player work this by hand".</para>
+    ///
+    /// <para><b>Present-but-empty reads as absent</b>, following <c>ContainerRule.HasValue</c> — the
+    /// same string-length reading of <c>.length()</c> the rest of the port uses. The distinction is only
+    /// reachable for an authored <c>inter=""</c>, and no shipped row has one.</para>
+    /// </summary>
+    public static class ProbBoxConRule
+    {
+        /// <summary>AS3 <c>node.@inter.length()</c> — the placement's own <c>inter</c>.</summary>
+        public const string PlacementInterKey = "inter";
+
+        /// <summary>
+        /// The oracle's <c>inter != null</c>, given the three attribute reads it makes.
+        /// </summary>
+        /// <param name="placementInter">The <b>placement</b>'s <c>inter</c> attribute, verbatim.</param>
+        /// <param name="definitionInter">The <b>definition</b>'s <c>inter</c> attribute, verbatim.</param>
+        /// <param name="definitionScr">
+        /// The definition's <c>scr</c> attribute, verbatim, or any non-empty marker when the definition
+        /// carries an inline <c>&lt;scr&gt;</c> child. No shipped object definition does today — every
+        /// <c>&lt;obj&gt;</c> row in <c>AllData.as</c> is self-closing — but the oracle tests it, so the
+        /// arm is kept rather than dropped.
+        /// </param>
+        public static bool HasInteraction(
+            string placementInter, string definitionInter, string definitionScr)
+        {
+            return !string.IsNullOrEmpty(placementInter)
+                   || !string.IsNullOrEmpty(definitionInter)
+                   || !string.IsNullOrEmpty(definitionScr);
+        }
+    }
+
+    /// <summary>
+    /// Composes a challenge room's help page — the port of <c>Probation.showHelp()</c>
+    /// (<c>loc/Probation.as:266-270</c>) and the <c>info</c> string its constructor builds
+    /// (<c>:76-96</c>).
+    ///
+    /// <para><b>Why this is worth a type.</b> A challenge room is <i>defined</i> by its rule, and the
+    /// rule is stated nowhere else: 34 of the 66 shipped rooms place a <c>termh</c> terminal whose only
+    /// job is to print this page, and the four restriction lines ("no levitation", "no teleport", …)
+    /// exist solely here. Without it the player walks into a puzzle with no instructions and no
+    /// indication that a spell has been disabled.</para>
+    ///
+    /// <para><b>The text is data, and it is already imported.</b> <c>text_en.xml</c> carries a
+    /// <c>&lt;map id="buttons2"&gt;</c> row with <c>&lt;n&gt;</c>/<c>&lt;info&gt;</c>/<c>&lt;help&gt;</c>
+    /// children — the exact table <c>Res.txt("m", id)</c> reads — and the restriction strings are
+    /// imported as <c>restr_levit</c>/<c>restr_port</c>/<c>restr_des</c>/<c>need_help</c>. So this type
+    /// takes the resolved strings and does the assembling; it never looks anything up.</para>
+    ///
+    /// <para><b>One deliberate difference from the oracle.</b> AS3 passes <c>info</c> and a
+    /// <c>withHelp</c> flag to <c>gui.informText</c>, which draws the <c>help</c> block itself as a
+    /// separate element below the body. The port's information panel takes one string
+    /// (<c>ShowRawDialogue(text, mod: 1, …)</c>), so the help block is appended inline, after the
+    /// <c>need_help</c> label. Same words, same order, one element instead of two.</para>
+    /// </summary>
+    public static class ProbHelpText
+    {
+        /// <summary>The body's opening: <c>"&lt;b&gt;" + nazv + "&lt;/b&gt;&lt;br&gt;&lt;br&gt;"</c> (<c>Probation.as:81</c>).</summary>
+        public const string TitleOpen = "<b>";
+        public const string TitleClose = "</b>";
+        public const string Paragraph = "<br><br>";
+        public const string LineBreak = "<br>";
+
+        /// <summary>AS3 <c>"&lt;span class = 'r3'&gt;"</c> — the help block's warning colour (<c>:86</c>).</summary>
+        public const string HelpOpen = "<span class='r3'>";
+        public const string HelpClose = "</span>";
+
+        /// <summary>
+        /// The <c>info</c> half: title, body, then one line per active restriction — in the oracle's
+        /// own order (<c>levit</c>, <c>port</c>, <c>des</c>; <c>Probation.as:88-99</c>).
+        /// </summary>
+        /// <param name="displayName">AS3 <c>nazv</c> — <c>Res.txt("m", id)</c>. Falls back to the id.</param>
+        /// <param name="info">AS3 <c>Res.txt("m", id, 1)</c> — the rule text.</param>
+        /// <param name="levitationOff">AS3 <c>!loc.levitOn</c>.</param>
+        /// <param name="teleportOff">AS3 <c>!loc.portOn</c>.</param>
+        /// <param name="destroyOff">AS3 <c>!loc.destroyOn</c>.</param>
+        /// <param name="restrLevitation">AS3 <c>Res.guiText("restr_levit")</c>.</param>
+        /// <param name="restrTeleport">AS3 <c>Res.guiText("restr_port")</c>.</param>
+        /// <param name="restrDestroy">AS3 <c>Res.guiText("restr_des")</c>.</param>
+        public static string ComposeInfo(
+            string displayName,
+            string info,
+            bool levitationOff,
+            bool teleportOff,
+            bool destroyOff,
+            string restrLevitation,
+            string restrTeleport,
+            string restrDestroy)
+        {
+            var text = new System.Text.StringBuilder();
+
+            text.Append(TitleOpen).Append(displayName ?? string.Empty).Append(TitleClose);
+            text.Append(Paragraph);
+            text.Append(info ?? string.Empty);
+            text.Append(LineBreak);
+
+            AppendRestriction(text, levitationOff, restrLevitation);
+            AppendRestriction(text, teleportOff, restrTeleport);
+            AppendRestriction(text, destroyOff, restrDestroy);
+
+            return text.ToString();
+        }
+
+        /// <summary>
+        /// The whole page: <see cref="ComposeInfo"/> plus the help block when the room authored one.
+        /// </summary>
+        /// <param name="help">AS3 <c>Res.txt("m", id, 3)</c> — empty when the room has no hint.</param>
+        /// <param name="needHelp">AS3 <c>Res.guiText("need_help")</c> — the label introducing it.</param>
+        public static string Compose(
+            string displayName,
+            string info,
+            string help,
+            bool levitationOff,
+            bool teleportOff,
+            bool destroyOff,
+            string restrLevitation,
+            string restrTeleport,
+            string restrDestroy,
+            string needHelp)
+        {
+            string page = ComposeInfo(
+                displayName, info, levitationOff, teleportOff, destroyOff,
+                restrLevitation, restrTeleport, restrDestroy);
+
+            // `var _loc1_:* = this.help != ""` then `_loc1_ ? "<br><br>" + Res.guiText("need_help") : ""`
+            // (Probation.as:268-269). An empty help block is "no hint", not "a blank hint".
+            if (string.IsNullOrEmpty(help))
+            {
+                return page;
+            }
+
+            var text = new System.Text.StringBuilder(page);
+
+            if (!string.IsNullOrEmpty(needHelp))
+            {
+                text.Append(Paragraph).Append(needHelp);
+            }
+
+            text.Append(Paragraph).Append(HelpOpen).Append(help).Append(HelpClose);
+
+            return text.ToString();
+        }
+
+        /// <summary>
+        /// AS3 appends a restriction line <b>only when the flag is off</b>, and appends the line even
+        /// when the text is missing — a room with a broken string shows a blank line rather than
+        /// silently claiming there is no restriction.
+        /// </summary>
+        private static void AppendRestriction(
+            System.Text.StringBuilder text, bool isOff, string label)
+        {
+            if (!isOff) return;
+
+            text.Append(LineBreak).Append(label ?? string.Empty);
+        }
+    }
+
     /// <summary>One unit in the room, as <c>checkAllCon</c> sees it.</summary>
     public sealed class ProbUnitView
     {
@@ -686,6 +923,18 @@ namespace PFE.Systems.Map.Generation
         /// <summary>AS3 <c>resetWave</c>: disable every wave unit (<c>sost = 4</c>).</summary>
         public bool DisableAllWaveUnits;
 
+        /// <summary>Start the prob's <c>&lt;scr eve='alarm'&gt;</c> (<c>Location.as:2916-2919</c>).</summary>
+        public bool RunAlarmScript;
+
+        /// <summary>Start the prob's <c>&lt;scr eve='in'&gt;</c> (<c>Probation.as:235-238</c>).</summary>
+        public bool RunInScript;
+
+        /// <summary>Start the prob's <c>&lt;scr eve='out'&gt;</c> (<c>Probation.as:255-258</c>).</summary>
+        public bool RunOutScript;
+
+        /// <summary>Start the prob's <c>&lt;scr eve='close'&gt;</c> (<c>Probation.as:222-225</c>).</summary>
+        public bool RunCloseScript;
+
         /// <summary>AS3 <c>loc.broom</c>, when <see cref="SetBroom"/> is true.</summary>
         public bool BroomValue;
 
@@ -701,8 +950,19 @@ namespace PFE.Systems.Map.Generation
         /// <summary>AS3 <c>gui.messText("", nazv, …)</c> on room entry.</summary>
         public bool ShowEnterMessage;
 
-        /// <summary>The third argument of that <c>messText</c>: <c>gg.Y &lt; 300</c>.</summary>
-        public bool EnterMessageAtTop;
+        /// <summary>
+        /// The third argument of that <c>messText</c>: <c>gg.Y &lt; 300</c> — <b>true means the banner
+        /// drops to the bottom edge</b>.
+        ///
+        /// <para><b>Why the name says "bottom".</b> <c>param3</c> selects
+        /// <c>mess.y = screenY - 50 - height</c> when true and <c>mess.y = 50</c> when false
+        /// (<c>GUI.as:1682-1689</c>), so a true value is the bottom of the screen. This field was
+        /// called <c>EnterMessageAtTop</c> until the banner was actually wired to a view, and the name
+        /// said the opposite of what the flag does — a rename is cheaper than a banner on the wrong
+        /// edge. The <i>condition</i> is still "the player is in the top 300 px", which is exactly why
+        /// the message goes low: it must not cover them.</para>
+        /// </summary>
+        public bool EnterMessageAtBottom;
 
         /// <summary>AS3 <c>gui.messText("", floor(t_wave / 30))</c> — the wave countdown.</summary>
         public int CountdownMessage = NoMessage;
@@ -729,10 +989,14 @@ namespace PFE.Systems.Map.Generation
             UnlockAllPrizes |= other.UnlockAllPrizes;
             LootAllPrizes |= other.LootAllPrizes;
             DisableAllWaveUnits |= other.DisableAllWaveUnits;
+            RunAlarmScript |= other.RunAlarmScript;
+            RunInScript |= other.RunInScript;
+            RunOutScript |= other.RunOutScript;
+            RunCloseScript |= other.RunCloseScript;
             ShowCloseMessage |= other.ShowCloseMessage;
             PlayCloseSound |= other.PlayCloseSound;
             ShowEnterMessage |= other.ShowEnterMessage;
-            EnterMessageAtTop |= other.EnterMessageAtTop;
+            EnterMessageAtBottom |= other.EnterMessageAtBottom;
 
             if (other.SetBroom)
             {
@@ -752,6 +1016,7 @@ namespace PFE.Systems.Map.Generation
         public bool IsEmpty =>
             ShineDoorUids.Count == 0 && ShowDoorUids.Count == 0 && HideDoorUids.Count == 0 &&
             !LockAllPrizes && !UnlockAllPrizes && !LootAllPrizes && !DisableAllWaveUnits &&
+            !RunAlarmScript && !RunInScript && !RunOutScript && !RunCloseScript &&
             !SetBroom && !ShowCloseMessage && !PlayCloseSound && !ShowEnterMessage &&
             CountdownMessage == NoMessage && SpawnWaveIndex < 0;
     }

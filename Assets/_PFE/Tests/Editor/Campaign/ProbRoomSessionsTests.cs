@@ -87,8 +87,21 @@ namespace PFE.Tests.Editor.Campaign
             return unit;
         }
 
+        /// <summary>
+        /// A placed prop.
+        ///
+        /// <para><b><paramref name="interactable"/> is not decoration.</b> AS3's box con is
+        /// <c>_loc2_.inter &amp;&amp; !_loc2_.inter.open &amp;&amp; _loc2_.inter.cont != "empty"</c>
+        /// (<c>Probation.as:165-169</c>), and <c>Box.as:299</c> is the only place a <c>Box</c> builds an
+        /// <c>Interact</c> — so a prop with no <c>inter</c> is not a container and must not hold the clear
+        /// open. This helper used to author no <c>inter</c> at all, which meant every box con in this
+        /// fixture was satisfied by a prop that could never be opened: the fixtures agreed with a
+        /// <c>BuildView</c> that read the <c>cont</c> string instead of the interaction, and both were
+        /// wrong together. <c>ProbBoxConRule.HasInteraction</c> is the predicate now, so the authored
+        /// shape has to carry the marker the real data carries.</para>
+        /// </summary>
         static ObjectInstance Box(string uid, bool open = false, int lootState = 0, bool prize = false,
-                                  bool container = true)
+                                  bool container = true, bool interactable = true)
         {
             var obj = new ObjectInstance
             {
@@ -104,6 +117,11 @@ namespace PFE.Tests.Editor.Campaign
             if (container)
             {
                 obj.attributes.Add(new MapObjectAttributeData { key = "cont", value = "case" });
+            }
+
+            if (interactable)
+            {
+                obj.attributes.Add(new MapObjectAttributeData { key = "inter", value = "1" });
             }
 
             if (prize)
@@ -137,12 +155,37 @@ namespace PFE.Tests.Editor.Campaign
             var sessions = new ProbRoomSessions();
             cleared = new List<ProbRoomCleared>();
             sessions.Cleared += cleared.Add;
-
-            var notices = new List<string>();
-            sessions.Notify = notices.Add;
-
             sessions.TriggerStore = store;
             return sessions;
+        }
+
+        /// <summary>
+        /// Records the three presentation calls the registry makes, so the <c>Apply</c> half can be
+        /// asserted without a HUD.
+        ///
+        /// <para><b>Why the banner is recorded with its edge.</b> <c>messText</c>'s <c>param3</c> is the
+        /// difference between the banner sitting over the player and below them, and the prob room is one
+        /// of the two call sites that passes it. Recording only the text would leave the flag
+        /// unassertable and a flipped boolean invisible.</para>
+        /// </summary>
+        sealed class Feedback
+        {
+            public readonly List<ProbBanner> Banners = new List<ProbBanner>();
+            public readonly List<string> InfoKeys = new List<string>();
+            public readonly List<string> InfoArguments = new List<string>();
+            public int CloseSounds;
+
+            public ProbRoomSessions Bind(ProbRoomSessions sessions)
+            {
+                sessions.Notify = Banners.Add;
+                sessions.NotifyInfo = (key, argument) =>
+                {
+                    InfoKeys.Add(key);
+                    InfoArguments.Add(argument);
+                };
+                sessions.NotifyCloseSound = () => CloseSounds++;
+                return sessions;
+            }
         }
 
         // ── Registration ────────────────────────────────────────────────────
@@ -357,10 +400,13 @@ namespace PFE.Tests.Editor.Campaign
             var room = Room("p1");
             sessions.Register(room, Def("p1", Con("box", "supply_crate")));
 
-            // AS3's `_loc2_.inter &&` test (Probation.as:165-169): a non-interactable prop sharing the uid
-            // is not a container and must not hold the clear open. The port's equivalent predicate is
-            // `ContainerRule.IsContainer(ResolveCont(...))`, so a prop with no `cont` attribute is inert.
-            room.objects.Add(Box("supply_crate", container: false));
+            // AS3's `_loc2_.inter &&` test (Probation.as:165-169): a prop with no interaction is not a
+            // container and must not hold the clear open. The predicate is
+            // `ProbBoxConRule.HasInteraction`, which transcribes `Box.as:299` — the only place a Box
+            // builds an `Interact` — and NOT the `cont` string, which this comment used to name. A prop
+            // can carry `cont` and still have no interaction (a decorative crate); that is the case this
+            // fixture exists for.
+            room.objects.Add(Box("supply_crate", interactable: false));
 
             Assert.IsTrue(sessions.Check(room).ShowCloseMessage);
         }
@@ -527,6 +573,369 @@ namespace PFE.Tests.Editor.Campaign
         static int CounterFor(ProbRoomSessions sessions, string probId) =>
             sessions.Get(probId).State.CompletionCounter;
 
+        // ── The three presentation calls — the oracle's feedback surface ────
+
+        /// <summary>
+        /// <c>over()</c> names the room in the banner, and the edge flag travels with it.
+        ///
+        /// <para><b>Both halves matter.</b> AS3 <c>over()</c> is
+        /// <c>gui.messText("", nazv, World.w.gg.Y &lt; 300)</c> (<c>Probation.as:230</c>): the text is the
+        /// room's display name and <c>param3</c> drops the banner to the bottom edge when the player is
+        /// high on the screen. A port that forwarded the name and dropped the flag would put the banner
+        /// over the head of the player it had just sealed in — and no assertion about "the banner said
+        /// the name" could see it.</para>
+        /// </summary>
+        [Test]
+        public void Enter_NamesTheRoomInTheBanner_AtTheEdgeTheOracleChose()
+        {
+            var feedback = new Feedback();
+            ProbRoomSessions sessions = feedback.Bind(Registry(out _));
+            var room = Room("p1");
+            ProbRoomSession session = sessions.Register(room, Def("p1", Con("unit", "boss")));
+
+            sessions.Enter(room, playerAboveTopThreshold: true);
+
+            Assert.AreEqual(1, feedback.Banners.Count,
+                "over() showed no banner — the room's name is the only thing telling the player which " +
+                "trial they are standing in.");
+            Assert.AreEqual(session.State.nazv, feedback.Banners[0].Text);
+            Assert.IsTrue(feedback.Banners[0].AtBottom,
+                "the banner was placed at the top edge. over() passes gg.Y < 300 as messText's param3, " +
+                "and a true param3 is mess.y = screenY - 50 - height (GUI.as:1682-1689) — the bottom.");
+
+            // The other half of the same ternary, so a hard-coded `true` cannot pass this fixture.
+            var low = new Feedback();
+            ProbRoomSessions other = low.Bind(Registry(out _));
+            RoomInstance otherRoom = Room("p2");
+            other.Register(otherRoom, Def("p2", Con("unit", "boss")));
+
+            other.Enter(otherRoom, playerAboveTopThreshold: false);
+
+            Assert.AreEqual(1, low.Banners.Count);
+            Assert.IsFalse(low.Banners[0].AtBottom,
+                "a false param3 is mess.y = 50 — the top edge — and this is the arm a hard-coded `true` " +
+                "in the seam would break.");
+        }
+
+        /// <summary>
+        /// <c>closeProb</c> reports through the corner list under the <c>closeProb</c> key, with the
+        /// room's name as <c>@1</c>.
+        ///
+        /// <para><b>It is NOT the banner.</b> The oracle has two separate surfaces — <c>vis.mess</c>
+        /// (<c>messText</c>) and <c>vis.info</c> (<c>infoText</c>) — and <c>closeProb</c> uses the second
+        /// (<c>Probation.as:209</c>). The port used to route the close through the banner, which meant a
+        /// cleared room said nothing once the 5-second toast expired, and the row
+        /// <c>&lt;info id="closeProb"&gt;&lt;n&gt;Trial "@1" completed&lt;/n&gt;</c> was never used at
+        /// all.</para>
+        /// </summary>
+        [Test]
+        public void Close_ReportsThroughTheCornerList_UnderTheCloseProbKey()
+        {
+            var feedback = new Feedback();
+            ProbRoomSessions sessions = feedback.Bind(Registry(out _));
+            var room = Room("p1");
+            // A name that differs from the prob id, so "the @1 slot is the display name" is
+            // distinguishable from "the @1 slot is the id" — they are the same string in a fixture that
+            // registers without one.
+            ProbRoomSession session = sessions.Register(
+                room, Def("p1", Con("unit", "boss")), displayName: "Maze");
+            room.units.Add(Unit("boss", dead: true));
+
+            sessions.Check(room);
+
+            Assert.AreEqual(1, feedback.InfoKeys.Count,
+                "closeProb produced no infoText call, so a cleared trial reports nothing.");
+            Assert.AreEqual(ProbRoomSessions.CloseInfoKey, feedback.InfoKeys[0]);
+            Assert.AreEqual("closeProb", feedback.InfoKeys[0],
+                "the key is the row id in the `info` table; anything else resolves to a miss marker.");
+            Assert.AreEqual("Maze", feedback.InfoArguments[0],
+                "infoText('closeProb', nazv) passes the room's display name as @1 — the template is " +
+                "`Trial \"@1\" completed`. The prob id is a different value, and it is what the port " +
+                "used to send.");
+            Assert.AreEqual(session.State.nazv, feedback.InfoArguments[0]);
+
+            // And it must not ALSO go to the banner: one message, one surface.
+            Assert.AreEqual(0, feedback.Banners.Count,
+                "the close message was shown in the banner as well. The oracle shows it in vis.info " +
+                "only; two copies is a message the original game does not print.");
+        }
+
+        /// <summary>
+        /// The cleared chime plays exactly once, on the close, and not on entry or on a non-clearing
+        /// check.
+        ///
+        /// <para><b><c>PlayCloseSound</c> was decided and dropped.</b> <c>ProbationState.CloseProb</c>
+        /// has set the flag since it was written (<c>Probation.as:210</c>), and <c>Apply</c> never read
+        /// it — so the one audio cue for finishing a trial was silently missing while every state
+        /// assertion passed.</para>
+        /// </summary>
+        [Test]
+        public void Close_PlaysTheQuestCompleteChime_Once()
+        {
+            var feedback = new Feedback();
+            ProbRoomSessions sessions = feedback.Bind(Registry(out _));
+            var room = Room("p1");
+            sessions.Register(room, Def("p1", Con("unit", "boss")));
+
+            sessions.Enter(room, playerAboveTopThreshold: false);
+            Assert.AreEqual(0, feedback.CloseSounds, "entering a room chimed a completion");
+
+            // Still standing: the con is unsatisfied, so nothing closes and nothing chimes.
+            //
+            // The unit has to be ADDED for this arm to mean anything. An empty room satisfies a
+            // `unit` con — `HasStandingUnit` finds nothing standing — so the room would close on the
+            // first check and this fixture would pass for the wrong reason.
+            room.units.Add(Unit("boss", dead: false));
+            Assert.IsFalse(sessions.Check(room).ShowCloseMessage);
+            Assert.AreEqual(0, feedback.CloseSounds);
+
+            room.units[0].isDead = true;
+            sessions.Check(room);
+
+            Assert.AreEqual(1, feedback.CloseSounds,
+                "the room closed without Snd.ps('quest_ok') (Probation.as:210).");
+
+            // A second check on a closed room must not chime again: `closed` is one-way and Check only
+            // raises the message on the closing call.
+            sessions.Check(room);
+            Assert.AreEqual(1, feedback.CloseSounds, "the completion chime repeated on a closed room");
+        }
+
+        /// <summary>
+        /// The wave countdown reaches the banner as a <b>bare number</b>, once a second, at the top edge.
+        ///
+        /// <para><b>Why it cannot go through the script layer's <c>mess</c> command.</b> AS3 calls
+        /// <c>gui.messText("", Math.floor(t_wave / 30).toString())</c> (<c>Probation.as:396</c>) — an
+        /// empty key and a digit as the text. <c>messText</c> only looks the first argument up in the
+        /// <c>txt</c> table, so a digit is printed verbatim; the script vocabulary's <c>mess</c> action,
+        /// by contrast, resolves its key and would print <c>*info_3</c>. That is the reason this path
+        /// exists at all.</para>
+        ///
+        /// <para><b>The visible sequence is 2, 1, 0 — not 3, 2, 1, 0.</b> The message fires on
+        /// <c>t_wave % 30 == 1</c> <i>after</i> the decrement, so an arm at <c>beg_t = 90</c> first
+        /// prints at 61. Pinned because "the countdown is a second late" is otherwise unfalsifiable.</para>
+        /// </summary>
+        [Test]
+        public void Step_PutsTheCountdownInTheBanner_AsABareNumber()
+        {
+            var feedback = new Feedback();
+            ProbRoomSessions sessions = feedback.Bind(Registry(out _));
+            var room = Room("p1");
+
+            // One wave with no `<wave t>` delay: createWave leaves t_wave at 1, so the fire tick still
+            // prints 0. The delayed case is the next fixture.
+            ProbRoomDefinition def = Def("p1", Con("wave"));
+            def.waves = new List<ProbWaveData> { Wave(-1, 2) };
+            sessions.Register(room, def);
+
+            sessions.BeginWave(room);
+            Assert.AreEqual(0, feedback.Banners.Count, "beginWave showed a countdown before stepping");
+
+            for (int i = 0; i < 90; i++) sessions.Step(room);
+
+            var texts = new List<string>();
+            for (int i = 0; i < feedback.Banners.Count; i++)
+            {
+                texts.Add(feedback.Banners[i].Text);
+                Assert.IsFalse(feedback.Banners[i].AtBottom,
+                    "the countdown was placed at the bottom edge. AS3 passes only two arguments to " +
+                    "messText here (:396), so param3 is false and mess.y = 50.");
+            }
+
+            CollectionAssert.AreEqual(new[] { "2", "1", "0" }, texts,
+                "the countdown sequence is wrong. The oracle prints floor(t_wave/30) on every step " +
+                "where t_wave % 30 == 1, so an arm at 90 prints 2, then 1, then 0 on the spawn tick.");
+        }
+
+        /// <summary>
+        /// A spawned wave that carries its own <c>&lt;wave t&gt;</c> re-arms the timer <b>before</b> the
+        /// message test, so that tick prints nothing.
+        ///
+        /// <para><b>This is the ordering <c>createWave</c> is easy to get wrong in.</b> The oracle's
+        /// <c>step</c> is decrement → maybe <c>createWave</c> → maybe print
+        /// (<c>Probation.as:386-397</c>), and <c>createWave</c> overwrites <c>t_wave</c> from the
+        /// next wave's <c>@t</c> (<c>:341-344</c>). So the tick that spawns a delayed wave prints
+        /// nothing at all, and the countdown restarts from that wave's own delay. Swapping the last two
+        /// statements — the natural-looking order — makes the spawn tick print "0" and no assertion
+        /// about "a countdown appeared" would notice.</para>
+        /// </summary>
+        [Test]
+        public void Step_WhenTheSpawnedWaveHasADelay_TheCountdownRestartsInsteadOfPrintingZero()
+        {
+            var feedback = new Feedback();
+            ProbRoomSessions sessions = feedback.Bind(Registry(out _));
+            var room = Room("p1");
+
+            ProbRoomDefinition def = Def("p1", Con("wave"));
+            def.waves = new List<ProbWaveData> { Wave(3, 2) };
+            sessions.Register(room, def);
+
+            sessions.BeginWave(room);
+            for (int i = 0; i < 90; i++) sessions.Step(room);
+
+            var afterFirst = new List<string>();
+            for (int i = 0; i < feedback.Banners.Count; i++) afterFirst.Add(feedback.Banners[i].Text);
+
+            CollectionAssert.AreEqual(new[] { "2", "1" }, afterFirst,
+                "the spawn tick printed a countdown. createWave had already reset t_wave to the next " +
+                "wave's 90, so 90 % 30 == 0 and the message test fails — printing here means the two " +
+                "statements are in the wrong order.");
+
+            // The re-armed timer now counts down on its own and, with no further waves, reaches 0.
+            for (int i = 0; i < 90; i++) sessions.Step(room);
+
+            var all = new List<string>();
+            for (int i = 0; i < feedback.Banners.Count; i++) all.Add(feedback.Banners[i].Text);
+
+            CollectionAssert.AreEqual(new[] { "2", "1", "2", "1", "0" }, all,
+                "the re-armed countdown did not run. A wave's `<wave t>` is a fresh delay, not a " +
+                "continuation of the first.");
+        }
+
+        /// <summary>
+        /// A step with no wave armed says nothing — the guard is <c>onWave</c>, not the timer.
+        /// </summary>
+        [Test]
+        public void Step_WithNoWaveArmed_ShowsNoCountdown()
+        {
+            var feedback = new Feedback();
+            ProbRoomSessions sessions = feedback.Bind(Registry(out _));
+            var room = Room("p1");
+            sessions.Register(room, Def("p1", Con("unit", "boss")));
+
+            for (int i = 0; i < 200; i++) sessions.Step(room);
+
+            // t_wave starts at 0, so `0 % 30 == 0` never matches the oracle's `== 1` test; a port that
+            // tested `t_wave % 30 == 0` would print "0" on the very first step of every room.
+            Assert.AreEqual(0, feedback.Banners.Count,
+                "a room with no wave showed a countdown banner.");
+        }
+
+        /// <summary>
+        /// The display name is the <b>map</b> table's row for the prob id, not the id itself.
+        ///
+        /// <para><b>What this closes.</b> <c>Probation.as:71</c> is
+        /// <c>this.nazv = Res.txt("m", this.id)</c>, so a cleared <c>labirint</c> reads
+        /// <c>Trial "Maze" completed</c>. The port handed the raw id through, so every banner and every
+        /// corner line named the room by its internal id. The table is a parameter here precisely so this
+        /// can be asserted without the 800 KB document being loadable in the harness.</para>
+        /// </summary>
+        /// <summary>
+        /// The static seam forwards all three calls and can report whether anyone is listening.
+        ///
+        /// <para><b>Why this needs its own fixture.</b> <see cref="ProbRoomFeedback"/> is three one-line
+        /// forwarders, and a forwarder that forwards nothing is invisible from both ends: the driver
+        /// invokes a delegate that exists, the HUD subscribes to an event that exists, and the banner
+        /// never appears. <c>ListenerCount</c> is asserted too, because it is what a diagnostic reads to
+        /// answer "is the HUD wired" — a wrong count is a wrong diagnosis.</para>
+        /// </summary>
+        [Test]
+        public void ProbRoomFeedback_ForwardsEveryCall_AndCountsItsListeners()
+        {
+            var banners = new List<ProbBanner>();
+            var infos = new List<string>();
+            int closed = 0;
+
+            void OnBanner(ProbBanner banner) => banners.Add(banner);
+            void OnInfo(string key, string argument) => infos.Add(key + "=" + argument);
+            void OnClosed() => closed++;
+
+            int bannersBefore = ProbRoomFeedback.BannerListenerCount;
+            int infosBefore = ProbRoomFeedback.InfoListenerCount;
+            int closedBefore = ProbRoomFeedback.ClosedListenerCount;
+
+            ProbRoomFeedback.BannerShown += OnBanner;
+            ProbRoomFeedback.InfoShown += OnInfo;
+            ProbRoomFeedback.RoomClosed += OnClosed;
+
+            try
+            {
+                Assert.AreEqual(bannersBefore + 1, ProbRoomFeedback.BannerListenerCount);
+                Assert.AreEqual(infosBefore + 1, ProbRoomFeedback.InfoListenerCount);
+                Assert.AreEqual(closedBefore + 1, ProbRoomFeedback.ClosedListenerCount);
+
+                ProbRoomFeedback.ShowBanner(new ProbBanner("Maze", true));
+                ProbRoomFeedback.ShowInfo("closeProb", "Maze");
+                ProbRoomFeedback.AnnounceRoomClosed();
+
+                Assert.AreEqual(1, banners.Count);
+                Assert.AreEqual("Maze", banners[0].Text);
+                Assert.IsTrue(banners[0].AtBottom, "the edge flag was lost in the forwarder");
+                CollectionAssert.AreEqual(new[] { "closeProb=Maze" }, infos);
+                Assert.AreEqual(1, closed);
+            }
+            finally
+            {
+                ProbRoomFeedback.BannerShown -= OnBanner;
+                ProbRoomFeedback.InfoShown -= OnInfo;
+                ProbRoomFeedback.RoomClosed -= OnClosed;
+            }
+
+            Assert.AreEqual(bannersBefore, ProbRoomFeedback.BannerListenerCount);
+            Assert.AreEqual(infosBefore, ProbRoomFeedback.InfoListenerCount);
+            Assert.AreEqual(closedBefore, ProbRoomFeedback.ClosedListenerCount);
+
+            // Nothing subscribed is not an error: the driver must still close rooms in a harness.
+            ProbRoomFeedback.ShowBanner(new ProbBanner("Maze", false));
+            ProbRoomFeedback.ShowInfo("closeProb", "Maze");
+            ProbRoomFeedback.AnnounceRoomClosed();
+        }
+
+        [Test]
+        public void DisplayNameOrId_ResolvesTheMapRow_AndFallsBackToTheId()
+        {
+            PFE.UI.PipBuck.PipTextTable table = PFE.UI.PipBuck.PipTextTable.Parse(
+                "<all>" +
+                "  <map id=\"labirint\"><n>Maze</n></map>" +
+                "  <map id=\"jump\"><n>Jumping puzzle</n></map>" +
+                "</all>");
+
+            // Two ids with two different names: this is what proves the id selects the row rather than
+            // the resolver returning a constant.
+            Assert.AreEqual("Maze", ProbRoomSessions.DisplayNameOrId(table, "labirint"));
+            Assert.AreEqual("Jumping puzzle", ProbRoomSessions.DisplayNameOrId(table, "jump"));
+
+            // A missing row is the id, NOT `*map_nosuch` — a banner is not a debug surface.
+            Assert.AreEqual("nosuch", ProbRoomSessions.DisplayNameOrId(table, "nosuch"));
+
+            // No table at all (an early boot, a harness with no Resources) is the id.
+            Assert.AreEqual("labirint", ProbRoomSessions.DisplayNameOrId(null, "labirint"));
+
+            // An empty id never reaches the table.
+            Assert.AreEqual(string.Empty, ProbRoomSessions.DisplayNameOrId(table, null));
+            Assert.AreEqual(string.Empty, ProbRoomSessions.DisplayNameOrId(table, string.Empty));
+        }
+
+        /// <summary>
+        /// <see cref="ProbRoomSessions.Register"/> stores the name it is handed, and falls back to the
+        /// definition's id when it is handed nothing.
+        ///
+        /// <para><b>Why the resolution is NOT in here.</b> <c>Register</c> used to resolve
+        /// <c>Res.txt("m", id)</c> itself, which read <c>Resources</c> — an ECall — and made every
+        /// fixture in this file fail with <c>SecurityException: ECall methods must be packaged into a
+        /// system module</c> outside the editor. That is the one thing this type must never do: it is the
+        /// half of the prob system that is deliberately constructible offline. The lookup lives on
+        /// <see cref="ProbRoomSessions.DisplayNameOrId"/> and is called by the land build, which is pinned
+        /// by <c>ProbRoomWiringLintTests.DisplayName_IsResolvedFromTheMapTableAtTheLandBuild</c>.</para>
+        /// </summary>
+        [Test]
+        public void Register_StoresTheSuppliedDisplayName_AndFallsBackToTheId()
+        {
+            ProbRoomSessions sessions = Registry(out _);
+
+            ProbRoomSession named = sessions.Register(
+                Room("labirint"), Def("labirint"), displayName: "Maze");
+            Assert.AreEqual("Maze", named.State.nazv);
+
+            // Nothing supplied: the id, so an unwired caller is identifiable rather than blank.
+            ProbRoomSession unnamed = sessions.Register(Room("no_such_prob_id"), Def("no_such_prob_id"));
+            Assert.AreEqual("no_such_prob_id", unnamed.State.nazv);
+
+            // A definition with no id at all (the exit room) gets an empty name, not a null.
+            ProbRoomSession exit = sessions.Register(Room("exit"), null);
+            Assert.AreEqual(string.Empty, exit.State.nazv);
+        }
+
         [Test]
         public void Registry_WithNoCampaign_StillCloses_TheCounterIsThePartThatNeedsOne()
         {
@@ -580,6 +989,11 @@ namespace PFE.Tests.Editor.Campaign
             Assert.AreEqual(2, view.Doors.Count);
             Assert.AreEqual("begin", view.Doors[0].Uid);
             Assert.AreEqual(1, view.Boxes.Count);
+            // The interaction half of the view: an authored `inter` is what makes a box a container, and
+            // the con loop skips every box that lacks it (Probation.as:165).
+            Assert.IsTrue(view.Boxes[0].IsInteractable,
+                "the box's `inter` attribute did not reach ProbBoxView.IsInteractable, so every box con " +
+                "would be satisfied by a prop nobody can open.");
         }
 
         // ── The lock-in — doorsOnOff applied to real records ────────────────

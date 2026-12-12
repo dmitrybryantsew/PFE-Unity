@@ -70,6 +70,12 @@ namespace PFE.Systems.Map.Generation
         /// <param name="generator">The room factory. Null is refused rather than defaulted.</param>
         /// <param name="template">The prob room's template, from <see cref="FindRoom"/>.</param>
         /// <param name="probId">AS3 <c>nprob</c> — stored on the room as its identity.</param>
+        /// <param name="isBoss">
+        /// AS3 <c>this.tip == 2</c> for this prob. <b>Pets are forbidden in every other challenge
+        /// room</b> — <c>Probation.as:100-103</c> is <c>if(this.tip != 2) this.loc.petOn = false</c>, so
+        /// 32 of the 66 live probs disable the companion outright. The exit room counts as a non-boss
+        /// too: it is built with no <c>&lt;prob&gt;</c> child, so its <c>tip</c> is 0.
+        /// </param>
         /// <returns>
         /// The room, or <c>null</c> when <paramref name="generator"/> or <paramref name="template"/> is
         /// null. AS3 returns <c>false</c> in the equivalent case (<c>Land.as:779-782</c>, already built;
@@ -87,7 +93,7 @@ namespace PFE.Systems.Map.Generation
         /// identity are what make the door's target real; the driver is a separate workstream.
         /// </remarks>
         public static RoomInstance Build(RoomGenerator generator, RoomTemplate template, string probId,
-            PFE.Core.Rng.IRngService rng = null)
+            PFE.Core.Rng.IRngService rng = null, bool isBoss = false)
         {
             if (generator == null) throw new ArgumentNullException(nameof(generator));
             if (template == null) return null;
@@ -96,6 +102,16 @@ namespace PFE.Systems.Map.Generation
             if (room == null) return null;
 
             room.probId = probId ?? string.Empty;
+
+            // AS3 `if(this.tip != 2) this.loc.petOn = false` (`Probation.as:100-103`) — the Probation's
+            // constructor, i.e. the same moment as `Land.buildProb`. Not an option on the room's XML:
+            // `rooms_prob` authors no `petoff` anywhere, so without this line the companion follows the
+            // player into 32 of the 66 challenge rooms. Set AFTER GenerateRoom, which copies the
+            // template's own `petoff` — the OR of the two is what the runtime flag means.
+            if (!isBoss && room.environment != null)
+            {
+                room.environment.petsOff = true;
+            }
 
             // AS3 guards on `loc.spawnPoints.length`; PlaceReturnDoor repeats the guard so a spawnless
             // prob room is built without a door rather than with one at an invented position.

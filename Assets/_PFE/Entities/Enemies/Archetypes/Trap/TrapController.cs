@@ -272,6 +272,40 @@ namespace PFE.Entities.Enemies.Archetypes
         }
 
         /// <summary>
+        /// AS3 <c>UnitTurret.command("shoot")</c> → <c>currentWeapon.attack()</c>
+        /// (<c>UnitTurret.as:470-473</c>) — the trigger a room script can pull.
+        ///
+        /// <para><b>The two shipped callers</b> are <c>buttons1</c>'s <c>knop1</c> and
+        /// <c>talisman</c>'s trigger area, both of which name their turret by the authored
+        /// <c>uid</c> (<c>buttons1_a2</c>, <c>talisman_a2</c>) so the action lands here through
+        /// <c>ScriptRunner</c>'s <c>@targ</c> lookup → <c>RoomUnitSpawner.UnitCommand</c> →
+        /// <c>UnitController.Command</c>.</para>
+        ///
+        /// <para><b>Gated on <see cref="TrapBrain.Kind"/> for the reason
+        /// <see cref="TrapController.Command"/> documents.</b> One controller serves the whole trap
+        /// family; a bear trap or a damager a script addresses <c>shoot</c> to must fall through to the
+        /// base and be reported, not fire.</para>
+        ///
+        /// <para><b>Host-authoritative.</b> The base <c>UnitController.Command</c> opens with
+        /// <c>HostWriteGuard.Check</c>; this override returns before reaching it, so the guard is
+        /// repeated here. A client that ran this would latch a trigger on a mirrored mount that the
+        /// host never fired — the shot would exist only on that peer.</para>
+        /// </summary>
+        public override bool Command(string verb, string value)
+        {
+            if (Brain != null
+                && Brain.Kind == TrapKind.Turret
+                && verb != null
+                && string.Equals(verb.Trim(), "shoot", StringComparison.OrdinalIgnoreCase))
+            {
+                PFE.Core.HostWriteGuard.Check(PFE.Core.SimAuthority.Authoritative);
+                return Brain.ShootTurret();
+            }
+
+            return base.Command(verb, value);
+        }
+
+        /// <summary>
         /// AS3 <c>UnitTurret</c>'s constructor order: the weapon is built inside the constructor,
         /// which is before <c>putLoc</c> and therefore before the placement's own attributes are read
         /// for anything else. The port's equivalent moment is <see cref="Initialize"/> (where

@@ -374,6 +374,32 @@ namespace PFE.Entities.Enemies.Archetypes
             return _module.TryActivate();
         }
 
+        /// <summary>
+        /// AS3 <c>UnitTurret.command("shoot")</c> → <c>currentWeapon.attack()</c>
+        /// (<c>UnitTurret.as:470-473</c>) — the public seam a room script's
+        /// <c>&lt;s act="shoot" targ="…"/&gt;</c> reaches, via <c>TurretController.Command</c>.
+        ///
+        /// <para><b>Two shipped rooms use it</b> and both are challenge rooms:
+        /// <c>buttons1</c>'s <c>knop1</c> (at 24,6) fires the <c>wturret</c> authored as
+        /// <c>buttons1_a2</c> at (43,4), and <c>talisman</c>'s area at (3,3) fires
+        /// <c>talisman_a2</c>. Neither needs the shot to clear the room, which is why its absence read
+        /// as "the turret ignores the button" rather than as a block.</para>
+        ///
+        /// <para><b>Gated on the kind, exactly like <see cref="ActivateDamager"/>.</b> One controller
+        /// serves the whole trap family, so <c>TrapKind</c> is the class test — a bear trap a script
+        /// mistakenly addresses <c>shoot</c> to answers <c>false</c> and takes the ordinary "no such
+        /// verb" path, which is what the oracle does by not having the method.</para>
+        /// </summary>
+        /// <returns><c>true</c> when the command was understood, whether or not a round leaves the
+        /// barrel (the weapon's own cooldown decides that, as in the oracle).</returns>
+        public bool ShootTurret()
+        {
+            if (_kind != TrapKind.Turret || _controller == null) return false;
+
+            SyncModule();
+            return _module.TryShoot();
+        }
+
         /// <summary>The live damager state — 0 dormant, 1 awake. Forwarded from the damager module;
         /// 0 for every other family.</summary>
         public int DamagerStatus => (_module as DamagerTrapModule)?.Status ?? 0;

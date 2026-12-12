@@ -78,6 +78,21 @@ namespace PFE.Core.Rng
         /// </summary>
         public const ulong PopulateSubStream = 4UL;
 
+        /// <summary>
+        /// Sub-stream index for a prob room's <b>wave scatter</b> — which <c>enspawn</c> marker the
+        /// i-th body of a wave lands on when the room authors fewer markers than the wave holds.
+        ///
+        /// <para><b>Why it is not the populate sub-stream.</b> The oracle draws this with
+        /// <c>Math.random()</c> (<c>Location.as:3010-3014</c>), which is the one draw in the wave path
+        /// that is not already a function of the room — and a non-deterministic draw in the sim is what
+        /// <c>RngSimLintTests</c> forbids. Sharing the populate stream would work (each
+        /// <c>Derive</c> restarts at the same point, since it hashes the parent's seed and never its
+        /// cursor) but would make the wave's first draw repeat the population's first draw. A sibling
+        /// sub-stream keeps the two sequences independent while remaining a pure function of
+        /// <c>(root seed, room key)</c>.</para>
+        /// </summary>
+        public const ulong WaveSubStream = 5UL;
+
         /// <summary>Prefix for a land's identity, so a land id cannot collide with a room id.</summary>
         public const string LandKeyPrefix = "land:";
 

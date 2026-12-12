@@ -367,6 +367,68 @@ namespace PFE.Tests.Editor.Entities.Enemies
 
         // ── Turret basics (the ladder itself has dedicated fixtures upstream) ───────
 
+        /// <summary>
+        /// AS3 <c>UnitTurret.command("shoot")</c> → <c>currentWeapon.attack()</c>
+        /// (<c>UnitTurret.as:470-473</c>): the scripted shot is understood by the turret and by nobody
+        /// else.
+        ///
+        /// <para><b>What is observable offline is the no-mount arm.</b> <see cref="FakeHost"/> has no
+        /// <c>EnemyWeaponMount</c> — building one needs a GameObject — so the <c>FireOnce</c> half is
+        /// pinned by <c>BottomlessAndShootWiringLintTests.TurretModulePulsesTheTriggerOnce</c>. The
+        /// fallback is the real behaviour for a turret whose weapon services never arrived, and AS3
+        /// still runs <c>attack()</c> there, so it must still land.</para>
+        /// </summary>
+        [Test]
+        public void Turret_ShootWithoutAMountStillLandsOneAttack()
+        {
+            var host = new FakeHost();
+            var module = new TurretTrapModule(host);
+
+            Assert.IsTrue(module.TryShoot(), "the turret understands `shoot`");
+            Assert.AreEqual(1, host.AttackActions,
+                "a turret with no mount still fires once — the direct hit is the fallback, not the " +
+                "mechanism (UnitTurret.as:472)");
+            Assert.AreEqual(0, host.FireCooldown,
+                "a scripted shot must not arm the AI's own cadence: `t_attack` paces the weapon, and " +
+                "the AI's cooldown is a different countdown");
+        }
+
+        [Test]
+        public void Turret_ShootIsIdempotentPerCall_NotAHeldTrigger()
+        {
+            // Two script presses are two pulses. A held trigger would leave the mount firing; the
+            // module has no latch to leak, which is what this pins.
+            var host = new FakeHost();
+            var module = new TurretTrapModule(host);
+
+            module.TryShoot();
+            module.TryShoot();
+
+            Assert.AreEqual(2, host.AttackActions, "each `shoot` is one attack, not one plus a latch");
+        }
+
+        [Test]
+        public void EveryOtherFamilyDeclinesShoot()
+        {
+            // `shoot` exists on UnitTurret only. A bear trap, a damager, a trigger, a magic wall, a
+            // transmitter or a destructible a script addresses `shoot` to must answer false, so the
+            // runner reports the bad verb instead of firing something.
+            var host = new FakeHost();
+
+            foreach (TrapKind kind in new[]
+                     {
+                         TrapKind.BearTrap, TrapKind.Trigger, TrapKind.Damager,
+                         TrapKind.MagicWall, TrapKind.Transmitter, TrapKind.Destructible,
+                     })
+            {
+                ITrapKindModule module = TrapKindModules.Create(kind, host);
+                Assert.IsFalse(module.TryShoot(),
+                    $"{kind} answered `shoot`; only UnitTurret.as:470 has that branch");
+            }
+
+            Assert.AreEqual(0, host.AttackActions, "and nothing fired");
+        }
+
         [Test]
         public void Turret_ReachIsItsSight()
         {

@@ -110,6 +110,13 @@ namespace PFE.Entities.Player
         private float _levitationStartY;
         private float _levitationVerticalSpeed;
 
+        // Wing flight — AS3 `isFly` (`UnitPlayer.as:2713`). Toggled by a double-jump press while
+        // `ableFly` is set, i.e. while `potion_fly` (or an `ableFly` armour) is active. Not levitation:
+        // levitation is the port's hold-jump hover with a mana cost, this is the oracle's toggle with
+        // no cost and no ceiling.
+        private bool _isFlying;
+        private float _flightTime;
+
         // Teleport state (AS3: charge-based, hold Q to charge, release to execute at cursor)
         private bool _teleportHeld;
         private float _teleportChargeTimer;
@@ -139,6 +146,57 @@ namespace PFE.Entities.Player
         public bool IsDashing => _dashTimer > 0f;
         public bool IsCrouching => _isCrouching;
         public bool IsLevitating => _isLevitating;
+
+        /// <summary>
+        /// AS3 <c>isFly</c> — wing flight is <b>on</b>. Distinct from
+        /// <see cref="IsLevitating"/>: levitation is the port's hold-jump hover, this is the oracle's
+        /// <c>potion_fly</c> toggle. Read by the character visual, which is what decides whether the
+        /// <c>lwing</c>/<c>rwing</c> parts are drawn.
+        /// </summary>
+        public bool IsFlying => _isFlying;
+
+        /// <summary>
+        /// Force the flight state — the <c>alicornOff()</c> half of the armour
+        /// (<c>UnitPlayer.as:3994</c>: <c>isFly = false</c>). Flight is otherwise toggled by the
+        /// double-jump press, so a script that takes the armour away must also land the player;
+        /// leaving the toggle set would keep them airborne with no <c>ableFly</c> to justify it, and
+        /// <see cref="UpdateFlight"/> would only clear it on the next tick — a frame of free flight
+        /// after the armour is gone.
+        /// </summary>
+        public void SetFlying(bool flying)
+        {
+            if (flying == _isFlying) return;
+
+            if (flying) ToggleFlight();
+            else EndFlight();
+        }
+
+        /// <summary>
+        /// AS3 <c>ctr.keyRun</c> as a level — the run key itself, <b>not</b> the resolved
+        /// <c>IsRunning</c> state.
+        ///
+        /// <para><b>Why the raw key and not the snapshot flag.</b> <c>ResolveRunningState</c> answers
+        /// "is the player in the run gait", and it says no whenever the player is airborne
+        /// (<c>!state.IsGrounded</c>). The two AS3 branches that read <c>keyRun</c> on the flight path
+        /// — the Alicorn Armor's Shift boost (<c>UnitPlayer.as:2503</c>) and its mana drain
+        /// (<c>:1333</c>) — are both only reachable <i>while flying</i>, i.e. exactly when the
+        /// resolved flag is false. Reading the snapshot would therefore make both branches
+        /// unreachable.</para>
+        ///
+        /// <para><c>runForever</c> is folded in for the same reason it is folded into
+        /// <see cref="ResolveRunningState"/>: AS3's <c>runForever</c> panics the player into the run
+        /// state without the key, so treating it as "not running" would exempt a panicking alicorn
+        /// from the drain and hand it the boost for free.</para>
+        /// </summary>
+        public bool IsRunHeld => _runHeld || RunForced;
+
+        /// <summary>
+        /// The movement axis this controller was last driven with, in Unity convention (up is
+        /// <b>+y</b>). Exposed so the Alicorn Armor's mana drain can ask the oracle's
+        /// <c>keyLeft || keyRight || keyBeUp</c> (<c>UnitPlayer.as:1333</c>) — see
+        /// <see cref="PFE.Systems.Physics.FlightMath.HasFlightDirection"/>.
+        /// </summary>
+        public Vector2 MoveInput => _moveInput;
 
         /// <summary>Teleport key level as last written by <see cref="SetTeleportHeld"/> (or by a
         /// network body's Drive). Read by <c>PlayerController</c> when it stamps the teleport flag
@@ -319,7 +377,12 @@ namespace PFE.Entities.Player
             _justLanded = !_wasGroundedLastFrame && state.IsGrounded;
 
             UpdateTimers(state, dt);
-            bool wantsToUseLadder = !state.IsInWater && !_isLevitating && Mathf.Abs(_moveInput.y) > 0.5f;
+            // AS3 `UnitPlayer.as:2839/2864/2931` — every ladder probe is guarded by `!this.noStairs`,
+            // and `noStairs` is exactly the third overload tier (`Pers.as:2125`). A player carrying
+            // too much cannot climb at all, which is the trap the weight system is built around.
+            bool noStairs = _characterStats != null && _characterStats.noStairs;
+            bool wantsToUseLadder = !state.IsInWater && !_isLevitating && !noStairs
+                                    && Mathf.Abs(_moveInput.y) > 0.5f;
             _motor.SetLadderInput(_moveInput.y, wantsToUseLadder);
 
             // AS3 `isUp = this.ctr.keyBeUp` (`UnitPlayer.as:2944`). The same axis the ladder call above
@@ -333,8 +396,20 @@ namespace PFE.Entities.Player
             // Levitation update (before gravity/speed resolve so state is current)
             UpdateLevitation(state, dt);
 
+            // Wing flight: cancel conditions only. The state itself is toggled from the air-jump arm
+            // of TryConsumeJump, which is where the oracle toggles it (`:2713`).
+            UpdateFlight(state);
+
             float targetSpeed = ResolveTargetHorizontalSpeed(state);
             _motor.SetDesiredHorizontalSpeed(targetSpeed);
+
+            // AS3 `_loc4_ = accel * pers.accelMult` (UnitPlayer.as:2456) — the overload tiers slow
+            // the RAMP as well as the ceiling, which is why a 3.5 px/frame cap still feels heavy.
+            // Flight halves it (`_loc4_ = 0.5 * accel`, `:2514`): the potion raises the ceiling by
+            // 1.3 but makes the approach slower, which is what reads as drifting rather than running.
+            float accelMult = _characterStats != null ? _characterStats.accelMult : 1f;
+            _motor.SetAccelerationMultiplier(
+                _isFlying ? accelMult * FlightMath.AccelMultiplier : accelMult);
             _motor.SetCrouching(_isCrouching);
 
             // AS3 `UnitPlayer.as:2640` — `throu = (ctr.keyJump || !stay) && ctr.keySit || …`, which
@@ -365,6 +440,10 @@ namespace PFE.Entities.Player
             else if (!_simRegistered && state.IsFullySubmerged && CanSwim)
             {
                 ApplySwimImpulse();
+            }
+            else if (!_simRegistered && _isFlying)
+            {
+                ApplyFlightImpulse();
             }
 
             _justDoubleJumped = false;
@@ -536,12 +615,50 @@ namespace PFE.Entities.Player
         //  Levitation
         // ──────────────────────────────────────
 
+        /// <summary>
+        /// AS3 <c>loc.levitOn</c> (<c>Location.as:203</c>, parsed from
+        /// <c>&lt;options levitoff="1"&gt;</c> at <c>:470-505</c>) — the <b>room's</b> permission for
+        /// everything vertical.
+        ///
+        /// <para><b>This gates more than the hover.</b> In the oracle every air ability carries
+        /// <c>loc.levitOn</c> in its own condition, not in a shared outer test:
+        /// <c>:2655</c> arms the air jump only when <c>pers.isDJ &amp;&amp; jumpNumb &lt;= 1 &amp;&amp; loc.levitOn</c>
+        /// (so without the flag <c>dJump</c> is never set, <c>:2672</c> zeroes <c>jumpp</c>, and the
+        /// <c>jumpp &gt; 0</c> arm never runs — no jump <i>and</i> no flight); <c>:2713</c> and
+        /// <c>:2760</c> toggle flight only with the flag; <c>:2770</c> hovers only with it; and
+        /// <c>:667</c> (<c>if(!loc.levitOn &amp;&amp; isFly)</c>) forces an in-flight player down. A
+        /// room that authors <c>levitoff</c> therefore takes the whole toolkit away, which is the
+        /// point of the rooms that author it (<c>jump</c>, <c>lift</c>, <c>platform</c>,
+        /// <c>tower1</c>, <c>tower2</c>, <c>sliv</c>, <c>zaput</c>, <c>sphera</c>, <c>labirint</c>).</para>
+        ///
+        /// <para><b>Not the dash.</b> <c>sp_kdash</c> has its own gate through
+        /// <see cref="PFE.Systems.Magic.ISpellCaster.LevitationAllowed"/> (<c>Spell.cs:429</c>), because in the oracle
+        /// the dash is a spell that consults <c>loc.levitOn</c> where it is cast. Folding the two
+        /// together would move when a spell is refused.</para>
+        ///
+        /// <para>Read fresh from <see cref="TilePhysicsController.CurrentRoom"/> and never cached: the
+        /// flag is per-room and the player crosses rooms without a respawn. It is a pure function of
+        /// replicated room state, so host and client agree without a new replicated field — the same
+        /// shape <c>portoff</c> uses at <c>:1424</c>.</para>
+        /// </summary>
+        private bool LevitationAllowed
+        {
+            get
+            {
+                PFE.Systems.Map.RoomInstance room = _motor != null ? _motor.CurrentRoom : null;
+                return room == null || room.environment == null || !room.environment.levitationOff;
+            }
+        }
+
         private void UpdateLevitation(MovementMotorState state, float dt)
         {
             if (_isLevitating)
             {
-                // Cancel conditions: released jump, grounded, in water, on ladder, dashing
-                if (!_jumpHeld || state.IsGrounded || state.IsInWater || state.IsOnLadder || IsDashing)
+                // Cancel conditions: released jump, grounded, in water, on ladder, dashing — and a
+                // room that forbids levitation, which is the oracle's `:667` forcing `isFly` down on
+                // entry. A player can cross into a `levitoff` room already hovering.
+                if (!_jumpHeld || state.IsGrounded || state.IsInWater || state.IsOnLadder || IsDashing
+                    || !LevitationAllowed)
                 {
                     EndLevitation();
                     return;
@@ -559,6 +676,7 @@ namespace PFE.Entities.Player
                 // Activation: hold jump while airborne + not grounded + not on ladder + not in water + not dashing
                 // Only activate while falling (not during jump rise, to let normal jump complete first)
                 if (_abilities != null && _abilities.CanLevitate
+                    && LevitationAllowed
                     && _jumpHeld
                     && !state.IsGrounded
                     && !state.IsOnLadder
@@ -585,6 +703,129 @@ namespace PFE.Entities.Player
         {
             _isLevitating = false;
             _levitationVerticalSpeed = 0f;
+        }
+
+        // ──────────────────────────────────────
+        //  Wing flight (AS3 `isFly`)
+        // ──────────────────────────────────────
+
+        /// <summary>
+        /// AS3 <c>isFly = !isFly; this.t_fly = 0; this.ctr.keyJump = false;</c>
+        /// (<c>UnitPlayer.as:2713-2722</c>) — reached from the air-jump arm of
+        /// <see cref="TryConsumeJump"/>.
+        ///
+        /// <para><b>Nothing is cleared on the way in or out.</b> The oracle keeps whatever <c>dy</c>
+        /// the player already had; the <c>isFly</c> arm of <c>forces()</c> then damps it by 0.9 (or
+        /// 0.96 with run held) every frame instead of accelerating it. Zeroing the velocity here
+        /// would make the toggle read as a hard brake, which is not what it feels like.</para>
+        ///
+        /// <para><b><c>if(loc.sky) isFly = true;</c> is not reproduced</b> (<c>:2716-2719</c>): the
+        /// port has no sky layer, so there is no location that forces flight on.</para>
+        ///
+        /// <para><b>The oracle's second toggle arm is not reproduced, and it is unreachable in
+        /// practice.</b> <c>:2760-2769</c> is <c>else if(ableFly &amp;&amp; loc.levitOn &amp;&amp; rat == 0)</c>,
+        /// reached when the jump key is held with <c>jumpp</c> already spent to 0 — i.e. the
+        /// no-double-jump fallback. <c>jumpp</c> only ever reaches 0 that way when <c>isDJ</c> is 0,
+        /// and <c>isDJ</c> is granted by the <c>levitation</c> perk (<c>AllData.as:5327-5330</c>),
+        /// which is the level-1 starting perk. So the arm exists for a character who has drunk
+        /// <c>potion_rat</c> (<c>&lt;sk id='isDJ' v1='0'/&gt;</c>, <c>:6199</c>) <i>and</i>
+        /// <c>potion_fly</c> at once — a combination whose only effect would be to let a rat-shaped
+        /// player fly, which is the opposite of what the rat potion is for.</para>
+        /// </summary>
+        private void ToggleFlight()
+        {
+            _isFlying = !_isFlying;
+            _flightTime = 0f;
+        }
+
+        private void EndFlight()
+        {
+            _isFlying = false;
+            _flightTime = 0f;
+        }
+
+        /// <summary>
+        /// The three ways flight ends without the player toggling it.
+        ///
+        /// <para><b>Water</b> — <c>isFly = false</c> is the first line of the oracle's submerged
+        /// branch (<c>UnitPlayer.as:1364</c>), so a flyer who enters deep water is grounded for the
+        /// duration.</para>
+        ///
+        /// <para><b>The room forbids levitation</b> — <c>:667</c>, <c>if(!loc.levitOn &amp;&amp; isFly)</c>.
+        /// The oracle runs it on room entry; the port tests it every frame, which is strictly
+        /// stronger and covers the same case (a player who flies across a room boundary). Without it
+        /// a <c>potion_fly</c> holder could hover over the whole of <c>tower2</c>.</para>
+        ///
+        /// <para><b><c>ableFly</c> going away</b> — the potion's 120 seconds run out through
+        /// <c>Pers.defaultParams</c> putting <c>ableFly</c> back to 0. The oracle has no such check
+        /// because <c>isFly</c> there is only ever set while the stat is up; the port needs it
+        /// explicitly, because nothing else would ever un-set a toggle whose granting effect has
+        /// expired — the player would fly for the rest of the run.</para>
+        /// </summary>
+        private void UpdateFlight(MovementMotorState state)
+        {
+            if (!_isFlying)
+            {
+                return;
+            }
+
+            if (state.IsFullySubmerged)
+            {
+                EndFlight();
+                return;
+            }
+
+            if (!LevitationAllowed)
+            {
+                EndFlight();
+                return;
+            }
+
+            if (_characterStats == null || _characterStats.ableFly <= 0)
+            {
+                EndFlight();
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>:2825-2835</c> — while <c>isFly</c>, <c>keyBeUp</c> does <c>dy -= levidy</c> and
+        /// <c>keySit</c> does <c>dy += levidy</c>, plus the hover bob at <c>:746-755</c>
+        /// (<c>t_fly += 0.1; dy += sin(t_fly) / 5</c>).
+        ///
+        /// <para><b>An impulse per frame, like the swim.</b> Nothing here assigns a velocity, so the
+        /// bob and the climb both integrate through the motor's own step — the same reason
+        /// <see cref="ApplySwimImpulse"/> had to stop assigning one.</para>
+        ///
+        /// <para><b>The bob is unconditional.</b> The oracle's <c>electroDam</c> variant
+        /// (<c>:747-751</c>, a stronger sideways wobble in an electrified room) is not reproduced:
+        /// the port has no per-room <c>electroDam</c> on the player, and inventing one would be a
+        /// second truth for a value that is not authored anywhere.</para>
+        /// </summary>
+        private void ApplyFlightImpulse()
+        {
+            float walkSpeed = _definition != null ? _definition.WalkSpeed : 4f;
+            float levidy = FlightMath.VerticalImpulsePixelsPerFrame(walkSpeed);
+
+            // AS3 `UnitPlayer.as:361-366` — the constructor doubles `levidy` while
+            // `World.w.alicorn`, so the armour climbs twice as fast as the fly potion. Without this
+            // the armour would fly, but "accelerate flight with [Shift]" would be a speed change with
+            // no climb to go with it.
+            if (_characterStats != null && _characterStats.IsAlicornForm)
+            {
+                levidy *= FlightMath.AlicornClimbMultiplier;
+            }
+
+            if (CrouchStateMath.UpHeld(_moveInput.y) || _jumpHeld)
+            {
+                _motor.AddVerticalImpulse(levidy);
+            }
+            else if (CrouchStateMath.SitHeld(_moveInput.y))
+            {
+                _motor.AddVerticalImpulse(-levidy);
+            }
+
+            _flightTime = FlightMath.AdvanceFlightTime(_flightTime);
+            _motor.AddVerticalImpulse(FlightMath.Bob(_flightTime));
         }
 
         private bool HasManaForLevitation()
@@ -706,6 +947,16 @@ namespace PFE.Entities.Player
                 return;
             }
 
+            // Flight owns the vertical input while it is on: AS3's `isFly` arm of `control()`
+            // (`:2825-2835`) is an `if(isFly)` that sits beside the swim arm, never inside it, and a
+            // flyer is never submerged (water cancels flight, `:1364`). Returning here keeps the two
+            // impulse sources mutually exclusive, which matters because both add to `dy`.
+            if (_isFlying)
+            {
+                ApplyFlightImpulse();
+                return;
+            }
+
             // `isPlav`, not `inWater`: AS3 only accepts the swim keys while the 75% sample is wet.
             // Read from the motor, i.e. the state the last step left behind — the same value
             // FixedUpdate's `state.IsFullySubmerged` sees.
@@ -751,15 +1002,21 @@ namespace PFE.Entities.Player
         {
             float walkSpeed = _definition != null ? _definition.WalkSpeed : 4f;
 
+            // `pers.speedPlavMult` multiplies BOTH the up and the down impulse in the oracle
+            // (`:2702`, `:2806`, `:2873`), which is why it is read once here rather than per arm.
+            // `potion_swim` doubles it, so the potion makes a stroke climb twice as fast as well as
+            // swim twice as fast horizontally — one stat, three products.
+            float mult = _characterStats != null ? _characterStats.speedPlavMult : 1f;
+
             if (CrouchStateMath.UpHeld(_moveInput.y) || _jumpHeld)
             {
-                _motor.AddVerticalImpulse(SwimMath.UpImpulsePixelsPerFrame(walkSpeed));
+                _motor.AddVerticalImpulse(SwimMath.UpImpulsePixelsPerFrame(walkSpeed) * mult);
                 return;
             }
 
             if (CrouchStateMath.SitHeld(_moveInput.y))
             {
-                _motor.AddVerticalImpulse(-SwimMath.DownImpulsePixelsPerFrame(walkSpeed));
+                _motor.AddVerticalImpulse(-SwimMath.DownImpulsePixelsPerFrame(walkSpeed) * mult);
             }
         }
 
@@ -774,15 +1031,36 @@ namespace PFE.Entities.Player
                 return 0f;
             }
 
-            float walkSpeed = _definition != null ? _definition.WalkSpeed : 4f;
-            float speed = walkSpeed;
-
             if (state.IsOnLadder)
             {
                 return 0f;
             }
 
-            if (_isLevitating)
+            ResolveWalkAndRun(out float walkSpeed, out float runSpeed);
+            float speed = walkSpeed;
+
+            if (_isFlying)
+            {
+                // AS3 `:2500-2502` — `if(isFly) maxSpeed *= 1.3`. Read before the crouch/water arms
+                // because the oracle's `isFly` block sits after every one of them and OVERWRITES the
+                // ceiling; a flying player who crouches still flies at 1.3×.
+                speed = walkSpeed * FlightMath.SpeedMultiplier;
+
+                // `:2503-2511` — the Alicorn Armor's Shift boost replaces that ceiling with
+                // `runSpeed * pers.alicornFlyMult`, and needs more than 20 mana. `_runHeld` is the
+                // port's run key (AS3 `ctr.keyRun`); the mana floor is read from the budget the
+                // drain charges.
+                if (_characterStats != null && _characterStats.IsAlicornForm
+                    && FlightMath.AlicornBoostActive(
+                        alicorn: true,
+                        runHeld: _runHeld || RunForced,
+                        mana: _unitStats != null ? _unitStats.Mana.Value : 0f))
+                {
+                    ResolveWalkAndRun(out _, out float flyRunSpeed);
+                    speed = FlightMath.AlicornFlySpeed(flyRunSpeed, _characterStats.alicornFlyMult);
+                }
+            }
+            else if (_isLevitating)
             {
                 speed *= DefaultLevitationHorizontalSpeedMultiplier;
             }
@@ -792,20 +1070,73 @@ namespace PFE.Entities.Player
             }
             else if (state.IsInWater)
             {
-                speed *= Mathf.Clamp(swimSpeedMultiplier, 0.1f, 1f);
+                // AS3 `:2484-2487` — `maxSpeed = plavSpeed * pers.speedPlavMult`. `swimSpeedMultiplier`
+                // is this port's stand-in for the ratio `plavSpeed / walkSpeed` (the oracle's own
+                // `plavSpeed` is a setSpeeds product the port does not model separately), so the
+                // stat multiplies the result. `potion_swim`'s ×2 therefore doubles the swim speed and
+                // leaves every other movement mode alone.
+                float plavMult = _characterStats != null ? _characterStats.speedPlavMult : 1f;
+                speed *= Mathf.Clamp(swimSpeedMultiplier, 0.1f, 1f) * plavMult;
             }
             else if (_runHeld || RunForced)
             {
-                speed = _definition != null ? _definition.RunSpeed : walkSpeed * DefaultRunMultiplier;
+                speed = runSpeed;
             }
 
             // Apply ability multiplier
             if (_abilities != null)
             {
-                speed *= _abilities.MoveSpeedMultiplier;
+                // MoveSpeedMultiplier already folds `allSpeedMult` in (that is ILocomotionAbilities'
+                // published contract, pinned by StatBlockBridgeTests), and the setSpeeds chain above
+                // has just applied allSpeedMult to the walk speed and clamped the result. What is
+                // left for this line to apply is the inspector's TEST KNOB alone, so the shared
+                // factor is divided back out rather than applied twice.
+                float allSpeedMult = _characterStats != null ? _characterStats.allSpeedMult : 1f;
+                speed *= allSpeedMult > 0f ? _abilities.MoveSpeedMultiplier / allSpeedMult : 1f;
             }
 
             return _moveInput.x * speed;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.setSpeeds()</c> (<c>UnitPlayer.as:523-536</c>) — the two speeds the
+        /// movement block then picks between, with the carry-weight ceiling applied.
+        ///
+        /// <code>
+        /// walkSpeed = osnSpeed * pers.allSpeedMult;
+        /// if(walkSpeed &gt; pers.maxSpeed) walkSpeed = pers.maxSpeed;
+        /// runSpeed  = walkSpeed * pers.runSpeedMult;
+        /// if(runSpeed  &gt; pers.maxSpeed) runSpeed  = pers.maxSpeed;
+        /// </code>
+        ///
+        /// <para><b>The clamp is on BOTH, and the run is derived from the clamped walk.</b> That
+        /// ordering is what makes the overload tiers absolute: at two steps <c>maxSpeed</c> is 3.5, so
+        /// a 4 px/frame walk becomes 3.5 and a 2× run is also 3.5 — the player cannot outrun the
+        /// penalty by holding the run key. Clamping only the walk would leave the run at 8.</para>
+        ///
+        /// <para><b><c>runSpeedMult</c> replaces the row's <c>@run</c>.</b> The oracle overwrites
+        /// <c>runSpeed</c> here on every recompute, so a family row's <c>run</c> attribute never
+        /// reaches the player's run speed; the port used to read <c>UnitDefinition.RunSpeed</c>
+        /// instead, which made the <c>potion_speed</c> perk's multiplier inert.</para>
+        ///
+        /// <para><b>No <c>CharacterStats</c> keeps the old shape.</b> A test rig or an NPC-shaped
+        /// motor has no Pers to read, so the row's own two speeds are used unchanged — the same
+        /// answer the port gave before this chain existed.</para>
+        /// </summary>
+        private void ResolveWalkAndRun(out float walkSpeed, out float runSpeed)
+        {
+            float baseWalk = _definition != null ? _definition.WalkSpeed : 4f;
+
+            if (_characterStats == null)
+            {
+                walkSpeed = baseWalk;
+                runSpeed = _definition != null ? _definition.RunSpeed : baseWalk * DefaultRunMultiplier;
+                return;
+            }
+
+            float maxSpeed = _characterStats.maxSpeed;
+            walkSpeed = Mathf.Min(baseWalk * _characterStats.allSpeedMult, maxSpeed);
+            runSpeed = Mathf.Min(walkSpeed * _characterStats.runSpeedMult, maxSpeed);
         }
 
         /// <summary>
@@ -837,9 +1168,23 @@ namespace PFE.Entities.Player
                 return 0f;
             }
 
+            // AS3's `isFly` arm of `forces()` (`UnitPlayer.as:734-756`) never reaches the gravity
+            // line: flying is damped, not accelerated, so the vertical integrates free. This is the
+            // whole of "the potion lets you fly" as far as gravity is concerned.
+            if (_isFlying)
+            {
+                return 0f;
+            }
+
             if (state.IsInWater)
             {
-                return swimGravityScale;
+                // AS3 `Unit.as:1929` — `dy += World.ddy * this.ddyPlav`, i.e. the swim gravity is the
+                // world's gravity scaled by the unit's own `ddyPlav`. `swimGravityScale` is this
+                // motor's static stand-in for that product, so the stat multiplies it: the default 1
+                // leaves today's behaviour untouched, and `potion_swim`'s ×0 removes gravity outright
+                // (a swimmer who rises and stays risen rather than bobbing back down).
+                float ddyPlav = _characterStats != null ? _characterStats.ddyPlav : 1f;
+                return swimGravityScale * ddyPlav;
             }
 
             if (IsDashing)
@@ -895,36 +1240,73 @@ namespace PFE.Entities.Player
                 return;
             }
 
+            // AS3 `dy = -jumpdy * pers.jumpMult` (UnitPlayer.as:2755). Both halves matter:
+            //
+            //  * `jumpdy` is the UNIT's field, and for the player `Pers.defaultParams()` writes 12
+            //    over whatever the family row said (Pers.as:849). The port read the row instead
+            //    (`UnitDefinition.JumpForce`, 15 for the pony), which both disagreed with the
+            //    oracle's own default and left the `jump` perk's `+2` per rank with nothing to add
+            //    to. The CharacterStats value is the one the perk raises.
+            //  * `jumpMult` is the carry-weight term: 1 normally, 0.5 at two overload steps and 0 at
+            //    three (Pers.as:2126-2132), so an overloaded player cannot jump at all.
+            float baseJumpForce = _characterStats != null
+                ? _characterStats.jumpdy
+                : (_definition != null ? _definition.JumpForce : 15f);
+            float jumpMult = _characterStats != null ? _characterStats.jumpMult : 1f;
+            float jumpForceMultiplier = _abilities != null ? _abilities.JumpForceMultiplier : 1f;
+
             if (state.IsOnLadder)
             {
-                float ladderJumpForce = _definition != null ? _definition.JumpForce : 15f;
-                _motor.Jump(ladderJumpForce);
+                _motor.Jump(baseJumpForce * jumpMult);
                 _jumpBufferTimer = 0f;
                 _coyoteTimer = 0f;
                 return;
             }
 
-            float baseJumpForce = _definition != null ? _definition.JumpForce : 15f;
-            float jumpForceMultiplier = _abilities != null ? _abilities.JumpForceMultiplier : 1f;
-
             // Ground jump (includes coyote time)
             bool canUseGroundJump = state.IsGrounded || _coyoteTimer > 0f;
             if (canUseGroundJump)
             {
-                _motor.Jump(baseJumpForce * jumpForceMultiplier);
+                _motor.Jump(baseJumpForce * jumpForceMultiplier * jumpMult);
                 _jumpBufferTimer = 0f;
                 _coyoteTimer = 0f;
                 return;
             }
 
             // Air jump (double jump)
-            if (_abilities != null && _abilities.CanDoubleJump)
+            //
+            // AS3 `:2655` — `else if(!stay && !this.ctr.keyJump && this.pers.isDJ
+            // && this.jumpNumb <= 1 && loc.levitOn) { this.jumpp = this.maxdjumpp; this.dJump = true; }`.
+            // The room's permission is in the SAME condition as the perk, so without it `dJump` is
+            // never set: `:2672` then zeroes `jumpp` and the `jumpp > 0` arm below never runs. That
+            // is why this one gate also disables the flight toggle inside the block — in the oracle
+            // the toggle sits under `if(dJump)`, and `dJump` cannot be true here.
+            if (_abilities != null && _abilities.CanDoubleJump && LevitationAllowed)
             {
                 int maxAirJumps = _abilities.MaxJumpCount - 1; // MaxJumpCount includes ground jump
                 if (_airJumpCount < maxAirJumps)
                 {
-                    float airJumpRatio = (_abilities != null) ? _abilities.AirJumpForceRatio : 0.8f;
-                    float airJumpForce = baseJumpForce * jumpForceMultiplier * airJumpRatio;
+                    // AS3 `:2713` — `if(this.dJump && this.pers.ableFly && loc.levitOn)
+                    // { isFly = !isFly; t_fly = 0; ctr.keyJump = false; }`. The fly potion does not
+                    // ADD a third jump: it turns the double-jump press into a flight toggle. The
+                    // oracle's `dJump` term is exactly this branch (the air jump is armed), so the
+                    // only extra condition is `ableFly` — and water, which cancels flight (`:1364`).
+                    if (FlightMath.TogglesFlight(_characterStats != null ? _characterStats.ableFly : 0,
+                                                 state.IsFullySubmerged))
+                    {
+                        ToggleFlight();
+                        _jumpBufferTimer = 0f;
+                        return;
+                    }
+
+                    // AS3 `dy = -this.djumpdy * this.pers.jumpMult` (UnitPlayer.as:2725) — the double
+                    // jump has its OWN impulse (6, Pers.as:850), not a ratio of the first one. The
+                    // ratio stays as the fallback for a rig with no CharacterStats, which is what the
+                    // port used unconditionally before this.
+                    float airJumpRatio = _abilities.AirJumpForceRatio;
+                    float airJumpForce = _characterStats != null
+                        ? _characterStats.djumpdy * jumpForceMultiplier * jumpMult
+                        : baseJumpForce * jumpForceMultiplier * airJumpRatio;
                     _motor.Jump(airJumpForce);
                     _airJumpCount++;
                     _jumpBufferTimer = 0f;
@@ -957,6 +1339,14 @@ namespace PFE.Entities.Player
                 return;
             }
 
+            // AS3 `… && this.pers.speedShtr <= 0 …` in both dash arms — ANY carry-weight penalty
+            // takes the dash away, not just the overload tier. The dash is the one movement verb the
+            // weight system removes before it removes walking.
+            if (_characterStats != null && _characterStats.speedShtr > 0)
+            {
+                return;
+            }
+
             float directionX = Mathf.Abs(_moveInput.x) > 0.1f ? Mathf.Sign(_moveInput.x) : state.FacingDirection;
             Vector2 dashDirection = new Vector2(directionX, 0f);
             if (dashDirection.sqrMagnitude <= 0f)
@@ -964,10 +1354,12 @@ namespace PFE.Entities.Player
                 dashDirection = Vector2.right;
             }
 
-            float baseSpeed = _definition != null
-                ? _definition.RunSpeed
-                : 4f * DefaultRunMultiplier;
-            float dashSpeed = baseSpeed * dashSpeedMultiplier;
+            // The oracle dashes at `this.dash`, a unit field, so the run-speed chain does not feed it
+            // — but the CEILING still applies, because `setSpeeds` already clamped `runSpeed` and the
+            // dash is derived from the same movement numbers. Using the resolved run speed keeps the
+            // dash from outrunning an overload the player is standing in.
+            ResolveWalkAndRun(out _, out float runSpeed);
+            float dashSpeed = runSpeed * dashSpeedMultiplier;
             _motor.Dash(dashDirection, dashSpeed, dashDurationSeconds);
             _dashTimer = dashDurationSeconds;
             _dashCooldownTimer = dashCooldownSeconds;
@@ -1075,6 +1467,27 @@ namespace PFE.Entities.Player
                 }
                 return;
             }
+
+            // AS3 `loc.portOn` — the ROOM's teleport restriction (`<options portoff="1">`,
+            // Location.as:487-490), read in the cast's own condition:
+            //   `if(t_port >= pers.portTime && pers.portPoss && pers.spellsPoss && loc.portOn) actPort()`
+            //   (UnitPlayer.as:2168), and again at the top of `actPort` itself (:1629).
+            //
+            // Deliberately NOT at the top of this method with the ability gate. AS3 lets the charge
+            // run — `t_port++` has no portOn test (:2162-2166) and the destination square is drawn from
+            // frame 15 — and only the release is refused. Gating the charge would change when the
+            // marker appears, which is a visible difference in a room whose whole point is that the
+            // spell does not work there.
+            PFE.Systems.Map.RoomInstance teleportRoom = _motor != null ? _motor.CurrentRoom : null;
+            if (teleportRoom != null && teleportRoom.environment != null &&
+                teleportRoom.environment.teleportOff)
+            {
+                TelekinesisTrace.Log(
+                    $"teleport REFUSED: room '{teleportRoom.id}' authors portoff, so teleportation is " +
+                    "disabled here (UnitPlayer.as:2168)");
+                return;
+            }
+
             if (_teleportCooldownTimer > 0f)
             {
                 TelekinesisTrace.Log($"teleport REFUSED: cooldown {_teleportCooldownTimer:F2}s remaining");

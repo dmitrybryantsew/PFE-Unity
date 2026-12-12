@@ -70,5 +70,23 @@ namespace PFE.Systems.Map.Actions
         /// </summary>
         /// <returns><c>false</c> when nothing was saved, i.e. the player is not in a prob room.</returns>
         bool TryReturnFromProb();
+
+        /// <summary>
+        /// Print <paramref name="room"/>'s own help page — AS3 <c>Probation.showHelp()</c>
+        /// (<c>loc/Probation.as:266-270</c>), reached from a <c>termh</c> terminal's
+        /// <c>allact='prob_help'</c> (<c>Interact.as:1600-1605</c>).
+        ///
+        /// <para><b>Why the host and not the terminal branch.</b> The page is assembled from the
+        /// <i>room's</i> own localisation row and its own restriction flags, and only the prob registry
+        /// knows which of its rooms the terminal is standing in — a <c>termh</c> is an ordinary object
+        /// with an <c>allact</c>, and nothing on it records a prob id. The host also owns the
+        /// presentation seam, which the dispatcher deliberately does not.</para>
+        /// </summary>
+        /// <returns>
+        /// <c>false</c> when this room is not a challenge room, or the scene has no information panel —
+        /// AS3's own guard is <c>if(this.loc.prob)</c>, so a <c>termh</c> in an ordinary room must print
+        /// nothing rather than an empty page.
+        /// </returns>
+        bool ShowHelp(RoomInstance room);
     }
 }

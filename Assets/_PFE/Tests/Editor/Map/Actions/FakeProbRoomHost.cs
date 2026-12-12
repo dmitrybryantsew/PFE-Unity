@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using PFE.Systems.Map;
 using PFE.Systems.Map.Actions;
 
 namespace PFE.Tests.Editor.Map.Actions
@@ -51,6 +52,23 @@ namespace PFE.Tests.Editor.Map.Actions
         {
             ReturnCalls++;
             return ReturnResult;
+        }
+
+        /// <summary>Every room whose help page the dispatcher asked for, in order.</summary>
+        public readonly List<RoomInstance> HelpRequestedRooms = new List<RoomInstance>();
+
+        /// <summary>What a help request reports. <c>false</c> is the oracle's "not a challenge room".</summary>
+        public bool ShowHelpResult;
+
+        /// <summary>
+        /// Records the room rather than only counting, for the same reason the entry double records the
+        /// door position: the dispatcher's job is to hand over <i>this terminal's</i> room, and a
+        /// counter cannot tell that apart from a constant.
+        /// </summary>
+        public bool ShowHelp(RoomInstance room)
+        {
+            HelpRequestedRooms.Add(room);
+            return ShowHelpResult;
         }
     }
 }

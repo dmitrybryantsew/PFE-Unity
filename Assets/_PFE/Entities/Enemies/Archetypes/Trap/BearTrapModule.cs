@@ -93,7 +93,9 @@ namespace PFE.Entities.Enemies.Archetypes
                 UnitController other = live[i];
                 if (other == null || ReferenceEquals(other, self)) continue;
 
-                int activateTrap = other.Definition != null ? other.Definition.activateTrap : 2;
+                // Live stat, not a definition field (`Pers.as:893`, written by `potion_immun`'s
+                // `<sk id="activateTrap" op="set" v="1">`). The virtual carries the `: 2` fallback.
+                int activateTrap = other.ActivateTrap;
 
                 // `!(_loc1_ == null || _loc1_.activateTrap <= 1 || !isMeet(_loc1_) ||
                 //   _loc1_.sost == 3 || _loc1_.fraction == fraction || _loc1_.fraction == 0)`

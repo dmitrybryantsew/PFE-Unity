@@ -242,7 +242,10 @@ namespace PFE.Entities.Enemies.Archetypes
                 var candidate = new TriggerCandidate(
                     alive: other.IsAlive,
                     sameFaction: other.Faction == self.Faction,
-                    activateTrap: other.Definition != null ? other.Definition.activateTrap : 2,
+                    // `Unit.activateTrap` is a live stat, not a definition field: `Pers.as:893`
+                    // declares it and `potion_immun`'s `<sk id="activateTrap" op="set" v="1">` writes
+                    // it, which is what makes an immune unit walk over armed traps. Read the virtual.
+                    activateTrap: other.ActivateTrap,
                     mass: other.Mass,
                     grounded: other.IsGrounded);
 

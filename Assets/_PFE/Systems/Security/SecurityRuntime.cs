@@ -4,10 +4,12 @@ using PFE.Core;
 using PFE.Core.Rng;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
+using PFE.Systems.Combat;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
 using PFE.Systems.RPG;
+using PFE.Systems.Weapons;
 using UnityEngine;
 
 namespace PFE.Systems.Security
@@ -585,17 +587,66 @@ namespace PFE.Systems.Security
             // `ExplosionTileDamage.Apply` here would make traps structurally stronger than AS3 and
             // would let a defusal accident tunnel through a vault. If a future trap object authors
             // `@destroy`, thread that value through instead of inventing a constant.
+            //
+            // ── The bodies arm goes through the resolver, not `TakeDamage` ────────────────────────
+            //
+            // `Interact.explosion()` builds `new Bullet(...).iExpl(damage, destroy, explRadius)`
+            // (`:1419-1422`), and `explRun` damages bodies through `unit.damage()` with the bullet's
+            // own tip — `D_EXPL`. `TakeDamage` is documented as bypassing armour and every modifier,
+            // so the old call made a mined safe ignore the victim's explosive vulnerability and its
+            // plate: a `vulner[8] = 0` robot took full damage from a blast the oracle says cannot
+            // hurt it. `DamageContext.Blast` is the `iExpl` shape (null weapon, no armour multiplier,
+            // no knockback), and `destroyTiles: 0` keeps the no-tile-sweep rule above.
+            //
+            // One hit per TARGET, not per collider. AS3's `explBlast` walks `loc.units`, one entry
+            // per unit; `OverlapCircleAll` returns one entry per *collider*, so a body with a separate
+            // hurtbox would be damaged twice. Deduped by reference rather than by `IDamageable`
+            // equality: Unity overloads `Equals` on its own objects, and the question here is
+            // identity, not value.
+            var blastContext = DamageContext.Blast(
+                damage, DamageType.Explosive);
+
             int hitCount = 0;
+            List<IDamageable> struck = null;
             Collider2D[] hits = Physics2D.OverlapCircleAll(centre, radius);
             for (int i = 0; i < hits.Length; i++)
             {
                 Collider2D hit = hits[i];
                 if (hit == null || hit.isTrigger) continue;
 
-                var damageable = hit.GetComponent<PFE.Systems.Combat.IDamageable>();
+                var damageable = hit.GetComponent<IDamageable>();
                 if (damageable == null || !damageable.CanBeHit) continue;
 
-                damageable.TakeDamage(damage);
+                if (struck == null)
+                {
+                    struck = new List<IDamageable>(hits.Length);
+                }
+                else if (ContainsReference(struck, damageable))
+                {
+                    continue;
+                }
+
+                struck.Add(damageable);
+
+                // The resolver lives on the unit, so a hit target is the only handle needed — no
+                // container access from this hand-created singleton.
+                var unit = hit.GetComponent<UnitController>();
+                if (unit != null && unit.DamageSystem != null)
+                {
+                    unit.DamageSystem.Report(PendingDamage.Explosion(
+                        blastContext, damageable, hit.transform.position, centre, radius,
+                        // `factionMultiplier: 1` — AS3's `iExpl` builds the bullet with `weap = null`,
+                        // so the `this.weap && owner.fraction == …` gate short-circuits and a trap
+                        // hurts its own side at full strength. Same reasoning as the mine's.
+                        factionMultiplier: 1f));
+                }
+                else
+                {
+                    // Headless / no resolver on this target: the number is still the oracle's, the
+                    // reduction is not. Not a rule — the resolver owns the maths.
+                    damageable.TakeDamage(damage);
+                }
+
                 hitCount++;
             }
 
@@ -613,6 +664,25 @@ namespace PFE.Systems.Security
 
             Debug.Log($"[Security] Trap on '{obj.objectId}' detonated: {damage:0} damage over " +
                       $"{SecurityRules.TrapBlastRadiusPixels:0} px, {hitCount} target(s) hit.");
+        }
+
+        /// <summary>
+        /// Reference membership for the blast's one-hit-per-target list.
+        ///
+        /// <para><b>Why not <c>List.Contains</c>.</b> That uses <see cref="object.Equals(object)"/>, and
+        /// <c>UnityEngine.Object</c> overrides it — two colliders on one body would compare equal and
+        /// dedupe correctly, but a destroyed-then-recreated target could compare equal to its
+        /// predecessor. The question the blast asks is "have I already damaged <i>this</i> object",
+        /// which is identity. The list is a handful of entries, so the linear scan costs nothing.</para>
+        /// </summary>
+        private static bool ContainsReference<T>(List<T> list, T value) where T : class
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (ReferenceEquals(list[i], value)) return true;
+            }
+
+            return false;
         }
 
         private static void LogResult(ObjectInstance obj, in SecurityAttemptResult result)
@@ -746,6 +816,16 @@ namespace PFE.Systems.Security
             Debug.Log($"[Security] Alarm raised in room '{room.id}'" +
                       (string.IsNullOrEmpty(source) ? string.Empty : $" by '{source}'") +
                       $" for {RoomAlarm.DefaultSignalTicks} ticks.");
+
+            // AS3 `signal`'s tail (`Location.as:2916-2919`): `if(prob && prob.alarmScript)
+            // prob.alarmScript.start()`. This is the one prob entry point that is not reached from the
+            // room's own object graph — `signal` is `World.w.loc`'s method and the prob hangs off the
+            // location — so the registry is resolved through the scene's transition manager, the same
+            // allowlisted seam `MapBridge` and the door triggers already use. Resolved per call rather
+            // than held: `SetProbContext` replaces the whole registry on every land build.
+            // `Alarm` answers null for a room that is not a prob, which is the overwhelmingly common
+            // case here — every ordinary room raises alarms.
+            PFE.Systems.Map.Streaming.RoomTransitionManager.Instance?.ProbSessions?.Alarm(room);
         }
 
         /// <summary>Stop a room's alarm — the alarm panel's <c>allAct == "alarm"</c> branch

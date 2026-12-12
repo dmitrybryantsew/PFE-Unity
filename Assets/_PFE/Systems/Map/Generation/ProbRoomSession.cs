@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using PFE.Data.Definitions;
 using PFE.Data.Definitions.Campaign;
 using PFE.Systems.Campaign;
@@ -29,6 +30,42 @@ namespace PFE.Systems.Map.Generation
 
         /// <summary>AS3's <c>triggers["prob_" + id]</c> AFTER the increment (<c>Probation.as:201-208</c>).</summary>
         public int CompletionCount;
+    }
+
+    /// <summary>
+    /// One banner line — AS3 <c>GUI.messText</c> reduced to the two things that actually vary
+    /// (<c>GUI.as:1656-1691</c>).
+    ///
+    /// <para><b>Why a struct rather than an <c>Action&lt;string&gt;</c>.</b> <c>messText</c>'s third
+    /// parameter is not decoration: it is the difference between <c>mess.y = 50</c> and
+    /// <c>mess.y = screenY - 50 - height</c> (<c>:1682-1689</c>), and the prob room is one of the two
+    /// callers that passes it. Flattening the flag away at the seam would leave a <c>close='1'</c>
+    /// room's entry banner sitting over the player it just sealed in — the oracle moves it to the
+    /// bottom edge for exactly that case.</para>
+    ///
+    /// <para><b>The other three parameters are not carried.</b> <c>param1</c> is the <c>Res.messText</c>
+    /// key and is <c>""</c> at both of this room's call sites, so there is no lookup to defer;
+    /// <c>param4</c> (append) is never set by the prob system; <c>param5</c> (lifetime) is never passed,
+    /// so every banner takes the oracle's own default of 150 frames.</para>
+    /// </summary>
+    public readonly struct ProbBanner
+    {
+        /// <summary>The line to draw. Already the final text — no table lookup remains.</summary>
+        public readonly string Text;
+
+        /// <summary>
+        /// AS3 <c>param3</c>: <c>mess.y = screenY - 50 - height</c> rather than <c>mess.y = 50</c>.
+        /// </summary>
+        public readonly bool AtBottom;
+
+        public ProbBanner(string text, bool atBottom)
+        {
+            Text = text ?? string.Empty;
+            AtBottom = atBottom;
+        }
+
+        /// <summary>For a diagnostic that names the banner without a view.</summary>
+        public override string ToString() => (AtBottom ? "[bottom] " : "[top] ") + Text;
     }
 
     /// <summary>
@@ -102,6 +139,19 @@ namespace PFE.Systems.Map.Generation
         /// <summary>The <c>&lt;wave&gt;</c> children in order. Empty for every shipped prob that has none.</summary>
         public readonly IReadOnlyList<ProbWaveData> Waves;
 
+        /// <summary>
+        /// The bodies the waves spawned, in spawn order — AS3's <c>Unit.wave == 1</c> flag, held as a
+        /// list instead.
+        ///
+        /// <para><b>Why a list on the session and not a field on <see cref="UnitInstance"/>.</b>
+        /// <c>resetWave</c> has to find "the units this room's waves created" and disable them
+        /// (<c>Probation.as:368-380</c>). AS3 answers it with a per-unit boolean, which the port would
+        /// have to serialise, migrate and keep honest across a save/load of a room that is not saved
+        /// mid-fight anyway. The session already exists for exactly as long as the room's prob state
+        /// does, so it is the narrower place for the same fact.</para>
+        /// </summary>
+        public readonly List<UnitInstance> WaveUnits = new List<UnitInstance>();
+
         public ProbRoomSession(RoomInstance room, ProbationState state, IReadOnlyList<ProbWaveData> waves)
         {
             Room = room;
@@ -126,20 +176,24 @@ namespace PFE.Systems.Map.Generation
     /// <c>triggers["prob_"+id]</c> stayed unwritten — which is also what
     /// <see cref="ProbDoorContext.ForLand"/> reads to keep a cleared room out of the next roll.</para>
     ///
-    /// <para><b>Three of the oracle's entry points are wired and two are not, on purpose.</b></para>
+    /// <para><b>All five of the oracle's entry points are wired.</b></para>
     /// <list type="bullet">
-    /// <item><description><c>check()</c> — wired, from <c>ObjectVerbHost.CheckProbRoom</c> on every door /
+    /// <item><description><c>check()</c> — from <c>ObjectVerbHost.CheckProbRoom</c> on every door /
     /// container open (<c>Interact.as:865-868</c>, <c>:1747-1748</c>, <c>:1321</c>).</description></item>
-    /// <item><description><c>over()</c> — wired, from <c>RoomTransitionManager.TryEnterProb</c>
+    /// <item><description><c>over()</c> — from <c>RoomTransitionManager.TryEnterProb</c>
     /// (<c>Location.reactivate</c> calls it on every entry).</description></item>
-    /// <item><description><c>out()</c> — wired, from <c>RoomTransitionManager.TryReturnFromProb</c>.</description></item>
-    /// <item><description><c>step()</c> — <b>not</b> wired. The wave timer decrements in frames and a
-    /// wave spawns from <c>Location.waveSpawn</c>, which has no port; the six wave-only probs
-    /// (<c>w_raiders</c>, <c>w_zombie</c>, <c>w_robots</c>, <c>w_grif</c>, <c>w_necros</c>,
-    /// <c>w_encl</c>) therefore never advance <c>nwave</c> and never close. That is the honest state:
-    /// their gate is <c>nwave &lt; maxwave</c>, which is true whenever the waves have not run.</description></item>
+    /// <item><description><c>out()</c> — from <c>RoomTransitionManager.TryReturnFromProb</c>.</description></item>
+    /// <item><description><c>step()</c> — from <c>RoomInstance.Update</c>, which is the port's
+    /// <c>Location.step</c> (<c>Location.as:3355-3358</c>). The room controller binds the hook, so the
+    /// wave timer counts in <b>sim ticks</b>; see <see cref="Step"/> for why that is not a detail.</description></item>
+    /// <item><description><c>beginWave()</c> — from the <c>wave</c> script command
+    /// (<c>Script.as:523-529</c>), which is the prob rooms' own
+    /// <c>&lt;obj id="knop1"&gt;&lt;scr act="wave"/&gt;</c> button.</description></item>
     /// <item><description>The four <c>&lt;scr&gt;</c> event scripts (alarm / in / out / close,
-    /// <c>Probation.as:105-130</c>) — <b>not</b> parsed, so no close script runs.</description></item>
+    /// <c>Probation.as:105-130</c>) — parsed onto <see cref="ProbRoomDefinition"/>, decided by
+    /// <see cref="ProbationState"/>, and started through <see cref="RunScript"/>. The alarm is the one
+    /// whose trigger is not on this class: it comes from <c>SecurityRuntime.RaiseAlarm</c>, the port of
+    /// <c>Location.signal</c>.</description></item>
     /// </list>
     ///
     /// <para><b>The door-visibility effects are applied for real, through
@@ -171,10 +225,41 @@ namespace PFE.Systems.Map.Generation
         public event Action<ProbRoomCleared> Cleared;
 
         /// <summary>
-        /// Where the banner messages go. Set by the scene-side owner; the default is a
-        /// <see cref="Debug.Log(string)"/> so an unwired registry still says something once.
+        /// Where the banner messages go — AS3 <c>gui.messText</c> (<c>Probation.as:230</c>,
+        /// <c>:396</c>). Set by the scene-side owner; null is a fixture, and a fixture that shows no
+        /// banner still closes rooms.
+        ///
+        /// <para><b>One sink, three callers, and that is the oracle's shape.</b> The room's name on
+        /// entry, the wave countdown and every scripted <c>mess</c> all overwrite the <i>same</i>
+        /// <c>vis.mess</c> label, so they must arrive through one path or a countdown would sit beside a
+        /// room name instead of replacing it.</para>
         /// </summary>
-        public Action<string> Notify { get; set; }
+        public Action<ProbBanner> Notify { get; set; }
+
+        /// <summary>
+        /// Where the corner message list goes — AS3 <c>gui.infoText(key, firstArgument)</c>
+        /// (<c>GUI.as:1553-1577</c>), called from <c>closeProb</c> as
+        /// <c>infoText("closeProb", nazv)</c> (<c>Probation.as:209</c>).
+        ///
+        /// <para><b>Two arguments, not a resolved string, because that is where the oracle splits.</b>
+        /// <c>Probation</c> decides <i>which</i> message and <i>what fills <c>@1</c></i>;
+        /// <c>infoText</c> resolves <c>Res.txt("f", key)</c> and substitutes. Resolving here would put
+        /// the localisation document inside a rules type and would make this registry untestable
+        /// offline without it.</para>
+        ///
+        /// <para>The second slot is always null: <c>closeProb</c> passes no <c>@2</c>.</para>
+        /// </summary>
+        public Action<string, string> NotifyInfo { get; set; }
+
+        /// <summary>
+        /// AS3 <c>Snd.ps("quest_ok")</c> (<c>Probation.as:210</c>) — the room-cleared chime.
+        ///
+        /// <para><b>A delegate rather than a sound id</b>, for the same reason <see cref="Shine"/> is
+        /// one: this type holds no audio service. Bound to
+        /// <c>UiSoundService.PlayQuestComplete</c> in the scene; null in a fixture, where a chime would
+        /// be a no-op anyway.</para>
+        /// </summary>
+        public Action NotifyCloseSound { get; set; }
 
         /// <summary>The run-state store, for <c>prob_&lt;id&gt;</c>. Optional: a registry with no
         /// store still closes rooms and still raises <see cref="Cleared"/>, it just cannot persist the
@@ -195,6 +280,42 @@ namespace PFE.Systems.Map.Generation
         /// them.</para>
         /// </summary>
         public Action<RoomInstance, ObjectInstance> Shine { get; set; }
+
+        /// <summary>
+        /// Builds the bodies of one <c>&lt;wave&gt;</c> — <c>Location.waveSpawn</c>
+        /// (<c>Location.as:3000-3030</c>), bound by the scene owner to
+        /// <see cref="PFE.Systems.Map.Rendering.ProbWaveSpawner.Spawn"/>.
+        ///
+        /// <para><b>A delegate for the same reason <see cref="Shine"/> is one.</b> Spawning a unit needs
+        /// a live <c>RoomVisualController</c>, so this type cannot do it — but the wave <i>bookkeeping</i>
+        /// (<c>kolEn</c>, <c>nwave</c>, <c>t_wave</c>) is the state machine's, and that is what has to stay
+        /// testable offline. The argument is the wave index into <see cref="ProbRoomSession.Waves"/>.</para>
+        ///
+        /// <para><b>Null is legitimate and is not a no-op in disguise.</b> An offline fixture that steps
+        /// a wave still advances <c>nwave</c> and still counts <c>kolEn</c> — which is the oracle's own
+        /// behaviour when a room authors no <c>enspawn</c> markers: <c>waveSpawn</c> returns null and
+        /// <c>++kolEn</c> runs anyway (<c>Probation.as:335-340</c>).</para>
+        /// </summary>
+        public Func<ProbRoomSession, int, IReadOnlyList<UnitInstance>> SpawnWave { get; set; }
+
+        /// <summary>
+        /// Runs one of the prob's four event scripts (<c>alarm</c> / <c>in</c> / <c>out</c> /
+        /// <c>close</c>), bound by the scene owner to the prob room's own <c>ScriptRunner</c>.
+        ///
+        /// <para><b>Bound through the room, not held.</b> The runner is per-room state owned by
+        /// <c>AreaTriggerSystem</c>, and the room a script belongs to is the detached prob room — so the
+        /// delegate is handed the room as well as the script and resolves the runner when it runs. Null
+        /// is a fixture with no scripting layer: the decision is still made and still reported by
+        /// <see cref="ProbEffects"/>, it just has nothing to start.</para>
+        /// </summary>
+        public Action<RoomInstance, MapObjectScriptData> RunScript { get; set; }
+
+        /// <summary>
+        /// The <c>info</c> table key <c>closeProb</c> uses — <c>gui.infoText("closeProb", nazv)</c>
+        /// (<c>Probation.as:209</c>). Its row is
+        /// <c>&lt;info id="closeProb"&gt;&lt;n&gt;Trial "@1" completed&lt;/n&gt;</c>.
+        /// </summary>
+        public const string CloseInfoKey = "closeProb";
 
         /// <summary>The sessions in registration order, so a diagnostic can name them.</summary>
         public IReadOnlyList<ProbRoomSession> All => _order;
@@ -234,9 +355,20 @@ namespace PFE.Systems.Map.Generation
         /// one; when it is null the definition is the source, because that is where AS3 reads
         /// <c>maxwave</c> from (<c>xml.wave.length()</c>, <c>Probation.as:127-130</c>). A caller that
         /// passed nothing must not silently get <c>maxwave == 0</c>.</para>
+        ///
+        /// <para><b><paramref name="displayName"/> is resolved by the caller, and that is load-bearing.</b>
+        /// AS3 sets <c>this.nazv = Res.txt("m", this.id)</c> in the constructor
+        /// (<c>Probation.as:71</c>), but resolving it here would make this type — the half of the prob
+        /// system that is deliberately constructible offline — reach <c>Resources</c>, which throws
+        /// <c>SecurityException: ECall methods must be packaged into a system module</c> outside the
+        /// editor. Every fixture in <c>ProbRoomSessionsTests</c> would then fail for a reason that has
+        /// nothing to do with the rules they check. So the name arrives as a string;
+        /// <see cref="DisplayNameOrId"/> is the one place that turns an id into it, and
+        /// <c>RoomTransitionManager.BuildProbSessions</c> is the one caller.</para>
         /// </summary>
         public ProbRoomSession Register(RoomInstance room, ProbRoomDefinition definition,
-                                       IReadOnlyList<ProbWaveData> waves = null)
+                                       IReadOnlyList<ProbWaveData> waves = null,
+                                       string displayName = null)
         {
             if (room == null || string.IsNullOrEmpty(room.probId)) return null;
 
@@ -244,10 +376,7 @@ namespace PFE.Systems.Map.Generation
             if (existing != null) return existing;
 
             ProbationState state = ProbationState.FromDefinition(definition, definition?.id);
-            if (definitionsDisplayName(definition) != null)
-            {
-                state.nazv = definitionsDisplayName(definition);
-            }
+            state.nazv = displayName ?? definition?.id ?? string.Empty;
 
             IReadOnlyList<ProbWaveData> resolvedWaves = waves ?? definition?.waves;
             state.SetMaxWave(resolvedWaves?.Count ?? 0);
@@ -259,13 +388,36 @@ namespace PFE.Systems.Map.Generation
         }
 
         /// <summary>
-        /// <c>Res.txt("m", id)</c> has no port, so a session's display name is the id until a caller
-        /// supplies one. Kept as a helper rather than inlined because this is the one place the
-        /// localisation gap is a decision.
+        /// AS3 <c>this.nazv = Res.txt("m", this.id)</c> (<c>Probation.as:71</c>) — the prob's display
+        /// name is the <b>map</b> table's row for the prob id, i.e.
+        /// <c>&lt;map id="labirint"&gt;&lt;n&gt;Maze&lt;/n&gt;</c>.
+        ///
+        /// <para><b>Why this is a pure function of the table.</b> The port used to hand the raw id
+        /// straight through, so every banner read <c>Trial "labirint" completed</c> where the oracle
+        /// reads <c>Trial "Maze" completed</c> — and the entry banner read <c>labirint</c> instead of
+        /// <c>Maze</c> for the whole time the player was sealed in. Taking the table as a parameter is
+        /// what lets a fixture assert the lookup without depending on whether
+        /// <c>Resources/Localisation</c> is loadable in the harness; <see cref="Register"/> is the one
+        /// caller and passes the shared document.</para>
+        ///
+        /// <para><b>The fallback is the id, not <c>Res.txt</c>'s miss marker.</b> <c>Res.as:93-97</c>
+        /// answers a missing key with <c>"*map_" + id</c>, which is right for a debug surface and wrong
+        /// for a banner the player reads — the same call
+        /// <c>PfeTextTableProvider.WeaponNameOrId</c> documents for weapon names. An id is at least
+        /// identifiable; an asterisk-marked internal key is not.</para>
+        ///
+        /// <para><b>Why the table is a parameter.</b> It keeps this pure: the only caller that has a
+        /// document is the scene layer, and a fixture can pass a two-row table instead of the 800 KB one
+        /// — or <c>null</c>, which is an early boot and answers the id.</para>
         /// </summary>
-        static string definitionsDisplayName(ProbRoomDefinition definition)
+        public static string DisplayNameOrId(PFE.UI.PipBuck.PipTextTable text, string probId)
         {
-            return definition == null || string.IsNullOrEmpty(definition.id) ? null : definition.id;
+            if (string.IsNullOrEmpty(probId)) return string.Empty;
+            if (text == null) return probId;
+
+            return text.TryGet("m", probId, 0, out string name) && !string.IsNullOrEmpty(name)
+                ? name
+                : probId;
         }
 
         // ── check / checkAllCon ───────────────────────────────────────────────
@@ -379,9 +531,16 @@ namespace PFE.Systems.Map.Generation
                     }
 
                     // `obj.inter != null` (Probation.as:165) — a plain prop sharing a uid must not
-                    // block the clear, so the container test is a predicate over the resolved `cont`,
-                    // exactly as `RoomObjectVisualManager.UsesContainerPresenter` decides which
-                    // presenter a prop gets.
+                    // block the clear. This is *not* the container test: a `knop` has an Interact and
+                    // no `cont`, so reading this as "is a container" made every box con on a button
+                    // satisfied unconditionally (see ProbBoxConRule). The rule transcribes
+                    // `Box.as:299`, which is the only place a Box builds an Interact.
+                    string placementInter = obj.GetAttribute(ProbBoxConRule.PlacementInterKey, null);
+                    string definitionInter =
+                        obj.definition != null ? obj.definition.GetAttribute("inter", null) : null;
+                    string definitionScr =
+                        obj.definition != null ? obj.definition.GetAttribute("scr", null) : null;
+
                     string resolvedCont = ContainerRule.ResolveCont(
                         obj.GetAttribute("cont", null),
                         obj.definition != null ? obj.definition.containerId : null);
@@ -389,12 +548,15 @@ namespace PFE.Systems.Map.Generation
                     view.Boxes.Add(new ProbBoxView
                     {
                         Uid = obj.uid ?? string.Empty,
-                        IsInteractable = ContainerRule.IsContainer(resolvedCont),
+                        IsInteractable = ProbBoxConRule.HasInteraction(
+                            placementInter, definitionInter, definitionScr),
                         IsOpen = obj.runtimeState.isOpen,
                         // `inter.cont == "empty"` (Interact.as:840). The port writes the same event as
-                        // `runtimeState.lootState` (ContainerPropPresenter.IsLooted), so this is the
-                        // port's documented reading of the oracle's sentinel rather than a guess.
-                        IsEmptied = obj.runtimeState.lootState > 0,
+                        // `runtimeState.lootState` (ContainerPropPresenter.IsLooted), so that flag is
+                        // the live writer. `ContainerRule.IsLooted(resolvedCont)` covers the other two
+                        // ways the sentinel can be present — an authored `cont="empty"` and a save
+                        // load that restored it — because the oracle reads the string, not the flag.
+                        IsEmptied = obj.runtimeState.lootState > 0 || ContainerRule.IsLooted(resolvedCont),
                         IsPrize = HasAttribute(obj, "prize"),
                     });
                 }
@@ -500,8 +662,27 @@ namespace PFE.Systems.Map.Generation
         }
 
         /// <summary>
-        /// AS3 <c>beginWave()</c> (<c>Probation.as:313-324</c>) — start the wave timer. Present because
-        /// the rule is pure and tested; no production caller, because nothing spawns a wave.
+        /// AS3 <c>Location.signal</c>'s tail (<c>Location.as:2916-2919</c>) — the room's alarm was
+        /// raised, so its <c>&lt;scr eve='alarm'&gt;</c> starts.
+        ///
+        /// <para>Called from <c>SecurityRuntime.RaiseAlarm</c>, which is the port of <c>signal()</c>.
+        /// Returns <c>null</c> for a room that is not a prob — the same "no prob, nothing to do" answer
+        /// every other entry point here gives.</para>
+        /// </summary>
+        public ProbEffects Alarm(RoomInstance room)
+        {
+            ProbRoomSession session = For(room);
+            if (session == null) return null;
+
+            ProbEffects effects = session.State.Alarm();
+            Apply(session, effects);
+            return effects;
+        }
+
+        /// <summary>
+        /// AS3 <c>beginWave()</c> (<c>Probation.as:313-324</c>) — start the wave timer. Reached from a
+        /// script's <c>wave</c> command (<c>Script.as:523-529</c>), which is what the prob rooms'
+        /// <c>&lt;obj id="knop1"&gt;&lt;scr act="wave"/&gt;</c> buttons run.
         /// </summary>
         public ProbEffects BeginWave(RoomInstance room)
         {
@@ -514,8 +695,13 @@ namespace PFE.Systems.Map.Generation
         }
 
         /// <summary>
-        /// AS3 <c>step()</c> (<c>Probation.as:382-399</c>) — the wave timer. No production caller: see
-        /// the class summary on why the six wave-only probs stay unclosed.
+        /// AS3 <c>step()</c> (<c>Probation.as:382-399</c>) — the wave timer, one call per room step.
+        ///
+        /// <para><b>Driven from <c>RoomInstance.Update</c></b>, which is the port's <c>Location.step</c>
+        /// (<c>Location.as:3355-3358</c>: <c>if(this.prob) this.prob.step()</c>), so the countdown is in
+        /// <i>sim ticks</i> and not in rendered frames. That distinction is the whole feature: a wave
+        /// armed at <c>beg_t = 90</c> has to arrive 3 s later, and a per-render-frame driver would make
+        /// it arrive 3 s × (fps / 30).</para>
         /// </summary>
         public ProbEffects Step(RoomInstance room)
         {
@@ -529,9 +715,8 @@ namespace PFE.Systems.Map.Generation
         }
 
         /// <summary>
-        /// AS3 <c>checkWave(true)</c> (<c>Probation.as:348-366</c>) — one wave unit died. No production
-        /// caller, for the same reason <see cref="Step"/> has none: <c>kolEn</c> is only ever filled by
-        /// <c>createWave</c>, which needs a spawner.
+        /// AS3 <c>checkWave(true)</c> (<c>Probation.as:348-366</c>) — one wave unit died. Reached from
+        /// <c>RoomUnitSpawner.CheckDeaths</c> on the room's per-frame refresh.
         /// </summary>
         public ProbEffects CheckWave(RoomInstance room, bool killedOne)
         {
@@ -564,7 +749,8 @@ namespace PFE.Systems.Map.Generation
 
         /// <summary>
         /// Applies the effects the port can express, and reports the rest. Deliberately small: the two
-        /// banner flags and the prize lock/unlock are the commands with real ported state behind them.
+        /// banner calls, the corner line, the chime and the prize lock/unlock are the commands with real
+        /// ported state behind them.
         /// </summary>
         void Apply(ProbRoomSession session, ProbEffects effects)
         {
@@ -572,28 +758,124 @@ namespace PFE.Systems.Map.Generation
 
             RoomInstance room = session?.Room;
 
-            if (effects.ShowEnterMessage && Notify != null)
+            if (effects.ShowEnterMessage)
             {
-                // AS3 `gui.messText("", nazv, gg.Y < 300)` (Probation.as:230). The top/bottom flag is the
-                // port's own detail — the HUD has one banner.
-                Notify(session.State.nazv);
+                // AS3 `gui.messText("", nazv, gg.Y < 300)` (Probation.as:230). The third argument picks
+                // the edge, and it is the caller's reading of the LOCAL player's height — this type
+                // never looks at a player, so in a two-peer session each client's own call decides
+                // where its own banner sits. That is the oracle's behaviour too: `gg` is whichever
+                // character is local.
+                Notify?.Invoke(new ProbBanner(session.State.nazv, effects.EnterMessageAtBottom));
             }
 
             if (effects.ShowCloseMessage)
             {
-                Notify?.Invoke(session.State.nazv);
+                // AS3 `gui.infoText("closeProb", nazv)` (Probation.as:209) — the corner LIST, not the
+                // banner. The two are separate surfaces in the oracle and must not be merged here.
+                NotifyInfo?.Invoke(CloseInfoKey, session.State.nazv);
+            }
 
-                // AS3 `Snd.ps("quest_ok")` — the port's audio has no one-shot query for that key, so the
-                // sound is deferred rather than replaced by a click.
+            if (effects.PlayCloseSound)
+            {
+                // AS3 `Snd.ps("quest_ok")` (Probation.as:210), one line under the infoText call.
+                NotifyCloseSound?.Invoke();
             }
 
             if (effects.CountdownMessage != ProbEffects.NoMessage)
             {
-                // AS3 `gui.messText("", floor(t_wave / 30))` — no caller, see Step.
+                // AS3 `gui.messText("", Math.floor(t_wave / 30).toString())` (Probation.as:396) — a
+                // BARE NUMBER. `param1` is "" so no table lookup happens and `param2` is shown as-is;
+                // that is why this cannot go through the script layer's `mess` command, which resolves
+                // its key against the `txt` table and would print a marker for a digit.
+                //
+                // `param3` is absent at this call site, i.e. false — the countdown always sits at the
+                // top. The leading space the oracle ends up with is the separator `messText` prepends
+                // to a non-empty `param2`; with no `param1` there is nothing to separate, so it is not
+                // reproduced.
+                Notify?.Invoke(new ProbBanner(
+                    effects.CountdownMessage.ToString(CultureInfo.InvariantCulture), false));
             }
 
             ApplyPrizes(room, effects);
             ApplyDoors(room, effects, Shine);
+            ApplyWave(session, effects);
+            ApplyEventScripts(session, effects);
+        }
+
+        /// <summary>
+        /// Spawns or tears down a wave's bodies — the two halves of <c>createWave</c> and
+        /// <c>resetWave</c> that need a live room.
+        ///
+        /// <para><b>Only the bookkeeping is in the state machine.</b> <see cref="ProbationState.CreateWave"/>
+        /// adds the payload size to <c>kolEn</c> and advances <c>nwave</c>; this method is what turns the
+        /// resulting <see cref="ProbEffects.SpawnWaveIndex"/> into actual enemies, through the delegate.
+        /// The two must agree on the count or the clear never completes, which is why the count is the
+        /// same number on both sides rather than a second tally.</para>
+        /// </summary>
+        void ApplyWave(ProbRoomSession session, ProbEffects effects)
+        {
+            if (effects.SpawnWaveIndex >= 0)
+            {
+                IReadOnlyList<UnitInstance> bodies = SpawnWave?.Invoke(session, effects.SpawnWaveIndex);
+                if (bodies != null)
+                {
+                    for (int i = 0; i < bodies.Count; i++)
+                    {
+                        if (bodies[i] != null) session.WaveUnits.Add(bodies[i]);
+                    }
+                }
+            }
+
+            if (!effects.DisableAllWaveUnits) return;
+
+            // AS3 `_loc1_.sost = 4; _loc1_.disabled = true;` (:374-378). `isDead` is the port's "removed
+            // from play" (`sost = 4`), and the list removal is what makes `RoomUnitSpawner.RefreshAll`
+            // destroy the GameObject: it treats a record that is no longer in `room.units` as stale.
+            //
+            // A record that is DEAD BUT STILL ALIVE IN THE WORLD cannot be miscounted as a wave kill:
+            // `CheckDeaths` reads the live controller, which is still `IsAlive`, so it skips it.
+            for (int i = 0; i < session.WaveUnits.Count; i++)
+            {
+                UnitInstance unit = session.WaveUnits[i];
+                if (unit == null) continue;
+
+                unit.isDead = true;
+                session.Room?.units?.Remove(unit);
+            }
+
+            session.WaveUnits.Clear();
+        }
+
+        /// <summary>
+        /// Starts whichever of the four event scripts the call asked for — AS3's
+        /// <c>alarmScript.start()</c> / <c>inScript.start()</c> / <c>outScript.start()</c> /
+        /// <c>closeScript.start()</c>.
+        /// </summary>
+        void ApplyEventScripts(ProbRoomSession session, ProbEffects effects)
+        {
+            if (RunScript == null) return;
+
+            ProbationState state = session.State;
+
+            if (effects.RunAlarmScript && state.alarmScript != null)
+            {
+                RunScript(session.Room, state.alarmScript);
+            }
+
+            if (effects.RunInScript && state.inScript != null)
+            {
+                RunScript(session.Room, state.inScript);
+            }
+
+            if (effects.RunOutScript && state.outScript != null)
+            {
+                RunScript(session.Room, state.outScript);
+            }
+
+            if (effects.RunCloseScript && state.closeScript != null)
+            {
+                RunScript(session.Room, state.closeScript);
+            }
         }
 
         /// <summary>
