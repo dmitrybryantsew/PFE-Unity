@@ -301,6 +301,30 @@ namespace PFE.UI.HUD
         }
 
         /// <summary>
+        /// One whole <c>GUI.infoText(key, first, second)</c> — the <c>Res.txt("f", key)</c> lookup
+        /// (<c>:1555</c>), the two substitutions (<c>:1556-1560</c>) and nothing else. Returns
+        /// <c>null</c> when the key has no row, because every caller's next step is "show no line" and a
+        /// <c>*info_closeProb</c> marker in the corner list would be worse than silence.
+        ///
+        /// <para><b>Why the table is a parameter.</b> Two unrelated callers need this and neither may
+        /// own the document: the take path (<see cref="PFE.Systems.Inventory.ItemPickupFeedback"/>) and
+        /// the prob room's <c>closeProb</c> (<c>Probation.as:209</c>). Taking the table is also what
+        /// makes it assertable in a fixture with a two-row document instead of the 800 KB one.</para>
+        /// </summary>
+        public static string InfoLine(PFE.UI.PipBuck.PipTextTable text, string key, string first, string second)
+        {
+            if (text == null || string.IsNullOrEmpty(key)) return null;
+
+            string table = PFE.UI.PipBuck.PipTextTable.TableFor("f");
+            if (table == null) return null;
+
+            if (!text.TryGetInTable(table, key, 0, out string template)) return null;
+            if (string.IsNullOrEmpty(template)) return null;
+
+            return Substitute(template, first, second);
+        }
+
+        /// <summary>
         /// The floating label — <c>gui.floatText(l.nazv + (l.kol &gt; 1 ? " (" + l.kol + ")" : ""), …)</c>
         /// (<c>Invent.as:1291</c>). The name is <b>not</b> wrapped in anything; the brackets are the
         /// oracle's own ASCII ones. Unlike the message, this expression is the same for every arm.

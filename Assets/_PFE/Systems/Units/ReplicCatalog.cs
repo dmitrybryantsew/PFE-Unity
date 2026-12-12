@@ -1,6 +1,7 @@
 using System;
 using System.Xml.Linq;
 using PFE.Data.Definitions;
+using PFE.Data.Localisation;
 using PFE.Sim.Units;
 using PFE.Systems.Loot;
 using UnityEngine;
@@ -26,8 +27,8 @@ namespace PFE.Systems.Units
     public sealed class ReplicCatalog
     {
         /// <summary>
-        /// The localisation document, as a Unity resource path — the same file
-        /// <c>UnitNameTable.TextTableResourcePath</c> and <c>PipTextTable</c> read.
+        /// The default pack, as a Unity resource path — used only for the warning text now that the
+        /// document comes from <see cref="LocalisationCatalog"/>.
         /// </summary>
         public const string TextTableResourcePath = "Localisation/text_en";
 
@@ -44,6 +45,7 @@ namespace PFE.Systems.Units
         }
 
         private static ReplicCatalog _shared;
+        private static int _parsedVersion = -1;
 
         /// <summary>
         /// The session's catalog, built on first use from the two shipped documents.
@@ -51,29 +53,44 @@ namespace PFE.Systems.Units
         /// <para>A missing document yields <see cref="Empty"/> and one warning, not an exception:
         /// silent enemies are a cosmetic failure and must not take a spawn down. That is the same
         /// contract <c>UnitNameTable.Shared</c> has, for the same reason.</para>
+        ///
+        /// <para><b>Follows the language.</b> The barks are rows of the same localisation document, so
+        /// this used to read <c>text_en</c> directly and a language switch left every enemy shouting in
+        /// English. The document now comes from <see cref="LocalisationCatalog"/> and the catalog
+        /// re-parses when the catalogue's version moves.</para>
         /// </summary>
         public static ReplicCatalog Shared
         {
             get
             {
-                if (_shared != null) return _shared;
+                if (_shared != null && _parsedVersion == LocalisationCatalog.Version) return _shared;
 
-                string textXml = LoadResource(TextTableResourcePath, "enemy speech lines");
+                LocalisationCatalog.EnsureLoaded();
+                string textXml = LocalisationCatalog.SelectedDocument;
                 string allData = LoadResource(LootRuntime.AllDataResourcePath, "the unit → voice-set map");
 
                 if (textXml == null)
                 {
+                    Debug.LogWarning("[ReplicCatalog] no localisation document at Resources/" +
+                                     TextTableResourcePath + " — enemy speech lines cannot be read, so " +
+                                     "enemies will be silent.");
                     _shared = Empty;
+                    _parsedVersion = LocalisationCatalog.Version;
                     return _shared;
                 }
 
                 _shared = Parse(textXml, allData);
+                _parsedVersion = LocalisationCatalog.Version;
                 return _shared;
             }
         }
 
         /// <summary>Drop the session's catalog, so the next <see cref="Shared"/> re-parses.</summary>
-        public static void Reset() => _shared = null;
+        public static void Reset()
+        {
+            _shared = null;
+            _parsedVersion = -1;
+        }
 
         /// <summary>
         /// AS3 <c>World.w.pers.persName</c> — substituted for <c>@lp</c> in a line

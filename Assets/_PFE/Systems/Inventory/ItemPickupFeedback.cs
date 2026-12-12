@@ -156,13 +156,15 @@ namespace PFE.Systems.Inventory
         /// key is missing, because the caller's next step is "show no line" and a
         /// <c>*info_take</c> marker in the message list would be worse than silence — the same reasoning
         /// <c>PfeTextTableProvider.WeaponNameOrId</c> documents for names.
+        ///
+        /// <para><b>Delegated, not duplicated.</b> The prob room's <c>closeProb</c> needs the identical
+        /// lookup + substitution (<c>Probation.as:209</c>), and two copies of
+        /// <c>Res.txt("f", key)</c> + <c>replace("@1", "&lt;b&gt;" + …)</c> is how the two would drift
+        /// apart. The rules class owns it; see <see cref="PickupFeedbackRules.InfoLine"/>.</para>
         /// </summary>
         private static string ResolveInfoTemplate(string key)
         {
-            string table = PFE.UI.PipBuck.PipTextTable.TableFor("f");
-            return PfeTextTableProvider.Shared.TryGetInTable(table, key, 0, out string text)
-                ? text
-                : null;
+            return PickupFeedbackRules.InfoLine(PfeTextTableProvider.Shared, key, null, null);
         }
 
         /// <summary>

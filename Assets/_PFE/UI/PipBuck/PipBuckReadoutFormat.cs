@@ -160,6 +160,44 @@ namespace PFE.UI.PipBuck
             return 0;
         }
 
+        /// <summary>
+        /// The <c>ammotip</c> column's text for an item row — <c>PipPageInv.as:485-492</c>:
+        /// <c>item.ammotip.text = obj.cat.substring(2)</c>, where <c>obj.cat</c> was built at
+        /// <c>:262-266</c> as <c>Res.pipText(@tip)</c> when the pip table has a row for the tip and
+        /// <c>Res.pipText("stuff")</c> when it does not.
+        ///
+        /// <para><b>Why the two-character cut.</b> The document's category rows carry a letter prefix
+        /// that the Oracle strips at the write site — <c>&lt;pip id="a"&gt;</c> is
+        /// <c>"A ammunition"</c>, <c>&lt;pip id="e"&gt;</c> is <c>"E explosive"</c>,
+        /// <c>&lt;pip id="stuff"&gt;</c> is <c>"J Stuff"</c>. The port wrote the raw <c>@tip</c>
+        /// instead, so the Ammo page's TYPE column read <c>a</c> and <c>e</c> — a token, not a word.</para>
+        ///
+        /// <para><b>No document falls back to the token.</b> A build with the localisation stripped has
+        /// nothing to print; the raw tip reads as "this row has no category", which is the truth, where
+        /// a blank cell reads as a layout fault.</para>
+        /// </summary>
+        /// <param name="legacyTip">The row's raw AS3 <c>@tip</c>; may be null/empty.</param>
+        /// <param name="text">The localisation document, or null.</param>
+        public static string CategoryLabel(string legacyTip, PipTextTable text)
+        {
+            string category = PipCategory(text, legacyTip) ?? PipCategory(text, "stuff");
+
+            if (category == null) return legacyTip ?? string.Empty;
+
+            return category.Length > 2 ? category.Substring(2) : category;
+        }
+
+        /// <summary><c>Res.pipText(id)</c> — null when the document has no such row, which is the
+        /// existence test <c>Res.istxt("p", …)</c> the Oracle makes before using the value.</summary>
+        private static string PipCategory(PipTextTable text, string id)
+        {
+            if (text == null || string.IsNullOrEmpty(id)) return null;
+
+            return text.TryGet("p", id, 0, out string value) && !string.IsNullOrEmpty(value)
+                ? value
+                : null;
+        }
+
         /// <summary>Which <c>ItemKind</c> sub-page <paramref name="subPage"/> (3/4/5) displays.</summary>
         public static int ItemKindForSubPage(int subPage)
         {

@@ -142,9 +142,36 @@ namespace PFE.UI.PipBuck
         /// <summary>
         /// Table name → entry id → child element name → text. The Oracle's <c>Res.d</c> /
         /// <c>Res.e</c>, flattened.
+        ///
+        /// <para><b>Not <c>readonly</c>, and that is the whole hot-swap design.</b> The Oracle keeps
+        /// <c>Res.d</c> and <c>Res.e</c> as two mutable statics and reassigns them when the player
+        /// picks a language (<c>World.as:531-539</c>, <c>defuxLang</c> <c>:563-573</c>). A port that
+        /// made the parsed document immutable would have to re-inject a new table into all 42
+        /// consumers — ten of them through a settable property, one of them through a DI registration
+        /// resolved at container build — and any consumer it missed would keep showing the old
+        /// language for ever. Swapping the <i>content</i> of one instance instead means every
+        /// consumer that ever asked for the document is live by construction, which is exactly the
+        /// Oracle's own guarantee. <see cref="ReplaceWith"/> is the only mutation.</para>
         /// </summary>
-        private readonly Dictionary<string, Dictionary<string, Entry>> _active;
-        private readonly Dictionary<string, Dictionary<string, Entry>> _fallback;
+        private Dictionary<string, Dictionary<string, Entry>> _active;
+        private Dictionary<string, Dictionary<string, Entry>> _fallback;
+
+        /// <summary>
+        /// The <c>&lt;advice&gt;</c> block's <c>&lt;a&gt;</c> rows, in document order — the Oracle's
+        /// <c>d.advice[0].a[i]</c> (<c>Res.advText</c>, <c>Res.as:266-271</c>).
+        ///
+        /// <para><b>Held apart from the tables because it is addressed by position.</b> Every other
+        /// block in the document is keyed by an <c>id</c>; this one is a list of tips the main menu
+        /// rotates through, and <c>Res.advText(n)</c> indexes it. <see cref="ParseDocument"/> skips
+        /// id-less entries on purpose, so without this field the advice list would be invisible — and
+        /// the port's main-menu hint, which is one of these rows, could only ever be an English
+        /// literal.</para>
+        ///
+        /// <para>Only the selected document is read, never the fallback: <c>Res.advText</c> writes
+        /// <c>d.advice</c> and never consults <c>e</c>. A pack with no advice block shows nothing
+        /// rather than the default language's tip, which is what the Oracle does.</para>
+        /// </summary>
+        private List<string> _advice;
 
         /// <summary>Total entries parsed, so an importer or a verify step can assert a count.</summary>
         public int Count { get; private set; }
@@ -152,12 +179,26 @@ namespace PFE.UI.PipBuck
         /// <summary>True when no document was supplied — every lookup misses.</summary>
         public bool IsEmpty => Count == 0;
 
+        /// <summary>
+        /// The pack this document was parsed from — <c>"ru"</c>, <c>"en"</c>…, or <c>null</c> for a
+        /// detached table that no <c>lang.xml</c> entry named.
+        ///
+        /// <para>Carried because two things need to agree about it: the font chooser (a CJK pack needs
+        /// a CJK face) and the settings row (which language is selected). Deriving it from the file
+        /// path at each use would give the same answer in two places that could drift.</para>
+        /// </summary>
+        public string LanguageId { get; private set; }
+
         private PipTextTable(
             Dictionary<string, Dictionary<string, Entry>> active,
-            Dictionary<string, Dictionary<string, Entry>> fallback)
+            Dictionary<string, Dictionary<string, Entry>> fallback,
+            string languageId = null,
+            List<string> advice = null)
         {
             _active = active;
             _fallback = fallback;
+            LanguageId = languageId;
+            _advice = advice;
             Count = CountEntries(active);
         }
 
@@ -169,6 +210,66 @@ namespace PFE.UI.PipBuck
         public static PipTextTable Empty { get; } = new PipTextTable(
             new Dictionary<string, Dictionary<string, Entry>>(StringComparer.Ordinal),
             new Dictionary<string, Dictionary<string, Entry>>(StringComparer.Ordinal));
+
+        /// <summary>
+        /// A detached empty document with its <b>own identity</b>, so it can be handed to
+        /// <see cref="ReplaceWith"/> without emptying <see cref="Empty"/> itself.
+        ///
+        /// <para>This exists because <see cref="Empty"/> is a shared singleton: adopting into it would
+        /// give every caller that ever wrote <c>PipTextTable.Empty</c> a live view of the current
+        /// language, which is the opposite of what "empty" promises. The localisation service owns one
+        /// of these and keeps it for the process lifetime; its identity is what makes the swap
+        /// invisible to consumers.</para>
+        /// </summary>
+        public static PipTextTable NewHandle() => new PipTextTable(
+            new Dictionary<string, Dictionary<string, Entry>>(StringComparer.Ordinal),
+            new Dictionary<string, Dictionary<string, Entry>>(StringComparer.Ordinal));
+
+        /// <summary>
+        /// Replaces this handle's content with <paramref name="source"/>'s, keeping the handle's
+        /// identity — the one mutation this type allows, and the mechanism behind a hot language
+        /// swap.
+        ///
+        /// <para><b>Why content and not the reference.</b> Consumers hold the handle, not the
+        /// provider: <c>PipBuckBootstrapper.TextTable</c>, ten settable <c>TextTable</c> properties,
+        /// and a VContainer <c>WithParameter&lt;PipTextTable&gt;</c> that resolved once at build. All
+        /// of them keep working across a language change with no notification and no re-injection,
+        /// because the object they hold is the object that changed.</para>
+        ///
+        /// <para><b>A source that is empty is adopted, not ignored.</b> Falling back to no document is
+        /// a real state (a pack failed to load), and leaving the old language on screen while the
+        /// setting says otherwise would be a lie. The caller decides whether that is acceptable —
+        /// <c>PfeTextTableProvider</c> keeps the previous pack's text only when it can prove the new
+        /// file was unreadable, and says so in the log.</para>
+        /// </summary>
+        public void ReplaceWith(PipTextTable source)
+        {
+            if (source == null || ReferenceEquals(source, this)) return;
+
+            _active = source._active;
+            _fallback = source._fallback;
+            _advice = source._advice;
+            Count = source.Count;
+            LanguageId = source.LanguageId;
+        }
+
+        /// <summary>
+        /// How many advice rows the selected document has — the Oracle's <c>World.koladv</c>
+        /// (<c>World.as:663</c>), which is what makes the main menu's tip rotation wrap.
+        /// </summary>
+        public int AdviceCount => _advice?.Count ?? 0;
+
+        /// <summary>
+        /// Advice row <paramref name="index"/> — <c>Res.advText(n)</c>. The empty string out of range,
+        /// which is the Oracle's own answer (<c>Res.as:270</c>: <c>_loc3_ == null ? "" : _loc3_</c>)
+        /// rather than a missing-key marker: a tip is decoration and must never print
+        /// <c>*advice_7</c>.
+        /// </summary>
+        public string Advice(int index)
+        {
+            if (_advice == null || index < 0 || index >= _advice.Count) return string.Empty;
+            return _advice[index];
+        }
 
         /// <summary>One entry's child elements, by child name.</summary>
         private sealed class Entry
@@ -230,6 +331,20 @@ namespace PFE.UI.PipBuck
             /// without guessing where it ends.</para>
             /// </summary>
             public Dictionary<string, List<string>> NChildren;
+
+            /// <summary>
+            /// The <c>&lt;a&gt;</c> labels under an entry's <c>&lt;info&gt;</c> child, in document
+            /// order — the main menu's "useful links" block.
+            ///
+            /// <para><b>Why the labels have to be kept apart from the text.</b>
+            /// <c>Entry.Children["info"]</c> is the child's <c>InnerText</c>, which strips the tags and
+            /// therefore concatenates six link labels into one run-on string. The Oracle assigns the
+            /// element to <c>htmlText</c> and the browser renders the <c>&lt;a href&gt;</c> tags as
+            /// links (<c>MainMenu.as:305</c>); the port draws plain text, so it needs the labels one by
+            /// one. <c>null</c> for every entry without an anchored info block, which is all but
+            /// one.</para>
+            /// </summary>
+            public List<string> InfoLinks;
         }
 
         /// <summary>
@@ -294,21 +409,28 @@ namespace PFE.UI.PipBuck
         /// to <c>Res.e</c> (<c>Res.as:70-86</c>). <c>World.as:531-539</c> makes <c>Res.e</c> the
         /// <i>default</i> language's document and <c>Res.d</c> the selected one — and when the two are
         /// the same language it assigns the same <c>TextLoader</c> to both, so the fallback is a
-        /// no-op. The port ships one language, so <paramref name="fallbackXml"/> defaults to the
-        /// active document and the fallback becomes the Oracle's no-op rather than a missing
-        /// feature.</para>
+        /// no-op.</para>
+        ///
+        /// <para><b>Which pack is the fallback, in this port.</b> <c>lang.xml</c> names the default
+        /// (<c>default='en'</c> in the shipping build), so selecting English yields the Oracle's no-op
+        /// and selecting anything else makes English the fallback for the handful of keys a
+        /// translation is missing. That is why a pack at 99 % coverage is safe to ship: the one per
+        /// cent renders in English instead of as a blank.</para>
         /// </summary>
         /// <param name="xml">The selected language's document — the Oracle's <c>Res.d</c>.</param>
         /// <param name="fallbackXml">The default language's document — the Oracle's <c>Res.e</c>.</param>
-        public static PipTextTable Parse(string xml, string fallbackXml = null)
+        /// <param name="languageId">The pack's <c>lang.xml</c> id, carried on the result for the font
+        /// chooser and the settings row. Optional, because the offline harness and the tests parse
+        /// documents that no manifest named.</param>
+        public static PipTextTable Parse(string xml, string fallbackXml = null, string languageId = null)
         {
             if (string.IsNullOrWhiteSpace(xml)) return Empty;
 
-            Dictionary<string, Dictionary<string, Entry>> active = ParseDocument(xml);
+            Dictionary<string, Dictionary<string, Entry>> active = ParseDocument(xml, out List<string> advice);
             Dictionary<string, Dictionary<string, Entry>> fallback =
-                fallbackXml == null ? active : ParseDocument(fallbackXml);
+                fallbackXml == null ? active : ParseDocument(fallbackXml, out _);
 
-            return new PipTextTable(active, fallback);
+            return new PipTextTable(active, fallback, languageId, advice);
         }
 
         /// <summary>
@@ -316,13 +438,110 @@ namespace PFE.UI.PipBuck
         /// stays callable from the offline harness — the same reason <c>SourceLint.ProjectRoot</c>
         /// avoids <c>Application.dataPath</c>.
         /// </summary>
-        public static PipTextTable ParseFile(string path, string fallbackPath = null)
+        public static PipTextTable ParseFile(string path, string fallbackPath = null, string languageId = null)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return Empty;
             return Parse(File.ReadAllText(path), fallbackPath != null && File.Exists(fallbackPath)
                 ? File.ReadAllText(fallbackPath)
-                : null);
+                : null,
+                languageId);
         }
+
+        /// <summary>
+        /// Escapes an ampersand that is not already part of an entity, so a shipping pack that is not
+        /// well-formed XML still parses.
+        ///
+        /// <para><b>Measured, not defensive.</b> One of the nine packs the game ships is malformed:
+        /// <c>text_pl.xml:1800</c> writes <c>H&amp;H Magnum</c> with a bare ampersand, and
+        /// <c>XmlDocument</c> throws on it. Without this pass the whole Polish document becomes
+        /// <see cref="Empty"/>, which does not look like a parse error on screen — it looks like
+        /// Polish is not translated, because every lookup then falls through to the English
+        /// fallback. The alternative (patching the copied file) would be undone the next time
+        /// somebody re-copies the packs from the install.</para>
+        ///
+        /// <para><b>Narrow on purpose.</b> Only <c>&amp;</c> is touched. A stray <c>&lt;</c> in body
+        /// text would be a different failure and no shipped pack has one, so guessing at it here would
+        /// add a rule with no evidence behind it. <c>&amp;</c> is checked against the five XML entities
+        /// and the two numeric forms, which is the complete set <c>XmlDocument</c> accepts.</para>
+        ///
+        /// <para><b>Cost.</b> A document with no <c>&amp;</c> at all — eight of the nine — returns the
+        /// original string after one scan and allocates nothing.</para>
+        /// </summary>
+        private static string SanitiseXml(string xml)
+        {
+            int first = xml.IndexOf('&');
+            if (first < 0) return xml;
+
+            var builder = new System.Text.StringBuilder(xml.Length + 64);
+            int cursor = 0;
+            int index = first;
+
+            while (index >= 0)
+            {
+                builder.Append(xml, cursor, index - cursor);
+                builder.Append(IsEntityAt(xml, index) ? "&" : "&amp;");
+                cursor = index + 1;
+                index = xml.IndexOf('&', cursor);
+            }
+
+            builder.Append(xml, cursor, xml.Length - cursor);
+            return builder.ToString();
+        }
+
+        /// <summary>
+        /// Whether the <c>&amp;</c> at <paramref name="amp"/> starts an entity <c>XmlDocument</c>
+        /// recognises — <c>&amp;amp;</c>, <c>&amp;lt;</c>, <c>&amp;gt;</c>, <c>&amp;quot;</c>,
+        /// <c>&amp;apos;</c>, or a numeric character reference.
+        ///
+        /// <para>A named entity this build does not know (<c>&amp;nbsp;</c>, say) is treated as a stray
+        /// ampersand and escaped, which renders it literally rather than throwing. That is the
+        /// forgiving direction: the text stays readable, and no shipped pack contains one.</para>
+        /// </summary>
+        private static bool IsEntityAt(string xml, int amp)
+        {
+            int limit = Math.Min(xml.Length, amp + 12);
+            int i = amp + 1;
+            if (i >= limit) return false;
+
+            if (xml[i] == '#')
+            {
+                i++;
+                if (i < limit && (xml[i] == 'x' || xml[i] == 'X'))
+                {
+                    i++;
+                    int hexStart = i;
+                    while (i < limit && IsHexDigit(xml[i])) i++;
+                    if (i == hexStart) return false;
+                }
+                else
+                {
+                    int digitStart = i;
+                    while (i < limit && xml[i] >= '0' && xml[i] <= '9') i++;
+                    if (i == digitStart) return false;
+                }
+
+                return i < limit && xml[i] == ';';
+            }
+
+            int nameStart = i;
+            while (i < limit && (char.IsLetterOrDigit(xml[i]))) i++;
+            if (i == nameStart || i >= limit || xml[i] != ';') return false;
+
+            switch (xml.Substring(nameStart, i - nameStart))
+            {
+                case "amp":
+                case "lt":
+                case "gt":
+                case "quot":
+                case "apos":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool IsHexDigit(char c) =>
+            (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 
         /// <summary>
         /// Walks the document. <b>The root's direct children are the entries, and an entry's element
@@ -338,12 +557,13 @@ namespace PFE.UI.PipBuck
         /// different lookup and gets its own port if it is ever needed; folding it in here would make
         /// this class's contract "id or index" and lose the ability to say which.</para>
         /// </summary>
-        private static Dictionary<string, Dictionary<string, Entry>> ParseDocument(string xml)
+        private static Dictionary<string, Dictionary<string, Entry>> ParseDocument(string xml, out List<string> advice)
         {
             var tables = new Dictionary<string, Dictionary<string, Entry>>(StringComparer.Ordinal);
+            advice = null;
 
             var doc = new XmlDocument { XmlResolver = null };
-            doc.LoadXml(xml);
+            doc.LoadXml(SanitiseXml(xml));
 
             XmlNode root = doc.DocumentElement;
             if (root == null) return tables;
@@ -353,6 +573,16 @@ namespace PFE.UI.PipBuck
                 if (entryNode.NodeType != XmlNodeType.Element) continue;
 
                 var element = (XmlElement)entryNode;
+
+                // `<advice>` is the one block with no ids at all — `Res.advText(n)` indexes it by
+                // position (Res.as:266-271). It is taken here, before the id check below rejects it,
+                // because the main menu's rotating hint is one of these rows.
+                if (element.Name == "advice")
+                {
+                    advice = ReadAdvice(element);
+                    continue;
+                }
+
                 string id = element.GetAttribute("id");
                 if (string.IsNullOrEmpty(id)) continue;
 
@@ -400,6 +630,12 @@ namespace PFE.UI.PipBuck
                         entry.Rows = ReadRows(child);
                         entry.NChildren = ReadGrandchildren(child);
                     }
+
+                    // The anchored link list — see Entry.InfoLinks for why InnerText cannot serve.
+                    if (child.Name == "info")
+                    {
+                        entry.InfoLinks = ReadAnchors(child);
+                    }
                 }
 
                 // **FIRST wins, because that is what the Oracle's XPath does.**
@@ -442,6 +678,54 @@ namespace PFE.UI.PipBuck
             }
 
             return keys;
+        }
+
+        /// <summary>
+        /// Reads the <c>&lt;advice&gt;</c> block's <c>&lt;a&gt;</c> rows into a positional list —
+        /// <c>Res.advText</c>'s source (<c>Res.as:266-271</c>).
+        ///
+        /// <para><b>Why the rows are not entries.</b> They have no <c>id</c>, so the id-keyed tables
+        /// cannot hold them, and they are addressed by an index the world persists and increments
+        /// (<c>World.as:659-670</c>). A tip is also the one string in the document that is pure
+        /// decoration — the empty list is a legitimate state, not a parse failure.</para>
+        /// </summary>
+        private static List<string> ReadAdvice(XmlElement adviceElement)
+        {
+            List<string> lines = null;
+
+            foreach (XmlNode child in adviceElement.ChildNodes)
+            {
+                if (child.NodeType != XmlNodeType.Element || child.Name != "a") continue;
+
+                lines ??= new List<string>();
+                lines.Add(CleanText(child.InnerText));
+            }
+
+            return lines;
+        }
+
+        /// <summary>
+        /// Reads the <c>&lt;a&gt;</c> labels under an <c>&lt;info&gt;</c> child, or <c>null</c> when
+        /// there are none.
+        ///
+        /// <para><c>&lt;info&gt;</c> is usually plain prose; the one anchored block in the shipped
+        /// document is the main menu's link list. The href is dropped on purpose — the port draws text,
+        /// and a URL that cannot be clicked is noise on screen. A build that adds clickable links
+        /// should read the attribute here rather than re-parsing the document.</para>
+        /// </summary>
+        private static List<string> ReadAnchors(XmlNode infoNode)
+        {
+            List<string> labels = null;
+
+            foreach (XmlNode child in infoNode.ChildNodes)
+            {
+                if (child.NodeType != XmlNodeType.Element || child.Name != "a") continue;
+
+                labels ??= new List<string>();
+                labels.Add(CleanText(child.InnerText));
+            }
+
+            return labels;
         }
 
         /// <summary>Reads an <c>&lt;n&gt;</c> child's <c>&lt;r&gt;</c> rows, or <c>null</c> when the
@@ -832,6 +1116,20 @@ namespace PFE.UI.PipBuck
             return entry.NChildren.TryGetValue(childName, out List<string> texts)
                 ? (IReadOnlyList<string>)texts
                 : Array.Empty<string>();
+        }
+
+        /// <summary>
+        /// The <c>&lt;a&gt;</c> labels of an entry's <c>&lt;info&gt;</c> block, or an empty list —
+        /// <c>Res.txt("g","inform",1)</c>'s content, one label per line.
+        ///
+        /// <para><b>Why not <see cref="TryGetInTable"/> at <c>razd = 1</c>.</b> That returns the
+        /// child's <c>InnerText</c>, which has already lost the tag boundaries and therefore glues the
+        /// six labels together. The Oracle can use the flattened form because it assigns the markup to
+        /// <c>htmlText</c>; a plain-text label cannot.</para>
+        /// </summary>
+        public IReadOnlyList<string> InfoLinks(string table, string id)
+        {
+            return FindEntry(table, id)?.InfoLinks ?? (IReadOnlyList<string>)Array.Empty<string>();
         }
 
         /// <summary>

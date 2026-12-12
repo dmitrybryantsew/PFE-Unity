@@ -171,6 +171,42 @@ namespace PFE.Tests.EditMode.UI
         }
 
         [Test]
+        public void InfoLine_LooksTheKeyUpInTheInfoTableAndSubstitutes()
+        {
+            // `GUI.infoText(key, first, second)` — `Res.txt("f", key)` then the two replacements
+            // (GUI.as:1555-1560). Two rows, one in the `info` table and one in `map`, so a resolver that
+            // read the wrong alias would find the wrong text rather than nothing.
+            PFE.UI.PipBuck.PipTextTable text = PFE.UI.PipBuck.PipTextTable.Parse(
+                "<all>" +
+                "  <info id=\"closeProb\"><n>Trial \"@1\" completed</n></info>" +
+                "  <map id=\"closeProb\"><n>this row must not be read</n></map>" +
+                "</all>");
+
+            Assert.That(PickupFeedbackRules.InfoLine(text, "closeProb", "Maze", null),
+                Is.EqualTo("Trial \"<b>Maze</b>\" completed"),
+                "the @1 slot is wrapped in <b> by infoText itself (GUI.as:1556), and the row comes " +
+                "from the `f`/info table — Probation.as:209 is infoText('closeProb', nazv).");
+        }
+
+        [Test]
+        public void InfoLine_ReturnsNullForAMissingKey()
+        {
+            PFE.UI.PipBuck.PipTextTable text = PFE.UI.PipBuck.PipTextTable.Parse(
+                "<all><info id=\"take\"><n>Found: @1</n></info></all>");
+
+            // Null, not `*info_nosuch`. The caller's next step is "show no line", and an asterisk-marked
+            // internal key in the corner list is worse than silence — the same call
+            // PfeTextTableProvider.WeaponNameOrId documents for names.
+            Assert.That(PickupFeedbackRules.InfoLine(text, "nosuch", "x", null), Is.Null);
+            Assert.That(PickupFeedbackRules.InfoLine(text, null, "x", null), Is.Null);
+            Assert.That(PickupFeedbackRules.InfoLine(null, "take", "x", null), Is.Null);
+
+            // And the positive control, so the three negatives cannot be satisfied by a stub.
+            Assert.That(PickupFeedbackRules.InfoLine(text, "take", "Screwdriver", null),
+                Is.EqualTo("Found: <b>Screwdriver</b>"));
+        }
+
+        [Test]
         public void Substitute_BoldsOnlyTheFirstSlot()
         {
             Assert.That(

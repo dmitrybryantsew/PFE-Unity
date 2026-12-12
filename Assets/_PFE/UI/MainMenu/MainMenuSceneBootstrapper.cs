@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -8,10 +8,13 @@ using PFE.Core;
 using PFE.Data;
 using PFE.Data.Definitions;
 using PFE.Data.Definitions.Campaign;
+using PFE.Data.Localisation;
 using PFE.Systems.Map.Serialization;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using PFE.UI.Common;
+using PFE.UI.PipBuck;
 
 namespace PFE.UI.MainMenu
 {
@@ -20,7 +23,7 @@ namespace PFE.UI.MainMenu
     {
         const float RefWidth = 1280f;
         const float RefHeight = 800f;
-        const string SampleSceneName = "SampleScene";
+        const string SampleSceneName = GameBootData.GameSceneName;
         const float BackgroundCameraZoom = 4f;
 
         static readonly Color Accent = new(0.1f, 1f, 0.72f, 1f);
@@ -30,10 +33,24 @@ namespace PFE.UI.MainMenu
         static readonly Color Version = new(1f, 0.9f, 0.2f, 1f);
         static readonly Vector2 Center = new(0.5f, 0.5f);
         static readonly Vector2 BackgroundCameraOffset = new(8f, -4f);
-        static readonly string[] Languages =
-        {
-            "Русский", "English", "Українська", "简体中文", "繁體中文", "Polski", "Deutsch", "Español", "日本語"
-        };
+
+        /// <summary>The build's version, appended to the translated <c>version</c> word
+        /// (<c>MainMenu.as:276</c>).</summary>
+        const string GameVersion = "1.0.3";
+
+        /// <summary>
+        /// The tip shown when the document has no <c>&lt;advice&gt;</c> block at all.
+        ///
+        /// <para>Kept as a literal on purpose: it is the port's own line, not one of the Oracle's
+        /// tips, and it is the only text the menu can show if the localisation document is missing
+        /// entirely. A build with a document uses a translated advice row instead.</para>
+        /// </summary>
+        const string DefaultHint =
+            "You can throw a grenade or plant a mine at any moment using [G] key,\neven if you are currently using another weapon.";
+
+        /// <summary>The link list when the document has no anchored <c>inform</c> entry.</summary>
+        const string DefaultInfoLinks =
+            "Game website\nThe latest version of the game\nGame Wiki in Russian\nGame Wiki in English\nDiscord Server\nAuthor DeviantArt page";
         static readonly NewGameDifficulty[] DifficultyOrder =
         {
             NewGameDifficulty.VeryEasy, NewGameDifficulty.Easy, NewGameDifficulty.Normal, NewGameDifficulty.Hard, NewGameDifficulty.SuperHard
@@ -63,6 +80,8 @@ namespace PFE.UI.MainMenu
         Text _connectStatusText;
         PfeNetLaunchRole _connectRole = PfeNetLaunchRole.Host;
         Text _loadText;
+        RectTransform _loadListContainer;
+        readonly List<SaveSlotCardView> _loadCards = new();
         Text _modsText;
         RectTransform _modsListContainer;
         Text _modsStatusText;
@@ -92,6 +111,28 @@ namespace PFE.UI.MainMenu
         Text _customizationHintText;
         readonly List<CustomizationChannelRow> _customizationRows = new();
 
+        // ── Options panel ────────────────────────────────────────────────────────────────────────
+        // The shipped GameSettings asset, loaded in LoadResources and loaded FROM DISK in the same
+        // place, so the panel shows the player's saved values rather than the asset's defaults and the
+        // mature filter is already applied before any text is read.
+        GameSettings _gameSettings;
+        Slider _sfxSlider;
+        Slider _musicSlider;
+        Text _sfxValueText;
+        Text _musicValueText;
+        Text _tickRateValueText;
+        Toggle _matureFilterToggle;
+        Text _matureFilterLabel;
+        Text _optionsStatusText;
+
+        /// <summary>
+        /// True while the panel is being populated. A <see cref="Slider"/> fires
+        /// <c>onValueChanged</c> when its value is assigned in code, so without this every rebuild
+        /// would write the file back to disk — and a half-built panel would commit a stale value for
+        /// the control it had not reached yet.
+        /// </summary>
+        bool _suppressOptionsEvents;
+
         // ── Character selection ──────────────────────────────────────────────────────────────────
         // The picker is one screen reachable from both New Game and Connect. `_settings.characterId`
         // is the single source of truth: both panels print it and both start paths copy it into the
@@ -116,6 +157,12 @@ namespace PFE.UI.MainMenu
         public CampaignCatalog ModCampaignCatalog => EnsureModCampaignCatalog();
         public RectTransform ModsListContainer => _modsListContainer;
         public int RenderedModRowCount => _modRows.Count;
+
+        /// <summary>The load panel's card container, or <c>null</c> before the panel is built.</summary>
+        public RectTransform LoadListContainer => _loadListContainer;
+
+        /// <summary>How many save slot cards the load panel currently shows.</summary>
+        public int RenderedSaveCardCount => _loadCards.Count;
         public string ModsStatusText => _modsStatusText != null ? _modsStatusText.text : string.Empty;
         public CanvasGroup ModSettingsPanel => _modSettingsPanel;
         public int RenderedModSettingRowCount => _renderedModSettingRows;
@@ -160,6 +207,24 @@ namespace PFE.UI.MainMenu
                 if (string.Equals(args[i], "-pfe-autostart", StringComparison.OrdinalIgnoreCase))
                 {
                     Debug.Log("[MainMenuSceneBootstrapper] -pfe-autostart: starting a new game without menu input.");
+
+                    // Two peers, two bodies. The Connect panel normally calls
+                    // ApplyRoleDefaultCharacter from its Host/Join toggle, and autostart skips the
+                    // panel entirely — so without this both sides seeded the same free-form
+                    // "Littlepip" and nothing on the wire ever carried a distinct identity. A run
+                    // that reports `peer name = Littlepip` on both machines cannot tell a role
+                    // mix-up from a preset mix-up, which is exactly what the roster's role default
+                    // exists to prevent.
+                    //
+                    // Gated on the NET role flags rather than on autostart alone: a perf or
+                    // single-player autostart names no role, keeps its free-form body, and therefore
+                    // keeps measuring what it measured before.
+                    PfeNetLaunchRole autostartRole = AutostartRole(args);
+                    if (autostartRole != PfeNetLaunchRole.Off)
+                    {
+                        ApplyRoleDefaultCharacter(autostartRole);
+                    }
+
                     OnStartPressed();
                     return;
                 }
@@ -180,6 +245,22 @@ namespace PFE.UI.MainMenu
             _characterDefinition = Resources.Load<CharacterAnimationDefinition>("Characters/PlayerAnimationDefinition");
             _characterStyle = Resources.Load<CharacterStyleData>("Character/CharacterStyleData");
             _font = CreateMenuFont();
+
+            // The shipped settings asset. Loaded here rather than in Awake so a missing asset is one
+            // more thing LoadResources reports, and loaded FROM DISK immediately: the panel must show
+            // what the player last chose, not the asset's defaults.
+            _gameSettings = Resources.Load<GameSettings>("GameSettings");
+            if (_gameSettings == null)
+            {
+                // Not fatal — the menu still runs — but the Options panel would have nothing to
+                // drive, which reads as "the sliders are broken" rather than "the asset is missing".
+                Debug.LogWarning("[MainMenuSceneBootstrapper] No GameSettings asset in Resources. The " +
+                                 "Options panel will be disabled and the game will boot on defaults.");
+            }
+            else
+            {
+                SettingsRuntime.Load(_gameSettings);
+            }
 
             _sprites = new RuntimeSprites
             {
@@ -230,6 +311,9 @@ namespace PFE.UI.MainMenu
             RectTransform root = MakeRect("GeneratedMainMenu", transform, Vector2.zero, Vector2.one, Center, Vector2.zero, Vector2.zero);
             BuildBackground(root);
             BuildStaticChrome(root);
+            // The tip has been read by BuildStaticChrome; move the cursor on so the next visit shows
+            // the next one (MainMenu.as:558-560).
+            AdvanceAdvice();
 
             RectTransform overlayRoot = MakeRect("OverlayRoot", root, Vector2.zero, Vector2.one, Center, Vector2.zero, Vector2.zero);
             CanvasGroup newGamePanel = BuildNewGamePanel(overlayRoot);
@@ -273,32 +357,148 @@ namespace PFE.UI.MainMenu
         void BuildStaticChrome(RectTransform parent)
         {
             RectTransform nav = MakeRect("Navigation", parent, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(320f, 360f), new Vector2(84f, -76f));
-            MakeMenuButton(nav, "Continue", new Vector2(0f, 0f), new Vector2(232f, 48f), 22, OnContinuePressed);
-            MakeMenuButton(nav, "Load game", new Vector2(0f, -58f), new Vector2(196f, 32f), 16, OnLoadPressed);
-            MakeMenuButton(nav, "New game", new Vector2(0f, -104f), new Vector2(196f, 32f), 16, () => _menuManager.ShowNewGame());
-            MakeMenuButton(nav, "Options", new Vector2(0f, -150f), new Vector2(196f, 32f), 16, () => _menuManager.ShowOptions());
+            MakeMenuButton(nav, "Continue", new Vector2(0f, 0f), new Vector2(232f, 48f), 22, OnContinuePressed, "contgame");
+            MakeMenuButton(nav, "Load game", new Vector2(0f, -58f), new Vector2(196f, 32f), 16, OnLoadPressed, "loadgame");
+            MakeMenuButton(nav, "New game", new Vector2(0f, -104f), new Vector2(196f, 32f), 16, () => _menuManager.ShowNewGame(), "newgame");
+            MakeMenuButton(nav, "Options", new Vector2(0f, -150f), new Vector2(196f, 32f), 16, () => _menuManager.ShowOptions(), "options");
             MakeMenuButton(nav, "Mods", new Vector2(0f, -196f), new Vector2(196f, 32f), 16, OnModsPressed);
-            MakeMenuButton(nav, "Authors", new Vector2(0f, -242f), new Vector2(196f, 32f), 16, () => _menuManager.ShowAbout());
+            MakeMenuButton(nav, "Authors", new Vector2(0f, -242f), new Vector2(196f, 32f), 16, () => _menuManager.ShowAbout(), "about");
             MakeMenuButton(nav, "Connect (LAN)", new Vector2(0f, -288f), new Vector2(196f, 32f), 16, () => _menuManager.ShowConnect());
 
             RectTransform info = MakeRect("InfoBlock", parent, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(280f, 180f), new Vector2(84f, 242f));
-            MakeText("InfoHeader", info, "Useful information and links:", 16, Accent, TextAnchor.UpperLeft, new Vector2(0f, 152f), new Vector2(270f, 24f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
-            MakeText("InfoLinks", info, "Game website\nThe latest version of the game\nGame Wiki in Russian\nGame Wiki in English\nDiscord Server\nAuthor DeviantArt page", 15, PanelText, TextAnchor.UpperLeft, new Vector2(0f, 126f), new Vector2(270f, 140f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
+            MakeText("InfoHeader", info, Gui("inform", "Useful information and links:"), 16, Accent, TextAnchor.UpperLeft, new Vector2(0f, 152f), new Vector2(270f, 24f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
+            MakeText("InfoLinks", info, InfoLinksText(), 15, PanelText, TextAnchor.UpperLeft, new Vector2(0f, 126f), new Vector2(270f, 140f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
 
             RectTransform footer = MakeRect("Footer", parent, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(320f, 80f), new Vector2(64f, 20f));
             MakeText("Site", footer, "foe.ucoz.org", 20, Accent, TextAnchor.UpperLeft, new Vector2(0f, 42f), new Vector2(260f, 24f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
             MakeText("DA", footer, "deviantart.com/empalu", 18, Accent, TextAnchor.UpperLeft, new Vector2(0f, 18f), new Vector2(300f, 24f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
-            MakeText("Version", footer, "Version 1.0.3", 16, Version, TextAnchor.UpperLeft, new Vector2(24f, -10f), new Vector2(220f, 22f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
+            MakeText("Version", footer, VersionText(), 16, Version, TextAnchor.UpperLeft, new Vector2(24f, -10f), new Vector2(220f, 22f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
 
-            MakeText("Hint", parent, "You can throw a grenade or plant a mine at any moment using [G] key,\neven if you are currently using another weapon.", 16, Hint, TextAnchor.UpperLeft, new Vector2(-34f, -332f), new Vector2(560f, 48f), Center, Center, Center);
+            // `mm.adv.text = Res.advText(world.nadv)` (MainMenu.as:303) — one tip from the document's
+            // positional <advice> list, rotating once per menu visit.
+            MakeText("Hint", parent, AdviceText(), 16, Hint, TextAnchor.UpperLeft, new Vector2(-34f, -332f), new Vector2(560f, 48f), Center, Center, Center);
+
+            BuildLanguageButtons(parent);
+        }
+
+        /// <summary>
+        /// The nine pack buttons, built from <c>lang.xml</c> rather than a literal array.
+        ///
+        /// <para><b>Why the manifest and not a list.</b> The port carried a hardcoded
+        /// <c>Languages</c> array with the right nine names, which was correct as decoration and would
+        /// have been wrong the moment a pack was added, renamed or marked <c>off</c>. The manifest is
+        /// the same file the Oracle reads (<c>MainMenu.as:250</c>), so the picker and the loader cannot
+        /// disagree about what exists.</para>
+        ///
+        /// <para><b>Hidden when there is nothing to choose.</b> <c>if(world.kolLangs &gt; 1)</c>
+        /// (<c>MainMenu.as:244</c>) — a build with one pack shows no buttons at all, which is exactly
+        /// the pre-localisation port.</para>
+        /// </summary>
+        void BuildLanguageButtons(RectTransform parent)
+        {
+            IReadOnlyList<LocalisationCatalog.Pack> packs = LocalisationCatalog.Available;
+            if (packs.Count <= 1) return;
 
             RectTransform languages = MakeRect("Languages", parent, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(160f, 360f), new Vector2(-24f, 46f));
             float y = 0f;
-            for (int i = 0; i < Languages.Length; i++)
+            for (int i = 0; i < packs.Count; i++)
             {
-                MakeLanguageButton(languages, Languages[i], new Vector2(0f, y), new Vector2(140f, 34f), null);
+                string id = packs[i].Id;
+                MakeLanguageButton(languages, packs[i].NativeName, new Vector2(0f, y), new Vector2(140f, 34f),
+                    () => OnLanguagePressed(id));
                 y += 38f;
             }
+        }
+
+        /// <summary>
+        /// Switches the interface language in place — the Oracle's <c>funLang</c>
+        /// (<c>MainMenu.as:687-707</c>) plus the reload its <c>step</c> performs when the document
+        /// arrives (<c>:735-747</c>).
+        ///
+        /// <para><b>Why a full rebuild and not a text pass.</b> The Oracle re-applies every caption
+        /// through <c>setMainLang</c> and <c>pip.updateLang</c>; the port builds its whole menu from
+        /// code, so the equivalent is to build it again — which is also what makes every generated
+        /// label, row and difficulty button correct without a per-widget refresh path. The cost is a
+        /// few hundred objects, once per click.</para>
+        ///
+        /// <para><b>Order matters.</b> The catalogue is switched <i>before</i> the rebuild so the new
+        /// labels are resolved from the new document on their very first pass; the setting is written
+        /// after a successful switch so a failed load does not persist a language the player never
+        /// got.</para>
+        /// </summary>
+        void OnLanguagePressed(string id)
+        {
+            if (string.Equals(id, LocalisationCatalog.Language, StringComparison.Ordinal)) return;   // :690
+
+            if (!PfeTextTableProvider.SetLanguage(id)) return;
+
+            if (_gameSettings != null)
+            {
+                _gameSettings.Language = id;
+                SettingsRuntime.Save(_gameSettings);
+            }
+
+            BuildLayout();
+        }
+
+        /// <summary>The version line — <c>"&lt;b&gt;" + guiText("version") + " " + version</c>
+        /// (<c>MainMenu.as:276</c>), with the word translated and the number fixed.</summary>
+        string VersionText()
+        {
+            string word = PfeTextTableProvider.Shared.TryGet("g", "version", 0, out string localised) &&
+                          !string.IsNullOrEmpty(localised)
+                ? localised
+                : "Version";
+            return word + " " + GameVersion;
+        }
+
+        /// <summary>
+        /// The link list — <c>Res.txt("g","inform",1)</c>'s six anchored labels, one per line.
+        ///
+        /// <para>The hrefs are dropped: the port draws plain text, so a URL that cannot be clicked
+        /// would be noise. The labels are translated, which is what the Oracle shows.</para>
+        /// </summary>
+        string InfoLinksText()
+        {
+            IReadOnlyList<string> links = PfeTextTableProvider.Shared.InfoLinks("gui", "inform");
+            if (links.Count == 0) return DefaultInfoLinks;
+            return string.Join("\n", links);
+        }
+
+        /// <summary>
+        /// The rotating tip — <c>Res.advText(nadv)</c>, where <c>nadv</c> is persisted and advanced
+        /// once per menu visit (<c>World.as:659-670</c>, <c>MainMenu.as:558-560</c>).
+        ///
+        /// <para><b>Read, then advance.</b> The tip on screen is the stored index; the stored index
+        /// then moves on, so the next visit shows the next one. Wrapping uses the <i>current</i>
+        /// document's count, because a translation may have a different number of tips than
+        /// English.</para>
+        /// </summary>
+        string AdviceText()
+        {
+            PipTextTable text = PfeTextTableProvider.Shared;
+            int count = text.AdviceCount;
+            if (count <= 0) return DefaultHint;
+
+            int index = _gameSettings != null ? _gameSettings.AdviceIndex % count : 0;
+            string advice = text.Advice(index);
+            return string.IsNullOrEmpty(advice) ? DefaultHint : advice;
+        }
+
+        /// <summary>
+        /// Moves the tip cursor on, once per menu build — <c>++world.nadv</c> with its wrap
+        /// (<c>MainMenu.as:558-560</c>). Persisted immediately: the Oracle writes its config object at
+        /// the same point, and a tip that reset every launch would repeat the first one for ever.
+        /// </summary>
+        void AdvanceAdvice()
+        {
+            if (_gameSettings == null) return;
+
+            int count = PfeTextTableProvider.Shared.AdviceCount;
+            if (count <= 0) return;
+
+            _gameSettings.AdviceIndex = (_gameSettings.AdviceIndex + 1) % count;
+            SettingsRuntime.Save(_gameSettings);
         }
 
         CanvasGroup BuildNewGamePanel(RectTransform parent)
@@ -308,7 +508,7 @@ namespace PFE.UI.MainMenu
 
             RectTransform content = MakeRect("NewGameContent", rect, Vector2.zero, Vector2.one, Center, Vector2.zero, Vector2.zero);
             _newGameContentGroup = content.gameObject.AddComponent<CanvasGroup>();
-            MakeText("Title", content, "New game", 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 250f), new Vector2(320f, 24f), Center, Center, Center);
+            MakeText("Title", content, Gui("newgame", "New game"), 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 250f), new Vector2(320f, 24f), Center, Center, Center);
 
             // Who this run is played as. Deliberately beside the difficulty column rather than inside
             // the name/preview stack: a preset owns the name and the body, so the two controls it
@@ -321,6 +521,14 @@ namespace PFE.UI.MainMenu
 
             RectTransform difficultyRoot = MakeRect("DifficultyRoot", content, Center, Center, Center, new Vector2(270f, 320f), new Vector2(-215f, 54f));
             ToggleGroup difficultyGroup = difficultyRoot.gameObject.AddComponent<ToggleGroup>();
+
+            // MainMenu.as:281 — the Oracle labels this column. Without it the five rows read as five
+            // unexplained words, and the word the player needs ("Difficulty options") is already
+            // translated in every pack.
+            MakeText("DifficultyHeader", content, Gui("hardopt", "Difficulty options"), 14, Hint,
+                TextAnchor.MiddleCenter, new Vector2(-215f, 222f), new Vector2(270f, 20f),
+                Center, Center, Center);
+
             float difficultyY = 120f;
             foreach (NewGameDifficulty difficulty in DifficultyOrder)
             {
@@ -329,7 +537,7 @@ namespace PFE.UI.MainMenu
                 difficultyY -= 58f;
             }
 
-            MakeText("NameLabel", content, "Enter your character's name", 16, PanelText, TextAnchor.MiddleCenter, new Vector2(30f, 196f), new Vector2(200f, 22f), Center, Center, Center);
+            MakeText("NameLabel", content, Gui("inputname", "Enter your character's name"), 16, PanelText, TextAnchor.MiddleCenter, new Vector2(30f, 196f), new Vector2(200f, 22f), Center, Center, Center);
             _nameInput = MakeInput(content, new Vector2(30f, 163f), new Vector2(195f, 32f));
             _nameInput.text = _settings.playerName;
             _nameInput.onValueChanged.AddListener(value =>
@@ -342,7 +550,7 @@ namespace PFE.UI.MainMenu
             MakeImage("PreviewBacking", preview, null, new Color(0f, 0f, 0f, 0.35f), Vector2.zero, Vector2.one, Center, Vector2.zero, Vector2.zero);
             _newGamePreviewPresenter = BuildCharacterPreview(preview, _settings.appearance, 28);
 
-            _customizeButton = MakeActionButton(content, "Customize appearance", new Vector2(30f, -126f), new Vector2(220f, 40f), OpenCustomizationPanel);
+            _customizeButton = MakeActionButton(content, "Customize appearance", new Vector2(30f, -126f), new Vector2(220f, 40f), OpenCustomizationPanel, "butvid");
 
             RectTransform rules = MakeRect("Rules", content, Center, Center, Center, new Vector2(250f, 250f), new Vector2(265f, 78f));
             float ruleY = 110f;
@@ -353,8 +561,8 @@ namespace PFE.UI.MainMenu
             }
 
             _summaryText = MakeText("Summary", content, string.Empty, 15, PanelText, TextAnchor.MiddleCenter, new Vector2(0f, -196f), new Vector2(620f, 72f), Center, Center, Center);
-            MakeText("Warning", content, "Attention! Autosave slot will be overwritten.", 15, Version, TextAnchor.MiddleCenter, new Vector2(0f, -256f), new Vector2(520f, 24f), Center, Center, Center);
-            MakeActionButton(content, "Cancel", new Vector2(-104f, -286f), new Vector2(168f, 44f), () => _menuManager.ShowTitle());
+            MakeText("Warning", content, Gui("loadwarn", "Attention! Autosave slot will be overwritten."), 15, Version, TextAnchor.MiddleCenter, new Vector2(0f, -256f), new Vector2(520f, 24f), Center, Center, Center);
+            MakeActionButton(content, "Cancel", new Vector2(-104f, -286f), new Vector2(168f, 44f), () => _menuManager.ShowTitle(), "cancel");
             MakeActionButton(content, "Start", new Vector2(104f, -286f), new Vector2(168f, 44f), OnStartPressed);
 
             _customizationContentGroup = BuildCustomizationPanel(rect);
@@ -364,23 +572,285 @@ namespace PFE.UI.MainMenu
 
         CanvasGroup BuildLoadPanel(RectTransform parent)
         {
-            CanvasGroup panel = MakePanel("LoadPanel", parent, new Vector2(760f, 420f));
+            CanvasGroup panel = MakePanel("LoadPanel", parent, new Vector2(760f, 460f));
             RectTransform rect = (RectTransform)panel.transform;
-            MakeText("Title", rect, "Load game", 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 166f), new Vector2(320f, 24f), Center, Center, Center);
-            _loadText = MakeText("Body", rect, string.Empty, 16, PanelText, TextAnchor.UpperLeft, new Vector2(0f, 36f), new Vector2(620f, 220f), Center, Center, Center);
-            MakeActionButton(rect, "Close", new Vector2(0f, -166f), new Vector2(180f, 44f), () => _menuManager.ShowTitle());
+            MakeText("Title", rect, Gui("loadgame", "Load game"), 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 186f), new Vector2(320f, 24f), Center, Center, Center);
+
+            // The list is a real scroll view rather than the single text block this panel used to
+            // hold. The old body was a StringBuilder of "1. <guid>" lines with a TODO at the bottom:
+            // readable, but nothing in it could be clicked, so Load game was a dead end and Continue
+            // had nowhere to send the player.
+            RectTransform scrollViewport = MakeRect("LoadScrollViewport", rect, Center, Center, Center,
+                new Vector2(660f, 300f), new Vector2(0f, 10f));
+            Image viewportBg = scrollViewport.gameObject.AddComponent<Image>();
+            viewportBg.color = new Color(0f, 0f, 0f, 0.28f);
+            scrollViewport.gameObject.AddComponent<RectMask2D>();
+            ScrollRect scrollRect = scrollViewport.gameObject.AddComponent<ScrollRect>();
+            scrollRect.horizontal = false;
+            scrollRect.vertical = true;
+            scrollRect.scrollSensitivity = 24f;
+
+            _loadListContainer = MakeRect("LoadListContent", scrollViewport,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, 0f), Vector2.zero);
+            scrollRect.content = _loadListContainer;
+            scrollRect.viewport = scrollViewport;
+
+            // The empty state, kept as its own label so the list can be empty without the panel
+            // looking broken (and so "no saves" does not have to pretend to be a card).
+            _loadText = MakeText("Empty", rect, string.Empty, 16, PanelText, TextAnchor.MiddleCenter,
+                new Vector2(0f, 10f), new Vector2(620f, 120f), Center, Center, Center);
+
+            MakeActionButton(rect, "Close", new Vector2(0f, -186f), new Vector2(180f, 44f), () => _menuManager.ShowTitle(), "close");
             PopulateLoadPanel();
             return panel;
         }
 
+        /// <summary>
+        /// The Options screen — the port of the parts of <c>PipPageOpt.as</c>'s Options sub-page
+        /// (<c>PipPageOpt.as:154-215</c>) that this port actually has: the two volume sliders, the
+        /// simulation tick rate and the mature-content filter.
+        ///
+        /// <para><b>What replaced what.</b> This panel used to be four lines of text ending in a
+        /// <c>TODO: hook real display, audio, controls, and gameplay toggles</c>. Every control here
+        /// now writes <see cref="GameSettings"/> and persists through <see cref="SettingsRuntime"/>, so
+        /// the main menu and the in-game page edit the same file and cannot disagree.</para>
+        ///
+        /// <para><b>Deliberately absent: fullscreen, zoom, camera shake, hit numbers, hints, system
+        /// cursor.</b> Each is a display or gameplay toggle with no ported consumer, and a checkbox
+        /// that changes nothing is worse than no checkbox — it teaches the player the panel lies.
+        /// They are named in the hint line instead, so the gap is visible rather than silent.</para>
+        /// </summary>
         CanvasGroup BuildOptionsPanel(RectTransform parent)
         {
-            CanvasGroup panel = MakePanel("OptionsPanel", parent, new Vector2(760f, 420f));
+            CanvasGroup panel = MakePanel("OptionsPanel", parent, new Vector2(760f, 460f));
             RectTransform rect = (RectTransform)panel.transform;
-            MakeText("Title", rect, "Options", 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 166f), new Vector2(320f, 24f), Center, Center, Center);
-            MakeText("Body", rect, "Static layout only for now.\n\nThe original game has large Options and Controls pages.\nThis panel keeps the screen flow and recreated layout moving.\n\nTODO: hook real display, audio, controls, and gameplay toggles.", 17, PanelText, TextAnchor.UpperLeft, new Vector2(0f, 26f), new Vector2(620f, 230f), Center, Center, Center);
-            MakeActionButton(rect, "Close", new Vector2(0f, -166f), new Vector2(180f, 44f), () => _menuManager.ShowTitle());
+            MakeText("Title", rect, Gui("options", "Options"), 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 196f), new Vector2(320f, 24f), Center, Center, Center);
+
+            _sfxSlider = MakeVolumeSlider(rect, "SfxVolume", "Sound volume", 132f, out _sfxValueText);
+            _musicSlider = MakeVolumeSlider(rect, "MusicVolume", "Music volume", 88f, out _musicValueText);
+
+            // The tick rate is a discrete choice of four values, so it is a cycling button rather than a
+            // slider: a slider would imply a continuum and would invite 45 Hz, which snaps to 30 and
+            // would look like the control ignored the player.
+            MakeText("TickRateLabel", rect, "Simulation rate", 16, PanelText, TextAnchor.MiddleLeft,
+                new Vector2(-300f, 34f), new Vector2(220f, 24f), Center, Center, Center);
+            _tickRateValueText = MakeText("TickRateValue", rect, string.Empty, 16, Accent,
+                TextAnchor.MiddleCenter, new Vector2(-40f, 34f), new Vector2(140f, 24f), Center, Center, Center);
+            MakeActionButton(rect, "Change", new Vector2(110f, 34f), new Vector2(120f, 30f), CycleTickRate);
+
+            _matureFilterToggle = MakeCheckboxRow(rect, "MatureFilter", "Filter obscene language", -14f,
+                out _matureFilterLabel);
+
+            _optionsStatusText = MakeText("Status", rect, string.Empty, 14, Hint, TextAnchor.MiddleCenter,
+                new Vector2(0f, -64f), new Vector2(640f, 22f), Center, Center, Center);
+
+            MakeText("Hint", rect,
+                "Volumes apply immediately. The simulation rate applies when the game is next started.\n" +
+                "Fullscreen, zoom, camera shake and hit-number toggles are not ported yet.",
+                13, PanelText, TextAnchor.MiddleCenter, new Vector2(0f, -108f), new Vector2(660f, 44f),
+                Center, Center, Center);
+
+            MakeActionButton(rect, "Close", new Vector2(0f, -196f), new Vector2(180f, 44f), () => _menuManager.ShowTitle(), "close");
+
+            RefreshOptionsControls();
             return panel;
+        }
+
+        /// <summary>
+        /// One 0..100 volume row. Whole numbers because that is what the Oracle's
+        /// <c>ScrollBar</c> reports (<c>Math.round(Snd.globalVol * 100)</c>, <c>PipPageOpt.as:168</c>)
+        /// and because a 0.01 step on a 228 px track is a sub-pixel change the player cannot aim at.
+        /// </summary>
+        Slider MakeVolumeSlider(RectTransform parent, string name, string label, float y, out Text valueText)
+        {
+            RectTransform row = MakeRect(name + "Row", parent, Center, Center, Center, new Vector2(660f, 30f), new Vector2(0f, y));
+            MakeText("Label", row, label, 16, PanelText, TextAnchor.MiddleLeft,
+                new Vector2(-270f, 0f), new Vector2(220f, 24f), Center, Center, Center);
+
+            RectTransform sliderRect = MakeRect(name + "Slider", row, Center, Center, Center, new Vector2(300f, 18f), new Vector2(-20f, 0f));
+            Image background = sliderRect.gameObject.AddComponent<Image>();
+            background.color = new Color(0f, 0.18f, 0.14f, 0.92f);
+
+            RectTransform fillArea = MakeRect("FillArea", sliderRect, Vector2.zero, Vector2.one, Center, new Vector2(-14f, -8f), Vector2.zero);
+            Image fill = MakeImage("Fill", fillArea, null, Accent, new Vector2(0f, 0f), new Vector2(1f, 1f), Center, Vector2.zero, Vector2.zero);
+            RectTransform handle = MakeRect("Handle", sliderRect, Center, Center, Center, new Vector2(12f, 18f), Vector2.zero);
+            Image handleImage = handle.gameObject.AddComponent<Image>();
+            handleImage.color = Color.white;
+
+            Slider slider = sliderRect.gameObject.AddComponent<Slider>();
+            slider.direction = Slider.Direction.LeftToRight;
+            slider.minValue = 0f;
+            slider.maxValue = 100f;
+            slider.wholeNumbers = true;
+            slider.targetGraphic = handleImage;
+            slider.fillRect = fill.rectTransform;
+            slider.handleRect = handle;
+
+            // Assigned to a local first: an `out` parameter cannot be captured by the lambda below.
+            Text value = MakeText("Value", row, "0", 16, Accent, TextAnchor.MiddleRight,
+                new Vector2(270f, 0f), new Vector2(80f, 24f), Center, Center, Center);
+            valueText = value;
+
+            // The volume this row owns, so one handler serves both sliders without the row having to
+            // remember which is which at the call site.
+            bool isSfx = name == "SfxVolume";
+            slider.onValueChanged.AddListener(percent =>
+            {
+                value.text = Mathf.RoundToInt(percent) + "%";
+                OnVolumeChanged(isSfx, percent);
+            });
+
+            return slider;
+        }
+
+        /// <summary>
+        /// One checkbox row, built the way <see cref="MakeRuleToggle"/> builds the new-game rules: an
+        /// off image that takes the click and an on image toggled over it. Two images rather than one
+        /// swapped sprite, because the imported checkbox art is a pair.
+        /// </summary>
+        Toggle MakeCheckboxRow(RectTransform parent, string name, string label, float y, out Text labelText)
+        {
+            RectTransform row = MakeRect(name + "Row", parent, Center, Center, Center, new Vector2(660f, 28f), new Vector2(0f, y));
+            Toggle toggle = row.gameObject.AddComponent<Toggle>();
+            toggle.transition = Selectable.Transition.None;
+
+            Image off = MakeImage("Off", row, _sprites.checkboxOff, Color.white, Center, Center, Center, new Vector2(-300f, 0f), new Vector2(16f, 16f));
+            Image on = MakeImage("On", row, _sprites.checkboxOn, Color.white, Center, Center, Center, new Vector2(-300f, 0f), new Vector2(16f, 16f));
+            off.raycastTarget = true;
+            toggle.targetGraphic = off;
+            toggle.graphic = on;
+
+            Text labelView = MakeText("Label", row, label, 16, PanelText, TextAnchor.MiddleLeft,
+                new Vector2(20f, 0f), new Vector2(560f, 24f), Center, Center, Center);
+            labelText = labelView;
+
+            toggle.onValueChanged.AddListener(isOn =>
+            {
+                on.enabled = isOn;
+                labelView.color = isOn ? Accent : PanelText;
+                OnMatureFilterChanged(isOn);
+            });
+
+            return toggle;
+        }
+
+        /// <summary>
+        /// Pushes the live settings into the controls. Runs at build time and after every external
+        /// change (a reset, or the panel being reopened), with event dispatch suppressed so populating
+        /// the panel cannot write the file back to disk.
+        /// </summary>
+        void RefreshOptionsControls()
+        {
+            _suppressOptionsEvents = true;
+            try
+            {
+                bool hasSettings = _gameSettings != null;
+
+                if (_sfxSlider != null)
+                {
+                    _sfxSlider.interactable = hasSettings;
+                    _sfxSlider.value = hasSettings ? Mathf.RoundToInt(_gameSettings.SfxVolume * 100f) : 0f;
+                }
+
+                if (_musicSlider != null)
+                {
+                    _musicSlider.interactable = hasSettings;
+                    _musicSlider.value = hasSettings ? Mathf.RoundToInt(_gameSettings.MusicVolume * 100f) : 0f;
+                }
+
+                if (_sfxValueText != null) _sfxValueText.text = Mathf.RoundToInt(_sfxSlider != null ? _sfxSlider.value : 0f) + "%";
+                if (_musicValueText != null) _musicValueText.text = Mathf.RoundToInt(_musicSlider != null ? _musicSlider.value : 0f) + "%";
+
+                if (_tickRateValueText != null)
+                {
+                    _tickRateValueText.text = hasSettings
+                        ? _gameSettings.SimulationTicksPerSecond + " Hz"
+                        : "n/a";
+                }
+
+                if (_matureFilterToggle != null)
+                {
+                    _matureFilterToggle.interactable = hasSettings;
+                    _matureFilterToggle.isOn = hasSettings && _gameSettings.MatureContentFilter;
+                }
+
+                if (_matureFilterLabel != null)
+                {
+                    _matureFilterLabel.color = _matureFilterToggle != null && _matureFilterToggle.isOn ? Accent : PanelText;
+                }
+
+                if (_optionsStatusText != null && _gameSettings == null)
+                {
+                    _optionsStatusText.text = "No GameSettings asset was found, so these controls are read-only.";
+                }
+            }
+            finally
+            {
+                _suppressOptionsEvents = false;
+            }
+        }
+
+        void OnVolumeChanged(bool isSfx, float percent)
+        {
+            if (_suppressOptionsEvents || _gameSettings == null)
+            {
+                return;
+            }
+
+            float volume = Mathf.Clamp01(percent / 100f);
+            if (isSfx) _gameSettings.SfxVolume = volume;
+            else _gameSettings.MusicVolume = volume;
+
+            CommitOptions();
+        }
+
+        void OnMatureFilterChanged(bool isOn)
+        {
+            if (_suppressOptionsEvents || _gameSettings == null)
+            {
+                return;
+            }
+
+            _gameSettings.MatureContentFilter = isOn;
+            CommitOptions();
+        }
+
+        /// <summary>
+        /// Applies and persists whatever just changed.
+        ///
+        /// <para><b>Applied before persisted, and both through <see cref="SettingsRuntime"/>.</b> The
+        /// mature filter is a static the simulation reads, so a change that was only written to disk
+        /// would look ignored until the next boot; the volume is polled by
+        /// <c>AudioVolumeSync</c> from the settings object, so the write to the object is what makes it
+        /// audible this frame.</para>
+        /// </summary>
+        void CommitOptions()
+        {
+            SettingsRuntime.Apply(_gameSettings);
+            SettingsRuntime.Save(_gameSettings);
+
+            if (_optionsStatusText != null)
+            {
+                _optionsStatusText.text = "Saved.";
+            }
+        }
+
+        void CycleTickRate()
+        {
+            if (_gameSettings == null)
+            {
+                return;
+            }
+
+            _gameSettings.SimulationTicksPerSecond = SimClock.NextSupported(_gameSettings.SimulationTicksPerSecond);
+            SettingsRuntime.Save(_gameSettings);
+
+            if (_tickRateValueText != null) _tickRateValueText.text = _gameSettings.SimulationTicksPerSecond + " Hz";
+            if (_optionsStatusText != null)
+            {
+                _optionsStatusText.text = $"Simulation rate set to {_gameSettings.SimulationTicksPerSecond} Hz — " +
+                                          "takes effect on the next start.";
+            }
         }
 
         CanvasGroup BuildModsPanel(RectTransform parent)
@@ -406,7 +876,7 @@ namespace PFE.UI.MainMenu
             _modsStatusText = MakeText("Status", rect, string.Empty, 14, Hint, TextAnchor.MiddleCenter, new Vector2(0f, -166f), new Vector2(720f, 36f), Center, Center, Center);
 
             MakeActionButton(rect, "Apply", new Vector2(-110f, -226f), new Vector2(180f, 44f), ApplyModChanges);
-            MakeActionButton(rect, "Close", new Vector2(110f, -226f), new Vector2(180f, 44f), () => _menuManager.ShowTitle());
+            MakeActionButton(rect, "Close", new Vector2(110f, -226f), new Vector2(180f, 44f), () => _menuManager.ShowTitle(), "close");
             _modSettingsPanel = BuildModSettingsPanel(rect);
             PopulateModsPanel();
             return panel;
@@ -425,7 +895,7 @@ namespace PFE.UI.MainMenu
                 new Vector2(510f, 320f), new Vector2(0f, -6f));
 
             MakeActionButton(rect, "Reset", new Vector2(-110f, -196f), new Vector2(180f, 40f), ResetOpenModSettings);
-            MakeActionButton(rect, "Close", new Vector2(110f, -196f), new Vector2(180f, 40f), CloseModSettings);
+            MakeActionButton(rect, "Close", new Vector2(110f, -196f), new Vector2(180f, 40f), CloseModSettings, "close");
             return panel;
         }
 
@@ -690,10 +1160,51 @@ namespace PFE.UI.MainMenu
         {
             CanvasGroup panel = MakePanel("AboutPanel", parent, new Vector2(824f, 610f));
             RectTransform rect = (RectTransform)panel.transform;
-            MakeText("Title", rect, "Authors", 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 250f), new Vector2(320f, 24f), Center, Center, Center);
-            MakeText("Body", rect, "<color=#FFE755>Empalu</color> - concept, programming, graphics\n<color=#FFE755>DipFanken</color> - graphics, locations design\n<color=#FFE755>Mihasik</color> - English localization\n\nThe game is based on the \"Fallout: Equestria\" story by Kkat.\nThis project is a free fan game recreation.\n\nMusic and license details from the original launcher can be moved here later.\n\nTODO: replace this block with the final authors/about content data.", 17, PanelText, TextAnchor.UpperLeft, new Vector2(0f, 26f), new Vector2(660f, 320f), Center, Center, Center);
+            MakeText("Title", rect, Gui("about", "Authors"), 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 250f), new Vector2(320f, 24f), Center, Center, Center);
+            MakeText("Body", rect, AboutBody(), 17, PanelText, TextAnchor.UpperLeft, new Vector2(0f, 26f), new Vector2(660f, 320f), Center, Center, Center);
             MakeActionButton(rect, "OK", new Vector2(0f, -286f), new Vector2(180f, 44f), () => _menuManager.ShowTitle());
             return panel;
+        }
+
+        /// <summary>
+        /// The About body, assembled the way <c>MainMenu.as:717-723</c> assembles it: the
+        /// <c>about</c> entry's <c>info</c> child, then the music heading and the <c>usedmusic</c> entry's
+        /// <c>info</c> child.
+        ///
+        /// <para><b>This replaced a hardcoded English block that ended in a TODO.</b> The block had the
+        /// same three names in it, which is why the gap was easy to miss — but it was English-only, it
+        /// dropped the four contributors the pack lists, and it said "Music and license details … can be
+        /// moved here later" on a shipped screen. The pack has carried the real text in every one of the
+        /// nine languages all along.</para>
+        ///
+        /// <para><b><c>FlashTextStyle.Format</c> and not the raw string.</b> The pack writes the names in
+        /// brackets — <c>[Empalu]</c> — which is the Oracle's <c>formatText</c> keyword syntax, and
+        /// <c>[br]</c> for a line break, which Unity's <c>Text</c> does not understand. Formatting here
+        /// keeps the two from leaking onto the screen as literal square brackets and the word "br".</para>
+        /// </summary>
+        string AboutBody()
+        {
+            PipTextTable table = PfeTextTableProvider.Shared;
+
+            string authors = FormatBody(table.Text("g", "about", 1));
+            string music = FormatBody(table.Text("g", "usedmusic", 1));
+            string heading = Gui("usedmusic", "Music:");
+
+            if (string.IsNullOrEmpty(authors) && string.IsNullOrEmpty(music)) return string.Empty;
+            if (string.IsNullOrEmpty(music)) return authors;
+
+            return authors + "\n\n" + heading + "\n" + music;
+        }
+
+        /// <summary>
+        /// One pack body as Unity rich text: <c>[br]</c> to a newline, then the Oracle's
+        /// <c>formatText</c> bracket/spacing pass.
+        /// </summary>
+        static string FormatBody(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+
+            return PfeTextFormatter.Format(text.Replace("[br]", "\n"), FlashStyleSheet.Hud, null, null);
         }
 
         CanvasGroup BuildConnectPanel(RectTransform parent)
@@ -739,7 +1250,8 @@ namespace PFE.UI.MainMenu
             MakeText("Hint", rect,
                 "Host binds 0.0.0.0 on this port. Join needs the host's LAN IPv4 (e.g. 192.168.1.23).\n" +
                 "Both machines need the same build and UDP reachable on this port.\n" +
-                "World/campaign replication is not wired yet: each machine still builds its own world.",
+                "The host's run rules and land apply to both machines. A downed teammate revives on E " +
+                "for 10 s; with 'We live once' a revive leaves a Debt, and a second downing is final.",
                 15, PanelText, TextAnchor.UpperLeft, new Vector2(0f, -100f), new Vector2(660f, 80f),
                 Center, Center, Center);
 
@@ -753,7 +1265,7 @@ namespace PFE.UI.MainMenu
                     PfeNetLaunchData.ClearPending();
                     _connectStatusText.text = string.Empty;
                     _menuManager.ShowTitle();
-                });
+                }, "cancel");
             MakeActionButton(rect, "Start", new Vector2(104f, -204f), new Vector2(168f, 44f),
                 OnConnectStartPressed);
             return panel;
@@ -933,6 +1445,36 @@ namespace PFE.UI.MainMenu
             }
         }
 
+        /// <summary>
+        /// The network role this process was launched as, or <see cref="PfeNetLaunchRole.Off"/> when
+        /// it was not launched as a peer at all.
+        ///
+        /// <para><b>Why the flags are repeated as literals.</b> <c>PFE.View.asmdef</c> cannot
+        /// reference the net assembly that owns <c>PfeReplicationCodec.HostArg</c>/<c>ClientArg</c> —
+        /// the dependency runs the other way, which is why the net layer publishes
+        /// <c>MapBridge.IsClientMultiplayer</c> into this assembly rather than this assembly asking
+        /// it. So the two names are duplicated here, and
+        /// <c>CharacterSelectionWiringLintTests.AutostartRole_MatchesTheNetAssembliesOwnFlags</c>
+        /// pins them equal to those constants; a duplicated literal with no pin is how a harness
+        /// silently stops matching its own launch flags.</para>
+        /// </summary>
+        static PfeNetLaunchRole AutostartRole(string[] args)
+        {
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "-pfe-net-client", StringComparison.OrdinalIgnoreCase))
+                {
+                    return PfeNetLaunchRole.Client;
+                }
+                if (string.Equals(args[i], "-pfe-net-host", StringComparison.OrdinalIgnoreCase))
+                {
+                    return PfeNetLaunchRole.Host;
+                }
+            }
+
+            return PfeNetLaunchRole.Off;
+        }
+
         void MakeConnectModeToggle(RectTransform parent, ToggleGroup group, string label,
             PfeNetLaunchRole role, Vector2 anchoredPosition, bool isOn)
         {
@@ -996,21 +1538,209 @@ namespace PFE.UI.MainMenu
 
         void OnContinuePressed()
         {
+            // Continue means "resume where I was", so it goes straight into the newest save instead of
+            // opening a list. It used to open the Load panel, which made the two buttons identical and
+            // left the player one extra click from what they asked for.
             List<SaveMetadata> saves = SaveManager.Instance.GetAllSaves();
             if (saves.Count == 0)
             {
+                // Nothing to continue: fall through to New game rather than opening an empty list.
                 _menuManager.ShowNewGame();
                 return;
             }
 
-            PopulateLoadPanel();
-            _menuManager.ShowLoadGame();
+            // `GetAllSaves` already sorts newest-first, so the head is the most recent save. It is
+            // chosen by timestamp rather than by trusting that order, so a change there cannot make
+            // Continue open a random slot.
+            SaveMetadata newest = saves[0];
+            for (int i = 1; i < saves.Count; i++)
+            {
+                if (saves[i].timestamp > newest.timestamp)
+                {
+                    newest = saves[i];
+                }
+            }
+
+            StartLoad(newest);
         }
 
         void OnLoadPressed()
         {
             PopulateLoadPanel();
             _menuManager.ShowLoadGame();
+        }
+
+        /// <summary>
+        /// Hand a chosen save to the game scene and go there.
+        ///
+        /// <para><b>This is the whole load boot flow.</b> The menu cannot load anything itself — it has
+        /// no world, no player and no <c>SaveManager</c> host worth speaking of — so all it can do is
+        /// record the choice and change scene. <c>GameBootData.SetPendingLoad</c> is that record, and
+        /// <c>GameManager.Start</c> is its only reader: it builds the world, wires <c>SaveManager</c>,
+        /// and then calls <c>LoadGame</c> for the pending slot. Mirrors <see cref="OnStartPressed"/>
+        /// exactly, which is the point — a load and a new game differ only in what is written into
+        /// the hand-off.</para>
+        /// </summary>
+        void StartLoad(SaveMetadata save)
+        {
+            if (save == null || string.IsNullOrEmpty(save.saveId))
+            {
+                Debug.LogWarning("[MainMenu] A load was requested for a save with no id; ignoring it.");
+                return;
+            }
+
+            StartLoad(save.saveId, save.landId);
+        }
+
+        void StartLoad(string saveId, string landId)
+        {
+            if (string.IsNullOrEmpty(saveId))
+            {
+                Debug.LogWarning("[MainMenu] A load was requested with an empty save id; ignoring it.");
+                return;
+            }
+
+            // A load is not a LAN start. A request left over from a Connect attempt that failed would
+            // otherwise be consumed by the session watcher and turn this into a host/client boot.
+            PfeNetLaunchData.ClearPending();
+
+            // A load must not inherit the new-game draft either: `MapBridge.SpawnPlayer` seeds the
+            // character from it, and the save's own identity is applied later on top. Clearing it here
+            // is belt-and-braces — `SaveManager.LoadGame` clears it again before restoring — because
+            // the player would otherwise be named after an abandoned draft for one spawn.
+            GameBootData.ClearPendingNewGame();
+            GameBootData.SetPendingLoad(saveId, landId);
+
+            SceneLoader.LoadSceneAsync(SampleSceneName, useFade: true, fadeDuration: 0.22f).Forget();
+        }
+
+        void PopulateLoadPanel()
+        {
+            if (_loadListContainer == null)
+            {
+                return;
+            }
+
+            for (int i = _loadListContainer.childCount - 1; i >= 0; i--)
+            {
+                GameObject child = _loadListContainer.GetChild(i).gameObject;
+                if (Application.isPlaying)
+                    Destroy(child);
+                else
+                    DestroyImmediate(child);
+            }
+            _loadCards.Clear();
+
+            List<SaveMetadata> saves = SaveManager.Instance.GetAllSaves();
+            if (saves.Count == 0)
+            {
+                _loadListContainer.sizeDelta = new Vector2(0f, 60f);
+                if (_loadText != null)
+                {
+                    _loadText.text = "No saves were found.";
+                    _loadText.gameObject.SetActive(true);
+                }
+                return;
+            }
+
+            // Which card Continue would open, so it can be marked. Without this two saves of the same
+            // run look identical on screen and the player has to guess what Continue will do.
+            long newestTimestamp = saves[0].timestamp;
+            for (int i = 1; i < saves.Count; i++)
+            {
+                if (saves[i].timestamp > newestTimestamp) newestTimestamp = saves[i].timestamp;
+            }
+
+            const float CardHeight = 64f;
+            const float CardSpacing = 6f;
+            _loadListContainer.sizeDelta = new Vector2(0f, saves.Count * (CardHeight + CardSpacing));
+
+            for (int i = 0; i < saves.Count; i++)
+            {
+                float topOffset = -i * (CardHeight + CardSpacing);
+                _loadCards.Add(MakeSaveCard(_loadListContainer, saves[i],
+                    saves[i].timestamp == newestTimestamp, topOffset, CardHeight));
+            }
+
+            if (_loadText != null)
+            {
+                _loadText.text = string.Empty;
+                _loadText.gameObject.SetActive(false);
+            }
+        }
+
+        /// <summary>
+        /// One clickable save slot. The whole card is the button, so the hit area matches what the
+        /// player sees rather than a small label inside it.
+        /// </summary>
+        SaveSlotCardView MakeSaveCard(RectTransform parent, SaveMetadata save, bool isNewest,
+                                       float topOffset, float height)
+        {
+            string saveId = save != null && !string.IsNullOrEmpty(save.saveId) ? save.saveId : "unknown";
+
+            RectTransform cardRect = MakeRect($"SaveCard_{saveId}", parent,
+                new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
+                new Vector2(640f, height), new Vector2(0f, topOffset));
+
+            Image bg = cardRect.gameObject.AddComponent<Image>();
+            bg.sprite = _sprites != null ? _sprites.difficultyOff : null;
+            // The newest card is the one Continue opens, so it is the one that reads as selected.
+            bg.color = isNewest ? new Color(1f, 1f, 1f, 0.42f) : new Color(1f, 1f, 1f, 0.22f);
+
+            Button button = cardRect.gameObject.AddComponent<Button>();
+            button.transition = Selectable.Transition.None;
+            button.targetGraphic = bg;
+
+            // Captured by value: the loop reuses its own `save`, and a closure over a later loop's
+            // variable would make every card open whichever save was last rendered.
+            string clickSaveId = saveId;
+            string clickLandId = save != null ? save.landId : null;
+            button.onClick.AddListener(() => StartLoad(clickSaveId, clickLandId));
+
+            string playerName = save != null && !string.IsNullOrEmpty(save.playerName)
+                ? save.playerName
+                : "Unknown wanderer";
+            string land = save != null && !string.IsNullOrEmpty(save.landId) ? save.landId : "unknown land";
+            string header = isNewest ? $"{playerName}  —  {land}   (most recent)" : $"{playerName}  —  {land}";
+
+            Text headerText = MakeText("Header", cardRect, header, 17, Accent, TextAnchor.MiddleLeft,
+                new Vector2(14f, 12f), new Vector2(600f, 22f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f));
+
+            string played = FormatPlayTime(save != null ? save.playTime : 0);
+
+            // The two labels the Oracle's own slot row carries (PipPageOpt.as:132-133): the save date
+            // under `saved`, the accumulated time under `tgame`. Both are translated in all nine packs,
+            // and they are the only words on this card that a translator can supply — the rest is data.
+            string savedLabel = Pip("saved", "Saved");
+            string timeLabel = Pip("tgame", "Playing time");
+
+            string detail = save != null
+                ? $"{savedLabel}: {save.GetDateTime():yyyy-MM-dd HH:mm}   |   {timeLabel}: {played}   |   {save.GetFileSizeString()}   |   rooms {save.roomCount}"
+                : "unreadable save";
+            Text detailText = MakeText("Detail", cardRect, detail, 13, PanelText, TextAnchor.MiddleLeft,
+                new Vector2(14f, -12f), new Vector2(600f, 20f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f));
+
+            return new SaveSlotCardView
+            {
+                SaveId = saveId,
+                Button = button,
+                HeaderText = headerText,
+                DetailText = detailText,
+            };
+        }
+
+        /// <summary>Seconds as <c>h:mm</c> (or <c>m:ss</c> under an hour). 0 means "not recorded" — a
+        /// save written before playtime was tracked.</summary>
+        static string FormatPlayTime(int seconds)
+        {
+            if (seconds <= 0) return "not recorded";
+
+            int hours = seconds / 3600;
+            int minutes = (seconds % 3600) / 60;
+            if (hours > 0) return $"{hours}h {minutes:00}m";
+
+            int secs = seconds % 60;
+            return $"{minutes}m {secs:00}s";
         }
 
         void OnModsPressed()
@@ -1027,37 +1757,6 @@ namespace PFE.UI.MainMenu
             pending.playerName = string.IsNullOrWhiteSpace(_nameInput?.text) ? "Littlepip" : _nameInput.text.Trim();
             GameBootData.SetPendingNewGame(pending);
             SceneLoader.LoadSceneAsync(SampleSceneName, useFade: true, fadeDuration: 0.22f).Forget();
-        }
-
-        void PopulateLoadPanel()
-        {
-            if (_loadText == null)
-            {
-                return;
-            }
-
-            List<SaveMetadata> saves = SaveManager.Instance.GetAllSaves();
-            if (saves.Count == 0)
-            {
-                _loadText.text = "No saves were found.\n\nContinue falls back to the New game panel until richer save summaries and load boot flow are wired.";
-                return;
-            }
-
-            var builder = new StringBuilder();
-            builder.AppendLine("Latest saves:");
-            builder.AppendLine();
-            int count = Mathf.Min(6, saves.Count);
-            for (int i = 0; i < count; i++)
-            {
-                SaveMetadata save = saves[i];
-                string saveId = string.IsNullOrEmpty(save.saveId) ? "unknown" : save.saveId;
-                builder.AppendLine($"{i + 1}. {saveId}");
-                builder.AppendLine($"   {save.GetDateTime():yyyy-MM-dd HH:mm} | {save.GetFileSizeString()} | rooms: {save.roomCount}");
-                builder.AppendLine();
-            }
-
-            builder.Append("TODO: replace this temporary list with original-style save slot cards.");
-            _loadText.text = builder.ToString();
         }
 
         ModLoader EnsureModLoader()
@@ -1261,7 +1960,7 @@ namespace PFE.UI.MainMenu
             string playerName = string.IsNullOrWhiteSpace(_settings.playerName) ? "Littlepip" : _settings.playerName;
             string flags = BuildSelectedRulesSummary();
 
-            _summaryText.text = $"Player: {playerName}\nDifficulty: {NewGameSettings.GetDifficultyLabel(_settings.difficulty)}\n{flags}";
+            _summaryText.text = $"Player: {playerName}\nDifficulty: {DifficultyLabel(_settings.difficulty)}\n{flags}";
         }
 
         CharacterQuadPreviewPresenter BuildCharacterPreview(RectTransform parent, CharacterAppearance appearance, int previewLayer)
@@ -1283,7 +1982,7 @@ namespace PFE.UI.MainMenu
             RectTransform rect = MakeRect("CustomizationPanel", parent, Vector2.zero, Vector2.one, Center, Vector2.zero, Vector2.zero);
             CanvasGroup group = rect.gameObject.AddComponent<CanvasGroup>();
 
-            MakeText("Title", rect, "Customize appearance", 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 250f), new Vector2(360f, 24f), Center, Center, Center);
+            MakeText("Title", rect, Gui("butvid", "Customize appearance"), 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 250f), new Vector2(360f, 24f), Center, Center, Center);
 
             RectTransform preview = MakeRect("Preview", rect, Center, Center, Center, new Vector2(260f, 280f), new Vector2(-185f, 58f));
             MakeImage("PreviewBacking", preview, null, new Color(0f, 0f, 0f, 0.34f), Vector2.zero, Vector2.one, Center, Vector2.zero, Vector2.zero);
@@ -1323,7 +2022,7 @@ namespace PFE.UI.MainMenu
                 Center);
 
             MakeActionButton(rect, "Default", new Vector2(-176f, -286f), new Vector2(156f, 44f), ResetCustomizationToDefaults);
-            MakeActionButton(rect, "Cancel", new Vector2(0f, -286f), new Vector2(156f, 44f), () => CloseCustomizationPanel(false));
+            MakeActionButton(rect, "Cancel", new Vector2(0f, -286f), new Vector2(156f, 44f), () => CloseCustomizationPanel(false), "cancel");
             MakeActionButton(rect, "OK", new Vector2(176f, -286f), new Vector2(156f, 44f), () => CloseCustomizationPanel(true));
 
             return group;
@@ -1605,7 +2304,7 @@ namespace PFE.UI.MainMenu
             toggle.targetGraphic = background;
             toggle.transition = Selectable.Transition.None;
 
-            Text label = MakeText("Label", rect, NewGameSettings.GetDifficultyLabel(difficulty), 18, PanelText, TextAnchor.MiddleCenter, Vector2.zero, new Vector2(220f, 24f), Center, Center, Center);
+            Text label = MakeText("Label", rect, DifficultyLabel(difficulty), 18, PanelText, TextAnchor.MiddleCenter, Vector2.zero, new Vector2(220f, 24f), Center, Center, Center);
             toggle.onValueChanged.AddListener(isOn =>
             {
                 background.sprite = isOn ? _sprites.difficultyOn : _sprites.difficultyOff;
@@ -1633,7 +2332,7 @@ namespace PFE.UI.MainMenu
             toggle.targetGraphic = off;
             toggle.graphic = on;
 
-            Text label = MakeText("Label", row, NewGameSettings.GetRuleLabel(flag), 15, toggle.isOn ? Accent : PanelText, TextAnchor.MiddleLeft, Vector2.zero, new Vector2(214f, 20f), Center, Center, Center);
+            Text label = MakeText("Label", row, RuleLabel(flag), 15, toggle.isOn ? Accent : PanelText, TextAnchor.MiddleLeft, Vector2.zero, new Vector2(214f, 20f), Center, Center, Center);
             toggle.onValueChanged.AddListener(isOn =>
             {
                 on.enabled = isOn;
@@ -1662,14 +2361,78 @@ namespace PFE.UI.MainMenu
             return input;
         }
 
-        Button MakeMenuButton(RectTransform parent, string label, Vector2 anchoredPosition, Vector2 size, int fontSize, Action onClick)
+        Button MakeMenuButton(RectTransform parent, string label, Vector2 anchoredPosition, Vector2 size, int fontSize, Action onClick, string localisationKey = null)
         {
-            return MakeButton(parent, label, anchoredPosition, size, fontSize, _sprites.menuButton, onClick, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), TextAnchor.MiddleLeft, new Vector2(16f, 0f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f));
+            // The GameObject is named from the ENGLISH label on purpose: the hierarchy names are what
+            // tests and the editor overlay look up, and a name that changes with the language would
+            // make a menu button impossible to find after a switch.
+            Button button = MakeButton(parent, label, anchoredPosition, size, fontSize, _sprites.menuButton, onClick, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), TextAnchor.MiddleLeft, new Vector2(16f, 0f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f));
+            if (localisationKey != null) SetButtonCaption(button, Gui(localisationKey, label));
+            return button;
         }
 
-        Button MakeActionButton(RectTransform parent, string label, Vector2 anchoredPosition, Vector2 size, Action onClick)
+        /// <summary>
+        /// A <c>gui</c> table lookup with the call site's English literal as the fallback.
+        ///
+        /// <para><b>Why a literal fallback and not the Oracle's marker.</b> <see cref="PipTextTable.Gui"/>
+        /// returns <c>*gui_key</c> for a miss, which is the right answer for a debug surface and the
+        /// wrong one for a menu button. Every call site here passes the English it used to hardcode, so
+        /// a pack that is 99 % complete shows English in the gaps instead of an asterisk.</para>
+        ///
+        /// <para><b>Resolved at build time, not bound.</b> The menu is rebuilt from code on every
+        /// language change (<see cref="OnLanguagePressed"/>), so a value read while building is already
+        /// correct for the new language. <c>LocalisedText</c> exists for the screens that are <i>not</i>
+        /// rebuilt — the PipBuck and the HUD.</para>
+        /// </summary>
+        string Gui(string key, string fallback)
         {
-            return MakeButton(parent, label, anchoredPosition, size, 18, _sprites.actionButton, onClick, Center, Center, Center, TextAnchor.MiddleCenter, Vector2.zero, Center, Center, Center);
+            if (key == null) return fallback;
+            return PfeTextTableProvider.Shared.TryGet("g", key, 0, out string text) && !string.IsNullOrEmpty(text)
+                ? text
+                : fallback;
+        }
+
+        /// <summary>
+        /// The same resolution against the PipBuck's own table (<c>Res.pipText</c>) — the vocabulary the
+        /// Oracle uses for save slots and inventory chrome, which lives in <c>&lt;pip&gt;</c> rather than
+        /// <c>&lt;gui&gt;</c>.
+        /// </summary>
+        string Pip(string key, string fallback)
+        {
+            if (key == null) return fallback;
+            return PfeTextTableProvider.Shared.TryGet("p", key, 0, out string text) && !string.IsNullOrEmpty(text)
+                ? text
+                : fallback;
+        }
+
+        /// <summary>Sets a generated button's caption without touching the object's name.</summary>
+        static void SetButtonCaption(Button button, string caption)
+        {
+            if (button == null) return;
+
+            Text label = button.GetComponentInChildren<Text>(true);
+            if (label != null) label.text = caption;
+        }
+
+        /// <summary>
+        /// A difficulty's caption — <c>guiText("dif" + n)</c> (<c>MainMenu.as:290</c>), falling back to
+        /// the port's English label when the pack has no such row.
+        /// </summary>
+        string DifficultyLabel(NewGameDifficulty difficulty) =>
+            Gui(NewGameSettings.DifficultyKey(difficulty), NewGameSettings.GetDifficultyLabel(difficulty));
+
+        /// <summary>
+        /// A rule flag's caption — <c>guiText("opt" + n)</c> (<c>MainMenu.as:298</c>). The key comes from
+        /// <see cref="NewGameSettings.RuleKey"/> because it is not the enum's order.
+        /// </summary>
+        string RuleLabel(NewGameRuleFlags flag) =>
+            Gui(NewGameSettings.RuleKey(flag), NewGameSettings.GetRuleLabel(flag));
+
+        Button MakeActionButton(RectTransform parent, string label, Vector2 anchoredPosition, Vector2 size, Action onClick, string localisationKey = null)
+        {
+            Button button = MakeButton(parent, label, anchoredPosition, size, 18, _sprites.actionButton, onClick, Center, Center, Center, TextAnchor.MiddleCenter, Vector2.zero, Center, Center, Center);
+            if (localisationKey != null) SetButtonCaption(button, Gui(localisationKey, label));
+            return button;
         }
 
         Button MakeMiniActionButton(RectTransform parent, string label, Vector2 anchoredPosition, Action onClick)
@@ -1742,11 +2505,25 @@ namespace PFE.UI.MainMenu
                     builder.Append(", ");
                 }
 
-                builder.Append(NewGameSettings.GetRuleLabel(flag));
+                builder.Append(RuleLabel(flag));
                 first = false;
             }
 
-            builder.Append("\nTODO: gameplay effects for these flags are not implemented yet.");
+            if (_settings.HasFlag(NewGameRuleFlags.WeLiveOnce))
+            {
+                // AS3 makes this explicit by asking the player to pick the save cell the run will
+                // occupy (`MainMenu.as:586-590`, `loadReg = 1` → the load panel) before it starts.
+                // The port has one autosave slot per run instead of numbered cells, so the panel says
+                // the same thing in words rather than opening a picker that has nothing to pick.
+                //
+                // Co-op is named separately because the flag does NOT mean the same thing there: the
+                // run survives a player's death, so what the tick buys is one revive per character
+                // rather than an ending. A panel that only said "death is permanent" would be lying to
+                // a player who then watched a teammate get picked up.
+                builder.Append("\nWe live once: solo — death is permanent; co-op — one revive, then the " +
+                               "character is lost.");
+            }
+
             return builder.ToString();
         }
 
@@ -1790,19 +2567,10 @@ namespace PFE.UI.MainMenu
 
         Font CreateMenuFont()
         {
-            try
-            {
-                Font dynamic = Font.CreateDynamicFontFromOSFont(new[] { "Lucida Console", "Consolas", "Courier New" }, 18);
-                if (dynamic != null)
-                {
-                    return dynamic;
-                }
-            }
-            catch
-            {
-            }
-
-            return Resources.GetBuiltinResource<Font>("Arial.ttf");
+            // One chain for every script the game ships — see PfeLocalisationFonts. It already
+            // degrades to Arial when none of the listed faces exist, so the try/catch below is only
+            // for a Unity version that throws out of CreateDynamicFontFromOSFont.
+            return PfeLocalisationFonts.CreateInterfaceFont(18);
         }
 
         RectTransform MakeRect(string name, Transform parent, Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 sizeDelta, Vector2 anchoredPosition)
@@ -1842,6 +2610,16 @@ namespace PFE.UI.MainMenu
             text.verticalOverflow = VerticalWrapMode.Overflow;
             text.supportRichText = true;
             return text;
+        }
+
+        /// <summary>One rendered save slot on the Load panel. Kept as a view object so a test can
+        /// assert how many cards exist and what they say without walking the hierarchy by name.</summary>
+        sealed class SaveSlotCardView
+        {
+            public string SaveId;
+            public Button Button;
+            public Text HeaderText;
+            public Text DetailText;
         }
 
         sealed class ModRowView
