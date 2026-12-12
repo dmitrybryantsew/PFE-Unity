@@ -67,6 +67,12 @@ MonoBehaviour:
     magicArmor: 12
     dexterity: 0.4
     reliability: 1
+    sneak: 0.3
+    sneakDeclared: 1
+    manaCapacity: 1000.0
+    activateCost: 100.0
+    upkeepCost: 1.0
+    restoreRate: 1.0
     resists:
       bullet: 0
       physical: 0
@@ -84,6 +90,7 @@ MonoBehaviour:
       pink: 0
   armorHP: 8000
   armorTip: 1
+  armorAbility: stealth_armor
   armorHideMane: 1
   armorIndestructible: 0
   armorNoRepair: 0
@@ -92,6 +99,12 @@ MonoBehaviour:
     magicArmor: 12
     dexterity: 0.4
     reliability: 1
+    sneak: 0.3
+    sneakDeclared: 1
+    manaCapacity: 1000.0
+    activateCost: 100.0
+    upkeepCost: 1.0
+    restoreRate: 1.0
     resists:
       bullet: 0
       physical: 0
@@ -111,6 +124,12 @@ MonoBehaviour:
     magicArmor: 14
     dexterity: 0.45
     reliability: 1
+    sneak: 0.35
+    sneakDeclared: 1
+    manaCapacity: 1000.0
+    activateCost: 100.0
+    upkeepCost: 1.0
+    restoreRate: 1.0
     resists:
       bullet: 0
       physical: 0
@@ -130,6 +149,12 @@ MonoBehaviour:
     magicArmor: 16
     dexterity: 0.5
     reliability: 1
+    sneak: 0.4
+    sneakDeclared: 1
+    manaCapacity: 1000.0
+    activateCost: 100.0
+    upkeepCost: 1.0
+    restoreRate: 1.0
     resists:
       bullet: 0
       physical: 0

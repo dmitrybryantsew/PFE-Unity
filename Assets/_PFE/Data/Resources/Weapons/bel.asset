@@ -28,7 +28,7 @@ MonoBehaviour:
   deviation: 3
   armorPenetration: 0
   knockback: 150
-  critChance: 0.1
+  critChance: 0
   critMultiplier: 2
   projectilesPerShot: 1
   projectileSpeed: 40

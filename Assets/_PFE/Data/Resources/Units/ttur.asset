@@ -68,7 +68,7 @@ MonoBehaviour:
   isPony: 0
   isZombie: 0
   isInsect: 0
-  isMechanical: 0
+  isMechanical: 1
   isAlicorn: 0
   heroType: 
   hasHeroBonus: 0
@@ -96,13 +96,14 @@ MonoBehaviour:
   tripDamage: 0
   dialogueSet: 
   teleportColor: {r: 1, g: 1, b: 1, a: 1}
-  sprite: {fileID: 0}
+  sprite: {fileID: 21300000, guid: 1a9a36eeb5e6415cad4b1e864ba5cbaa, type: 3}
   spriteSheetId: 
-  visualClassName: 
-  spriteSheet: []
-  spriteDimensions: {x: 120, y: 120}
-  spriteSheetColumns: 0
-  spriteSheetRows: 0
+  visualClassName: visualTTurret
+  spriteSheet:
+  - {fileID: 21300000, guid: 1a9a36eeb5e6415cad4b1e864ba5cbaa, type: 3}
+  spriteDimensions: {x: 90, y: 90}
+  spriteSheetColumns: 1
+  spriteSheetRows: 1
   registrationPoint: {x: -1, y: -1}
   iconCell: {x: -1, y: -1}
   armSprite: {fileID: 0}

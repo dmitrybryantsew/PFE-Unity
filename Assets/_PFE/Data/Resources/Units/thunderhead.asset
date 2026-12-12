@@ -51,7 +51,7 @@ MonoBehaviour:
   observationRange: 0
   radiationDamage: 0
   skinThickness: 0
-  dexterity: 1
+  dexterity: 0
   skill: 1
   armourQuality: 0
   ear: 1
@@ -59,7 +59,7 @@ MonoBehaviour:
   isStable: 0
   weaponKrep: 1
   bloodType: 0
-  leavesCorpse: 1
+  leavesCorpse: 0
   isInvulnerable: 0
   canActivateTraps: 1
   usesSpecialStats: 0
@@ -89,21 +89,22 @@ MonoBehaviour:
     fang: 1
     emp: 0
     pink: 1
-    necro: 1
+    necro: 0.8
   noiseRun: 200
   visualDamageLevel: 1
   splashDamage: 0
   tripDamage: 0
   dialogueSet: 
   teleportColor: {r: 1, g: 1, b: 1, a: 1}
-  sprite: {fileID: 0}
+  sprite: {fileID: 21300000, guid: 8332f7589c2b4d85a5ac19cd2838e517, type: 3}
   spriteSheetId: 
   visualClassName: 
-  spriteSheet: []
-  spriteDimensions: {x: 120, y: 120}
-  spriteSheetColumns: 0
-  spriteSheetRows: 0
-  registrationPoint: {x: -1, y: -1}
+  spriteSheet:
+  - {fileID: 21300000, guid: 8332f7589c2b4d85a5ac19cd2838e517, type: 3}
+  spriteDimensions: {x: 2000, y: 1000}
+  spriteSheetColumns: 1
+  spriteSheetRows: 1
+  registrationPoint: {x: 1000, y: 500}
   iconCell: {x: -1, y: -1}
   armSprite: {fileID: 0}
   variantSprites: []

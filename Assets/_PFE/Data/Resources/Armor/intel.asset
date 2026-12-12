@@ -67,6 +67,8 @@ MonoBehaviour:
     magicArmor: 8
     dexterity: 0.2
     reliability: 0.9
+    sneak: 0.2
+    sneakDeclared: 1
     resists:
       bullet: 0
       physical: 0
@@ -92,6 +94,8 @@ MonoBehaviour:
     magicArmor: 8
     dexterity: 0.2
     reliability: 0.9
+    sneak: 0.2
+    sneakDeclared: 1
     resists:
       bullet: 0
       physical: 0
@@ -111,6 +115,8 @@ MonoBehaviour:
     magicArmor: 9
     dexterity: 0.3
     reliability: 0.9
+    sneak: 0.25
+    sneakDeclared: 1
     resists:
       bullet: 0
       physical: 0
@@ -130,6 +136,8 @@ MonoBehaviour:
     magicArmor: 10
     dexterity: 0.4
     reliability: 0.9
+    sneak: 0.3
+    sneakDeclared: 1
     resists:
       bullet: 0
       physical: 0

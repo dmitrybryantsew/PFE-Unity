@@ -113,6 +113,7 @@ MonoBehaviour:
     borderType: 1
     noBlackReveal: 1
     visibilityMultiplier: 3
+    worldScale: 3
     lightsOn: 0
     returnsToDarkness: 0
     waterLevel: 100
