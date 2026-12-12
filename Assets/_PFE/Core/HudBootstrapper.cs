@@ -4,6 +4,7 @@ using MessagePipe;
 using VContainer;
 using PFE.Core.Messages;
 using PFE.Data.Definitions;
+using PFE.Data.Localisation;
 using PFE.Entities.Player;
 using PFE.Entities.Units;
 using PFE.Systems.Campaign;
@@ -86,6 +87,14 @@ namespace PFE.Core
         private WorldAnchoredHudElement _holdAnchor;
         private WorldAnchoredHudElement _promptAnchor;
         private InteractionPromptView _prompt;
+
+        /// <summary>
+        /// The sneak/detection eye — <c>vis.visibility</c>. World-anchored like the three above,
+        /// because <c>GUI.setVisibility</c> re-projects it onto the player every frame
+        /// (<c>GUI.as:981</c>) rather than leaving it at its <c>resizeScreen</c> corner.
+        /// </summary>
+        private WorldAnchoredHudElement _sneakEyeAnchor;
+        private SneakEyeView _sneakEye;
 
         /// <summary>
         /// The three script-presentation views — the banner, the dialogue windows and the blackout
@@ -208,6 +217,23 @@ namespace PFE.Core
         private void Start()
         {
             BuildHud();
+            LocalisationCatalog.Changed += OnLanguageChanged;
+        }
+
+        /// <summary>
+        /// Re-resolves the HUD's localised labels when the language changes.
+        ///
+        /// <para><b>Why <c>Rebind</c> and not a text pass.</b> The only translated strings on the HUD are
+        /// the mana readout's two words ("Magic" / "out of magic"), and they are resolved inside a
+        /// <c>Select</c> over the mana value — so they re-resolve when mana changes and <i>not</i> when
+        /// the language does. <c>Rebind</c> drops and retakes every subscription, which re-runs that
+        /// <c>Select</c> and therefore picks the new words up. It is the same call the weapon-swap path
+        /// already uses, so there is no second refresh mechanism to keep in sync.</para>
+        /// </summary>
+        private void OnLanguageChanged(string languageId)
+        {
+            _viewModel?.Rebind();
+            PfeLocalisationFonts.RepairFonts(gameObject);
         }
 
         private void Update()
@@ -220,6 +246,11 @@ namespace PFE.Core
             // returns as soon as the weapon and the stats are bound, so a prompt driven from the
             // rebind path would freeze over the first object the player ever pointed at.
             UpdateInteractionPrompt();
+
+            // The sneak eye is driven from the same per-frame position: it reads the suspicion
+            // meter, which moves every tick whether or not a weapon is equipped, and the Oracle
+            // calls setVisibility() from GUI.step unconditionally (GUI.as:2033).
+            UpdateSneakEye();
 
             // The reload bar hangs over the player, so its anchor is the player. Set here, above the
             // early-outs, so it does not depend on a weapon having equipped or on the throttled
@@ -325,6 +356,7 @@ namespace PFE.Core
 
             _holdBar = BuildHoldBar(canvasGo.transform);
             _prompt = BuildInteractionPrompt(canvasGo.transform);
+            _sneakEye = BuildSneakEye(canvasGo.transform);
 
             // The pickup feedback. Built last so the floating labels sit at the end of the sibling
             // order and therefore draw over everything else on the canvas — the oracle's `take`
@@ -365,6 +397,7 @@ namespace PFE.Core
             BindScriptViews();
             BindProgressSounds();
             BindPickupFeedback();
+            BindProbRoomFeedback();
 
             // Hand over the reference but do NOT bind here. Each view binds itself in its own
             // Start(), which removes any dependence on whether this Start() or theirs runs first,
@@ -589,6 +622,17 @@ namespace PFE.Core
                 anchoredPosition: Vector2.zero, size: Vector2.zero);
             Stretch(fillArea, 2f);
 
+            // The pending-heal ghost — AS3 `vis.hpBar.healhp` (`GUI.as:940`). A potion's `@hhplong`
+            // half is banked and paid out at ~2.4 hp/s for up to a minute, so without this the bar
+            // looks like it healed a third of what the item promised.
+            //
+            // Created BEFORE the fill so the fill draws over it: the ghost spans left→(hp+bank)/maxhp
+            // and the fill spans left→hp/maxhp, which leaves exactly the unpaid tail visible. That is
+            // the Oracle's own arrangement (two clips on one bar), not an approximation of it.
+            var ghost = CreateImage("Pending Heal", fillArea, new Color(0.55f, 0.95f, 0.6f, 0.55f));
+            Stretch(ghost.rectTransform);
+            ghost.raycastTarget = false;
+
             var fill = CreateImage("Fill", fillArea, new Color(0.2f, 0.85f, 0.25f, 0.95f));
             Stretch(fill.rectTransform);
 
@@ -597,6 +641,7 @@ namespace PFE.Core
             slider.direction = Slider.Direction.LeftToRight;
 
             var view = barRect.gameObject.AddComponent<HealthBarView>();
+            view.SetPendingHealImage(ghost);
 
             // Health readout, centred inside the bar — the Oracle places the `hp` field at (6.5, 10.75)
             // over the bar and lets the field's own width centre the text, which is why the running game
@@ -1029,6 +1074,43 @@ namespace PFE.Core
             return view;
         }
 
+        /// <summary>
+        /// The sneak/detection eye — the Oracle's <c>vis.visibility</c>, driven by
+        /// <c>GUI.setVisibility()</c> (<c>inter/GUI.as:971-984</c>).
+        ///
+        /// <para><b>Deliberately NOT <see cref="_layout"/>.Register(HudSlot.SneakEye, rect).</b> The
+        /// table row exists because <c>GUI.resizeScreen</c> writes one (<c>GUI.as:318-319</c>), but it
+        /// is only the value the clip holds <i>before the first frame</i>: from then on
+        /// <c>setVisibility</c> re-anchors it to the player through <c>cam.setKoord</c> (<c>:981</c>).
+        /// Registering it would let a resize stamp a bottom-right position onto an element that is
+        /// about to be moved anyway — the same reasoning, and the same choice, as the interaction
+        /// prompt above.</para>
+        /// </summary>
+        private SneakEyeView BuildSneakEye(Transform parent)
+        {
+            var rect = CreateHudElement("Sneak Eye", parent,
+                new Vector2(SneakEyeView.RingSize, SneakEyeView.RingSize));
+
+            _sneakEyeAnchor = rect.gameObject.AddComponent<WorldAnchoredHudElement>();
+            _sneakEyeAnchor.WorldOffset = new Vector3(0f, SneakEyeView.HeadOffsetY, 0f);
+
+            var group = rect.gameObject.AddComponent<CanvasGroup>();
+            group.alpha = 0f;
+            group.blocksRaycasts = false;
+            group.interactable = false;
+
+            var fillRect = CreateHudElement("Ring", rect, new Vector2(SneakEyeView.RingSize, SneakEyeView.RingSize));
+            Stretch(fillRect);
+
+            var fill = fillRect.gameObject.AddComponent<Image>();
+            fill.raycastTarget = false;
+            fill.color = PFE.UI.Common.PfeUiColors.Green;
+
+            var view = rect.gameObject.AddComponent<SneakEyeView>();
+            view.Construct(fill, group, _sneakEyeAnchor);
+            return view;
+        }
+
         // ── Pickup feedback ───────────────────────────────────────────────────
 
         /// <summary>
@@ -1136,6 +1218,105 @@ namespace PFE.Core
         }
 
         /// <summary>
+        /// Subscribes to the prob room's three pieces of feedback.
+        ///
+        /// <para><b>Why a static seam and not a container broker.</b> The publisher is
+        /// <c>RoomTransitionManager.BuildProbSessions</c> — a scene <c>MonoBehaviour</c> reached through
+        /// its own <c>Instance</c>, with no resolver — and it replaces the registry on every land build.
+        /// See <see cref="PFE.Systems.Map.Generation.ProbRoomFeedback"/> for the whole argument.</para>
+        ///
+        /// <para><b>Each of the three is a different surface, and none of them is optional.</b> Without
+        /// the banner a sealed room gives no indication of what it is; without the corner line a cleared
+        /// room says nothing at all and <c>triggers["prob_"+id]</c> advances invisibly; without the chime
+        /// the only audio cue for a completed trial is missing. They are reported separately for the same
+        /// reason <see cref="BindProgressSounds"/> reports its three.</para>
+        /// </summary>
+        private void BindProbRoomFeedback()
+        {
+            // Unsubscribe first so a second Bind (a domain reload, a rebuilt HUD) cannot double-draw a
+            // banner — the handler is an instance method, so the same pair of delegates compares equal.
+            PFE.Systems.Map.Generation.ProbRoomFeedback.BannerShown -= OnProbBanner;
+            PFE.Systems.Map.Generation.ProbRoomFeedback.InfoShown -= OnProbInfo;
+            PFE.Systems.Map.Generation.ProbRoomFeedback.RoomClosed -= OnProbRoomClosed;
+
+            PFE.Systems.Map.Generation.ProbRoomFeedback.BannerShown += OnProbBanner;
+            PFE.Systems.Map.Generation.ProbRoomFeedback.InfoShown += OnProbInfo;
+            PFE.Systems.Map.Generation.ProbRoomFeedback.RoomClosed += OnProbRoomClosed;
+
+            // The co-op death model's own line, on the same label and for the same reason: the player
+            // has to be told they are down and how long is left, and the publisher is an entity with no
+            // container access. Unsubscribed first for the same double-draw reason as above.
+            PFE.Systems.Campaign.CoopDeathFeedback.MessageShown -= OnCoopDeathMessage;
+            PFE.Systems.Campaign.CoopDeathFeedback.MessageShown += OnCoopDeathMessage;
+
+            if (_toast == null || _infoLog == null)
+            {
+                Debug.LogWarning("[HudBootstrapper] Prob-room feedback is only partly built — " +
+                                 $"banner: {_toast != null}, corner list: {_infoLog != null}. A sealed " +
+                                 "room will not name itself and a cleared one will not report.");
+            }
+
+            // The environment hazards' own line — the electric floor's `electroOn`
+            // (`UnitPlayer.as:671-674`). Same label, same resolver, same reason it is a static: the
+            // publisher is a unit with no container access.
+            PFE.Systems.Map.EnvironmentHazardFeedback.InfoShown -= OnEnvironmentInfo;
+            PFE.Systems.Map.EnvironmentHazardFeedback.InfoShown += OnEnvironmentInfo;
+        }
+
+        /// <summary>
+        /// One <c>gui.infoText(key, null, null, true)</c> from a room hazard — today only
+        /// <c>electroOn</c>. Resolved here for the same reason as <see cref="OnProbInfo"/>: that is
+        /// where <c>GUI.infoText</c> does its <c>Res.txt("f", key)</c> lookup.
+        /// </summary>
+        private void OnEnvironmentInfo(string infoKey)
+        {
+            string line = PickupFeedbackRules.InfoLine(PfeTextTableProvider.Shared, infoKey, null, null);
+
+            if (line != null) _infoLog?.Push(line);
+        }
+
+        /// <summary>
+        /// One <c>gui.messText</c> line from a prob room — the room's name on entry
+        /// (<c>Probation.as:230</c>) or the wave countdown (<c>:396</c>). Drawn through
+        /// <see cref="ScriptToastView.Show"/> so it lands on the same label a script's <c>mess</c> uses,
+        /// which is what the oracle does.
+        /// </summary>
+        private void OnProbBanner(PFE.Systems.Map.Generation.ProbBanner banner)
+        {
+            _toast?.Show(banner.Text, banner.AtBottom);
+        }
+
+        /// <summary>
+        /// One line from the co-op death model — downed with a countdown, revived, the Debt paid. Drawn
+        /// through <see cref="ScriptToastView.Show"/> so it shares the oracle's single <c>vis.mess</c>
+        /// label with every script banner rather than adding a second one.
+        /// </summary>
+        private void OnCoopDeathMessage(string text, bool atBottom)
+        {
+            _toast?.Show(text, atBottom);
+        }
+
+        /// <summary>
+        /// One <c>gui.infoText(key, firstArgument)</c> from a prob room — today only
+        /// <c>closeProb</c> (<c>Probation.as:209</c>). The key and its argument arrive unresolved; the
+        /// <c>f</c> table and the <c>@1</c> substitution are resolved here, which is where
+        /// <c>GUI.infoText</c> does them.
+        /// </summary>
+        private void OnProbInfo(string infoKey, string firstArgument)
+        {
+            string line = PickupFeedbackRules.InfoLine(
+                PfeTextTableProvider.Shared, infoKey, firstArgument, null);
+
+            if (line != null) _infoLog?.Push(line);
+        }
+
+        /// <summary><c>Snd.ps("quest_ok")</c> (<c>Probation.as:210</c>) — a prob room was cleared.</summary>
+        private void OnProbRoomClosed()
+        {
+            _sound?.PlayQuestComplete();
+        }
+
+        /// <summary>
         /// One accepted take. The two halves are independent by design: <see cref="ItemPickedUpMessage.InfoLine"/>
         /// is null for armour and spells, which the oracle shows as a label with no list entry
         /// (<c>Invent.as:1119-1131</c>), and the label is shown for every take.
@@ -1161,6 +1342,12 @@ namespace PFE.Core
         private void OnDestroy()
         {
             ItemPickupFeedback.Published -= OnItemPickedUp;
+            LocalisationCatalog.Changed -= OnLanguageChanged;
+            PFE.Systems.Map.Generation.ProbRoomFeedback.BannerShown -= OnProbBanner;
+            PFE.Systems.Map.Generation.ProbRoomFeedback.InfoShown -= OnProbInfo;
+            PFE.Systems.Map.Generation.ProbRoomFeedback.RoomClosed -= OnProbRoomClosed;
+            PFE.Systems.Campaign.CoopDeathFeedback.MessageShown -= OnCoopDeathMessage;
+            PFE.Systems.Map.EnvironmentHazardFeedback.InfoShown -= OnEnvironmentInfo;
             _landBuildSubscription?.Dispose();
             _landBuildSubscription = null;
         }
@@ -1934,6 +2121,45 @@ namespace PFE.Core
 
             string name = target is IInteractableName named ? named.DisplayName : null;
             _prompt.Show(name, target.ActionText, world);
+        }
+
+        /// <summary>
+        /// One frame of the sneak/detection eye. The gate and the frame index are
+        /// <see cref="SneakEyeRules"/>'s; this only hands it the meter.
+        ///
+        /// <para><b>Why <c>showObsInd</c> comes off <see cref="CharacterStats"/>, not <c>UnitStats</c>.</b>
+        /// It is a <c>Pers</c> flag in the Oracle — cleared by <c>Pers.setParameters()</c>
+        /// (<c>UnitPlayer.as:2195</c>) and set again by the <c>stealth</c> effect row or by any
+        /// equipped plate that declares <c>@sneak</c>. <c>CharacterStats</c> is the port's <c>Pers</c>,
+        /// so it is the only place that recomputes on all three of those events.</para>
+        ///
+        /// <para><b>Why <c>obs</c> comes off the controller.</b> The meter rides on every unit
+        /// (<see cref="UnitController.Suspicion"/>) because the sensor loop sees a
+        /// <c>UnitController</c>; the player is simply the only one anything ever adds to. Reading it
+        /// here rather than from <c>CharacterStats</c> keeps one copy of the number.</para>
+        /// </summary>
+        private void UpdateSneakEye()
+        {
+            if (_sneakEye == null)
+            {
+                return;
+            }
+
+            if (_player == null || _player.CharacterStats == null)
+            {
+                _sneakEye.Hide();
+                return;
+            }
+
+            // Idempotent, and above the value write so a respawned player is re-anchored before the
+            // ring is drawn at the new position rather than one frame late.
+            _sneakEye.SetTarget(_player.transform);
+
+            _sneakEye.Refresh(
+                _player.CharacterStats.showObsInd,
+                _player.Suspicion.Value,
+                _player.MaxSuspicion,
+                IsPipBuckOpen());
         }
 
         private PlayerController ResolvePlayer()

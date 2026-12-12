@@ -13,7 +13,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace PFE.Entities.Units
+namespace PFE.Sim.Units
 {
     /// <summary>
     /// One lurk-capable box — the geometry half of AS3's `Box` that <c>UnitPlayer.lurk()</c>

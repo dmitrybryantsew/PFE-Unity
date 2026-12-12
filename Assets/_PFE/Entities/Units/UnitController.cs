@@ -95,6 +95,29 @@ namespace PFE.Entities.Units
         public SimUnitState UnitState => SimData;
 
         /// <summary>
+        /// The host-owned downed flag on this unit's record — AS3 <c>sost == 3</c>'s port.
+        ///
+        /// <para><b>Why a named property rather than exposing the record.</b> <see cref="SimData"/> is a
+        /// <c>ref</c> return, so a subclass could already write any field through it; the reason this is
+        /// spelled out is that <c>IsDown</c> is the one field a <i>subclass</i> (the player) owns the
+        /// meaning of, and a reader should be able to find every writer by name. It rides the snapshot
+        /// hash, so a write here is what makes the client draw a downed body.</para>
+        /// </summary>
+        protected bool IsDownedState
+        {
+            get => SimData.IsDown;
+            set => SimData.IsDown = value;
+        }
+
+        /// <summary>The host-owned Debt byte on this unit's record — see
+        /// <c>SimUnitState.DebtProgress</c>. Zero means "no debt".</summary>
+        protected byte DebtProgressState
+        {
+            get => SimData.DebtProgress;
+            set => SimData.DebtProgress = value;
+        }
+
+        /// <summary>
         /// Phase 3.3 (F-05 closure): the id of the <b>record</b> this view was built for, plus the
         /// lifetime it belongs to. Empty until <c>RoomUnitSpawner.Spawn</c> hands it over.
         ///
@@ -228,6 +251,12 @@ namespace PFE.Entities.Units
             // hides itself once, then the mirror stops its brain and nothing ever shows it again —
             // the reported "the ghoul did not draw on the client but took damage and died".
             sim.IsHidden = !_isVis;
+
+            // The cloak's opacity rides the record for the same reason the hidden flag does — it is a
+            // decision, not something a client can derive (a mirrored zebra's brain is stopped, so
+            // nothing on that machine ever advances its fade). See SimUnitState.CloakAlpha for the
+            // fail-open encoding: 0 means "not stamped", i.e. fully visible.
+            sim.CloakAlpha = SimUnitState.EncodeCloakAlpha(_stealthAlpha);
 
             IUnitAvatarViewSource avatar = _avatarViewSource;
             if (avatar != null)
@@ -430,6 +459,18 @@ namespace PFE.Entities.Units
             // authority, so re-asserting cannot fight anything that still runs.
             SetVisible(!state.IsHidden);
 
+            // …and the cloak's opacity, for the same reason and on the same "the record is the only
+            // authority" rule. A mirrored zebra's brain is stopped, so this is the ONLY writer of its
+            // fade on this machine; without it a client draws every cloaked zebra solid.
+            float replicatedAlpha = SimUnitState.DecodeCloakAlpha(state.CloakAlpha);
+            SetStealthAlpha(replicatedAlpha);
+
+            // The oracle's `invis` is sampled a tick before `alpha` reaches the same place, so the
+            // mirror derives it from the alpha it was given rather than carrying a second byte. The
+            // two agree at every value except the single tick `shine` spends at 15 on its way down
+            // (see ZebraCloakMath.IsInvisible).
+            SetCloaked(replicatedAlpha < PFE.Entities.Enemies.Archetypes.ZebraCloakMath.CloakAlphaThreshold);
+
             if (state.FacingDirection != 0)
             {
                 float sign = state.FacingDirection < 0 ? -1f : 1f;
@@ -572,6 +613,43 @@ namespace PFE.Entities.Units
         /// </summary>
         [Authoritative(Note = "AS3 isVis, read back by behaviour; host-owned Sim truth (F-02)")]
         protected bool _isVis = true;
+
+        /// <summary>
+        /// The drawn opacity of this unit's body, 0..1 — AS3 <c>UnitZebra</c>'s <c>vis.alpha</c>
+        /// (<c>UnitZebra.as:76-87</c>). 1 for every unit except a cloaked zebra.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why this is not <see cref="_isVis"/>.</b> The oracle has two independent answers for
+        /// a zebra: <c>vis.alpha</c> is a continuous opacity, and <c>isVis</c> is
+        /// <c>alpha &gt; 0.5</c> — a <i>derived</i> boolean that behaviour reads (targeting, the cursor).
+        /// A cloaked zebra is <i>drawn</i> (faintly) while being neither targetable nor selectable, so
+        /// folding the two into one flag would either make it invisible-but-targetable or hide the
+        /// sprite entirely instead of fading it. <c>SetVisible(false)</c> keeps its own meaning —
+        /// "do not draw this at all" — and the two compose: a hidden unit is hidden whatever its
+        /// alpha.</para>
+        ///
+        /// <para><b>Not a tint.</b> The corpse dissolve writes the same <c>SpriteRenderer.color</c>, and
+        /// the two compose multiplicatively by design — see <see cref="ApplyDissolveFrame"/>, which
+        /// multiplies its own fade by this value so a body that dies while cloaked fades in as the
+        /// oracle's <c>sost &gt; 1 → shine = 100</c> ramps it.</para>
+        /// </remarks>
+        [LocalOnly(Note = "View/cosmetic opacity; replicated separately as SimUnitState.CloakAlpha")]
+        protected float _stealthAlpha = 1f;
+
+        /// <summary>
+        /// AS3 <c>UnitZebra.invis</c> — <c>shine &lt; 15</c>, the flag other units' targeting refuses
+        /// (<c>Sats.as:464</c>, <c>UnitPet.as:387</c>, <c>UnitTurret.as:549</c>,
+        /// <c>UnitNPC.as:449</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Deliberately not derived from <see cref="_stealthAlpha"/>.</b> The oracle samples
+        /// <c>shine</c> in <c>control()</c> and <c>alpha</c> in <c>animate()</c>, one ramp tick apart,
+        /// so deriving one from the other would shift the window by a tick. The host owns this flag;
+        /// a mirror derives it from the replicated alpha, which is the same number the host's alpha
+        /// reached (see <see cref="Sim.State.SimUnitState.CloakAlpha"/>).</para>
+        /// </remarks>
+        [LocalOnly(Note = "AS3 invis; host decides, mirror derives from the replicated CloakAlpha")]
+        protected bool _isCloaked;
 
         /// <summary>
         /// The animator that actually owns the sprite write, resolved lazily by
@@ -1429,7 +1507,7 @@ namespace PFE.Entities.Units
             ApplySpawnLevel();
 
             // The stats object now exists, so the effect payloads have somewhere to route their damage.
-            AttachEffectDamageSink();
+            AttachEffectSinks();
         }
 
         /// <summary>
@@ -1641,19 +1719,58 @@ namespace PFE.Entities.Units
         /// <see cref="SetTileQuery"/>, read side. Used by attachments of the unit's rig (a melee hit
         /// volume asking the tile grid whether the blade entered a wall) so they share the unit's
         /// room binding instead of carrying their own.
+        ///
+        /// <para><b>The handed-over query is the first answer, and the unit's own motor is the second —
+        /// not a fallback in the "defensive" sense but the other half of the same seam.</b> Two
+        /// construction paths exist and only one of them hands anything over: a unit the spawner built
+        /// gets <see cref="SetTileQuery"/> (<c>RoomUnitSpawner.cs:1821</c>), while the <b>player is a
+        /// scene object</b> — a <c>Player.prefab</c> instance that <c>MapBridge.SpawnPlayer</c>
+        /// repositions, so <c>PlayerRigBuilder</c> (the only other production caller) never runs for it.
+        /// Its <c>_tileQuery</c> therefore stayed <b>null for the whole single-player session</b>, and so
+        /// did <see cref="Room"/> — which is stated outright in two places that already had to work
+        /// around it (<c>BossNecrBrain.ApplySymbol</c>: "nothing in the spawn chain hands it a tile
+        /// query … i.e. <c>null</c> in every ordinary session"; <c>PfeReplicationSession.BuildBody</c>,
+        /// which binds a query of its own for multiplayer).</para>
+        ///
+        /// <para><b>What the null cost.</b> <c>MeleeHitVolume</c> is the only consumer of this property,
+        /// and it resolves the grid through it (<c>GridTileAtPixel</c>): a null query answered "no tile
+        /// here" for every plain tile, so <b>a player's melee swing could never damage or break a
+        /// wall</b> — no spark, no impact sound, no decal, no damage, while the swing's own sample played
+        /// and a door prop (found by a physics overlap, not the grid) still took the hit. Reported as
+        /// "using the crowbar in begin, can't hit the wall". Enemy melee was unaffected because the
+        /// spawner does hand its units a query, which is why this looked like a crowbar bug.</para>
+        ///
+        /// <para><b>Why the motor and not a cached room.</b> <c>TilePhysicsController.SetRoom</c>
+        /// rebuilds its own <see cref="ITileQueryService"/> on every room binding, and the player's motor
+        /// is re-bound per room through <c>RoomTransitionManager</c> →
+        /// <c>RepositionForRoom</c> — including same-land door transitions, which never re-enter
+        /// <c>MapBridge.SpawnPlayer</c>. Reading through the motor is therefore <i>live</i>; copying the
+        /// query into <c>_tileQuery</c> at spawn would have frozen it to the room the land was entered
+        /// in, which is the stale-room failure <c>TilePhysicsController</c>'s own remarks warn about.</para>
         /// </summary>
-        public ITileQueryService TileQuery => _tileQuery;
+        public ITileQueryService TileQuery => _tileQuery ?? MotorTileQuery;
+
+        /// <summary>
+        /// The motor's own room binding, when this unit has one. Resolved by
+        /// <see cref="ResolvePhysicsComponents"/> (from <see cref="Awake"/> and <see cref="Initialize"/>),
+        /// so it is already here by the time anything asks. Null for a motor-less unit — a bare test
+        /// spawn, or an object moved by something other than <c>TilePhysicsController</c> — and that is
+        /// the honest "no room" answer rather than a substituted one.
+        /// </summary>
+        private ITileQueryService MotorTileQuery =>
+            _cachedTilePhysics != null ? _cachedTilePhysics.TileQuery : null;
 
         /// <summary>
         /// The room this unit currently belongs to — AS3 <c>Unit.loc</c>, read through the tile query
-        /// the spawner handed over. <c>null</c> for a unit built without one (a bare test spawn).
+        /// this unit answers with (handed over, or the motor's own). <c>null</c> for a unit with no
+        /// room binding at all (a bare test spawn).
         ///
         /// <para><b>Why a property rather than a field.</b> The room is not the unit's to own: it comes
         /// in with <see cref="SetTileQuery"/>, changes when the unit is re-spawned into another room,
         /// and is already reachable from the query. A second field would be a second answer that could
         /// disagree — the failure shape this project keeps finding.</para>
         /// </summary>
-        public RoomInstance Room => _tileQuery != null ? _tileQuery.Room : null;
+        public RoomInstance Room => TileQuery != null ? TileQuery.Room : null;
 
         /// <summary>
         /// Hand this unit the room's prop physics layer — AS3's <c>loc.objs</c>, the list
@@ -1685,6 +1802,12 @@ namespace PFE.Entities.Units
         {
             _visualRenderer = visualRenderer;
             ApplyVisualVisibility();
+
+            // After the visibility write, because both touch the same renderer and the alpha has to be
+            // the last word: `ApplyVisualVisibility` sets `enabled`, never `color`, but a pooled view
+            // arrives with `color = white` from `UnitView.Configure`, so the stored fade is re-stamped
+            // here rather than only when it next changes.
+            ApplyStealthAlpha();
         }
 
         /// <summary>
@@ -1710,6 +1833,65 @@ namespace PFE.Entities.Units
             HostWriteGuard.Check(SimAuthority.Authoritative);
             _isVis = visible;
             ApplyVisualVisibility();
+        }
+
+        /// <summary>
+        /// The opacity this unit's body is drawn at — AS3 <c>vis.alpha</c>. 1 unless a zebra's cloak is
+        /// fading. See <see cref="_stealthAlpha"/> for why this is not <see cref="IsVisible"/>.
+        /// </summary>
+        public float StealthAlpha => _stealthAlpha;
+
+        /// <summary>
+        /// Whether this unit is currently cloaked — AS3 <c>UnitZebra.invis</c>. Read by targeting
+        /// (<see cref="IsSatsTargetable"/>, <c>EnemyBrain.RefreshTargetCandidates</c>) and by the elite
+        /// nameplate.
+        /// </summary>
+        public bool IsCloaked => _isCloaked;
+
+        /// <summary>
+        /// Set the drawn opacity, 0..1 — the view half of the zebra cloak.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>No <c>HostWriteGuard</c>, and that is the point.</b> This is cosmetic view state: the
+        /// host writes it from the brain, a client writes it from the replicated
+        /// <see cref="Sim.State.SimUnitState.CloakAlpha"/>, and neither is a sim-truth mutation. Gating
+        /// it the way <see cref="SetVisible"/> is gated would throw on every client frame.</para>
+        ///
+        /// <para><b>It survives a pool reuse only because the spawner re-hands the renderer.</b>
+        /// <c>UnitView.Configure</c> resets <c>renderer.color</c> to white; <see cref="SetVisualRenderer"/>
+        /// re-applies the stored value, so a recycled view cannot inherit the previous occupant's fade
+        /// (or lose its own).</para>
+        /// </remarks>
+        public void SetStealthAlpha(float alpha)
+        {
+            _stealthAlpha = alpha < 0f ? 0f : (alpha > 1f ? 1f : alpha);
+            ApplyStealthAlpha();
+        }
+
+        /// <summary>
+        /// Record the oracle's <c>invis</c> answer. Host-only in practice; a mirror derives it from the
+        /// replicated alpha through <see cref="Sim.State.SimUnitState.DecodeCloakAlpha"/>.
+        /// </summary>
+        public void SetCloaked(bool cloaked) => _isCloaked = cloaked;
+
+        /// <summary>
+        /// Pushes <see cref="_stealthAlpha"/> onto the renderer's colour, preserving its RGB.
+        /// </summary>
+        /// <remarks>
+        /// A no-op at 1, which is every unit but a cloaked zebra: writing white unconditionally would
+        /// stamp over the corpse dissolve's tint and the desintegr shader's per-frame colour, so the
+        /// early-out is what keeps this change invisible to everything else.
+        /// </remarks>
+        void ApplyStealthAlpha()
+        {
+            if (_visualRenderer == null || _stealthAlpha >= 1f)
+            {
+                return;
+            }
+
+            Color color = _visualRenderer.color;
+            color.a = _stealthAlpha;
+            _visualRenderer.color = color;
         }
 
         /// <summary>
@@ -1754,16 +1936,16 @@ namespace PFE.Entities.Units
         public virtual void SetDamageSystem(DamageSystem damageSystem)
         {
             _damageSystem = damageSystem;
-            AttachEffectDamageSink();
+            AttachEffectSinks();
         }
 
         public DamageSystem DamageSystem => _damageSystem;
         public UnitDefinition Definition => _stats;
 
         /// <summary>
-        /// Point this unit's effect payload damage at <see cref="ReportEffectDamage"/>, so a burn, an
-        /// acid tick or a poison tick goes through the damage pipeline rather than the raw HP
-        /// subtraction.
+        /// Point this unit's effect payload seams at the two things only a controller can reach:
+        /// <see cref="ReportEffectDamage"/> for the damage pipeline, and
+        /// <see cref="ApplyInhibitorAura"/> for the one payload that must touch <i>other</i> units.
         ///
         /// <para><b>Safe to call more than once, and called from every place the unit's stats
         /// appear.</b> The two assignment sites are unrelated — <see cref="Initialize"/> for a spawned
@@ -1771,7 +1953,7 @@ namespace PFE.Entities.Units
         /// install cannot hang off one of them. <see cref="SetDamageSystem"/> calls it too, because the
         /// damage authority and the stats arrive in either order.</para>
         /// </summary>
-        protected void AttachEffectDamageSink()
+        protected void AttachEffectSinks()
         {
             if (_unitStats == null)
             {
@@ -1779,6 +1961,103 @@ namespace PFE.Entities.Units
             }
 
             _unitStats.EffectDamageSink = ReportEffectDamage;
+
+            // The inhibitor aura needs the room and the unit list, neither of which `UnitStats` can
+            // name — see `ApplyInhibitorAura`. Installed here because this is the one place that runs
+            // once the stats object exists, whichever of the three assignment paths built it.
+            _unitStats.EffectAuraSink = ApplyInhibitorAura;
+        }
+
+        /// <summary>
+        /// <c>inhibitor</c>'s payload — AS3 <c>Effect.secEffect</c>'s branch at <c>Effect.as:458-467</c>:
+        /// re-slow every enemy of the owner within <c>val²</c>.
+        ///
+        /// <para><b>Reached through <see cref="UnitStats.EffectAuraSink"/>, and it must be.</b>
+        /// <see cref="PFE.Systems.Effects.EffectPayloads"/> holds a <c>UnitStats</c> and nothing else, so
+        /// it has no way to reach a <i>victim's</i> stats. The rule — same room, not self, alive, other
+        /// faction, inside the radius — is
+        /// <see cref="PFE.Systems.Effects.InhibitorAuraMath.ShouldSlow"/>, pinned offline; this method
+        /// only supplies the answers it cannot know.</para>
+        ///
+        /// <para><b>Victims come from <see cref="UnitViewRegistry"/>, not from the room's record
+        /// list.</b> <c>RoomInstance.units</c> holds <see cref="UnitInstance"/> records — data, not
+        /// bodies — so a slow written there would reach nothing that moves. The registry is the port's
+        /// "what is actually alive in this scene", which is the same set the enemy brains target from,
+        /// and it is what <c>UnitRecordSyncSystem</c> walks.</para>
+        ///
+        /// <para><b>Distance is compared in Unity units, with the radius converted once.</b>
+        /// <c>val</c> arrives in pixels (<c>sp_slow</c>'s <c>rad</c> is 200); squaring a pixel radius and
+        /// comparing it against a units-squared distance would be off by 10 000×, which is the class of
+        /// bug that looks like "the aura does nothing" rather than a wrong number.</para>
+        /// </summary>
+        private void ApplyInhibitorAura(ActiveEffect effect)
+        {
+            if (effect == null) return;
+
+            RoomInstance room = Room;
+            if (room == null) return;
+
+            IReadOnlyList<UnitController> live = _viewRegistry != null ? _viewRegistry.Live : null;
+            if (live == null || live.Count == 0) return;
+
+            float radiusUnits = effect.Value * TileQueryConstants.PixelToUnit;
+            Vector3 origin = transform.position;
+            FactionType faction = Faction;
+
+            for (int i = 0; i < live.Count; i++)
+            {
+                UnitController other = live[i];
+
+                // A destroyed controller compares equal to null through Unity's operator, so this is
+                // the entry test as well as the null test.
+                if (other == null) continue;
+
+                float dx = other.transform.position.x - origin.x;
+                float dy = other.transform.position.y - origin.y;
+
+                // `disabled` and `trigDis` have no port field; a body in the registry is eligible.
+                if (!PFE.Systems.Effects.InhibitorAuraMath.ShouldSlow(
+                        sameRoom: other.Room == room,
+                        isSelf: ReferenceEquals(other, this),
+                        alive: other.IsAlive,
+                        otherFaction: other.Faction != faction,
+                        eligible: true,
+                        squaredDistance: dx * dx + dy * dy,
+                        radius: radiusUnits))
+                {
+                    continue;
+                }
+
+                other.ApplySlow(PFE.Systems.Effects.InhibitorAuraMath.SlowFrames);
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>if(this.slow &gt; 0) { dx *= 0.75; dy *= 0.75; }</c> (<c>Unit.as:2008-2012</c>),
+        /// answered for both movement drivers.
+        ///
+        /// <para>Read by <c>TilePhysicsController</c>'s force pass (motored) and by <see cref="Move"/>
+        /// (motor-less), which are the two places the oracle's <c>forces()</c> ends up.</para>
+        /// </summary>
+        public bool IsSlowed => _unitStats != null && _unitStats.IsSlowed;
+
+        /// <summary>
+        /// <c>_loc1_.slow = 40</c> — the writer <c>inhibitor</c>'s aura uses. Public because the aura
+        /// reaches its victims as controllers, not as stats.
+        ///
+        /// <para><b>Guarded, even though <see cref="UnitStats.SlowFrames"/> is not replicated.</b> That
+        /// field is absent from the wire because it is <i>recomputed</i>, not because a client owns it:
+        /// the only producer is a host-side effect tick, and the value feeds movement. So this is a
+        /// cross-unit write into a movement input — the same shape as
+        /// <see cref="ApplyKnockback"/>, which is guarded for the same reason — and a client reaching
+        /// it would be simulating an authoritative aura, which is the defect the guard names rather
+        /// than a state it may legally predict. Note the guard is
+        /// <c>[Conditional("UNITY_ASSERTIONS")]</c>, so a release player carries none of this.</para>
+        /// </summary>
+        public void ApplySlow(int frames)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            _unitStats?.ApplySlow(frames);
         }
 
         /// <summary>
@@ -2249,9 +2528,16 @@ namespace PFE.Entities.Units
         /// still reports the noise it made getting there.</param>
         /// <param name="velocityPixelsPerFrame">The velocity this step is about to act on, in AS3
         /// px/frame.</param>
-        internal void RunPreMoveLifecyclePasses(bool isGrounded, Vector2 velocityPixelsPerFrame)
+            internal void RunPreMoveLifecyclePasses(bool isGrounded, Vector2 velocityPixelsPerFrame)
         {
             TickContactInvulnerability();
+
+            // AS3 `Unit.slow`'s countdown — `if(this.slow > 0) --this.slow;` (`Unit.as:3210-3212`), one
+            // of `actions()`'s counters and therefore part of this shared body. It must run BEFORE the
+            // move, because the move is where the flag is read: decrementing afterwards would apply a
+            // 40-frame slow for 41 frames, and doing it in only one driver would make the slow last
+            // twice as long for a motored unit as for a motor-less one.
+            _unitStats?.TickSlow();
 
             // AS3 runs the effect half of `Unit.step` inside the unit's own step (`Unit.as:3144-3158`)
             // and it is a subset of `step()`, not a separate driver — so it belongs on the shared step
@@ -2503,8 +2789,32 @@ namespace PFE.Entities.Units
         /// <summary>
         /// This unit's base noise while running — AS3 <c>Unit.noiseRun</c>, from the definition's
         /// <c>noiseRun</c> (XML <c>&lt;vis noise='…'/&gt;</c>).
+        ///
+        /// <para><b>Virtual because the oracle has ONE field, and the player's is written by a
+        /// skill.</b> <c>Unit.noiseRun</c> is declared at <c>Unit.as:472</c> (200), seeded from the
+        /// definition, and then overwritten by <c>Pers.setSkillParam</c>'s <c>this.gg[id] = v</c> path —
+        /// the sneak skill's <c>&lt;sk id='noiseRun' v0='300' vd='-60'/&gt;</c> lands there. The port
+        /// split that one field in two (definition here, <c>CharacterStats</c> there), which left the
+        /// stat with no reader; <see cref="Entities.Player.PlayerController"/> overrides this to read
+        /// the stat, and the two potions that write <c>noiseRun</c> reach perception through it.
+        /// </para>
         /// </summary>
-        public int NoiseRun => _stats != null ? _stats.noiseRun : NoiseMath.DefaultNoiseRun;
+        public virtual int NoiseRun => _stats != null ? _stats.noiseRun : NoiseMath.DefaultNoiseRun;
+
+        /// <summary>
+        /// AS3 <c>Unit.activateTrap</c> (<c>Unit.as:430</c>, default <b>2</b>) — whether this unit sets
+        /// traps off: <c>0</c> never, <c>1</c> tripwires and lasers but not a bear trap, <c>2</c>
+        /// everything.
+        ///
+        /// <para><b>Virtual for the same reason as <see cref="NoiseRun"/>.</b> The oracle keeps this on
+        /// the unit and writes it from <c>Pers</c>: <c>defaultParams</c> seeds the player at 2
+        /// (<c>Pers.as:893</c>) and an effect can multiply it to 0 — which is exactly what
+        /// <c>potion_shadow</c> does. The port had the value only on the definition, so the player's
+        /// <c>&lt;sk id='activateTrap'&gt;</c> had nowhere to land and a shadowed player still armed
+        /// every mine. <see cref="Entities.Player.PlayerController"/> overrides it from the stat.
+        /// </para>
+        /// </summary>
+        public virtual int ActivateTrap => _stats != null ? _stats.activateTrap : 2;
 
         /// <summary>
         /// This unit's hearing multiplier — AS3 <c>Unit.ear</c>. <b>0 means stone deaf</b>, which is what
@@ -2525,6 +2835,16 @@ namespace PFE.Entities.Units
             (_stats != null ? _stats.observationRange : 0f)
             + _eliteObservationBonus
             + _levelObservationBonus;
+
+        /// <summary>
+        /// This unit's sight-<b>range</b> scale — AS3 <c>Unit.vision</c> (<c>unit/Unit.as:484</c>), the
+        /// last factor in <c>look()</c>'s range product (<c>:4587</c>).
+        ///
+        /// <para><b>Not <see cref="ObservationPower"/>.</b> <c>vision</c> scales how <i>far</i> this
+        /// unit can see; <c>observ</c> scales how <i>fast</i> it becomes suspicious of what it sees.
+        /// Two authored rows set it (0.8 and 0.3) and the rest keep the neutral 1.</para>
+        /// </summary>
+        public float VisionPower => _stats != null ? _stats.vision : 1f;
 
         /// <summary>Whether this unit is mechanical — AS3 <c>opt.robot</c>, the alarm-propagation exception.</summary>
         public bool IsMechanical => _stats != null && _stats.isMechanical;
@@ -2585,7 +2905,55 @@ namespace PFE.Entities.Units
             if (NoiseMath.ShouldRefreshNoiseRipple(data.NoiseRippleTicks, isEvent))
             {
                 data.NoiseRippleTicks = NoiseMath.NoiseRippleTicks;
+
+                // AS3 emits INSIDE this block (`Unit.as:3250-3264`), so the ripple and the cooldown
+                // are one event: the ring is drawn on the tick the counter is re-armed and never
+                // otherwise. Emitting beside the block would draw one per footstep.
+                TryEmitNoiseRipple(amount);
             }
+        }
+
+        /// <summary>
+        /// Draw the off-screen noise ripple — the display half of
+        /// <see cref="NoiseRippleRules.ShouldEmit"/>, which owns every decision.
+        ///
+        /// <para>Silent in three cases, all of them correct rather than errors: no particle emitter (a
+        /// headless fixture), no fog probe (a room with fog off, where the oracle's <c>getTileVisi</c>
+        /// is also "visible"), and the two gates the rule rejects.</para>
+        /// </summary>
+        private void TryEmitNoiseRipple(int amount)
+        {
+            if (_particleEmitter == null || IsPlayer)
+            {
+                return;
+            }
+
+            float? visibility = _noiseVisibilityProbe != null
+                ? _noiseVisibilityProbe(WorldPosition)
+                : null;
+
+            RoomInstance room = Room;
+            if (!NoiseRippleRules.ShouldEmit(
+                    IsPlayer,
+                    room != null && room.isActive,
+                    visibility.HasValue,
+                    visibility ?? 1f,
+                    amount))
+            {
+                return;
+            }
+
+            // Pixels, because that is what EmitParticle takes; WorldPosition is Unity world units.
+            var centrePixels = new Vector2(
+                WorldPosition.x * TileQueryConstants.UnitToPixel,
+                WorldPosition.y * TileQueryConstants.UnitToPixel);
+
+            EmitParticle(NoiseRippleRules.ParticleId, centrePixels, new PFE.Systems.Particles.ParticleSpec
+            {
+                RX = NoiseRippleRules.RadiusPixels,
+                RY = NoiseRippleRules.RadiusPixels,
+                Alpha = NoiseRippleRules.Alpha(amount),
+            });
         }
 
         /// <summary>
@@ -2749,12 +3117,42 @@ namespace PFE.Entities.Units
         protected virtual float StealthMultSource => StealthMath.DefaultStealthMult;
 
         /// <summary>
-        /// AS3 <c>Pers.sneakLurk</c> — the flat subtraction applied while lurking/sitting. Neutral here;
-        /// the oracle's own default (<c>unit/Pers.as:311</c>) rather than
-        /// <c>CharacterStats.sneakLurk</c>, whose initialiser is 0 where the oracle's is 5. Wiring that
-        /// field is a data-channel item, not a silent behaviour change.
+        /// AS3 <c>Pers.sneakLurk</c> — the flat subtraction applied while lurking/sitting. Neutral here
+        /// (the oracle's declaration, <c>unit/Pers.as:311</c>); <c>PlayerController</c> overrides it from
+        /// <c>CharacterStats.sneakLurk</c>.
         /// </summary>
+        /// <remarks>
+        /// <b>The value that actually applies is 2.5, not 5.</b> <c>Pers.defaultParams()</c> never
+        /// assigns <c>sneakLurk</c>, so the declaration's 5 survives only until the skill pass runs —
+        /// and <c>&lt;skill id='sneak'&gt;</c>'s row <c>&lt;sk id='sneakLurk' v0='2.5' vd='0.5'/&gt;</c>
+        /// has no <c>ref</c>, so it <i>assigns</i> <c>2.5 + 0.5·tier</c> on every recompute
+        /// (<c>AllData.as:5281</c>). Since <c>SeedSkillIds</c> puts every authored skill in the table at
+        /// 0, that assignment always runs. The constant here is therefore only the pre-recompute
+        /// value — which is why it is the declaration and not 2.5.
+        /// </remarks>
         protected virtual float SneakLurkSource => StealthMath.DefaultSneakLurk;
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.lurked</c> — in cover, set by the <c>lurk()</c> verb and cleared by the
+        /// per-tick exit block (<c>unit/UnitPlayer.as:1038-1055</c>). Neutral (false) here;
+        /// <c>PlayerController</c> overrides it from its lurk controller.
+        ///
+        /// <para>Zeroes <c>detecting</c> and halves <c>visibility</c> (<c>StealthMath.Detecting</c>,
+        /// <c>StealthMath.Visibility</c>) — the strongest single lever in the stealth model, and the
+        /// reason the verb is worth porting at all.</para>
+        /// </summary>
+        protected virtual bool StealthLurkedSource => false;
+
+        /// <summary>
+        /// AS3 <c>Unit.isSit</c> — crouched. Neutral (false) here; <c>PlayerController</c> overrides it
+        /// from <c>PlayerLocomotionController.IsCrouching</c>.
+        ///
+        /// <para><b>Only a fifth of lurking</b> — <c>observation()</c> subtracts
+        /// <c>sneakLurk / 5</c> while sitting (<c>unit/UnitPlayer.as:3131</c>) and nothing else. It does
+        /// <i>not</i> touch <c>visibility</c> or <c>detecting</c>, which is why crouching behind a wall
+        /// is not the same as taking cover.</para>
+        /// </summary>
+        protected virtual bool StealthSitSource => false;
 
         /// <summary>
         /// AS3 <c>levit &gt; 0</c> — the player's levitation, one of the two per-tick <c>demask</c>
@@ -2798,6 +3196,12 @@ namespace PFE.Entities.Units
             stealth.StealthMult = StealthMultSource;
             stealth.SneakLurk = SneakLurkSource;
 
+            // Posture is written BEFORE Tick, not after: Tick reads both flags to derive
+            // `visibility` and `detecting`, so a flag written afterwards would be a frame late — and
+            // the frame that matters is the one the player presses the key on.
+            stealth.Lurked = StealthLurkedSource;
+            stealth.IsSit = StealthSitSource;
+
             data.Stealth = StealthMath.Tick(
                 stealth,
                 velocityPixelsPerFrame.x,
@@ -2825,6 +3229,27 @@ namespace PFE.Entities.Units
             StealthMath.StealthState stealth = data.Stealth;
             stealth.Demask = StealthMath.RaiseDemask(stealth.Demask, amount);
             data.Stealth = stealth;
+        }
+
+        /// <summary>
+        /// The take-a-hit reveal — AS3 <c>Unit.as:3765-3768</c>:
+        /// <c>if(this.demask &lt; 200) this.demask = 200;</c>.
+        ///
+        /// <para><b>A flat <see cref="StealthMath.DemaskMax"/>, not scaled by <c>visiMult</c>.</b> Of
+        /// the five demask writers only the fast-move one is damped by stealth gear
+        /// (<c>StealthMath.MovementDemask</c>); a wound is not, which is the whole anti-stealth design —
+        /// a cloaked player who gets shot becomes findable for 40 ticks (~1.3 s) regardless of what they
+        /// are wearing.</para>
+        ///
+        /// <para><b>Both damage entry points call this.</b> The oracle has one <c>damage()</c>; the port
+        /// has <see cref="TakeDamage"/> (raw HP) and <see cref="ApplyDamage"/> (a resolved outcome with
+        /// armour, resistances and a damage number). Adding it to one and not the other would make the
+        /// reveal depend on <i>which</i> pipeline the hit came through — a burn tick would reveal and a
+        /// bullet would not, or the reverse.</para>
+        /// </summary>
+        private void RaiseDamageDemask()
+        {
+            RaiseDemask(StealthMath.DemaskMax);
         }
 
         // === Wound / stun counters — AS3's `cut`, `poison`, `stun` and `t_hp` ====================
@@ -2954,6 +3379,27 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
+        /// Write the counters from a save. The restore-side counterpart of
+        /// <see cref="AccumulateWound"/> / <see cref="SetStun"/>, and the only way to assign
+        /// <see cref="Status"/> wholesale.
+        ///
+        /// <para><b>Why a seam rather than a settable property.</b> <see cref="Status"/> is deliberately
+        /// a copy whose only writers go through <see cref="UnitStatusMath"/>'s rules — a public setter
+        /// would let any caller write a stun with no cadence or a negative cut. A load is the one
+        /// legitimate exception: the file <i>is</i> the authority and its numbers were already produced
+        /// by those rules on the way out. Keeping it a named method means the exception is visible at
+        /// the call site and greppable, which a setter would not be.</para>
+        ///
+        /// <para><b>Nothing is applied here.</b> No damage, no tick, no emitter — the next frame's
+        /// ordinary status tick acts on the restored numbers, so a reload is not a free extra hit.
+        /// </para>
+        /// </summary>
+        public void RestoreStatus(in UnitStatusData status)
+        {
+            _status = status;
+        }
+
+        /// <summary>
         /// Advance the wound/stun counters by one frame and act on the result — the status half of
         /// AS3 <c>Unit.step</c> (<c>:3160-3206</c>), which sits immediately after the effect array's
         /// loop in the oracle and therefore immediately after <see cref="TickEffects"/> here.
@@ -2966,16 +3412,55 @@ namespace PFE.Entities.Units
         /// two arms are two separate <c>if(this.cut &gt; 0)</c> / <c>if(this.poison &gt; 0)</c> reads of
         /// the <i>field</i>, so a bleed that kills and zeroes the poison in <c>die()</c> stops the
         /// poison arm in that same frame. Reading the tick's cached value would poison a corpse.</para>
+        ///
+        /// <para><b>The water arm is read from the room, not stored.</b> AS3's third term is
+        /// <c>inWater &amp;&amp; loc.wdam &gt; 0</c>, and neither half is a counter: submersion is this
+        /// body's physics answer and <c>wdam</c>/<c>wtipdam</c> belong to the room the body is standing
+        /// in. Both are re-read every frame, which is what makes walking out of lava stop the damage on
+        /// the next frame rather than on the next tick. <see cref="Room"/> is this unit's own room, so
+        /// two peers in two different rooms each get their own hazard — the value is room data that
+        /// replicates with the room, so both peers agree on <i>whether</i> the water hurts, and only
+        /// the HP consequence is host truth (it rides <see cref="ReportEffectDamage"/> like every other
+        /// damage, and a client's copy is corrected by <c>SimUnitState.Health</c>).</para>
         /// </summary>
         public void TickStatus()
         {
-            if (_status.IsIdle)
+            // The room's half of the water term. Read before the early-out because the early-out
+            // cannot answer it: `IsIdle` covers the stored counters only, and a unit standing in lava
+            // with no wound has every counter at rest.
+            RoomInstance room = Room;
+            RoomEnvironment environment = room != null ? room.environment : null;
+            bool inWater = IsInWater;
+            float waterDamage = environment != null ? environment.waterDamage : 0f;
+
+            // AS3 `UnitPlayer.as:1553-1570` — the electric floor. Placed <b>outside</b> the wound gate
+            // for the same reason the water term is read outside it: a player standing perfectly still
+            // on a live metal plate has every status counter at rest, and that is precisely the case
+            // the floor exists for. Gated on `IsPlayer` because the oracle's check lives in
+            // `UnitPlayer.animate()` — an enemy walking the same floor is not shocked in AS3 either.
+            if (IsPlayer)
             {
+                TickElectricShock(room);
+            }
+
+            if (_status.IsIdle && !UnitStatusMath.WaterApplies(inWater, waterDamage))
+            {
+                // AS3 decrements `t_hp` on every frame, at the same level as the gate rather than
+                // inside it (`:3206-3209`) — so an idle unit still lets the countdown reach zero, and
+                // the next wound ticks on the frame it lands. Skipping this line freezes a partial
+                // remainder from a wound that has already healed, and the next wound silently waits it
+                // out. The water arm makes that visible: a hazard starts and stops the gate repeatedly.
+                _status.FramesSinceDamage = UnitStatusMath.CoolDown(_status.FramesSinceDamage);
                 return;
             }
 
             UnitStatusMath.TickResult result = UnitStatusMath.Tick(
-                new UnitStatusMath.TickInput { State = _status });
+                new UnitStatusMath.TickInput
+                {
+                    State = _status,
+                    InWater = inWater,
+                    WaterDamage = waterDamage,
+                });
 
             _status = result.State;
 
@@ -2997,6 +3482,17 @@ namespace PFE.Entities.Units
                                        + new Vector2(0f, -SpriteSizePixels.y * 0.5f));
             }
 
+            // :3184-3187 — `if(this.inWater && loc.wdam > 0) this.damage(loc.wdam, loc.wtipdam, null,
+            // true)`. Placed here and not with the other two because the oracle's order inside the
+            // block is cut, poison, poison-emitter, water — and the order is observable when the
+            // second arm kills: a target already at zero still takes the hazard in AS3, which has no
+            // liveness test anywhere in this block.
+            if (result.WaterDamage > 0f)
+            {
+                ReportEffectDamage(result.WaterDamage,
+                    UnitStatusMath.WaterDamageType(environment.waterDamageType));
+            }
+
             // :3186-3199 — the spark cadence. A robot discharges and throws sparks; everything else
             // gets the stun ring. The `else if(!this.mech)` is the oracle's: a machine that is NOT
             // flagged `robot` draws nothing at all.
@@ -3015,6 +3511,115 @@ namespace PFE.Entities.Units
                     EmitParticle("stun", feet + new Vector2(0f, -SpriteSizePixels.y * 0.75f));
                 }
             }
+        }
+
+        // === The electric floor — AS3 UnitPlayer.animate (:1553-1570) + inLoc (:671-674) ==========
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.isStayDam</c> (<c>:1523</c> area) — the countdown between two shocks, and
+        /// the entry grace. Advanced by <see cref="TickElectricShock"/>.
+        /// </summary>
+        int _electroCooldownTicks;
+
+        /// <summary>
+        /// Whether the <c>electroOn</c> banner has already been shown for the field this unit is
+        /// standing in — the port's latch for AS3 <c>inLoc</c>'s one-shot
+        /// <c>gui.infoText("electroOn", null, null, true)</c> (<c>:671-674</c>).
+        ///
+        /// <para>AS3 gets this for free: <c>inLoc</c> runs once, when the player enters a
+        /// <c>Location</c>. The port's room transitions do not give the player a single "I have
+        /// arrived" callback it can hang a hazard announcement on, so the latch is the first tick the
+        /// field reads live. It clears when the field does, so walking out of the <c>electro</c> room
+        /// and back in announces again.</para>
+        /// </summary>
+        bool _electroAnnounced;
+
+        /// <summary>
+        /// One frame of the electric floor — AS3 <c>UnitPlayer.as:1553-1570</c>, plus the entry grace
+        /// from <c>inLoc</c> (<c>:671-674</c>).
+        ///
+        /// <para><b>The order is the oracle's and it is observable.</b> The cooldown is decremented
+        /// <i>first</i> (<c>:1553-1556</c>), so a twenty-tick gap is twenty ticks between shocks rather
+        /// than twenty-one. Then the field is read; then the grounding test; then the cooldown is armed
+        /// <b>before</b> the damage is reported, so a shock that kills cannot be followed by a second
+        /// one in the same frame from a re-entrant caller.</para>
+        ///
+        /// <para><b>Where the field comes from.</b> <c>RoomInstance.electroDamage</c>, which is folded
+        /// from the room's own closed plates (<c>Location.electroCheck</c>). Room data, so it
+        /// replicates with the room and both peers agree on <i>whether</i> the floor is live; only the
+        /// HP consequence is host truth, and it rides <see cref="ReportEffectDamage"/> like every other
+        /// hazard. A client's copy is corrected by <c>SimUnitState.Health</c>.</para>
+        /// </summary>
+        void TickElectricShock(RoomInstance room)
+        {
+            _electroCooldownTicks = ElectroFieldRule.Tick(_electroCooldownTicks);
+
+            float field = room != null ? room.electroDamage : 0f;
+
+            if (field <= 0f)
+            {
+                _electroAnnounced = false;
+                return;
+            }
+
+            if (!_electroAnnounced)
+            {
+                _electroAnnounced = true;
+                _electroCooldownTicks = ElectroFieldRule.EntryGraceTicks;
+                PFE.Systems.Map.EnvironmentHazardFeedback.ShowInfo("electroOn");
+                return;
+            }
+
+            if (!ElectroFieldRule.Shocks(IsStandingOnConductingSurface(), IsInWater, field, _electroCooldownTicks))
+            {
+                return;
+            }
+
+            _electroCooldownTicks = ElectroFieldRule.ShockCooldownTicks;
+            ReportEffectDamage(field, DamageType.Spark);
+        }
+
+        /// <summary>
+        /// AS3 <c>stay &amp;&amp; stayMat == 1</c> — is this unit standing on a <b>metal</b> surface.
+        ///
+        /// <para><b>The sample point is the floor, not the body.</b> <c>ResolveTileGravity</c> probes a
+        /// quarter of the body height <i>up</i> from the feet, because a lift shaft's area is stamped
+        /// over the air a unit occupies and a probe at the feet would read the floor and never lift.
+        /// This question is the opposite one — "what am I standing on" — so it probes one pixel
+        /// <i>below</i> the feet, which is the tile the downward collision pass landed on. Reusing the
+        /// gravity sample here would read the air the body is in, which is <c>mat 0</c> everywhere, and
+        /// the electric floor would never fire.</para>
+        ///
+        /// <para><b>Grounded is part of the test.</b> AS3's first term is <c>stay &amp;&amp;</c>; a body in
+        /// mid-air over a metal floor is not conducting, which is why the <c>electro</c> room is
+        /// crossable by jumping. <see cref="_isGrounded"/> is the port's <c>stay</c>.</para>
+        /// </summary>
+        protected bool IsStandingOnConductingSurface()
+        {
+            if (!_isGrounded)
+            {
+                return false;
+            }
+
+            RoomInstance room = Room;
+            if (room == null || _collider == null)
+            {
+                return false;
+            }
+
+            Rect feet = RoomLocalFeetBoundsPixels();
+            float sampleX = feet.center.x;
+            float sampleY = feet.y - 1f;
+
+            var coord = new Vector2Int(
+                Mathf.FloorToInt(sampleX / TileQueryConstants.TileSize + 0.01f),
+                Mathf.FloorToInt(sampleY / TileQueryConstants.TileSize + 0.01f));
+
+            TileData tile = room.GetTileAtCoord(coord);
+
+            // `TileData.material` holds the raw AS3 `mat` index — see `TileMaterialRules`, which exists
+            // because a cast to `MaterialType` disagrees with AS3 from 2 upward. Metal is 1 in both.
+            return tile != null && (int)tile.material == ElectroFieldRule.ConductingMaterial;
         }
 
         // === IEffectReceiver — AS3's `this.addEffect(...)` reach =============================
@@ -3087,6 +3692,35 @@ namespace PFE.Entities.Units
             {
                 _unitStats.EffectVisualSink = emitter != null ? this : null;
             }
+        }
+
+        /// <summary>
+        /// The fog read-back the noise ripple needs — AS3 <c>Unit.getTileVisi()</c>
+        /// (<c>Unit.as:4527-4530</c>), which the ripple's <c>!getTileVisi()</c> gate inverts.
+        ///
+        /// <para><b>Why this is a probe rather than a lookup.</b> The only implementation of
+        /// <c>Tile.visi</c> in the port is a <i>renderer</i> read-back
+        /// (<c>RoomBackdropRenderer.TryGetFogVisibility</c>), and this controller has no renderer
+        /// reference — nor should it grow one, because a headless fixture must still run. So the
+        /// room hands the answer in, exactly as it hands in the particle emitter. Unset means "no
+        /// mask", which the rule treats as <i>visible</i> — and therefore as "do not ripple", which is
+        /// what a fog-disabled room does in the oracle too.</para>
+        ///
+        /// <para><b>Null return means "no mask to sample", not "black".</b> Same distinction
+        /// <c>SatsRules.FogAdmitsTarget</c> documents: a missing mask is drawn as nothing, so the unit
+        /// is visible.</para>
+        /// </summary>
+        [LocalOnly(Note = "Fog read-back; view-owned, never replicated")]
+        private System.Func<UnityEngine.Vector3, float?> _noiseVisibilityProbe;
+
+        /// <summary>
+        /// Install the fog read-back used by the noise ripple. Called by the room alongside
+        /// <see cref="SetParticleEmitter"/>; null unsets it, which silences the ripple rather than
+        /// spamming it.
+        /// </summary>
+        public void SetNoiseVisibilityProbe(System.Func<UnityEngine.Vector3, float?> probe)
+        {
+            _noiseVisibilityProbe = probe;
         }
 
         /// <summary>
@@ -3440,12 +4074,38 @@ namespace PFE.Entities.Units
         /// <b>subtracted</b> to reach room-local. <c>ObjectInstance.GetApproximateBounds()</c> is already
         /// room-local, and <c>Collider2D.bounds</c> is world units, so this is the one place the two
         /// spaces meet.</para>
+        ///
+        /// <para><b>A unit with no collider answers from its definition instead of throwing.</b> That
+        /// is a real state, not a hypothetical: the host's peer body (<c>PfeRemoteBody</c>) was built
+        /// without one, and <c>TriggerTrapModule.ScanRoom</c> calls this for <b>every</b> unit in
+        /// <c>UnitViewRegistry.Live</c>. A throw here does not skip one candidate — it escapes
+        /// <c>SimLoop.StepOnce</c> and aborts the whole tick, so the host's world froze for as long as
+        /// the peer stood in a room containing a plate, a tripwire or a laser. Every other bounds
+        /// reader in this class already tolerates a null collider (<see cref="ResolveGroundState"/>,
+        /// the prop probes, the object-layer queries); this was the only one that did not, and it is
+        /// the only one a room-wide sweep reaches. The fallback is AS3's own rule, which computes the
+        /// box from <c>sX</c>/<c>sY</c> because the oracle has no collider at all — see
+        /// <see cref="UnitCollisionBoxMath.FeetBoundsPixels"/>.</para>
         /// </summary>
         protected Rect RoomLocalFeetBoundsPixels()
         {
-            Bounds worldBounds = _collider.bounds;
             float unitsToPixels = 1f / TileQueryConstants.PixelToUnit;
             Vector2 origin = _tileQuery != null ? _tileQuery.OriginPixel : Vector2.zero;
+
+            if (_collider == null)
+            {
+                var feetPixels = new Vector2(
+                    transform.position.x * unitsToPixels,
+                    transform.position.y * unitsToPixels);
+
+                return UnitCollisionBoxMath.FeetBoundsPixels(
+                    _stats != null ? _stats.Width : 0f,
+                    _stats != null ? _stats.Height : 0f,
+                    feetPixels,
+                    origin);
+            }
+
+            Bounds worldBounds = _collider.bounds;
 
             float width = worldBounds.size.x * unitsToPixels;
             float height = worldBounds.size.y * unitsToPixels;
@@ -3801,6 +4461,20 @@ namespace PFE.Entities.Units
 
                 Vector2 deltaUnits = _velocity * StepSeconds;
 
+                // The inhibitor slow — AS3 `if(slow > 0) { dx *= 0.75; dy *= 0.75; }`
+                // (Unit.as:2008-2012). The motored half of this rule is in
+                // `TilePhysicsController.StepMotor`, and both use `InhibitorAuraMath.SlowMultiplier` so
+                // the two cannot drift.
+                //
+                // Applied to the DELTA and not to `_velocity` itself: `_velocity` is a forwarding
+                // property onto the sim record, and the oracle rebuilds `dx`/`dy` from scratch every
+                // frame in `forces()`. Scaling the stored value here would compound 0.75 per step, which
+                // at 30 Hz is a unit that stops dead in half a second instead of moving at 75%.
+                if (IsSlowed)
+                {
+                    deltaUnits *= PFE.Systems.Effects.InhibitorAuraMath.SlowMultiplier;
+                }
+
                 // AS3 adds the support's last-tick displacement to dx/dy BEFORE the run
                 // (`X += (dx + osndx) / param1`, Unit.as:2063) so a unit riding a moving crate is
                 // translated with it and is still stopped by walls. Same here: added before the
@@ -3984,6 +4658,11 @@ namespace PFE.Entities.Units
         bool _placementWeapPresent;
         [Authoritative(Note = "AS3 param3.@weap value; host-owned Sim truth (F-02)")]
         string _placementWeapText = string.Empty;
+
+        // AS3 `param3.@red.length()` — the "this zebra does not wear a cloak" placement flag
+        // (UnitZebra.as:26-30). Presence, not value; see ApplyPlacement.
+        [Authoritative(Note = "AS3 param3.@red presence; host-owned Sim truth (F-02)")]
+        bool _placementRed;
 
         /// <summary>
         /// The interpreted placement <c>ai</c> — <see cref="UnitPlacementAi.Interpret"/> of
@@ -4392,6 +5071,17 @@ namespace PFE.Entities.Units
                 ? (placement.GetAttribute(UnitPlacementWeapon.AttributeName, string.Empty) ?? string.Empty)
                 : string.Empty;
 
+            // AS3 `if(Boolean(param3) && Boolean(param3.@red.length()))` (UnitZebra.as:26-30) — the
+            // "red" zebra, the one that does not wear a cloak. Read as a PRESENCE test, not as a value:
+            // `.length()` counts matching attributes, so `red="0"` would still set the flag. All five
+            // shipped placements author `red="1"` (RoomsSerial2.as:2151-2156, :2653), but reproducing
+            // the presence test is what keeps a future `red="0"` from silently meaning "cloaked".
+            //
+            // Only UnitZebra reads it, and it is the only reader of the attribute in the whole oracle —
+            // so the read is unconditional here (like `weap`) and the *interpretation* is gated on the
+            // family in ArmedShooterBrain, where the family id is already resolved.
+            _placementRed = MapObjectDataUtility.HasAttribute(placement.attributes, "red");
+
             // AS3 `Unit.create` -> the base constructor's `inter` — the Interact built from the placed
             // node's own `<item>` children, which `Unit.dropLoot` opens with (`if(inter) inter.loot();`,
             // Unit.as:4450-4455). Kept by reference rather than copied: the `UnitInstance` is the room's
@@ -4416,6 +5106,14 @@ namespace PFE.Entities.Units
         /// The placement's <c>weap</c> text, or <c>""</c> when the attribute was absent.
         /// </summary>
         public string PlacementWeapText => _placementWeapText;
+
+        /// <summary>
+        /// Whether this placement authored <c>red</c> at all — AS3's <c>param3.@red.length()</c>, the
+        /// "this zebra does not wear a cloak" flag (<c>UnitZebra.as:26-30</c>). Read by
+        /// <c>ArmedShooterBrain</c> for the zebra family only; every other family ignores it, exactly as
+        /// the oracle does.
+        /// </summary>
+        public bool PlacementIsRed => _placementRed;
 
         /// <summary>
         /// What <see cref="PlacementWeapPresent"/>/<see cref="PlacementWeapText"/> mean for this unit's
@@ -4612,6 +5310,48 @@ namespace PFE.Entities.Units
             }
 
             _velocity += velocityPixelsPerFrame * TileQueryConstants.PerFrameVelocityToUnitsPerSecond;
+        }
+
+        /// <summary>
+        /// AS3 <c>cast_kdash</c>'s impulse (<c>Spell.as:359-363</c>): <c>dx += x; dy += y;</c> followed
+        /// by <c>gg.kdash_t = frames</c>.
+        ///
+        /// <para><b>Why not <see cref="AddVelocityPixelsPerFrame"/> alone.</b> The added velocity is the
+        /// easy half; the <i>timer</i> is what makes a dash a dash. AS3's <c>forces()</c> takes the
+        /// <c>kdash_t</c> arm <b>first</b> (<c>UnitPlayer.as:716-723</c>), which skips gravity and keeps
+        /// the impulse intact for its whole duration — without it, gravity pulls the dash out of the air
+        /// on the next tick. The motor's <c>Dash</c> already owns that arm (<c>dashTimer</c>), so the
+        /// spell routes through it rather than duplicating the flag.</para>
+        ///
+        /// <para><b>A unit with no motor takes the plain add.</b> The shipped player always has one
+        /// (<c>PfeDebugSettings.UnitMotor</c> is on), so this fallback is the bare-fixture path; it
+        /// moves the body but does not suppress gravity, which is the honest behaviour for a rig that
+        /// has no <c>forces()</c> to suppress. It does cancel levitation, because that half is the
+        /// unit's own state and not the motor's.</para>
+        /// </summary>
+        /// <param name="velocityPixelsPerFrame">The clamped impulse, in AS3 px/frame.</param>
+        /// <param name="frames">AS3 <c>kdash_t</c> — the dash's duration in 30 Hz frames.</param>
+        public void ApplySpellDash(Vector2 velocityPixelsPerFrame, int frames)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+
+            // `this.owner.levit = 0` — outside the motor branch because it is unit state, and a
+            // levitated unit with no motor would otherwise keep the 0.8 damping that eats the dash.
+            SetLevitated(false);
+
+            if (_cachedTilePhysics != null)
+            {
+                // The raw impulse, not direction + speed: the oracle ADDS a vector, and normalising it
+                // here is what let the motor's assign-shaped Dash overwrite a fall with the dash.
+                _cachedTilePhysics.SpellDash(
+                    velocityPixelsPerFrame,
+                    frames / PFE.Core.SimClock.FramesPerSecond,
+                    PFE.Systems.Magic.SpellEffectMath.KdashDropThroughFrames(frames)
+                        / PFE.Core.SimClock.FramesPerSecond);
+                return;
+            }
+
+            AddVelocityPixelsPerFrame(velocityPixelsPerFrame);
         }
 
         /// <summary>
@@ -4952,6 +5692,13 @@ namespace PFE.Entities.Units
 
             _unitStats.Damage(damage);
 
+            // AS3 `Unit.as:3765-3768` — a hit reveals the target to everyone looking, and it is the one
+            // demask writer that is an EVENT rather than a per-tick state. It sits after the subtraction
+            // and before the death branch, exactly where the oracle has it: a killing blow raises it on
+            // a body whose flag no longer matters, which is harmless, while raising it only on survivors
+            // would make the fifth hit of a burst stop revealing.
+            RaiseDamageDemask();
+
             // Handle death if applicable
             if (!IsAlive)
             {
@@ -5001,6 +5748,9 @@ namespace PFE.Entities.Units
             CorpseData.LastDamageType = outcome.DamageType;
 
             bool broke = _unitStats.ApplyDamage(outcome);
+
+            // The same raise as TakeDamage's, on the other damage entry point — see RaiseDamageDemask.
+            RaiseDamageDemask();
 
             // Handle death if applicable
             if (!IsAlive)
@@ -5267,6 +6017,18 @@ namespace PFE.Entities.Units
         /// </remarks>
         public virtual Vector3 WorldPosition => transform.position;
 
+        /// <summary>
+        /// AS3's <c>if(!(this.player &amp;&amp; World.w.alicorn))</c> (<c>Unit.as:3861</c>) — false for every
+        /// unit that is not the player in the armour, which is every unit but one.
+        /// </summary>
+        /// <remarks>
+        /// <b>Virtual rather than a <c>UnitStats</c> read</b> because the flag it needs is the player's
+        /// (<c>World.w.alicorn</c> is a global, not a per-unit field), and <c>UnitStats</c> is shared
+        /// with enemies who must never see it. <c>PlayerController</c> is the only override; see its
+        /// remarks for why a caller-side world flag would be wrong.
+        /// </remarks>
+        public virtual bool SuppressesBloodSpray => false;
+
         // === IEffectVisualSink — AS3 `Effect.stepEffect` / `Effect.secEffect` ====================
         //
         // A third optional interface, for the same reason `IBloodSpraySource` is one: AS3's effect
@@ -5425,14 +6187,16 @@ namespace PFE.Entities.Units
         /// controller. One settable value lets both, and keeps the arithmetic in
         /// <c>DamageCalculator</c> where the rest of the formula lives.</para>
         ///
-        /// <para><b>Recorded divergence: the player's skill/effect contributions are still not
-        /// wired.</b> <c>CharacterStats.allVulnerMult</c> exists and is maintained, but nothing copies it
-        /// onto this field, so a player's <c>defense</c>/<c>survival</c> ranks do not yet blunt incoming
-        /// damage. What this field does carry today is the alicorn shield. See
-        /// <c>BloodSprayRules.cs:46</c> for the original note.</para>
+        /// <para><b>The player's contribution is now wired, through an override.</b>
+        /// <c>CharacterStats.allVulnerMult</c> is copied nowhere (it is a <c>Pers</c> field, and this
+        /// class must not read <c>Pers</c>), so <see cref="Entities.Player.PlayerController"/>
+        /// overrides this property to return it. That is the oracle's own split: the alicorn shield and
+        /// a pet write the value on the unit, while the player's comes from the stat pipeline. Before
+        /// the override existed the player's <c>defense</c>/<c>survival</c> ranks and every
+        /// <c>allVulnerMult</c> effect (including <c>potion_shadow</c>'s <c>×0.1</c>) were inert.</para>
         /// </summary>
         [Authoritative(Note = "AS3 allVulnerMult; host-owned Sim truth (F-02)")]
-        public float AllVulnerabilityMultiplier { get; set; } = 1f;
+        public virtual float AllVulnerabilityMultiplier { get; set; } = 1f;
 
         /// <summary>
         /// AS3 <c>storona</c> — the unit's facing as a sign, <c>+1</c> or <c>-1</c>
@@ -6018,7 +6782,46 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
-        /// Whether this unit passes over spike traps instead of into them — AS3 <c>Unit.isFly</c>, which
+        /// The <c>moln</c> arm of AS3 <c>Unit.udarBox</c> (<c>Unit.as:4215-4221</c>), reached from
+        /// <c>Box.attMoln</c> (<c>Box.as:730-743</c>) when a lightning plate discharges on top of this
+        /// unit.
+        ///
+        /// <para><b>The oracle's arm, verbatim:</b></para>
+        /// <code>
+        /// if(this.neujaz &gt; 0 || this.noBox || param1.loc != loc) return 0;
+        /// if(param1.molnDam &gt; 0) {
+        ///    this.damage(param1.molnDam, D_SPARK);
+        ///    return 1;
+        /// }
+        /// this.neujaz = this.neujazMax;   // … the prop-impact path, not this one
+        /// </code>
+        ///
+        /// <para><b>Lightning does not grant contact invulnerability.</b> The moln arm returns
+        /// <i>before</i> <c>this.neujaz = this.neujazMax</c>, so a unit struck by a plate is still
+        /// hittable by the next thing that touches it — the plate's own <c>period</c> is the only
+        /// limiter. Adding a grant here would make a <c>moln</c> room <i>safer</i> than the oracle's,
+        /// which is the wrong direction to be wrong in.</para>
+        ///
+        /// <para><b>It <i>is</i> gated by an existing grant, though</b> — the <c>neujaz</c> test is
+        /// above the moln branch, so a unit that a thrown crate just clipped is immune to the next
+        /// bolt. That reads like a bug and is the oracle; kept.</para>
+        ///
+        /// <para><b><c>noBox</c> is not modelled</b> — the port has no such flag, and the same gap
+        /// already applies to <see cref="SweepPropImpacts"/>. The room check (<c>param1.loc != loc</c>)
+        /// is the caller's: <c>RoomUnitSpawner.ApplyMolnDischarge</c> only walks its own room's units.
+        /// </para>
+        /// </summary>
+        /// <returns><c>true</c> when the bolt landed.</returns>
+        public virtual bool ApplyBoxLightning(float damage)
+        {
+            if (damage <= 0f || !IsAlive || IsContactInvulnerable)
+            {
+                return false;
+            }
+
+            ReportEffectDamage(damage, DamageType.Spark);
+            return true;
+        }
         /// both arms of <c>Trap.attKorp</c> test.
         ///
         /// <para><b>Two consumers, and they must not be allowed to disagree.</b> The trap rule above asks
@@ -6270,6 +7073,12 @@ namespace PFE.Entities.Units
             if (_stats != null && !_stats.satsTargetable) return false;
             if (!IsAlive) return false;
             if (!IsVisible) return false;
+
+            // AS3 `Sats.as:464` — `!u.invis`. A cloaked zebra is skipped by S.A.T.S. even while it is
+            // drawn: the oracle's `invis` is `shine < 15`, a different threshold from `isVis`
+            // (`alpha > 0.5`), and this is the one the perk's target list uses.
+            if (IsCloaked) return false;
+
             return true;
         }
 
@@ -6383,6 +7192,15 @@ namespace PFE.Entities.Units
         /// <see cref="RaiseDeath"/>.
         /// </summary>
         protected bool DeathRaised => _deathRaised;
+
+        /// <summary>
+        /// Clears the once-only death latch when a unit is brought back to life (e.g. player MAS
+        /// resurrection at <c>t_die == 100</c>), so a subsequent death is not suppressed.
+        /// </summary>
+        protected void ResetDeathLatch()
+        {
+            _deathRaised = false;
+        }
 
         /// <summary>
         /// The audio service a dissolve's one-shot sound plays through, or <c>null</c> for silence.
@@ -6672,7 +7490,14 @@ namespace PFE.Entities.Units
 
             if (_visualRenderer != null)
             {
-                _corpseBaseColor = _visualRenderer.color;
+                // Captured with alpha 1, not with whatever the body is currently drawn at. A cloaked
+                // zebra can die at alpha 0.05, and the dissolve multiplies its own fade by
+                // `_stealthAlpha` (see ApplyDissolveFrame) — so capturing the cloak alpha here would
+                // count it twice and leave a corpse that never becomes opaque. The oracle's corpse does
+                // become opaque: `sost > 1` pins `shine` to 100 and the ramp finishes in ≤10 ticks.
+                Color baseColor = _visualRenderer.color;
+                baseColor.a = 1f;
+                _corpseBaseColor = baseColor;
 
                 _desintegrMaterial = DesintegrMaterial.Create();
                 if (_desintegrMaterial != null)
@@ -6811,14 +7636,23 @@ namespace PFE.Entities.Units
                     ((rgb >> 8) & 0xFF) / 255f,
                     (rgb & 0xFF) / 255f,
                     1f));
+
+                // The shader path never touches `renderer.color`, so the cloak's opacity has to be
+                // written here or a body that dies cloaked dissolves at 5 % for its whole 40 frames.
+                // `_corpseBaseColor` is captured at alpha 1 (see BeginDissolve), so this is the only
+                // place the cloak alpha enters this path.
+                Color shaderColor = _visualRenderer.color;
+                shaderColor.a = _stealthAlpha;
+                _visualRenderer.color = shaderColor;
                 return;
             }
 
             // No shader: the pre-existing fade, unchanged so that its behaviour stays pinned by
-            // CorpseLifecycleTests.
+            // CorpseLifecycleTests. The cloak alpha multiplies it exactly as AS3 multiplies
+            // `vis.alpha` by the dissolve's own fade — 1 for every unit but a zebra.
             float t = Mathf.Clamp01(CorpseData.DissolveFrames / CorpseDamageMath.DissolveFrames);
             Color color = _corpseBaseColor;
-            color.a *= 1f - t;
+            color.a *= (1f - t) * _stealthAlpha;
             _visualRenderer.color = color;
         }
 

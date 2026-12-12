@@ -72,7 +72,7 @@ namespace PFE.Character
 
         [Header("Current Appearance")]
         [SerializeField] CharacterAppearance _appearance;
-        [SerializeField] CharacterVisualContext _visualContext = default;
+        [SerializeField] CharacterVisualContext _visualContext = CharacterVisualContext.Default;
         [SerializeField] bool _useFlashTint = true;
 
         [Header("Quad renderer")]
@@ -1412,7 +1412,7 @@ namespace PFE.Character
                 // by the frame data — see HornAura. Its tint channel is already TintCategory.Magic;
                 // what is added here is the charge alpha.
                 bool isHornAura = part.partName == HornAura.PartName;
-                Color primaryColor = ApplyAmbient(visual.primaryColor);
+                Color primaryColor = ApplyPartColor(visual.primaryColor);
                 if (isHornAura)
                 {
                     primaryColor.a *= HornAura.Normalized(_hornAuraLevel);
@@ -1450,7 +1450,7 @@ namespace PFE.Character
                         position,
                         placement.localRotation,
                         placement.localScale,
-                        ApplyAmbient(visual.secondaryColor));
+                        ApplyPartColor(visual.secondaryColor));
                 }
                 else
                 {
@@ -1786,8 +1786,44 @@ namespace PFE.Character
             return quadCount;
         }
 
-        Color ApplyAmbient(Color color)
+        /// <summary>
+        /// A body part's final vertex colour: the room's ambient darkness, then the context's opacity.
+        ///
+        /// <para><b>Both are here because this is the one funnel</b> every body part's colour passes
+        /// through — <c>ApplyFrame</c> calls it for the primary and the secondary quad and for
+        /// nothing else. Overlays are written with <see cref="Color.white"/> and never come through
+        /// here, which is correct: AS3 puts <c>alpha</c> and the filters on <c>vis.osn</c>, the body,
+        /// while the shield is a sibling.</para>
+        ///
+        /// <para><b><c>alpha == 0</c> is read as "unset", not as "invisible".</b> This field was
+        /// added after scenes and prefabs had already serialized the struct, and Unity deserializes a
+        /// missing float as 0 — so an un-reimported rig would draw a completely invisible character
+        /// for a reason nothing in the code says. Drawing nothing is
+        /// <see cref="CharacterVisualContext.transparent"/>, which is a separate flag and is checked
+        /// before any of this runs.</para>
+        /// </summary>
+        Color ApplyPartColor(Color color)
         {
+            float alpha = _visualContext.alpha > 0f ? _visualContext.alpha : 1f;
+            if (alpha < 1f)
+            {
+                color.a *= alpha;
+            }
+
+            // AS3 `f_shad` — the `potion_shadow` silhouette. `DropShadowFilter(..., hideObject = true)`
+            // hides the body and draws only its blurred black shadow, so the faithful half here is the
+            // BLACK; the blur is a shader pass this renderer does not have. See
+            // CharacterVisualContext.shadowForm for the whole reading. Applied after the ambient term
+            // on purpose: a shadow is not lit, so room darkness must not brighten it back up.
+            if (_visualContext.shadowForm)
+            {
+                color.r = 0f;
+                color.g = 0f;
+                color.b = 0f;
+                color.a *= PFE.Sim.Units.ShadowFormRules.ShadowAlpha;
+                return color;
+            }
+
             if (_ambient >= 0.999f)
             {
                 return color;

@@ -37,13 +37,47 @@ namespace PFE.Character
         /// </summary>
         public bool showShield;
 
+        /// <summary>
+        /// The body's opacity, 0..1 — AS3 <c>vis.alpha</c> (<c>UnitPlayer.as:4131-4138</c>).
+        ///
+        /// <para><b>Half, not zero, and that is the whole point.</b> The oracle writes
+        /// <c>vis.alpha = 0.5</c> whenever <c>f_stealth</c> is set — <c>stealthMult &lt; 1</c>
+        /// (<c>:1070</c>) — so a cloaked or shadow-potioned player is <i>dimmed</i>, still visible to
+        /// the player, and only invisible to the AI. The port's old <see cref="transparent"/> flag
+        /// drew nothing at all, which reads as a bug rather than as stealth.</para>
+        /// </summary>
+        public float alpha;
+
+        /// <summary>
+        /// Whether the body is drawn as a black silhouette — AS3 <c>UnitPlayer.f_shad</c>, set by
+        /// <c>potion_shadow</c> (<c>Effect.as:260</c>, cleared at <c>:360</c>) and consumed at
+        /// <c>UnitPlayer.as:4119-4122</c>.
+        ///
+        /// <para><b>What the oracle draws, and what this approximates.</b> <c>f_shad</c> pushes
+        /// <c>DropShadowFilter(0, 90, 0x000000, 0.5, 3, 3, 1, 3, false, false, true)</c>
+        /// (<c>:375</c>). The last argument is <c>hideObject</c>: the body itself is <b>not drawn</b>,
+        /// only its blurred black shadow. The port draws one vertex-coloured mesh and has no filter
+        /// chain, so the faithful part it can do is the <i>black</i> — every part colour is driven to
+        /// zero — times <see cref="PFE.Sim.Units.ShadowFormRules.ShadowAlpha"/>. The 3×3 blur is not
+        /// reproduced; that needs a shader pass, not a colour. Recorded rather than faked with a
+        /// half-blur, which would be worse than an honest hard silhouette.</para>
+        ///
+        /// <para><b>Composes with <see cref="alpha"/>.</b> <c>potion_shadow</c> also sets
+        /// <c>stealthMult</c>, so the cloak's 0.5 is already in force; the filter's own 0.5 multiplies
+        /// on top of it. The result is a very faint dark smudge, which is what the potion looks like in
+        /// the original.</para>
+        /// </summary>
+        public bool shadowForm;
+
         public static CharacterVisualContext Default => new()
         {
             armorId = string.Empty,
             hideMane = false,
             transparent = false,
             showWings = false,
-            showShield = false
+            showShield = false,
+            alpha = 1f,
+            shadowForm = false
         };
 
         /// <summary>

@@ -40,9 +40,18 @@ namespace PFE.Entities.Units
         /// <summary>AS3 <c>invulner</c>.</summary>
         public readonly bool Invulnerable;
 
+        /// <summary>
+        /// AS3 <c>invis</c> — a cloaked zebra (<c>UnitZebra.as:110</c>). Part of this projection
+        /// because four of the oracle's target sweeps refuse such a unit by name: <c>Sats.as:464</c>,
+        /// <c>UnitPet.as:387</c>, <c>UnitTurret.as:549</c> and <c>UnitNPC.as:449</c>. Nothing else in
+        /// the shipped game is ever <c>invis</c>, so a single skip here covers all four without
+        /// changing any other unit's candidate list.
+        /// </summary>
+        public readonly bool Cloaked;
+
         private UnitTargetView(
             UnitController unit, FactionType faction,
-            bool alive, bool nonLiving, bool isPlayer, bool invulnerable)
+            bool alive, bool nonLiving, bool isPlayer, bool invulnerable, bool cloaked)
         {
             Unit = unit;
             Faction = faction;
@@ -50,16 +59,18 @@ namespace PFE.Entities.Units
             NonLiving = nonLiving;
             IsPlayer = isPlayer;
             Invulnerable = invulnerable;
+            Cloaked = cloaked;
         }
 
-        /// <summary>Read the six filter fields off a live unit, once.</summary>
+        /// <summary>Read the seven filter fields off a live unit, once.</summary>
         public static UnitTargetView Sample(UnitController unit) => new UnitTargetView(
             unit,
             unit.Faction,
             unit.IsAlive,
             unit.IsNonLiving,
             unit.IsPlayer,
-            unit.IsInvulnerable);
+            unit.IsInvulnerable,
+            unit.IsCloaked);
     }
 
     /// <summary>
