@@ -1,7 +1,13 @@
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Security;
 using NUnit.Framework;
+using PFE.Data;
+using PFE.Data.Definitions;
+using PFE.ModAPI;
 using PFE.Systems.Inventory;
 using PFE.Tests.Editor.Common;
+using PFE.Tests.Editor.Core;
 
 namespace PFE.Tests.EditMode.Systems.Inventory
 {
@@ -26,6 +32,27 @@ namespace PFE.Tests.EditMode.Systems.Inventory
     public sealed class StartingLoadoutTests
     {
         private const string InventMin = "Invent.addMin(), Invent.as:1600-1615";
+
+        /// <summary>
+        /// <c>SeedStartingLoadout</c> branches on the "Skip training" rule — <c>Invent.as:102-110</c>
+        /// deals <c>addMin()</c> only to a run carrying the <c>propusk</c> permit. Everything else in
+        /// this fixture is about the <c>addMin</c> table and the seed that grants it, so the run here is
+        /// the skipping one; <see cref="AddBeginIsTheArmourOnly_WhenTheTutorialIsPlayed"/> covers the
+        /// other arm.
+        /// </summary>
+        [SetUp]
+        public void SeedTheSkipTrainingRule()
+        {
+            PFE.Systems.Campaign.RunRules.ResetForTests();
+            PFE.Systems.Campaign.RunRules.Seed(
+                (int)PFE.UI.MainMenu.NewGameRuleFlags.SkipTraining);
+        }
+
+        [TearDown]
+        public void ClearTheRule()
+        {
+            PFE.Systems.Campaign.RunRules.ResetForTests();
+        }
 
         // ── The transcription ────────────────────────────────────────────────
 
@@ -175,6 +202,165 @@ namespace PFE.Tests.EditMode.Systems.Inventory
             }
         }
 
+        // ── The seed versus a load ───────────────────────────────────────────
+
+        /// <summary>
+        /// The reported defect, end to end: <b>a restored save must not be topped up with the starting
+        /// kit.</b>
+        ///
+        /// <para>Death → "Load last save" reloads the game scene, so a fresh
+        /// <see cref="PlayerInventory"/> starts its seed retry loop while the loader restores the save
+        /// into that same component. The restore wins; the seed then granted <c>addMin</c> a second
+        /// time. Three separate losses, all silent except one: the caps row was overwritten with 50,
+        /// the item rows were added on top of the saved stacks, and the weapons were <i>replaced</i>
+        /// (<see cref="GameInventory.AddWeapon"/> overwrites the dictionary entry, so a battered gun
+        /// came back pristine and unloaded). The one line that did surface was
+        /// <c>Starting armour 'pip' was refused</c> — the refusal is the symptom, not the bug.</para>
+        ///
+        /// <para><b>The first four assertions are the positive control.</b> Without them the test would
+        /// pass on a registry that resolved nothing: the seed would grant nothing, the save would
+        /// restore an empty bag, and the re-seed would have nothing to collide with. So the kit has to
+        /// be demonstrably there before the restore happens.</para>
+        /// </summary>
+        [Test]
+        public void ARestoredSaveIsNotToppedUpWithTheStartingKit()
+        {
+            ContentRegistry registry = BuildStartingKitRegistry();
+
+            // ── A new game: the kit lands ────────────────────────────────────────────────
+            //
+            // An UNINITIALISED shell, not `new GameObject().AddComponent<PlayerInventory>()`: the
+            // GameObject constructor is an ECall, and that is what would keep this fixture out of the
+            // offline wall — a guard that only runs when someone drives the editor is how a regression
+            // comes back. The seed, the restore and the latch touch managed state only (the same
+            // argument DifficultyRulesTests makes for `CharacterStats`); if that ever stops being true
+            // this test dies with a SecurityException naming the new Unity call.
+            PlayerInventory newGame = FreshPlayerInventory(registry);
+            newGame.SeedStartingLoadout();
+            GameInventory live = newGame.Inventory;
+
+            Assert.That(live.Money, Is.EqualTo(StartingLoadout.Money),
+                "the seed did not run, so nothing below can collide with it — the registry resolved " +
+                "no rows and the rest of this test would pass for the wrong reason");
+            Assert.That(live.GetArmor("pip") != null, Is.True, "addMin wears 'pip'");
+            Assert.That(live.GetItem("p32").Quantity, Is.EqualTo(16), "items[\"p32\"].kol = 16");
+            Assert.That(live.GetWeapon("r32") != null, Is.True, "addWeapon grants r32");
+
+            // ── Play, then save ─────────────────────────────────────────────────────────
+            live.Money = 480;
+            live.AddItem(live.GetItem("p32").Definition, 8);
+            GameInventorySaveData save = live.CreateSaveData();
+
+            // ── Death → "Load last save" ─────────────────────────────────────────────────
+            //
+            // A SECOND component, and that is the whole point: the load is a scene reload, so the
+            // PlayerInventory that takes the restore is a fresh one whose latch is still false. Reusing
+            // the instance above would model nothing — it seeded a minute ago, so its own early-out
+            // would make any assertion here pass no matter what the loader did.
+            PlayerInventory reloaded = FreshPlayerInventory(registry);
+            try
+            {
+                reloaded.Inventory.RestoreFromSaveData(
+                    save,
+                    id => registry.Get<ItemDefinition>(ContentType.Item, id),
+                    id => registry.Get<WeaponDefinition>(ContentType.Weapon, id));
+            }
+            catch (SecurityException)
+            {
+                // The failure mode when the weapon table is NOT consulted: every weapon row falls back
+                // to a synthetic item shell, and building one is `ScriptableObject.CreateInstance` — an
+                // ECall that throws wherever the native engine is absent. Named here rather than left to
+                // surface as a bare "ECall methods must be packaged into a system module", which reads
+                // as a broken harness instead of as the missing resolver it is. (In the editor the same
+                // defect fails the assertion below instead, because CreateInstance works there.)
+                Assert.Fail("restoring a weapon row fell back to a synthetic item shell, so the weapon " +
+                            "table was not consulted: the restored gun carries no WeaponDefinition and " +
+                            "SaveManager leaves the player empty-handed");
+            }
+
+            // Captured AFTER the restore: the restore builds new instances, so this is the one the
+            // seed must leave alone.
+            //
+            // `!= null` rather than `Is.Not.Null`: NUnit's null constraint reflects into UnityEngine to
+            // ask whether the value is a GameObject, and that reflection is an ECall — it throws in the
+            // very environment this fixture is written to run in.
+            GameInventory restored = reloaded.Inventory;
+            GameWeaponInstance restoredGun = restored.GetWeapon("r32");
+            Assert.That(restoredGun?.WeaponDefinition != null, Is.True,
+                "the restored weapon carries no WeaponDefinition, so SaveManager cannot equip it and " +
+                "the player loads empty-handed with the gun still listed in the Pip-Buck — the item " +
+                "resolver answers null for a weapon id, so the weapon table has to be handed over too");
+
+            // The loader's half of the contract, then the seed's own frame-driven retry.
+            reloaded.SkipStartingLoadout();
+            reloaded.SeedStartingLoadout();
+
+            Assert.That(restored.Money, Is.EqualTo(480),
+                "the boot kit overwrote the saved caps with 50 — a load that silently costs the " +
+                "player every cap they had");
+            Assert.That(restored.GetItem("p32").Quantity, Is.EqualTo(24),
+                "the boot kit added its 16 rounds on top of the saved stack");
+            Assert.That(restored.GetWeapon("r32"), Is.SameAs(restoredGun),
+                "the boot kit replaced the weapon instance, which throws away the saved condition and " +
+                "loaded rounds (AddWeapon overwrites the row)");
+        }
+
+        /// <summary>
+        /// The other arm of <c>Invent.as:102-110</c>: a run that plays the tutorial gets
+        /// <c>addBegin()</c> — the Stable-boy armour, worn, and nothing else. The <c>begin</c> land
+        /// supplies the weapons and the supplies as world pickups, so granting them here as well is
+        /// the double-kit bug this branch exists to prevent.
+        /// </summary>
+        [Test]
+        public void AddBeginIsTheArmourOnly_WhenTheTutorialIsPlayed()
+        {
+            PFE.Systems.Campaign.RunRules.ResetForTests();
+            PFE.Systems.Campaign.RunRules.Seed((int)PFE.UI.MainMenu.NewGameRuleFlags.None);
+
+            PlayerInventory newGame = FreshPlayerInventory(BuildStartingKitRegistry());
+            newGame.SeedStartingLoadout();
+            GameInventory bag = newGame.Inventory;
+
+            Assert.That(bag.GetArmor("pip") != null, Is.True, "addBegin wears 'pip'");
+            Assert.That(bag.CurrentArmorId, Is.EqualTo("pip"), "addBegin sets cArmorId = \"pip\"");
+            Assert.That(bag.Money, Is.EqualTo(0), "addBegin sets no caps");
+            Assert.That(bag.GetWeapon("r32") == null, Is.True, "addBegin grants no weapon");
+            Assert.That(bag.HasItem("p32"), Is.False, "addBegin grants no rounds");
+            Assert.That(bag.HasItem("pot0"), Is.False, "addBegin grants no potions");
+        }
+
+        private static PlayerInventory FreshPlayerInventory(ContentRegistry registry)
+        {
+            var inventory = (PlayerInventory)RuntimeHelpers.GetUninitializedObject(typeof(PlayerInventory));
+            inventory.Construct(registry);
+            return inventory;
+        }
+
+        /// <summary>
+        /// The two halves of the latch, pinned in source: the seed must stay gated on
+        /// <c>_loadoutSeeded</c>, and <see cref="PlayerInventory.SkipStartingLoadout"/> must be what
+        /// sets it.
+        ///
+        /// <para><b>Why the early-out is pinned as a whole line.</b> A <c>Does.Contain("_loadoutSeeded")</c>
+        /// would be satisfied by the assignments alone, so a deleted guard would still read as
+        /// guarded. The statement has to be matched in its standalone form.</para>
+        /// </summary>
+        [Test]
+        public void TheSeedStaysLatched_AndALoadIsWhatSetsTheLatch()
+        {
+            string source = SourceLint.ReadStripped("Systems/Inventory/PlayerInventory.cs");
+
+            string seed = SourceLint.MethodBody(source, "public void SeedStartingLoadout()");
+            Assert.That(System.Text.RegularExpressions.Regex.IsMatch(seed, @"(?m)^\s*if \(_loadoutSeeded\) return;\s*$"),
+                Is.True,
+                "SeedStartingLoadout lost its early-out, so it would grant the kit every frame — and " +
+                "on a load, on top of the restored save");
+
+            string skip = SourceLint.MethodBody(source, "public void SkipStartingLoadout()");
+            Assert.That(skip, Does.Contain("_loadoutSeeded = true;"),
+                "SkipStartingLoadout no longer sets the latch, so the loader's call would do nothing");
+        }
+
         // ── Paths ────────────────────────────────────────────────────────────
 
         /// <summary>Where the port's <c>ContentType.Item</c> rows for consumables live.</summary>
@@ -189,5 +375,57 @@ namespace PFE.Tests.EditMode.Systems.Inventory
         /// through, and the table a weapon id must NOT also appear in as an item row.</summary>
         private static string WeaponAsset(string root, string weaponId)
             => Path.Combine(root, "Assets", "_PFE", "Data", "Resources", "Weapons", weaponId + ".asset");
+
+        /// <summary>
+        /// A registry holding exactly the ten <c>addMin</c> rows. The ids come from
+        /// <see cref="StartingLoadout"/> rather than from a second hand-written list, so a change to the
+        /// table cannot leave this fixture testing a stale kit.
+        ///
+        /// <para><b>Stubs, not <c>Resources.Load</c>.</b> Reading the shipped assets would tie the test to
+        /// the editor's asset database (an ECall offline); <see cref="OfflineScriptableObject"/> allocates
+        /// a definition that works in both. The real assets are already pinned by
+        /// <see cref="EveryGrantableRowHasAContentAssetOnDisk"/>, which is the test that should fail when
+        /// a row loses its file.</para>
+        /// </summary>
+        private static ContentRegistry BuildStartingKitRegistry()
+        {
+            var registry = new ContentRegistry();
+            var baseGame = new ModManifest { modId = "pfe.base", loadOrder = 0 };
+
+            foreach (string id in StartingLoadout.WeaponIds)
+            {
+                WeaponDefinition weapon = OfflineScriptableObject.Create<WeaponDefinition>();
+                weapon.weaponId = id;
+                registry.Register(baseGame, weapon);
+            }
+
+            foreach (string id in StartingLoadout.ArmorIds)
+            {
+                ItemDefinition armor = MakeItem(id);
+
+                // `IsArmour` is `armourLevels.Length > 0`, and that flag is what the armour resolver
+                // filters on — a stub without it would be refused as "no armour row".
+                armor.armourLevels = new EquipmentData[1];
+                registry.Register(baseGame, armor);
+            }
+
+            foreach (StartingLoadout.Stack stack in StartingLoadout.Items)
+            {
+                registry.Register(baseGame, MakeItem(stack.ItemId));
+            }
+
+            // The caps row. `addMin`'s last line writes it, and the defect this fixture covers is
+            // precisely that write landing on a restored balance.
+            registry.Register(baseGame, MakeItem("money"));
+
+            return registry;
+        }
+
+        private static ItemDefinition MakeItem(string id)
+        {
+            ItemDefinition item = OfflineScriptableObject.Create<ItemDefinition>();
+            item.itemId = id;
+            return item;
+        }
     }
 }

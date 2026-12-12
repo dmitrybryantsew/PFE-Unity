@@ -206,6 +206,52 @@ namespace PFE.Systems.Effects
         }
 
         /// <summary>
+        /// Remove every <c>tip=4</c> effect at once — the purifying potion's loop, AS3
+        /// <c>Invent.usePotion</c>'s <c>if(pot.@hpurif.length())</c> block
+        /// (<c>Invent.as:447-459</c>):
+        /// <code>
+        /// for each(eff in this.owner.effects) if(eff.tip == 4) eff.unsetEff(false,true,false);
+        /// this.gg.remEffect("curse");
+        /// World.w.game.triggers["curse"] = 0;
+        /// this.gg.pers.setParameters();
+        /// </code>
+        ///
+        /// <para><b>Why this is a set method and not a loop at the call site.</b> <c>Unset</c> is the
+        /// only correct removal — it marks <c>vse</c>, runs the param pass so the effect's write is
+        /// undone <i>now</i>, and honours a <c>post</c> retarget. A caller that spliced the list would
+        /// leave a buff behind with nothing red anywhere, which is exactly the defect the
+        /// <c>vse</c> note on <see cref="Unset"/> records.</para>
+        ///
+        /// <para><b>The snapshot is not paranoia.</b> <c>Unset</c> can reach
+        /// <c>IEffectHost.OnEffectStarted</c> through a <c>post</c> retarget, and a host that adds an
+        /// effect from there would invalidate an enumerator over <c>_effects</c>. AS3's
+        /// <c>for each</c> over a live array tolerates that; a C# enumerator throws.</para>
+        ///
+        /// <para><b>Not the same thing as <c>remEffect("curse")</c>.</b> <c>curse</c> is
+        /// <c>tip=0</c> (<see cref="EffectType.Neutral"/>), so the purge loop never touches it — the
+        /// oracle removes it on the next line by name, and the trigger table is cleared beside it.
+        /// Both halves are needed: the caller does the second.</para>
+        /// </summary>
+        /// <returns>How many effects were marked unset.</returns>
+        public int RemoveAllPurgeable()
+        {
+            ActiveEffect[] snapshot = _effects.ToArray();
+            int removed = 0;
+
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                ActiveEffect effect = snapshot[i];
+                if (effect == null || effect.IsBeingUnset) continue;
+                if (effect.Tip != EffectType.Purgeable) continue;
+
+                Unset(effect);
+                removed++;
+            }
+
+            return removed;
+        }
+
+        /// <summary>
         /// The <c>del</c> list: effects removed when another effect <b>starts</b> — AS3
         /// <c>Effect.setEff():143-156</c>, the mechanism that makes burning and freezing mutually
         /// exclusive.

@@ -12,6 +12,7 @@ using PFE.Systems.Loot;
 using PFE.Systems.Items;
 using PFE.Systems.RPG.Data;
 using PFE.Systems.Weapons;
+using PFE.Sim.RPG;
 
 namespace PFE.Systems.RPG
 {
@@ -27,7 +28,8 @@ namespace PFE.Systems.RPG
     /// - Direct reactive bridge to UnitStats
     /// - Universal AS3 <sk> modifier evaluation via StatModifierApplier
     /// </summary>
-    public class CharacterStats : MonoBehaviour, Data.ICharacterStats, IWeaponStatSource, IManaSource, ILootPersFlags
+    public class CharacterStats : MonoBehaviour, Data.ICharacterStats, IWeaponStatSource, IManaSource, ILootPersFlags,
+        PFE.Systems.Inventory.IInventoryMassCaps
     {
         [Header("Base Stats")]
         [SerializeField] private int level = 1;
@@ -429,9 +431,41 @@ namespace PFE.Systems.RPG
         // Mobility & Physics Stats
         [HideInInspector] public float allSpeedMult = 1.0f;
         [HideInInspector] public float allPrecMult = 1.0f;
+
+        /// <summary>
+        /// AS3 <c>Pers.runSpeedMult</c> (<c>Pers.as:353</c>, 2) — the run/walk ratio, applied by
+        /// <c>setSpeeds</c> (<c>UnitPlayer.as:530</c>) and read by
+        /// <c>PlayerLocomotionController.ResolveWalkAndRun</c>.
+        ///
+        /// <para><b>It replaces the family row's <c>@run</c>, it does not multiply it.</b> The oracle
+        /// overwrites <c>runSpeed</c> from the clamped walk speed on every recompute, so a row's own
+        /// run value never reaches the player. The <c>potion_speed</c> perk multiplies this by 1.05 per
+        /// rank.</para>
+        /// </summary>
         [HideInInspector] public float runSpeedMult = 2.0f;
+
+        /// <summary>
+        /// AS3 <c>Pers.stamRun</c> (<c>Pers.as:161</c>, 1) — the multiplier on the per-tick stamina
+        /// cost of running, dashing and jumping (<c>UnitPlayer.as:1396</c>, <c>:2608</c>,
+        /// <c>:2691</c>). The <c>stamina</c> perk sets it to 0.6 and <c>potion_speed</c> lowers it by
+        /// 0.05 per rank.
+        ///
+        /// <para><b>Written but not yet read, and the reason is a missing subsystem, not a missing
+        /// call.</b> The oracle's stamina drain is gated on <c>inBattle</c>, which is
+        /// <c>World.w.t_battle &gt; 0 || World.w.testBattle</c> (<c>UnitPlayer.as:896</c>) — the port
+        /// has no battle timer, so there is no pool to charge and no <c>stam</c> field to charge it
+        /// from. Inventing one here would put a resource drain on a state the port cannot compute.
+        /// Until the battle timer lands, this row stays inert; it is listed under "stamina" in
+        /// <c>docs/RPG_Perk_Wiring_Assessment_2026-10-05.md</c>.</para>
+        /// </summary>
         [HideInInspector] public float stamRun = 1.0f;
+
+        /// <summary>AS3 <c>Pers.stamRes</c> (<c>Pers.as:855</c>, 2) — stamina regeneration per tick
+        /// (<c>UnitPlayer.as:1404</c>). Same absent-pool caveat as <see cref="stamRun"/>.</summary>
         [HideInInspector] public float stamRes = 2.0f;
+
+        /// <summary>AS3 <c>Pers.maxOd</c> (<c>Pers.as:854</c>, 75) — the <c>action</c> perk's bonus
+        /// (<c>AllData.as:…</c>, <c>vd='25'</c>), an AP-style pool the port does not model.</summary>
         [HideInInspector] public float maxOd = 75f;
 
         /// <summary>
@@ -750,24 +784,31 @@ namespace PFE.Systems.RPG
         /// <summary>
         /// AS3 <c>Pers.alicornSkin</c> (<c>Pers.as:473</c>, 5) — added to <c>skin</c> by the
         /// alicorn branch of the recompute (<c>Pers.as:2235-2236</c>). Set by the alicorn skill
-        /// (<c>AllData.as:5257</c>, <c>v0='10' vd='2'</c>). <b>Application owed:</b> the port has no
-        /// alicorn-mode branch in <see cref="RecalculateStats"/> yet, so nothing adds it to
-        /// <see cref="skin"/> — the value is held, not spent.
+        /// (<c>AllData.as:5257</c>, <c>v0='10' vd='2'</c>) — the wiki's "Titanium armor (Repair)",
+        /// whose damage threshold rises with the Repair tier.
         /// </summary>
         [HideInInspector] public float alicornSkin = 5f;
         /// <summary>
         /// AS3 <c>Pers.alicornDexter</c> (<c>Pers.as:475</c>, 0) — added to <c>dexter</c> by the same
-        /// branch (<c>Pers.as:2238-2239</c>). Set by the alicorn skill (<c>AllData.as:5284</c>).
-        /// <b>Application owed</b>, as for <see cref="alicornSkin"/>.
+        /// branch (<c>Pers.as:2238-2239</c>). Set by the alicorn skill (<c>AllData.as:5284</c>) —
+        /// the wiki's "Shadow veil (Sneak)", 10 % evasion per tier.
         /// </summary>
         [HideInInspector] public float alicornDexter = 0f;
         /// <summary>
         /// AS3 <c>Pers.alicornVulner</c> (<c>Pers.as:477</c>, 0.7) — multiplies
         /// <c>allVulnerMult</c> in the alicorn branch (<c>Pers.as:2241-2242</c>). Set by the alicorn
-        /// skill (<c>AllData.as:5291</c>, <c>v0='0.7' vd='-0.04'</c>). <b>Application owed</b>, as
-        /// for <see cref="alicornSkin"/>.
+        /// skill (<c>AllData.as:5291</c>, <c>v0='0.7' vd='-0.04'</c>) — the wiki's "Active defense
+        /// (Barter)", 30 % → 50 % external damage resistance.
         /// </summary>
         [HideInInspector] public float alicornVulner = 0.7f;
+        /// <summary>
+        /// AS3 <c>Pers.alicornManaHeal</c> (<c>Pers.as:463</c>, <b>0.1</b>) — the per-tick magic-organ
+        /// top-up while in alicorn mode (<c>UnitPlayer.as:983-989</c>). Unlike its five siblings this
+        /// one has no <c>&lt;sk&gt;</c> row in <c>AllData.as</c>, so it is a constant: the armour's
+        /// regeneration does not scale with any skill.
+        /// </summary>
+        [HideInInspector] public float alicornManaHeal = 0.1f;
+
 
         [HideInInspector] public int isDJ = 0;
         [HideInInspector] public int levitOn = 0;
@@ -1005,6 +1046,23 @@ namespace PFE.Systems.RPG
         [HideInInspector] public float meleeR = 100f;
         [HideInInspector] public float jumpdy = 12f;
         [HideInInspector] public float djumpdy = 6f;
+        /// <summary>
+        /// AS3 <c>Pers.infravis</c> (<c>Pers.as:393</c>, 0) — night vision, set to 1 by
+        /// <c>potion_infra</c> (<c>AllData.as:6171</c>) for 30 seconds.
+        ///
+        /// <para><b>Written, and read by nothing yet — recorded here rather than left to be
+        /// rediscovered.</b> The oracle's only reader is <c>Grafon.warShadow()</c>
+        /// (<c>Grafon.as:357-369</c>): it swaps the darkness overlay's colour transform to
+        /// <c>infraTransform</c> and its blend mode to <c>multiply</c>, i.e. the whole room is tinted
+        /// so the player can see in the dark. The port has no <c>visLight</c> sprite at all — its
+        /// darkness is a visibility mask composited by <c>RoomBackdropRenderer</c> — so reproducing
+        /// this means a tint pass on that composite, not a filter assignment. That is a different
+        /// piece of work from the stat plumbing, and a half-tint would be worse than none.</para>
+        ///
+        /// <para><b>The potion's other half is also short:</b> <c>visiTrap ×10</c> feeds
+        /// <c>UnitPlayer.as:2957</c>'s <c>look(…, pers.visiTrap)</c>, and the trap-visibility
+        /// perception path is documented as unported in <c>DamagerTrapModule</c>.</para>
+        /// </summary>
         [HideInInspector] public int infravis = 0;
         [HideInInspector] public float lastCh = 0f;
         [HideInInspector] public int freel = 0;
@@ -1018,6 +1076,149 @@ namespace PFE.Systems.RPG
         [HideInInspector] public float upChance = 0f;
         [HideInInspector] public int ableFly = 0;
         [HideInInspector] public float potShad = 0f;
+
+        // ── Five `<sk>` targets the potion effects write that had no destination ─────────────────
+        //
+        // Every one is authored by an `<eff>` row (the eight potion effects at AllData.as:6148-6200)
+        // and every one is applied by the oracle: `Pers.setSkillParam` writes `gg[id]` when the unit
+        // owns the property and falls through to a dynamic `this[id]` when it does not
+        // (`Pers.as:1525-1575`). The port has no `default` write, so an id with no `case` was dropped
+        // and logged — which is what made `potion_shadow` and `potion_swim` inert.
+        // Declaration values are `Pers.defaultParams()`'s own (`Pers.as:885-895`, `:917-919`).
+
+        /// <summary>
+        /// AS3 <c>Pers.visiMult</c> (<c>Pers.as:305</c>, <b>1</b>) — the armour/perk concealment
+        /// multiplier. Scales the demask floor (<c>UnitPlayer.as:1100-1102</c>) and the suspicion a
+        /// move contributes (<c>:3124</c>). <c>potion_shadow</c> multiplies it to <b>0</b>, and the
+        /// equipped plate folds <c>1 - Armor.sneak</c> into it (<c>Pers.as:2025-2029</c> — see
+        /// <see cref="ApplyArmourParameters"/>).
+        /// </summary>
+        [HideInInspector] public float visiMult = 1f;
+
+        /// <summary>
+        /// AS3 <c>gg.showObsInd</c> (<c>UnitPlayer.as:161</c>, reset to <b>false</b> by
+        /// <c>Pers.setParameters</c> at <c>:2195</c>) — whether the HUD draws the player's
+        /// awareness meter and the <c>(ʘ)</c> "this enemy has noticed you" marker
+        /// (<c>GUI.as:973</c>, <c>:1446</c>).
+        ///
+        /// <para><b>It is a property of the concealment, not a preference.</b> It is cleared at the top
+        /// of every param pass and then OR-ed back in by exactly two things: the <c>stealth</c>
+        /// effect's <c>&lt;sk id='showObsInd' v0='0' v1='1'/&gt;</c> (<c>AllData.as:5947</c>) and a
+        /// worn plate whose <c>&lt;upd&gt;</c> declares <c>@sneak</c>
+        /// (<c>Armor.as:269-272</c> → <c>Pers.as:2024</c>). So the meter appears precisely when the
+        /// player has a way to be hidden and therefore a reason to watch the budget — never when
+        /// unarmoured and uncloaked, where the number would be noise.</para>
+        ///
+        /// <para>The oracle's field default is <c>true</c>, but <c>setParameters</c> runs before the
+        /// first frame and assigns <c>false</c>, so the declaration value is unreachable. Seeded
+        /// <c>false</c> here for that reason rather than to match the declaration.</para>
+        /// </summary>
+        [HideInInspector] public bool showObsInd;
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.atkPoss</c> (<c>UnitPlayer.as:205</c>, <b>1</b>) — "may attack". Reset by
+        /// <c>Pers.defaultParams</c> (<c>Pers.as:889</c>), which is what makes it transient:
+        /// <c>potion_shadow</c>/<c>potion_rat</c> assign 0 for their duration and the next recompute
+        /// restores it. Read by the throw and spell gates (<c>UnitPlayer.as:2186</c>, <c>:2206</c>)
+        /// and by <c>Spell.as:203</c>.
+        /// </summary>
+        [HideInInspector] public int atkPoss = 1;
+
+        /// <summary>
+        /// AS3 <c>Pers.h2oPlav</c> (<c>Pers.as:159</c>, <b>1</b>) — breath spent per frame of
+        /// swimming (<c>UnitPlayer.as:1367</c>: <c>h2o -= pers.h2oPlav</c>). <c>potion_swim</c>
+        /// multiplies it to <b>0</b>, i.e. no drowning.
+        /// </summary>
+        [HideInInspector] public float h2oPlav = 1f;
+
+        /// <summary>
+        /// AS3 <c>Pers.speedPlavMult</c> (<c>Pers.as:357</c>, <b>1</b>) — the swim speed and swim
+        /// impulse multiplier (<c>UnitPlayer.as:2486</c>, <c>:2498</c>, <c>:2702</c>).
+        /// <c>potion_swim</c> doubles it.
+        /// </summary>
+        [HideInInspector] public float speedPlavMult = 1f;
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.ddyPlav</c> (<c>Unit.as:246</c>, <b>1</b>) — the gravity scale applied
+        /// while swimming: <c>dy += World.ddy * this.ddyPlav</c> (<c>Unit.as:1929</c>,
+        /// <c>Box.as:899</c>). <c>potion_swim</c> multiplies it to <b>0</b>, which is what makes a
+        /// swimmer weightless instead of merely buoyant.
+        ///
+        /// <para><b>Why it is not <c>swimGravityScale</c>.</b> That inspector field is the port's
+        /// static stand-in for the same product (0.35); this is the per-unit half the oracle
+        /// multiplies in. The two compose: the locomotion multiplies its constant by this stat, so
+        /// the default 1 leaves today's behaviour untouched and the potion's 0 removes gravity
+        /// entirely.</para>
+        /// </summary>
+        [HideInInspector] public float ddyPlav = 1f;
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.h2o</c> (<c>UnitPlayer.as:87</c>, <b>1000</b>) — the air supply.
+        ///
+        /// <para><b>Unit-side in the oracle, <c>Pers</c>-side here, deliberately.</b> <c>h2o</c> is
+        /// declared on <c>UnitPlayer</c>, not <c>Pers</c>, but it is drained by a <c>Pers</c> stat
+        /// (<c>h2oPlav</c>) and reset by <c>Invent.usePotion</c> (<c>Invent.as:302</c>) — so it has
+        /// exactly one writer chain and no unit-side reader. <c>CharacterStats</c> already hosts the
+        /// other <c>UnitPlayer</c>-declared player-only fields (<c>attackForever</c>,
+        /// <c>autoAttack</c>), and putting it here keeps the drain next to the stat that scales it.
+        /// </para>
+        /// </summary>
+        [HideInInspector] public float h2o = PFE.Sim.RPG.BreathRules.MaxBreath;
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.healhp</c> (<c>UnitPlayer.as:225</c>, <b>0</b>) — the banked half of a
+        /// health potion: <c>heal(amount, 1)</c> is nothing but <c>this.healhp += param1</c>
+        /// (<c>UnitPlayer.as:3169</c>), drained one frame at a time by
+        /// <c>UnitPlayer.as:953-962</c>.
+        ///
+        /// <para><b>This field was missing, and its absence was visible.</b> <c>Invent.usePotion</c>
+        /// calls <c>heal(hhp, 0)</c> then <c>heal(hhplong, 1)</c> (<c>Invent.as:408-409</c>); the port
+        /// had no bank, so <c>PlayerInventory</c> summed both halves into a single <c>Heal()</c>. A
+        /// <c>pot1</c> therefore paid its 16 + 24 in one frame instead of 16 now and 24 over the next
+        /// ten seconds — and, worse, a dose drunk near full health lost the whole timed half to the
+        /// ceiling clamp instead of banking it. The drain is
+        /// <see cref="PFE.Sim.RPG.HealOverTimeRules.Step"/>; the tick is
+        /// <see cref="TickHealthRegen"/>.</para>
+        ///
+        /// <para><b>Unit-side in the oracle, <c>Pers</c>-side here</b> — the same call the neighbouring
+        /// <see cref="h2o"/> makes: it is declared on <c>UnitPlayer</c>, but every writer and reader is
+        /// <c>Pers</c>-scaled (<c>healMult</c>, <c>metaMult</c>), and <c>CharacterStats</c> already hosts
+        /// the other <c>UnitPlayer</c>-declared player-only fields.</para>
+        ///
+        /// <para><b>Not saved, and cleared on death.</b> The oracle never persists it (it is absent from
+        /// <c>Pers.save</c> and <c>UnitPlayer</c>'s save block) and zeroes it on every state change
+        /// (<c>UnitPlayer.as:3427</c>, <c>this.healhp = shithp = 0</c>). <see cref="TickHealthRegen"/>
+        /// reproduces the death half of that: a corpse's bank is dropped rather than paid out on
+        /// respawn.</para>
+        /// </summary>
+        [HideInInspector] public float healHp = 0f;
+
+        /// <summary>
+        /// AS3 <c>Pers.metaMult</c> (<c>Pers.as:265</c>, <b>1</b>) — the chem/metabolism multiplier that
+        /// speeds a banked potion heal (<c>UnitPlayer.as:955-956</c>:
+        /// <c>healMult / 5 * metaMult</c>).
+        ///
+        /// <para><b>Separate from <see cref="healMult"/>, and it must stay separate.</b>
+        /// <c>healMult</c> (0.4) scales <i>how much</i> a potion restores and is applied when the dose is
+        /// drunk; <c>metaMult</c> (1) scales only <i>how fast</i> the banked half pays out. Three rows
+        /// write it: the <c>metabol</c> perk <c>1 → 2.5</c> (<c>AllData.as:5659</c>), the
+        /// <c>post_chance</c> effect <c>×10</c> (<c>AllData.as:6188</c>) and <c>f_apie</c> <c>+1.5</c>
+        /// (<c>AllData.as:6325</c>). Folding it into <c>healMult</c> would make the metabolism perk
+        /// enlarge the instant heal as well, which the oracle never does.</para>
+        ///
+        /// <para><b>Left at its declaration value by <see cref="ResetToDefaults"/></b>, exactly like
+        /// <see cref="healMult"/> and for the same reason: AS3 assigns both in <c>resetParams()</c>
+        /// (<c>Pers.as:912,915</c>), not in <c>defaultParams()</c>, and only the latter is ported.</para>
+        /// </summary>
+        [HideInInspector] public float metaMult = 1f;
+
+        /// <summary>
+        /// AS3 <c>Unit.activateTrap</c> (<c>Unit.as:430</c>, <b>2</b>) — whether this unit sets traps
+        /// off at all. <c>Pers.defaultParams</c> seeds the player at 2 (<c>Pers.as:893</c>) and
+        /// <c>potion_shadow</c>/<c>potion_rat</c> multiply it to <b>0</b> — the "walks over mines
+        /// without arming them" state (<c>Trap.as:156</c>, <c>Mine.as:315</c>).
+        /// </summary>
+        [HideInInspector] public int activateTrap = 2;
 
         // Monster/Target Damage Bonuses
         [HideInInspector] public float pipEmpVulner = 3.0f;
@@ -1053,11 +1254,72 @@ namespace PFE.Systems.RPG
         [HideInInspector] public float moonDam = 15.0f;
 
         // Ammo/Inventory limits
+        //
+        // The five ceilings 63 of the 84 perks raise, and the whole reason `invMassParam()` exists.
+        // They are read by GameInventory through IInventoryMassCaps (the Pip-Boy's `allmassN` rows)
+        // and by InvMassParam below (the speed tiers).
+
+        /// <summary>AS3 <c>Pers.maxmW</c> (<c>Pers.as:868</c>, 7) — physical weapon weight ceiling.
+        /// Three absolute steps of 2 over this cost 1, 2 and 3 penalty points
+        /// (<c>Pers.as:2090-2102</c>).</summary>
         [HideInInspector] public float maxmW = 7f;
+
+        /// <summary>AS3 <c>Pers.maxmM</c> (<c>Pers.as:869</c>, 3) — magic weapon ceiling. Every point
+        /// over it costs 0.25 of the mana regeneration (<c>Pers.as:2143</c>).</summary>
         [HideInInspector] public float maxmM = 3f;
+
+        /// <summary>
+        /// AS3 <c>Pers.maxm1</c> (<c>Pers.as:870</c>, 40) — the usable-item ceiling.
+        ///
+        /// <para><b>It does NOT slow the player down.</b> <c>invMassParam</c> never compares
+        /// <c>mass[1]</c>; this cap gates <c>Invent.damageItems()</c> (<c>Invent.as:1470-1500</c>), the
+        /// roll that destroys or drops a carried item when the player jumps while over the limit
+        /// (<c>UnitPlayer.as:2703</c>). That function is <b>not ported</b>: it picks a victim from
+        /// <c>Invent.eqip</c>, the equipped-item list, which the port's bag does not keep. The row is
+        /// live only as a Pip-Boy denominator today, and that is recorded rather than faked.</para>
+        /// </summary>
         [HideInInspector] public float maxm1 = 40f;
+
+        /// <summary>AS3 <c>Pers.maxm2</c> (<c>Pers.as:871</c>, 1000) — the ammo ceiling; 100 % and
+        /// 120 % of it are two penalty points (<c>Pers.as:2104-2110</c>).</summary>
         [HideInInspector] public float maxm2 = 1000f;
+
+        /// <summary>AS3 <c>Pers.maxm3</c> (<c>Pers.as:872</c>, 500) — the stuff ceiling; same two
+        /// steps (<c>Pers.as:2112-2118</c>).</summary>
         [HideInInspector] public float maxm3 = 500f;
+
+        // ── Carry weight, the SIX fields invMassParam() writes (Pers.as:2077-2150) ───────────────
+        //
+        // None of these is a <sk> target: a perk reaches them indirectly, by raising one of the
+        // maxm* caps above, and InvMassParam() turns the current mass into a movement penalty. They
+        // are declared here rather than on the unit because AS3 writes them on `gg` from `Pers` —
+        // the same object boundary this class already straddles for `jumpdy`.
+        //
+        // `shtrManaRes` is the sixth and already lives above with the mana economy, because its
+        // reader (TickMana) predates this port.
+
+        /// <summary>AS3 <c>Pers.maxSpeed</c> (<c>Pers.as:2079</c>, 100) — the ceiling
+        /// <c>setSpeeds</c> clamps the walk and run speeds to. 100 is "uncapped" for a pony that
+        /// walks at 4; 7 / 3.5 / 0 are the three overload tiers.</summary>
+        [HideInInspector] public float maxSpeed = 100f;
+
+        /// <summary>AS3 <c>Pers.accelMult</c> (<c>Pers.as:2080</c>, 1) — scales acceleration only
+        /// (<c>UnitPlayer.as:2456</c>), never the top speed.</summary>
+        [HideInInspector] public float accelMult = 1f;
+
+        /// <summary>AS3 <c>Pers.speedShtr</c> (<c>Pers.as:2081</c>, 0..7) — how many mass thresholds
+        /// are exceeded. 0..2 tune the speed, 3+ is the "you cannot walk" tier; the Pip-Boy prints
+        /// the raw count (<c>PipPageInfo.as:405-419</c>) and the travel ladder refuses a land on
+        /// <c>&gt;= 3</c> (<c>Game.as:431</c>).</summary>
+        [HideInInspector] public int speedShtr = 0;
+
+        /// <summary>AS3 <c>Pers.jumpMult</c> (<c>Pers.as:2082</c>, 1) — multiplies both jump
+        /// impulses (<c>UnitPlayer.as:2725</c>, <c>:2755</c>).</summary>
+        [HideInInspector] public float jumpMult = 1f;
+
+        /// <summary>AS3 <c>gg.noStairs</c> (<c>Pers.as:2085</c>, false) — the overloaded tier takes
+        /// the ladder away (<c>UnitPlayer.as:2839</c>, <c>:2864</c>, <c>:2931</c>).</summary>
+        [HideInInspector] public bool noStairs = false;
 
         // Telekinesis Stats (AS3: Pers.as & AllData.as)
         [HideInInspector] public float maxTeleMassa = 0.6f;
@@ -1198,8 +1460,143 @@ namespace PFE.Systems.RPG
         /// </summary>
         public SkillDefinitionDatabase SkillDatabase => skillDatabase;
 
-        /// <summary>XP curve resolved by <see cref="EnsureResources"/>; null falls back to defaults.</summary>
-        public LevelCurve Curve => levelCurve;
+        /// <summary>
+        /// XP curve in force; null falls back to defaults.
+        ///
+        /// <para><b>Usually the asset, sometimes a runtime copy of it.</b> The new-game rules
+        /// <c>fastxp</c> and <c>hardskills</c> change <c>xpDelta</c> and the skill points per level
+        /// (<c>Pers.as:665-676</c>), and the asset is shared by every run in the process — writing to it
+        /// would leak the choice into the next game and dirty the asset in the editor.
+        /// <see cref="ApplyRunRules"/> therefore clones it once and this property prefers the clone.
+        /// Every reader (the level-up, the HUD bar, the Pip-Buck) goes through here, so none of them
+        /// has to know the rules exist.</para>
+        /// </summary>
+        public LevelCurve Curve => _runtimeCurve != null ? _runtimeCurve : levelCurve;
+
+        /// <summary>The run-adjusted copy of <see cref="levelCurve"/>, or null when the asset already
+        /// carries the numbers this run needs. Never serialised; see <see cref="ApplyRunRules"/>.</summary>
+        private LevelCurve _runtimeCurve;
+
+        /// <summary>The asset <see cref="_runtimeCurve"/> was cloned from, so a swap of
+        /// <see cref="levelCurve"/> (a test, or a future difficulty-specific curve) rebuilds the copy
+        /// instead of keeping numbers from the old asset.</summary>
+        private LevelCurve _runtimeCurveSource;
+
+        /// <summary>AS3 <c>opt.fastxp</c> — <c>this.xpDelta = 3000</c> (<c>Pers.as:665-668</c>). Kept as
+        /// a forwarding constant so existing readers do not have to learn a second name.</summary>
+        public const int FastXpDelta = LevelCurveRules.FastXpDelta;
+
+        /// <summary>AS3 <c>opt.hardskills</c> — <c>levelSkAdd = 3</c> (<c>Pers.as:673-676</c>).</summary>
+        public const int SlowLearnerSkillPoints = LevelCurveRules.SlowLearnerSkillPoints;
+
+        /// <summary>
+        /// Whether <b>this character</b> learns slowly — AS3 <c>Pers.levelSkAdd == 3</c>.
+        ///
+        /// <para><b>Per character, not per run, and the difference matters in co-op.</b> The other
+        /// five new-game checkboxes describe the run the host owns; this one describes the person, and
+        /// the oracle agrees — <c>levelSkAdd</c> is a <c>Pers</c> field that travels with a character
+        /// save. A client brings its own character, so a host that forced this flag would be rewriting
+        /// somebody else's sheet.</para>
+        ///
+        /// <para><b>The checkbox only seeds it.</b> An unseeded body resolves once from
+        /// <see cref="PFE.Systems.Campaign.RunRules.SlowLearner"/> — the menu's choice at creation —
+        /// and from then on the value comes from the character sheet: <c>ApplyRpgSaveData</c> on a
+        /// load, and the peer's own loadout on a co-op join. Same lazy-resolve idiom as
+        /// <c>RunRules.Value</c>, for the same reason: a reader that runs before the seed must not
+        /// silently answer "no".</para>
+        /// </summary>
+        public bool SlowLearner
+        {
+            get
+            {
+                if (!_slowLearnerResolved)
+                {
+                    _slowLearner = PFE.Systems.Campaign.RunRules.SlowLearner;
+                    _slowLearnerResolved = true;
+                }
+
+                return _slowLearner;
+            }
+            set
+            {
+                _slowLearner = value;
+                _slowLearnerResolved = true;
+            }
+        }
+
+        private bool _slowLearner;
+        private bool _slowLearnerResolved;
+
+        /// <summary>
+        /// Rebuild the run-adjusted curve from <see cref="PFE.Systems.Campaign.RunRules"/>.
+        ///
+        /// <para><b>Called from three places and safe from all of them:</b> <c>Awake</c> (the boot seed
+        /// is already in the static), <see cref="Initialize"/> (a caller that supplies its own curve),
+        /// and <c>PlayerController</c> on <c>RunRules.Changed</c> (a save restore, or a console
+        /// toggle). Idempotent: it rebuilds only when the numbers it wants differ from the ones the
+        /// copy already has, so a scene reload does not leak a clone per body.</para>
+        ///
+        /// <para><b>Why a clone and not two override fields.</b> The curve is read through
+        /// <see cref="Curve"/> by the HUD bar and the Pip-Buck, and both ask it for
+        /// <c>GetXpForLevel</c> rather than for a raw delta. Overriding the delta in one place and
+        /// leaving those readers on the asset would show a bar that fills at the old rate while the
+        /// level-up fired at the new one — the exact split-brain the port has hit before with
+        /// <c>difCapsMult</c>.</para>
+        /// </summary>
+        public void ApplyRunRules()
+        {
+            EnsureResources();
+            if (levelCurve == null)
+            {
+                _runtimeCurve = null;
+                _runtimeCurveSource = null;
+                return;
+            }
+
+            int desiredXpDelta = LevelCurveRules.ResolveXpDelta(
+                levelCurve.XpDelta, PFE.Systems.Campaign.RunRules.FasterLevelUps);
+            int desiredSkillPoints = LevelCurveRules.ResolveSkillPoints(
+                levelCurve.SkillPointsPerLevel, SlowLearner);
+
+            // Nothing to override: the asset already says what this run needs. Dropping the copy keeps
+            // `Curve` reference-equal to the asset, which is what a fixture and the inspector expect.
+            if (!LevelCurveRules.NeedsOverride(
+                    levelCurve.XpDelta,
+                    levelCurve.SkillPointsPerLevel,
+                    PFE.Systems.Campaign.RunRules.FasterLevelUps,
+                    SlowLearner))
+            {
+                _runtimeCurve = null;
+                _runtimeCurveSource = null;
+                return;
+            }
+
+            if (_runtimeCurve != null &&
+                ReferenceEquals(_runtimeCurveSource, levelCurve) &&
+                _runtimeCurve.XpDelta == desiredXpDelta &&
+                _runtimeCurve.SkillPointsPerLevel == desiredSkillPoints)
+            {
+                return;
+            }
+
+            if (_runtimeCurve == null || !ReferenceEquals(_runtimeCurveSource, levelCurve))
+            {
+                // `Instantiate` on a ScriptableObject is an in-memory copy: nothing is written to
+                // Assets/, and `DontSave` keeps it out of the scene file if this ever runs in edit
+                // mode. The original asset is never touched.
+                _runtimeCurve = Instantiate(levelCurve);
+                _runtimeCurve.name = levelCurve.name + " (run rules)";
+                _runtimeCurve.hideFlags = HideFlags.DontSave;
+                _runtimeCurveSource = levelCurve;
+            }
+
+            _runtimeCurve.xpDelta = desiredXpDelta;
+            _runtimeCurve.skillPointsPerLevel = desiredSkillPoints;
+
+            Debug.Log($"[CharacterStats] run rules adjusted the level curve: " +
+                      $"xpDelta {levelCurve.XpDelta} -> {desiredXpDelta}, " +
+                      $"skillPointsPerLevel {levelCurve.SkillPointsPerLevel} -> {desiredSkillPoints}.");
+        }
 
         /// <summary>Live skill table (skillId → points). Read-only view for debug tooling.</summary>
         public IReadOnlyDictionary<string, int> SkillLevels => skillLevels;
@@ -1270,6 +1667,7 @@ namespace PFE.Systems.RPG
         private void Awake()
         {
             EnsureResources();
+            ApplyRunRules();
         }
 
         // ── Deterministic damage RNG ──────────────────────────────────────────
@@ -1383,6 +1781,120 @@ namespace PFE.Systems.RPG
             _unitStats.EffectResetSink = RecalculateStats;
             _unitStats.EffectParamSink = ApplyEffectParam;
             _unitStats.EffectPayloadSink = ApplyEffectPayload;
+
+            // The fourth seam, and the one that is easy to miss: `changeArmor()` runs
+            // `Pers.setParameters()` (`UnitPlayer.as:3805-3817`), which is what re-folds the plate's
+            // sneak into `visiMult` and clears `showObsInd` when the last sneak-bearing item comes off.
+            // `UnitStats.SetArmour` is the port's `changeArmor`, so it raises this and this recomputes.
+            // Without it the concealment would only update on a bag mutation or a level-up, because
+            // those are the other two paths that reach RecalculateStats.
+            _unitStats.ArmourChanged = RecalculateStats;
+        }
+
+        /// <summary>
+        /// Fold the equipped armour's concealment into this block — the stealth half of AS3
+        /// <c>Pers.armorParameters()</c> (<c>Pers.as:2011-2087</c>):
+        /// <code>
+        /// this.gg.showObsInd = this.gg.showObsInd || param1.showObsInd;   // :2024
+        /// if(param1.sneak != 1) { this.visiMult *= 1 - param1.sneak; }    // :2025-2029
+        /// </code>
+        ///
+        /// <para><b>Both halves are OR/multiply, so this method is idempotent within one pass but not
+        /// across passes</b> — which is exactly why it lives inside <see cref="RecalculateStats"/>
+        /// (whose step 2 resets <c>visiMult</c> to 1 and <c>showObsInd</c> to false) instead of at the
+        /// equip site. A fold at the equip site would compound on every plate swap and never clear on
+        /// an unequip.</para>
+        ///
+        /// <para><b>Why <c>1 - sneak</c> and not <c>sneak</c>.</b> <c>Armor.sneak</c> is the fraction
+        /// of visibility <i>removed</i> — the shipped values are <c>0.1</c>…<c>0.4</c>, all positive —
+        /// so <c>astealth</c> at level 0 leaves the player at <c>visiMult 0.7</c>. Reading the field
+        /// as a multiplier directly would make a sneak suit <i>more</i> visible.</para>
+        ///
+        /// <para><b>The <c>!= 1</c> gate is the oracle's and is kept verbatim.</b> With
+        /// <c>Armor.sneak</c> defaulting to <c>0</c> (<c>Armor.as:36</c>) the gate is true for every
+        /// armour that does not declare one, so it multiplies by 1 and records a factor row — harmless,
+        /// but it means this method runs for an unarmoured player too, where
+        /// <see cref="PFE.Entities.Units.ArmourState.None"/> answers <c>sneak = 0</c> and the multiply
+        /// is the identity. That is the same end AS3 reaches through
+        /// <c>armorParameters(currentAmul)</c> on an amulet.</para>
+        /// </summary>
+        private void ApplyArmourParameters()
+        {
+            if (_unitStats == null)
+            {
+                return;
+            }
+
+            ArmourState armour = _unitStats.armour;
+
+            // Pers.as:2024 — `gg.showObsInd || param1.showObsInd`. A worn plate that declared @sneak
+            // turns the awareness meter on; the `stealth` effect's own write already came through the
+            // param pass, and this OR composes with it rather than replacing it.
+            showObsInd |= armour.showObsInd;
+
+            // Pers.as:2025-2029. The gate is `sneak != 1` in the oracle because 1 is "fully invisible"
+            // as a *multiplier*, i.e. the field is used as `1 - sneak`. `sneak == 1` would mean
+            // visiMult 0, which no row declares; the gate exists so the neutral case cannot silently
+            // become "invisible" if the field were ever mis-set to 1.
+            if (armour.sneak != 1f)
+            {
+                visiMult *= 1f - armour.sneak;
+                TrackFactor("visiMult", _unitStats.ArmourId.Value, "mult", 1f - armour.sneak, visiMult);
+            }
+        }
+
+        /// <summary>
+        /// The Alicorn Armor's stat block — the <c>else</c> branch of <c>Pers.setParameters</c>
+        /// (<c>Pers.as:2228-2243</c>):
+        /// <code>
+        /// xml = AllData.d.eff.(@id == "alicorn")[0];
+        /// this.setSkillParam(xml,1);
+        /// this.setBegFactor("skin",this.gg.skin);  this.gg.skin += this.alicornSkin;  …
+        /// this.setBegFactor("dexter",…);           this.gg.dexter += this.alicornDexter; …
+        /// this.setBegFactor("allVulnerMult",…);    this.gg.allVulnerMult *= this.alicornVulner; …
+        /// </code>
+        ///
+        /// <para><b>Why the effect row is replayed here instead of being added to the effect set.</b>
+        /// The row is data — thirteen <c>&lt;sk&gt;</c> writes covering ×5 damage, ×5 max hp, ×2
+        /// accuracy, ×1.8 speed, ×2.5 healing, ×0.75 spell cost, flight, run-forever, 30 shield
+        /// armour, a mana-regen floor, ×0.1 knockback and ×1.5 melee reach. Reading it from
+        /// <c>AllData</c> is what keeps the armour's numbers in one place; hard-coding them here
+        /// would be a second copy of <c>AllData.as:5309-5323</c> that the next balance edit would
+        /// miss.</para>
+        ///
+        /// <para><b>The index is 1, not 0.</b> <c>v0</c> is the "absent" column and every multiplier
+        /// is 0 there; <c>setSkillParam(xml, 1)</c> is the oracle's own call, and reading index 0
+        /// would apply nothing while looking like it worked.</para>
+        ///
+        /// <para><b>The three additions are skill-derived, not effect-derived.</b>
+        /// <c>alicornSkin</c> (Repair), <c>alicornDexter</c> (Sneak) and <c>alicornVulner</c> (Barter)
+        /// are written by the ordinary skill pass above — that is the wiki's "the higher your skill
+        /// level, the more…" for Titanium armor, Shadow veil and Active defense. The armour only
+        /// spends them, which is why they are added here rather than inside the effect row.</para>
+        /// </summary>
+        private void ApplyAlicornArmorBlock()
+        {
+            PFE.Data.Definitions.IEffectTemplate row = AlicornEffectSource?.Invoke();
+            if (row?.effects != null)
+            {
+                for (int i = 0; i < row.effects.Length; i++)
+                {
+                    ApplyEffectParam(row.effects[i], AlicornArmorRules.EffectLevel, AlicornArmorRules.EffectId);
+                }
+            }
+
+            // Pers.as:2235-2236 — `setBegFactor("skin", …)` then `gg.skin += pers.alicornSkin`.
+            skin += alicornSkin;
+            TrackFactor("skin", AlicornArmorRules.EffectId, "effect", alicornSkin, skin);
+
+            // Pers.as:2238-2239 — the Sneak tier's evasion.
+            dexter += alicornDexter;
+            TrackFactor("dexter", AlicornArmorRules.EffectId, "effect", alicornDexter, dexter);
+
+            // Pers.as:2241-2242 — the Barter tier's damage resistance, a MULTIPLY on the
+            // vulnerability multiplier (0.7 at tier 0, 0.5 at tier 5).
+            allVulnerMult *= alicornVulner;
+            TrackFactor("allVulnerMult", AlicornArmorRules.EffectId, "effect", alicornVulner, allVulnerMult);
         }
 
         /// <summary>
@@ -1494,6 +2006,10 @@ namespace PFE.Systems.RPG
             levelCurve = curve;
             EnsureResources();
 
+            // The run's rules may replace the curve with an adjusted copy; do it before anything reads
+            // `Curve` (the organ HP below reads the ASSET, which the rules never change).
+            ApplyRunRules();
+
             SeedSkillIds();
 
             // Main HP is the difficulty table's (AS3 begHP + (level-1)*lvlHP). Organ HP is NOT: the
@@ -1551,7 +2067,10 @@ namespace PFE.Systems.RPG
             });
 
             EnsureResources();
-            int xpForNextLevel = levelCurve != null ? levelCurve.GetXpForLevel(level) : 5000 * level * (level + 1) / 2;
+            // `Curve`, not `levelCurve`: fastxp moves the threshold on the run-adjusted copy, and a
+            // reader that went to the asset would level at the normal rate while the HUD bar (which
+            // does read `Curve`) filled at the fast one.
+            int xpForNextLevel = Curve != null ? Curve.GetXpForLevel(level) : 5000 * level * (level + 1) / 2;
             if (xp >= xpForNextLevel && level < 100)
             {
                 UpLevel();
@@ -1566,9 +2085,15 @@ namespace PFE.Systems.RPG
             level++;
             EnsureResources();
 
-            int skillPointsGained = levelCurve != null ? levelCurve.SkillPointsPerLevel : 5;
+            int skillPointsGained = Curve != null ? Curve.SkillPointsPerLevel : 5;
             skillPoints += skillPointsGained;
             perkPoints++;
+
+            // AS3 `upLevel` (`Pers.as:1123-1141`): `addSkillPoint(levelSkAdd,false,false)`, then
+            // `++perkPoint`, then `if(this.rndpump) this.autoPump();`. The pump is last on purpose —
+            // it must see both the points and the perk point already granted, or it would spend
+            // yesterday's balance and leave today's sitting there.
+            AutoPump();
 
             onLevelUp?.Invoke(level);
             _levelUpPublisher?.Publish(new PFE.Core.Messages.LevelUpMessage
@@ -1578,6 +2103,107 @@ namespace PFE.Systems.RPG
                 PerkPointsGained = 1
             });
             RecalculateStats();
+        }
+
+        /// <summary>
+        /// AS3 <c>Pers.autoPump()</c> (<c>Pers.as:1326-1391</c>) — spend every unspent skill point and
+        /// perk point at random. The "Random skills" rule (<c>opt.rndpump</c>).
+        ///
+        /// <para><b>Gated here, not at the call sites.</b> The oracle tests <c>rndpump</c> at each of
+        /// its three callers (<c>upLevel</c>, <c>addSkillPoint</c>, and the load path), which is three
+        /// places to forget. One gate on the method means a new caller cannot bypass it, and a run
+        /// without the rule pays one static read per level-up.</para>
+        ///
+        /// <para><b>Authority.</b> This mutates progression, which is host state in a multiplayer run —
+        /// the same rule as <c>PlayerController</c>'s hardcore flag. Nothing here originates a level-up
+        /// on a client (levels arrive through the save/snapshot path), so the guard is left where the
+        /// mutation is born rather than added here.</para>
+        /// </summary>
+        public void AutoPump()
+        {
+            if (!PFE.Systems.Campaign.RunRules.RandomSkills) return;
+
+            PumpSkillPoints();
+            PumpPerkPoints();
+        }
+
+        /// <summary>The skill half of <see cref="AutoPump"/> — <c>Pers.as:1334-1374</c>.</summary>
+        private void PumpSkillPoints()
+        {
+            if (skillPoints <= 0) return;
+            EnsureResources();
+
+            IRngService rng = CombatRng;
+            var pool = new List<string>();
+            int guard = AutoPumpRules.SkillIterationGuard;
+
+            while (skillPoints > 0 && guard-- > 0)
+            {
+                pool.Clear();
+                for (int i = 0; i < AllSkillIds.Length; i++)
+                {
+                    string id = AllSkillIds[i];
+                    if (!IsSkillPost(id) && GetSkillLevel(id) < AutoPumpRules.MaxSkillLevel)
+                        pool.Add(id);
+                }
+
+                // `:1344` — an empty normal pool falls through to the post pool without drawing a
+                // number, and below level 20 the post branch is not reached at all. `UsePostSkillPool`
+                // takes the draw lazily for exactly that reason: a number consumed here that the
+                // oracle never consumed would shift every later draw in the run.
+                if (AutoPumpRules.UsePostSkillPool(level, pool.Count, rng.NextFloat))
+                {
+                    pool.Clear();
+                    for (int i = 0; i < AllSkillIds.Length; i++)
+                    {
+                        string id = AllSkillIds[i];
+                        if (IsSkillPost(id) && GetSkillLevel(id) < AutoPumpRules.MaxPostSkillLevel)
+                            pool.Add(id);
+                    }
+
+                    if (pool.Count == 0) break;
+                }
+
+                string pick = pool[AutoPumpRules.PickIndex(rng.NextFloat(), pool.Count)];
+                int amount = AutoPumpRules.RollAmount(rng.NextFloat(), rng.NextFloat());
+                int cap = IsSkillPost(pick)
+                    ? AutoPumpRules.MaxPostSkillLevel
+                    : AutoPumpRules.MaxSkillLevel;
+
+                amount = AutoPumpRules.ClampAmount(skillPoints, amount, GetSkillLevel(pick), cap);
+                if (amount <= 0) continue;   // capped between the pick and the grant: draw again
+
+                AddSkill(pick, amount, true);
+            }
+        }
+
+        /// <summary>
+        /// The perk half of <see cref="AutoPump"/> — <c>Pers.as:1378-1391</c>. The pool is
+        /// <c>skillDatabase.GetAvailablePerks</c>, which is the oracle's
+        /// <c>perkPoss(id) == 1</c> filter (<c>tip == 1</c>, prerequisites met, rank below the cap).
+        /// </summary>
+        private void PumpPerkPoints()
+        {
+            if (perkPoints <= 0) return;
+            EnsureResources();
+            if (skillDatabase == null) return;
+
+            IRngService rng = CombatRng;
+            int guard = AutoPumpRules.PerkIterationGuard;
+
+            while (perkPoints > 0 && guard-- > 0)
+            {
+                Data.PerkDefinition[] available = skillDatabase.GetAvailablePerks(this);
+                if (available == null || available.Length == 0) break;
+
+                Data.PerkDefinition pick =
+                    available[AutoPumpRules.PickIndex(rng.NextFloat(), available.Length)];
+
+                // Mirrors `addPerk(id, true)`: a refusal (the rank ceiling, reached between the pool
+                // build and the grant) costs the iteration, not the whole pump. The guard bounds it,
+                // exactly as the oracle's 100 does.
+                AddPerk(pick.PerkId, true);
+            }
         }
 
         /// <summary>
@@ -1799,6 +2425,28 @@ namespace PFE.Systems.RPG
             addictions[chemId] = severity;
         }
 
+        /// <summary>
+        /// <c>UnitPlayer.clearAddictions()</c> (<c>UnitPlayer.as:3097-3104</c>) — every chem's severity
+        /// to zero, keys kept. Called by <c>alicornOn</c> (<c>:3980</c>) right before
+        /// <c>endAllEffect()</c>: the armour's medical systems flush the addiction table, so a
+        /// chem comedown cannot start while it is worn.
+        ///
+        /// <para><b>Zeroed, not removed.</b> The oracle writes <c>addictions[id] = 0</c> in a
+        /// <c>for..in</c> loop, which leaves the key present — and <c>PipPageStat</c> branches on
+        /// presence (<c>&gt; 0</c>), so the two are observationally identical. Clearing the dictionary
+        /// would be a different table shape for no gain.</para>
+        /// </summary>
+        public void ClearAddictions()
+        {
+            if (addictions.Count == 0) return;
+
+            var keys = new List<string>(addictions.Keys);
+            for (int i = 0; i < keys.Count; i++)
+            {
+                addictions[keys[i]] = 0f;
+            }
+        }
+
         public IReadOnlyList<string> GetAllSkillIds() => AllSkillIds;
 
         public string[] GetAllPerkIds()
@@ -1931,7 +2579,57 @@ namespace PFE.Systems.RPG
         public void SetSkillPoints(int points) => skillPoints = Mathf.Max(0, points);
         public void SetPerkPoints(int points) => perkPoints = Mathf.Max(0, points);
 
-        public void GrantSkillPoints(int amount) => skillPoints += amount;
+        /// <summary>
+        /// Rebuilds this character at <paramref name="newLevel"/> after a co-op permadeath — the cost
+        /// the rule charges for losing the character rather than the run.
+        ///
+        /// <para><b>What is reset and why it is all of it.</b> Levels, skills, perks and unspent points
+        /// all go, because the new character is a <i>different</i> person at the same level: keeping the
+        /// old build would make the reroll a level tax on the same character. What survives is what
+        /// belongs to the player rather than to the build — the name, the appearance, and
+        /// <see cref="SlowLearner"/>, which is a property of how this character learns and would
+        /// otherwise be silently refunded by dying.</para>
+        ///
+        /// <para><b>The points are granted, not left to be earned.</b> A level-6 character that came
+        /// back with no skills at all would be unplayable in the room it died in, so the pool is filled
+        /// from the same curve every level-up uses — which is also what makes a slow learner rebuild on
+        /// three points a level without a second code path.</para>
+        /// </summary>
+        public void ApplyCoopReroll(int newLevel)
+        {
+            level = Mathf.Clamp(newLevel, 1, 100);
+            xp = 0;
+
+            skillLevels.Clear();
+            perkRanks.Clear();
+
+            int perLevel = Curve != null ? Curve.SkillPointsPerLevel : 0;
+            skillPoints = CoopDeathRules.RerollSkillPoints(level, perLevel);
+            perkPoints = CoopDeathRules.RerollPerkPoints(level);
+
+            RecalculateStats();
+
+            // The level really did change, and the HUD and the Pip-Buck both listen for it.
+            onLevelUp?.Invoke(level);
+
+            // Under the Random skills rule the pool that was just granted must be spent the same way a
+            // level-up's would be — otherwise a rerolled character in that run is the only one who gets
+            // to choose.
+            AutoPump();
+        }
+
+        /// <summary>
+        /// Grant points into the pool — AS3 <c>Pers.addSkillPoint</c> (<c>Pers.as:1170-1189</c>), whose
+        /// tail is <c>if(this.rndpump) this.autoPump();</c>. A skill book, a quest reward and the
+        /// debug button all land here, and under the Random skills rule all three must spend what
+        /// they granted, exactly as the oracle does.
+        /// </summary>
+        public void GrantSkillPoints(int amount)
+        {
+            skillPoints += amount;
+            AutoPump();
+        }
+
         public void GrantPerkPoints(int amount) => perkPoints += amount;
 
         /// <summary>
@@ -2001,6 +2699,26 @@ namespace PFE.Systems.RPG
             // value" exactly, and it stops the ref='mult' perk variants of teleEnemy and visiTrap
             // from compounding a little further on every recompute.
             visiTrap = 0f;
+            // The potion-effect targets, seeded from `Pers.defaultParams()` (`Pers.as:885-895`,
+            // `:917-919`). Each is a *modifier target*: a set/mult `<sk>` row puts the value back, so
+            // resetting is what makes a 120-second potion expire on the next recompute instead of
+            // leaving the player permanently invisible, permanently silent or permanently unable to
+            // arm a mine. `ableFly`/`potShad` are reset by the oracle too and are now reset here —
+            // before this they had no reader, so resetting them would have been inert.
+            visiMult = 1f;
+            // `Pers.setParameters` opens its tail with `this.gg.showObsInd = false;` (`:2195`) and then
+            // lets the effect loop and `armorParameters` OR it back on. Resetting it here is what makes
+            // the awareness meter follow the concealment: take the suit off and it disappears on the
+            // next recompute instead of staying up because nothing ever wrote a zero.
+            showObsInd = false;
+            atkPoss = 1;
+            activateTrap = 2;
+            h2oPlav = 1f;
+            speedPlavMult = 1f;
+            ddyPlav = 1f;
+            stealthMult = 1f;
+            ableFly = 0;
+            potShad = 0f;
             unitLevitMult = 1f;
             teleEnemy = 60f;
             teleSpeed = 8f;
@@ -2012,6 +2730,15 @@ namespace PFE.Systems.RPG
             alicornSkin = 5f;
             alicornDexter = 0f;
             alicornVulner = 0.7f;
+            alicornManaHeal = 0.1f;
+            // AS3 defaultParams() assigns `this.gg.shitArmor = 20` (Pers.as:882) — the shield layer's
+            // flat rating. It lives on the UNIT, not on Pers, which is why the reset is a write through
+            // to UnitStats: the alicorn row's `<sk id='shitArmor' ref='add' v1='30'/>` is an ADD, so
+            // without this line every recompute would stack another 30 onto the previous 50.
+            if (_unitStats != null)
+            {
+                _unitStats.ShitArmor = 20f;
+            }
             // knocked and tormoz are in defaultParams() proper — Pers.as:881 and :883 both set 1 —
             // so unlike the five "not in the oracle" ids just above they MUST be re-seeded. They
             // were not, and both are ref='mult' targets (AllData.as:5314, :5919), so every recompute
@@ -2071,6 +2798,11 @@ namespace PFE.Systems.RPG
             // desintegr/jammedMult/recyc/meleeRun/drotMult/explRadMult — see the note above.
             recMana = 0.025f;
             recManaMin = 0f;
+            // AS3 defaultParams() does not assign this — `invMassParam()` does, on every recompute
+            // (Pers.as:2084). The reset stays because it is harmless (the same function runs at the
+            // tail of RecalculateStats and writes the real value), but the AUTHORITY is InvMassParam:
+            // a carried magic weapon lowers it there, and nothing here can leave a stale penalty
+            // behind because the next recalc overwrites it either way.
             shtrManaRes = 1f;
             // AS3 defaultParams() DOES assign kickDestroy = 30 (Pers.as:853) — unlike the five
             // multipliers above. It was missing here, so a removed kick-destroy perk left an
@@ -2113,12 +2845,10 @@ namespace PFE.Systems.RPG
             //    the failure LockAttemptSystemTests reports, where the whole verb answers "Missed".
             //
             //  * shtrManaRes — the oracle DOES reset it, but in `invMassParam()` (:2084), not in
-            //    defaultParams(). The port has no invMassParam at all — maxSpeed/accelMult/speedShtr/
-            //    jumpMult/noStairs do not exist in it — so the constant it folded in here happened to
-            //    produce the right value. It is left out anyway, because a reset belonging to a
-            //    different oracle function is exactly the kind of near-miss that reads as correct.
-            //    Recorded divergence: `invMassParam()` is unported, so its mass-driven speedShtr and
-            //    shtrManaRes penalties never apply.
+            //    defaultParams(). `invMassParam()` is now ported (InvMassParam, called at the tail of
+            //    RecalculateStats), so the value below is the same constant that function starts from
+            //    and the mass-driven penalty is applied on top of it. Before that port this reset was
+            //    the only writer and the penalty never applied at all.
             //
             //  * maxTeleMassa — was reset to 0.6 here, but AS3 declares 1 and derives the smaller
             //    value in the telekinesis/perk path. Left at whatever that path set.
@@ -2248,6 +2978,27 @@ namespace PFE.Systems.RPG
         /// <summary>AS3 <c>pers.dropTre</c> — the treasure perk's gem chance (<c>Unit.as:4460-4466</c>).</summary>
         float ILootPersFlags.DropTre => dropTre;
 
+        // ── IInventoryMassCaps (AS3 Pers.maxm1..3 / maxmW / maxmM) ───────────────────────────────
+        //
+        // The bag asks the character for its ceilings rather than copying them, so a perk taken
+        // mid-session moves the cap on the next read. `maxm1` is the usable-item cap that gates
+        // Invent.damageItems (an item is destroyed on a jump while over it); `maxm2`/`maxm3` are the
+        // ammo and stuff ceilings the speed penalty also compares against.
+
+        float PFE.Systems.Inventory.IInventoryMassCaps.CategoryMax(int category)
+        {
+            switch (category)
+            {
+                case 1: return maxm1;
+                case 2: return maxm2;
+                case 3: return maxm3;
+                default: return 0f;
+            }
+        }
+
+        float PFE.Systems.Inventory.IInventoryMassCaps.WeaponMax => maxmW;
+        float PFE.Systems.Inventory.IInventoryMassCaps.MagicMax => maxmM;
+
         /// <summary>
         /// Where the held-item <c>&lt;sk&gt;</c> rows come from (AS3 <c>Pers.setInvParameters</c>'s
         /// inventory argument, <c>Pers.as:2227</c>). Null on any character without an inventory —
@@ -2261,6 +3012,162 @@ namespace PFE.Systems.RPG
         /// carry-granted stats (the lockpicking tools above all) stay inert.</para>
         /// </summary>
         public IItemSkillSource ItemSkillSource { get; set; }
+
+        /// <summary>
+        /// Where the carried MASS comes from — AS3 <c>World.w.invent.massW / mass[2] / mass[3] /
+        /// massM</c>, read by <c>Pers.invMassParam()</c> (<c>Pers.as:2090-2143</c>).
+        ///
+        /// <para><b>Separate from <see cref="ItemSkillSource"/> on purpose.</b> That seam answers
+        /// "what does holding this grant", which is a <c>&lt;sk&gt;</c> table; this one answers "how
+        /// heavy is the bag", which is arithmetic over the same rows. Folding them together would
+        /// make a test fixture that only wants to fake a mass have to fake a skill table too.</para>
+        ///
+        /// <para><b>Wired by <see cref="PFE.Entities.Player.PlayerController"/></b> to the player's
+        /// <c>PlayerInventory</c>. Null leaves <see cref="InvMassParam"/> at its defaults — the same
+        /// "no inventory, no penalty" answer the oracle gives a <c>Pers</c> whose <c>gg.invent</c> is
+        /// null.</para>
+        /// </summary>
+        public IInventoryMassSource MassSource { get; set; }
+
+        /// <summary>
+        /// AS3 <c>World.w.loc &amp;&amp; !loc.base &amp;&amp; !loc.train &amp;&amp; !World.w.alicorn</c>
+        /// (<c>Pers.as:2120</c>) — the location gate on the SPEED tiers of
+        /// <see cref="InvMassParam"/>.
+        ///
+        /// <para><b>Only the speed tiers.</b> The oracle still counts <c>speedShtr</c> and still
+        /// charges the magic-mass regeneration penalty inside a base; a player who walks home
+        /// overloaded can move again but is still printed as overloaded and still regenerates badly.
+        /// Suppressing the whole function would be a different game, and the Pip-Boy page would go
+        /// quiet the moment the player reached a safe place to fix it.</para>
+        ///
+        /// <para><b>Null means "penalties apply".</b> A test rig, an NPC or a character that never
+        /// gets this wired behaves as if it were out in the field — the same default the oracle has
+        /// when <c>loc</c> exists. Wiring it to a base check is the caller's job because only the
+        /// campaign knows what land the player is standing on.</para>
+        /// </summary>
+        public Func<bool> MassPenaltiesApply { get; set; }
+
+        /// <summary>
+        /// AS3 <c>World.w.alicorn</c> — "the player is wearing the Alicorn Armor".
+        ///
+        /// <para><b>The one flag six subsystems read.</b> <c>Pers.setParameters</c> branches on it
+        /// twice (<c>Pers.as:2191</c> skips limb trauma, <c>:2207</c> swaps the armour/skill branch
+        /// for the <c>alicorn</c> effect row), <c>invMassParam</c> exempts it from the magic-mass
+        /// penalty (<c>:2141</c>), and the inventory, the companion, the spell book and S.A.T.S. each
+        /// refuse something while it is set. All of them are read live rather than cached: the armour
+        /// arrives mid-campaign and a cached copy would leave the next recompute — a level-up, a
+        /// dropped item — applying the ordinary branch again.</para>
+        ///
+        /// <para><b>Null answers false</b>, which is the oracle's own answer outside the final
+        /// sequence. Wired by <see cref="PFE.Entities.Player.PlayerController.Awake"/> to that
+        /// controller's <c>IsAlicornForm</c>.</para>
+        /// </summary>
+        public Func<bool> AlicornFormProvider { get; set; }
+
+        /// <summary>
+        /// The <c>alicorn</c> effect ROW — <c>AllData.d.eff.(@id == "alicorn")</c>, which
+        /// <c>Pers.setParameters</c> reads and applies with <c>setSkillParam(xml, 1)</c>
+        /// (<c>Pers.as:2232</c>).
+        ///
+        /// <para><b>Not an entry in the live effect set.</b> The row is never added through
+        /// <c>addEffect</c>: it has no duration, it is re-applied by every recompute, and
+        /// <c>alicornOn</c>'s <c>endAllEffect()</c> must not be able to remove it. That is why this
+        /// is a separate seam from <see cref="PFE.Entities.Units.UnitStats.Effects"/> and why the
+        /// values arrive through <see cref="ApplyEffectParam"/> with an explicit index of
+        /// <c>1</c>.</para>
+        ///
+        /// <para><b>Null means the block is skipped</b> — a rig with no content registry gets no
+        /// multipliers rather than a null-reference, the same tolerance every other provider here
+        /// has. Wired by <see cref="PFE.Entities.Player.PlayerController.SetEffectResolver"/>.</para>
+        /// </summary>
+        public Func<PFE.Data.Definitions.IEffectTemplate> AlicornEffectSource { get; set; }
+
+        /// <summary>AS3 <c>World.w.alicorn</c>, resolved for the current pass.</summary>
+        public bool IsAlicornForm => AlicornFormProvider != null && AlicornFormProvider();
+
+        /// <summary>
+        /// AS3 <c>Pers.invMassParam()</c> (<c>Pers.as:2077-2150</c>) — turn the carried mass into the
+        /// six fields the movement layer reads. Called from the tail of
+        /// <see cref="RecalculateStats"/>, which is where the oracle calls it
+        /// (<c>Pers.as:2282</c>, the last line of <c>setParameters</c>), and from
+        /// <c>Invent.calcMass</c>/<c>calcWeaponMass</c> (<c>:1436</c>, <c>:1459</c>) — both of which
+        /// land here through the inventory's recalc event.
+        ///
+        /// <para><b>Why the mass is read, not pushed.</b> The oracle reads
+        /// <c>World.w.invent</c> live. Doing the same through <see cref="MassSource"/> means a stale
+        /// mass cannot survive: whatever the inventory says at the instant of the recalc is what the
+        /// penalty is computed from, and a mutation that forgets to call this simply keeps the old
+        /// numbers instead of inventing new ones.</para>
+        ///
+        /// <para><b>The alicorn arm is passed, not skipped.</b> The oracle exempts
+        /// <c>World.w.alicorn</c> from the magic-mass penalty (<c>:2141</c>) and from the speed tiers
+        /// (<c>:2120</c>), which is the wiki's "you can no longer become overloaded". The flag comes
+        /// from <see cref="AlicornFormProvider"/>; a character that never wires one answers false,
+        /// which is the ordinary out-of-armour rule.</para>
+        /// </summary>
+        public void InvMassParam()
+        {
+            CarryWeightRules.Input input = BuildCarryWeightInput();
+            CarryWeightRules.Outcome outcome = CarryWeightRules.Evaluate(input);
+
+            speedShtr = outcome.SpeedShtr;
+            maxSpeed = outcome.MaxSpeed;
+            accelMult = outcome.AccelMult;
+            jumpMult = outcome.JumpMult;
+            noStairs = outcome.NoStairs;
+            shtrManaRes = outcome.ManaResMult;
+
+            // AS3 :2127-2128 prints `overMass` and lights the bulb EVERY time the parameters are
+            // recomputed while overloaded. The port recomputes on every inventory mutation, so the
+            // same shape would be a log line per pickup. The rising edge is reported instead, which
+            // is the information the bulb carries — "you have just become overloaded".
+            if (outcome.Overloaded && !_carryWeightOverloaded)
+            {
+                Debug.LogWarning("[CharacterStats] overMass: carried weight passed the overload " +
+                                 $"threshold (speedShtr {speedShtr}); movement is disabled until it " +
+                                 "drops. AS3 shows this as the info strip's 'overMass' line.");
+            }
+            _carryWeightOverloaded = outcome.Overloaded;
+        }
+
+        private bool _carryWeightOverloaded;
+
+        /// <summary>
+        /// The oracle's six inputs, gathered from <see cref="MassSource"/>.
+        ///
+        /// <para><b>A missing source is "no hard inventory", not "zero mass".</b> The two differ:
+        /// zero mass with <c>hardInv</c> on is a legal, unpenalised state, while a missing source
+        /// means there is no bag to measure at all — an NPC, a test rig, or a character whose
+        /// inventory has not been built yet. Reporting <c>hardInventory: false</c> keeps every such
+        /// character at the oracle's defaults instead of letting a <c>null</c> read as "empty".</para>
+        /// </summary>
+        private CarryWeightRules.Input BuildCarryWeightInput()
+        {
+            bool alicorn = IsAlicornForm;
+            IInventoryMassSource source = MassSource;
+            if (source == null)
+            {
+                return new CarryWeightRules.Input(
+                    hardInventory: false, penaltiesApply: false, alicorn: alicorn,
+                    weaponMass: 0f, maxWeaponMass: 0f,
+                    ammoMass: 0f, maxAmmoMass: 0f,
+                    stuffMass: 0f, maxStuffMass: 0f,
+                    magicMass: 0f, maxMagicMass: 0f);
+            }
+
+            return new CarryWeightRules.Input(
+                hardInventory: source.HardInventory,
+                penaltiesApply: MassPenaltiesApply == null || MassPenaltiesApply(),
+                alicorn: alicorn,
+                weaponMass: source.WeaponMass,
+                maxWeaponMass: maxmW,
+                ammoMass: source.CategoryMass(2),
+                maxAmmoMass: maxm2,
+                stuffMass: source.CategoryMass(3),
+                maxStuffMass: maxm3,
+                magicMass: source.MagicMass,
+                maxMagicMass: maxmM);
+        }
 
         /// <summary>
         /// Recalculate all derived stats from skills, perks, and level (AS3 Pers.as:2152 setParameters).
@@ -2279,6 +3186,12 @@ namespace PFE.Systems.RPG
 
             // 2. Reset defaults
             ResetToDefaults();
+
+            // The Alicorn Armor flag, read ONCE per pass. `Pers.setParameters` consults
+            // `World.w.alicorn` three times (trauma, the armour/skill branch, and `setInvParameters`)
+            // and all three must agree within one recompute; a provider that answered differently
+            // mid-pass would leave half the block applied.
+            bool alicorn = IsAlicornForm;
 
             // 3. Level scaling (AS3 Pers.as:2165-2166)
             //
@@ -2344,6 +3257,20 @@ namespace PFE.Systems.RPG
                 }
             }
 
+            // 5.4 The equipped armour's non-combat contributions — AS3 `Pers.armorParameters()`
+            // (`Pers.as:2011-2087`), called from `setParameters` at `:2212`. It runs AFTER the skill
+            // and perk passes because every field it touches is one of their targets (`visiMult`
+            // starts at 1, `meleeDamMult` at 1, `dexter` at 0), and BEFORE `setInvParameters` below,
+            // which is the order the oracle has.
+            //
+            // **Only the concealment half is ported.** `sneak`/`showObsInd` are here because they are
+            // the stealth channel; `dexter`, `crit`, `radVul`, `h2oMult`, the three damage multipliers
+            // and `tre` are still unported — `EquipmentData` carries the values and `PipPageInvView`
+            // prints them, but nothing folds them into the character block. That is a known, separate
+            // gap, and it is recorded here rather than left to look like `sneak` is special-cased by
+            // accident. A future pass adding `dexter` belongs in this same method.
+            ApplyArmourParameters();
+
             // 5.5 Apply held-item <sk> rows (AS3 Pers.setInvParameters, Pers.as:2290-2307).
             // AS3 iterates the "pers" loot group and calls setSkillParam(itemXml, 1) for every item
             // with kol > 0 — this is how carrying the screwdriver sets possLockPick = 1 and how
@@ -2351,7 +3278,11 @@ namespace PFE.Systems.RPG
             // after ResetToDefaults (Pers.as:931 zeroes possLockPick) and after skills/perks, exactly
             // where AS3's setInvParameters sits inside setParameters — so dropping the screwdriver
             // removes the grant on the NEXT recalc, and nothing needs an undo path.
-            if (ItemSkillSource != null)
+            //
+            // **Skipped entirely while the Alicorn Armor is worn.** `setInvParameters` sits inside the
+            // `else` of `if(World.w.alicorn)` (Pers.as:2207-2244), which is the wiki's "passively
+            // boosting equipment (figurines, talismans, modules, augmentations) will no longer work".
+            if (AlicornArmorRules.HeldItemParamsApply(alicorn) && ItemSkillSource != null)
             {
                 foreach (var held in ItemSkillSource.EnumerateHeldSkillRows())
                 {
@@ -2367,11 +3298,27 @@ namespace PFE.Systems.RPG
                 }
             }
 
+            // 5.6 The Alicorn Armor's own stat block (AS3 Pers.as:2228-2243, the `else` branch).
+            // The armour replaces the armour/amulet/held-item passes with one effect row applied at
+            // level 1 plus three skill-derived additions. It runs AFTER skills and perks because the
+            // row multiplies values those passes produced (`maxhp` is re-derived from level in step 3,
+            // and `allDamMult` starts at 1 in ResetToDefaults).
+            if (alicorn)
+            {
+                ApplyAlicornArmorBlock();
+            }
+
             // 6. Restore organ and vital healths (AS3 Pers.as:2186-2190)
             RestoreHealthFractions(procHp, procHead, procTors, procLegs, procBlood, procMana);
 
             // 7. Apply limb trauma effects (AS3 Pers.as:2193 traumaParameters)
-            ApplyTraumaModifiers();
+            //
+            // Gated: `if(!World.w.alicorn) this.traumaParameters();` — the armour is a full-body
+            // shell, so a broken limb costs nothing while it is worn.
+            if (AlicornArmorRules.TraumaApplies(alicorn))
+            {
+                ApplyTraumaModifiers();
+            }
 
             // 8. Push to UnitStats bridge
             //
@@ -2394,6 +3341,12 @@ namespace PFE.Systems.RPG
 
                 _unitStats.CurrentHp.Value = Mathf.Clamp(maxHp * procHp, 0, maxHp);
             }
+
+            // 9. Carry weight (AS3 Pers.as:2282 — the LAST line of setParameters, after every skill,
+            // perk and held-item row has been applied). It has to sit here rather than earlier:
+            // the caps it compares against are themselves `<sk>` targets, so a perk that raises
+            // maxm2 has to have been applied before the mass can be judged against it.
+            InvMassParam();
 
             BumpDerivedStatsVersion();
             onStatsRecalculated?.Invoke();
@@ -3005,6 +3958,14 @@ namespace PFE.Systems.RPG
                     healMult = ApplyFloatOp(healMult, refType, val);
                     TrackFactor("healMult", sourceId ?? "stat", sourceType, val, healMult);
                     break;
+                // Pers.as:265, neutral 1. The rate multiplier for the banked half of a potion
+                // (UnitPlayer.as:955: `healMult / 5 * metaMult`) — `metabol` sets it 1→2.5, the
+                // `post_chance` effect ×10, `f_apie` +1.5. Before this case existed every one of those
+                // rows fell through to `default:` and the metabolism perk sped nothing up.
+                case "metaMult":
+                    metaMult = ApplyFloatOp(metaMult, refType, val);
+                    TrackFactor("metaMult", sourceId ?? "stat", sourceType, val, metaMult);
+                    break;
                 // Pers.as:321, neutral 1. Distinct from healMult (0.4) — see the field's own note.
                 case "healManaMult":
                     healManaMult = ApplyFloatOp(healManaMult, refType, val);
@@ -3042,6 +4003,14 @@ namespace PFE.Systems.RPG
                 case "sneak":
                     sneak = ApplyFloatOp(sneak, refType, val);
                     TrackFactor("sneak", sourceId ?? "stat", sourceType, val, sneak);
+                    break;
+                case "showObsInd":
+                    // A flag, not a number: the only row that writes it is `stealth`'s
+                    // `<sk id='showObsInd' v0='0' v1='1'/>` (AllData.as:5947), which has no `ref` and
+                    // therefore ASSIGNS. Anything non-zero turns the meter on, so a hypothetical
+                    // `v1='2'` would too — AS3 stores it in a Boolean field and reads it as truthy.
+                    showObsInd = ApplyFloatOp(showObsInd ? 1f : 0f, refType, val) != 0f;
+                    TrackFactor("showObsInd", sourceId ?? "stat", sourceType, val, showObsInd ? 1f : 0f);
                     break;
                 case "critInvis":
                     critInvis = ApplyFloatOp(critInvis, refType, val);
@@ -3081,6 +4050,20 @@ namespace PFE.Systems.RPG
                 case "manaMin":
                     manaMin = ApplyFloatOp(manaMin, refType, val);
                     TrackFactor("manaMin", sourceId ?? "stat", sourceType, val, manaMin);
+                    break;
+                case "shitArmor":
+                    // AS3 `setSkillParam` writes `gg.shitArmor` — a UNIT field, not a Pers one
+                    // (`Unit.as:160`). The alicorn row is the only effect that names it
+                    // (`AllData.as:5320`, `<sk id='shitArmor' ref='add' v1='30'/>`), and the reset
+                    // half is `Pers.defaultParams()`'s `gg.shitArmor = 20` (Pers.as:882) — see
+                    // ResetToDefaults. Writing through to UnitStats is the same target the oracle
+                    // writes, and it is what makes the Def-key shield (`sp_mshit`) take 30 fewer
+                    // points per hit while the armour is worn.
+                    if (_unitStats != null)
+                    {
+                        _unitStats.ShitArmor = ApplyFloatOp(_unitStats.ShitArmor, refType, val);
+                        TrackFactor("shitArmor", sourceId ?? "stat", sourceType, val, _unitStats.ShitArmor);
+                    }
                     break;
                 case "shtrManaRes":
                     shtrManaRes = ApplyFloatOp(shtrManaRes, refType, val);
@@ -3313,6 +4296,41 @@ namespace PFE.Systems.RPG
                     potShad = ApplyFloatOp(potShad, refType, val);
                     TrackFactor("potShad", sourceId ?? "stat", sourceType, val, potShad);
                     break;
+                // ── The five potion-effect ids that had no case at all. `potion_shadow` writes three
+                //    of them (atkPoss, visiMult, activateTrap), `potion_swim` two (h2oPlav,
+                //    speedPlavMult), so without these the two potions were inert whatever the
+                //    consumers did. Values are AS3's: an assign of 0/1 for the flags, a multiplier
+                //    for the two rate fields.
+                case "atkPoss":
+                    atkPoss = Mathf.RoundToInt(ApplyFloatOp(atkPoss, refType, val));
+                    TrackFactor("atkPoss", sourceId ?? "stat", sourceType, val, atkPoss);
+                    break;
+                case "visiMult":
+                    visiMult = ApplyFloatOp(visiMult, refType, val);
+                    TrackFactor("visiMult", sourceId ?? "stat", sourceType, val, visiMult);
+                    break;
+                case "activateTrap":
+                    // `ref='mult' v1='0'` in both potion rows; 2 is the neutral seed, so this must
+                    // stay an int — a 0.999 would still arm a mine (`Mine.as:315` tests == 0).
+                    activateTrap = Mathf.RoundToInt(ApplyFloatOp(activateTrap, refType, val));
+                    TrackFactor("activateTrap", sourceId ?? "stat", sourceType, val, activateTrap);
+                    break;
+                case "h2oPlav":
+                    h2oPlav = ApplyFloatOp(h2oPlav, refType, val);
+                    TrackFactor("h2oPlav", sourceId ?? "stat", sourceType, val, h2oPlav);
+                    break;
+                case "speedPlavMult":
+                    speedPlavMult = ApplyFloatOp(speedPlavMult, refType, val);
+                    TrackFactor("speedPlavMult", sourceId ?? "stat", sourceType, val, speedPlavMult);
+                    break;
+
+                // `Unit.as:246` — the swim gravity scale, `dy += World.ddy * ddyPlav` at `:1929`.
+                // `potion_swim` multiplies it to 0, which is the difference between "buoyant" and
+                // "weightless"; the locomotion's own `swimGravityScale` composes with this value.
+                case "ddyPlav":
+                    ddyPlav = ApplyFloatOp(ddyPlav, refType, val);
+                    TrackFactor("ddyPlav", sourceId ?? "stat", sourceType, val, ddyPlav);
+                    break;
 
                 default:
                     // AS3 Pers is dynamic: a perk's <sk id='pistolPrec'> becomes pers.pistolPrec, which
@@ -3509,7 +4527,7 @@ namespace PFE.Systems.RPG
             {
                 // Head hit. AS3:1683-1686 — the x2 is skipped on a forced-fatal hit.
                 if (!forceFatal) damage *= 2f;
-                int oldStage = 4 - Mathf.CeilToInt(headHp / inMaxHP * 4f);
+                int oldStage = PFE.Sim.RPG.OrganStageRules.StageFor(headHp, inMaxHP);
                 headHp -= damage;
                 if (headHp < headMin) headHp = headMin;
                 if (headHp <= 0f)
@@ -3518,7 +4536,7 @@ namespace PFE.Systems.RPG
                     Die();
                 }
 
-                headSt = 4 - Mathf.CeilToInt(headHp / inMaxHP * 4f);
+                headSt = PFE.Sim.RPG.OrganStageRules.StageFor(headHp, inMaxHP);
                 if (headSt != oldStage)
                 {
                     NotifyTraumaChanged(1, headSt);
@@ -3532,7 +4550,7 @@ namespace PFE.Systems.RPG
                 // AS3:1708 — the torso branch is taken by a roll under 0.6 OR by poison/venom.
                 // The port used to test the literal `10`, which is D_ACID in its own DamageType
                 // enum; D_POISON is 12 and D_VENOM is 7, so neither ever reached here.
-                int oldStage = 4 - Mathf.CeilToInt(torsHp / inMaxHP * 4f);
+                int oldStage = PFE.Sim.RPG.OrganStageRules.StageFor(torsHp, inMaxHP);
                 torsHp -= damage;
                 if (torsHp < torsMin) torsHp = torsMin;
                 if (torsHp <= 0f)
@@ -3541,7 +4559,7 @@ namespace PFE.Systems.RPG
                     Die();
                 }
 
-                torsSt = 4 - Mathf.CeilToInt(torsHp / inMaxHP * 4f);
+                torsSt = PFE.Sim.RPG.OrganStageRules.StageFor(torsHp, inMaxHP);
                 if (torsSt != oldStage)
                 {
                     NotifyTraumaChanged(2, torsSt);
@@ -3551,7 +4569,7 @@ namespace PFE.Systems.RPG
             else
             {
                 // Legs hit
-                int oldStage = 4 - Mathf.CeilToInt(legsHp / inMaxHP * 4f);
+                int oldStage = PFE.Sim.RPG.OrganStageRules.StageFor(legsHp, inMaxHP);
                 legsHp -= damage;
                 if (legsHp < legsMin) legsHp = legsMin;
                 if (legsHp <= 0f)
@@ -3560,7 +4578,7 @@ namespace PFE.Systems.RPG
                     Die();
                 }
 
-                legsSt = 4 - Mathf.CeilToInt(legsHp / inMaxHP * 4f);
+                legsSt = PFE.Sim.RPG.OrganStageRules.StageFor(legsHp, inMaxHP);
                 if (legsSt != oldStage)
                 {
                     NotifyTraumaChanged(3, legsSt);
@@ -3604,7 +4622,7 @@ namespace PFE.Systems.RPG
                 damage *= 0.5f;
             }
 
-            int oldStage = 4 - Mathf.CeilToInt(bloodHp / inMaxHP * 4f);
+            int oldStage = PFE.Sim.RPG.OrganStageRules.StageFor(bloodHp, inMaxHP);
             bloodHp -= damage;
             if (bloodHp < bloodMin) bloodHp = bloodMin;
             if (bloodHp <= 0f)
@@ -3613,7 +4631,7 @@ namespace PFE.Systems.RPG
                 Die();
             }
 
-            bloodSt = 4 - Mathf.CeilToInt(bloodHp / inMaxHP * 4f);
+            bloodSt = PFE.Sim.RPG.OrganStageRules.StageFor(bloodHp, inMaxHP);
             if (bloodSt != oldStage)
             {
                 NotifyTraumaChanged(4, bloodSt);
@@ -3628,7 +4646,7 @@ namespace PFE.Systems.RPG
         {
             if (damage <= 0f) return;
 
-            int oldStage = 4 - Mathf.CeilToInt(manaHp / inMaxMana * 4f);
+            int oldStage = PFE.Sim.RPG.OrganStageRules.StageFor(manaHp, inMaxMana);
             manaHp -= damage;
 
             // AS3:1822-1829 — the difficulty's floor applies first, then the zero clamp. The port
@@ -3637,7 +4655,7 @@ namespace PFE.Systems.RPG
             if (manaMin > 0f && manaHp < 1f) manaHp = 1f;
             if (manaHp < 0f) manaHp = 0f;
 
-            manaSt = 4 - Mathf.CeilToInt(manaHp / inMaxMana * 4f);
+            manaSt = PFE.Sim.RPG.OrganStageRules.StageFor(manaHp, inMaxMana);
             if (manaSt != oldStage)
             {
                 NotifyTraumaChanged(5, manaSt);
@@ -3791,78 +4809,188 @@ namespace PFE.Systems.RPG
         }
 
         /// <summary>
-        /// One frame of passive health regeneration — AS3 <c>UnitPlayer.actions()</c>,
-        /// <c>UnitPlayer.as:963-967</c>. Driven once per authoritative tick by
+        /// One frame of passive healing — AS3 <c>UnitPlayer.actions()</c>: the banked potion pool
+        /// (<c>:953-962</c>), then the regeneration implant (<c>:963-967</c>), then the Alicorn Armor
+        /// (<c>:968-990</c>), <b>in that order</b>. Driven once per authoritative tick by
         /// <c>PlayerHealthRegenTicker</c>.
         ///
         /// <para><b>Why this is a method here and a rule in <c>PFE.Sim</c>.</b> Same split as
-        /// <see cref="TickMana"/>: the expression is pinned offline
-        /// (<c>PFE.Sim.RPG.HealthRegenRules</c>), the field plumbing lives on the class that owns the
-        /// fields. The three inputs are all already here — <c>regenFew</c>/<c>regenMax</c> from the
-        /// held-item <c>&lt;sk&gt;</c> rows, <c>BoundUnitStats</c> for the hp, and
-        /// <see cref="RadiationProvider"/> for the <c>rad</c> ceiling.</para>
+        /// <see cref="TickMana"/>: each expression is pinned offline
+        /// (<c>PFE.Sim.RPG.HealOverTimeRules</c>, <c>HealthRegenRules</c>, <c>AlicornArmorRules</c>), the
+        /// field plumbing lives on the class that owns the fields. The inputs are all already here —
+        /// <c>healHp</c>/<c>healMult</c>/<c>metaMult</c> for the bank,
+        /// <c>regenFew</c>/<c>regenMax</c> from the held-item <c>&lt;sk&gt;</c> rows, and
+        /// <c>BoundUnitStats</c> for the hp.</para>
         ///
-        /// <para><b>What this fixes.</b> <c>impl_regen</c> — the doctor's 15 000-cap regeneration
-        /// implant — writes <c>regenFew 0.1</c> / <c>regenMax 0.25</c> and, until this method existed,
-        /// nothing read either field: the implant was purchasable, visible in the stat dump, and
-        /// completely inert.</para>
+        /// <para><b>What this fixes.</b> Two things, and both were the same kind of defect — an
+        /// expression with no reader.</para>
+        /// <list type="bullet">
+        /// <item><c>impl_regen</c> — the doctor's 15 000-cap regeneration implant — writes
+        /// <c>regenFew 0.1</c> / <c>regenMax 0.25</c> and, until this method existed, nothing read either
+        /// field: the implant was purchasable, visible in the stat dump, and completely inert.</item>
+        /// <item><c>@hhplong</c> — the timed half of every health potion — was summed into the instant
+        /// <c>Heal()</c> by <c>PlayerInventory</c>, because no pool existed to bank it in. A potion paid
+        /// out in one frame instead of over ten to seventy seconds, and the part that did not fit under
+        /// the health ceiling was destroyed rather than kept.</item>
+        /// </list>
+        ///
+        /// <para><b>The order is the oracle's and it is load-bearing.</b> All three blocks write
+        /// <c>hp</c> in one <c>actions()</c>, so a frame that drains the bank and regenerates pays both.
+        /// The previous version of this method put the Alicorn block first and <c>return</c>ed from it,
+        /// which meant an alicorn-form player got neither the implant nor the bank — a divergence the
+        /// oracle does not have (<c>:968</c> is an <c>if</c>, not an <c>else</c>).</para>
         /// </summary>
         public void TickHealthRegen()
         {
-            // The gate first: this runs 30 times a second for a character that has no implant.
-            if (regenFew <= 0f) return;
-
             UnitStats unit = BoundUnitStats;
             if (unit == null) return;
 
-            float maxHp = unit.MaxHp.Value;
-            if (maxHp <= 0f) return;
-
-            float rad = RadiationProvider != null ? RadiationProvider() : 0f;
-            float hp = unit.CurrentHp.Value;
-
-            float newHp = PFE.Sim.RPG.HealthRegenRules.Step(hp, maxHp, rad, regenFew, regenMax);
-            if (newHp != hp)
+            // AS3's `actions()` is not called for a corpse, and `setSost` zeroes the bank on every
+            // state change (`UnitPlayer.as:3427`: `this.healhp = shithp = 0`). The port has no `sost`,
+            // so death stands in for the state change: dropping the bank here is what stops a dose
+            // drunk before a death from paying out on respawn. Regen's own `hp > 0` guard is inside
+            // its rule; the bank's block has none in the oracle, so the gate has to be here.
+            if (!unit.IsAlive)
             {
-                // Written directly, not through Heal(): AS3 does `hp += regenFew` on the unit's own
-                // field, and Heal()'s clamp to the radiation ceiling is the *other* half of the
-                // oracle's rule (the `hp < min(...)` guard above), already applied by the rule.
-                unit.CurrentHp.Value = newHp;
+                healHp = 0f;
+                return;
             }
+
+            // 1. The banked potion heal — `UnitPlayer.as:953-962`. FIRST, ahead of regen and the
+            //    Alicorn block, because that is the order they sit in `actions()`. The health goes
+            //    through Heal() rather than a direct write: the oracle clamps this block to
+            //    `maxhp - rad` exactly as it clamps `heal()`, and Heal() already owns that ceiling.
+            //    The bank is spent even when nothing fits — `HealOverTimeRules` explains why that is
+            //    not a bug.
+            if (healHp > 0f)
+            {
+                PFE.Sim.RPG.HealOverTimeStep step =
+                    PFE.Sim.RPG.HealOverTimeRules.Step(healHp, healMult, metaMult);
+
+                healHp = step.Pool;
+                unit.Heal(step.Heal);
+            }
+
+            // 2. The implant — `UnitPlayer.as:963-967`. Guarded rather than early-returned, because
+            //    the Alicorn block below runs after it in the oracle (`:968` is an `if`, not an
+            //    `else`) and an early return here would silently disable it for a player with no
+            //    implant.
+            if (regenFew > 0f)
+            {
+                float maxHp = unit.MaxHp.Value;
+
+                if (maxHp > 0f)
+                {
+                    float rad = RadiationProvider != null ? RadiationProvider() : 0f;
+                    float hp = unit.CurrentHp.Value;
+
+                    float newHp = PFE.Sim.RPG.HealthRegenRules.Step(hp, maxHp, rad, regenFew, regenMax);
+                    if (newHp != hp)
+                    {
+                        // Written directly, not through Heal(): AS3 does `hp += regenFew` on the
+                        // unit's own field, and Heal()'s clamp to the radiation ceiling is the *other*
+                        // half of the oracle's rule (the `hp < min(...)` guard above), already applied
+                        // by the rule.
+                        unit.CurrentHp.Value = newHp;
+                    }
+                }
+            }
+
+            // 3. The Alicorn Armor's own regeneration. AS3 `UnitPlayer.as:968-990`:
+            //    `if(World.w.alicorn && sost == 1)` tops up hp by `pers.alicornHeal` and the mana ORGAN
+            //    by `pers.alicornManaHeal`, every frame, with no `regenFew` gate and no radiation
+            //    ceiling. A different block from the implant's, which is why it cannot live inside the
+            //    guard above — but it is not an alternative to it either, which is why this is no
+            //    longer the `return` it used to be.
+            if (IsAlicornForm)
+            {
+                AlicornRegenStep step = AlicornArmorRules.RegenStep(
+                    unit.CurrentHp.Value, unit.MaxHp.Value, alicornHeal,
+                    manaHp, inMaxMana, alicornManaHeal);
+
+                if (step.Hp != unit.CurrentHp.Value)
+                {
+                    unit.CurrentHp.Value = step.Hp;
+                }
+
+                if (step.ManaOrgan != manaHp)
+                {
+                    manaHp = step.ManaOrgan;
+                    manaSt = PFE.Sim.RPG.OrganStageRules.StageFor(manaHp, inMaxMana);
+                }
+            }
+        }
+
+        /// <summary>
+        /// One frame of the air supply — AS3 <c>UnitPlayer.control()</c>'s <c>isPlav</c> block,
+        /// <c>UnitPlayer.as:1362-1389</c>. Returns the drowning damage the caller must apply, and
+        /// writes the meter back.
+        ///
+        /// <para><b>Why the damage is returned rather than applied here.</b> The wound is
+        /// <c>damage(maxhp/500, D_INSIDE, null, true)</c> — a unit-level operation with a death
+        /// check, a damage number and an armour bypass. <c>CharacterStats</c> owns the pools, not the
+        /// unit, so the ticker hands it to <c>UnitController</c>; see <c>PlayerBreathTicker</c>.
+        /// <c>TickHealthRegen</c> can write <c>CurrentHp</c> directly because a regeneration is a
+        /// pool write, not a hit.</para>
+        ///
+        /// <para><b><c>submerged</c> is <c>isPlav</c>, not <c>inWater</c>.</b> Only the 75 % sample
+        /// drains (<c>Unit.as:2632-2641</c>); a player bobbing at the surface with their head out does
+        /// not drown, and the port's <c>IsFullySubmerged</c> is the same sample.</para>
+        /// </summary>
+        public float TickBreath(bool submerged)
+        {
+            h2o = BreathRules.Step(h2o, submerged, h2oPlav, maxHp, out float damage);
+            return damage;
         }
 
         /// <summary>
         /// Heal specific organ (AS3 Pers.as:1841 heal).
         /// organType: 1=head, 2=torso, 3=legs, 4=all physical, 5=blood, 6=mana.
+        ///
+        /// <para><b>0 is a real value, not "unset".</b> <c>Pers.heal(amount, 0)</c> — the default at
+        /// every call site that does not name an organ (<c>Invent.usePotion</c>'s
+        /// <c>pers.heal(pot.@horgan, norgan)</c> with <c>norgan = 0</c>) — heals the <b>most damaged</b>
+        /// organ, and the ladder is the oracle's own (<c>Pers.as:1846-1860</c>): legs only if strictly
+        /// below both others, then head if strictly below the torso, else the torso. Ties therefore go
+        /// to the torso, then the head. The port used to heal all three here, which made every
+        /// <c>firstaid</c>/<c>doctor</c>/<c>surgeon</c> a full-body kit.</para>
         /// </summary>
         public void HealOrgan(float amount, int organType = 4)
         {
             if (amount <= 0f) return;
 
+            // `if(param2 == 0)` — the most-wounded organ, ties broken exactly as above.
+            if (organType == 0)
+            {
+                if (legsHp < headHp && legsHp < torsHp) organType = 3;
+                else if (headHp < torsHp) organType = 1;
+                else organType = 2;
+            }
+
             if (organType == 1 || organType == 4)
             {
                 headHp = Mathf.Min(inMaxHP, headHp + amount);
-                headSt = 4 - Mathf.CeilToInt(headHp / inMaxHP * 4f);
+                headSt = PFE.Sim.RPG.OrganStageRules.StageFor(headHp, inMaxHP);
             }
             if (organType == 2 || organType == 4)
             {
                 torsHp = Mathf.Min(inMaxHP, torsHp + amount);
-                torsSt = 4 - Mathf.CeilToInt(torsHp / inMaxHP * 4f);
+                torsSt = PFE.Sim.RPG.OrganStageRules.StageFor(torsHp, inMaxHP);
             }
             if (organType == 3 || organType == 4)
             {
                 legsHp = Mathf.Min(inMaxHP, legsHp + amount);
-                legsSt = 4 - Mathf.CeilToInt(legsHp / inMaxHP * 4f);
+                legsSt = PFE.Sim.RPG.OrganStageRules.StageFor(legsHp, inMaxHP);
             }
             if (organType == 5)
             {
                 bloodHp = Mathf.Min(inMaxHP, bloodHp + amount);
-                bloodSt = 4 - Mathf.CeilToInt(bloodHp / inMaxHP * 4f);
+                bloodSt = PFE.Sim.RPG.OrganStageRules.StageFor(bloodHp, inMaxHP);
             }
             if (organType == 6)
             {
                 manaHp = Mathf.Min(inMaxMana, manaHp + amount);
-                manaSt = 4 - Mathf.CeilToInt(manaHp / inMaxMana * 4f);
+                manaSt = PFE.Sim.RPG.OrganStageRules.StageFor(manaHp, inMaxMana);
             }
 
             RecalculateStats();
@@ -4066,7 +5194,22 @@ namespace PFE.Systems.RPG
             perkPoints = data.perkPoints;
             perkPointsExtra = data.perkPointsExtra;
 
+            // The character's own learning rate, before anything reads the curve. It is a property of
+            // the sheet now, not of the run, so a restored character keeps the trait it was created
+            // with even if the run's rule set says otherwise.
+            SlowLearner = data.slowLearner;
+
             skillLevels.Clear();
+
+            // Re-seed before applying, and that is not tidiness. `RPGSaveData.FromCharacterStats`
+            // saves only NON-ZERO skills (it is the space optimisation every save format makes), so a
+            // cleared dictionary would silently drop every authored skill at level 0 — and a level-0
+            // skill is not a no-op: its `<sk>` rows still carry `v0`, the base value the tier ladder
+            // starts from. A loaded character therefore came back with a different spread, damage and
+            // armour set than the same character had before saving, and nothing anywhere reported it.
+            // Seeding first reproduces `Initialize`, which is the state the save was taken in.
+            SeedSkillIds();
+
             if (data.skills != null)
             {
                 foreach (var skill in data.skills)
@@ -4080,6 +5223,20 @@ namespace PFE.Systems.RPG
                     perkRanks[perk.perkId] = perk.rank;
             }
 
+            // ── Two passes, and the order is the whole fix ────────────────────────────────────────
+            //
+            // `RecalculateStats` PRESERVES organ FRACTIONS across the level's `inMaxHP` change
+            // (`procHead = headHp / inMaxHP`, then `headHp = procHead * newInMaxHP`), so the absolute
+            // organ values can only be written once the ceiling for `data.level` exists — i.e. after a
+            // first recalculation. Writing them before it multiplied the saved values by the ratio
+            // between this component's born-with ceiling (200) and the character's (200 + 40/level).
+            //
+            // The second pass is what carries the trauma. `ApplyTraumaModifiers` reads `headSt` and
+            // friends, and NOTHING derived those from organ health on this path: a head-injured
+            // character loaded back with `headSt = 0`, so `trauma_head`'s `mazilAdd` (+5° at stage 2,
+            // +15° at stage 3) vanished. On a multiplayer host that is the peer's whole spread
+            // divergence — the client's own sheet kept the perk, the host's simulated body did not.
+            // Deriving the stages between the two passes is what makes the second one apply it.
             RecalculateStats();
 
             headHp = data.headHp;
@@ -4087,6 +5244,20 @@ namespace PFE.Systems.RPG
             legsHp = data.legsHp;
             bloodHp = data.bloodHp;
             manaHp = data.manaHp;
+
+            headSt = PFE.Sim.RPG.OrganStageRules.StageFor(headHp, inMaxHP);
+            torsSt = PFE.Sim.RPG.OrganStageRules.StageFor(torsHp, inMaxHP);
+            legsSt = PFE.Sim.RPG.OrganStageRules.StageFor(legsHp, inMaxHP);
+            bloodSt = PFE.Sim.RPG.OrganStageRules.StageFor(bloodHp, inMaxHP);
+            manaSt = PFE.Sim.RPG.OrganStageRules.StageFor(manaHp, inMaxMana);
+
+            RecalculateStats();
+
+            // Last, and it must be last: the curve this rebuilds is what `AddXP`/`UpLevel` read, and
+            // `SlowLearner` was only just restored above. Without this a loaded character kept the
+            // previous body's curve — the same class of bug as the organ ceilings: the sheet said one
+            // thing and the arithmetic another.
+            ApplyRunRules();
         }
 
         #endregion
@@ -4115,5 +5286,40 @@ namespace PFE.Systems.RPG
         /// instances — the consumer must not mutate them.
         /// </summary>
         IEnumerable<KeyValuePair<string, PersSkillRow[]>> EnumerateHeldSkillRows();
+    }
+
+    /// <summary>
+    /// The carried-mass side of <c>Pers.invMassParam()</c> (<c>Pers.as:2077-2150</c>): the three
+    /// weight buckets the oracle reads off <c>World.w.invent</c>.
+    ///
+    /// <para><b>The four numbers, and where each comes from.</b> <see cref="WeaponMass"/> is
+    /// <c>inv.massW</c> (<c>Invent.calcWeaponMass</c>, <c>:1445-1457</c>: melee, guns and big guns
+    /// with <c>respect</c> 0 or 2); <see cref="MagicMass"/> is <c>inv.massM</c> (the same loop's
+    /// <c>tip == 5</c> arm); <see cref="CategoryMass"/> answers <c>inv.mass[cat]</c>
+    /// (<c>Invent.calcMass</c>, <c>:1430-1440</c>: items summed by <c>invCat</c>). The oracle only
+    /// ever asks for categories <b>2</b> (ammo) and <b>3</b> (stuff) here — category 1, usable items,
+    /// is gated by <c>maxm1</c> in <c>Invent.damageItems</c> instead and deliberately does not slow
+    /// the player down.</para>
+    ///
+    /// <para><b>Implemented by <c>PlayerInventory</c></b>, which delegates to its
+    /// <c>GameInventory</c>. The interface exists so a fixture can hand
+    /// <see cref="CharacterStats.InvMassParam"/> a mass without building a bag, and so the stats
+    /// assembly keeps no compile-time dependency on the inventory's internals.</para>
+    /// </summary>
+    public interface IInventoryMassSource
+    {
+        /// <summary>AS3 <c>World.w.hardInv</c> — the master switch. False means
+        /// <c>invMassParam</c> returns the defaults and no mass is even measured.</summary>
+        bool HardInventory { get; }
+
+        /// <summary>AS3 <c>inv.massW</c> — physical weapon weight.</summary>
+        float WeaponMass { get; }
+
+        /// <summary>AS3 <c>inv.massM</c> — magic weapon weight.</summary>
+        float MagicMass { get; }
+
+        /// <summary>AS3 <c>inv.mass[cat]</c>, for category 2 (ammo) and 3 (stuff). Out-of-range
+        /// reads 0, matching the "no bucket" answer the oracle's array gives.</summary>
+        float CategoryMass(int category);
     }
 }

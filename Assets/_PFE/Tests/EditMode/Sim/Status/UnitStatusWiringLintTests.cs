@@ -26,6 +26,10 @@ namespace PFE.Tests.EditMode.Sim.Status
         private const string StripViewPath = "UI/HUD/StatusEffectStripView.cs";
         private const string MedSourcePath = "UI/PipBuck/PipMedSource.cs";
         private const string InventoryPath = "Systems/Inventory/PlayerInventory.cs";
+        private const string CharacterStatsPath = "Systems/RPG/CharacterStats.cs";
+        private const string HealthBarViewPath = "UI/HUD/HealthBarView.cs";
+        private const string HudViewModelPath = "UI/HUD/HUDViewModel.cs";
+        private const string HudBootstrapperPath = "Core/HudBootstrapper.cs";
         private const string EnemyBrainPath = "Entities/Enemies/Core/EnemyBrain.cs";
         private const string NpcBrainPath = "Entities/Enemies/Core/UnitNpcBrain.cs";
 
@@ -160,6 +164,141 @@ namespace PFE.Tests.EditMode.Sim.Status
             Assert.That(body, Does.Contain("ClearStatus();"));
         }
 
+        // ── The water arm ─────────────────────────────────────────────────────
+
+        /// <summary>
+        /// The hazard's two halves must come from the unit's <b>own</b> body and its <b>own</b> room.
+        /// Reading the player's submersion from a global, or the hazard from the current land, would
+        /// drown a peer standing on dry ground because somebody else is swimming.
+        ///
+        /// <para><b>The room read is pinned as the whole ternary, not as the field name.</b>
+        /// <c>"environment.waterDamage"</c> is a <i>prefix</i> of
+        /// <c>"environment.waterDamageType"</c>, so a <c>Does.Contain</c> on the short form is
+        /// satisfied by the damage-type read alone — which is exactly how a mutant that replaced the
+        /// whole expression with <c>0f</c> survived this assertion on the first run.</para>
+        /// </summary>
+        [Test]
+        public void Water_TheTickReadsThisUnitsSubmersionAndThisUnitsRoom()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(UnitControllerPath), "public void TickStatus()");
+
+            Assert.That(body, Does.Contain("RoomInstance room = Room;"),
+                "the hazard must come from this unit's room, not from a global");
+            Assert.That(body, Does.Contain("bool inWater = IsInWater;"),
+                "submersion must be this body's own physics answer");
+            Assert.That(body, Does.Contain("? environment.waterDamage : 0f"),
+                "the room's wdam is not read at all");
+            Assert.That(body, Does.Contain("InWater = inWater,"), "the submersion is not passed to the tick");
+            Assert.That(body, Does.Contain("WaterDamage = waterDamage,"), "the room's wdam is not passed to the tick");
+        }
+
+        /// <summary>
+        /// The early-out is <c>IsIdle &amp;&amp; !WaterApplies(...)</c>. A bare <c>IsIdle</c> would make a
+        /// player standing in lava with no wound read as idle — the exact shape of the original defect,
+        /// where <c>wdam</c> was parsed and read by nobody.
+        /// </summary>
+        [Test]
+        public void Water_TheIdleFastPathDoesNotSwallowTheHazard()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(UnitControllerPath), "public void TickStatus()");
+
+            int guard = body.IndexOf("_status.IsIdle", System.StringComparison.Ordinal);
+            Assert.That(guard, Is.GreaterThanOrEqualTo(0), "the fast path is gone — say so deliberately, not by accident");
+
+            int water = body.IndexOf("UnitStatusMath.WaterApplies(inWater, waterDamage)", guard,
+                System.StringComparison.Ordinal);
+            Assert.That(water, Is.GreaterThan(guard),
+                "the fast path must also ask whether the hazard applies, or lava does nothing to an unwounded unit");
+
+            int coolDown = body.IndexOf("UnitStatusMath.CoolDown(", System.StringComparison.Ordinal);
+            Assert.That(coolDown, Is.GreaterThan(water),
+                "the early-out must still run the countdown down — AS3 decrements t_hp outside the gate, " +
+                "and freezing it makes the next wound wait out a stale remainder");
+        }
+
+        /// <summary>
+        /// The hazard must be applied through the damage authority, with the room's own damage type.
+        /// Writing HP directly would drop vulnerability, armour, the floating number and the death
+        /// check; hard-coding the type would make a <c>wtipdam="19"</c> room hurt like venom.
+        /// </summary>
+        [Test]
+        public void Water_TheHazardGoesThroughTheDamageAuthorityWithTheRoomsType()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(UnitControllerPath), "public void TickStatus()");
+
+            Assert.That(body, Does.Contain("ReportEffectDamage(result.WaterDamage,"),
+                "the water arm no longer goes through the damage authority");
+            Assert.That(body, Does.Contain("UnitStatusMath.WaterDamageType(environment.waterDamageType)"),
+                "the damage type must be the room's loc.wtipdam, converted in one named place");
+        }
+
+        /// <summary>
+        /// AS3's order inside the block is cut, poison, poison-emitter, water (<c>:3166-3187</c>). The
+        /// order is observable when an earlier arm kills, so it is pinned rather than left to review.
+        /// </summary>
+        [Test]
+        public void Water_TheArmRunsAfterTheWoundsAndBeforeTheStunSpark()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(UnitControllerPath), "public void TickStatus()");
+
+            int bleed = body.IndexOf("ReportEffectDamage(result.BleedDamage", System.StringComparison.Ordinal);
+            int poison = body.IndexOf("ReportEffectDamage(result.PoisonDamage", System.StringComparison.Ordinal);
+            int water = body.IndexOf("ReportEffectDamage(result.WaterDamage", System.StringComparison.Ordinal);
+            int stun = body.IndexOf("if (result.StunTick)", System.StringComparison.Ordinal);
+
+            Assert.That(bleed, Is.GreaterThanOrEqualTo(0));
+            Assert.That(poison, Is.GreaterThan(bleed), "the oracle damages cut before poison");
+            Assert.That(water, Is.GreaterThan(poison), "the water arm is the third of the three");
+            Assert.That(stun, Is.GreaterThan(water), "the stun spark is emitted after all three arms");
+        }
+
+        /// <summary>
+        /// The room's <c>wtipdam</c> default must stay <b>7</b> (<c>D_VENOM</c>), and the field must be
+        /// initialised from the named constant rather than a repeated literal — otherwise the two can
+        /// drift and the "why venom?" note in <c>UnitStatusMath.WaterDamageType</c> stops being true.
+        ///
+        /// <para>This lives here rather than in the pure fixture because <c>RoomEnvironment</c> is a
+        /// <c>PFE.View</c> type and the pure fixture is compiled without that assembly.</para>
+        /// </summary>
+        [Test]
+        public void Water_TheRoomDefaultTypeIsTheVenomSlot()
+        {
+            string source = SourceLint.ReadStripped("Systems/Map/RoomEnvironment.cs");
+
+            Assert.That(source, Does.Contain("public const int DefaultWaterDamageType = 7;"),
+                "the oracle's default (Location.as:163) is 7 — D_VENOM");
+            Assert.That(source, Does.Contain("public int waterDamageType = DefaultWaterDamageType;"),
+                "the field must initialise from the constant, not repeat the literal");
+        }
+
+        /// <summary>
+        /// The hazard's damage value must reach the room from the AS3 option, or the tick reads a zero
+        /// in every room and the arm silently does nothing — the exact state this task closed.
+        ///
+        /// <para><b>Read with strings kept.</b> The two option names ARE string literals
+        /// (<c>"wdam"</c>, <c>"wtipdam"</c>), and <see cref="SourceLint.ReadStripped"/> blanks them, so
+        /// a stripped read would make these assertions pass against any file at all. The names are
+        /// pinned here on purpose: a rename of the AS3 attribute is the failure mode.</para>
+        /// </summary>
+        [Test]
+        public void Water_TheConverterStillParsesBothOptions()
+        {
+            string source = SourceLint.StripCommentsKeepStrings(
+                System.IO.File.ReadAllText(System.IO.Path.Combine(
+                    SourceLint.ProjectRoot(), "Assets/_PFE/Systems/Map/DataMigration/AS3ToUnityConverter.cs")));
+
+            string body = SourceLint.MethodBody(source, "private RoomEnvironmentData ParseEnvironment(");
+
+            Assert.That(body, Does.Contain("\"wdam\""), "wdam is no longer parsed");
+            Assert.That(body, Does.Contain("\"wtipdam\""), "wtipdam is no longer parsed");
+            Assert.That(body, Does.Contain("env.waterDamage = wd"));
+            Assert.That(body, Does.Contain("env.waterDamageType = wtd"));
+        }
+
         // ── The stun draw ─────────────────────────────────────────────────────
 
         /// <summary>
@@ -268,6 +407,201 @@ namespace PFE.Tests.EditMode.Sim.Status
             Assert.That(poison, Is.GreaterThanOrEqualTo(0), "@hpoison is no longer applied");
             Assert.That(cut, Is.GreaterThanOrEqualTo(0), "@hcut is no longer applied");
             Assert.That(poison, Is.LessThan(cut), "the oracle heals poison before cut");
+        }
+
+        // ── The timed half of a potion ────────────────────────────────────────
+
+        /// <summary>
+        /// <c>Invent.as:408-409</c> — <c>gg.heal(hhp, 0, false)</c> then <c>gg.heal(hhplong, 1, false)</c>.
+        /// The second call is <b>not</b> a heal: it is <c>this.healhp += param1</c>
+        /// (<c>UnitPlayer.as:3169</c>), a bank the player drains at <c>healMult / 5 * metaMult</c> per
+        /// frame. The port summed both into one <c>Heal()</c>, which paid a whole potion out in a single
+        /// frame and threw away whatever did not fit under the health ceiling.
+        ///
+        /// <para><b>Why a lint and not a behavioural test.</b> Reaching <c>UsePotion</c> needs a
+        /// <c>PlayerInventory</c>, a <c>CharacterStats</c> and a <c>UnitController</c> — a component graph
+        /// that throws <c>SecurityException</c> outside the editor, which is the same reason every other
+        /// fixture in this class reads source. The arithmetic itself is pinned behaviourally in
+        /// <c>HealOverTimeRulesTests</c>; this test guards the <i>wire</i> between the two.</para>
+        /// </summary>
+        [Test]
+        public void Inventory_TheLongHalfOfAPotionIsBankedNotPaid()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(InventoryPath), "private bool UsePotion(");
+
+            Assert.That(body, Does.Contain("healHp += hhplong"),
+                "@hhplong is no longer banked — the timed half of every potion is gone again");
+            Assert.That(body, Does.Not.Contain("Heal(hhp + hhplong)"),
+                "@hhplong is being summed into the instant heal again, which is the defect this pins");
+            Assert.That(body, Does.Contain("Heal(hhp)"),
+                "@hhp is no longer paid out at once");
+
+            // `heal(hhp, 0)` is called before `heal(hhplong, 1)` in the oracle. The order is not
+            // cosmetic: banking first and paying second would still heal the same total, but it would
+            // make the instant half subject to a bank that is emptied this same frame.
+            int paid = body.IndexOf("Heal(hhp)", System.StringComparison.Ordinal);
+            int banked = body.IndexOf("healHp += hhplong", System.StringComparison.Ordinal);
+            Assert.That(paid, Is.LessThan(banked), "the oracle pays the instant half before it banks");
+        }
+
+        /// <summary>
+        /// <c>UnitPlayer.as:953-990</c> — <c>actions()</c> runs the banked pool, then the implant's
+        /// regeneration, then the Alicorn Armor, and the third is an <c>if</c> rather than an
+        /// <c>else</c>. All three write <c>hp</c> in the same frame.
+        ///
+        /// <para><b>The early return this pins against.</b> The Alicorn branch used to come first and
+        /// <c>return</c>, so an alicorn-form player got neither the implant's regeneration nor — once
+        /// the bank existed — the timed half of any potion they drank. A future reordering that puts the
+        /// <c>return</c> back would be invisible in a playtest until someone drank a potion in alicorn
+        /// form.</para>
+        /// </summary>
+        [Test]
+        public void Stats_TheTickDrainsTheBankBeforeItRegenerates()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(CharacterStatsPath), "public void TickHealthRegen(");
+
+            int bank = body.IndexOf("HealOverTimeRules.Step(", System.StringComparison.Ordinal);
+            int regen = body.IndexOf("HealthRegenRules.Step(", System.StringComparison.Ordinal);
+            int alicorn = body.IndexOf("AlicornArmorRules.RegenStep(", System.StringComparison.Ordinal);
+
+            Assert.That(bank, Is.GreaterThanOrEqualTo(0),
+                "TickHealthRegen no longer drains the potion bank");
+            Assert.That(regen, Is.GreaterThanOrEqualTo(0),
+                "TickHealthRegen no longer runs the implant's regeneration");
+            Assert.That(alicorn, Is.GreaterThanOrEqualTo(0),
+                "TickHealthRegen no longer runs the Alicorn regeneration");
+
+            Assert.That(bank, Is.LessThan(regen), "the bank must drain before regen, as in actions()");
+            Assert.That(regen, Is.LessThan(alicorn), "the Alicorn block is last in actions()");
+
+            // The bank's own two writes: the pool goes back, the health goes through Heal() so the
+            // radiation ceiling (`maxhp - rad`) applies exactly as the oracle's inline clamp does.
+            Assert.That(body, Does.Contain("healHp = step.Pool"), "the drained bank is never written back");
+            Assert.That(body, Does.Contain("unit.Heal(step.Heal)"),
+                "the banked health is never applied to the unit");
+
+            // Every `return;` must sit BEFORE the bank drains, and the Alicorn gate must sit after it.
+            //
+            // This is what closes the early-exit hole rather than merely reordering it: an
+            // `if (IsAlicornForm) return;` placed at the top of the method would leave the three calls
+            // in the right ORDER and still skip two of them — the exact historical bug, reintroduced in
+            // a shape the index comparison above cannot see. `actions()` has no returns at all; the ones
+            // here are the port's stand-ins for "no unit" and "a corpse never ticks".
+            int at = 0;
+            while ((at = body.IndexOf("return;", at, System.StringComparison.Ordinal)) >= 0)
+            {
+                Assert.That(at, Is.LessThan(bank),
+                    "a return after the bank drains skips regeneration and the Alicorn block — " +
+                    "anything below it is a block of actions() that silently stops running");
+                at += "return;".Length;
+            }
+
+            int alicornGate = body.IndexOf("IsAlicornForm", System.StringComparison.Ordinal);
+            Assert.That(alicornGate, Is.GreaterThan(bank),
+                "the Alicorn gate is above the bank drain — it can short-circuit the potion's timed half " +
+                "and the implant's regeneration, which is the defect this test was written for");
+        }
+
+        // ── The auto-selectors and the ghost bar ─────────────────────────────
+
+        /// <summary>
+        /// <c>Invent.as:433</c> — <c>pers.heal(pot.@horgan, norgan)</c>. The singular <c>@horgan</c>
+        /// takes the <b>caller's</b> organ index; only the plural <c>@horgans</c> is hard-coded to 4
+        /// (<c>:437</c>). Passing 4 for both — what the port used to do — turns every
+        /// <c>firstaid</c>/<c>doctor</c>/<c>surgeon</c> into a full-body kit and makes <c>getMed</c>'s
+        /// selection pointless, because the organ it chose is not the organ that gets healed.
+        /// </summary>
+        [Test]
+        public void Inventory_TheOrganStimHealsTheNamedOrgan()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(InventoryPath), "private bool UsePotion(");
+
+            Assert.That(body, Does.Contain("HealOrgan(horgan, organIndex)"),
+                "@horgan no longer honours the caller's organ index");
+            Assert.That(body, Does.Not.Contain("HealOrgan(horgan, 4)"),
+                "@horgan is healed as all-organs again — getMed's choice is discarded");
+            Assert.That(body, Does.Contain("HealOrgan(horgans, 4)"),
+                "@horgans must stay all-organs; it is the one that IS hard-coded in the oracle");
+        }
+
+        /// <summary>
+        /// <c>Pers.as:1846-1860</c> — <c>heal(amount, 0)</c> means "the most damaged organ", with the
+        /// legs-first, then head, then torso ladder and its strict comparisons (so ties fall to the
+        /// torso). Every <c>usePotion</c> call that names no organ passes 0, so without this arm a
+        /// stimpak heals nothing at all — the port's previous answer was to heal all three, which is
+        /// the opposite error.
+        /// </summary>
+        [Test]
+        public void Stats_TheOrganLadderTreatsZeroAsMostWounded()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(CharacterStatsPath), "public void HealOrgan(");
+
+            Assert.That(body, Does.Contain("organType == 0"),
+                "HealOrgan no longer resolves 0 to a specific organ");
+
+            // The ladder's three comparisons, in the oracle's order. `legsHp < headHp && legsHp <
+            // torsHp` first, then `headHp < torsHp`, else the torso — a reordering changes which organ
+            // wins a tie, which is exactly the kind of edit that looks like a cleanup.
+            int legs = body.IndexOf("legsHp < headHp", System.StringComparison.Ordinal);
+            int head = body.IndexOf("headHp < torsHp", System.StringComparison.Ordinal);
+
+            Assert.That(legs, Is.GreaterThanOrEqualTo(0), "the legs comparison is gone");
+            Assert.That(head, Is.GreaterThanOrEqualTo(0), "the head comparison is gone");
+            Assert.That(legs, Is.LessThan(head), "the organ ladder is out of the oracle's order");
+        }
+
+        /// <summary>
+        /// The pending-heal ghost — AS3 <c>vis.hpBar.healhp</c> (<c>GUI.as:940</c>). Three parts have to
+        /// agree or the segment is invisible, and none of them can be observed offline: the ViewModel
+        /// must compute the fraction from <c>healHp</c>, the view must subscribe to it, and the runtime
+        /// HUD builder must actually create and hand over the image.
+        ///
+        /// <para><b>Why a lint.</b> This is the same shape as every other fixture in this class: the
+        /// behaviour needs a canvas, a player and a frame loop. A missing subscription would present as
+        /// "the ghost bar just never appears", which no assertion in this project could catch and which
+        /// reads like a styling choice rather than a bug.</para>
+        /// </summary>
+        [Test]
+        public void Hud_ThePendingHealReachesAGhostSegment()
+        {
+            string viewModel = SourceLint.ReadStripped(HudViewModelPath);
+            Assert.That(viewModel, Does.Contain("characterStats.healHp"),
+                "the ViewModel no longer reads the potion bank, so the ghost would always be empty");
+
+            string view = SourceLint.ReadStripped(HealthBarViewPath);
+
+            // `.Subscribe(` is part of the needle, not just the property name: the guarded `if` above
+            // the subscription mentions `PendingHealPercent` too, so a name-only assertion passes on a
+            // view that never subscribes — which is exactly the mutant this line was written after
+            // surviving.
+            Assert.That(view, Does.Contain("PendingHealPercent.Subscribe("),
+                "HealthBarView no longer subscribes to the ghost's fraction");
+
+            string paint = SourceLint.MethodBody(view, "private void ApplyPendingHeal(");
+            Assert.That(paint, Does.Contain("anchorMax"),
+                "the ghost is no longer driven by anchors — a sprite-less Filled image ignores fillAmount");
+
+            string builder = SourceLint.ReadStripped(HudBootstrapperPath);
+            Assert.That(builder, Does.Contain("SetPendingHealImage("),
+                "the HUD builder no longer hands the ghost image to the view");
+
+            // The ghost must be created BEFORE the fill so the fill draws over it; otherwise the ghost
+            // covers the paid health and the bar reads as "you already have all of it".
+            //
+            // Pinned through the local variable declarations, not through the images' names: the names
+            // are string literals and ReadStripped blanks them, so a `Does.Contain("Pending Heal")`
+            // would fail on correct code (and, worse, pass on a comment).
+            int ghost = builder.IndexOf("var ghost = CreateImage(", System.StringComparison.Ordinal);
+            int fill = builder.IndexOf("var fill = CreateImage(", System.StringComparison.Ordinal);
+
+            Assert.That(ghost, Is.GreaterThanOrEqualTo(0), "the ghost image is gone from the builder");
+            Assert.That(fill, Is.GreaterThanOrEqualTo(0), "the fill image is gone from the builder");
+            Assert.That(ghost, Is.LessThan(fill),
+                "the ghost is created after the fill, so it draws on top of the paid health");
         }
 
         // ── The AI lock ───────────────────────────────────────────────────────

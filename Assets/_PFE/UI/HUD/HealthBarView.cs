@@ -48,6 +48,10 @@ namespace PFE.UI.HUD
         [Tooltip("Image component to tint (optional)")]
         private Image _fillImage;
 
+        [SerializeField]
+        [Tooltip("Optional ghost segment showing the health a potion will add over time")]
+        private Image _pendingHealImage;
+
         private CompositeDisposable _disposables;
 
         /// <summary>
@@ -101,6 +105,12 @@ namespace PFE.UI.HUD
         /// creates the Text as a sibling and cannot reach the serialized field.
         /// </summary>
         public void SetHealthText(Text text) => _healthText = text;
+
+        /// <summary>
+        /// Assign the optional pending-heal ghost. Needed because the runtime HUD builder creates the
+        /// image as a sibling of the fill and cannot reach the serialized field.
+        /// </summary>
+        public void SetPendingHealImage(Image image) => _pendingHealImage = image;
 
         /// <summary>
         /// Bind to HUDViewModel for reactive updates.
@@ -186,12 +196,46 @@ namespace PFE.UI.HUD
                 bound++;
             }
 
+            // The potion bank's ghost segment — AS3 `vis.hpBar.healhp` (GUI.as:940). Guarded like
+            // every other subscription here, because the first bind legitimately runs before the
+            // ViewModel has sources.
+            if (_pendingHealImage != null && _viewModel.PendingHealPercent != null)
+            {
+                _viewModel.PendingHealPercent.Subscribe(ApplyPendingHeal).AddTo(_disposables);
+                bound++;
+            }
+
             // Say so when nothing bound, rather than reporting a successful bind that did nothing.
             // If this line appears and is never followed by a fully-bound one, the bootstrapper never
             // rebound — which is the only way this view can end up permanently blank.
             Debug.Log(bound == 0
                 ? "[HealthBarView] ViewModel has no sources yet — waiting for the bootstrapper to rebind."
                 : $"[HealthBarView] Bound to ViewModel ({bound} subscription(s)).");
+        }
+
+        /// <summary>
+        /// Paint the ghost segment — the fraction of the bar the player will be at once the banked
+        /// potion heal has paid out (<c>GUI.as:940</c>).
+        ///
+        /// <para><b>Anchors, not <c>fillAmount</c>.</b> The HUD's images are colour-only — no sprite —
+        /// and <c>Image.OnPopulateMesh</c> returns early for a null sprite, so <c>Type.Filled</c>
+        /// silently draws the whole quad and ignores <c>fillAmount</c>. The slider's own fill is driven
+        /// by its <c>fillRect</c> anchors for exactly that reason, and the ghost follows the same rule:
+        /// <c>anchorMax.x</c> is the fraction, with the offsets left at zero by the builder's stretch.
+        /// </para>
+        /// </summary>
+        private void ApplyPendingHeal(float fraction)
+        {
+            if (_pendingHealImage == null) return;
+
+            RectTransform rect = _pendingHealImage.rectTransform;
+            float clamped = Mathf.Clamp01(fraction);
+            Vector2 max = rect.anchorMax;
+
+            if (!Mathf.Approximately(max.x, clamped))
+            {
+                rect.anchorMax = new Vector2(clamped, max.y);
+            }
         }
 
         /// <summary>

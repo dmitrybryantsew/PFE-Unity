@@ -70,10 +70,19 @@ namespace PFE.Sim.Status
         /// </summary>
         public int FramesSinceDamage;
 
-        /// <summary>Whether either wound counter is live — the tick's outer gate.</summary>
+        /// <summary>Whether either wound counter is live — one of the two terms of the tick's outer gate.</summary>
         public bool HasWound => Cut > 0f || Poison > 0f;
 
-        /// <summary>Whether anything at all is live, so a caller can skip the tick entirely.</summary>
+        /// <summary>
+        /// Whether every <b>stored</b> counter is at rest, so a caller can skip the tick.
+        ///
+        /// <para><b>Not the whole gate.</b> The oracle's third term is
+        /// <c>inWater &amp;&amp; loc.wdam &gt; 0</c> (<c>Unit.as:3160</c>), and neither half is stored
+        /// here — submersion is a live physics read and <c>wdam</c> belongs to the room. A caller that
+        /// used this flag alone would drown nobody, because a unit standing in lava with no wound would
+        /// read as idle. The full test is this flag <i>or</i>
+        /// <see cref="UnitStatusMath.WaterApplies"/>.</para>
+        /// </summary>
         public bool IsIdle => Cut <= 0f && Poison <= 0f && Stun <= 0;
 
         /// <summary>A unit that has never been hit: every counter at zero.</summary>
@@ -89,12 +98,14 @@ namespace PFE.Sim.Status
     /// is executable in an offline fixture. The unit that owns the state supplies only the damage call
     /// and the emitters.</para>
     ///
-    /// <para><b>What is deliberately absent: the water arm.</b> AS3's outer gate is
-    /// <c>cut &gt; 0 || poison &gt; 0 || inWater &amp;&amp; loc.wdam &gt; 0</c>, and the third term shares
-    /// the same <c>t_hp</c> cadence. The port parses <c>wdam</c> into
-    /// <c>LandDefinition.hazardDamage</c> and <b>nothing reads it</b> — so modelling a water tick here
-    /// would be a producer with no consumer. The gate is therefore the two wound counters, and the
-    /// absence is named here rather than approximated.</para>
+    /// <para><b>The third arm is the room's, and it rides the same cadence.</b> AS3's gate is
+    /// <c>cut &gt; 0 || poison &gt; 0 || inWater &amp;&amp; loc.wdam &gt; 0</c>, and the water arm
+    /// (<c>:3184-3187</c>) shares <c>t_hp</c> with the two wounds — so a bleeding unit standing in
+    /// lava takes <b>both</b> hits on the same frame, never on alternating ones. That arm has no
+    /// square root and no decay: the room's <c>wdam</c> is a fixed per-second value and
+    /// <c>wtipdam</c> is its damage type. It is modelled here rather than in the caller because it is
+    /// the same countdown, and splitting the countdown is exactly the defect the shared field exists
+    /// to prevent.</para>
     /// </summary>
     public static class UnitStatusMath
     {
@@ -168,6 +179,50 @@ namespace PFE.Sim.Status
         /// </summary>
         public static bool CanReceiveElectricalStun(bool isMechanical, bool isAlive)
             => isMechanical && isAlive;
+
+        /// <summary>
+        /// The third term of the gate at <c>Unit.as:3160</c> — <c>inWater &amp;&amp; loc.wdam &gt; 0</c>
+        /// — and the arm's own re-test at <c>:3184</c>.
+        ///
+        /// <para><b>One predicate, because the oracle uses it twice</b> (the outer gate and the arm's
+        /// own <c>if</c>). The two halves are deliberately not folded into one field: a port that kept
+        /// only the room's value would drown a unit standing on dry floor in a room that has a flooded
+        /// pit somewhere else, and a port that kept only the submersion flag would drown it in plain
+        /// water.</para>
+        /// </summary>
+        public static bool WaterApplies(bool inWater, float waterDamage)
+            => inWater && waterDamage > 0f;
+
+        /// <summary>
+        /// <c>loc.wtipdam</c> → the port's <see cref="DamageType"/>. The two numberings are the same
+        /// sequence (<c>Unit.as:28-70</c>: <c>D_BUL = 0</c> … <c>D_PINK = 19</c>, <c>D_INSIDE = 100</c>,
+        /// <c>D_FRIEND = 101</c>), so this is a cast and not a table.
+        ///
+        /// <para><b>Named rather than inline</b> because the room's default is <c>7</c> —
+        /// <c>D_VENOM</c> — which reads like an accident unless the mapping is visible somewhere.
+        /// Measured in the oracle's data, every damaging room authors <c>wtipdam="19"</c>
+        /// (<c>D_PINK</c>): <c>jump</c>, <c>podval</c>, <c>sphera</c> and <c>zaput</c> all do, and the
+        /// two lands that inherit a hazard (<c>canter</c>, <c>minst</c>) do too.</para>
+        /// </summary>
+        public static DamageType WaterDamageType(int wTipDam) => (DamageType)wTipDam;
+
+        /// <summary>
+        /// <c>if(this.t_hp &gt; 0) --this.t_hp;</c> (<c>Unit.as:3206-3209</c>) — one frame off the
+        /// shared countdown.
+        ///
+        /// <para><b>This runs on EVERY frame, outside the gate.</b> The oracle's block is
+        /// <c>if(cut || poison || water) { if(t_hp &lt;= 0) {...} }</c> followed by the decrement at the
+        /// same level as that <c>if</c>, not inside it — so a unit that stops bleeding still lets the
+        /// countdown reach zero, and the <i>next</i> wound ticks on the frame it lands. A port that
+        /// only decremented while the gate was open would freeze a partial remainder and make a wound
+        /// applied a second later wait it out; the water arm makes that far more visible, because a
+        /// room's hazard starts and stops the gate several times a second.</para>
+        ///
+        /// <para>Clamped at zero, which is what makes <c>t_hp &lt;= 0</c> the "ready" test rather than
+        /// a signed countdown.</para>
+        /// </summary>
+        public static int CoolDown(int framesSinceDamage)
+            => framesSinceDamage > 0 ? framesSinceDamage - 1 : 0;
 
         // ── Application ───────────────────────────────────────────────────────
 
@@ -257,6 +312,27 @@ namespace PFE.Sim.Status
         {
             /// <summary>The counters as they stood after the previous frame.</summary>
             public UnitStatusData State;
+
+            /// <summary>
+            /// AS3 <c>this.inWater</c> — the <b>per-unit</b> half of the third term of the gate
+            /// (<c>Unit.as:3160</c>). Deliberately <i>not</i> a field on
+            /// <see cref="UnitStatusData"/>: it is a live read of the body's submersion, re-answered
+            /// every frame by the physics, and a copy in the counters would be a second answer that
+            /// could disagree with it.
+            /// </summary>
+            public bool InWater;
+
+            /// <summary>
+            /// AS3 <c>loc.wdam</c> — the <b>room</b> half of the same term, and live for the same
+            /// reason: walking out of the water must stop the damage on the next frame, not on the
+            /// next tick.
+            ///
+            /// <para><b>Per tick, not per frame.</b> The oracle applies the whole value once per
+            /// <see cref="TickIntervalFrames"/>-frame cadence, so <c>wdam="30"</c> is 30 damage a
+            /// second at 30 fps — not 30 damage a frame, which is what a port that read the option's
+            /// name as "per frame" would deal.</para>
+            /// </summary>
+            public float WaterDamage;
         }
 
         /// <summary>What one frame did — the damage the caller must apply, and the flags it must draw.</summary>
@@ -274,6 +350,18 @@ namespace PFE.Sim.Status
 
             /// <summary><c>sqrt(poison)</c> as <c>D_POISON</c> (<c>:3175</c>), or 0.</summary>
             public float PoisonDamage;
+
+            /// <summary>
+            /// <c>loc.wdam</c> as the room's own <c>loc.wtipdam</c> (<c>:3186</c>), or 0 when the
+            /// cadence did not fire or the unit is not in damaging water.
+            ///
+            /// <para><b>No square root and no decay</b>, unlike the two wounds: the hazard is a fixed
+            /// per-tick value and the oracle passes it to <c>damage()</c> verbatim. It also does not
+            /// touch <see cref="UnitStatusData.Cut"/> or <see cref="UnitStatusData.Poison"/> — water
+            /// neither heals a wound nor deepens one, so this arm is the only one of the three that
+            /// leaves the counters exactly as it found them.</para>
+            /// </summary>
+            public float WaterDamage;
 
             /// <summary>
             /// Whether the poison emitter fires this frame (<c>:3179</c>). It is tied to the damage, not
@@ -294,11 +382,16 @@ namespace PFE.Sim.Status
         ///
         /// <para><b>The order is the oracle's and all three parts of it are observable.</b></para>
         /// <list type="number">
-        /// <item>The gate is entered while <i>either</i> counter is live, but the counters only move
-        /// when <c>t_hp &lt;= 0</c> — so the frame after a wound lands is silent, and the first tick is
-        /// the frame the counter is set (because <c>t_hp</c> starts at 0).</item>
+        /// <item>The gate is entered while <i>either</i> wound counter is live <b>or</b> the unit is in
+        /// damaging water, but the arms only fire when <c>t_hp &lt;= 0</c> — so the frame after a
+        /// wound lands is silent, and the first tick is the frame the counter is set (because
+        /// <c>t_hp</c> starts at 0).</item>
         /// <item>The bleed arm decays <c>cut</c> <i>after</i> damaging with the pre-decay value, so the
         /// last tick of a 1.0 wound deals <c>sqrt(0.2)</c> and not <c>sqrt(0)</c>.</item>
+        /// <item>The three arms fire in the oracle's order — cut, poison, water — and the water arm
+        /// re-tests its own predicate rather than trusting the gate, exactly as <c>:3184</c> does.
+        /// That re-test is not redundant: it is what keeps a unit that steps out of the water on a
+        /// tick frame from taking one last hit.</item>
         /// <item><c>t_hp</c> is decremented <b>after</b> the block that may have just reset it, which is
         /// why a 30-frame cadence is 30 frames and not 31.</item>
         /// </list>
@@ -308,7 +401,9 @@ namespace PFE.Sim.Status
             UnitStatusData state = input.State;
             var result = default(TickResult);
 
-            if (state.HasWound && state.FramesSinceDamage <= 0)
+            bool water = WaterApplies(input.InWater, input.WaterDamage);
+
+            if ((state.HasWound || water) && state.FramesSinceDamage <= 0)
             {
                 state.FramesSinceDamage = TickIntervalFrames;
 
@@ -332,6 +427,15 @@ namespace PFE.Sim.Status
                         state.Poison = 0f;
                     }
                 }
+
+                // :3184-3187 — `if(this.inWater && loc.wdam > 0) this.damage(loc.wdam, loc.wtipdam,
+                // null, true);`. The oracle re-tests rather than reusing the gate, so the predicate is
+                // re-evaluated here too: `water` was computed from the same two inputs, and a rewrite
+                // that hoisted it into the gate as `true` would apply water to a unit that is dry.
+                if (WaterApplies(input.InWater, input.WaterDamage))
+                {
+                    result.WaterDamage = input.WaterDamage;
+                }
             }
 
             if (state.Stun > 0)
@@ -345,7 +449,7 @@ namespace PFE.Sim.Status
 
             if (state.FramesSinceDamage > 0)
             {
-                state.FramesSinceDamage--;
+                state.FramesSinceDamage = CoolDown(state.FramesSinceDamage);
             }
 
             result.State = state;

@@ -524,6 +524,40 @@ namespace PFE.Systems.Inventory
                 return;
             }
 
+            // ── An explosive also brings its weapon row ───────────────────────────────────────────
+            //
+            // AS3 `Invent.take`, the `L_EXPL` branch (Invent.as:1140-1150):
+            //   else if(l.tip == Item.L_EXPL) {
+            //      this.plus(l,tr);
+            //      if(!this.weapons[l.id]) this.addWeapon(l.id);
+            //   }
+            //
+            // The item row is the STACK (what the throw spends) and the weapon row is the THING YOU
+            // HOLD; in the Oracle they are two tables joined by the same id, and taking a grenade
+            // grants both. The port only did the `plus` half, so a grenade picked up off the floor
+            // landed in the bag as a stack and never appeared on the Weapons page — the grenade slot
+            // could not arm from it, and `WThrow.getAmmo()` then found a stock with no weapon to
+            // spend it from.
+            //
+            // Guarded on the bag not already holding it, exactly as the Oracle's `if(!weapons[id])`:
+            // a second grenade must not re-create (and therefore re-condition) the weapon.
+            if (Definition != null
+                && string.Equals(Definition.legacyTip, InventoryCategoryRules.ExplosiveTip, StringComparison.Ordinal)
+                && inventory.Inventory != null
+                && inventory.Inventory.GetWeapon(ItemId) == null)
+            {
+                InventoryCommandResult armed = inventory.Submit(InventoryCommand.AddWeapon(ItemId));
+                if (!armed.Applied)
+                {
+                    // Not fatal: the stack landed, so the throw still has ammunition — it just has no
+                    // weapon row to spend it from. Said out loud because that is the silent state the
+                    // F2 "Give" button used to leave behind.
+                    Debug.LogWarning(
+                        $"[WorldItemPickup] Took explosive '{ItemId}' but could not grant its weapon " +
+                        $"row: {armed.Reason}. The stack is in the bag; nothing can throw it.");
+                }
+            }
+
             // Item rows carry a take sound; weapon rows do not. AS3's `Loot` has no take sound either —
             // only `sndFall` (Loot.as:45), which this path cannot use because the pickup is spawned
             // already at rest — so a weapon is collected silently rather than given an invented clip.

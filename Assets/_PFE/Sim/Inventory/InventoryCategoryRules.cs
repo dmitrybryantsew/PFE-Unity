@@ -68,6 +68,18 @@ namespace PFE.Systems.Inventory
         public static readonly string[] AmmoOrExplosiveTips = { "a", "e" };
 
         /// <summary>
+        /// AS3 <c>Item.L_EXPL</c> — the raw <c>@tip</c> of an explosive row (<c>grenade</c>,
+        /// <c>hgren</c>, <c>molotov</c>, <c>mine</c>, <c>bomb</c>, …; 22 rows).
+        ///
+        /// <para><b>Named here because three separate rules branch on it and each one had its own
+        /// string literal:</b> the page assignment (<c>PipPageInv.as:244</c> puts it on Ammo), the row's
+        /// name (<c>Item.as:206</c> names it from the <i>weapon</i> table), and the take path
+        /// (<c>Invent.as:1140-1150</c> also grants the matching weapon row). A token that decides three
+        /// behaviours should be spelled once.</para>
+        /// </summary>
+        public const string ExplosiveTip = "e";
+
+        /// <summary>
         /// The raw AS3 <c>tip</c> values the usable rule <b>excludes</b> even when <c>@us &gt; 0</c> —
         /// <c>Item.as:275</c>. <c>eda</c> is food-adjacent and does not appear in the current
         /// <c>AllData.as</c>; it is kept because the oracle names it and a future data drop may add it.

@@ -241,6 +241,22 @@ namespace PFE.Entities.Player
         }
 
         /// <summary>
+        /// <c>this.rad = cut = poison = 0</c> from <c>alicornOn()</c> (<c>UnitPlayer.as:3982</c>) —
+        /// the armour's medical systems flush the exposure counters.
+        ///
+        /// <para><b>Not <see cref="Clear"/>.</b> That method is the new-game/spawn reset and also
+        /// arms <c>noRad</c> plus a 90-frame <c>t_nogas</c> grace; the oracle's alicorn line is a
+        /// plain assignment and leaves both alone. Using <see cref="Clear"/> here would hand the
+        /// player a radiation immunity window the armour never grants.</para>
+        /// </summary>
+        public void ZeroForAlicorn()
+        {
+            Rad = 0f;
+            Drad = 0f;
+            Drad2 = 0f;
+        }
+
+        /// <summary>
         /// <c>UnitPlayer</c>'s new-game reset (<c>:3981</c>, <c>this.rad = cut = poison = 0</c>) and the
         /// fresh-spawn grace.
         /// </summary>
@@ -261,8 +277,26 @@ namespace PFE.Entities.Player
         /// </summary>
         public void Restore(float rad)
         {
+            Restore(rad, 0f);
+        }
+
+        /// <summary>
+        /// Restore <c>rad</c> and the still-bleeding hit remainder <c>drad2</c>.
+        ///
+        /// <para><b><c>drad2</c> is saved by the port although the oracle does not save it</b> — see
+        /// <c>PlayerRuntimeSaveData.drad2</c>. It decays to nothing within a handful of frames, so this
+        /// is a rounding error of exposure rather than a balance change; the reason to carry it is that
+        /// a reload mid-hit should not silently refund that hit.</para>
+        ///
+        /// <para><b><c>drad</c> is deliberately <i>not</i> restored.</b> It is the per-frame ambient
+        /// accumulator, rebuilt from the room the player reloads into; carrying a stale value over would
+        /// bill the first frame twice.</para>
+        /// </summary>
+        public void Restore(float rad, float drad2)
+        {
             Clear();
             Rad = Mathf.Max(0f, rad);
+            Drad2 = Mathf.Max(0f, drad2);
         }
     }
 }

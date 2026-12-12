@@ -41,6 +41,17 @@ namespace PFE.Systems.RPG
         public readonly float ShtrManaRes;
         public readonly float ManaHpRes;
 
+        // ── Carry weight (AS3 Pers.invMassParam, Pers.as:2077-2150) ──────────────────────────────
+        // The locomotion layer reads these every fixed step: `MaxSpeed` clamps the walk and run
+        // speeds, `AccelMult` scales acceleration, `JumpMult` scales both jump impulses and
+        // `NoStairs` takes the ladder away. `SpeedShtr` rides along because the Pip-Boy prints it
+        // and the travel ladder refuses a land on it — it is the raw count, not the tier.
+        public readonly float MaxSpeed;
+        public readonly float AccelMult;
+        public readonly float JumpMult;
+        public readonly int SpeedShtr;
+        public readonly bool NoStairs;
+
         internal LocomotionStatBlock(CharacterStats s)
         {
             AllSpeedMult  = s.allSpeedMult;
@@ -70,6 +81,11 @@ namespace PFE.Systems.RPG
             RecManaMin    = s.recManaMin;
             ShtrManaRes   = s.shtrManaRes;
             ManaHpRes     = s.manaHPRes;
+            MaxSpeed      = s.maxSpeed;
+            AccelMult     = s.accelMult;
+            JumpMult      = s.jumpMult;
+            SpeedShtr     = s.speedShtr;
+            NoStairs      = s.noStairs;
         }
     }
 

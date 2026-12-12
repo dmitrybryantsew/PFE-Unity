@@ -10,6 +10,22 @@ namespace PFE.Systems.Physics
     {
         void SetDesiredHorizontalSpeed(float speed);
         void SetDesiredVerticalSpeed(float speed);
+
+        /// <summary>
+        /// Scales the horizontal acceleration ramp — AS3 <c>_loc4_ = accel * pers.accelMult</c>
+        /// (<c>UnitPlayer.as:2456</c>).
+        ///
+        /// <para><b>The ceiling and the ramp are two different penalties.</b> The carry-weight tiers
+        /// clamp the top speed through <see cref="SetDesiredHorizontalSpeed"/> and ALSO slow the
+        /// approach to it (<c>Pers.as:2125-2137</c>: 0.7 / 0.5 / 0.1). Applying only the ceiling makes
+        /// an overloaded player feel exactly like an unburdened one who happens to walk slowly, which
+        /// is not what the oracle's 0.1 ramp feels like.</para>
+        ///
+        /// <para>1 is the motor's own configured rate. The value is a multiplier, never an absolute
+        /// rate, so a unit's family <c>accel</c> survives it.</para>
+        /// </summary>
+        void SetAccelerationMultiplier(float multiplier);
+
         void SetLadderInput(float verticalInput, bool wantsToClimb);
         void SetDropThroughPlatforms(bool shouldDrop);
         void SetCrouching(bool isCrouching);

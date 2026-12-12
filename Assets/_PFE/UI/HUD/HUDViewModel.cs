@@ -54,6 +54,7 @@ namespace PFE.UI.HUD
         private ReadOnlyReactiveProperty<float> _reloadProgress;
         private ReadOnlyReactiveProperty<bool> _isReloading;
         private ReadOnlyReactiveProperty<float> _healthPercent;
+        private ReadOnlyReactiveProperty<float> _pendingHealPercent;
         private ReadOnlyReactiveProperty<float> _currentHealth;
         private ReadOnlyReactiveProperty<float> _maxHealth;
         private ReadOnlyReactiveProperty<string> _healthText;
@@ -101,6 +102,20 @@ namespace PFE.UI.HUD
         /// Health percentage 0-1 (for binding).
         /// </summary>
         public ReadOnlyReactiveProperty<float> HealthPercent => _healthPercent;
+
+        /// <summary>
+        /// How full the health bar will be once the banked potion heal has paid out — AS3
+        /// <c>GUI.setHp</c>'s <c>vis.hpBar.healhp.scaleX = Math.min(1,(gg.hp + gg.healhp) / gg.maxhp)</c>
+        /// (<c>GUI.as:940</c>), 0-1.
+        ///
+        /// <para><b>This is the only feedback the timed half of a potion has.</b> The instant
+        /// <c>@hhp</c> moves the bar; the banked <c>@hhplong</c> trickles in at 2.4 hp/s for up to a
+        /// minute, so without a ghost segment a potion looks like it healed a third of what it says.
+        /// The oracle draws it as a second clip on the same bar and clears it when the player dies
+        /// (<c>:958</c>) — which is why the value is gated on <c>hp &gt; 0</c> here rather than clamped
+        /// to the bar's own fraction.</para>
+        /// </summary>
+        public ReadOnlyReactiveProperty<float> PendingHealPercent => _pendingHealPercent;
 
         /// <summary>
         /// Current health value (for binding).
@@ -348,6 +363,7 @@ namespace PFE.UI.HUD
             _reloadProgress = null;
             _isReloading = null;
             _healthPercent = null;
+            _pendingHealPercent = null;
             _currentHealth = null;
             _maxHealth = null;
             _healthText = null;
@@ -364,6 +380,23 @@ namespace PFE.UI.HUD
             _experiencePercent = null;
 
             SetupBindings();
+        }
+
+        /// <summary>
+        /// <c>Math.min(1, (hp + healhp) / maxhp)</c>, or 0 when there is no health to extend —
+        /// <c>GUI.as:939-940</c>. The <c>hp &gt; 0</c> gate is the oracle's: a dead player's bar is
+        /// emptied wholesale (<c>:958</c> sets both clips to 0) rather than drawn at the bank's worth.
+        /// </summary>
+        private float PendingHealFraction()
+        {
+            if (playerStats == null || characterStats == null) return 0f;
+
+            float hp = playerStats.CurrentHp.Value;
+            float max = playerStats.MaxHp.Value;
+
+            if (hp <= 0f || max <= 0f) return 0f;
+
+            return Mathf.Min(1f, (hp + characterStats.healHp) / max);
         }
 
         /// <summary>
@@ -505,6 +538,17 @@ namespace PFE.UI.HUD
                 _disposables.Add(_currentManaOrgan);
                 _disposables.Add(_maxManaOrgan);
                 _disposables.Add(_manaOrganPercent);
+
+                // The potion bank's ghost segment — GUI.as:940. Polled for the same reason the mana
+                // organ above is: CharacterStats.healHp is a plain field, a bank written by the heal
+                // tick rather than published as a stream. DistinctUntilChanged keeps an idle bar from
+                // repainting 30 times a second.
+                _pendingHealPercent = Observable.EveryUpdate()
+                    .Select(_ => PendingHealFraction())
+                    .DistinctUntilChanged()
+                    .ToReadOnlyReactiveProperty();
+
+                _disposables.Add(_pendingHealPercent);
             }
 
             // Armour bindings.

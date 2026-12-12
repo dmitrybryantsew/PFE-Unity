@@ -620,6 +620,17 @@ namespace PFE.Core.Scripting
                     result = RunInventoryShortcut(parts);
                     return true;
 
+                // AS3 `hardinv` (Consol.as:205-208) — `World.w.hardInv = !World.w.hardInv`. It is a
+                // bare toggle there and stays one here, because unlike the mass readouts this is a
+                // mode the player turns ON once and then plays under; a status-only verb would make
+                // the carry-weight system reachable only by editing a serialized field.
+                //
+                // The recalc matters: the six fields Pers.invMassParam writes are what the locomotion
+                // layer obeys, so without it the penalty would not appear until the next pickup.
+                case "hardinv":
+                    result = ToggleHardInventory();
+                    return true;
+
                 // The console's OWN chrome — the quick-action button grid. Deliberately not a `col`
                 // channel: the grid is not a world visualisation, and `col on all` must not be able to
                 // show or hide the console's buttons. See DevConsoleUiCommands.
@@ -627,7 +638,6 @@ namespace PFE.Core.Scripting
                     if (_uiCommands == null) return false;
                     result = RunUiShortcut(parts);
                     return true;
-
                 // The enemy-AI perception overlay. `col on ai` reaches the same channel — this verb
                 // exists for the parts sub-filter and the selection, which have no place in `col`.
                 case "ai":
@@ -915,6 +925,48 @@ namespace PFE.Core.Scripting
                 default:
                     return $"Unknown spell subject '{parts[1]}'.\n" + _spellCommands.Help();
             }
+        }
+
+        /// <summary>
+        /// AS3 <c>hardinv</c> (<c>Consol.as:205-208</c>) — flip <c>World.w.hardInv</c>, the master
+        /// switch the whole carry-weight system hangs off
+        /// (<c>Pers.as:2087-2090</c> returns the defaults while it is off).
+        ///
+        /// <para><b>It has to recalc.</b> Flipping the flag changes what
+        /// <c>Pers.invMassParam()</c> computes, and nothing else would call it until the next pickup —
+        /// so the penalty would appear one item late, which reads as "the toggle did not work". The
+        /// recalc is <c>RecalculateStats</c> rather than <c>InvMassParam</c> alone because the bag's
+        /// ceilings come from the same character and a mid-session perk must not be left out.</para>
+        ///
+        /// <para><b>Status, not silence.</b> A bare toggle prints the new state and the count it
+        /// produced, so a player who flips it and feels nothing can tell "off" from "on but under the
+        /// limit" without opening the Pip-Boy.</para>
+        /// </summary>
+        private string ToggleHardInventory()
+        {
+            PFE.Entities.Player.PlayerController player =
+                UnityEngine.Object.FindFirstObjectByType<PFE.Entities.Player.PlayerController>();
+            PFE.Systems.Inventory.PlayerInventory inventory =
+                player != null ? player.GetComponent<PFE.Systems.Inventory.PlayerInventory>() : null;
+            PFE.Systems.Inventory.GameInventory bag = inventory != null ? inventory.Inventory : null;
+
+            if (bag == null)
+            {
+                return "[hardinv] No player inventory, so there is nothing to switch. " +
+                       "The component is created in PlayerController.Awake.";
+            }
+
+            bag.HardInventory = !bag.HardInventory;
+
+            PFE.Systems.RPG.CharacterStats stats = player.CharacterStats;
+            if (stats != null)
+            {
+                stats.RecalculateStats();
+            }
+
+            return "[hardinv] " + (bag.HardInventory ? "ON" : "OFF") +
+                   (stats != null ? " — speedShtr " + stats.speedShtr : string.Empty) +
+                   ", carried " + bag.GetTotalMass().ToString("0.#");
         }
 
         /// <summary>

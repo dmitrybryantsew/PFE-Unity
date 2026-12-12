@@ -1,6 +1,7 @@
 using NUnit.Framework;
 using PFE.Data.Definitions;
 using PFE.Systems.Inventory;
+using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.EditMode.Systems.Inventory
 {
@@ -243,6 +244,97 @@ namespace PFE.Tests.EditMode.Systems.Inventory
             // matching every page.
             Assert.IsFalse(InventoryPageRules.Contains(InventoryPage.Aid, ItemType.Component));
             Assert.IsTrue(InventoryPageRules.Contains(InventoryPage.Misc, ItemType.Component));
+        }
+
+        // ── The raw @tip overload: explosives belong on Ammo ────────────────────
+        //
+        // PipPageInv.as:244-253 — `tip == "a" || tip == "e"` is page 5. The port's ItemType collapses
+        // `e` (22 explosive rows) into Equipment with `equip`, so the type-only overload sent every
+        // grenade, mine and bomb to Misc. That is the reported "grenades are not in the right place".
+
+        [Test]
+        public void AnExplosiveRowGoesToTheAmmoPageNotMisc()
+        {
+            Assert.AreEqual(InventoryPage.Ammo,
+                InventoryPageRules.PageOf(ItemType.Equipment, InventoryCategoryRules.ExplosiveTip));
+        }
+
+        [Test]
+        public void AnAmmoRowStaysOnTheAmmoPage()
+        {
+            // `a` is the one tip the collapsed type already preserves; the overload must not move it.
+            Assert.AreEqual(InventoryPage.Ammo, InventoryPageRules.PageOf(ItemType.Ammo, "a"));
+        }
+
+        [Test]
+        public void TheSameCollapsedTypeWithoutTheExplosiveTipStaysOnMisc()
+        {
+            // The pair that proves the tip — not the type — decides. `equip` and `e` share
+            // ItemType.Equipment; only `e` moves. A rule keyed on the type would move both, and one
+            // keyed on nothing would move neither.
+            Assert.AreEqual(InventoryPage.Misc, InventoryPageRules.PageOf(ItemType.Equipment, "equip"));
+            Assert.AreEqual(InventoryPage.Misc, InventoryPageRules.PageOf(ItemType.Equipment, null));
+            Assert.AreEqual(InventoryPage.Misc, InventoryPageRules.PageOf(ItemType.Equipment, string.Empty));
+        }
+
+        [Test]
+        public void Contains_HonoursTheExplosiveTipToo()
+        {
+            Assert.IsTrue(InventoryPageRules.Contains(InventoryPage.Ammo, ItemType.Equipment,
+                InventoryCategoryRules.ExplosiveTip));
+            Assert.IsFalse(InventoryPageRules.Contains(InventoryPage.Misc, ItemType.Equipment,
+                InventoryCategoryRules.ExplosiveTip));
+        }
+
+        [Test]
+        public void ShippedDataHas22ExplosiveRowsAndEveryOneOfThemIsEquipment()
+        {
+            // The count the page rule's own doc quotes, pinned against AllData.as so it cannot drift
+            // silently: if a data drop adds a 23rd explosive row, this fails and the doc gets updated
+            // with it. Also asserts the collapse that makes the overload necessary — every one of the
+            // 22 is ItemType.Equipment, i.e. indistinguishable from `equip` by type alone.
+            string allData = System.IO.File.ReadAllText(System.IO.Path.Combine(
+                SourceLint.ProjectRoot(), "AllData.as"));
+
+            var explosiveIds = new System.Collections.Generic.List<string>();
+            foreach (System.Text.RegularExpressions.Match match in
+                     System.Text.RegularExpressions.Regex.Matches(
+                         allData, @"<item\s[^>]*\btip\s*=\s*['""]e['""][^>]*>"))
+            {
+                System.Text.RegularExpressions.Match id =
+                    System.Text.RegularExpressions.Regex.Match(
+                        match.Value, @"\bid\s*=\s*['""]([^'""]*)['""]");
+                if (id.Success) explosiveIds.Add(id.Groups[1].Value);
+            }
+
+            Assert.AreEqual(22, explosiveIds.Count,
+                "AllData.as no longer carries 22 `tip='e'` rows — re-measure before trusting the page rule.");
+
+            foreach (string id in explosiveIds)
+            {
+                Assert.AreEqual(ItemType.Equipment, FixItemType("e"),
+                    $"'{id}' must collapse to Equipment, which is why the raw tip is needed at all.");
+                Assert.AreEqual(InventoryPage.Ammo,
+                    InventoryPageRules.PageOf(FixItemType("e"), "e"),
+                    $"'{id}' would be listed on Misc, not Ammo.");
+            }
+        }
+
+        /// <summary>
+        /// <c>FixDataImport.GetItemTypeFromSource</c>'s mapping for the two tips this fixture cares
+        /// about — transcribed rather than called, because that method is a private member of an
+        /// editor-only importer. The collapse is the whole point of the test above, so it is stated
+        /// here as a fact about the import and not re-derived from the enum.
+        /// </summary>
+        private static ItemType FixItemType(string tip)
+        {
+            switch (tip)
+            {
+                case "a": return ItemType.Ammo;
+                case "e":
+                case "equip": return ItemType.Equipment;
+                default: return ItemType.Misc;
+            }
         }
 
         [Test]

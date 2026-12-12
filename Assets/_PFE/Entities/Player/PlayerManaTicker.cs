@@ -1,5 +1,6 @@
 using UnityEngine;
 using PFE.Core;
+using PFE.Systems.Physics;
 using PFE.Systems.RPG;
 
 namespace PFE.Entities.Player
@@ -171,11 +172,24 @@ namespace PFE.Entities.Player
                 state.LevitatingUp = _locomotion.IsLevitatingUpward;
             }
 
-            // AS3's third branch (UnitPlayer.as:1333) needs World.w.alicorn && isFly && keyRun &&
-            // a turn key held. The port has no playable alicorn, which is also why alicornRunMana
-            // had no destination before now. Left explicitly false so the branch is visibly
-            // unimplemented rather than accidentally reachable.
-            state.AlicornRunning = false;
+            // AS3's third branch (UnitPlayer.as:1333):
+            //   else if(World.w.alicorn && isFly && this.ctr.keyRun &&
+            //           (this.ctr.keyLeft || this.ctr.keyRight || this.ctr.keyBeUp))
+            // Note what is NOT in it: no mana floor. The `mana > 20` gate belongs to the SPEED boost
+            // (:2503), not to the drain — so an alicorn at 5 mana still pays the full `alicornRunMana`
+            // and simply flies at the slow ceiling. Charging the floor here as well would let the
+            // player stop draining at 20 and then free-fly, which is the opposite of the oracle.
+            //
+            // The branch is `else if` after the telekinesis/levitation arm, so a levitating or
+            // holding alicorn is charged the levitation price instead of this one. That ordering is
+            // reproduced by `CharacterStats.TickMana`, which is why this only has to answer the
+            // predicate and not also "am I levitating".
+            state.AlicornRunning =
+                _stats.IsAlicornForm
+                && _locomotion != null
+                && _locomotion.IsFlying
+                && _locomotion.IsRunHeld
+                && FlightMath.HasFlightDirection(_locomotion.MoveInput.x, _locomotion.MoveInput.y);
 
             _stats.TickMana(state);
         }

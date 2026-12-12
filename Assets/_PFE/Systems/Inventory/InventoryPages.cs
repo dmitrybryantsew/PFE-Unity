@@ -115,8 +115,45 @@ namespace PFE.Systems.Inventory
             }
         }
 
+        /// <summary>
+        /// The page an item belongs on, given the row's <b>raw</b> AS3 <c>@tip</c> as well as its
+        /// collapsed type — the overload the inventory list uses.
+        ///
+        /// <para><b>Why the type alone cannot answer, measured.</b> AS3's page rule is
+        /// <c>PipPageInv.as:244-253</c>: <c>tip == "a" || tip == "e"</c> goes to page 5 (Ammo),
+        /// <c>@us &gt; 0</c> to page 3, everything else to page 4. The port's <see cref="ItemType"/>
+        /// collapses AS3's <c>e</c> — the <b>22</b> explosive rows (<c>grenade</c>, <c>hgren</c>,
+        /// <c>molotov</c>, <c>mine</c>, <c>bomb</c>, <c>dinamit</c>, …) — into
+        /// <see cref="ItemType.Equipment"/> together with <c>equip</c>, so
+        /// <see cref="PageOf(ItemType)"/> answers Misc for both. That listed every grenade, mine and
+        /// bomb under <b>Misc</b> while the Oracle lists them under <b>Ammo</b>, beside the rounds.</para>
+        ///
+        /// <para><b>The raw tip is imported</b> (<see cref="ItemDefinition.legacyTip"/>, written by
+        /// <c>SimpleDataImporter</c>), so this is answerable without an importer change — the note that
+        /// said otherwise was written before that field existed.</para>
+        ///
+        /// <para><b>Only <c>a</c>/<c>e</c> are honoured.</b> The <c>@us &gt; 0</c> half of the Oracle's
+        /// rule cannot be evaluated — the use count is not imported — so a row that is neither
+        /// ammunition nor explosive keeps the type-based answer it had before. Guessing it would move
+        /// 87 rows between Aid and Misc on a value nobody has measured.</para>
+        /// </summary>
+        /// <param name="type">The port's collapsed item type.</param>
+        /// <param name="legacyTip">The row's raw AS3 <c>@tip</c>; null/empty falls back to the type.</param>
+        public static InventoryPage PageOf(ItemType type, string legacyTip)
+        {
+            if (InventoryCategoryRules.IsAmmoOrExplosiveTip(legacyTip)) return InventoryPage.Ammo;
+            return PageOf(type);
+        }
+
         /// <summary>Whether an item of this type is listed on this page.</summary>
         public static bool Contains(InventoryPage page, ItemType type)
             => IsItemBacked(page) && PageOf(type) == page;
+
+        /// <summary>
+        /// Whether a row is listed on this page, with its raw <c>@tip</c> available — see
+        /// <see cref="PageOf(ItemType, string)"/> for why the type alone puts an explosive on Misc.
+        /// </summary>
+        public static bool Contains(InventoryPage page, ItemType type, string legacyTip)
+            => IsItemBacked(page) && PageOf(type, legacyTip) == page;
     }
 }

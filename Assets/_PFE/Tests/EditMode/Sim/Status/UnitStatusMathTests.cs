@@ -275,5 +275,219 @@ namespace PFE.Tests.EditMode.Sim.Status
                 "a stunned unit with no wounds is not idle — it still has sparks to emit");
             Assert.That(Wounds(0f, 0.1f).HasWound, Is.True);
         }
+
+        // ── The water arm — Unit.as:3160-3187 ────────────────────────────────
+        //
+        // The gate's third term, `inWater && loc.wdam > 0`. It shares `t_hp` with the two wounds and
+        // it is the only arm of the three that is not a stored counter: both halves are live reads
+        // (this body's submersion, this room's hazard), which is why they travel in `TickInput`.
+
+        private static UnitStatusMath.TickInput Wet(float waterDamage, float cut = 0f, float poison = 0f)
+            => new UnitStatusMath.TickInput
+            {
+                State = Wounds(cut, poison),
+                InWater = true,
+                WaterDamage = waterDamage,
+            };
+
+        [Test]
+        public void Water_AloneDamagesOnTheFrameItStarts()
+        {
+            // `t_hp` starts at 0, so the very first submerged frame takes the whole `wdam`. A port that
+            // treated the hazard as "damage per frame" would deal 30 a frame; a port that gave water
+            // its own one-second delay would make lava survivable for a second longer than the oracle.
+            UnitStatusMath.TickResult r = UnitStatusMath.Tick(Wet(30f));
+
+            Assert.That(r.WaterDamage, Is.EqualTo(30f), "the whole wdam, undivided");
+            Assert.That(r.State.FramesSinceDamage, Is.EqualTo(29),
+                "t_hp is set to 30 and decremented in the same frame");
+            Assert.That(r.BleedDamage, Is.EqualTo(0f));
+            Assert.That(r.PoisonDamage, Is.EqualTo(0f));
+            Assert.That(r.State.Cut, Is.EqualTo(0f), "water neither wounds nor heals");
+            Assert.That(r.State.Poison, Is.EqualTo(0f));
+        }
+
+        [Test]
+        public void Water_FiresOnTheSameThirtiethFrameCadenceAsTheWounds()
+        {
+            // 30 damage a second, not 30 damage a tick: over 61 frames there are exactly three hits,
+            // on frames 1, 31 and 61.
+            UnitStatusData state = UnitStatusData.Default;
+            int hits = 0;
+
+            for (int frame = 1; frame <= 61; frame++)
+            {
+                UnitStatusMath.TickResult r = UnitStatusMath.Tick(
+                    new UnitStatusMath.TickInput { State = state, InWater = true, WaterDamage = 30f });
+                state = r.State;
+
+                if (r.WaterDamage > 0f)
+                {
+                    hits++;
+                    Assert.That(frame, Is.EqualTo(1 + 30 * (hits - 1)),
+                        "the hazard cadence is the wound cadence — 30 frames, first hit immediate");
+                }
+            }
+
+            Assert.That(hits, Is.EqualTo(3));
+        }
+
+        [Test]
+        public void Water_NeedsBothHalvesOfThePredicate()
+        {
+            // The two halves are separate inputs and each one alone must silence the arm. Dry floor in
+            // a room that authors wdam: no damage. Submerged in a room that authors none: no damage.
+            UnitStatusMath.TickResult dry = UnitStatusMath.Tick(
+                new UnitStatusMath.TickInput { State = UnitStatusData.Default, InWater = false, WaterDamage = 30f });
+            Assert.That(dry.WaterDamage, Is.EqualTo(0f), "a dry unit takes no hazard");
+            Assert.That(dry.State.FramesSinceDamage, Is.EqualTo(0),
+                "and the gate was never entered, so t_hp did not start");
+
+            UnitStatusMath.TickResult plain = UnitStatusMath.Tick(Wet(0f));
+            Assert.That(plain.WaterDamage, Is.EqualTo(0f), "plain water in a harmless room deals nothing");
+
+            // The arm re-tests its own predicate rather than trusting the gate (`:3184`). A bleeding
+            // unit on dry ground opens the gate through `HasWound`, so an arm that reused the gate's
+            // answer would apply the room's hazard to somebody standing on the floor beside the lava.
+            UnitStatusMath.TickResult bleeding = UnitStatusMath.Tick(
+                new UnitStatusMath.TickInput { State = Wounds(4f, 0f), InWater = false, WaterDamage = 30f });
+            Assert.That(bleeding.BleedDamage, Is.EqualTo(2f).Within(1e-4f), "the wound still ticks");
+            Assert.That(bleeding.WaterDamage, Is.EqualTo(0f),
+                "a bleeding unit on dry ground takes no hazard — the arm re-tests, it does not reuse the gate");
+
+            Assert.That(UnitStatusMath.WaterApplies(true, 0f), Is.False, "wdam 0 is the boundary, and it is not damaging");
+            Assert.That(UnitStatusMath.WaterApplies(true, 0.001f), Is.True, "anything above it is");
+            Assert.That(UnitStatusMath.WaterApplies(false, 30f), Is.False);
+            Assert.That(UnitStatusMath.WaterApplies(true, 30f), Is.True);
+        }
+
+        [Test]
+        public void Water_AndAWoundShareTheOneCountdown()
+        {
+            // The point of one `t_hp`: a bleeding unit standing in lava takes both hits on the same
+            // frame. Giving the hazard its own timer would double the damage of exactly the units a
+            // challenge room is trying to kill.
+            UnitStatusMath.TickResult r = UnitStatusMath.Tick(Wet(30f, cut: 9f));
+
+            Assert.That(r.BleedDamage, Is.EqualTo(3f).Within(1e-4f), "sqrt(9)");
+            Assert.That(r.WaterDamage, Is.EqualTo(30f));
+            Assert.That(r.State.Cut, Is.EqualTo(8.8f).Within(1e-4f), "the wound decays by its own flat step");
+        }
+
+        [Test]
+        public void Water_KeepsFiringAfterTheWoundHasHealed()
+        {
+            // The gate is an `||`, so a wound that decays to zero must not switch the hazard off. This
+            // is the defect a port that keyed the whole block on `HasWound` would have: the player
+            // bleeds out in the lava, stops bleeding, and the lava politely stops hurting.
+            UnitStatusData state = Wounds(0.2f, 0f);
+
+            UnitStatusMath.TickResult first = UnitStatusMath.Tick(
+                new UnitStatusMath.TickInput { State = state, InWater = true, WaterDamage = 30f });
+            state = first.State;
+            Assert.That(state.Cut, Is.EqualTo(0f), "the wound is gone after one tick");
+            Assert.That(first.WaterDamage, Is.EqualTo(30f));
+
+            for (int frame = 2; frame <= 31; frame++)
+            {
+                UnitStatusMath.TickResult r = UnitStatusMath.Tick(
+                    new UnitStatusMath.TickInput { State = state, InWater = true, WaterDamage = 30f });
+                state = r.State;
+
+                if (frame < 31)
+                {
+                    Assert.That(r.WaterDamage, Is.EqualTo(0f), $"frame {frame} is inside the cadence");
+                }
+                else
+                {
+                    Assert.That(r.WaterDamage, Is.EqualTo(30f), "and the hazard fires again with no wound present");
+                }
+            }
+        }
+
+        [Test]
+        public void Water_LeavingTheWaterSilencesItOnTheNextFrame()
+        {
+            // Both halves are live reads, so stepping out of the lava stops the damage immediately —
+            // not on the next cadence tick, which is what a stored `wasInWater` flag would do.
+            UnitStatusMath.TickResult wet = UnitStatusMath.Tick(Wet(30f));
+            UnitStatusData state = wet.State;
+            Assert.That(wet.WaterDamage, Is.EqualTo(30f));
+
+            UnitStatusMath.TickResult outOfIt = UnitStatusMath.Tick(
+                new UnitStatusMath.TickInput { State = state, InWater = false, WaterDamage = 30f });
+
+            Assert.That(outOfIt.WaterDamage, Is.EqualTo(0f), "out of the water, no hazard");
+            Assert.That(outOfIt.State.FramesSinceDamage, Is.EqualTo(28),
+                "the countdown keeps running while dry — the oracle decrements t_hp outside the gate");
+        }
+
+        [Test]
+        public void Water_ReEnteringRestartsTheCountdownOnlyWhenItIsDue()
+        {
+            // Stepping out and back in must not refund a hit. `t_hp` is the room's and the body's
+            // shared clock, not the submersion's, so the second entry waits for the remainder.
+            UnitStatusData state = UnitStatusMath.Tick(Wet(30f)).State;   // t_hp = 29
+            state = UnitStatusMath.Tick(new UnitStatusMath.TickInput { State = state }).State;   // dry → 28
+
+            UnitStatusMath.TickResult back = UnitStatusMath.Tick(
+                new UnitStatusMath.TickInput { State = state, InWater = true, WaterDamage = 30f });
+
+            Assert.That(back.WaterDamage, Is.EqualTo(0f), "a re-entry is not a free hit");
+            Assert.That(back.State.FramesSinceDamage, Is.EqualTo(27));
+        }
+
+        [Test]
+        public void Water_AWoundLandingMidCadenceInheritsTheHazardsClock()
+        {
+            // The shared countdown is observable in the other direction too: a unit that has been in
+            // water for ten frames is ten frames into a cycle, so a wound applied now does not tick
+            // until that cycle finishes. This is the oracle's behaviour and it is why `t_hp` is one
+            // field — a per-counter timer would tick the new wound immediately.
+            UnitStatusData state = UnitStatusData.Default;
+            for (int frame = 1; frame <= 10; frame++)
+            {
+                state = UnitStatusMath.Tick(
+                    new UnitStatusMath.TickInput { State = state, InWater = true, WaterDamage = 30f }).State;
+            }
+
+            Assert.That(state.FramesSinceDamage, Is.EqualTo(20), "ten frames into the cycle");
+
+            UnitStatusMath.TickResult landed = UnitStatusMath.Tick(
+                new UnitStatusMath.TickInput { State = new UnitStatusData { Cut = 4f, FramesSinceDamage = 20 } });
+
+            Assert.That(landed.BleedDamage, Is.EqualTo(0f), "the new wound waits out the hazard's remainder");
+            Assert.That(landed.State.FramesSinceDamage, Is.EqualTo(19));
+        }
+
+        [Test]
+        public void CoolDown_RunsOutsideTheGateAndClampsAtZero()
+        {
+            // `if(this.t_hp > 0) --this.t_hp;` at :3206-3209 sits at the same level as the gate, not
+            // inside it. The port's early-out must therefore still decrement, or a wound applied after
+            // a healed one waits out a stale remainder.
+            Assert.That(UnitStatusMath.CoolDown(29), Is.EqualTo(28));
+            Assert.That(UnitStatusMath.CoolDown(1), Is.EqualTo(0));
+            Assert.That(UnitStatusMath.CoolDown(0), Is.EqualTo(0), "clamped, so 0 is the `ready` answer");
+        }
+
+        [Test]
+        public void WaterDamageType_IsTheOraclesOwnNumbering()
+        {
+            // `loc.wtipdam` is an int in the D_* sequence (Unit.as:28-70), so the conversion is a cast
+            // — but the values are pinned because the room default (7, D_VENOM) looks like a typo and
+            // every damaging room in the game authors 19 (D_PINK).
+            //
+            // `RoomEnvironment` is deliberately NOT referenced here: this fixture is linked by source
+            // into an assembly-free harness so a mid-flight `PFE.View` cannot read as "the rule is
+            // broken". The room field's own default is tied to the value 7 by
+            // `UnitStatusWiringLintTests.Water_TheRoomDefaultTypeIsTheVenomSlot`.
+            Assert.That(UnitStatusMath.WaterDamageType(19), Is.EqualTo(PFE.Data.Definitions.DamageType.Pink));
+            Assert.That(UnitStatusMath.WaterDamageType(10), Is.EqualTo(PFE.Data.Definitions.DamageType.Acid));
+            Assert.That(UnitStatusMath.WaterDamageType(7), Is.EqualTo(PFE.Data.Definitions.DamageType.Venom),
+                "the room default is 7, i.e. D_VENOM");
+            Assert.That(UnitStatusMath.WaterDamageType(0), Is.EqualTo(PFE.Data.Definitions.DamageType.PhysicalBullet));
+        }
+
     }
 }

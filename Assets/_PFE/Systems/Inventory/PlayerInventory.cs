@@ -39,7 +39,8 @@ namespace PFE.Systems.Inventory
     /// does not order a scene component's <c>Awake</c> against the container's injection.</para>
     /// </summary>
     [DisallowMultipleComponent]
-    public sealed class PlayerInventory : MonoBehaviour, IAmmoSource, IItemSkillSource
+    public sealed class PlayerInventory : MonoBehaviour, IAmmoSource, IItemSkillSource,
+        PFE.Systems.RPG.IInventoryMassSource
     {
         /// <summary>The live inventory. Null until <see cref="Construct"/> has run.</summary>
         public GameInventory Inventory => _inventory;
@@ -138,6 +139,17 @@ namespace PFE.Systems.Inventory
             {
                 _inventory = new GameInventory();
             }
+
+            // AS3 `World.w.hardInv` is world state, not bag state: `newGame1` sets it from the save
+            // (`World.as:899-909`) and from the new-game choice (`:907-910`) before the `Invent` is
+            // built. The port has no World object, so `RunRules` carries it and this is the moment the
+            // bag learns it. Written here rather than at each consumer because `CarryWeightRules`,
+            // the vendor's `hardinv` rows and `ItemUseRules` all read the same property.
+            //
+            // A load restores `RunRules` before the player snapshot, and `PlayerController` re-asserts
+            // this on `RunRules.Changed`; the write is idempotent, so whichever path runs first the
+            // bag ends up agreeing with the run.
+            _inventory.HardInventory = PFE.Systems.Campaign.RunRules.LimitedInventory;
 
             // AS3 `Invent.take`'s tail — `res = World.w.game.checkQuests(l.id)` (`Invent.as:1305`) —
             // runs on the ITEM-ADD path, so the hook belongs to the inventory that owns that path.
@@ -355,6 +367,12 @@ namespace PFE.Systems.Inventory
         /// mutations, so they take the seam the rest of the port takes; only favourites have no
         /// <see cref="InventoryCommandKind"/> and are set directly, which is noted where they are
         /// granted.</para>
+        ///
+        /// <para><b>It is a NEW-GAME step, and the loader says so with
+        /// <see cref="SkipStartingLoadout"/>.</b> The seed is not once-per-process: a scene reload
+        /// (death → "Load last save") builds a fresh component whose latch is false, while the save
+        /// restore runs into that same inventory. Without the loader's latch the kit is dealt twice —
+        /// see <see cref="SkipStartingLoadout"/> for what that costs.</para>
         /// </summary>
         public void SeedStartingLoadout()
         {
@@ -380,6 +398,23 @@ namespace PFE.Systems.Inventory
             // that already landed, and each failure below already says which row and why.
             _loadoutSeeded = true;
 
+            // ── addMin or addBegin ────────────────────────────────────────────────────────────────
+            //
+            // AS3 `Invent.as:102-110`: a fresh game calls `addMin()` when it carries the `propusk`
+            // permit and `addBegin()` otherwise — and `propusk` IS the "Skip training" flag. The
+            // direction is counter-intuitive and deliberate: the `begin` land hands out the pistol, the
+            // cleaver, the rounds and the screwdriver as world pickups (its `eve='take'` scripts,
+            // `GameData.as:27-45`), so the run that PLAYS the tutorial must not also be given them,
+            // and the run that SKIPS it is the one that needs the full kit.
+            //
+            // `addBegin` (`:1618-1622`) is the Stable-boy armour and nothing else — no caps, no
+            // weapons, no favourites.
+            if (!PFE.Systems.Campaign.RunRules.SkipTraining)
+            {
+                SeedBeginLoadout();
+                return;
+            }
+
             // Caps first, so a page opened on the very next frame already has a balance. AS3
             // `items["money"].kol = 50` is the last line of addMin (Invent.as:1610); the order is
             // immaterial here because nothing reads caps until an interaction, and the value is a
@@ -396,6 +431,56 @@ namespace PFE.Systems.Inventory
             foreach (string id in StartingLoadout.ArmorIds) GrantArmour(id);
             foreach (StartingLoadout.Stack stack in StartingLoadout.Items) GrantItem(stack);
             foreach (StartingLoadout.Favourite favourite in StartingLoadout.Favourites) GrantFavourite(favourite);
+        }
+
+        /// <summary>
+        /// <c>addBegin()</c> — <c>Invent.as:1618-1622</c>: the Stable-boy armour, worn, and nothing
+        /// else. The run that plays the tutorial land collects its weapons and supplies there.
+        ///
+        /// <para><b>The wear is the oracle's own line.</b> <c>cArmorId = "pip"</c> follows
+        /// <c>addArmor("pip")</c> in both <c>addMin</c> and <c>addBegin</c>. The port's <c>addMin</c>
+        /// path has never set it (a pre-existing gap, left alone here so a normal new game does not
+        /// change behaviour it was not asked about), but <c>addBegin</c> grants nothing BUT the armour,
+        /// so a bag that lists it and does not wear it would make this rule strictly worse than doing
+        /// nothing.</para>
+        /// </summary>
+        private void SeedBeginLoadout()
+        {
+            foreach (string id in StartingLoadout.ArmorIds) GrantArmour(id);
+
+            if (StartingLoadout.ArmorIds.Length > 0)
+            {
+                _inventory.CurrentArmorId = StartingLoadout.ArmorIds[0];
+            }
+
+            Debug.Log("[PlayerInventory] addBegin: Stable-boy armour only — the begin land supplies the " +
+                      "weapons and the supplies (Invent.as:1618-1622).");
+        }
+
+        /// <summary>
+        /// Latch the starting loadout as done <b>without granting it</b> — the save loader's half of
+        /// <see cref="SeedStartingLoadout"/>'s contract.
+        ///
+        /// <para><b>The defect this closes, reported from play.</b> Death → "Load last save" reloads
+        /// the game scene, so a fresh <see cref="PlayerInventory"/> begins its seed retry loop while
+        /// <c>GameManager</c> restores the pending save into that same component. The restore wins the
+        /// race — the editor log reads <c>Game loaded successfully</c> a few hundred lines before the
+        /// refusal — and the seed then deals <c>addMin</c> a second time on top of a full inventory:
+        /// armour <c>pip</c> is refused (<c>Already have armor: pip</c>) and reported as a red error,
+        /// the four item rows are added on top of the saved stacks, the four weapons are
+        /// <i>replaced</i> by fresh instances (<see cref="GameInventory.AddWeapon"/> overwrites the
+        /// dictionary entry, so the saved condition and loaded rounds are lost), and
+        /// <c>items["money"].kol = 50</c> overwrites the saved caps. A load is not a new game: the save
+        /// is the authority for what the player owns.</para>
+        ///
+        /// <para><b>Why a latch and not "skip when the bag is non-empty".</b> A bag can legitimately be
+        /// empty — a player who sold or dropped everything — and that heuristic would hand them a fresh
+        /// suit of armour on every load, which is the same class of silent buff. The loader knows the
+        /// answer exactly: it is the one caller that has just restored a save.</para>
+        /// </summary>
+        public void SkipStartingLoadout()
+        {
+            _loadoutSeeded = true;
         }
 
         private void GrantItem(StartingLoadout.Stack stack)
@@ -707,7 +792,13 @@ namespace PFE.Systems.Inventory
 
         /// <summary>
         /// AS3 <c>World.w.alicorn</c> — the end-game state in which food, spells, pets and stealth are
-        /// all refused. Defaults to false; the port has no alicorn state on the player.
+        /// all refused.
+        ///
+        /// <para><b>Wired</b>: <c>PlayerController.WireInventoryIfReady</c> sets this to
+        /// <c>() => _isAlicornForm</c>, so every refusal below becomes reachable the moment the
+        /// <c>alicorn</c> script command runs. A provider rather than a bool because the armour is put
+        /// on and taken off mid-run. <c>null</c> means "not an alicorn", the honest answer for a bare
+        /// fixture.</para>
         /// </summary>
         public Func<bool> AlicornProvider { get; set; }
 
@@ -736,7 +827,7 @@ namespace PFE.Systems.Inventory
         /// </summary>
         /// <param name="itemId">The item id, variant suffix already stripped.</param>
         /// <returns>True when the Oracle's branch ran (whether or not the item was consumed).</returns>
-        public bool UseItem(string itemId)
+        public bool UseItem(string itemId, int organIndex = 0)
         {
             if (string.IsNullOrEmpty(itemId)) return false;
             if (_inventory == null)
@@ -795,7 +886,7 @@ namespace PFE.Systems.Inventory
                     break;
 
                 case ItemUseOutcome.Potion:
-                    ran = UsePotion(itemId, attrs, tip, stats);
+                    ran = UsePotion(itemId, attrs, tip, stats, organIndex);
                     break;
 
                 case ItemUseOutcome.Book:
@@ -892,6 +983,188 @@ namespace PFE.Systems.Inventory
             return true;
         }
 
+        // ── The auto-selectors ───────────────────────────────────────────────
+        //
+        // AS3 has three entry points that CHOOSE a medicine instead of naming one:
+        // `usePotion()` with no id (`Invent.as:231-260`), `usePotion("mana")` (`:268-296`) and
+        // `getMed(1|2|3)` (`:152-196`). All three are called from the character sheet's Health rows
+        // (`PipPageStat.as:900-951`), which is why the port's rows used to answer "no command".
+        //
+        // The choice itself is `PFE.Sim.RPG.PotionChoiceRules` — Unity-free, so the tie-break and the
+        // organ selector's `+25` bias have an offline fixture. These three methods only gather the
+        // inputs and hand the answer to `UseItem`, so a potion chosen here is consumed, guarded and
+        // reported by exactly the same code as one clicked in the bag.
+
+        /// <summary>
+        /// <c>Invent.usePotion()</c> with no id — pick the health potion closest to what the player is
+        /// missing and drink it.
+        ///
+        /// <para><b>The refusal comes first and counts the bank.</b> <c>need2 = maxhp - hp - rad -
+        /// healhp</c> (<c>:219-220</c>); below 1 the oracle prints <c>noHeal</c> — plus <c>useAntirad</c>
+        /// when radiation is what is holding the bar down — and consumes nothing. A bank that is already
+        /// draining counts as health the player is about to get, so the auto-selector does not stack a
+        /// second potion on top of it.</para>
+        /// </summary>
+        public bool UseBestHealthPotion()
+        {
+            PFE.Systems.RPG.CharacterStats stats = GetComponentInParent<PFE.Systems.RPG.CharacterStats>();
+            if (stats == null)
+            {
+                Debug.LogWarning("[PlayerInventory] No CharacterStats, so no potion can be chosen.");
+                return false;
+            }
+
+            float maxHp = stats.BoundUnitStats != null ? stats.BoundUnitStats.MaxHp.Value : stats.MaxHp;
+            float hp = stats.BoundUnitStats != null ? stats.BoundUnitStats.CurrentHp.Value : 0f;
+            float rad = Radiation != null ? Radiation.Rad : 0f;
+
+            float need = PFE.Sim.RPG.PotionChoiceRules.HealthNeed(maxHp, hp, rad, stats.healHp);
+
+            if (!PFE.Sim.RPG.PotionChoiceRules.CanAutoHeal(need))
+            {
+                // Invent.as:223-229 — `infoText("noHeal")`, then `infoText("useAntirad")` when the bar is
+                // being held down by exposure rather than by wounds.
+                Debug.Log($"[PlayerInventory] No potion chosen (noHeal): {need:0.##} hp missing, and the " +
+                          "potion bank is already covering it.");
+                if (rad > 1f)
+                {
+                    Debug.Log("[PlayerInventory] noHeal also suggests a rad remover (useAntirad): " +
+                              $"{rad:0.#} of the missing health is radiation.");
+                }
+
+                return false;
+            }
+
+            string itemId = PFE.Sim.RPG.PotionChoiceRules.Nearest(
+                BuildPotionCandidates(), PFE.Sim.RPG.PotionNeed.Health, need,
+                stats.healMult, (int)stats.medic);
+
+            if (string.IsNullOrEmpty(itemId))
+            {
+                Debug.Log("[PlayerInventory] No suitable potion (noSuitablePot): nothing carried is close " +
+                          $"to the {need:0.##} hp missing.");
+                return false;
+            }
+
+            return UseItem(itemId);
+        }
+
+        /// <summary>
+        /// <c>Invent.usePotion("mana")</c> — pick the mana cell closest to the mana organ's deficit.
+        ///
+        /// <para><b>The value is bare <c>@hmana</c>.</b> Unlike the health selector, the oracle does not
+        /// scale by <c>healMult</c> <i>or</i> by <c>healManaMult</c> here (<c>:286</c>), so the pick is
+        /// made in the item's own units. A full organ refuses before choosing (<c>:271-273</c>).</para>
+        /// </summary>
+        public bool UseBestManaPotion()
+        {
+            PFE.Systems.RPG.CharacterStats stats = GetComponentInParent<PFE.Systems.RPG.CharacterStats>();
+            if (stats == null)
+            {
+                Debug.LogWarning("[PlayerInventory] No CharacterStats, so no mana cell can be chosen.");
+                return false;
+            }
+
+            float need = stats.MaxMana - stats.manaHp;
+            if (need < 1f)
+            {
+                // Invent.as:271-273 — `if(need1 < 1) return false;`, silently: no info key in the oracle.
+                Debug.Log("[PlayerInventory] No mana cell chosen: the mana organ is already full.");
+                return false;
+            }
+
+            string itemId = PFE.Sim.RPG.PotionChoiceRules.Nearest(
+                BuildPotionCandidates(), PFE.Sim.RPG.PotionNeed.Mana, need,
+                stats.healMult, (int)stats.medic);
+
+            if (string.IsNullOrEmpty(itemId))
+            {
+                Debug.Log("[PlayerInventory] No suitable mana cell (noSuitablePot).");
+                return false;
+            }
+
+            return UseItem(itemId);
+        }
+
+        /// <summary>
+        /// <c>Invent.getMed(1|2|3)</c> — the medicine for a named organ, then drink it against that
+        /// organ. <paramref name="organ"/> is AS3's own numbering: 1 head, 2 torso, 3 legs.
+        ///
+        /// <para><b>The <c>+25</c> bias is the point.</b> <c>getMed</c> prefers a kit that heals
+        /// <i>slightly less</i> than the deficit (<c>|horgan - need + 25|</c>, <c>:179</c>), so a nearly
+        /// whole organ does not burn the 1000-point surgeon kit. It also gates on <c>@minmed</c> against
+        /// the player's Medic level, which is why a low-Medic character is offered a field bandage
+        /// rather than nothing.</para>
+        ///
+        /// <para><b>The organ index is carried into the use.</b> <c>usePotion(id, 1|2|3)</c> is what
+        /// makes the stim heal the organ the row was about; without it
+        /// <c>pers.heal(pot.@horgan, norgan)</c> would fall back to "most wounded", which is a
+        /// different organ whenever the player is hurt somewhere worse.</para>
+        /// </summary>
+        public bool UseBestMedicine(int organ)
+        {
+            if (organ < 1 || organ > 3)
+            {
+                Debug.LogWarning($"[PlayerInventory] getMed takes 1|2|3, not {organ}.");
+                return false;
+            }
+
+            PFE.Systems.RPG.CharacterStats stats = GetComponentInParent<PFE.Systems.RPG.CharacterStats>();
+            if (stats == null)
+            {
+                Debug.LogWarning("[PlayerInventory] No CharacterStats, so no medicine can be chosen.");
+                return false;
+            }
+
+            float wound = organ == 1 ? stats.headHp : organ == 2 ? stats.torsHp : stats.legsHp;
+            float need = stats.InMaxHP - wound;
+
+            string itemId = PFE.Sim.RPG.PotionChoiceRules.Nearest(
+                BuildPotionCandidates(), PFE.Sim.RPG.PotionNeed.Organ, need,
+                stats.healMult, (int)stats.medic);
+
+            if (string.IsNullOrEmpty(itemId))
+            {
+                Debug.Log($"[PlayerInventory] No suitable medicine (noSuitablePot) for organ {organ}.");
+                return false;
+            }
+
+            return UseItem(itemId, organ);
+        }
+
+        /// <summary>
+        /// Every <c>&lt;item&gt;</c> row as a <see cref="PFE.Sim.RPG.PotionCandidate"/>, in document
+        /// order — the order the selectors tie-break on.
+        ///
+        /// <para>Only <c>@heal</c>-bearing rows are kept, and only the three healing families are
+        /// carried: a rad remover or an antidote is never auto-chosen for health, which is the oracle's
+        /// own <c>@heal == "hp"</c> test.</para>
+        /// </summary>
+        private List<PFE.Sim.RPG.PotionCandidate> BuildPotionCandidates()
+        {
+            var candidates = new List<PFE.Sim.RPG.PotionCandidate>();
+
+            foreach (PFE.Systems.Items.ItemXmlRow row in AllItemRows)
+            {
+                string heal = Attr(row.Attrs, "heal");
+                if (heal != "hp" && heal != "mana" && heal != "organ") continue;
+
+                GameItemInstance held = _inventory != null ? _inventory.GetItem(row.Id) : null;
+
+                candidates.Add(new PFE.Sim.RPG.PotionCandidate(
+                    row.Id,
+                    heal,
+                    AttrF(row.Attrs, "hhp"),
+                    AttrF(row.Attrs, "hhplong"),
+                    AttrF(row.Attrs, "hmana"),
+                    AttrF(row.Attrs, "horgan"),
+                    (int)AttrF(row.Attrs, "minmed"),
+                    held != null ? held.Quantity : 0));
+            }
+
+            return candidates;
+        }
+
         /// <summary>
         /// The player's radiation state, bound by <c>PlayerController</c> once its ticker exists.
         ///
@@ -923,12 +1196,25 @@ namespace PFE.Systems.Inventory
         /// <c>healManaMult</c> (default 1) scales <c>@hmana</c> only. Using one for both would make every
         /// stim heal 2.5× its listed amount or a mana cell heal a fifth of it.</para>
         /// </summary>
-        private bool UsePotion(string itemId, string attrs, string tip, PFE.Systems.RPG.CharacterStats stats)
+        private bool UsePotion(string itemId, string attrs, string tip, PFE.Systems.RPG.CharacterStats stats, int organIndex = 0)
         {
             if (stats == null)
             {
                 Debug.LogWarning($"[PlayerInventory] No CharacterStats, so '{itemId}' cannot heal anything.");
                 return false;
+            }
+
+            // Invent.as:300-303 — `if(ci == "potion_swim") this.gg.h2o = 1000;`.
+            //
+            // Deliberately FIRST, ahead of every refusal below. The oracle refills the lung at :300,
+            // before the `pot.length()` lookup (:304), the alicorn refusal (:309), the
+            // "nothing to heal" guards (:317+) and the `minmed` check (:337) — so a dose that is then
+            // refused still leaves the meter full. Moving this below the guards would be tidier and
+            // would diverge: the player would surface on a lung that is still empty and drown before
+            // reaching the surface.
+            if (itemId == "potion_swim")
+            {
+                stats.h2o = PFE.Sim.RPG.BreathRules.MaxBreath;
             }
 
             // Invent.as:337-345 — `minmed`: a stim above the player's Medic skill is refused outright.
@@ -983,17 +1269,32 @@ namespace PFE.Systems.Inventory
             float healMult = stats.healMult;              // Pers.as:321, default 0.4
             float healManaMult = stats.healManaMult;      // Pers.as:321, default 1
 
-            // :390-405 — `gg.heal(hhp, 0)` then `gg.heal(hhplong, 1)`. The port has one HP pool on
-            // UnitStats, so the two land on the same counter; AS3's "long-term" half is a separate
-            // accumulator in Pers, not a separate health bar.
+            // :390-405 — `gg.heal(hhp, 0, false)` then `gg.heal(hhplong, 1, false)`. These are NOT the
+            // same heal, and summing them was a real defect: `heal(x, 0)` is instant, but
+            // `heal(x, 1)` is `this.healhp += x` (`UnitPlayer.as:3169`) — a bank the player drains at
+            // `healMult / 5 * metaMult` per frame (`:953-962`), i.e. 2.4 hp/s for a starting character.
+            // A `pot1` is 16 hp now and 24 over the next ten seconds, not 40 at once; `pot3` banks 160,
+            // which takes 67 seconds.
+            //
+            // The difference is not cosmetic. `Heal()` clamps to `maxhp - rad`, so a dose drunk near
+            // full health used to destroy the whole timed half. Banked, it survives the clamp and pays
+            // out as the player takes damage — which is the entire point of the oracle's split.
             float hhp = AttrF(attrs, "hhp") * healMult;
             float hhplong = AttrF(attrs, "hhplong") * healMult;
-            if (hhp + hhplong > 0f) stats.BoundUnitStats?.Heal(hhp + hhplong);
+            if (hhp != 0f) stats.BoundUnitStats?.Heal(hhp);
+            if (hhplong != 0f) stats.healHp += hhplong;
 
             // :406-419 — organ tracks. `pers.heal(amount, tip)` is HealOrgan; the tip numbers are AS3's
-            // (1 head, 2 torso, 3 legs, 4 all physical, 5 blood, 6 mana).
+            // (0 = most wounded, 1 head, 2 torso, 3 legs, 4 all physical, 5 blood, 6 mana).
+            //
+            // **The singular and plural attributes take DIFFERENT tips, and that is the oracle's.**
+            // `pers.heal(pot.@horgan, norgan)` (`:433`) uses the caller's organ index — 0 for a plain
+            // inventory use, 1/2/3 from the character sheet's organ rows — while
+            // `pers.heal(pot.@horgans, 4)` (`:437`) is hard-coded to all three. The port used to pass 4
+            // for both, which turned every `firstaid`/`doctor`/`surgeon` (singular `horgan`) into a
+            // full-body kit and made `getMed`'s whole selection pointless.
             float horgan = AttrF(attrs, "horgan");
-            if (horgan > 0f) stats.HealOrgan(horgan, 4);
+            if (horgan > 0f) stats.HealOrgan(horgan, organIndex);
 
             float horgans = AttrF(attrs, "horgans");
             if (horgans > 0f) stats.HealOrgan(horgans, 4);
@@ -1006,11 +1307,18 @@ namespace PFE.Systems.Inventory
 
             // :423-429 — `gg.heal(pot.@hpoison, 4, false)` then `gg.heal(pot.@hcut, 3, false)`. Two
             // details are the oracle's: the order is poison-then-cut, and neither amount is scaled by
-            // `healMult` (unlike `@hhp`/`@hrad`). `heal(n, 4)` adds when the amount is non-positive,
-            // which is why the clamp lives in `UnitStatusMath.HealPoison` rather than here.
+            // `healMult` (unlike `@hhp`/`@hrad`).
+            //
+            // **The sign is load-bearing.** `UnitPlayer.heal` branches on it for track 4: a positive
+            // amount subtracts poison and clamps at zero, a non-positive one subtracts without
+            // clamping, i.e. it ADDS poison (`UnitPlayer.as:3188-3201`, reproduced by
+            // `UnitStatusMath.HealPoison`). The port used to gate both calls on `> 0`, which silently
+            // dropped the negative arm — and exactly one authored item uses it: `potion_stim`'s
+            // `hpoison='-10'` (`AllData.as:3890`). A combat stimulant that costs you ten points of
+            // poison was being handed out as a free heal.
             float hpoison = AttrF(attrs, "hpoison");
             float hcut = AttrF(attrs, "hcut");
-            if (hpoison > 0f || hcut > 0f)
+            if (hpoison != 0f || hcut != 0f)
             {
                 PFE.Entities.Units.UnitController wounds = WoundProvider?.Invoke();
                 if (wounds == null)
@@ -1022,12 +1330,12 @@ namespace PFE.Systems.Inventory
                 }
                 else
                 {
-                    if (hpoison > 0f)
+                    if (hpoison != 0f)
                     {
                         wounds.HealWound(PFE.Sim.Status.UnitStatusKind.Poison, hpoison);
                     }
 
-                    if (hcut > 0f)
+                    if (hcut != 0f)
                     {
                         wounds.HealWound(PFE.Sim.Status.UnitStatusKind.Cut, hcut);
                     }
@@ -1054,9 +1362,34 @@ namespace PFE.Systems.Inventory
                 }
             }
 
-            // :429-439 — `@hpurif` clears every curse-type effect. The port's effect set is the
-            // authority, so the removal goes through it rather than through a trigger table.
-            if (AttrF(attrs, "hpurif") > 0f) ApplyItemEffect(null, "curse");
+            // :447-459 — `@hpurif`. THREE things happen there, and the port did only the third:
+            //
+            //   for each(eff in owner.effects) if(eff.tip == 4) eff.unsetEff(false,true,false);
+            //   this.gg.remEffect("curse");
+            //   World.w.game.triggers["curse"] = 0;
+            //
+            // The bulk loop is the actual potion: every `tip=4` effect is *purgeable* by definition
+            // (`EffectType.Purgeable`, 11 authored rows), and `potion_purif` is the only thing in the
+            // game that clears them. Only removing `curse` left the potion curing nothing but a
+            // single tip=0 flag — the effect it was named for was untouched.
+            //
+            // `RemoveAllPurgeable` is the set's own method rather than a loop here, because `unsetEff`
+            // is not a list splice: it marks `vse`, replays the params so the write is undone now, and
+            // honours a `post` retarget.
+            if (AttrF(attrs, "hpurif") > 0f)
+            {
+                PFE.Systems.Effects.ActiveEffectSet effects =
+                    GetComponentInParent<PFE.Entities.Units.UnitController>()?.Effects;
+                if (effects != null)
+                {
+                    effects.RemoveAllPurgeable();
+                }
+
+                // `remEffect("curse")` plus the trigger reset. The trigger table half lives in
+                // ApplyItemEffect's caller-side rule for the same reason it always did: the port has
+                // one trigger store and this is the only potion that writes it.
+                ApplyItemEffect(null, "curse");
+            }
 
             // :446-449 — `@perk`.
             string perk = Attr(attrs, "perk");
@@ -1277,6 +1610,9 @@ namespace PFE.Systems.Inventory
         /// </summary>
         private static Dictionary<string, PFE.Systems.Items.ItemXmlRow> s_itemRows;
 
+        /// <summary>The same rows in document order — see <see cref="AllItemRows"/>.</summary>
+        private static List<PFE.Systems.Items.ItemXmlRow> s_itemRowOrder;
+
         /// <summary>
         /// The whole <c>AllData.as</c> mirror, read once per process.
         ///
@@ -1328,20 +1664,52 @@ namespace PFE.Systems.Inventory
             row = default;
             if (string.IsNullOrEmpty(itemId)) return false;
 
-            EnsureAllDataRead();
-            if (s_allData == null) return false;
-
-            if (s_itemRows == null)
-            {
-                s_itemRows = new Dictionary<string, PFE.Systems.Items.ItemXmlRow>(StringComparer.Ordinal);
-                foreach (PFE.Systems.Items.ItemXmlRow parsed in PFE.Systems.Items.ItemXmlRows.Parse(s_allData))
-                {
-                    if (!string.IsNullOrEmpty(parsed.Id) && !s_itemRows.ContainsKey(parsed.Id))
-                        s_itemRows[parsed.Id] = parsed;
-                }
-            }
+            EnsureItemTables();
+            if (s_itemRows == null) return false;
 
             return s_itemRows.TryGetValue(itemId, out row);
+        }
+
+        /// <summary>
+        /// Every <c>&lt;item&gt;</c> row in <b>document order</b> — the order the medicine selectors
+        /// iterate, and therefore the order that decides their ties
+        /// (<c>PotionChoiceRules.Nearest</c> takes the first row of equal distance).
+        ///
+        /// <para><b>Why a list beside the dictionary.</b> The lookup table is keyed by id and a
+        /// <c>Dictionary</c> has no contractual order, so a selector reading it would break ties
+        /// differently between runs and hand out a different potion. The list is filled from the same
+        /// single parse, with the same skip rules (no id, no duplicate), so the two tables cannot
+        /// disagree about which rows exist.</para>
+        /// </summary>
+        public static IReadOnlyList<PFE.Systems.Items.ItemXmlRow> AllItemRows
+        {
+            get
+            {
+                EnsureItemTables();
+                return s_itemRowOrder ?? (IReadOnlyList<PFE.Systems.Items.ItemXmlRow>)Array.Empty<PFE.Systems.Items.ItemXmlRow>();
+            }
+        }
+
+        /// <summary>
+        /// Builds both item tables from one parse, once per process. Null offline — every caller
+        /// already treats a null <c>s_itemRows</c> as "no rows".
+        /// </summary>
+        private static void EnsureItemTables()
+        {
+            EnsureAllDataRead();
+            if (s_allData == null) return;
+            if (s_itemRows != null) return;
+
+            s_itemRows = new Dictionary<string, PFE.Systems.Items.ItemXmlRow>(StringComparer.Ordinal);
+            s_itemRowOrder = new List<PFE.Systems.Items.ItemXmlRow>();
+
+            foreach (PFE.Systems.Items.ItemXmlRow parsed in PFE.Systems.Items.ItemXmlRows.Parse(s_allData))
+            {
+                if (string.IsNullOrEmpty(parsed.Id) || s_itemRows.ContainsKey(parsed.Id)) continue;
+
+                s_itemRows[parsed.Id] = parsed;
+                s_itemRowOrder.Add(parsed);
+            }
         }
 
         /// <summary>
@@ -1468,6 +1836,24 @@ namespace PFE.Systems.Inventory
             InventoryCommandResult result = Submit(InventoryCommand.ConsumeAmmo(ammoType, amount));
             return result.Applied ? result.Amount : 0;
         }
+
+        // ── IInventoryMassSource ──────────────────────────────────────────────
+        // The four numbers Pers.invMassParam() reads off World.w.invent (Pers.as:2090-2143). Read
+        // live from the bag on every call: a cached copy would let a mass change that skipped the
+        // recalc event survive as a stale penalty, and the whole point of the seam is that the
+        // oracle reads the inventory rather than being told about it.
+
+        bool PFE.Systems.RPG.IInventoryMassSource.HardInventory =>
+            _inventory != null && _inventory.HardInventory;
+
+        float PFE.Systems.RPG.IInventoryMassSource.WeaponMass =>
+            _inventory != null ? _inventory.WeaponMass : 0f;
+
+        float PFE.Systems.RPG.IInventoryMassSource.MagicMass =>
+            _inventory != null ? _inventory.MagicMass : 0f;
+
+        float PFE.Systems.RPG.IInventoryMassSource.CategoryMass(int category) =>
+            _inventory != null ? _inventory.GetCategoryMass(category) : 0f;
 
         // ── IItemSkillSource ──────────────────────────────────────────────────
         // The CharacterStats side of AS3 Pers.setInvParameters (Pers.as:2290-2307): the stat rows a

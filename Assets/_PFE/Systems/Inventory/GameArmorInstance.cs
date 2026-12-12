@@ -206,7 +206,43 @@ namespace PFE.Systems.Inventory
                 reliability: equipment.reliability,
                 resists: equipment.resists,
                 indestructible: definition != null && definition.armorIndestructible,
-                bodyArmour: definition != null && definition.armorTip == 1);
+                bodyArmour: definition != null && definition.armorTip == 1,
+                ability: definition != null ? definition.armorAbility : null,
+                manaCapacity: equipment.manaCapacity,
+                activateCost: equipment.activateCost,
+                upkeepCost: equipment.upkeepCost,
+                restoreRate: equipment.restoreRate,
+                sneak: equipment.sneak,
+                // Armor.as:269-272 sets showObsInd from the attribute's PRESENCE, and `@sneak` lives on
+                // an <upd> — so the flag is per-level in the data but per-armour on the instance, and
+                // AS3 never clears it. OR-ing across the table reproduces "set once, stays set": a
+                // plate whose level 2 dropped the attribute still shows the meter while level 0 is worn.
+                showObsInd: AnyLevelDeclaresSneak());
+        }
+
+        /// <summary>
+        /// Whether <b>any</b> upgrade level's <c>&lt;upd&gt;</c> declared <c>@sneak</c> — the input to
+        /// AS3's <c>Armor.showObsInd</c>, which <c>getXmlParam</c> sets on presence and never clears
+        /// (<c>Armor.as:269-272</c>). See <see cref="ToArmourState"/> for why it is OR-ed rather than
+        /// read off the worn level.
+        /// </summary>
+        private bool AnyLevelDeclaresSneak()
+        {
+            EquipmentData[] levels = definition != null ? definition.armourLevels : null;
+            if (levels == null || levels.Length == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < levels.Length; i++)
+            {
+                if (levels[i].sneakDeclared)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>

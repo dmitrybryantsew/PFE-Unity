@@ -65,7 +65,7 @@ namespace PFE.UI.PipBuck
         public const string PlaceholderName = "Item Name";
 
         /// <summary>The Oracle's <c>L_EXPL</c> — the raw <c>@tip</c> that takes the weapon branch.</summary>
-        public const string ExplosiveTip = "e";
+        public const string ExplosiveTip = PFE.Systems.Inventory.InventoryCategoryRules.ExplosiveTip;
 
         /// <summary>The Oracle's <c>L_SCHEME</c> — the raw <c>@tip</c> the override keys on.</summary>
         public const string SchemeTip = "scheme";

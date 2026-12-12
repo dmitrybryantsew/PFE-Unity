@@ -289,26 +289,25 @@ namespace PFE.Systems.Inventory
         public Func<string, WeaponDefinition> WeaponDefinitionResolver { get; set; }
 
         /// <summary>
-        /// Weight limits for each category [maxm0, maxm1, maxm2, maxm3]
-        /// maxm0: Unlimited (not used)
-        /// maxm1: Usable items limit
-        /// maxm2: Ammo limit
-        /// maxm3: Stuff limit
+        /// Where the weight ceilings come from — AS3 <c>World.w.pers["maxm" + cat]</c>
+        /// (<c>Invent.as:1514</c>), <c>pers.maxmW</c> (<c>:1520</c>) and <c>pers.maxmM</c>
+        /// (<c>:1526</c>).
+        ///
+        /// <para><b>The numbers used to live here, fabricated.</b> A hardcoded
+        /// <c>{MaxValue, 100, 50, 200}</c> array plus <c>MaxWeaponMass = 100</c> /
+        /// <c>MaxMagicMass = 50</c> were read by nothing and matched no character: the oracle derives
+        /// every cap per character from the <c>maxm*</c> stat rows, whose defaults are
+        /// <c>7 / 3 / 40 / 1000 / 500</c> (<c>Pers.as:868-870</c>) and which 63 of the 84 perks raise.
+        /// They are deleted rather than re-tuned; the ceiling is whatever
+        /// <see cref="CharacterStats"/> says it is, or 0 when no character is wired (an inventory
+        /// with no <c>Pers</c> does not exist in the oracle).</para>
         /// </summary>
-        private float[] maxMass = new float[4] { float.MaxValue, 100f, 50f, 200f };
+        public IInventoryMassCaps MassCaps { get; set; }
 
         /// <summary>
-        /// Physical weapon weight limit
-        /// </summary>
-        public float MaxWeaponMass { get; set; } = 100f;
-
-        /// <summary>
-        /// Magic weapon weight limit
-        /// </summary>
-        public float MaxMagicMass { get; set; } = 50f;
-
-        /// <summary>
-        /// Whether inventory limits are enforced
+        /// Whether inventory limits are enforced — AS3 <c>World.w.hardInv</c>
+        /// (<c>World.as:204</c>). Off by default, which is the oracle's own declaration value; the
+        /// console's <c>hardinv</c> verb (<c>Consol.as:205-208</c>) flips it.
         /// </summary>
         public bool HardInventory { get; set; } = false;
 
@@ -579,6 +578,43 @@ namespace PFE.Systems.Inventory
             return weapon.Respect;
         }
 
+        /// <summary>
+        /// Removes a weapon instance from the bag and hands it to the caller — the <b>move</b> half of
+        /// a vault stash. Unlike <see cref="RemoveWeapon"/> this does NOT apply the scheme conversion
+        /// (<c>respect = 3</c> when an <c>s_*</c> row is held): the instance is coming back from the
+        /// vault later, not being dropped, so its respect and loaded round must survive untouched.
+        /// </summary>
+        ///
+        /// <para><b>No events fire.</b> A vault move rearranges what the player already owns; the
+        /// add/remove events drive take/drop bookkeeping (quest collection fires on
+        /// <see cref="ItemQuantityAdded"/> from an actual arrival), and a stash that re-triggered it
+        /// would double-count a collect objective.</para>
+        public GameWeaponInstance ExtractWeapon(string weaponId)
+        {
+            if (string.IsNullOrEmpty(weaponId)) return null;
+            if (!weapons.TryGetValue(weaponId, out GameWeaponInstance weapon) || weapon == null) return null;
+
+            weapons.Remove(weaponId);
+            CalculateWeaponMass();
+            return weapon;
+        }
+
+        /// <summary>
+        /// Takes a weapon instance back from the vault — the inverse of <see cref="ExtractWeapon"/>.
+        /// Refuses a null id, an empty id, or an id the bag already holds (two live instances of one
+        /// weapon is a state no reader keyed by id can represent).
+        /// </summary>
+        public bool InsertWeapon(GameWeaponInstance weapon)
+        {
+            if (weapon == null) return false;
+            string id = weapon.ItemId;
+            if (string.IsNullOrEmpty(id) || weapons.ContainsKey(id)) return false;
+
+            weapons[id] = weapon;
+            CalculateWeaponMass();
+            return true;
+        }
+
         // ===== Public API - Armor Operations =====
 
         /// <summary>
@@ -620,8 +656,32 @@ namespace PFE.Systems.Inventory
             return armor;
         }
 
-        // ===== Public API - Favorites =====
+        /// <summary>
+        /// Removes an armour instance from the bag and hands it to the caller — the armour half of
+        /// the vault move. Unlike a drop, the instance's condition and level must survive for the take
+        /// back, so this only unmaps the id. No events fire; see <see cref="ExtractWeapon"/>.
+        /// </summary>
+        public GameArmorInstance ExtractArmor(string armorId)
+        {
+            if (string.IsNullOrEmpty(armorId)) return null;
+            if (!armors.TryGetValue(armorId, out GameArmorInstance armor) || armor == null) return null;
 
+            armors.Remove(armorId);
+            return armor;
+        }
+
+        /// <summary>The inverse of <see cref="ExtractArmor"/> — the vault hands an instance back.</summary>
+        public bool InsertArmor(GameArmorInstance armor)
+        {
+            if (armor == null) return false;
+            string id = armor.Definition != null ? armor.Definition.itemId : string.Empty;
+            if (string.IsNullOrEmpty(id) || armors.ContainsKey(id)) return false;
+
+            armors[id] = armor;
+            return true;
+        }
+
+        // ===== Public API - Favorites =====
         /// <summary>
         /// Set favorite slot for an item
         /// Based on AS3 Invent.as favItem() method
@@ -765,6 +825,27 @@ namespace PFE.Systems.Inventory
                 return categoryMass[category];
             }
             return 0f;
+        }
+
+        /// <summary>
+        /// The mass ceiling for a category — AS3 <c>World.w.pers["maxm" + cat]</c>, the denominator
+        /// <c>inv.retMass(cat)</c> prints (<c>Invent.as:1504-1526</c>). Out-of-range reads 0, the same
+        /// "no value" answer <see cref="GetCategoryMass"/> gives, so a footer built on the pair can
+        /// clamp rather than throw.
+        ///
+        /// <para><b>Category 0 has no ceiling in the oracle at all</b> — <c>maxm0</c> is not a stat
+        /// row and <c>mass[0]</c> is never printed. It answers <c>float.MaxValue</c> here so a caller
+        /// that walks the array cannot accidentally treat "untracked" as "zero capacity".</para>
+        ///
+        /// <para><b>No <see cref="MassCaps"/> reads 0</b>, not a made-up default: an inventory with
+        /// no character behind it has no ceilings, which is exactly what the old fabricated array
+        /// hid.</para>
+        /// </summary>
+        public float GetCategoryMax(int category)
+        {
+            if (category == 0) return float.MaxValue;
+            if (category < 1 || category > 3) return 0f;
+            return MassCaps != null ? MassCaps.CategoryMax(category) : 0f;
         }
 
         /// <summary>
@@ -935,7 +1016,21 @@ namespace PFE.Systems.Inventory
             return data;
         }
 
-        public void RestoreFromSaveData(GameInventorySaveData data, Func<string, ItemDefinition> definitionResolver = null)
+        /// <summary>
+        /// Rebuild the bag from a save.
+        ///
+        /// <para><b>Two resolvers, not one, because the Oracle keeps two tables.</b> Items and armour
+        /// live in <c>ContentType.Item</c>; weapons live in <c>ContentType.Weapon</c>, and an id from
+        /// one table is <c>null</c> in the other. Before <paramref name="weaponResolver"/> existed the
+        /// weapon arm could only ever get the item resolver's answer — <c>null</c> for every weapon id —
+        /// so it fell back to a synthetic item shell and every restored weapon carried
+        /// <c>WeaponDefinition == null</c>. <c>SaveManager</c> then could not equip it and logged
+        /// <c>the save's equipped weapon '…' has no row in the restored inventory, so the player loads
+        /// empty-handed</c> while the Pip-Buck still listed the gun.</para>
+        /// </summary>
+        public void RestoreFromSaveData(GameInventorySaveData data,
+                                        Func<string, ItemDefinition> definitionResolver = null,
+                                        Func<string, WeaponDefinition> weaponResolver = null)
         {
             if (data == null) return;
 
@@ -973,6 +1068,18 @@ namespace PFE.Systems.Inventory
                 foreach (var weaponData in data.weapons)
                 {
                     if (weaponData == null || string.IsNullOrEmpty(weaponData.weaponId)) continue;
+
+                    // The WEAPON table first: it is the only resolver that can produce a row carrying
+                    // durability, magazine and ammo type, and the item resolver answers null for a
+                    // weapon id by construction (disjoint tables). Falling through to the item shell is
+                    // the missing-mod / renamed-row recovery, unchanged.
+                    WeaponDefinition weaponRow = weaponResolver?.Invoke(weaponData.weaponId);
+                    if (weaponRow != null)
+                    {
+                        weapons[weaponData.weaponId] = new GameWeaponInstance(weaponRow, weaponData);
+                        continue;
+                    }
+
                     ItemDefinition def = definitionResolver?.Invoke(weaponData.weaponId);
                     if (def == null)
                     {
@@ -1016,5 +1123,31 @@ namespace PFE.Systems.Inventory
             CalculateMass();
             CalculateWeaponMass();
         }
+    }
+
+    /// <summary>
+    /// The per-character weight ceilings an inventory measures itself against — AS3
+    /// <c>World.w.pers.maxm1..3 / maxmW / maxmM</c>, i.e. five fields that 63 of the 84 perks can
+    /// raise.
+    ///
+    /// <para><b>Why this is an interface and not five floats on the inventory.</b> The numbers are
+    /// character state, not bag state: they move when a perk is taken, they are reset by
+    /// <c>defaultParams()</c>, and <see cref="PFE.Systems.RPG.CharacterStats"/> already owns them.
+    /// Copying them onto the bag at construction would freeze the caps at whatever the character had
+    /// when the bag was built — the exact "stale copy" failure this project keeps paying for.</para>
+    ///
+    /// <para>Implemented by <c>CharacterStats</c>; wired onto <see cref="GameInventory.MassCaps"/> by
+    /// <c>PlayerInventory</c>.</para>
+    /// </summary>
+    public interface IInventoryMassCaps
+    {
+        /// <summary>AS3 <c>pers["maxm" + cat]</c> — 1 usable items, 2 ammo, 3 stuff.</summary>
+        float CategoryMax(int category);
+
+        /// <summary>AS3 <c>pers.maxmW</c> — physical weapon weight ceiling.</summary>
+        float WeaponMax { get; }
+
+        /// <summary>AS3 <c>pers.maxmM</c> — magic weapon weight ceiling.</summary>
+        float MagicMax { get; }
     }
 }

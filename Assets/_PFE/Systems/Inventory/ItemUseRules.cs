@@ -142,7 +142,21 @@ namespace PFE.Systems.Inventory
             }
 
             // :620-623 — med / him / pot. No guards at all: a stim is usable in a firefight.
-            if (IsPotionTip(tip)) return new ItemUseDecision(ItemUseOutcome.Potion);
+            //
+            // :309-316 is the ONE guard that does apply, and it lives inside `usePotion` rather than
+            // in the tip ladder because it tests the row's tip again after the potion has been
+            // resolved:
+            //   if(World.w.alicorn) if(pot.@tip == "pot" || pot.@tip == "him" || pot.@tip == "food")
+            //      { infoText("alicornNot"); return false; }
+            // So the alicorn cannot drink a potion, take a `him` drug or eat — the same refusal the
+            // food branch below applies, stated once for all three. `med` is deliberately NOT in the
+            // list: a stimpak still works in alicorn form.
+            if (IsPotionTip(tip))
+            {
+                return alicorn && (tip == "pot" || tip == "him")
+                    ? new ItemUseDecision(ItemUseOutcome.Refused, RefusalAlicorn)
+                    : new ItemUseDecision(ItemUseOutcome.Potion);
+            }
 
             // :624-633 — food: the alicorn cannot eat, and eating mid-fight is refused.
             if (tip == "food")
