@@ -904,15 +904,19 @@ namespace PFE.Data.Definitions
             // oracle's tier-1 weapon keeps tier 0's power/combo flags, and so must this one. Writing
             // them here would make the port strictly "better" than the oracle and therefore wrong.
 
-            // crit: the importer's rule, reproduced so tier 1 agrees with tier 0 — `crit > 0` scales the
-            // chance by 0.1 and stores the multiplier; anything else restores the two class defaults.
-            // (AS3's getCharParam is `critM = @crit - 1`; the port's base tier stores `@crit` itself.
+            // crit: the importer's rule, reproduced so tier 1 agrees with tier 0 — the attribute's
+            // PRESENCE decides, and its value scales the chance by 0.1 unconditionally, so
+            // `crit='0'` is a real zero rather than a fallback to the class default. (AS3's
+            // getCharParam is `critM = @crit - 1`, and the port's base tier stores `@crit` itself.
             // Tier 1 mirrors the port, not AS3, because a tier that disagreed with its own base tier
             // would be the more visible defect. Recorded in the research doc's open list.)
+            //
+            // The damage multiplier is the class default and never `@crit` — see
+            // `WeaponDataImporter`'s crit block for why `critM` is a dead field in the oracle.
             if (WeaponVariantOverrides.Has(o.Crit))
             {
-                if (o.Crit > 0f) { target.critChance = 0.1f * o.Crit; target.critMultiplier = o.Crit; }
-                else             { target.critChance = 0.1f;         target.critMultiplier = 2f; }
+                target.critChance     = 0.1f * o.Crit;
+                target.critMultiplier = 2f;
             }
 
             // auto: recomputed on every pass, never inherited. 0 is this port's "derive from rapid".

@@ -455,6 +455,25 @@ namespace PFE.Data.Definitions
         [Range(0, 200)]
         public int observationRange = 0;
 
+        /// <summary>
+        /// AS3 <c>Unit.vision:Number = 1</c> (<c>unit/Unit.as:484</c>), read from the <c>&lt;comb&gt;</c>
+        /// node's <c>@vision</c> (<c>:1190-1193</c>).
+        ///
+        /// <para><b>A sight-range scale, not a suspicion rate.</b> <c>look()</c> ends its product with
+        /// <c>(param3 ? param3 : this.vision)</c> (<c>:4587</c>), so <c>vision='0.3'</c> makes that unit
+        /// see at 30 % of the range its <c>&lt;vis&gt;</c> row implies. <c>observ</c> is the other one:
+        /// how <i>fast</i> suspicion builds. The two are easy to conflate and neither is the other.</para>
+        ///
+        /// <para><b>Only 2 of the shipped <c>&lt;comb&gt;</c> rows author it</b> — <c>0.8</c> and
+        /// <c>0.3</c>. The nine <c>vision='2'</c> values elsewhere are on <c>&lt;dop&gt;</c> weapon-mod
+        /// rows and mean something else entirely, which is why the importer's pattern is anchored on the
+        /// <c>&lt;comb&gt;</c> attribute string rather than searched globally. An earlier note on
+        /// <c>EnemySensors.VisionPower</c> claimed no unit authored a non-default value; that was
+        /// measured over the wrong element.</para>
+        /// </summary>
+        [Tooltip("AS3 'vision' (Unit.vision) — sight-RANGE scale, read from <comb>. Neutral 1.")]
+        public float vision = 1f;
+
         [Tooltip("Radiation damage on hit")]
         [Range(0, 50)]
         public int radiationDamage = 0;

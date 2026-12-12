@@ -97,21 +97,9 @@ namespace PFE.Editor.Importers
         const int ReimportAttempts = 4;
         const int ReimportRetryDelayMs = 150;
 
-        /// <summary>
-        /// Units whose visual is chosen in the controller class rather than declared in data, so it
-        /// cannot be derived from <c>AllData.as</c> alone.
-        ///
-        /// <para><c>training</c> is the training dummy. <c>UnitTrain.as:38-49</c> picks between two
-        /// DisplayObjects on a flag that comes from the <b>room placement</b>, not the unit:
-        /// <c>&lt;obj id="training" tr="1"/&gt;</c> gives <c>visualTrainArmor</c> (and <c>skin = 20</c>),
-        /// anything else gives <c>visualTrain</c>. Both are therefore imported, and the spawner chooses.
-        /// The values are verified against the source tree at import time — a missing folder is reported
-        /// rather than silently producing a unit with no visual.</para>
-        /// </summary>
-        static readonly Dictionary<string, string[]> CodeAssignedVisuals = new Dictionary<string, string[]>
-        {
-            { "training", new[] { "visualTrain", "visualTrainArmor" } },
-        };
+        // The controller-owned visual table (`training`) now lives in
+        // `UnitVisualNaming.CodeAssignedVisualFor` (PFE.Data), because the runtime needs the same
+        // order to decide where to anchor the sprite and a second copy would drift from this one.
 
         /// <summary>
         /// Units drawn from <b>more than one sheet</b>, where the choice is made in the controller class
@@ -1570,13 +1558,24 @@ namespace PFE.Editor.Importers
             // Several units leave the visual to their controller, but the name is still mechanical:
             // bloat7 -> visualBloat7, vendor -> visualVendor, doctor -> visualDoctor. Verified against
             // the source tree before use, so a convention that stops holding is reported, not guessed at.
-            string derived = "visual" + char.ToUpperInvariant(unit.id[0]) + unit.id.Substring(1);
-            if (FindVisualFolder(derived) != null)
+            //
+            // The derivation itself lives in `UnitVisualNaming` because `UnitSpriteAnchor` has to reach
+            // the same symbol at runtime to anchor the sprite it draws; this method only adds the folder
+            // probe, which is an editor-only question.
+            string derived = UnitVisualNaming.VisualNameFor(unit.id);
+            if (derived != null && FindVisualFolder(derived) != null)
             {
                 return new[] { derived };
             }
 
-            if (CodeAssignedVisuals.TryGetValue(unit.id, out string[] explicitNames))
+            // `training` is the training dummy. `UnitTrain.as:38-49` picks between two DisplayObjects on
+            // a flag that comes from the **room placement**, not the unit: `<obj id="training" tr="1"/>`
+            // gives `visualTrainArmor` (and `skin = 20`), anything else gives `visualTrain`. Both are
+            // therefore imported, and the spawner chooses. The values are verified against the source
+            // tree at import time — a missing folder is reported rather than silently producing a unit
+            // with no visual.
+            string[] explicitNames = UnitVisualNaming.CodeAssignedVisualFor(unit.id);
+            if (explicitNames != null)
             {
                 return explicitNames;
             }

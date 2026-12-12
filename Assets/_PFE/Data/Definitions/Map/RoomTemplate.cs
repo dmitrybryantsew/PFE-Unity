@@ -397,6 +397,34 @@ namespace PFE.Systems.Map
         public int borderType = 1;
         public bool noBlackReveal = false;
         public float visibilityMultiplier = 1f;
+
+        /// <summary>
+        /// AS3 <c>&lt;options zoom="N"&gt;</c> → <c>Location.zoom</c> (<c>Location.as:151</c>,
+        /// <c>:522-525</c>), which <c>buildLoc</c> applies as <c>limX *= zoom; limY *= zoom</c>
+        /// (<c>:706-709</c>).
+        ///
+        /// <para><b>What it actually is: a bigger movement box, not a camera zoom.</b> The oracle reads
+        /// <c>zoom</c> in exactly three places — those two multiplications and the HP-bar scale
+        /// (<c>Unit.as:3036-3038</c>, <c>UnitThunderTurret.as:142-144</c>). The tile grid is
+        /// <i>not</i> scaled, so a <c>zoom="3"</c> room keeps its authored 48×25 cells at 40 px in the
+        /// corner of a 5760×3000 playfield. With <c>sky="1"</c> the rest is open sky, which is exactly
+        /// how the Thunder Head arena is meant to read: the colossus's own <c>limX/limY</c> are
+        /// 5760×3000, i.e. the same rectangle, and its 6000×3000 body only fits because of this.</para>
+        ///
+        /// <para><b>Exactly one shipped room authors it</b> — <c>rooms_thunder/room_0_0</c>
+        /// (<c>RoomsSerial2.as:7518</c>). It is therefore implemented as a general field rather than a
+        /// Thunder Head special case, but no other room can exercise it, so the risk of the change is
+        /// bounded by <c>worldScale == 1</c> being a no-op.</para>
+        ///
+        /// <para><b>How the port expresses it.</b> <c>RoomGenerator.GenerateRoom</c> multiplies the
+        /// room's tile dimensions by this and leaves the authored cells in the top-left of the larger
+        /// grid — the structural equivalent of <c>limX *= zoom</c>, so every consumer that already
+        /// reads <c>room.width * TILE_SIZE</c> (boundary exit, camera, the turret arena gate, pets,
+        /// telekinesis, replication) becomes correct without a second rule. A float rather than an int
+        /// because AS3 assigns the XML attribute straight onto a <c>Number</c>.</para>
+        /// </summary>
+        public float worldScale = 1f;
+
         public int lightsOn = 0;
         public bool returnsToDarkness = false;
 
@@ -405,6 +433,65 @@ namespace PFE.Systems.Map
         /// See <c>RoomEnvironment.destroyOn</c> for what false does to a hit; this is the authored half.
         /// </summary>
         public bool destroyOn = true;
+
+        /// <summary>
+        /// AS3 <c>Location.levitOn</c> — <b>false</b> when the room authors
+        /// <c>&lt;options levitoff="1"&gt;</c>.
+        ///
+        /// <para><b>The authored half of the same pair as <see cref="destroyOn"/>.</b> The importer
+        /// writes it (<c>AS3ToUnityConverter</c>), <c>RoomPopulator</c> carries it onto the runtime
+        /// <see cref="PFE.Systems.Map.RoomEnvironment"/>, and <c>sp_kdash</c> is its only reader
+        /// (<c>Spell.as:338</c>) — see <c>RoomEnvironment.levitationOff</c> for why the field stores the
+        /// <i>negative</i> flag.</para>
+        /// </summary>
+        public bool levitationOff = false;
+
+        /// <summary>
+        /// AS3 <c>Location.portOn</c> — <b>false</b> when the room authors
+        /// <c>&lt;options portoff="1"&gt;</c> (<c>Location.as:487-490</c>).
+        ///
+        /// <para><b>The authored half of the third restriction pair.</b> The importer writes it, the
+        /// generator carries it onto the runtime <see cref="PFE.Systems.Map.RoomEnvironment"/>, and it
+        /// has two readers that must agree: the teleport spell's gate and the challenge room's
+        /// <c>termh</c> help page (<c>restr_port</c>). Stored as the negative flag for the reason
+        /// <see cref="levitationOff"/> documents — an absent field must deserialize to "allowed".</para>
+        /// </summary>
+        public bool teleportOff = false;
+
+        /// <summary>
+        /// AS3 <c>Location.petOn</c> — <b>false</b> when the room authors
+        /// <c>&lt;options petoff="1"&gt;</c> (<c>Location.as:495-498</c>).
+        ///
+        /// <para><b>Only the authored half.</b> Two other rules clear the same flag on a room that
+        /// authors nothing — a conf-2 land's cells below the top two rows (<c>Land.as:568-571</c>) and
+        /// every challenge room whose <c>&lt;prob&gt;</c> is not <c>tip="2"</c>
+        /// (<c>Probation.as:100-103</c>) — so the runtime flag is the OR of three sources and this field
+        /// is one of them. See <see cref="PFE.Systems.Map.RoomEnvironment.petsOff"/>.</para>
+        /// </summary>
+        public bool petsOff = false;
+
+        /// <summary>
+        /// AS3 <c>Location.bezdna</c> (<c>Location.as:143</c>, default <c>false</c>) — <b>true</b> when the
+        /// room authors <c>&lt;options bezdna="1"&gt;</c> (<c>Location.as:430-432</c>).
+        ///
+        /// <para><b>A POSITIVE flag, unlike the three restriction flags above.</b> AS3's declaration
+        /// default is already <c>false</c>, so an absent field deserializing to <c>false</c> is the
+        /// correct answer and there is no pair to invert — the negative-flag trick exists only where the
+        /// oracle's default is <c>true</c>.</para>
+        ///
+        /// <para><b>Only the authored half.</b> The other source is code, not XML: conf 3's
+        /// <c>pass</c> column is marked bottomless by <c>Land.as:254</c> on the generated
+        /// <c>Location</c>, which reaches the runtime flag through
+        /// <see cref="PFE.Systems.Map.WorldBuilder"/> rather than through this field. See
+        /// <see cref="PFE.Systems.Map.RoomEnvironment.bezdna"/> for what it does.</para>
+        ///
+        /// <para><b>Read from the room's own <c>&lt;options&gt;</c> only.</b> <c>Location.as:376-387</c>
+        /// seeds twelve fields from the land's <c>&lt;act&gt;</c> and <c>bezdna</c> is not one of them,
+        /// so the converter passes <c>null</c> for the inherited table — a land that authored
+        /// <c>bezdna</c> would be ignored by the oracle too.</para>
+        /// </summary>
+        public bool bezdna = false;
+
         public int waterLevel = 100;
         public int waterType = 0;
         public float waterOpacity = 0f;

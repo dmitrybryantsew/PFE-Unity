@@ -309,6 +309,18 @@ namespace PFE.Data.Definitions
         public float armorCrit;
 
         /// <summary>
+        /// The effect this armour's <b>active ability</b> applies — AS3 <c>Armor.abil</c>
+        /// (<c>Armor.as:162-164</c>). Empty for 34 of the 35 rows; <c>astealth</c> is
+        /// <c>stealth_armor</c>.
+        ///
+        /// <para><b>Why it is a string and not an enum.</b> AS3 stores the effect id and hands it to
+        /// <c>addEffect()</c> verbatim (<c>UnitPlayer.as:3884</c>), so the id <i>is</i> the data. An
+        /// enum would be a second table to keep in step with <c>EffectDefinition</c>.</para>
+        /// </summary>
+        [Tooltip("Active-ability effect id (AS3 @abil). Empty means the armour has no ability.")]
+        public string armorAbility = string.Empty;
+
+        /// <summary>
         /// Per-upgrade-level equipment stats for armour — AS3's <c>&lt;upd&gt;</c> children, where
         /// <b>index == level</b>.
         ///

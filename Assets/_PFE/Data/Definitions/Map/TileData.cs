@@ -92,6 +92,48 @@ namespace PFE.Systems.Map
         public bool levelTwoSolid;
 
         /// <summary>
+        /// Seconds left on a <b>runtime ghost wall</b> — AS3 <c>Tile.t_ghost</c> (<c>Tile.as:44</c>),
+        /// stamped by <c>sp_gwall</c> (<c>Spell.as:449</c>). <c>0</c> means "not a ghost wall", which is
+        /// every authored tile.
+        ///
+        /// <para><b>Why seconds and not the oracle's integer ticks.</b> AS3's <c>t_ghost</c> is a count
+        /// of <i>one-second sweeps</i> (<c>Location.gwalls</c> runs once per second, <c>:3064-3083</c>),
+        /// so its unit is already "seconds remaining", not frames. Storing seconds keeps the lifetime
+        /// independent of whether the room ticks at 30 Hz (sim) or 60 Hz (legacy), which an integer
+        /// frame counter would not.</para>
+        ///
+        /// <para><b>It is deliberately separate from <see cref="physicsType"/>.</b> AS3's ghost wall is
+        /// <c>phis = 3</c>, which blocks <b>movement</b> but is transparent to bullets and to line of
+        /// sight (both test <c>phis == 1</c> exactly). The port's <see cref="TilePhysicsType"/> collapsed
+        /// 1/2/3 into <see cref="TilePhysicsType.Wall"/>, and setting <c>Wall</c> here would also make
+        /// the tile opaque to fog, drawn as terrain and a bullet stopper. So the tile keeps its
+        /// <see cref="TilePhysicsType.Air"/> physics and this flag carries the movement half alone:
+        /// <see cref="BlocksMovement"/> is the one predicate the movement readers use.</para>
+        /// </summary>
+        public float ghostWallSeconds;
+
+        /// <summary>True while this tile is a live runtime ghost wall (<see cref="ghostWallSeconds"/> &gt; 0).</summary>
+        public bool IsGhostWall => ghostWallSeconds > 0f;
+
+        /// <summary>
+        /// "Does this tile stop a body" — AS3's <c>phis &gt; 0</c> for the purposes of movement. A real
+        /// wall, or a live ghost wall. <b>Not</b> a platform or a stair, which have their own arms.
+        ///
+        /// <para><b>Every movement reader must use this, not <c>physicsType == Wall</c>.</b> That test
+        /// was correct until runtime ghost walls existed; with them it silently let a <c>sp_gwall</c>
+        /// wall be walked through. Sight, projectiles, fog and rendering keep reading
+        /// <see cref="physicsType"/> — the split is the whole point of the flag.</para>
+        ///
+        /// <para><b>The one deliberate exception is
+        /// <see cref="PFE.Systems.Physics.TileCollisionMath.IsSolidAt"/>,</b> which stays
+        /// <c>physicsType == Wall</c> because its consumers are the <i>object</i> probes (a thrown
+        /// object's bounce, the pet/climber AI) and AS3's object clause rejects <c>phis</c> 0 <b>and</b>
+        /// 3 (<c>loc/Box.as:1262</c>). Do not "fix" it to call this property — that is what makes a
+        /// thrown knife stop dead in a ghost wall the oracle lets it fly through.</para>
+        /// </summary>
+        public bool BlocksMovement => physicsType == TilePhysicsType.Wall || ghostWallSeconds > 0f;
+
+        /// <summary>
         /// <c>Tile.grav</c>'s default (<c>Tile.as:72</c>, <c>grav = 1</c>) — "ordinary gravity".
         ///
         /// <para><b>Why a named constant and not a literal <c>1f</c> at each site.</b> The value is read
@@ -408,6 +450,12 @@ namespace PFE.Systems.Map
             // AS3 `Tile.die()` sets `phis = 0`, and `phis` is the only thing that made the tile a
             // level-2 solid — a destroyed grate is no longer one, so the bit must not survive it.
             levelTwoSolid = false;
+
+            // The ghost-wall half of `phis = 0` (`Tile.as:356`). A ghost wall is a movement obstacle
+            // that lives in `ghostWallSeconds`, not in `physicsType`, so `Destroy` has to clear it
+            // explicitly or a tile destroyed while it was a ghost wall would keep blocking bodies
+            // forever — `BlocksMovement` would still be true with nothing left to expire it.
+            ghostWallSeconds = 0f;
         }
 
         /// <summary>

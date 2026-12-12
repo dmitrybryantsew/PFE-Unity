@@ -578,6 +578,33 @@ namespace PFE.Editor.Importers
                 unit.leavesCorpse = int.Parse(trupMatch.Groups[1].Value) > 0;
             }
 
+            // AS3 `Unit.as:1386-1389`:
+            //     if(node.@robot.length()) { this.opt.robot = true; }
+            //
+            // Presence, not value — same shape as `trup` above, and for the same reason: AS3 only ever
+            // writes `robot='1'`, so `robot='0'` does not exist in the data and presence is the whole
+            // test.
+            //
+            // `<param robot>` is the ONE producer of `UnitDefinition.isMechanical`, because
+            // `UnitStatusMath` already documents `isMechanical` as AS3's `opt.robot`: the electrical
+            // stun arm asks for `opt.robot` specifically (`Unit.as:3751`) while the weapon's
+            // `dopEffect` refuses `mech` (`:3810`), and the port has a single flag that its code
+            // resolves to the robot half. Before this line the field had no writer anywhere in the
+            // project, so it was `false` on all 148 rows — which made `CanReceiveElectricalStun`
+            // unreachable and left every machine cuttable.
+            //
+            // `mech` is deliberately NOT read here. AS3 sets both `opt.mech` and `Unit.mech` from it
+            // (`:1402-1406`) and the two are different tests, so folding `mech` into the same field
+            // would claim a machine can be EMP-stunned just because it is mechanical — the exact
+            // asymmetry `UnitStatusMath.CanReceiveStun` warns about. `<param mech>` therefore stays
+            // unwritten until the port has a second flag; the rows that author it today (`thunderhead`,
+            // `scythe`, the force field) are recorded on the boss controller instead.
+            var robotMatch = Regex.Match(attrs, @"\brobot='(\d+)'");
+            if (robotMatch.Success && int.Parse(robotMatch.Groups[1].Value) > 0)
+            {
+                SetPrivateField(unit, "isMechanical", true);
+            }
+
             // AS3 `Unit.as:1371-1375`:
             //     if(node.@hero.length()) { this.mHero = true; this.id_name = node.@hero; }
             //
@@ -1040,6 +1067,23 @@ namespace PFE.Editor.Importers
                 SetPrivateField(unit, "observationRange", observ);
             }
 
+            // Parse vision (sight-RANGE scale) — AS3 `Unit.vision:Number = 1` (`:484`), read on the same
+            // `<comb>` node: `if(node.@vision.length()) this.vision = node.@vision;` (`:1190-1193`).
+            //
+            // THE ATTRIBUTE IS ON `<comb>`, NOT `<vis>`. `<vis>` carries the sprite and the noise radius;
+            // `vision` is a combat row field. Searching globally would also pick up the nine
+            // `<dop vision='2'/>` weapon-mod rows, which is a different quantity on a different element.
+            //
+            // Only 2 rows author it (0.8 and 0.3), so leaving it unparsed made every observer see at the
+            // neutral 1 — a legal value, hence invisible: those two units simply had a normal sight range
+            // instead of a reduced one.
+            var visionMatch = Regex.Match(attrs, @"\bvision='([0-9.]+)'");
+            if (visionMatch.Success)
+            {
+                float vision = ParseFloat(visionMatch.Groups[1].Value);
+                SetPrivateField(unit, "vision", vision);
+            }
+
             // Parse ear (hearing multiplier).
             //
             // AS3 reads it on the SAME element as `observ` — `if(node.@ear.length()) this.ear =
@@ -1396,6 +1440,10 @@ namespace PFE.Editor.Importers
             SetPrivateField(unit, "canLevitate", false);
             SetPrivateField(unit, "canBeKnockedDown", true);
             SetPrivateField(unit, "isFixed", false);
+            // AS3's `opt.robot` — see ParseParams, which is the only writer that sets it true. Written
+            // here so "the source is silent" is an explicit false rather than whatever the previous row
+            // left behind, the same reason `isFixed` above is written.
+            SetPrivateField(unit, "isMechanical", false);
             // AS3 `public var blood:int = 0` (`Unit.as:416`) — NONE, not red. `blood == 0` is also the
             // bleed-immunity flag (`:1417-1420`), so a "sensible default" of Red is a combat change as
             // well as a colour one. ParseParams overrides this when the data authors `blood=`.

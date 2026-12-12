@@ -551,6 +551,15 @@ namespace PFE.Systems.Map.DataMigration
             env.noBlackReveal = ResolveFlag(as3Room, inheritedOptions, "noblack");
             if (float.TryParse(ResolveOption(as3Room, inheritedOptions, "vis", "1"), out float vis))
                 env.visibilityMultiplier = vis;
+            // `zoom` is NOT `vis` and must never share a slot with it: `vis` scales an observer's sight
+            // range, `zoom` multiplies the room's movement box (`Location.as:706-709`). They happen to
+            // both be 3 in the Thunder Head land (the land authors `vis='3'`, the arena authors
+            // `zoom="3"`), which is exactly the coincidence that would hide a mix-up.
+            if (float.TryParse(ResolveOption(as3Room, inheritedOptions, "zoom", "1"), out float zoom)
+                && zoom > 1f)
+            {
+                env.worldScale = zoom;
+            }
             if (int.TryParse(ResolveOption(as3Room, inheritedOptions, "lon", "0"), out int lon))
                 env.lightsOn = lon;
             env.returnsToDarkness = ResolveFlag(as3Room, inheritedOptions, "retdark");
@@ -558,6 +567,28 @@ namespace PFE.Systems.Map.DataMigration
             // ResolveFlag and inverting is the whole rule (`Location.as:488-492`); defaulting to true
             // is `Location.as:209`.
             env.destroyOn = !ResolveFlag(as3Room, inheritedOptions, "desoff");
+            // `levitoff` is the same negative-flag shape (`Location.as:483-486`), and the field stores
+            // the exception so an absent option keeps levitation ON.
+            env.levitationOff = ResolveFlag(as3Room, inheritedOptions, "levitoff");
+            // `portoff` is the third negative flag of the same shape (`Location.as:487-490`). It was
+            // the only one of the four that had no reader at all — see RoomEnvironment.teleportOff.
+            env.teleportOff = ResolveFlag(as3Room, inheritedOptions, "portoff");
+            // `petoff` — the fourth negative flag (`Location.as:495-498`). Two other rules clear the
+            // same flag on a room that authors nothing (conf-2 cells below row 1, and every non-boss
+            // challenge room); they are applied where the room is built, not here, because neither is
+            // an option on the room's XML.
+            env.petsOff = ResolveFlag(as3Room, inheritedOptions, "petoff");
+            // `bezdna` — the bottomless room (`Location.as:430-432`). Deliberately the ONLY flag in this
+            // method that passes `null` for the inherited table besides the three enemy-spawn options,
+            // and for the same reason: `Location.as:376-387` seeds twelve fields from the land's
+            // `<act>` and `bezdna` is not one of them. Reading the land's value here would make a
+            // bottomless room out of every room in a land that happened to author the attribute, and
+            // the oracle would not.
+            //
+            // The second source of this flag is not XML at all: conf 3's procedural `pass` column is
+            // marked by `Land.as:254` on the generated Location, so it arrives through WorldBuilder's
+            // per-cell pass and not through this line.
+            env.bezdna = ResolveFlag(as3Room, null, "bezdna");
             if (int.TryParse(ResolveOption(as3Room, inheritedOptions, "wlevel", "100"), out int wl))
                 env.waterLevel = wl;
             if (int.TryParse(ResolveOption(as3Room, inheritedOptions, "wtip", "0"), out int wt))

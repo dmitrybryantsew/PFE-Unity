@@ -269,12 +269,42 @@ namespace PFE.Data.Definitions.Campaign
         /// enter/leave paths, and it is built and registered by
         /// <c>RoomTransitionManager.BuildProbSessions</c>.</para>
         ///
-        /// <para><b>What is still not parsed: the four <c>&lt;scr&gt;</c> children</b> (alarm / in /
-        /// out / close, <c>Probation.as:105-130</c>) — the event scripts. Nothing runs them. The
-        /// <c>&lt;wave&gt;</c> <c>&lt;obj&gt;</c> payloads <b>are</b> parsed now, onto
-        /// <see cref="ProbWaveData.spawns"/>, because <c>ProbWaveSpawner</c> consumes them.</para>
+        /// <para><b>The four <c>&lt;scr&gt;</c> children are parsed too</b> — see
+        /// <see cref="alarmScript"/> and friends. The <c>&lt;wave&gt;</c> <c>&lt;obj&gt;</c> payloads are
+        /// on <see cref="ProbWaveData.spawns"/>, because <c>ProbWaveSpawner</c> consumes them.</para>
         /// </summary>
         public List<ProbContentData> contents = new List<ProbContentData>();
+
+        /// <summary>
+        /// AS3 <c>&lt;scr eve='alarm'&gt;</c> — run when the room's alarm is raised
+        /// (<c>Location.signal</c>, <c>Location.as:2916-2919</c>).
+        ///
+        /// <para><b>Null means "this prob authors no alarm script"</b>, which is what the oracle's
+        /// <c>if(Boolean(this.prob.alarmScript))</c> tests. Four probs author an event script at all
+        /// (measured against <c>GameData.as</c>): <c>director</c> alarm, <c>lasertag</c> out,
+        /// <c>robots</c> out, <c>barahlo</c> close.</para>
+        ///
+        /// <para><b><see cref="MapObjectScriptData"/> rather than <c>CampaignScriptAction</c>.</b> The
+        /// action list has to keep <c>@n</c> as a <i>string</i>: three shipped prob actions carry
+        /// non-numeric values (<c>n='d3'</c>, <c>n='a1'</c>, <c>n='wait'</c>) and
+        /// <c>CampaignScriptAction.numericParam</c> would fold all three to <c>-1</c>. It is also the
+        /// exact shape <c>ScriptRunner.Run</c> takes, so no projection step can drop a field.</para>
+        /// </summary>
+        public MapObjectScriptData alarmScript;
+
+        /// <summary>AS3 <c>&lt;scr eve='in'&gt;</c> — run when the player enters (<c>Probation.as:235-238</c>).</summary>
+        public MapObjectScriptData inScript;
+
+        /// <summary>
+        /// AS3 <c>&lt;scr eve='out'&gt;</c> — run when the player leaves an <b>uncleared</b> room
+        /// (<c>Probation.as:255-258</c>). A cleared room loots its prizes instead; the oracle's
+        /// <c>else</c> is what this script lives in.
+        /// </summary>
+        public MapObjectScriptData outScript;
+
+        /// <summary>AS3 <c>&lt;scr eve='close'&gt;</c> — run when the room is cleared
+        /// (<c>Probation.as:222-225</c>).</summary>
+        public MapObjectScriptData closeScript;
 
         /// <summary>
         /// AS3 <c>&lt;wave&gt;</c> children: the timed spawn groups behind

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using PFE.Data.Localisation;
 using UnityEngine;
 
 namespace PFE.Data.Definitions
@@ -31,9 +32,12 @@ namespace PFE.Data.Definitions
     public sealed class UnitNameTable
     {
         /// <summary>
-        /// The localisation document, as a Unity resource path. The same file
-        /// <c>PFE.UI.Common.PfeTextTableProvider.TextTableResourcePath</c> names — repeated rather than
-        /// referenced because that type lives in the UI assembly and this one must not depend on it.
+        /// The default pack, as a Unity resource path — used only for the warning text now that the
+        /// document itself comes from <see cref="LocalisationCatalog"/>.
+        ///
+        /// <para>Kept public because <c>ReplicCatalog</c> and the localisation lints name it, and kept
+        /// at the same value because a lint pins the literal. It is no longer the file this class
+        /// reads: the selected language's document is.</para>
         /// </summary>
         public const string TextTableResourcePath = "Localisation/text_en";
 
@@ -68,6 +72,7 @@ namespace PFE.Data.Definitions
         }
 
         private static UnitNameTable _shared;
+        private static int _parsedVersion = -1;
 
         /// <summary>
         /// The session's table, parsed on first use from the localisation document.
@@ -75,24 +80,35 @@ namespace PFE.Data.Definitions
         /// <para>A missing document yields <see cref="Empty"/> and one warning, not an exception: every
         /// caller has a documented fallback (the unit keeps its default name), and failing here would
         /// take a spawn down over a cosmetic string.</para>
+        ///
+        /// <para><b>Follows the language.</b> The names live in the same document the interface reads,
+        /// so this used to load <c>text_en</c> directly — which meant a language switch renamed the
+        /// menus and left every raider called "Pooptooth". The document now comes from
+        /// <see cref="LocalisationCatalog"/> and the table re-parses when the catalogue's version moves.
+        /// Re-parsing refills the pools, so a name already handed to a living unit can be drawn again
+        /// by a later spawn; that is the honest trade — the alternative is a raider whose name is in a
+        /// language the player just turned off.</para>
         /// </summary>
         public static UnitNameTable Shared
         {
             get
             {
-                if (_shared != null) return _shared;
+                if (_shared != null && _parsedVersion == LocalisationCatalog.Version) return _shared;
 
-                TextAsset asset = Resources.Load<TextAsset>(TextTableResourcePath);
-                if (asset == null)
+                LocalisationCatalog.EnsureLoaded();
+                string xml = LocalisationCatalog.SelectedDocument;
+                if (xml == null)
                 {
                     Debug.LogWarning(
                         "[UnitNameTable] No localisation document at Resources/" + TextTableResourcePath +
                         ".xml — starred enemies keep their default species name.");
                     _shared = Empty;
+                    _parsedVersion = LocalisationCatalog.Version;
                     return _shared;
                 }
 
-                _shared = Parse(asset.text);
+                _shared = Parse(xml);
+                _parsedVersion = LocalisationCatalog.Version;
                 return _shared;
             }
         }
@@ -101,7 +117,11 @@ namespace PFE.Data.Definitions
         /// Drop the session's table, so the next <see cref="Shared"/> re-parses and every name is
         /// available again. For a new game and for a test that swaps the document.
         /// </summary>
-        public static void Reset() => _shared = null;
+        public static void Reset()
+        {
+            _shared = null;
+            _parsedVersion = -1;
+        }
 
         /// <summary>
         /// True when the document authored a list for <paramref name="key"/> — <b>whether or not it has

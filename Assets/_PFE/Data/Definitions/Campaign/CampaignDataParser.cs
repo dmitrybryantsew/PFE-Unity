@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Xml;
+using PFE.Systems.Map;
 using UnityEngine;
 
 namespace PFE.Data.Definitions.Campaign
@@ -705,7 +706,101 @@ namespace PFE.Data.Definitions.Campaign
                 }
             }
 
+            // AS3 `if(this.xml.scr.length())` (Probation.as:105-126) — the four event scripts, each
+            // keyed by `@eve`. Read AFTER the waves only because that is where the oracle's constructor
+            // happens to put it; nothing here depends on the order.
+            ParseProbScripts(probNode, prob);
+
             return prob;
+        }
+
+        /// <summary>
+        /// The four <c>&lt;scr eve='…'&gt;</c> event scripts of a <c>&lt;prob&gt;</c>
+        /// (<c>Probation.as:105-126</c>).
+        ///
+        /// <para><b>Both authoring shapes.</b> A script is either a list of <c>&lt;s&gt;</c> children
+        /// (<c>director</c>, <c>lasertag</c>, <c>barahlo</c>) or a single node that carries the action on
+        /// itself — <c>&lt;scr eve='out' act='allact' val='close' n='1'/&gt;</c> for <c>robots</c>. That
+        /// is the same dual shape <c>Script.as:47-53</c> accepts for every script in the game, and
+        /// reading only the first form would silently drop <c>robots</c>' close-door action.</para>
+        ///
+        /// <para><b>An unrecognised <c>eve</c> is dropped, not stored.</b> The oracle's four
+        /// <c>if</c>s have no else, so a fifth event name would be constructed and then never started —
+        /// carrying it would only invite a later reader to believe something runs it.</para>
+        /// </summary>
+        static void ParseProbScripts(XmlNode probNode, ProbRoomDefinition prob)
+        {
+            XmlNodeList scrNodes = probNode.SelectNodes("./scr");
+            if (scrNodes == null) return;
+
+            foreach (XmlNode scrNode in scrNodes)
+            {
+                string eve = scrNode.Attributes?["eve"]?.Value?.Trim() ?? string.Empty;
+                MapObjectScriptData script = ParseScriptNode(scrNode);
+                if (script == null) continue;
+
+                switch (eve)
+                {
+                    case "alarm": prob.alarmScript = script; break;
+                    case "in":    prob.inScript = script; break;
+                    case "out":   prob.outScript = script; break;
+                    case "close": prob.closeScript = script; break;
+                }
+            }
+        }
+
+        /// <summary>
+        /// One script node into the action list <c>ScriptRunner</c> consumes — <c>Script.as:44-56</c>:
+        /// the <c>&lt;s&gt;</c> children when there are any, otherwise the node's own attributes.
+        /// </summary>
+        /// <returns><c>null</c> for a node that yields no action at all, which is not a script.</returns>
+        static MapObjectScriptData ParseScriptNode(XmlNode scrNode)
+        {
+            if (scrNode == null) return null;
+
+            var script = new MapObjectScriptData
+            {
+                eventName = scrNode.Attributes?["eve"]?.Value?.Trim() ?? string.Empty,
+            };
+
+            XmlNodeList actionNodes = scrNode.SelectNodes("./s");
+            if (actionNodes != null && actionNodes.Count > 0)
+            {
+                foreach (XmlNode actionNode in actionNodes)
+                {
+                    script.actions.Add(ParseScriptAction(actionNode));
+                }
+
+                return script.actions.Count > 0 ? script : null;
+            }
+
+            // `<scr act='allact' val='close' n='1'/>` — the node IS the action.
+            if (scrNode.Attributes?["act"] != null)
+            {
+                script.actions.Add(ParseScriptAction(scrNode));
+                return script;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// One <c>&lt;s&gt;</c> (or self-authored <c>&lt;scr&gt;</c>) into a raw action row.
+        /// <b>Every field stays a string</b> — see <see cref="ProbRoomDefinition.closeScript"/> for why
+        /// <c>@n</c> must not be narrowed to an int here.
+        /// </summary>
+        static MapObjectScriptActionData ParseScriptAction(XmlNode node)
+        {
+            return new MapObjectScriptActionData
+            {
+                act = node.Attributes?["act"]?.Value?.Trim() ?? string.Empty,
+                targ = node.Attributes?["targ"]?.Value?.Trim() ?? string.Empty,
+                val = node.Attributes?["val"]?.Value?.Trim() ?? string.Empty,
+                n = node.Attributes?["n"]?.Value?.Trim() ?? string.Empty,
+                opt1 = node.Attributes?["opt1"]?.Value?.Trim() ?? string.Empty,
+                opt2 = node.Attributes?["opt2"]?.Value?.Trim() ?? string.Empty,
+                t = node.Attributes?["t"]?.Value?.Trim() ?? string.Empty,
+            };
         }
 
         private static XmlDocument ExtractGameXmlDocument(string content)

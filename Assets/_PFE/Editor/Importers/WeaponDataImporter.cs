@@ -472,18 +472,12 @@ namespace PFE.Editor.Importers
             int tipdam = AttrI(charT1, "tipdam", 0);
             def.damageType = (DamageType)tipdam;
 
-            // crit: AS3 stores a multiplier (e.g. crit='2' → critCh=0.2, critM=1)
-            float crit = AttrF(charT1, "crit", 0f);
-            if (crit > 0f)
-            {
-                def.critChance     = 0.1f * crit;
-                def.critMultiplier = crit;
-            }
-            else
-            {
-                def.critChance     = 0.1f;
-                def.critMultiplier = 2f;
-            }
+            // crit: `Weapon.as:803-808` — `if(param1.@crit.length()) { critM = @crit - 1;
+            // critCh = 0.1 * @crit; }`. The rule lives in `WeaponXmlAttrs.CritChance` so the offline
+            // wall can execute it; the comment there records why presence (not value) is the test and
+            // why `crit` is never the damage multiplier.
+            def.critChance     = CritChance(charT1);
+            def.critMultiplier = 2f;   // `critDamMult`, not `crit` — see `WeaponXmlAttrs.CritChance`
 
             // ── <phis> ───────────────────────────────────────────────────────
             string phis = Node(body, "phis") ?? "";

@@ -210,6 +210,68 @@ namespace PFE.Data.Definitions
         }
 
         /// <summary>
+        /// AS3 <c>Box.molnDam</c> — the <c>@moln</c> damage of a periodic lightning emitter
+        /// (<c>Box.as:76</c>, parsed at <c>:204-208</c> and again at <c>:361-365</c>).
+        ///
+        /// <para><b>Zero means "not an emitter", and that is the gate</b>
+        /// (<c>Box.as:554</c>: <c>if(this.molnDam &gt; 0)</c>). Exactly one shipped definition carries
+        /// it — <c>moln1</c>, <c>moln='400' period='40'</c> — and the <c>moln</c> challenge room places
+        /// forty-seven of them. The damage is <b>per discharge</b>, not per second: 400 at 30 hp a
+        /// discharge is instant death, which is what a lightning plate should be.</para>
+        ///
+        /// <para><b>A reader, not a stored field.</b> The importer already preserves every attribute
+        /// verbatim in <see cref="legacyAttributes"/>, so this needs no re-import — the same argument
+        /// <see cref="GetRem"/> makes.</para>
+        /// </summary>
+        public float GetMolnDamage()
+        {
+            return float.TryParse(
+                GetAttribute("moln"),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out float parsed)
+                ? parsed
+                : 0f;
+        }
+
+        /// <summary>
+        /// AS3 <c>Box.molnPeriod</c> — how many ticks between two discharges
+        /// (<c>Box.as:78</c>, default <c>60</c>; parsed at <c>:210-214</c>).
+        ///
+        /// <para><b>60 is two seconds at the oracle's 30 fps</b>, which is the slowest a plate is ever
+        /// authored; <c>moln1</c> uses <c>40</c> (1.33 s), which is what makes a row of them a timing
+        /// puzzle rather than a wall of death. The number is written out rather than named from
+        /// <c>MolnRule.DefaultPeriodTicks</c> because this assembly is <c>PFE.Data</c> and the rule is
+        /// in <c>PFE.Sim</c>, which references it — the dependency runs one way and this is the wrong
+        /// way.</para>
+        /// </summary>
+        public int GetMolnPeriod()
+        {
+            return ParseIntAttribute("period", 60);
+        }
+
+        /// <summary>
+        /// AS3 <c>Box.electroDam</c> — the <c>@electro</c> charge of an electric-floor plate
+        /// (<c>Box.as:62</c>, parsed at <c>:200-203</c>).
+        ///
+        /// <para><b>Zero means "not a plate".</b> One shipped definition carries it — <c>elpanel</c>,
+        /// <c>electro='100'</c> — and it is placed in the <c>electro</c> room, in the boss enclosures and
+        /// on several lands. The value is the damage <i>per shock</i>; the room's field is the largest
+        /// of its closed plates (<c>Location.electroCheck</c>, <c>Location.as:2887-2898</c>), folded by
+        /// <c>ElectroFieldRule</c> in <c>PFE.Sim</c>.</para>
+        /// </summary>
+        public float GetElectroDamage()
+        {
+            return float.TryParse(
+                GetAttribute("electro"),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out float parsed)
+                ? parsed
+                : 0f;
+        }
+
+        /// <summary>
         /// AS3 <c>Box.door_opac</c> — the <c>@opac</c> a door stamps onto every tile it covers.
         ///
         /// <para><c>Box.as:72</c> declares it as <c>1</c>, <c>:293-295</c> parses <c>@opac</c> into it,

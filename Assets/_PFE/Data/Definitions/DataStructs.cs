@@ -826,17 +826,57 @@ namespace PFE.Data.Definitions
         /// (<c>Armor.as:262-266</c>). Scales <c>Pers.visiMult</c> (<c>Pers.as:2025-2029</c>) and is the
         /// reason a suit of armour can make you harder to see.
         ///
-        /// <para><b>Neutral is 0</b> (<c>Armor.as:38</c>), and the sign is negative-for-better: the
-        /// <c>&lt;upd&gt;</c> values in the shipped data are <c>-0.1</c>…<c>-0.3</c>, i.e. a
-        /// <i>reduction</i> in visibility. The PipBuck prints it as <c>Math.round(sneak * 100)%</c>
-        /// (<c>PipPage.as:621-624</c>), so <c>-0.2</c> reads as <c>-20%</c>.</para>
+        /// <para><b>Neutral is 0</b> (<c>Armor.as:36</c>), and the values are <b>positive</b>:
+        /// <c>Pers.armorParameters</c> folds it as <c>visiMult *= 1 - sneak</c>
+        /// (<c>Pers.as:2025-2029</c>), so <c>0.3</c> is a 30 % <i>reduction</i> in visibility. The
+        /// shipped data runs <c>0.1</c>…<c>0.4</c> and never negative — an earlier revision of this
+        /// comment claimed <c>-0.1</c>…<c>-0.3</c> and "negative is better", which would have made
+        /// every sneak suit <i>more</i> visible once the fold existed. The PipBuck prints it as
+        /// <c>Math.round(sneak * 100)%</c> (<c>PipPage.as:621-624</c>), i.e. <c>+20%</c>.</para>
         ///
         /// <para>Measured 2026-10-14: 9 of the 55 <c>&lt;upd&gt;</c> elements carry <c>sneak</c>. It was
         /// previously on <see cref="ArmourDataParser"/>'s omission list as "the port has no sneak
         /// channel" — true of the <i>combat</i> aggregator, but the info pane reads it directly from the
         /// instance, so the value is now carried rather than lost.</para>
         /// </summary>
-        public float sneak;                  // Stealth modifier, negative is better  AS3 @sneak
+        public float sneak;                  // Stealth modifier, positive reduces visibility  AS3 @sneak
+
+        /// <summary>
+        /// Whether this level's <c>&lt;upd&gt;</c> element declared <c>@sneak</c> at all — AS3's
+        /// <c>Armor.showObsInd</c>, which is set by <b>presence</b> and not by value
+        /// (<c>Armor.as:269-272</c>):
+        /// <code>
+        /// if(param1.@sneak.length()) { this.sneak = param1.@sneak; this.showObsInd = true; }
+        /// </code>
+        ///
+        /// <para><b>Why presence needs its own field.</b> A <c>sneak='0'</c> row would be
+        /// indistinguishable from "no <c>sneak</c>" if the flag were derived from the value, and the two
+        /// differ in the oracle: the first turns the awareness meter on, the second leaves it off. No
+        /// shipped row declares <c>sneak='0'</c>, so this is a latent difference rather than a live
+        /// one — carried exactly because "it happens not to occur today" is how the port has been bitten
+        /// before. <c>Armor.showObsInd</c> is never cleared once set, so the fold ORs across levels.</para>
+        /// </summary>
+        public bool sneakDeclared;
+
+        // ── The armour ability's mana pool (Armor.as:58-68, read at :274-289) ─────────────────────
+        //
+        // Exactly one of the 35 armour rows declares these: `astealth` (1000 / 100 / 1 / 1). The
+        // oracle's names are maxmana / dmana_act / dmana_use / dmana_res; they are the pool the
+        // armour's *active ability* spends, separate from the character's own mana. The live value
+        // is not here — it is `UnitStats.ArmourMana`, because it is runtime state that starts at 0
+        // on equip (UnitPlayer.as:3812) and is not part of the item definition.
+
+        /// <summary>AS3 <c>Armor.maxmana</c> from <c>&lt;upd mana='…'&gt;</c>. 0 = no ability pool.</summary>
+        public float manaCapacity;
+
+        /// <summary>AS3 <c>Armor.dmana_act</c> from <c>&lt;upd act='…'&gt;</c> — mana to switch the ability ON.</summary>
+        public float activateCost;
+
+        /// <summary>AS3 <c>Armor.dmana_use</c> from <c>&lt;upd used='…'&gt;</c> — mana drained per tick while it is ON.</summary>
+        public float upkeepCost;
+
+        /// <summary>AS3 <c>Armor.dmana_res</c> from <c>&lt;upd res='…'&gt;</c> — mana restored per tick while it is OFF.</summary>
+        public float restoreRate;
 
         /// <summary>
         /// Chance (0..1) that the flat rating applies to a hit — AS3 <c>Armor.armor_qual</c>, parsed

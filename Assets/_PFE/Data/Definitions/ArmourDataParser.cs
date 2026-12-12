@@ -87,6 +87,14 @@ namespace PFE.Data.Definitions
         public float crit;
 
         /// <summary>
+        /// AS3 <c>@abil</c> → <c>Armor.abil</c> (<c>Armor.as:162-164</c>) — the id of the effect the
+        /// armour's active ability applies. Exactly <b>one</b> of the 35 rows sets it:
+        /// <c>astealth → stealth_armor</c>. Read by <c>UnitPlayer.armorAbil()</c>
+        /// (<c>:3873-3896</c>), which spends the armour's own mana pool to toggle it.
+        /// </summary>
+        public string ability;
+
+        /// <summary>
         /// Per-upgrade-level stats, <b>index == level</b>, from the <c>&lt;upd&gt;</c> children. Never
         /// null and never empty: an <c>&lt;armor&gt;</c> with no <c>&lt;upd&gt;</c> gets a single
         /// all-zero level plus a warning, so <c>levels[0]</c> is always safe to read.
@@ -164,6 +172,7 @@ namespace PFE.Data.Definitions
             target.armorGunsMult = gunsMult;
             target.armorMagicMult = magicMult;
             target.armorCrit = crit;
+            target.armorAbility = ability ?? string.Empty;
 
             // Per-level half (Armor.as:186-193).
             target.armourLevels = (EquipmentData[])levels.Clone();
@@ -213,12 +222,16 @@ namespace PFE.Data.Definitions
             "id", "price", "sort", "hp", "tip", "hide", "und", "norep",
             // Per-item multipliers, read by Armor.as:131-143 in the constructor.
             "melee", "guns", "magic", "crit",
+            // The active-ability id (Armor.as:162-164).
+            "abil",
         };
 
         /// <summary>Attributes of <c>&lt;upd&gt;</c> this parser reads into the level stats.</summary>
         private static readonly HashSet<string> HandledUpdAttributes = new HashSet<string>
         {
             "armor", "marmor", "qual", "dexter", "sneak", "radx",
+            // The armour ability's mana pool and its three costs (Armor.as:274-289).
+            "mana", "act", "used", "res",
         };
 
         /// <summary>
@@ -237,7 +250,6 @@ namespace PFE.Data.Definitions
             { "comp", "component id used for the upgrade — crafting subsystem" },
             { "h2o", "Armor.h2oMult, water-drain multiplier — no consumer in the port" },
             { "tre", "Armor.tre — no consumer in the port" },
-            { "abil", "armour ability id — the ability subsystem is not ported" },
             { "fly", "Armor.ableFly, flight permission — only 'ali' sets it" },
         };
 
@@ -246,10 +258,6 @@ namespace PFE.Data.Definitions
         {
             { "kol", "the *component quantity* needed for this upgrade level, read by PipPage.as:429-431 " +
                      "(crafting UI), never by Armor.getXmlParam" },
-            { "mana", "Armor.maxmana, the armour's own mana pool" },
-            { "act", "Armor.dmana_act, armour-ability mana cost" },
-            { "used", "Armor.dmana_use, armour-ability mana cost" },
-            { "res", "Armor.dmana_res, armour-ability mana restore" },
             { "dark", "NOT read by Armor.getXmlParam at all — 'amul_adept' carries dark='0.2' and AS3 " +
                       "ignores it. Recorded so the omission is not later 'fixed' into a divergence" },
         };
@@ -309,6 +317,7 @@ namespace PFE.Data.Definitions
             data.gunsMult = ReadFloat(attributes, "guns", 1f);
             data.magicMult = ReadFloat(attributes, "magic", 1f);
             data.crit = ReadFloat(attributes, "crit", 0f);
+            data.ability = attributes.TryGetValue("abil", out string abil) ? abil : null;
 
             foreach (var attribute in attributes)
             {
@@ -387,7 +396,13 @@ namespace PFE.Data.Definitions
                         continue;
 
                     case "sneak":
-                        if (TryFloat(attribute.Value, out float sneak)) equipment.sneak = sneak;
+                        if (TryFloat(attribute.Value, out float sneak))
+                        {
+                            equipment.sneak = sneak;
+                            // Armor.as:269-272 sets showObsInd on the attribute's PRESENCE, not on its
+                            // value, so a hypothetical sneak='0' still turns the awareness meter on.
+                            equipment.sneakDeclared = true;
+                        }
                         else owner.warnings.Add($"{owner.id}: <upd @sneak='{attribute.Value}'> is not a number.");
                         continue;
 
@@ -396,6 +411,29 @@ namespace PFE.Data.Definitions
                     case "radx":
                         if (TryFloat(attribute.Value, out float radx)) equipment.radVul = 1f - radx;
                         else owner.warnings.Add($"{owner.id}: <upd @radx='{attribute.Value}'> is not a number.");
+                        continue;
+
+                    // ── The armour ability's mana pool (Armor.as:274-289) ────────────────────────
+                    // @mana is the *capacity*, not the current value: Armor.maxmana. The live pool
+                    // starts at 0 on equip (UnitPlayer.as:3812).
+                    case "mana":
+                        if (TryFloat(attribute.Value, out float capacity)) equipment.manaCapacity = capacity;
+                        else owner.warnings.Add($"{owner.id}: <upd @mana='{attribute.Value}'> is not a number.");
+                        continue;
+
+                    case "act":
+                        if (TryFloat(attribute.Value, out float activate)) equipment.activateCost = activate;
+                        else owner.warnings.Add($"{owner.id}: <upd @act='{attribute.Value}'> is not a number.");
+                        continue;
+
+                    case "used":
+                        if (TryFloat(attribute.Value, out float upkeep)) equipment.upkeepCost = upkeep;
+                        else owner.warnings.Add($"{owner.id}: <upd @used='{attribute.Value}'> is not a number.");
+                        continue;
+
+                    case "res":
+                        if (TryFloat(attribute.Value, out float restore)) equipment.restoreRate = restore;
+                        else owner.warnings.Add($"{owner.id}: <upd @res='{attribute.Value}'> is not a number.");
                         continue;
                 }
 
