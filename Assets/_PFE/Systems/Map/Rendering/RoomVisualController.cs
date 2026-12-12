@@ -830,6 +830,32 @@ namespace PFE.Systems.Map.Rendering
         /// </summary>
         public void Initialize(RoomInstance room)
         {
+            // Drop the previous room's prob step before anything else. The hook is a single slot on the
+            // room and holds a delegate onto THIS component; leaving it behind would let a room that has
+            // been parked as a background simulation keep stepping a controller that now presents a
+            // different room. The method also guards on identity — this is the cheap half.
+            if (roomInstance != null && roomInstance.ProbStepHook != null &&
+                roomInstance.ProbStepHook.Target == (object)this)
+            {
+                roomInstance.ProbStepHook = null;
+            }
+
+            // Same rule for the autoclose fire slot: one slot per room, holding a delegate onto THIS
+            // component, so a parked room must not keep firing into the controller that moved on.
+            if (roomInstance != null && roomInstance.AutoCloseHook != null &&
+                roomInstance.AutoCloseHook.Target == (object)this)
+            {
+                roomInstance.AutoCloseHook = null;
+            }
+
+            // And the same for the lightning plates: a parked room must not keep firing a controller
+            // that now presents a different room.
+            if (roomInstance != null && roomInstance.MolnHook != null &&
+                roomInstance.MolnHook.Target == (object)this)
+            {
+                roomInstance.MolnHook = null;
+            }
+
             if (isInitialized)
             {
                 ParkCurrentRoomIfStillOccupied(room);
@@ -843,6 +869,26 @@ namespace PFE.Systems.Map.Rendering
             }
 
             roomInstance = room;
+
+            // Hand this room its prob step (AS3 `Location.step` → `prob.step()`, `Location.as:3355-3358`).
+            // Bound here, not driven from a tick of our own: the wave countdown is a FRAME count at
+            // 30 fps, and this component's per-frame method is `LateUpdate`. Only `RoomInstance.Update`
+            // is the port's 30 Hz step. The setter is above so a parked room cannot keep calling us.
+            if (roomInstance != null)
+            {
+                roomInstance.ProbStepHook = StepProbRoom;
+
+                // `Interact.step`'s autoclose fire slot (Interact.as:630-637). Bound next to the prob
+                // step because it is the same kind of thing: a 30 Hz countdown owned by the room, whose
+                // effect needs something the room cannot hold.
+                roomInstance.AutoCloseHook = StepAutoClose;
+
+                // `Box.step`'s lightning discharge (`Box.as:554-569` -> `attMoln`, `:730-743`). Same
+                // kind of binding: a 30 Hz countdown the room owns, whose consequence needs bodies the
+                // room does not hold.
+                roomInstance.MolnHook = StepMoln;
+            }
+
             Profiler.Mark("room.resolveTileDb");
             visibilityRevealTargetPlayer = null;
 
@@ -1099,6 +1145,11 @@ namespace PFE.Systems.Map.Rendering
             // the oracle has.
             roomUnitSpawner.SetScriptHosts(areaTriggerSystem, areaTriggerSystem);
 
+            // ...and the fog read-back its noise ripple inverts (`Unit.getTileVisi`). The mask this
+            // samples is the same one S.A.T.S. uses to admit a target, so a ripple and a S.A.T.S. cell
+            // can never disagree about whether a unit is in cover.
+            roomUnitSpawner.SetNoiseVisibilityProbe(FogVisibilityForNoiseRipple);
+
             EnsureBoundaryDoorTriggers(room);
 
             // Set world position
@@ -1346,6 +1397,97 @@ namespace PFE.Systems.Map.Rendering
         }
 
         /// <summary>
+        /// The prob room's wave timer, one call per room step — AS3 <c>Location.step</c>'s
+        /// <c>if(this.prob) this.prob.step()</c> (<c>Location.as:3355-3358</c>).
+        ///
+        /// <para><b>Bound onto <see cref="RoomInstance.ProbStepHook"/>, not driven from here.</b> See the
+        /// hook's own remarks: the countdown is in frames at 30 fps and this component's
+        /// <c>LateUpdate</c> is per rendered frame. The room is the port's one 30 Hz step.</para>
+        ///
+        /// <para><b>Guarded on "is this still my room".</b> The hook is a single slot on the room and the
+        /// controller is re-initialised on every transition, so a room that has been parked as a
+        /// background simulation would otherwise keep calling the controller that now presents a
+        /// different room. AS3 steps exactly one location's prob, so answering "not mine" is the faithful
+        /// answer rather than a defensive one.</para>
+        /// </summary>
+        private void StepProbRoom(RoomInstance room)
+        {
+            if (!isInitialized || !ReferenceEquals(room, roomInstance)) return;
+
+            PFE.Systems.Map.Generation.ProbRoomSessions sessions =
+                PFE.Systems.Map.Streaming.RoomTransitionManager.Instance?.ProbSessions;
+
+            sessions?.Step(room);
+        }
+
+        /// <summary>
+        /// The <c>autoclose</c> fire slot, one call per room step for the object whose countdown just
+        /// reached 1 — AS3 <c>Interact.step</c>'s <c>this.command("close")</c>
+        /// (<c>serv/Interact.as:630-637</c>).
+        ///
+        /// <para><b>Host-authoritative, and that is the whole multiplayer contract here.</b> Both peers
+        /// advance the counter (it is a pure function of the ticks that have passed, so they cannot
+        /// disagree), but only the host may <i>act</i> on it. The verb is
+        /// <c>command("close")</c>, whose oracle body re-enters the object's <c>allAct</c>
+        /// (<c>:1739-1741</c>) — a scripted effect. Running that on a client would apply a scripted
+        /// effect twice, once locally and once more when the host's result replicated, which is exactly
+        /// the "local-only truth" this port forbids. The client instead sees
+        /// <c>runtimeState.isOpen</c> go false through <c>SimRoomDelta.DoorStates</c>.</para>
+        ///
+        /// <para><b>Guarded on "is this still my room".</b> Same reason as
+        /// <see cref="StepProbRoom"/>: the hook is a single slot on the room and this component is
+        /// re-initialised on every transition.</para>
+        /// </summary>
+        private void StepAutoClose(RoomInstance room, ObjectInstance obj)
+        {
+            if (!isInitialized || !ReferenceEquals(room, roomInstance)) return;
+
+            if (PFE.Core.SimAuthorityContext.PeerRole == PFE.Core.SimPeerRole.Client) return;
+
+            // `ObjectInteractionBroadcast` is the port of `obj.command(verb)` for one target —
+            // `RunOn` is `ObjectVerbCommand.Apply` with no broadcast param, so the verb re-enters the
+            // object's `allAct` exactly as a bare `command("close")` does in the oracle.
+            PFE.Systems.Map.Actions.ObjectInteractionBroadcast.Current?.RunOn(room, obj, "close");
+        }
+
+        /// <summary>
+        /// The <c>moln</c> fire slot, one call per room step for the plate whose countdown just reached
+        /// its period — AS3 <c>Box.as:554-569</c>.
+        ///
+        /// <para><b>Two halves, two authorities.</b> The <i>bolt</i> is presentation: both peers draw
+        /// it, because both step the same counter and it is deterministic. The <i>damage</i> is a write
+        /// to authoritative health and only the host may report it — the client learns the number from
+        /// <c>SimUnitState.Health</c>, exactly as it learns every other hit. Running the sweep on a
+        /// client would apply the plate's damage locally on top of the host's replicated result, which
+        /// is the "local-only truth" this port forbids.</para>
+        ///
+        /// <para><b>Guarded on "is this still my room".</b> Same reason as
+        /// <see cref="StepAutoClose"/>: the hook is a single slot on the room and this component is
+        /// re-initialised on every transition.</para>
+        /// </summary>
+        private void StepMoln(RoomInstance room, ObjectInstance plate)
+        {
+            if (!isInitialized || !ReferenceEquals(room, roomInstance) || plate == null) return;
+
+            // AS3 `vis.gotoAndPlay("moln")` — the bolt drawn on the plate itself. The port's plate
+            // visual is a single-frame prop, so the flash is the shared spark particle the hit impacts
+            // already use (`UnitHitImpactRules.SparkId`), emitted at the plate's own centre.
+            if (particleEmitter != null)
+            {
+                Rect bounds = plate.GetApproximateBounds();
+                Vector2 local = new Vector2(bounds.center.x, bounds.yMax);
+                Vector2 origin = WorldCoordinates.RoomOriginPixel(room);
+                particleEmitter.Emit(
+                    PFE.Systems.Particles.UnitHitImpactRules.SparkId,
+                    WorldCoordinates.PixelToUnity(local + origin));
+            }
+
+            if (PFE.Core.SimAuthorityContext.PeerRole == PFE.Core.SimPeerRole.Client) return;
+
+            roomUnitSpawner?.ApplyMolnDischarge(room, plate);
+        }
+
+        /// <summary>
         /// Append a caller-authored <see cref="UnitInstance"/> to this room and build it now.
         /// </summary>
         /// <remarks>
@@ -1417,6 +1559,16 @@ namespace PFE.Systems.Map.Rendering
         }
 
         /// <summary>
+        /// <see cref="TryGetFogVisibility"/> as a nullable — the shape the noise ripple's probe takes,
+        /// where <c>null</c> means "no mask to sample" rather than "black". See
+        /// <see cref="PFE.Sim.Units.NoiseRippleRules.IsTileVisible"/> for why the two are different.
+        /// </summary>
+        private float? FogVisibilityForNoiseRipple(Vector3 worldPosition)
+        {
+            return TryGetFogVisibility(worldPosition, out float visibility) ? visibility : (float?)null;
+        }
+
+        /// <summary>
         /// The GameObject a runtime-added <see cref="UnitInstance"/> was built into, or false when the
         /// room has no spawner or the record is not live. See
         /// <see cref="RoomUnitSpawner.TryGetSpawnedObject"/> for why the caller cannot find it itself.
@@ -1483,7 +1635,16 @@ namespace PFE.Systems.Map.Rendering
             unit.position = WorldCoordinates.UnityToPixel(
                 backgroundPhysicalObjectParent.InverseTransformPoint(worldPosition));
 
-            roomInstance.units.Add(unit);
+            // Idempotent on purpose. A caller that built the record through
+            // `RoomPopulator.CreateUnit` (the prob-wave path, which needs the authored `tr`/`hero`
+            // placement handling) already has it in `room.units`; a caller that built one by hand
+            // (`BossSummonSpawner`, the debug overlay) does not. Adding it twice would put one record in
+            // the list twice, and the next `PruneDeadUnits`/`RefreshAll` walk would meet it twice.
+            if (!roomInstance.units.Contains(unit))
+            {
+                roomInstance.units.Add(unit);
+            }
+
             roomUnitSpawner.RefreshAll();
             return true;
         }

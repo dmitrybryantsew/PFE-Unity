@@ -2,7 +2,9 @@ using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
 using PFE.Systems.Campaign;
+using PFE.Systems.Combat;
 using PFE.Systems.Map;
+using PFE.Systems.Map.TileQuery;
 using System.Collections.Generic;
 
 namespace PFE.Tests.Editor.Map
@@ -95,6 +97,107 @@ namespace PFE.Tests.Editor.Map
             Assert.AreEqual(TilePhysicsType.Wall, room.tiles[0, topRow].physicsType);
             Assert.AreEqual(TilePhysicsType.Platform, room.tiles[0, topRow - 1].physicsType);
             Assert.AreEqual(TilePhysicsType.Air, room.tiles[0, topRow - 2].physicsType);
+        }
+
+        /// <summary>
+        /// AS3's <c>&lt;options zoom="N"&gt;</c> multiplies the room's LIMITS, not its tile grid
+        /// (<c>Location.as:706-709</c>). The port expresses that as a bigger cell canvas with the
+        /// authored cells anchored to the ceiling, which is what makes every consumer of
+        /// <c>room.width * TILE_SIZE</c> correct without a second rule.
+        ///
+        /// <para><b>Both halves are pinned.</b> The size, because that is the fix; and the anchor,
+        /// because the obvious implementation — copy into rows 0..n — is wrong: <c>tiles[x, y]</c> is
+        /// Y-up, so that would drop the room's ceiling art onto its floor. AS3's <c>limY</c> grows
+        /// downward, so the space a zoom adds is <i>below</i> the art.</para>
+        /// </summary>
+        [Test]
+        public void GenerateRoom_WorldScaleExpandsTheBoxAndKeepsTheArtAtTheCeiling()
+        {
+            RoomGenerator generator = new RoomGenerator(LoadTileFormDatabase());
+            List<RoomTemplate> templates = CreateTestTemplates();
+
+            templates[0].environment.worldScale = 3f;
+            templates[0].tileDataString = "B\n_-\n.";
+
+            generator.Initialize(templates);
+            RoomInstance room = generator.GenerateRoom(templates[0], new Vector3Int(0, 0, 0));
+
+            Assert.AreEqual(WorldConstants.ROOM_WIDTH * 3, room.width, "limX *= zoom");
+            Assert.AreEqual(WorldConstants.ROOM_HEIGHT * 3, room.height, "limY *= zoom");
+            Assert.AreEqual(3f, room.environment.worldScale);
+
+            // The authored three rows sit at the top of the 75-row canvas, not the bottom.
+            int topRow = room.height - 1;
+            Assert.AreEqual(TilePhysicsType.Wall, room.tiles[0, topRow].physicsType);
+            Assert.AreEqual(TilePhysicsType.Platform, room.tiles[0, topRow - 1].physicsType);
+            Assert.AreEqual(TilePhysicsType.Air, room.tiles[0, topRow - 2].physicsType);
+
+            // The added space is empty sky: below the authored band, and to the right of its columns.
+            Assert.AreEqual(TilePhysicsType.Air, room.tiles[0, topRow - 3].physicsType);
+            Assert.AreEqual(TilePhysicsType.Air, room.tiles[0, 0].physicsType);
+            Assert.AreEqual(TilePhysicsType.Air, room.tiles[room.width - 1, topRow].physicsType);
+        }
+
+        /// <summary>
+        /// The shipped Thunder Head arena, generated for real, must come out exactly the size the boss's
+        /// own rules already pin.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>This is the join between two files that were written independently.</b>
+        /// <c>ThunderHeadRules.LimitX/LimitY</c> are <c>5760</c>/<c>3000</c>, copied from
+        /// <c>UnitThunderHead.as:43,45</c> — the oracle's post-<c>zoom</c> <c>loc.limX</c>/<c>limY</c>.
+        /// The room's size comes from <c>rooms_thunder/room_0_0</c> — 48 × 25 authored cells at 40 px
+        /// times <c>worldScale</c>. Neither number knows about the other, so if the arena's
+        /// <c>worldScale</c> is ever wrong, or the multiply is ever dropped, the boss's orbit centre
+        /// (<c>limX / 2</c>) and its 200 px turret gate start measuring against a box the turrets are
+        /// not in — and every one of those symptoms reads as "the turrets do not fire".</para>
+        ///
+        /// <para><b>Loads the real asset, not a fixture template.</b> A hand-built template would pass
+        /// with the data file unwired, which is the half of this that is most likely to break: the
+        /// field is written by the editor converter, so a re-convert that forgot <c>zoom</c> is silent
+        /// everywhere else.</para>
+        /// </remarks>
+        [Test]
+        public void ThunderArena_MatchesTheBossOwnLimits()
+        {
+            RoomTemplate template = Resources.Load<RoomTemplate>("Rooms/rooms_thunder/room_0_0");
+            Assert.NotNull(template, "Expected the Thunder Head arena at Resources/Rooms/rooms_thunder/room_0_0");
+
+            RoomGenerator generator = new RoomGenerator(LoadTileFormDatabase());
+            generator.Initialize(new List<RoomTemplate> { template });
+            RoomInstance room = generator.GenerateRoom(template, new Vector3Int(0, 0, 0));
+
+            float widthPixels = room.width * TileQueryConstants.TileSize;
+            float heightPixels = room.height * TileQueryConstants.TileSize;
+
+            Assert.AreEqual(ThunderHeadRules.LimitX, widthPixels, 0.01f,
+                "room_0_0's scaled width must equal UnitThunderHead.as:43 limX");
+            Assert.AreEqual(ThunderHeadRules.LimitY, heightPixels, 0.01f,
+                "room_0_0's scaled height must equal UnitThunderHead.as:45 limY");
+        }
+
+        /// <summary>
+        /// The scale-1 path must be byte-identical to what every other room did before the field
+        /// existed — 564 shipped rooms ride on it.
+        /// </summary>
+        [Test]
+        public void GenerateRoom_WithoutAWorldScaleIsUnchanged()
+        {
+            RoomGenerator generator = new RoomGenerator(LoadTileFormDatabase());
+            List<RoomTemplate> templates = CreateTestTemplates();
+
+            templates[0].tileDataString = "B\n_-\n.";
+
+            generator.Initialize(templates);
+            RoomInstance room = generator.GenerateRoom(templates[0], new Vector3Int(0, 0, 0));
+
+            Assert.AreEqual(WorldConstants.ROOM_WIDTH, room.width);
+            Assert.AreEqual(WorldConstants.ROOM_HEIGHT, room.height);
+            Assert.AreEqual(1f, room.environment.worldScale);
+
+            int topRow = room.height - 1;
+            Assert.AreEqual(TilePhysicsType.Wall, room.tiles[0, topRow].physicsType);
+            Assert.AreEqual(TilePhysicsType.Platform, room.tiles[0, topRow - 1].physicsType);
         }
 
         [Test]

@@ -1613,7 +1613,45 @@ namespace PFE.Systems.Map
                 return;
             }
 
+            // ── AS3 `Box.as:1057-1063` — the bottomless room ────────────────────────────────────────
+            //
+            // `if(Y >= loc.spaceY * Tile.tileY - 1 && loc.bezdna) { this.invis = true;
+            // if(vis) this.remVisual(); }`. Reached only on a DOWNWARD step, exactly as the oracle
+            // reaches it only inside `if(dy > 0)` — a prop sitting on the floor of a bottomless room
+            // must not be eaten by a horizontal shove.
+            //
+            // The port's `invis` is `isActive = false`: every consumer already treats that as "not in
+            // the world" (the visual layer disables the renderer, `ShouldSimulateDynamicPhysics`
+            // refuses to integrate, `TryFindShelfSurface` refuses to be a shelf, the impact list
+            // skips it). `fellOutOfWorld` is the separate marker that lets
+            // `RoomInstance.RestoreFallenProps` put it back without un-`off`ing props a script
+            // switched off — see that field's doc.
+            if (verticalAxis && delta.y < 0f &&
+                BottomlessRule.FallsOut(candidatePosition.y, IsBottomless(room)))
+            {
+                obj.position = candidatePosition;
+                obj.fellOutOfWorld = true;
+                obj.isActive = false;
+
+                state.velocity = Vector2.zero;
+                state.isGrounded = false;
+                state.isThrown = false;
+                state.isHeldByTelekinesis = false;
+                state.hasTelekineticTarget = false;
+                return;
+            }
+
             obj.position = ClampToRoomBounds(room, obj, candidatePosition);
+        }
+
+        /// <summary>
+        /// AS3 <c>loc.bezdna</c> for this room, read through the room's environment. A room with no
+        /// environment object is the offline-fixture case and answers <c>false</c>, which is also the
+        /// oracle's declaration default (<c>Location.as:143</c>).
+        /// </summary>
+        static bool IsBottomless(RoomInstance room)
+        {
+            return room != null && room.environment != null && room.environment.bezdna;
         }
 
         /// <summary>
@@ -2412,7 +2450,15 @@ namespace PFE.Systems.Map
 
             return new Vector2(
                 Mathf.Clamp(candidatePosition.x, sizePixels.x * 0.5f, roomWidthPixels - sizePixels.x * 0.5f),
-                Mathf.Clamp(candidatePosition.y, 0f, roomHeightPixels - sizePixels.y));
+                // AS3 `Box.as:1053-1056` — a normal room stops a prop's bottom on the top edge of the
+                // last row, i.e. one tile above the room's bottom. This used to clamp to `0f`, one full
+                // tile lower, which only showed in a room whose bottom row has a hole in it: there the
+                // prop sank into the last row instead of resting on it. See
+                // BottomlessRule.FloorClampY, which derives the value from the oracle's expression
+                // rather than reducing it to a literal.
+                Mathf.Clamp(candidatePosition.y,
+                            BottomlessRule.FloorClampY(room.height, WorldConstants.TILE_SIZE),
+                            roomHeightPixels - sizePixels.y));
         }
     }
 }

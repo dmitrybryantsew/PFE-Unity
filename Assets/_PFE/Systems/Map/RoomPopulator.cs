@@ -61,9 +61,35 @@ namespace PFE.Systems.Map
                 PFE.Core.Rng.RngKeys.PopulateSubStream);
         }
 
+        /// <summary>
+        /// The stream a prob wave's <b>marker scatter</b> draws from — the sibling of
+        /// <see cref="ResolveSpawnRng"/>, not the same stream.
+        ///
+        /// <para><b>Why this exists.</b> <c>Probation.createWave</c> passes <c>nspawn</c> to
+        /// <c>waveSpawn</c>, which uses it as an index into the room's <c>enspawn</c> list and falls
+        /// back to a <i>random</i> marker when the room authors fewer markers than the wave holds
+        /// (<c>Location.as:3010-3014</c>). The oracle draws that with <c>Math.random()</c>; the port
+        /// may not, because a live <c>UnityEngine.Random</c> call in production code is a
+        /// <c>RngSimLintTests</c> violation and would make a host's wave positions unreproducible on a
+        /// peer. Deriving it from the room key keeps the scatter a pure function of
+        /// <c>(root seed, room identity)</c> while staying independent of the population sequence.</para>
+        ///
+        /// <para><b>Public because the spawner lives in another file.</b>
+        /// <see cref="s_fallbackRoot"/> is private to this class, and that root is what makes the stream
+        /// a function of the room alone when no seed has been handed in.</para>
+        /// </summary>
+        public static PFE.Core.Rng.IRngService ResolveWaveScatterRng(
+            RoomInstance room, PFE.Core.Rng.IRngService rng = null)
+        {
+            ulong roomKey = PFE.Sim.State.SimSnapshotProjectionRules.RoomKey(room != null ? room.id : null);
+            PFE.Core.Rng.IRngService root = rng ?? s_fallbackRoot;
+
+            return root.Derive(PFE.Core.Rng.RngStream.Spawn, roomKey,
+                PFE.Core.Rng.RngKeys.WaveSubStream);
+        }
+
         /// <summary>The object a prob room's return door is placed as (AS3 <c>doorout</c>).</summary>
         public const string ProbReturnObjectId = "doorout";
-
         /// <summary>
         /// The <c>uid</c> of the return door a prob room is entered by. <c>Probation.doorsOnOff</c>
         /// keeps exactly this door visible while sealing the room's other exits
@@ -641,6 +667,82 @@ namespace PFE.Systems.Map
             unit.ambushArmed = digger != 0 && groundSolid;
 
             room.units.Add(unit);
+        }
+
+        /// <summary>
+        /// Create one prob-wave body — AS3 <c>Location.waveSpawn</c>'s <c>createUnit</c> call
+        /// (<c>Location.as:3015</c>), which is the only runtime spawn in the game that goes through the
+        /// <b>authored</b> placement path rather than building a record by hand.
+        ///
+        /// <para><b>Why the wave payload has to reach <see cref="CreateUnit"/>.</b> A wave's
+        /// <c>&lt;obj id='raider' tr='5'/&gt;</c> is a placement node: <c>tr</c> is what
+        /// <c>UnitVariantResolver</c> turns into the armoured variant, <c>hero='1'</c> is the elite
+        /// promotion, and both are read off the node <c>Unit.create</c> receives
+        /// (<c>Probation.as:335-340</c> passes <c>_loc2_</c> straight through). A spawner that built a
+        /// bare <c>UnitInstance</c> — the shape <c>BossSummonSpawner</c> uses — would field 128
+        /// identical recruits: <c>w_raiders</c> alone authors nine distinct <c>tr</c> tiers and one
+        /// elite.</para>
+        ///
+        /// <para><b>Position is the marker's own pixel, and that is the oracle's, not a shortcut.</b>
+        /// <c>addEnSpawn</c> already stores <c>(x + 0.5*size)*tileX, (y+1)*tileY - 1</c>
+        /// (<c>Location.as:914-930</c>), and <c>waveSpawn</c> passes those two numbers to
+        /// <c>createUnit(…, param4 = true, …)</c>, whose <c>putLoc</c> branch writes them verbatim
+        /// (<c>:1205-1207</c>). The <i>other</i> branch — the one that re-anchors on the unit's sprite
+        /// width — is taken only when <c>param4</c> is false, which no wave does. So the caller passes
+        /// <see cref="SpawnPoint.GetEnemyRoomLocalPixel"/>'s answer and this method must not re-anchor:
+        /// <c>as3PlacementTile</c> stays null on purpose.</para>
+        /// </summary>
+        /// <param name="attributes">
+        /// The wave node's <c>tr</c> / <c>hero</c>, already projected into the placement attribute list.
+        /// Null or empty is the common case (<c>w_zombie</c> and <c>w_robots</c> author none).
+        /// </param>
+        /// <returns>
+        /// The record that was appended, or <c>null</c> when nothing was added — the same answer AS3
+        /// gives for a unit that is removed on arrival (<c>UnitZombie.setPos</c>'s tier-2-over-a-catwalk
+        /// branch, <c>RoomPopulator.cs</c>'s <c>digger == 2</c> early return). A null here is why
+        /// <c>kolEn</c> must keep counting the payload rather than the successes.
+        /// </returns>
+        public static UnitInstance SpawnWaveUnit(
+            RoomInstance room,
+            string unitId,
+            Vector2 pixelPosition,
+            List<MapObjectAttributeData> attributes = null,
+            PFE.Core.Rng.IRngService rng = null)
+        {
+            if (room == null || string.IsNullOrEmpty(unitId)) return null;
+
+            int before = room.units.Count;
+
+            CreateUnit(
+                room,
+                unitId: unitId,
+                x: pixelPosition.x,
+                y: pixelPosition.y,
+                // No authored entity id: a wave body is runtime-only, and `CreateUnit` mints one from
+                // the runtime context when the id is empty.
+                entityId: default,
+                unitDefinitions: ResourcesUnitDefinitionProvider.Shared,
+                // AS3 passes no `cl`; `RoomUnitSpawner` falls through to the definition's own.
+                controllerId: null,
+                attributes: attributes,
+                // `param5`'s `@turn` is absent on every shipped wave node, so the base constructor's
+                // coin flip decides — which is what a null `turn` means here.
+                turn: null,
+                // `Unit.create(param1, this.locDifLevel, …)` — the room's own enemy level, the same
+                // value the authored path feeds the variant resolver.
+                difficulty: ResolveLocationDifficulty(room.difficulty),
+                // The room's spawn sub-stream, so a wave draws from the same deterministic sequence the
+                // room's own population does rather than from UnityEngine.Random.
+                rng: ResolveSpawnRng(room, rng),
+                definitionCid: null,
+                enemyContext: EnemyContextFor(room),
+                // `param4 == true` short-circuits the water probe (`Location.as:1157-1159`), so a wave
+                // body is never treated as submerged however wet the marker's tile is.
+                water: false,
+                as3PlacementTile: null,
+                objectDefinitions: ResourcesObjectDefinitionProvider.Shared);
+
+            return room.units.Count > before ? room.units[room.units.Count - 1] : null;
         }
 
         /// <summary>

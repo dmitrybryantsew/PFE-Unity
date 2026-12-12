@@ -399,6 +399,13 @@ namespace PFE.Systems.Map.Streaming
             room.isActive = true;
             room.isVisited = true;
 
+            // The door-transition half of the same rule as RoomInstance.Activate: a room becoming
+            // active is a new visit, so every area's occupancy latch starts empty and the areas that
+            // are meant to fire on every entry do. This is reached only for a room that was not already
+            // active, which is what keeps a rebuild (same room, still active) from clearing the latch
+            // and replaying the room's story script.
+            room.ResetAreaLatches();
+
             // Reset frame tracking
             if (framesSinceDeactivation.ContainsKey(room))
             {

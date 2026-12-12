@@ -16,24 +16,38 @@ namespace PFE.Systems.Map.Rendering
 
     /// <summary>
     /// Presenter component attached to area trigger GameObjects.
-    /// Handles 2D physics trigger detection and routes enter/exit events to AreaTriggerSystem,
-    /// and renders debug overlays for 3 distinct area types matching Flash AS3 World.w.showArea / visArea.
+    /// Polls the player's body rectangle against the area and routes enter/exit edges to
+    /// <see cref="AreaTriggerSystem"/>, and renders debug overlays for 4 area types matching Flash AS3
+    /// <c>World.w.showArea</c> / <c>visArea</c>.
+    ///
+    /// <para><b>There is no collider and no physics callback, and that is the fix.</b> AS3's
+    /// <c>Area.step</c> compares its own rectangle against the player once per step
+    /// (<c>Area.as:310-315</c>) — there is no physics event in the oracle at all. The port substituted
+    /// a <c>BoxCollider2D</c> + <c>OnTriggerEnter2D</c>, and that substitution caused three separate
+    /// reports of "the same dialog fired several times": the player rig carries two colliders (root box
+    /// and <c>WeaponHitVolume</c>), so one entry arrived twice; the melee volume toggles its collider on
+    /// every swing, so attacking inside an area re-fired it; and a room rebuild destroys the collider
+    /// and creates a new one around a player who never moved, which Unity reports as a fresh enter.
+    /// Polling has one activator by construction and no lifecycle to lose.</para>
+    ///
+    /// <para><b>The latch lives on the record, not here.</b> AS3 keeps <c>preactive</c> on the
+    /// <c>Area</c>; a presenter is destroyed on every rebuild, so
+    /// <see cref="ObjectInstance.areaOccupantMask"/> and
+    /// <see cref="ObjectInstance.areaPortWasActive"/> hold the edges. This component is only the
+    /// per-frame poller and the F8 debug overlay.</para>
     /// </summary>
-    [RequireComponent(typeof(BoxCollider2D))]
     public sealed class AreaTriggerPresenter : MonoBehaviour
     {
         private static readonly List<AreaTriggerPresenter> _activePresenters = new List<AreaTriggerPresenter>();
         private static Sprite _whiteDebugSprite;
         private static bool? _debugOverride;
 
-        [SerializeField] private BoxCollider2D _collider;
         private GameObject _debugVisualGo;
         private SpriteRenderer _debugSpriteRenderer;
 
         public ObjectInstance TriggerObject { get; private set; }
         public RoomInstance Room { get; private set; }
         public AreaTriggerSystem TriggerSystem { get; set; }
-        public BoxCollider2D Collider => _collider;
         public AreaTriggerType ResolvedType { get; private set; } = AreaTriggerType.Event;
 
         public static Color GetFillColor(AreaTriggerType type)
@@ -179,7 +193,8 @@ namespace PFE.Systems.Map.Rendering
 
         private void Awake()
         {
-            EnsureCollider();
+            // No collider to build. The trigger is a poll — see the class remarks for the three
+            // defects the physics substitution caused.
         }
 
         private void OnEnable()
@@ -202,16 +217,18 @@ namespace PFE.Systems.Map.Rendering
 
         private void Update()
         {
-            // A script can flip `isActive` at any time (`<s act="on" targ="nioLift1"/>`), and the
-            // trigger collider is what decides whether the area's own `<scr>`/`mess` can fire. Nothing
-            // subscribes to `AreaTriggerSystem.OnObjectStateChanged`, so before this poll a scripted
-            // `off` left the collider enabled — and a scripted `on` on an area that started with
-            // `off="1"` left it disabled, i.e. the button appeared to do nothing to the area itself.
+            // A script can flip `isActive` at any time (`<s act="on" targ="nioLift1"/>`), and that
+            // flag is what decides whether the area's own `<scr>`/`mess` may fire. Nothing subscribes
+            // to `AreaTriggerSystem.OnObjectStateChanged`, so before this poll a scripted `off` left
+            // the area live — and a scripted `on` on an area that started with `off="1"` changed
+            // nothing, i.e. the button appeared to do nothing to the area itself.
             SyncActiveState();
 
-            // `@port` is not a physics event: AS3's Area.step() polls its own rectangle against the
-            // room's unit list every tick (`Area.as:289-344`), and the activator may be an enemy, which
-            // the trigger collider below deliberately ignores. See `TryTickAreaPort`.
+            // The player-overlap half of `Area.step()` — AS3 `this.active = areaTest(loc.gg)`.
+            TickAreaOverlap();
+
+            // `@port` is a second, independent rectangle test in the oracle (`Area.as:346-350`), and
+            // its activator may be an enemy rather than the player. See `TryTickAreaPort`.
             TickAreaPort();
 
             // Hotkey F8 to toggle area trigger debug visuals at runtime
@@ -226,8 +243,56 @@ namespace PFE.Systems.Map.Rendering
         }
 
         /// <summary>
-        /// Re-applies <see cref="ObjectInstance.isActive"/> to the collider and the debug overlay when
-        /// it changed since the last frame.
+        /// One poll of the player-overlap rectangle, and the enter/exit edge it produces.
+        ///
+        /// <para><b>The latch is read from and written to the <see cref="ObjectInstance"/>, not this
+        /// component.</b> A presenter is destroyed and rebuilt by <c>RoomVisualController.ClearVisuals</c>
+        /// on every room rebuild, and a latch kept here reset to "outside" — which manufactured an enter
+        /// for a player who had not moved, replaying the room's story script. The record survives the
+        /// rebuild, so this is the object's own memory of "he is already in here", which is exactly what
+        /// AS3's <c>preactive</c> is.</para>
+        ///
+        /// <para>Bit 0 is the local player, the only activator a single-player session has. The mask
+        /// exists so host-authoritative co-op can add a bit per peer slot without changing this shape.</para>
+        /// </summary>
+        private void TickAreaOverlap()
+        {
+            if (TriggerObject == null || TriggerSystem == null || Room == null) return;
+
+            int mask = TriggerObject.areaOccupantMask;
+            bool wasInside = (mask & AreaOccupantLocalPlayerBit) != 0;
+
+            if (!TriggerSystem.TryTickAreaOverlap(Room, TriggerObject, wasInside, out bool isInside))
+            {
+                // No live room or no player body yet. Leave the latch alone: an absent player is
+                // transient (the room is presented before he spawns), not "he walked out".
+                return;
+            }
+
+            // Both edges, tested separately: `ShouldExit` is NOT `!ShouldEnter` — see its remarks.
+            bool entering = AreaTriggerSystem.ShouldEnter(wasInside, isInside);
+            bool leaving = AreaTriggerSystem.ShouldExit(wasInside, isInside);
+            if (!entering && !leaving) return;
+
+            TriggerObject.areaOccupantMask = isInside
+                ? (mask | AreaOccupantLocalPlayerBit)
+                : (mask & ~AreaOccupantLocalPlayerBit);
+
+            if (entering) TriggerSystem.OnPlayerEnter(Room, TriggerObject);
+            else TriggerSystem.OnPlayerExit(Room, TriggerObject);
+        }
+
+        /// <summary>Bit 0 of <see cref="ObjectInstance.areaOccupantMask"/> — the local player.</summary>
+        private const int AreaOccupantLocalPlayerBit = 1;
+
+        /// <summary>
+        /// Re-applies the record's <see cref="ObjectInstance.isActive"/> to the debug overlay when it
+        /// changed since the last frame.
+        ///
+        /// <para>There is no collider to enable any more. The overlap test reads
+        /// <c>isActive</c> itself (see <c>AreaTriggerSystem.TryTickAreaOverlap</c>), so an inactive
+        /// area simply reports "no overlap" — the same thing a disabled collider used to mean, minus
+        /// the physics callback.</para>
         /// </summary>
         private void SyncActiveState()
         {
@@ -236,7 +301,6 @@ namespace PFE.Systems.Map.Rendering
             bool active = TriggerObject.isActive;
             if (active == _lastActiveState) return;
 
-            _lastActiveState = active;
             UpdateActiveState();
         }
 
@@ -248,14 +312,21 @@ namespace PFE.Systems.Map.Rendering
         private bool _hasPort;
 
         /// <summary>
-        /// The previous poll's answer — AS3 <c>preactive</c> (<c>Area.as:22</c>), which is what makes a
+        /// The previous poll's answer — AS3 <c>preactive</c> (<c>Area.as:25</c>), which is what makes a
         /// teleport fire on the rising edge only.
+        ///
+        /// <para><b>Mirrored onto the record, not just held here.</b> A presenter is destroyed by
+        /// <c>RoomVisualController.ClearVisuals</c> on every room rebuild; a latch that lived only on
+        /// the component reset to "outside" and re-teleported the player who was still standing in the
+        /// portal — the reported "the room I just entered throws me back". <c>ObjectInstance</c>
+        /// survives the rebuild, so the latch lives there and this field is only its per-frame
+        /// cache.</para>
         /// </summary>
         private bool _portActiveLast;
 
         /// <summary>
-        /// One poll of this area's <c>@port</c>. Stops asking after the first frame when the area has no
-        /// port, or when the port belongs to the player (the half this system does not handle).
+        /// One poll of this area's <c>@port</c>. Stops asking after the first frame only when the area
+        /// authored no port at all — both activator halves (enemy and player) answer <c>true</c>.
         /// </summary>
         private void TickAreaPort()
         {
@@ -266,6 +337,7 @@ namespace PFE.Systems.Map.Rendering
 
             bool stillPortable = TriggerSystem.TryTickAreaPort(Room, TriggerObject, _portActiveLast, out bool active);
             _portActiveLast = active;
+            TriggerObject.areaPortWasActive = active;
 
             if (!stillPortable)
             {
@@ -280,22 +352,40 @@ namespace PFE.Systems.Map.Rendering
             TriggerSystem = triggerSystem;
             ResolvedType = ResolveAreaType(trigger);
 
-            EnsureCollider();
+            EnsureColliderless();
             _lastActiveState = trigger != null && trigger.isActive;
             _hasPort = trigger != null &&
                        AreaPortRules.TryParsePort(trigger.GetAttribute("port", string.Empty), out _, out _);
-            _portActiveLast = false;
-            UpdateActiveState();
+            _portActiveLast = trigger != null && trigger.areaPortWasActive;
             UpdateDebugVisual();
         }
 
+        /// <summary>
+        /// Drops any <c>BoxCollider2D</c> left behind by an older build or a scene that still carries
+        /// one.
+        ///
+        /// <para>A stray trigger collider would re-introduce the exact defect this rewrite removed:
+        /// <c>MeleeHitVolume.SetActive</c> toggles a second player collider on every swing, so a
+        /// leftover area collider would keep firing enter/exit pairs mid-fight. Presenters are created
+        /// at runtime and never serialised, but the destroy is cheap and it makes the invariant local
+        /// rather than a convention.</para>
+        /// </summary>
+        private void EnsureColliderless()
+        {
+            BoxCollider2D stray = GetComponent<BoxCollider2D>();
+            if (stray == null) return;
+
+            if (Application.isPlaying) Destroy(stray);
+            else DestroyImmediate(stray);
+        }
+
+        /// <summary>
+        /// Public refresh entry point, still called by <c>RoomObjectVisualManager</c> after it flips an
+        /// object's <c>isActive</c>.
+        /// </summary>
         public void UpdateActiveState()
         {
-            bool active = TriggerObject != null && TriggerObject.isActive;
-            if (_collider != null)
-            {
-                _collider.enabled = active;
-            }
+            _lastActiveState = TriggerObject != null && TriggerObject.isActive;
             UpdateDebugVisual();
         }
 
@@ -352,24 +442,6 @@ namespace PFE.Systems.Map.Rendering
             return _whiteDebugSprite;
         }
 
-        private void EnsureCollider()
-        {
-            if (_collider == null)
-            {
-                _collider = GetComponent<BoxCollider2D>();
-                if (_collider == null)
-                {
-                    _collider = gameObject.AddComponent<BoxCollider2D>();
-                }
-            }
-
-            _collider.isTrigger = true;
-            // The presenter transform scale already scales by (w * 40 / 100, h * 40 / 100).
-            // A unit box (1, 1) with (0.5, 0.5) offset matches the bottom-left pivot anchor.
-            _collider.size = Vector2.one;
-            _collider.offset = new Vector2(0.5f, 0.5f);
-        }
-
         private void OnDrawGizmos()
         {
             if (!ShowDebugVisuals) return;
@@ -392,51 +464,5 @@ namespace PFE.Systems.Map.Rendering
 #endif
         }
 
-        private void OnTriggerEnter2D(Collider2D other)
-        {
-            if (!IsPlayerCollider(other))
-            {
-                return;
-            }
-
-            TriggerSystem?.OnPlayerEnter(Room, TriggerObject);
-        }
-
-        private void OnTriggerExit2D(Collider2D other)
-        {
-            if (!IsPlayerCollider(other))
-            {
-                return;
-            }
-
-            TriggerSystem?.OnPlayerExit(Room, TriggerObject);
-        }
-
-        /// <summary>
-        /// Whether <paramref name="other"/> is the player — and <b>only</b> the player.
-        ///
-        /// <para><b>The dropped clause was <c>GetComponentInParent&lt;UnitController&gt;() != null</c>,
-        /// and it was wrong twice over.</b> <c>PlayerController : UnitController</c>, so it already
-        /// covered the player — the <c>PlayerController</c> test below is the precise form — while
-        /// <c>RoomUnitSpawner</c> puts a <c>UnitController</c> subclass on <b>every</b> spawned unit
-        /// (<c>RoomUnitSpawner.cs:769</c>). So a wandering enemy that stepped on a floor area trigger
-        /// fired <c>OnPlayerEnter</c> and ran the trigger's script action — including
-        /// <c>gotoland</c>/<c>exit</c>, i.e. a room/land change driven by an NPC. Reported as
-        /// "map graphics fully disappear while I am in the middle of the room".
-        /// See <c>.workbuddy-ai/memory/2026-10-11.md</c>.</para>
-        ///
-        /// <para>Public so the rule is assertable without a live physics callback.</para>
-        /// </summary>
-        public static bool IsPlayerCollider(Collider2D other)
-        {
-            if (other == null) return false;
-
-            if (other.CompareTag("Player"))
-            {
-                return true;
-            }
-
-            return other.GetComponentInParent<PlayerController>() != null;
-        }
     }
 }

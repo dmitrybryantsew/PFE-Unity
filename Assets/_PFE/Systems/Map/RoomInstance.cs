@@ -295,6 +295,106 @@ namespace PFE.Systems.Map
         public MovingPlatformSystem MovingPlatforms => _movingPlatforms ??= new MovingPlatformSystem(this);
 
         /// <summary>
+        /// The prob room's per-step driver — AS3 <c>Location.step</c>'s
+        /// <c>if(this.prob) this.prob.step()</c> (<c>Location.as:3355-3358</c>).
+        ///
+        /// <para><b>Why a hook on the room rather than a call in the renderer.</b> The wave countdown is
+        /// measured in <i>frames at 30 fps</i> (<c>t_wave</c>, <c>World.fps</c>), and this method is the
+        /// port's one room step: it runs once per sim tick at exactly that rate
+        /// (<c>SimTickOrder.RoomState</c>). Driving <c>prob.step()</c> from a <c>MonoBehaviour</c>'s
+        /// <c>LateUpdate</c> would run it once per <i>rendered</i> frame, so a 15-second wave would
+        /// arrive in 3 seconds on a 144 Hz display — a bug that looks like "the waves are too fast" and
+        /// has nothing to do with the wave data.</para>
+        ///
+        /// <para><b>One slot, set by the room's own controller.</b> <see cref="ProbRoomSessions"/> is
+        /// owned by the scene, not by the room, so the binding is a delegate the renderer installs when
+        /// it presents the room and that no-ops when it is asked about a room it no longer presents. A
+        /// room with no prob has no session and the delegate answers null on the first dictionary miss —
+        /// the same cheap answer AS3's <c>if(this.prob)</c> gives.</para>
+        /// </summary>
+        public Action<RoomInstance> ProbStepHook;
+
+        /// <summary>
+        /// The <c>autoclose</c> countdown's fire slot — AS3 <c>Interact.step</c>'s
+        /// <c>if(this.t_autoClose == 1) this.command("close")</c> (<c>serv/Interact.as:630-637</c>).
+        ///
+        /// <para><b>The countdown is advanced here; the <i>close</i> is not decided here.</b> The
+        /// arithmetic is frame-exact and belongs to the one 30 Hz room step for the same reason
+        /// <see cref="ProbStepHook"/> does, but firing <c>command("close")</c> means running a verb —
+        /// which needs a dispatcher, and a room must not hold one. So the room decrements and calls this,
+        /// and the binder runs the verb.</para>
+        ///
+        /// <para><b>Authority is the binder's question, not the room's.</b> In a co-op session both peers
+        /// step the room, so both counters advance; only the host may run the resulting <c>close</c>,
+        /// because that verb re-enters the object's <c>allAct</c> and would otherwise apply its effect
+        /// twice. A client learns the door closed from <c>SimRoomDelta.DoorStates</c>, which replicates
+        /// <c>runtimeState.isOpen</c> in both polarities. See
+        /// <c>RoomVisualController.StepAutoClose</c> for the gate.</para>
+        ///
+        /// <para>Null is legitimate — an offline fixture, or a room presented by nothing — and makes the
+        /// countdown count down to 1 and stop there, which is what AS3 does when <c>command</c> reaches a
+        /// detached object.</para>
+        /// </summary>
+        public Action<RoomInstance, ObjectInstance> AutoCloseHook;
+
+        /// <summary>
+        /// The <c>moln</c> emitter's discharge slot — AS3 <c>Box.as:554-569</c>'s
+        /// <c>if(this.moln_t &gt;= this.molnPeriod) { this.moln_t = 0; this.attMoln(); … }</c>.
+        ///
+        /// <para><b>The countdown is advanced here; the damage is not dealt here.</b> Same split as
+        /// <see cref="AutoCloseHook"/> and for the same reason: the arithmetic is frame-exact and
+        /// belongs to the one 30 Hz room step, while <c>attMoln</c> has to reach every live body in the
+        /// room — and a room holds unit <i>records</i>, not bodies. So the room ticks and calls this,
+        /// and the binder (which owns the spawned controllers) does the sweep.</para>
+        ///
+        /// <para><b>Authority is the binder's question.</b> Both peers advance the counter — it is a
+        /// pure function of ticks elapsed, so they cannot disagree — but only the host may report the
+        /// damage, because that is a write to authoritative health. The client learns it from the
+        /// replicated <c>SimUnitState.Health</c>, exactly as it learns every other damage number.</para>
+        ///
+        /// <para>Null is legitimate (an offline fixture, a room presented by nothing) and makes the
+        /// plates tick silently — the same shape AS3 has for a room whose <c>loc.units</c> is empty.</para>
+        /// </summary>
+        public Action<RoomInstance, ObjectInstance> MolnHook;
+
+        /// <summary>
+        /// AS3 <c>Location.electroDam</c> (<c>Location.as:213</c>) — the room's live electric field, in
+        /// damage per shock, recomputed by <see cref="RecomputeElectro"/>.
+        ///
+        /// <para><b>Not a serialized setting; a derived reading of the room's own plates.</b>
+        /// <c>Location.setObjects</c> computes it once at build (<c>:2029-2035</c>) and
+        /// <c>Location.electroCheck</c> recomputes it on demand (<c>:2887-2898</c>) — nowhere else. A
+        /// plate that opens or closes mid-room therefore does <b>not</b> change the field until someone
+        /// presses an <c>elpanel</c>, which is the oracle's behaviour and the reason the panel exists as
+        /// a verb at all. Folding it every tick would quietly make the switch pointless.</para>
+        ///
+        /// <para><b>Zero is the ordinary answer</b>: no room outside the <c>electro</c> family places a
+        /// closed <c>elpanel</c>, and the plates in the boss enclosures and on the lands are authored
+        /// <c>open="1"</c> or locked behind a door.</para>
+        /// </summary>
+        public float electroDamage;
+
+        /// <summary>
+        /// Whether <see cref="electroDamage"/> still needs recomputing — set by <see cref="Activate"/>
+        /// and cleared once every object's emitter state has resolved.
+        ///
+        /// <para><b>Why a retry at all.</b> <see cref="Activate"/> runs before the presenters have
+        /// resolved each object's <c>MapObjectDefinition</c> (that happens during the visual build), so
+        /// the first fold can see definitions that are still null and would latch a field of zero for a
+        /// room that is lethal. The retry is bounded — see <see cref="_electroRetryTicks"/> — so a room
+        /// with a permanently missing definition does not pay a full object scan every tick for ever.
+        /// </para>
+        /// </summary>
+        bool _electroPending = true;
+
+        /// <summary>
+        /// How many more ticks <see cref="_electroPending"/> may re-fold before it gives up. Two
+        /// seconds at 30 fps: a definition that has not loaded by then is not going to, and a scan of a
+        /// six-hundred-object room is not something to do per frame indefinitely.
+        /// </summary>
+        int _electroRetryTicks = 60;
+
+        /// <summary>
         /// Whether a platform system has already been built. Lets a diagnostic ask without
         /// manufacturing one — the same reason <see cref="ExistingObjectPhysicsLayer"/> exists.
         /// </summary>
@@ -436,6 +536,17 @@ namespace PFE.Systems.Map
             if (obj.spawnIndex < 0)
             {
                 obj.spawnIndex = objects.Count;
+            }
+
+            // AS3 `Obj.begX/begY` — the authored spot, recorded once. `RestoreFallenProps` writes it
+            // back when a prop that fell out of a bottomless room is brought back on the next visit
+            // (`Box.setNull(true)`, `Box.as:483-491`). Guarded rather than unconditional so a re-add of
+            // an object already moved by the simulation does not overwrite the authored position with
+            // its current one.
+            if (!obj.spawnPositionCaptured)
+            {
+                obj.spawnPosition = obj.position;
+                obj.spawnPositionCaptured = true;
             }
 
             objects.Add(obj);
@@ -741,7 +852,20 @@ namespace PFE.Systems.Map
         {
             isActive = true;
             isVisited = true;
+
+            // A new visit starts with every area unseen — AS3 builds the Location's Areas here. See
+            // ResetAreaLatches for why a rebuild must NOT go through this.
+            ResetAreaLatches();
+
             RebuildRuntimeLayers();
+
+            // AS3 `Location.setObjects` folds the electric field once, at build (`:2029-2035`). Done
+            // here rather than in the constructor because the object list is not complete until the
+            // room is populated, and re-armed on every visit because a plate opened last time is part
+            // of the saved state this room was rebuilt from.
+            _electroPending = true;
+            _electroRetryTicks = 60;
+            RecomputeElectro();
 
             // Activate units
             foreach (var unit in units)
@@ -759,6 +883,78 @@ namespace PFE.Systems.Map
                 {
                     obj.Activate();
                 }
+            }
+
+            RestoreFallenProps();
+        }
+
+        /// <summary>
+        /// AS3 <c>Location.reactivate</c>'s <c>_loc2_.setNull(...)</c> pass
+        /// (<c>Location.as:2216-2225</c>) — the half of it that matters here: a prop that fell out of a
+        /// bottomless room comes back.
+        ///
+        /// <para><b>The oracle's restore is <c>Box.setNull(true)</c></b> (<c>Box.as:483-491</c>):
+        /// <c>if(!dead &amp;&amp; invis &amp;&amp; param1) { invis = false; X = begX; Y = begY; dx = dy = 0;
+        /// ... }</c>. So the prop returns to its <i>authored</i> position with no velocity, not to
+        /// wherever it was when it left. That is what this does: <c>position</c> is reset from the
+        /// template's placement, which the room kept.</para>
+        ///
+        /// <para><b>Restores only the props that fell, never a scripted <c>off</c>.</b> That is the whole
+        /// reason <see cref="ObjectInstance.fellOutOfWorld"/> is a separate field — see its doc.</para>
+        ///
+        /// <para><b>One recorded divergence.</b> The oracle gates the restore on
+        /// <c>param1 - this.nAct &gt; 2 || param1 == 0 || prob &amp;&amp; !prob.closed</c>, i.e. it skips
+        /// it for a room the player re-enters within two room-activations. The port has no per-visit
+        /// counter, so it restores on every <c>Activate</c>. The visible difference is a prop
+        /// reappearing after a walk-out-and-back that AS3 would have left gone for one more visit —
+        /// strictly more forgiving, and never a prop that AS3 restores and the port does not.</para>
+        /// </summary>
+        public void RestoreFallenProps()
+        {
+            if (objects == null) return;
+
+            for (int i = 0; i < objects.Count; i++)
+            {
+                ObjectInstance obj = objects[i];
+                if (obj == null || !obj.fellOutOfWorld) continue;
+
+                obj.fellOutOfWorld = false;
+                obj.isActive = true;
+
+                // `X = this.begX; Y = this.begY; dx = dy = 0;` — the authored placement, not the
+                // position the prop had when it went over the edge.
+                obj.position = obj.spawnPosition;
+                obj.EnsureStructuredData();
+                obj.runtimeState.dynamicState.velocity = Vector2.zero;
+                obj.runtimeState.dynamicState.isGrounded = false;
+                obj.runtimeState.dynamicState.isThrown = false;
+                obj.runtimeState.dynamicState.isHeldByTelekinesis = false;
+                obj.runtimeState.dynamicState.hasTelekineticTarget = false;
+                obj.runtimeState.dynamicState.throwGraceTicks = 0;
+            }
+        }
+
+        /// <summary>
+        /// Forgets every area's occupancy and <c>@port</c> latch, so the next poll sees a fresh visit.
+        ///
+        /// <para><b>Called when the room becomes active, and nowhere else.</b> That is the exact
+        /// lifetime AS3 gives <c>preactive</c>: a <c>Location</c> and its <c>Area</c> objects are built
+        /// when the player enters and discarded when he leaves, so the latch is per <i>visit</i>.</para>
+        ///
+        /// <para>This distinction is the whole fix. A rebuild or a same-room save load re-renders the
+        /// room but never leaves it — <c>RoomStreamingManager.ActivateRoom</c> refuses to reactivate the
+        /// room already presented — so the latch survives and the story script does not replay. Walking
+        /// out through a door and back does reactivate, so the latch clears and the areas that are
+        /// supposed to fire on <i>every</i> entry still do.</para>
+        /// </summary>
+        public void ResetAreaLatches()
+        {
+            for (int i = 0; i < objects.Count; i++)
+            {
+                ObjectInstance obj = objects[i];
+                if (obj == null) continue;
+                obj.areaOccupantMask = 0;
+                obj.areaPortWasActive = false;
             }
         }
 
@@ -794,6 +990,13 @@ namespace PFE.Systems.Map
         public void Deactivate()
         {
             isActive = false;
+
+            // AS3's `gwalls` takes its `else` arm — `t_ghost = 0; dieTile()` — for every ghost wall in a
+            // location that is not active (`Location.as:3078-3082`), so walking out of a room does not
+            // leave its walls standing for whenever the player comes back. The sweep only runs from
+            // `Update`, which returns early on an inactive room, so this is the only place that can do
+            // it.
+            PFE.Systems.Magic.GhostWallPlacer.ClearAll(this);
 
             // Deactivate units
             foreach (var unit in units)
@@ -837,6 +1040,20 @@ namespace PFE.Systems.Map
         {
             if (!isActive) return;
 
+            // The electric field's first fold can run before the definitions are attached — see
+            // `RecomputeElectro`. Bounded retry rather than a per-tick scan for ever.
+            if (_electroPending && _electroRetryTicks > 0)
+            {
+                _electroRetryTicks--;
+                RecomputeElectro();
+            }
+
+            // `sp_gwall`'s tiles age here, before anything reads the grid this step — AS3 ages them in
+            // `Location.step` (`:3417-3424`), at the same point in the frame. Outside the profiler
+            // region on purpose: the sweep is one float compare per cell and would otherwise be charged
+            // to `room.tick`'s self time, where it would read as the room step getting slower.
+            PFE.Systems.Magic.GhostWallPlacer.Sweep(this, deltaTime);
+
             // `room.tick` is the per-frame room step (called from the sim tick when the sim drives,
             // and from the legacy Update otherwise). `room.tick.units` / `room.tick.objects` are the
             // two loops that scale with how many of each the room holds — which is the whole
@@ -844,6 +1061,14 @@ namespace PFE.Systems.Map
             using (PFE.Core.Profiling.PfeProfiler.Region("room.tick",
                 "physics: one room step. Children are the prop layer and the unit/object loops; self is the rest."))
             {
+            // AS3 `Location.step` steps the prob BEFORE the object list (`Location.as:3355-3358`), and
+            // before the unit/object loops here for the same reason: a wave it spawns this step is
+            // appended to `units`, and the loop below then reads the list with the new bodies in it.
+            //
+            // Rare enough to sit outside its own profiler region: a wave fires four times per room, and
+            // everything else is a null-conditional on a delegate.
+            ProbStepHook?.Invoke(this);
+
             using (PFE.Core.Profiling.PfeProfiler.Region("phys.objects.tick",
                 "physics: RoomObjectPhysicsLayer.Update — the prop physics tick (sync + every dynamic prop's step)."))
             {
@@ -877,10 +1102,107 @@ namespace PFE.Systems.Map
                     if (obj != null)
                     {
                         obj.Update();
+                        StepAutoClose(obj);
+                        StepMoln(obj);
                     }
                 }
             }
             }
+        }
+
+        /// <summary>
+        /// One <c>Interact.step</c> for one object's <c>autoclose</c> countdown
+        /// (<c>serv/Interact.as:630-637</c>).
+        ///
+        /// <para><b>Inline rather than in a second loop.</b> AS3's countdown lives inside the same
+        /// per-object <c>step</c> as everything else the object does, and folding it into the loop that is
+        /// already walking <c>objects</c> costs one int compare for the 600-odd objects that author no
+        /// <c>autoclose</c> — cheaper than a second traversal, and it keeps the fire ordered with the
+        /// object's own tick.</para>
+        ///
+        /// <para><b>Armed objects only.</b> The guard is <c>ticks &gt; 0</c>, i.e. exactly AS3's, so an
+        /// object that never arms pays a single comparison.</para>
+        /// </summary>
+        private void StepAutoClose(ObjectInstance obj)
+        {
+            if (obj.runtimeState == null || obj.runtimeState.autoCloseTicks <= 0)
+            {
+                return;
+            }
+
+            if (PFE.Systems.Map.Actions.AutoCloseRule.Step(ref obj.runtimeState.autoCloseTicks))
+            {
+                AutoCloseHook?.Invoke(this, obj);
+            }
+        }
+
+        /// <summary>
+        /// One <c>Box.step</c> of one prop's <c>moln</c> countdown — AS3 <c>Box.as:554-569</c>.
+        ///
+        /// <para><b>Inline in the same loop as <see cref="StepAutoClose"/>, for the same reason:</b>
+        /// the oracle keeps both counters inside the object's own <c>step</c>, so folding them into the
+        /// traversal the room already does costs one delegate-null test and one float compare for the
+        /// 600-odd props that author no <c>moln</c>, instead of a second walk over the room.</para>
+        ///
+        /// <para><b>The first call resolves the prop's emitter state and seeds the phase.</b> The
+        /// definition is attached during the visual build, so this cannot be done at
+        /// <see cref="AddObject"/> time; <see cref="ObjectInstance.TryResolveEmitter"/> answers
+        /// <c>false</c> until it can, and the call is simply retried on the next tick.</para>
+        /// </summary>
+        private void StepMoln(ObjectInstance obj)
+        {
+            if (obj.runtimeState == null || !obj.TryResolveEmitter() || obj.molnDamage <= 0f)
+            {
+                return;
+            }
+
+            if (MolnRule.Step(ref obj.runtimeState.molnTicks, obj.molnPeriod))
+            {
+                MolnHook?.Invoke(this, obj);
+            }
+        }
+
+        /// <summary>
+        /// Recompute <see cref="electroDamage"/> from the room's own plates — AS3
+        /// <c>Location.electroCheck</c> (<c>Location.as:2887-2898</c>) and the identical fold inlined in
+        /// <c>setObjects</c> (<c>:2029-2035</c>).
+        ///
+        /// <para><b>Called from <see cref="Activate"/> and from the <c>electro_check</c> terminal, and
+        /// nowhere else.</b> Those are the oracle's only two call sites. In particular it is <i>not</i>
+        /// called when a plate opens: <c>Interact.setAct</c> does not recompute the field, so a room
+        /// whose plates are opened by a script keeps its old reading until an <c>elpanel</c> is pressed.
+        /// </para>
+        ///
+        /// <para><b>The fold keeps the retry latch honest.</b> A null definition on any object means
+        /// "not resolved yet", not "no charge", so the pending flag survives and
+        /// <see cref="Update(float)"/> tries again — bounded by <see cref="_electroRetryTicks"/>.</para>
+        /// </summary>
+        public void RecomputeElectro()
+        {
+            float field = 0f;
+            bool allResolved = true;
+
+            for (int i = 0; i < objects.Count; i++)
+            {
+                ObjectInstance obj = objects[i];
+                if (obj == null)
+                {
+                    continue;
+                }
+
+                if (!obj.TryResolveEmitter())
+                {
+                    allResolved = false;
+                    continue;
+                }
+
+                bool open = obj.runtimeState != null && obj.runtimeState.isOpen;
+                field = ElectroFieldRule.Stronger(field, ElectroFieldRule.Contribution(open, obj.electroDamage));
+            }
+
+            electroDamage = field;
+            _electroPending = !allResolved;
+            _electroRetryTicks = allResolved ? 0 : _electroRetryTicks;
         }
 
         /// <summary>
@@ -1295,6 +1617,173 @@ namespace PFE.Systems.Map
         /// from the placement would overwrite it.</para>
         /// </summary>
         [NonSerialized] public bool initialOpenApplied;
+
+        /// <summary>
+        /// Whether this prop's emitter state (<see cref="molnDamage"/>, <see cref="molnPeriod"/>,
+        /// <see cref="electroDamage"/>) has been read off its definition and placement yet.
+        /// </summary>
+        [NonSerialized] public bool emitterResolved;
+
+        /// <summary>
+        /// AS3 <c>Box.invis</c> in the one case that matters — <b>this prop has fallen out of a
+        /// bottomless room's floor</b> (<c>Box.as:1057-1063</c>).
+        ///
+        /// <para><b>Why a second flag instead of just clearing <see cref="isActive"/>.</b> The port's
+        /// <c>isActive</c> is written by three unrelated rules — AS3 <c>Interact.command("off")</c>
+        /// (<c>ObjectVerbCommand</c>), a room teardown, and now this — so a restore pass that simply
+        /// re-activated every inactive object would un-<c>off</c> every prop a script had switched off.
+        /// AS3 keeps <c>invis</c> and <c>active</c> as separate fields for the same reason; this is the
+        /// <c>invis</c> half, and <c>RoomInstance.Activate</c> is what clears it
+        /// (<c>Box.setNull(true)</c>, <c>Box.as:483-491</c>).</para>
+        ///
+        /// <para><b>Not serialized, on purpose.</b> AS3 does not persist <c>invis</c> either: it is
+        /// restored wholesale by <c>Location.reactivate</c> (<c>Location.as:2216-2225</c>), which runs on
+        /// every room entry. Persisting it would leave a prop gone for ever in a save written while the
+        /// player was standing in a bottomless room, with no <c>setNull</c> pass left to bring it
+        /// back.</para>
+        /// </summary>
+        [NonSerialized] public bool fellOutOfWorld;
+
+        /// <summary>
+        /// AS3 <c>Box.begX</c>/<c>begY</c> — the prop's <b>authored</b> position, captured once when the
+        /// room is populated.
+        ///
+        /// <para><b>Why the port has to keep a copy at all.</b> AS3's <c>Obj</c> remembers
+        /// <c>begX/begY</c> from construction, and <c>Box.setNull(true)</c> writes them back when a room
+        /// is reactivated (<c>Box.as:483-491</c>). The port has no such field: <c>position</c> is the
+        /// only positional state an <see cref="ObjectInstance"/> carries, so once a prop has been
+        /// pushed, thrown or dropped out of the world the authored spot is gone. Without this,
+        /// <see cref="RoomInstance.RestoreFallenProps"/> could only re-activate the prop where it fell
+        /// — hovering on the room's bottom edge — instead of putting it back.</para>
+        ///
+        /// <para>Captured in <see cref="RoomInstance.AddObject"/>, which every add path funnels through
+        /// (authored table, prob room, runtime spawn, snapshot restore), so it is one line and cannot be
+        /// missed by a new path. <c>[NonSerialized]</c> because the snapshot carries it explicitly —
+        /// see <c>RoomStateSnapshot.ObjectStateSnapshot.spawnX</c>.</para>
+        /// </summary>
+        [NonSerialized] public Vector2 spawnPosition;
+
+        /// <summary>Whether <see cref="spawnPosition"/> has been captured yet — see its doc.</summary>
+        [NonSerialized] public bool spawnPositionCaptured;
+
+        /// <summary>
+        /// AS3 <c>Box.molnDam</c> for <b>this placement</b> — the <c>@moln</c> of the placement row when
+        /// it authors one, otherwise the definition's.
+        ///
+        /// <para><b>The placement wins, and that is the oracle's precedence, not a convenience.</b>
+        /// <c>Box.as:204-208</c> reads <c>node.@moln</c> (the definition) into the field, and
+        /// <c>:361-365</c> then re-reads <c>xml.@moln</c> (the placement) over it. The shipped data
+        /// relies on the second: every <c>moln1</c> placement that authors a <c>period</c> also varies
+        /// its <c>phase</c>, and several override the period itself (40 on the definition, 30 on the
+        /// floor plates of the <c>moln</c> room).</para>
+        ///
+        /// <para>Resolved once, because reading it per tick means a string scan per prop per frame —
+        /// six hundred props at 30 Hz for one that is an emitter.</para>
+        /// </summary>
+        [NonSerialized] public float molnDamage;
+
+        /// <summary>
+        /// AS3 <c>Box.molnPeriod</c> for this placement — <c>@period</c> from the placement, else the
+        /// definition's, else <c>60</c> (<c>Box.as:78</c>, <c>:210-214</c>, <c>:367-370</c>).
+        /// </summary>
+        [NonSerialized] public int molnPeriod = MolnRule.DefaultPeriodTicks;
+
+        /// <summary>
+        /// AS3 <c>Box.electroDam</c> for this placement — <c>@electro</c> from the placement, else the
+        /// definition's (<c>Box.as:62</c>, <c>:200-203</c>).
+        /// </summary>
+        [NonSerialized] public float electroDamage;
+
+        /// <summary>
+        /// Read this prop's emitter state off its definition and placement, once.
+        ///
+        /// <para><b>Returns <c>false</c> while the definition is still null</b> — the presenter attaches
+        /// it during the visual build, which happens after <see cref="RoomInstance.AddObject"/> and can
+        /// happen after <see cref="RoomInstance.Activate"/>. A caller therefore retries rather than
+        /// latching "no emitter" for a plate that simply had not loaded yet.</para>
+        ///
+        /// <para><b>The phase seeds the countdown, and only here.</b> <c>Box.as:371</c> is
+        /// <c>this.moln_t = xml.@phase</c>, so a row of plates authored with different phases fires in
+        /// sequence. Without it every plate in the <c>moln</c> room discharges on the same frame and the
+        /// room is impassable rather than hard.</para>
+        /// </summary>
+        public bool TryResolveEmitter()
+        {
+            if (emitterResolved)
+            {
+                return true;
+            }
+
+            if (definition == null)
+            {
+                return false;
+            }
+
+            emitterResolved = true;
+
+            molnDamage = MapObjectDataUtility.TryGetFloatAttribute(attributes, "moln", out float placementMoln)
+                ? placementMoln
+                : definition.GetMolnDamage();
+
+            molnPeriod = MapObjectDataUtility.TryGetIntAttribute(attributes, "period", out int placementPeriod)
+                ? placementPeriod
+                : definition.GetMolnPeriod();
+
+            electroDamage = MapObjectDataUtility.TryGetFloatAttribute(attributes, "electro", out float placementElectro)
+                ? placementElectro
+                : definition.GetElectroDamage();
+
+            int phase = MapObjectDataUtility.TryGetIntAttribute(attributes, "phase", out int placementPhase)
+                ? placementPhase
+                : 0;
+
+            if (runtimeState != null)
+            {
+                runtimeState.molnTicks = phase;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Which player slots are standing inside this area right now, as a bitmask — the port's
+        /// replacement for AS3 <c>Area.preactive</c> (<c>Area.as:25</c>, compared at <c>:338-373</c>).
+        ///
+        /// <para><b>Why the latch lives on the record and not on the presenter.</b> AS3 keeps
+        /// <c>preactive</c> on the <c>Area</c> object, which outlives a redraw; the port used to keep it
+        /// on <c>AreaTriggerPresenter</c>, which <c>RoomVisualController.ClearVisuals</c> destroys on
+        /// every room rebuild. A rebuilt room therefore manufactured an enter edge for a player who had
+        /// never left — the opening cutscene replayed, and the same shape re-fired every <c>@port</c>
+        /// teleport. This field is the object's own memory of "he is already in here", so a rebuild
+        /// changes nothing.</para>
+        ///
+        /// <para><b>A mask rather than a bool</b> because host-authoritative co-op evaluates the area
+        /// once per player body: bit <c>n</c> is controller slot <c>n</c>. Single-player only ever
+        /// touches bit 0, so the extra bits cost nothing today.</para>
+        ///
+        /// <para>Not serialized, deliberately. A same-land reload rebuilds the presenters but not the
+        /// room objects, so the latch survives it and a load does not re-fire the story scripts the
+        /// player is standing in. A load that rebuilds the land gets fresh objects and therefore a
+        /// legitimate first-entry edge, which is what a land entry script is for.</para>
+        /// </summary>
+        [NonSerialized] public int areaOccupantMask;
+
+        /// <summary>
+        /// Whether this area's <c>@port</c> teleport was already armed on the previous poll — the
+        /// rising-edge latch, same argument as <see cref="areaOccupantMask"/>: it must outlive the
+        /// presenter that <c>ClearVisuals</c> destroys, or a rebuilt room re-teleports a player who is
+        /// still standing on the portal.
+        ///
+        /// <para>Kept separate from <see cref="areaOccupantMask"/> rather than sharing bit 0 the way
+        /// AS3 shares one <c>preactive</c>, because the two polls are not the same predicate: the
+        /// overlap latch asks "is the <i>local player</i> in the rect", while the port latch also
+        /// accepts the enemy-activator arm (<c>AreaTriggerSystem.cs:1324</c>,
+        /// <c>_areaUnitHost.HasUnitInArea</c>). Folding them would make a wandering NPC arm — and
+        /// thereby consume — the player's teleport edge.</para>
+        ///
+        /// <para>Not serialized, for the same reason as the mask.</para>
+        /// </summary>
+        [NonSerialized] public bool areaPortWasActive;
 
         /// <summary>
         /// The <see cref="parameters"/> value the one-time legacy migration has already run on, or null

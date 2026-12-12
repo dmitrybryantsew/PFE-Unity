@@ -744,6 +744,40 @@ public class MapBridge : MonoBehaviour
             if (seeded != null)
             {
                 player.ApplyCharacter(seeded);
+
+                // AS3 `Pers.hardcore` is [Authoritative] Sim state, so only the host process may
+                // originate it. A client that wrote it here threw HostWriteGuard out of the MIDDLE of
+                // SpawnPlayer — everything below line 749 never ran, so the body never finished
+                // spawning. Netcheck run 20261211_200658 read `localProj=0 ... baseline FAILED` on the
+                // client and 16 assertions went red behind it.
+                //
+                // <b>The value comes from `RunRules`, not from the hand-off.</b> It used to read
+                // `pending.HasFlag(WeLiveOnce)`, which meant a LOAD — where `pending` is null by design
+                // — came back with permadeath switched off, and the first death resurrected a run the
+                // player had chosen to be final. `RunRules` is seeded by `GameManager` from the same
+                // hand-off and restored from the save, so it is the one value that survives both
+                // entry points. The character itself stays local on purpose: nothing mirrors identity
+                // down to a client yet, so skipping the whole block would leave a client with no name.
+                if (SimAuthorityContext.PeerRole == SimPeerRole.Host)
+                {
+                    player.SetHardcoreRun(PFE.Systems.Campaign.RunRules.WeLiveOnce);
+                }
+
+                // AS3 `Pers.as:692-695`: a new game that skips the tutorial still receives the perk the
+                // tutorial would have granted. `beginLevit`'s `<s act="perk" val="levitation"/>` is the
+                // only other source of the double jump in the whole game, so without this the rule
+                // would silently take a movement ability away instead of a cutscene.
+                //
+                // `pending != null` is the "this is a new game" test — a load clears the hand-off, and
+                // the perk is already in the saved perk table by then.
+                if (pending != null && PFE.Systems.Campaign.RunRules.SkipTraining)
+                {
+                    if (player.CharacterStats != null && player.CharacterStats.AddPerk("levitation"))
+                    {
+                        Debug.Log("[MapBridge] Skip training: granted the levitation perk " +
+                                  "(the begin land's tutorial would have).");
+                    }
+                }
                 if (_debugSettings?.LogMapBridgeLifecycle == true)
                 {
                     Debug.Log(
@@ -965,6 +999,33 @@ public class MapBridge : MonoBehaviour
     public static System.Func<bool> IsClientMultiplayer { get; set; }
 
     /// <summary>
+    /// How many players are in this session, the local one included — <c>null</c> means "just me",
+    /// which is the single-player answer and the safe default.
+    ///
+    /// <para><b>Why a static function and not a session lookup.</b> The only reader is the player's own
+    /// death path, which is an entity and has no reference to the net layer; and the count genuinely
+    /// changes during a run (a peer joins, a peer drops), so it has to be asked at the moment of the
+    /// death rather than stamped at spawn. Same shape and the same reason as
+    /// <see cref="IsClientMultiplayer"/>.</para>
+    ///
+    /// <para><b>Only the host needs it.</b> A client never originates a death — <c>OnDeath</c> is
+    /// behind <c>HostWriteGuard.Check(SimAuthority.Authoritative)</c> — so a client leaving this null
+    /// is correct, not an oversight.</para>
+    /// </summary>
+    public static System.Func<int> CoopPartyTotal { get; set; }
+
+    /// <summary>
+    /// How many players <b>other than the local one</b> are currently downed or dead — the second half
+    /// of the "everyone is out at once" test.
+    ///
+    /// <para><b>Why it excludes the local player.</b> The reader is the local player's own death, which
+    /// has already decided that <i>it</i> is going down; asking "is everyone down" from inside that
+    /// decision must not count the caller, or the answer would depend on whether the caller's own flag
+    /// had been written yet. The caller adds itself.</para>
+    /// </summary>
+    public static System.Func<int> CoopOtherPlayersDownedOrDead { get; set; }
+
+    /// <summary>
     /// The local player's level, published so the host can resolve the run difficulty it announces.
     ///
     /// <para><b>Why a static.</b> The host's land-transition broadcast fires from the net layer, which
@@ -1002,6 +1063,15 @@ public class MapBridge : MonoBehaviour
     /// compares equal to null through Unity's operator, so a stale static degrades to the fallback
     /// rather than to an exception.</summary>
     private static PFE.Entities.Player.PlayerController _localPlayer;
+
+    /// <summary>
+    /// The local player, or <c>null</c> before the first spawn.
+    ///
+    /// <para><b>Who needs this.</b> The host-side revive sink: a peer's press names a <i>person</i>, and
+    /// the only person this machine simulates as a full player is its own. A caller that had to search
+    /// the scene for it would be one more place that has to know the player is not a room object.</para>
+    /// </summary>
+    public static PFE.Entities.Player.PlayerController LocalPlayer => _localPlayer;
 
     /// <summary>Host callback fired whenever a procedural land expands: (landId, triggerPos, minBounds, maxBounds).</summary>
     public static System.Action<string, Vector2Int, Vector2Int, Vector2Int> OnHostLandExpanded { get; set; }
@@ -1339,6 +1409,12 @@ public class MapBridge : MonoBehaviour
         (_scriptSystem ?? PFE.Systems.Map.Scripting.ScriptSystem.Current)?.AbortAllRunners(resetOverlay: true);
         FindFirstObjectByType<PFE.UI.HUD.ImpMessView>()?.Dismiss();
 
+        // The ending screen is a full-screen overlay too, and the authored `endgame` block finishes with
+        // `gotoland rbl` — so without this the epilogue's own land load would leave the player standing
+        // in `rbl` behind a black rectangle. AS3 does the same thing: `unshowScene()` clears
+        // `catPause` and hides `vscene` on a land change (World.as:1600).
+        FindFirstObjectByType<PFE.UI.Endgame.GameOverOverlay>()?.Dismiss();
+
         DetachProceduralExpansion();
 
         // Get LandMap and clear
@@ -1625,6 +1701,108 @@ public class MapBridge : MonoBehaviour
         _session.CompleteLandEntry(campaign, targetLand, firstVisit);
 
         Debug.Log($"[MapBridge] Successfully transitioned to land '{targetLand}' ({collectionName}), current room: {currentRoom?.id}");
+    }
+
+    /// <summary>
+    /// AS3 <c>Land.gotoCheckPoint()</c> (<c>Land.as:1440-1479</c>), called at <c>t_die == 150</c>
+    /// for a non-hardcore, non-alicorn <c>sost == 2</c> death.
+    ///
+    /// <para>Returns <c>true</c> when the player was moved to a checkpoint (or to the current land's
+    /// entry cell when <c>CurrentCheckpoint</c> belongs to another land), and <c>false</c> when
+    /// <c>CurrentCheckpoint</c> is null (in which case the player remains in place and still
+    /// resurrects at <c>t_die == 100</c>).</para>
+    /// </summary>
+    public bool TryRespawnPlayerAtCheckpoint()
+    {
+        CampaignManager campaign = _campaign ?? CampaignManager.Current;
+        LandMap landMap = _gameManager != null ? _gameManager.GetLandMap() : null;
+        if (campaign == null || landMap == null) return false;
+
+        CampaignManager.CheckpointRecord? record = campaign.CurrentCheckpoint;
+        if (record == null) return false;
+
+        string currentLandId = campaign.CurrentLandId?.CurrentValue ?? string.Empty;
+        bool sameLand = string.Equals(record.Value.landId, currentLandId, System.StringComparison.OrdinalIgnoreCase);
+
+        RoomInstance targetRoom;
+        Vector3 spawn;
+
+        if (sameLand)
+        {
+            Vector3Int cpRoomPos = new Vector3Int(record.Value.roomX, record.Value.roomY, record.Value.roomZ);
+            targetRoom = landMap.GetRoom(cpRoomPos);
+            if (targetRoom == null) return false;
+
+            ObjectInstance cpObj = FindCheckpointObject(targetRoom, record.Value.code);
+            if (cpObj != null)
+            {
+                Vector2 pixelPos = cpObj.position + WorldCoordinates.RoomOriginPixel(targetRoom);
+                spawn = WorldCoordinates.PixelToUnity(pixelPos);
+            }
+            else
+            {
+                spawn = RoomSetup.FindPlayerSpawnUnity(targetRoom);
+            }
+        }
+        else
+        {
+            // AS3 Land.as:1454-1465: active checkpoint is in a different land → respawn at the
+            // current land's entry room (`begLocX`, `begLocY`, 0).
+            var landDef = campaign.CurrentLand?.CurrentValue;
+            Vector3Int entryPos = landDef != null
+                ? new Vector3Int(landDef.entryCoordinates.x, landDef.entryCoordinates.y, 0)
+                : Vector3Int.zero;
+
+            targetRoom = landMap.GetRoom(entryPos) ?? landMap.GetRoom(Vector3Int.zero) ?? landMap.currentRoom;
+            if (targetRoom == null) return false;
+
+            spawn = RoomSetup.FindPlayerSpawnUnity(targetRoom);
+        }
+
+        Vector3Int targetPos = targetRoom.landPosition;
+        landMap.SwitchRoom(targetPos, (Vector2)spawn);
+
+        var transitionManager = RoomTransitionManager.Instance ?? FindFirstObjectByType<RoomTransitionManager>();
+        transitionManager?.ApplyRestoredRoom(targetRoom);
+
+        GameObject playerObj = GameObject.FindWithTag(_playerTag);
+        if (playerObj == null)
+        {
+            var playerController = FindFirstObjectByType<PFE.Entities.Player.PlayerController>();
+            if (playerController != null) playerObj = playerController.gameObject;
+        }
+
+        if (playerObj != null)
+        {
+            var motor = playerObj.GetComponent<PFE.Systems.Physics.IMovementMotor>();
+            if (motor != null) motor.RepositionForRoom(targetRoom, spawn);
+            else playerObj.transform.position = spawn;
+        }
+
+        return true;
+    }
+
+    private static ObjectInstance FindCheckpointObject(RoomInstance room, string code)
+    {
+        if (room?.objects == null) return null;
+
+        ObjectInstance firstCheckpoint = null;
+        for (int i = 0; i < room.objects.Count; i++)
+        {
+            ObjectInstance obj = room.objects[i];
+            if (obj == null) continue;
+            if (!string.Equals(obj.objectType, "checkpoint", System.StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (firstCheckpoint == null) firstCheckpoint = obj;
+
+            if (!string.IsNullOrEmpty(code) &&
+                string.Equals(obj.code, code, System.StringComparison.Ordinal))
+            {
+                return obj;
+            }
+        }
+
+        return firstCheckpoint;
     }
 
     /// <summary>

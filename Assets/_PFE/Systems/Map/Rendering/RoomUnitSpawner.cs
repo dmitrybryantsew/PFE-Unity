@@ -391,6 +391,12 @@ namespace PFE.Systems.Map.Rendering
         PFE.Systems.Particles.Adapters.RoomParticleEmitter _particleEmitter;
 
         /// <summary>
+        /// The fog read-back the noise ripple asks for, or null when this room has no mask. See
+        /// <see cref="SetNoiseVisibilityProbe"/>; handed out alongside the emitter.
+        /// </summary>
+        System.Func<UnityEngine.Vector3, float?> _noiseVisibilityProbe;
+
+        /// <summary>
         /// The NPC catalogue, handed to every <see cref="UnitNPCController"/> this spawner builds.
         /// </summary>
         /// <remarks>
@@ -790,6 +796,84 @@ namespace PFE.Systems.Map.Rendering
                    string.Equals(unit.code, uidOrCode, StringComparison.Ordinal);
         }
 
+        // ── lightning emitters (Box.attMoln, Box.as:730-743) ─────────────────────────────────────
+
+        /// <summary>
+        /// AS3 <c>Box.attMoln</c> — a lightning plate discharged, and every unit whose body overlaps
+        /// it takes <c>plate.molnDamage</c> as <c>D_SPARK</c>.
+        ///
+        /// <para><b>Why this lives on the spawner and not on the room.</b> <c>attMoln</c> walks
+        /// <c>loc.units</c> and needs each one's <i>body</i>; a room holds <see cref="UnitInstance"/>
+        /// records, which carry a spawn position and nothing that moves. This class is the only one
+        /// that maps a record to its live <see cref="UnitController"/> (<c>_spawned</c>), which is the
+        /// same reason <see cref="UnitCommand"/> and <see cref="HasUnitInArea"/> are here.</para>
+        ///
+        /// <para><b>The box is the oracle's full body AABB.</b> <c>_loc1_.X1..Y2</c> is
+        /// <c>X ± sX/2</c> by <c>Y - scY .. Y</c> (<c>Unit.as:1872-1881</c>), which is exactly
+        /// <see cref="UnitController.RoomLocalBoundsPixels"/> — <b>not</b> the small feet rect the
+        /// ground probes use. A plate is a floor tile, so the two agree for a unit standing on it and
+        /// disagree for one whose head is in it, which is the case the oracle charges for.</para>
+        ///
+        /// <para><b>Host only.</b> The caller gates on authority: a client stepping the same room
+        /// advances the same counter (it is a pure function of ticks elapsed) but must not report
+        /// damage, which is a write to authoritative health. It sees the result through
+        /// <c>SimUnitState.Health</c>.</para>
+        ///
+        /// <para><b>Dead records are skipped, not pruned.</b> AS3 tests <c>sost == 4</c> and leaves the
+        /// corpse in <c>loc.units</c>; <see cref="UnitInstance.IsDead"/> is the port's equivalent and
+        /// the room owns the pruning decision.</para>
+        /// </summary>
+        /// <returns>How many bodies the bolt hit — for the F2 readout and for fixtures.</returns>
+        public int ApplyMolnDischarge(RoomInstance room, ObjectInstance plate)
+        {
+            if (room == null || plate == null || !ReferenceEquals(room, _room) || room.units == null)
+            {
+                return 0;
+            }
+
+            if (plate.molnDamage <= 0f)
+            {
+                return 0;
+            }
+
+            Rect plateBounds = plate.GetApproximateBounds();
+            int hits = 0;
+
+            for (int i = 0; i < room.units.Count; i++)
+            {
+                UnitInstance record = room.units[i];
+                if (record == null || record.IsDead)
+                {
+                    continue;
+                }
+
+                if (!_spawned.TryGetValue(record, out GameObject unitObject) || unitObject == null)
+                {
+                    continue;
+                }
+
+                if (!unitObject.TryGetComponent(out UnitController controller))
+                {
+                    continue;
+                }
+
+                Rect body = controller.RoomLocalBoundsPixels();
+                if (!MolnRule.Overlaps(
+                        plateBounds.xMin, plateBounds.xMax, plateBounds.yMin, plateBounds.yMax,
+                        body.xMin, body.xMax, body.yMin, body.yMax))
+                {
+                    continue;
+                }
+
+                if (controller.ApplyBoxLightning(plate.molnDamage))
+                {
+                    hits++;
+                }
+            }
+
+            return hits;
+        }
+
         // ── area activators (Area.as:316-344) ────────────────────────────────────────────────────────
 
         /// <summary>
@@ -1124,6 +1208,28 @@ namespace PFE.Systems.Map.Rendering
                 if (pair.Value != null && pair.Value.TryGetComponent(out UnitController controller))
                 {
                     controller.SetParticleEmitter(emitter);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The fog read-back the noise ripple needs, handed to every unit in the room — the sibling of
+        /// <see cref="SetParticleEmitter"/>, and installed from the same place for the same reason: a
+        /// unit spawned before the handover would otherwise never ripple.
+        ///
+        /// <para>Unlike the emitter, <b>null is a normal value</b> rather than a teardown: a room with
+        /// fog disabled has no mask, and the rule reads that as "visible" — so no ripple, which is what
+        /// the oracle does there too. Passing null therefore propagates rather than being ignored.</para>
+        /// </summary>
+        public void SetNoiseVisibilityProbe(System.Func<UnityEngine.Vector3, float?> probe)
+        {
+            _noiseVisibilityProbe = probe;
+
+            foreach (KeyValuePair<UnitInstance, GameObject> pair in _spawned)
+            {
+                if (pair.Value != null && pair.Value.TryGetComponent(out UnitController controller))
+                {
+                    controller.SetNoiseVisibilityProbe(probe);
                 }
             }
         }
@@ -1863,6 +1969,11 @@ namespace PFE.Systems.Map.Rendering
             {
                 controller.SetParticleEmitter(_particleEmitter);
             }
+
+            // ...and the fog read-back its noise ripple needs. Handed over even when null: a room with
+            // no mask must reach the rule as "no mask", not as "the probe was never installed", because
+            // the rule treats the two identically but only the first is the truth.
+            controller.SetNoiseVisibilityProbe(_noiseVisibilityProbe);
 
             // ...and the seam that moves its STEP off Unity's uncapped 50 Hz clock. See
             // UnitController.AttachSimulation for why that matters: a frame that costs more than one

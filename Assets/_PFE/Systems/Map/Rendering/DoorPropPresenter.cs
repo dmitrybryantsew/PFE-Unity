@@ -324,8 +324,17 @@ namespace PFE.Systems.Map.Rendering
         /// second one through <c>loc.allAct</c> → each object's <c>command("hack")</c>; the port's
         /// object-verb broadcast has no <c>hack</c> verb, so the sweep is called directly. Same set of
         /// objects, one hop fewer.</para>
+        ///
+        /// <para><b><c>internal</c>, not <c>private</c>, because there are two dispatchers.</b>
+        /// <c>AreaTriggerSystem.ResolveAllActDispatcher</c> is the second composition site for the same
+        /// oracle branch set (<c>Interact.allAct</c> is one function; the port reaches it from a player
+        /// press and from an area trigger), and it needs the identical terminal bag. Sharing the factory
+        /// is the same decision <c>CheckProbRoomFor</c> takes: a copy would let one site gain a binder
+        /// the other lacks, which is exactly how <c>prob_help</c> came to do nothing on one path while
+        /// the other had it. Each call still returns a FRESH host, so the captured <c>workTip</c> cannot
+        /// leak between the two dispatchers.</para>
         /// </summary>
-        private static TerminalActionHost CreateTerminalHost()
+        internal static TerminalActionHost CreateTerminalHost()
         {
             // `pip.workTip = allact` then `pip.onoff(7)` (Interact.as:1621-1625). The two calls are one
             // branch in the oracle and two host members here, so the station is captured between them:
@@ -336,7 +345,14 @@ namespace PFE.Systems.Map.Rendering
             {
                 // AS3 `World.w.gui.infoText(key)`. The port has no info strip; the log is the honest
                 // channel and the F2 Security tab renders the same events.
-                InfoText = key => Debug.Log($"[Terminal] {key}"),
+                //
+                // The KEY is resolved here rather than passed through, because that is what
+                // `gui.infoText` itself does (`Res.txt("f", param1)`, GUI.as:1554) — a binder that
+                // logged the id would print "electroOn" where the player reads "Electric fence
+                // active". A miss comes back as the `*info_<id>` marker `Res.txt` synthesises, which
+                // is the oracle's own way of showing a missing row rather than a blank line.
+                InfoText = key =>
+                    Debug.Log($"[Terminal] {PFE.UI.Common.PfeTextTableProvider.Shared.Info(key)}"),
 
                 // AS3 `World.w.gui.bulb(X, Y)` — the flash at the terminal. Cosmetic, and the port's
                 // particle emitter is per-room rather than global; logged rather than faked.
@@ -358,6 +374,25 @@ namespace PFE.Systems.Map.Rendering
                         SecurityRuntime.HackRoom(room);
                     }
                 },
+
+                // AS3 `this.loc.prob.showHelp()` (Interact.as:1600-1605) — the `termh` rule terminal.
+                // The page is the ROOM's, not the player's, so the room is passed through: a peer
+                // standing in a different challenge room must get that room's restrictions, and the
+                // registry is the only thing that knows which room a bare `termh` belongs to.
+                ShowProbHelp = room =>
+                    PFE.Systems.Map.Streaming.RoomTransitionManager.Instance != null
+                    && PFE.Systems.Map.Streaming.RoomTransitionManager.Instance.ShowHelp(room),
+
+                // AS3 `this.loc.electroCheck()` (Location.as:2887-2898) — re-fold the room's field from
+                // its own closed plates. Note this is the ONLY writer besides room build: AS3 does not
+                // recompute when a plate opens, so a room whose plates are scripted open keeps its old
+                // reading until an `elpanel` is pressed. That is the oracle, and it is why the panel is
+                // a verb at all.
+                ElectroCheck = room => room?.RecomputeElectro(),
+
+                // AS3 `this.loc.electroDam` (Location.as:213) — read AFTER the re-fold above, which is
+                // the oracle's order at Interact.as:1609-1620.
+                ElectroDamage = room => room != null ? (int)room.electroDamage : 0,
 
                 // AS3 `this.setAct("open", 1)` (Interact.as:1653-1658) — the robocell and the alarm
                 // panel both end here, and `setAct("open",1)` is also what clears their own `allact`

@@ -130,26 +130,59 @@ namespace PFE.Systems.Map
 
             LocationBuildContext context = locationContext ?? BuildContext;
 
+            // ── The room's authored grid, and the movement box AS3 puts around it ────────────────
+            //
+            // `<options zoom="N">` makes AS3 multiply the room's LIMITS, not its tile grid
+            // (`Location.as:706-709`: `limX *= zoom; limY *= zoom`). The port expresses the same thing
+            // structurally: the room becomes N times larger in cells and the authored cells stay in the
+            // top-left corner, exactly where the oracle leaves them (it never scales a tile). Every
+            // consumer that already asks `room.width * TILE_SIZE` — boundary exit, the camera, the
+            // turret arena gate, pets, telekinesis, replication — is then correct with no second rule,
+            // which is the whole reason this is done here instead of at ten call sites.
+            //
+            // Only one shipped room authors it (`rooms_thunder/room_0_0`, zoom 3 → 144×75), so the
+            // scale-1 path below is byte-identical to what every other room did before this existed.
+            int authoredWidth = template.width > 0 ? template.width : WorldConstants.ROOM_WIDTH;
+            int authoredHeight = template.height > 0 ? template.height : WorldConstants.ROOM_HEIGHT;
+
+            float worldScale = template.environment != null ? template.environment.worldScale : 1f;
+            if (worldScale < 1f) worldScale = 1f;
+
+            int roomWidth = Mathf.Max(1, Mathf.RoundToInt(authoredWidth * worldScale));
+            int roomHeight = Mathf.Max(1, Mathf.RoundToInt(authoredHeight * worldScale));
+
             RoomInstance room = new RoomInstance
             {
                 id = $"{template.GetContentId()}_{position.x}_{position.y}_{position.z}",
                 templateId = template.GetContentId(),
                 landPosition = position,
-                width = template.width > 0 ? template.width : WorldConstants.ROOM_WIDTH,
-                height = template.height > 0 ? template.height : WorldConstants.ROOM_HEIGHT,
+                width = roomWidth,
+                height = roomHeight,
                 roomType = template.type
             };
 
             // Initialize and parse tiles
             room.InitializeTiles();
             TileData[,] templateTiles = template.ParseTiles(_formDatabase);
-            for (int x = 0; x < room.width; x++)
+
+            // Bounded by the AUTHORED extent, not the room's: with a world scale the room is bigger
+            // than its grid, and indexing `templateTiles` up to `room.width` would run off the end.
+            //
+            // The authored cells are anchored to the CEILING, not the floor. `tiles[x, y]` is Y-up
+            // (`ParseTiles` puts string row 0 at `height - 1` — pinned by
+            // `RoomGeneratorTests.GenerateRoom_ParsesTiles`), and AS3's `limY` grows *downward*, so the
+            // space a `zoom` adds is below the art. `yOffset` is the number of extra rows, and every
+            // authored cell moves up by exactly that.
+            int copyWidth = Mathf.Min(authoredWidth, templateTiles.GetLength(0));
+            int copyHeight = Mathf.Min(authoredHeight, templateTiles.GetLength(1));
+            int yOffset = roomHeight - copyHeight;
+            for (int x = 0; x < copyWidth; x++)
             {
-                for (int y = 0; y < room.height; y++)
+                for (int y = 0; y < copyHeight; y++)
                 {
                     if (templateTiles[x, y] != null)
                     {
-                        room.tiles[x, y] = templateTiles[x, y];
+                        room.tiles[x, y + yOffset] = templateTiles[x, y];
                     }
                 }
             }
@@ -232,9 +265,24 @@ namespace PFE.Systems.Map
                 borderType = template.environment.borderType,
                 noBlackReveal = template.environment.noBlackReveal,
                 visibilityMultiplier = template.environment.visibilityMultiplier,
+                // The authored half of the `zoom` multiplier. The grid above already carries it, so
+                // this is diagnostic only — see RoomEnvironment.worldScale.
+                worldScale = worldScale,
                 lightsOn = template.environment.lightsOn,
                 returnsToDarkness = template.environment.returnsToDarkness,
                 destroyOn = template.environment.destroyOn,
+                // The authored `levitoff` half — without this line the importer's flag stops at the
+                // template and `sp_kdash` reads the default (levitation ON) in every room.
+                levitationOff = template.environment.levitationOff,
+                // Same shape for `portoff`: the teleport gate and the `termh` help page both read the
+                // room's copy, so a template-only flag would silently allow teleporting in a
+                // `portoff` room while the help page claimed otherwise.
+                teleportOff = template.environment.teleportOff,
+                petsOff = template.environment.petsOff,
+                // And for `bezdna`: without this line the importer's flag stops at the template and
+                // every authored bottomless room clamps its props to the floor like any other — the
+                // exact failure `onRoomImoport.md` describes for `backwall` and `portoff`.
+                bezdna = template.environment.bezdna,
                 waterLevel = template.environment.waterLevel,
                 waterType = template.environment.waterType,
                 waterOpacity = template.environment.waterOpacity,

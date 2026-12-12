@@ -1202,6 +1202,27 @@ namespace PFE.Systems.Map
                 // AS3 sets `water` per cell (conf 2 row 1, conf 5 row 2), independent of the template.
                 if (cell.Water >= 0) DoorCarver.ApplyWaterLevel(room, cell.Water);
 
+                // AS3 `Land.as:568-571` — a conf-2 land forbids pets on every cell below the top two
+                // rows. Per CELL, not per template, so it cannot live on RoomEnvironmentData: the same
+                // room template is reachable at several rows and only the lower ones are affected.
+                //
+                // `!cell.PetOn`, not `cell.PetOn == false` on a default: LandCellPlan is constructed
+                // with `PetOn = true` (LandLayoutPlanner:132) and only the conf-2 rule clears it, so the
+                // absent case is already the permissive one. The flag was planned since the layout
+                // planner landed and had no consumer, which is why pets followed the player into every
+                // challenge room.
+                if (!cell.PetOn && room.environment != null) room.environment.petsOff = true;
+
+                // AS3 `Land.as:254` — conf 3's pass column is bottomless: `_loc1_.bezdna = true` is set
+                // on the generated Location of every `passroof`/`pass` cell at x == 2, and that is what
+                // makes the shaft a shaft — a crate shoved into it falls out of the world instead of
+                // stacking on the room's last row and bridging the drop.
+                //
+                // Applied per CELL here rather than from the template, for the same reason `petsOff` is:
+                // the flag is a property of this cell's position in the layout, not of the room the
+                // cell happens to instantiate, and the same template is reachable at several cells.
+                if (cell.Bezdna && room.environment != null) room.environment.bezdna = true;
+
                 // `plan.LandStage`, not the builder's `landStage` field: the field is assigned by
                 // `BuildLand` and would be a second source of truth for the same number.
                 PlaceCellObjects(land, room, cell, plan.LandStage);
@@ -1382,7 +1403,10 @@ namespace PFE.Systems.Map
                 //
                 // Note the id is `exitLandId + suffix` — the *room* is `exit_plant1` for a Deep exit while
                 // the box's prefix is still `exit_plant`. Both exist in the prob collection.
-                BuildAndRegisterProbRoom(room, (land.exitLandId ?? string.Empty) + suffix);
+                //
+                // `isBoss: false` — an exit room has no `<prob>` child at all, so AS3's Probation reads
+                // `tip` as 0 and `tip != 2` turns the pet off there too (Probation.as:100-103).
+                BuildAndRegisterProbRoom(room, (land.exitLandId ?? string.Empty) + suffix, isBoss: false);
             }
 
             if (cell.Checkpoint != CheckpointKind.None)
@@ -1476,7 +1500,7 @@ namespace PFE.Systems.Map
 
             _builtProbRooms.Add(choice.probId);
 
-            BuildAndRegisterProbRoom(room, choice.probId);
+            BuildAndRegisterProbRoom(room, choice.probId, choice.isBoss);
         }
 
         /// <summary>
@@ -1501,7 +1525,13 @@ namespace PFE.Systems.Map
         /// leaves a door that leads nowhere, and which door matters.
         /// </param>
         /// <param name="probId">AS3 <c>nprob</c>. Empty means the land declared no exit — nothing to do.</param>
-        private void BuildAndRegisterProbRoom(RoomInstance room, string probId)
+        /// <param name="isBoss">
+        /// AS3 <c>tip == "2"</c> for this prob. Every other challenge room forbids the pet companion
+        /// (<c>Probation.as:100-103</c>), so this has to reach <see cref="ProbRoomBuilder.Build"/>. The
+        /// exit room passes <c>false</c>: it is built from no <c>&lt;prob&gt;</c> child, so its
+        /// <c>tip</c> is 0.
+        /// </param>
+        private void BuildAndRegisterProbRoom(RoomInstance room, string probId, bool isBoss)
         {
             if (string.IsNullOrEmpty(probId)) return;
 
@@ -1533,7 +1563,7 @@ namespace PFE.Systems.Map
                 return;
             }
 
-            RoomInstance probRoom = ProbRoomBuilder.Build(roomGenerator, template, probId, _rng);
+            RoomInstance probRoom = ProbRoomBuilder.Build(roomGenerator, template, probId, _rng, isBoss);
             if (probRoom != null)
             {
                 ProbContext.RegisterProbRoom(probId, probRoom);

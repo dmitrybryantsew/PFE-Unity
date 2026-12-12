@@ -730,15 +730,36 @@ namespace PFE.Systems.Map.Streaming
 
             var sessions = new PFE.Systems.Map.Generation.ProbRoomSessions
             {
-                // AS3 `gui.messText` / `gui.infoText` have no port, so the banner is a log line until a
-                // subscriber takes it. Raising the event as well keeps the message and the observable
-                // consequence available to a view.
-                Notify = message => Debug.Log($"[RoomTransitionManager] Prob room: {message}"),
+                // AS3 `gui.messText` — the room's name on entry (`Probation.as:230`) and the wave
+                // countdown (`:396`). Forwarded to the static seam rather than to a HUD reference: this
+                // component has no container, and `BuildProbSessions` replaces the registry wholesale on
+                // every land build, so the sink has to outlive it. See ProbRoomFeedback.
+                Notify = PFE.Systems.Map.Generation.ProbRoomFeedback.ShowBanner,
+
+                // AS3 `gui.infoText("closeProb", nazv)` (`:209`) — the corner message list. The key and
+                // its argument are forwarded unresolved; the HUD owns the `f` table.
+                NotifyInfo = PFE.Systems.Map.Generation.ProbRoomFeedback.ShowInfo,
+
+                // AS3 `Snd.ps("quest_ok")` (`:210`), the line under it.
+                NotifyCloseSound = PFE.Systems.Map.Generation.ProbRoomFeedback.AnnounceRoomClosed,
 
                 // AS3 `inter.shine()` from `doorsOnOff` (`Probation.as:295`). Bound here because this is
                 // the object that owns both the registry and the scene's particle adapter; null when the
                 // scene registered no emitter, which only costs the flash.
                 Shine = BuildShine(_particleEmitter),
+
+                // AS3 `Location.createWave` → `waveSpawn` (`Location.as:3003-3026`). A static, so the
+                // delegate is the method itself; it resolves the room's `enspawn` markers and its
+                // renderer per call, which is why it does not need to be built here.
+                SpawnWave = PFE.Systems.Map.Rendering.ProbWaveSpawner.Spawn,
+
+                // AS3 `Probation` running `<prob><scr eve='…'>` through `Script`. Resolved per call, not
+                // captured: `BuildProbSessions` runs at LAND build, and a prob room's controller does
+                // not exist until its `Location` is built and presented. A captured null would freeze
+                // all four event scripts for the life of the land.
+                RunScript = (room, script) =>
+                    PFE.Systems.Map.Rendering.RoomVisualController.FindForRoom(room)
+                        ?.AreaTriggerSystem?.ExecuteScript(room, script),
             };
 
             // AS3 `World.w.game.triggers` — the run-state store `closeProb` increments. Null until a
@@ -755,8 +776,15 @@ namespace PFE.Systems.Map.Streaming
 
                 _probContext.TryGetProbDefinition(probId, out PFE.Data.Definitions.Campaign.ProbRoomDefinition def);
 
+                // AS3 `this.nazv = Res.txt("m", this.id)` (Probation.as:71) — the `map` table's row, so
+                // a cleared `labirint` reads "Maze". Resolved HERE rather than inside Register because
+                // the table is a `Resources` read, and `ProbRoomSessions` has to stay constructible
+                // outside the editor for its fixtures to run at all.
+                string displayName = PFE.Systems.Map.Generation.ProbRoomSessions.DisplayNameOrId(
+                    PFE.UI.Common.PfeTextTableProvider.Shared, def?.id);
+
                 PFE.Systems.Map.Generation.ProbRoomSession session =
-                    sessions.Register(probRoom, def, def != null ? def.waves : null);
+                    sessions.Register(probRoom, def, def != null ? def.waves : null, displayName);
 
                 if (session == null) continue;
 
@@ -899,6 +927,70 @@ namespace PFE.Systems.Map.Streaming
             _probSessions?.Leave(leaving);
 
             StartCoroutine(PerformTransition(landMap.currentRoom, destination, null, player, target));
+            return true;
+        }
+
+        /// <inheritdoc />
+        public bool ShowHelp(RoomInstance room)
+        {
+            // AS3's guard is `if(this.loc.prob)` (`Interact.as:1600-1605`): a `termh` is an ordinary
+            // object, so the same object id is placed in rooms that are not challenges. Asking the
+            // registry rather than reading `room.probId` is deliberate — a room id can carry a prob
+            // suffix without a session behind it (an unbuilt prob is a reported refusal), and a page
+            // for a room that will never close would be a lie.
+            PFE.Systems.Map.Generation.ProbRoomSession session = _probSessions?.For(room);
+            if (session == null) return false;
+
+            // No panel is a legitimate state — a headless harness or a scene without a script layer.
+            // Reported rather than silent, because the only other way to notice is a terminal that
+            // does nothing, which is the bug this method exists to remove.
+            PFE.Systems.Map.Scripting.IScriptPresentationHost presentation =
+                PFE.Systems.Map.Scripting.ScriptSystem.Current?.Presentation;
+            if (presentation == null)
+            {
+                Debug.LogWarning(
+                    $"[RoomTransitionManager] prob '{session.ProbId}' cannot show its help page: there is " +
+                    "no IScriptPresentationHost in the scene, so `gui.informText` has nowhere to go.");
+                return false;
+            }
+
+            // The page is composed from the ROOM's own flags and its own localisation row — that is
+            // what makes it correct for a peer standing in a different challenge room. Nothing here
+            // reads the local player or `landMap.currentRoom`.
+            RoomEnvironment env = room != null ? room.environment : null;
+            bool levitationOff = env != null && env.levitationOff;
+            bool teleportOff = env != null && env.teleportOff;
+            // `destroyOn` is the POSITIVE flag in this port and the oracle's is too (`Location.as:209`),
+            // so "off" is its negation. The other two are stored as the negative flag — see
+            // RoomEnvironment's remarks for why the two shapes differ.
+            bool destroyOff = env != null && !env.destroyOn;
+
+            // `Res.txt("m", id)` / `…, 1)` / `…, 3)` — the display name, the rule text and the hint. The
+            // name comes from the table rather than `session.State.nazv` because `nazv` was seeded with
+            // the id when the text table had no port (ProbRoomSessions.Register); the table is now the
+            // source of record, and it is the oracle's own expression.
+            PFE.UI.PipBuck.PipTextTable table = PFE.UI.Common.PfeTextTableProvider.Shared;
+            string displayName = table.Map(session.ProbId);
+            string info = table.TextInTable("m", session.ProbId, 1);
+            string help = table.TextInTable("m", session.ProbId, 3);
+
+            string page = PFE.Systems.Map.Generation.ProbHelpText.Compose(
+                displayName,
+                info,
+                help,
+                levitationOff,
+                teleportOff,
+                destroyOff,
+                table.Gui("restr_levit"),
+                table.Gui("restr_port"),
+                table.Gui("restr_des"),
+                table.Gui("need_help"));
+
+            // `World.w.gui.informText(info, withHelp)` — mod 1 is the information panel, not the
+            // dialogue window, and it does not push onto the dialogue stack: the page is a reference
+            // the player reopens, not a conversation that has to be advanced. `wait: true` is AS3's own
+            // fourth argument (GUI.as's `informText` signature takes it as "block input while shown").
+            presentation.ShowRawDialogue(page, 1, false, true);
             return true;
         }
 
