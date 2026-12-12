@@ -76,6 +76,21 @@ namespace PFE.Core
         /// <summary>Pushed once by the DI root. Defaults to Host so headless fixtures stay silent.</summary>
         public static SimPeerRole PeerRole { get; private set; } = SimPeerRole.Host;
 
+        /// <summary>
+        /// Whether this process owns campaign state — quest flags, triggers, dialogue progression, area
+        /// teleports.
+        ///
+        /// <para><b>Why a named predicate.</b> Scripts mutate the campaign through a dozen entry points
+        /// (area overlap, area <c>@port</c>, object destroy/kill, NPC activation, land items), and each
+        /// one that spelled out the comparison itself was a place a client could still advance the
+        /// story. One name means one answer, and a reader can grep for it to find every gate.</para>
+        ///
+        /// <para>Note this is <b>not</b> the same question as <see cref="Current"/>: a client also runs
+        /// a <see cref="SimLoop"/> and writes prediction state, but it must never write campaign state.
+        /// </para>
+        /// </summary>
+        public static bool IsCampaignAuthority => PeerRole == SimPeerRole.Host;
+
         /// <summary>The context a <see cref="HostWriteGuard"/> call sees right now.</summary>
         public static SimWriteContext Current => _current;
 

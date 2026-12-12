@@ -68,9 +68,29 @@ namespace PFE.Systems.Map.Scripting
             // Objects and the player.
             "allact", "take", "armor", "xp", "perk", "eff", "remeff", "weapch",
 
+            // The Alicorn Armor. `alicorn` is `World.w.gg.alicornOn()/alicornOff()`
+            // (Script.as:510-519), and its one authored caller is `stablePi4` — the last script of
+            // the campaign, which runs at the Stable Pi entrance and equips the armour for the rest
+            // of the story. It was reported rather than run until `PlayerAlicornArmor` existed, so
+            // the final sequence handed the player a dialog page describing armour that never
+            // arrived: no flight, no ×5 damage, no built-in weapons, and every restriction the
+            // armour lifts still in force.
+            "alicorn",
+
             // Security. `alarm` is `World.w.loc.signal()` (Script.as:480-483) — the tripwire areas in
             // RoomsProb/RoomsSerial and a raider's own alarm script both land here.
             "alarm",
+
+            // The prob-room wave trigger — `World.w.loc.prob.beginWave()` (Script.as:523-529). The six
+            // wave-only prob rooms author it as a button, `<obj id="knop1"><scr><s act="wave"/></scr></obj>`;
+            // it was reported rather than run until `ProbRoomSessions` gained a driver, because there was
+            // nothing to start.
+            "wave",
+
+            // The two endings. `endgame` is `World.w.endgame()` and `gameover` is `World.w.endgame(1)`
+            // (Script.as:536-554) — two different screens off one function, so both are handled now
+            // that GameOverFlow owns the state machine.
+            "endgame", "gameover",
         };
 
         /// <summary>
@@ -84,11 +104,13 @@ namespace PFE.Systems.Map.Scripting
             // has no land-wide object toggle — the objects exist, the aggregate switch does not.
             "locon", "locoff",
 
-            // Prob-room machinery: entering a prob room and its wave trigger. The prob host exists
-            // (IProbRoomHost) but is not reachable from a room script yet.
+            // Prob-room machinery: entering a prob room. The prob host exists (IProbRoomHost) but is
+            // not reachable from a room script yet.
             // `alarm` is NOT here any more — it raises the room alarm through SecurityRuntime
             // (Script.as:480-483), which is what the tripwire areas in RoomsProb/RoomsSerial need.
-            "actprob", "wave",
+            // `wave` is NOT here either — it drives `ProbRoomSessions.BeginWave`, the prob rooms' own
+            // button (Script.as:523-529).
+            "actprob",
 
             // `trus` writes a trust value on the location; nothing in the port reads one.
             "trus",
@@ -99,12 +121,14 @@ namespace PFE.Systems.Map.Scripting
             // `robots` activates the location's robocell.
             "robots",
 
-            // `alicorn` toggles the Alicorn ability, which is a port-side RPG feature with no script hook.
-            "alicorn",
-
-            // Presentation with no ported consumer: `speceffect` (screen shader), `scene` (the cutscene
-            // overlay), `endgame`/`gameover` (the ending sequence).
-            "speceffect", "scene", "endgame", "gameover",
+            // Presentation with no ported consumer: `speceffect` (a screen shader) and `scene` (the
+            // cutscene overlay — `World.showScene`, World.as:1565-1590, which needs the five
+            // visualScene timelines that have never been exported from the SWF).
+            //
+            // `endgame` and `gameover` are NOT here any more: they route through GameOverFlow to the
+            // game-over overlay, which is the same two screens the oracle shows (World.as:1607-1634)
+            // drawn by a different mechanism.
+            "speceffect", "scene",
         };
 
         /// <summary>
@@ -115,10 +139,20 @@ namespace PFE.Systems.Map.Scripting
         /// <para><b>Separate from the two lists above because it is a different dispatch.</b> A command
         /// with a <c>@targ</c> never reaches the campaign chain — it goes to one object. <c>unlock</c> is
         /// the one the <c>begin</c> land needs (<c>beginMtn</c> unlocks <c>begDoor</c>).</para>
+        ///
+        /// <para><b><c>shoot</c> is here even though no object owns it.</b> The <c>@targ</c> table is
+        /// the oracle's single <c>land.uidObjs</c>, holding objects <i>and</i> units, so the verb that
+        /// reaches a turret belongs in the same list as the verbs that reach a door — otherwise a
+        /// reader checking this list would conclude the port has no <c>shoot</c> at all. Its handler is
+        /// <c>TurretController.Command</c> → <c>TrapBrain.ShootTurret</c>
+        /// (<c>UnitTurret.as:470-473</c>); the two authored callers are <c>buttons1</c> and
+        /// <c>talisman</c>. <c>alarma</c>, <c>hack</c> and <c>port</c> are the other three
+        /// <c>UnitTurret.command</c> verbs and are <b>not</b> in the shipped room data — they are
+        /// reported, not run.</para>
         /// </summary>
         public static readonly string[] ObjectCommands =
         {
-            "sign", "off", "on", "onoff", "open", "close", "unlock", "lock",
+            "sign", "off", "on", "onoff", "open", "close", "unlock", "lock", "shoot",
         };
 
         /// <summary>Whether <see cref="ScriptRunner"/> executes <paramref name="command"/>.</summary>

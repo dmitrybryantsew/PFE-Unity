@@ -227,8 +227,11 @@ internal static class CampaignAndScriptingInstaller
         // The presentation host is the only writer of `mess`/`dial`/`dialog`/`inform`/`control`/`gui`/
         // `black`/`dblack`/`landlevel`. The text table is loaded lazily from Resources, so a scene with
         // no localisation still constructs — it resolves no text and reports each missing id once.
+        //
+        // Registered as its own type, not as the interface: the interpreter must hold the RELAY (below),
+        // while the client's replayer must hold this one directly so a replayed line cannot be
+        // re-broadcast. Two consumers, two different objects, one implementation.
         builder.Register<ScriptPresentationHost>(Lifetime.Singleton)
-            .As<IScriptPresentationHost>()
             .WithParameter<PipTextTable>(_ => PFE.UI.Common.PfeTextTableProvider.Shared)
             .WithParameter<Action<string>>(_ => null)
             // `landlevel`'s two numbers — AS3 `game.lands[val].dif` and `pers.level`
@@ -256,6 +259,16 @@ internal static class CampaignAndScriptingInstaller
 
                 return new LandLevelFacts(land.baseDifficulty, playerLevel);
             });
+
+        // The interpreter's view of "something is shown": apply locally, then — if this process owns the
+        // campaign and a peer is connected — put it on the wire as a `ScriptPresentation`. See the relay's
+        // remarks for why this is a decorator rather than a call inside `ScriptRunner`: the presentation
+        // host is already the single funnel for all fourteen verbs, so wrapping it means a verb added
+        // later replicates without touching the interpreter.
+        builder.Register<ScriptPresentationRelay>(Lifetime.Singleton)
+            .As<IScriptPresentationHost>()
+            .WithParameter<IScriptPresentationHost>(
+                resolver => resolver.Resolve<ScriptPresentationHost>());
 
         // The player-facing half (`perk`, `xp`, `item`, `armor`, `effect`, `weapon`). `stats` is a
         // factory and not a value: CharacterStats is a scene MonoBehaviour that may not exist yet when
@@ -308,7 +321,17 @@ internal static class CampaignAndScriptingInstaller
             .WithParameter<Func<PFE.Data.GameDatabase>>(resolver => () =>
                 resolver.TryResolve<PFE.Data.GameDatabase>(out PFE.Data.GameDatabase database)
                     ? database
-                    : null);
+                    : null)
+            // `alicorn` — `gg.alicornOn()/alicornOff()` (`Script.as:510-519`). The component is created
+            // in `PlayerController.Awake` (the player is assembled there, and `Construct` is not
+            // ordered against it), so this is the same lazy lookup as the four above.
+            .WithParameter<Func<IAlicornArmorHost>>(_ => () =>
+            {
+                PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+                return player != null
+                    ? player.GetComponent<PFE.Entities.Player.PlayerAlicornArmor>()
+                    : null;
+            });
 
         // The clock and the registry. AsSelf() is REQUIRED, not decoration: SimTickRegistrar reads the
         // IAutoRegisteredSimTickable marker to put it on SimLoop, and the AddComponent-built consumers

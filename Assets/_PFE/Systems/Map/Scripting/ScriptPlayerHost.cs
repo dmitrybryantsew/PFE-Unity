@@ -62,6 +62,14 @@ namespace PFE.Systems.Map.Scripting
         /// </summary>
         private readonly Func<GameDatabase> _database;
 
+        /// <summary>
+        /// AS3 <c>World.w.gg</c>'s alicorn switch — <c>alicornOn()</c>/<c>alicornOff()</c>
+        /// (<c>UnitPlayer.as:3964-4002</c>). Null on a rig with no player, which is reported rather
+        /// than silently ignored: the armour is the last thing the campaign hands out, and a script
+        /// that "ran" while equipping nothing is the exact failure this branch was added to fix.
+        /// </summary>
+        private readonly Func<IAlicornArmorHost> _alicornArmor;
+
         private readonly Action<string> _report;
         private readonly HashSet<string> _reported = new HashSet<string>(StringComparer.Ordinal);
 
@@ -71,7 +79,8 @@ namespace PFE.Systems.Map.Scripting
             Func<UnitStats> unitStats = null,
             Func<PlayerInventory> inventory = null,
             Func<PlayerWeaponLoadout> loadout = null,
-            Func<GameDatabase> database = null)
+            Func<GameDatabase> database = null,
+            Func<IAlicornArmorHost> alicornArmor = null)
         {
             _stats = stats;
             _report = report ?? (message => Debug.LogWarning(message));
@@ -79,6 +88,7 @@ namespace PFE.Systems.Map.Scripting
             _inventory = inventory;
             _loadout = loadout;
             _database = database;
+            _alicornArmor = alicornArmor;
         }
 
         /// <summary>How many perks this host has granted. For tests and the debug overlay.</summary>
@@ -101,6 +111,9 @@ namespace PFE.Systems.Map.Scripting
 
         /// <summary>How many weapon switches this host applied. For tests.</summary>
         public int WeaponChangesApplied { get; private set; }
+
+        /// <summary>How many alicorn on/off switches this host applied. For tests.</summary>
+        public int AlicornSwitchesApplied { get; private set; }
 
         /// <summary>
         /// AS3 <c>perk val</c> (<c>Script.as:325-328</c>) → <c>World.w.pers.addPerk(val)</c>.
@@ -382,8 +395,37 @@ namespace PFE.Systems.Map.Scripting
             WeaponChangesApplied++;
         }
 
-        private void ReportOnce(string key, string message)
+        /// <summary>
+        /// AS3 <c>alicorn val</c> (<c>Script.as:510-519</c>) — <c>World.w.gg.alicornOn()</c> when the
+        /// value is positive, <c>alicornOff()</c> when it is <b>zero or negative</b>.
+        ///
+        /// <para><b>The comparison is <c>&lt;= 0</c>, and the importer's default is <c>-1</c>.</b>
+        /// <c>Script.as:512</c> reads <c>if(param1.val &lt;= 0)</c>, and <c>analiz</c> fills an absent
+        /// <c>@val</c> with <c>"-1"</c> (<c>Script.as:70</c>) — so a bare
+        /// <c>&lt;s act="alicorn"/&gt;</c> <i>turns the armour off</i>. Treating "absent" as "on"
+        /// would be a different command, and one the oracle never runs.</para>
+        ///
+        /// <para><b>A missing host is reported, not ignored.</b> The one authored caller is the last
+        /// script of the campaign; if the player cannot be reached the armour silently fails to
+        /// appear and the ending plays without it. That is precisely the state this branch was added
+        /// to end, so it names itself in the log instead.</para>
+        /// </summary>
+        public void SetAlicorn(bool on)
         {
+            IAlicornArmorHost host = _alicornArmor?.Invoke();
+            if (host == null)
+            {
+                ReportOnce("(alicorn)",
+                    $"[ScriptPlayerHost] `alicorn {(on ? 1 : 0)}` could not run: no alicorn-armor host " +
+                    "is reachable, so the player never received the armour (or never lost it).");
+                return;
+            }
+
+            host.SetAlicorn(on);
+            AlicornSwitchesApplied++;
+        }
+
+        private void ReportOnce(string key, string message)        {
             if (_reported.Add(key)) _report(message);
         }
     }

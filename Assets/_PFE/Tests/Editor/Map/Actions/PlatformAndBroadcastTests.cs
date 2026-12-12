@@ -450,8 +450,24 @@ namespace PFE.Tests.Editor.Map.Actions
                 Assert.IsTrue(dispatcher.Handles(id), "'" + id + "' must be registered");
             }
 
-            Assert.AreEqual(4, reported.Count,
-                "prob_help, electro_check, bind and stand are named gaps");
+            // The named gaps: branches the port registers but cannot run because the subsystem behind
+            // them does not exist. Two have been closed since this fixture was written — `prob_help`
+            // (the room's help page) and `electro_check` (the electric floor's fold) — and the count
+            // is asserted as a SET rather than a number so the next closure has to name itself here
+            // instead of silently decrementing an integer.
+            var gaps = new HashSet<string>();
+            foreach (string line in reported)
+            {
+                int open = line.IndexOf("allact '", StringComparison.Ordinal);
+                int close = line.IndexOf('\'', open + 8);
+                Assert.Greater(open, -1, "a report line did not name its allact: " + line);
+                gaps.Add(line.Substring(open + 8, close - open - 8));
+            }
+
+            CollectionAssert.AreEquivalent(new[] { "bind", "stand" }, gaps,
+                "the set of terminal branches that report a missing subsystem changed. If a branch was " +
+                "wired, remove it here and say which subsystem landed; if one regressed, its delegate " +
+                "is null again.");
         }
 
         [Test]

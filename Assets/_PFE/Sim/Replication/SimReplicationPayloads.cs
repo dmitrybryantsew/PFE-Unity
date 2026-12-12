@@ -805,6 +805,156 @@ namespace PFE.Sim.Replication
         public override readonly int GetHashCode() => unchecked((int)LeftPeerId * 397 ^ LeftSlot);
     }
 
+    /// <summary>
+    /// The <see cref="PFE.Systems.Map.Scripting.IScriptPresentationHost"/> verb a
+    /// <see cref="SimScriptPresentation"/> replays on the client.
+    ///
+    /// <para><b>Why one message with a verb tag instead of fourteen message kinds.</b> Every verb has the
+    /// same shape — "show this to the player" — and none of them carries state a late joiner must
+    /// reconstruct. Fourteen kinds would have meant fourteen enum members, fourteen entries in the
+    /// admission ceiling and fourteen pinned literals, all to say the same thing. The verb is a byte in
+    /// the payload, so adding a verb later is a payload change, not a wire-range change.</para>
+    ///
+    /// <para><b>What is deliberately absent.</b> Nothing here mutates the campaign: no <c>off</c>, no
+    /// <c>gotoland</c>, no quest flag. Those are the host's alone (<c>SimAuthorityContext
+    /// .IsCampaignAuthority</c>); this record only tells the client what to put on screen. A client that
+    /// received a quest-flag write would be a second author of the story.</para>
+    /// </summary>
+    public enum SimScriptPresentationVerb : byte
+    {
+        None = 0,
+        /// <summary><c>ShowMessage(messKey, down, push)</c> — the Littlepip banner.</summary>
+        Message = 1,
+        /// <summary><c>ShowDialogue(dialogueId, lineIndex, down, wait)</c> — a table row.</summary>
+        Dialogue = 2,
+        /// <summary><c>ShowRawDialogue(text, mod, push, wait)</c> — inline text, no table.</summary>
+        RawDialogue = 3,
+        /// <summary><c>HideDialogue()</c>.</summary>
+        HideDialogue = 4,
+        /// <summary><c>SetControlEnabled(enabled)</c> — the cutscene input lock.</summary>
+        Control = 5,
+        /// <summary><c>SetGuiEnabled(enabled)</c> — the HUD bar.</summary>
+        Gui = 6,
+        /// <summary><c>SetBlack(alpha)</c> — the blackout overlay.</summary>
+        Black = 7,
+        /// <summary><c>SetBlackFade(rate)</c>.</summary>
+        BlackFade = 8,
+        /// <summary><c>PlayPlayerAnimation(animation, flag)</c>.</summary>
+        Anim = 9,
+        /// <summary><c>TurnPlayer(faceRight)</c>.</summary>
+        Turn = 10,
+        /// <summary><c>PlayMusic(trackId, loops)</c>.</summary>
+        Music = 11,
+        /// <summary><c>ClearCameraIntro()</c>.</summary>
+        ClearIntro = 12,
+        /// <summary><c>OpenPipPage(page, subPage)</c>.</summary>
+        Pip = 13,
+        /// <summary><c>ShowLandLevel(landId)</c>.</summary>
+        LandLevel = 14,
+    }
+
+    /// <summary>
+    /// Host → client (reliable): one script presentation call, replayed verbatim on the client's own
+    /// <see cref="PFE.Systems.Map.Scripting.IScriptPresentationHost"/>.
+    ///
+    /// <para><b>The problem it solves.</b> A script runs only on the host now
+    /// (<c>SimAuthorityContext.IsCampaignAuthority</c>), because it mutates campaign state. But a script
+    /// is also how a cutscene talks: <c>beginBeg</c>'s thirteen actions are dialogue lines, a control
+    /// lock, a blackout and a camera turn. Gating the script without replicating its presentation gave a
+    /// client a silent, frozen cutscene — the host's player watched it, the client's player stood still
+    /// in the dark with no text and no input. This record is the missing half.</para>
+    ///
+    /// <para><b>Why the client re-runs the host's call rather than receiving rendered text.</b> Both
+    /// machines ship the same text tables and the same UI. Sending "show row 2 of <c>begDial</c>" keeps
+    /// the client's own language pack and its own layout in charge; sending the resolved string would
+    /// pin the host's language onto every peer and break on a client running a different pack.</para>
+    ///
+    /// <para><b>Field sharing, and why the names are neutral.</b> The verbs do not share a signature —
+    /// <c>ShowDialogue</c> wants an id, a row index and two flags; <c>SetBlack</c> wants a float;
+    /// <c>OpenPipPage</c> wants two strings. Fourteen bespoke records would be fourteen readers for one
+    /// message kind. The fields are named for their <i>position</i> instead, and the single function
+    /// that says which position means what per verb lives on the view side
+    /// (<c>ScriptPresentationReplay.Apply</c>), because that is the assembly that owns
+    /// <c>IScriptPresentationHost</c> — this record cannot reference it without inverting the assembly
+    /// direction.</para>
+    /// </summary>
+    [Serializable]
+    public struct SimScriptPresentation : IEquatable<SimScriptPresentation>
+    {
+        public SimScriptPresentationVerb Verb;
+
+        /// <summary>The primary string: dialogue id, message key, raw text, animation, track, page or
+        /// land id. Empty is legal — <c>HideDialogue</c> and <c>ClearIntro</c> carry nothing.</summary>
+        public string Text;
+
+        /// <summary>The secondary string. Only <c>Pip</c> uses it (<c>subPage</c>).</summary>
+        public string Sub;
+
+        /// <summary>The integer slot: dialogue row index, <c>mod</c>, or loop count.</summary>
+        public int Number;
+
+        /// <summary>The float slot: blackout alpha or fade rate.</summary>
+        public float Value;
+
+        /// <summary>First flag: <c>down</c>, <c>push</c>, <c>enabled</c>, <c>faceRight</c>, or
+        /// <c>wait</c>, depending on the verb.</summary>
+        public bool FlagA;
+
+        /// <summary>Second flag. Only the dialogue verbs use it (<c>push</c> / <c>wait</c>).</summary>
+        public bool FlagB;
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            writer.Write((byte)Verb);
+            writer.Write(Text ?? string.Empty);
+            writer.Write(Sub ?? string.Empty);
+            writer.Write(Number);
+            writer.Write(Value);
+            writer.Write(FlagA);
+            writer.Write(FlagB);
+        }
+
+        public static SimScriptPresentation ReadFrom(BinaryReader reader)
+        {
+            var value = new SimScriptPresentation
+            {
+                Verb = (SimScriptPresentationVerb)reader.ReadByte(),
+                Text = reader.ReadString(),
+                Sub = reader.ReadString(),
+                Number = reader.ReadInt32(),
+                Value = reader.ReadSingle(),
+                FlagA = reader.ReadBoolean(),
+                FlagB = reader.ReadBoolean(),
+            };
+
+            // Refuse an unknown verb here rather than at the consumer: a verb this build does not
+            // define is a payload from a newer host, and letting it through would have the client
+            // silently drop a cutscene line it could have reported.
+            if (value.Verb < SimScriptPresentationVerb.None
+                || value.Verb > SimScriptPresentationVerb.LandLevel)
+            {
+                throw new InvalidDataException(
+                    "Unknown script presentation verb " + (byte)value.Verb + ".");
+            }
+
+            return value;
+        }
+
+        public readonly bool Equals(SimScriptPresentation other) =>
+            Verb == other.Verb
+            && string.Equals(Text, other.Text, StringComparison.Ordinal)
+            && string.Equals(Sub, other.Sub, StringComparison.Ordinal)
+            && Number == other.Number
+            && Value.Equals(other.Value)
+            && FlagA == other.FlagA && FlagB == other.FlagB;
+
+        public override readonly bool Equals(object obj) =>
+            obj is SimScriptPresentation other && Equals(other);
+
+        public override readonly int GetHashCode() =>
+            unchecked((int)Verb * 397 ^ (Text?.GetHashCode() ?? 0) * 31 ^ Number);
+    }
+
     /// <summary>Host-side consumer of client loot pickup and drop requests.</summary>
     public interface ISimLootSink
     {
@@ -1260,6 +1410,11 @@ namespace PFE.Sim.Replication
         public static byte[] Serialize(SimLandTransition value) => Write(w => value.WriteTo(w));
         public static byte[] Serialize(SimPeerLeft value) => Write(w => value.WriteTo(w));
         public static byte[] Serialize(SimPeerLoadout value) => Write(w => value.WriteTo(w));
+
+        public static byte[] Serialize(SimScriptPresentation value) => Write(w => value.WriteTo(w));
+
+        public static SimScriptPresentation ReadScriptPresentation(byte[] bytes) =>
+            Read(SimScriptPresentation.ReadFrom, bytes);
 
         private static byte[] Write(Action<BinaryWriter> body)
         {

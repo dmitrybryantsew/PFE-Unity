@@ -232,6 +232,15 @@ namespace PFE.Systems.Map.Actions
         /// Capabilities for the thirteen terminal branches. Null means "none wired", which still registers
         /// every branch — the nine that need a host report it, and the four gaps report themselves.
         /// </param>
+        /// <param name="unitVerbs">
+        /// AS3's unit half of an <c>allact</c> broadcast — <c>Unit.command</c> (<c>activate</c>,
+        /// <c>fraction</c>) and <c>UnitTurret.command</c> (<c>shoot</c>, <c>alarma</c>, <c>hack</c>,
+        /// <c>port</c>). This used to be hard-coded <c>null</c> here, so
+        /// <see cref="ObjectInteractionBroadcast.SendToUnit"/> reported "no unit-verb sink is wired" for
+        /// every unit an <c>allid</c> tag matched, and the four turret verbs were unreachable by
+        /// broadcast. Only the caller that owns the room's live units can supply it, which is
+        /// <c>AreaTriggerSystem</c> (it holds the <c>IUnitCommandHost</c> the script runner uses).
+        /// </param>
         public static ObjectActionDispatcher CreateFull(
             IRoomLayerTransition transition,
             Action<string> reportUnhandled = null,
@@ -239,7 +248,8 @@ namespace PFE.Systems.Map.Actions
             PFE.Systems.Map.Scripting.ILandScriptHost exitHost = null,
             IProbRoomHost probHost = null,
             ObjectVerbHost verbHost = null,
-            TerminalActionHost terminalHost = null)
+            TerminalActionHost terminalHost = null,
+            Action<RoomInstance, UnitInstance, string, string> unitVerbs = null)
         {
             ObjectActionDispatcher dispatcher = CreateDefault(
                 transition, reportUnhandled, travelMapHost, exitHost, probHost);
@@ -255,7 +265,7 @@ namespace PFE.Systems.Map.Actions
 
             var broadcast = new ObjectInteractionBroadcast(
                 new ObjectVerbCommand(verbs),
-                unitVerbs: null,
+                unitVerbs: unitVerbs,
                 report: reportUnhandled);
 
             // Published so a unit can broadcast without holding a dispatcher — the alicorn's `pole`

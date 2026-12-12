@@ -100,6 +100,28 @@ namespace PFE.UI.HUD
         }
 
         /// <summary>
+        /// Shows one banner for a caller that has no <see cref="TutorialPromptMessage"/> stream to
+        /// publish on. The prob room is that caller: <c>gui.messText("", nazv, …)</c> on entry
+        /// (<c>Probation.as:230</c>) and <c>gui.messText("", floor(t_wave / 30))</c> each second of a
+        /// wave countdown (<c>:396</c>) reach the HUD through
+        /// <see cref="PFE.Systems.Map.Generation.ProbRoomFeedback"/>, whose publisher is a scene
+        /// <c>MonoBehaviour</c> with no container access.
+        ///
+        /// <para><b>It routes through the same handler on purpose.</b> The oracle has ONE
+        /// <c>vis.mess</c> label, and a script's <c>mess</c>, a room's name and a countdown all
+        /// overwrite it in turn — so a second drawing path would be a second banner that the original
+        /// game does not have, and the countdown would sit beside the room name instead of replacing
+        /// it.</para>
+        ///
+        /// <para><paramref name="bottomPosition"/> is <c>param3</c>: see
+        /// <see cref="TutorialPromptMessage.BottomPosition"/>.</para>
+        /// </summary>
+        public void Show(string text, bool bottomPosition = false)
+        {
+            OnPrompt(new TutorialPromptMessage(null, text, true, bottomPosition));
+        }
+
+        /// <summary>
         /// AS3 <c>GUI.messText</c> (<c>GUI.as:1656-1691</c>).
         ///
         /// <para><b>The three parameters do three different things and only the first is the text.</b>

@@ -200,6 +200,12 @@ namespace PFE.Systems.Map.Scripting
         {
             if (string.IsNullOrEmpty(itemId)) return false;
 
+            // Only the host advances the story. A take script is pure campaign mutation — it sets quest
+            // flags and can change the land — so a client that ran it would diverge the two peers'
+            // campaign state on a shared inventory event. The client's copy of the event is its own
+            // pickup, and its reward arrives through replication, not by re-running the script.
+            if (!PFE.Core.SimAuthorityContext.IsCampaignAuthority) return false;
+
             LandItemScript authored = FindItemScript(itemId);
             if (authored == null || authored.actions == null || authored.actions.Count == 0) return false;
 

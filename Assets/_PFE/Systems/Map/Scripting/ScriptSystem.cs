@@ -45,6 +45,20 @@ namespace PFE.Systems.Map.Scripting
         public static ScriptSystem Current { get; private set; }
 
         private readonly IScriptPresentationHost _presentation;
+
+        /// <summary>
+        /// The presentation half, for a caller that has no other way to reach it.
+        ///
+        /// <para><b>Why a read-only property and not a second container registration.</b>
+        /// <c>AreaTriggerSystem</c> is constructed with <c>new</c> by <c>RoomVisualController</c>, so it
+        /// cannot be injected; it already reaches this system for its <see cref="ScriptRunner"/>. The
+        /// prob room's help page (<c>Interact.allAct</c>'s <c>prob_help</c> →
+        /// <c>Probation.showHelp()</c> → <c>gui.informText</c>) is an information-panel render, which is
+        /// exactly <see cref="IScriptPresentationHost.ShowRawDialogue"/> with <c>mod = 1</c> — so the
+        /// caller needs this one object and nothing else. Null before <c>Initialize</c>, which the
+        /// caller treats as "no panel in this scene" and reports.</para>
+        /// </summary>
+        public IScriptPresentationHost Presentation => _presentation;
         private readonly IScriptPlayerHost _player;
         private readonly ScriptInputProbe _input;
         private readonly Action<string> _report;
@@ -83,6 +97,34 @@ namespace PFE.Systems.Map.Scripting
 
         /// <summary>How many scripts are in flight across every room. For tests and the debug
         /// overlay.</summary>
+        /// <summary>How many live runners currently hold the cutscene control lock. Zero beside a
+        /// closed input gate means the lock is STALE — nothing in the script system owns it any more —
+        /// while a positive count means a runner is still waiting and a key may still release it.
+        /// This is the datum the netcheck sidecar needs: `ScriptControlEnabled == false` alone cannot
+        /// tell a blocked dialogue from a lock nobody owns.</summary>
+        public int ControlLockHolders
+        {
+            get
+            {
+                int holders = 0;
+                for (int i = 0; i < _runners.Count; i++)
+                {
+                    if (_runners[i].HoldsControlLock) holders++;
+                }
+                return holders;
+            }
+        }
+
+        /// <summary>Whether the frame-boundary probe currently holds an unread action-press latch.
+        /// Read beside <see cref="ControlLockHolders"/>: a runner that waits for a key while this
+        /// stays 0 is not being fed by the device the harness presses.</summary>
+        public bool InputActionLatched => _input != null && _input.ActionKeyPressed;
+
+        /// <summary>Whether the skip latch is held. The right mouse button sets both latches; a
+        /// harness that only presses E can advance a dialogue but can never take the oracle's skip
+        /// branch, which is the one that walks past the last line in a single press.</summary>
+        public bool InputAdvanceLatched => _input != null && _input.AdvancePressed;
+
         public int RunningScriptCount
         {
             get

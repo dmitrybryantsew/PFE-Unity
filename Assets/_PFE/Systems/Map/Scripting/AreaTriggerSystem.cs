@@ -143,6 +143,23 @@ namespace PFE.Systems.Map.Scripting
         private ILandScriptHost LandHost =>
             _landHost ?? _campaign ?? PFE.Systems.Campaign.CampaignManager.Current;
 
+        /// <summary>
+        /// Whether this process is allowed to <b>originate</b> the world changes an area produces.
+        ///
+        /// <para><b>Host, or single-player.</b> <see cref="PFE.Core.SimAuthorityContext.PeerRole"/>
+        /// defaults to <c>Host</c> and single-player never changes it, so the shipped game takes this
+        /// branch on every frame and the guard changes nothing. A joined peer is <c>Client</c>: the host
+        /// evaluates the area, runs the script and replicates the result, so a client that evaluated it
+        /// too would run the same cutscene twice — once from its own poll and once from the host's
+        /// message — and would fight the host over <c>isActive</c>, door state and teleports.</para>
+        ///
+        /// <para><b>Why the gate is here and not in <c>PFE.Sim</c>.</b> The pure Sim layer is
+        /// authority-agnostic by contract (<c>SimAuthorityBranchLintTests</c>), so a
+        /// <c>PeerRole == Host</c> branch belongs in the Systems/View layer — the same placement
+        /// <c>ContainerPropPresenter</c> and <c>DoorPropPresenter</c> already use.</para>
+        /// </summary>
+        private static bool IsScriptAuthority => PFE.Core.SimAuthorityContext.IsCampaignAuthority;
+
         private readonly Dictionary<string, string> _localizedTextOverrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         public event Action<TutorialPromptMessage> OnPromptChanged;
@@ -241,6 +258,8 @@ namespace PFE.Systems.Map.Scripting
         /// </summary>
         public void OnPlayerEnter(RoomInstance room, ObjectInstance trigger)
         {
+            if (!IsScriptAuthority) return;
+
             if (trigger == null || !trigger.isActive)
             {
                 return;
@@ -352,6 +371,8 @@ namespace PFE.Systems.Map.Scripting
         /// </summary>
         public void OnPlayerExit(RoomInstance room, ObjectInstance trigger)
         {
+            if (!IsScriptAuthority) return;
+
             if (trigger == null)
             {
                 return;
@@ -480,6 +501,10 @@ namespace PFE.Systems.Map.Scripting
                 (_scriptSystem ?? ScriptSystem.Current)?.Unregister(_runner);
                 _runner = null;
             }
+
+            // Drop the cached player motor: this system is disposed with its room, and a stale
+            // reference would keep a destroyed body alive across a teardown.
+            _playerMotor = null;
         }
 
         /// <summary>
@@ -595,6 +620,7 @@ namespace PFE.Systems.Map.Scripting
         /// </summary>
         public void OnObjectDestroyed(RoomInstance room, ObjectInstance obj)
         {
+            if (!IsScriptAuthority) return;
             if (obj == null || obj.scripts == null) return;
 
             for (int i = 0; i < obj.scripts.Count; i++)
@@ -636,6 +662,7 @@ namespace PFE.Systems.Map.Scripting
         /// </summary>
         public void OnUnitDestroyed(RoomInstance room, UnitInstance unit)
         {
+            if (!IsScriptAuthority) return;
             if (unit == null) return;
 
             // The attribute wins, and it wins by *replacing* — see the remarks. `Unit.as:1580-1582`
@@ -772,6 +799,7 @@ namespace PFE.Systems.Map.Scripting
         public void OnUnitKilled(RoomInstance room, UnitInstance unit, string lastDamageWeaponId = null,
                                  int xpReward = 0)
         {
+            if (!IsScriptAuthority) return;
             if (unit == null) return;
 
             PFE.Systems.Campaign.CampaignManager campaign =
@@ -986,6 +1014,10 @@ namespace PFE.Systems.Map.Scripting
                     for (int i = 0; i < targets.Count; i++)
                     {
                         bool changed = !targets[i].runtimeState.isOpen;
+                        // Script.as:234 routes `<s act="open"/>` through `obj.command("open")`, whose
+                        // body is `setAct("open",1)` — so the `saveOpen` rule applies here too. Without
+                        // it a script-opened autoclosing button would be saved open.
+                        PFE.Systems.Map.Actions.ObjectVerbCommand.WriteSavedOpen(targets[i], true);
                         targets[i].runtimeState.isOpen = true;
                         UpdateDoorTileCollision(room, targets[i], true);
                         OnObjectStateChanged?.Invoke(targets[i]);
@@ -998,6 +1030,7 @@ namespace PFE.Systems.Map.Scripting
                     for (int i = 0; i < targets.Count; i++)
                     {
                         bool changed = targets[i].runtimeState.isOpen;
+                        PFE.Systems.Map.Actions.ObjectVerbCommand.WriteSavedOpen(targets[i], false);
                         targets[i].runtimeState.isOpen = false;
                         UpdateDoorTileCollision(room, targets[i], false);
                         OnObjectStateChanged?.Invoke(targets[i]);
@@ -1021,6 +1054,7 @@ namespace PFE.Systems.Map.Scripting
                     for (int i = 0; i < targets.Count; i++)
                     {
                         bool open = !targets[i].runtimeState.isOpen;
+                        PFE.Systems.Map.Actions.ObjectVerbCommand.WriteSavedOpen(targets[i], open);
                         targets[i].runtimeState.isOpen = open;
                         UpdateDoorTileCollision(room, targets[i], open);
                         OnObjectStateChanged?.Invoke(targets[i]);
@@ -1133,13 +1167,107 @@ namespace PFE.Systems.Map.Scripting
         }
 
         /// <summary>
+        /// AS3 <c>if(this.active &amp;&amp; !this.preactive)</c> (<c>Area.as:338</c>) — the rising edge that
+        /// every enter-side action hangs off.
+        ///
+        /// <para><b>Why this is a named rule and not an inline <c>&amp;&amp;</c>.</b> The port fires enter
+        /// actions from four places (the area poll, the <c>@port</c> poll, the authored-script gate and
+        /// the fixtures), and each one that spelled the edge out itself is a place a rebuild could
+        /// re-arm. One function means one answer, and it is the one the offline fixtures can pin.</para>
+        /// </summary>
+        public static bool ShouldEnter(bool wasInside, bool isInside) => isInside && !wasInside;
+
+        /// <summary>
+        /// AS3 <c>if(!this.active &amp;&amp; this.preactive)</c> (<c>Area.as:350</c>) — the falling edge that
+        /// <c>out</c>/<c>scrOut</c> hang off.
+        ///
+        /// <para><b>It is not the negation of <see cref="ShouldEnter"/>.</b> <c>!(isInside &amp;&amp;
+        /// !wasInside)</c> is <c>true</c> for "still inside" and "still outside" as well, so a caller that
+        /// used it as the else-branch would fire <c>OnPlayerExit</c> every frame the player stood still.
+        /// The two edges are separate predicates and the caller must test both.</para>
+        /// </summary>
+        public static bool ShouldExit(bool wasInside, bool isInside) => wasInside && !isInside;
+
+        /// <summary>
+        /// Whether the player body overlaps this area this poll — the geometry half of
+        /// <c>Area.step()</c> (<c>Area.as:310-315</c>), for a <b>player</b>-activated area.
+        ///
+        /// <para><b>Why a poll and not a Unity trigger collider.</b> The oracle has no physics event for
+        /// an area at all: it compares its own rectangle against <c>loc.gg</c> once per step. The port
+        /// substituted a <c>BoxCollider2D</c>, and that substitution produced three defects that cannot
+        /// be fixed from inside the collider's callbacks: the player rig carries two colliders, so one
+        /// entry arrived twice; <c>MeleeHitVolume</c> toggles its collider on every swing, so an attack
+        /// inside an area re-fired it; and a room rebuild destroys the collider and creates a new one
+        /// around a player who never moved, which Unity reports as a fresh enter. Polling has exactly
+        /// one activator by construction and no lifecycle to lose.</para>
+        /// </summary>
+        /// <param name="wasInside">The previous poll's answer, owned by the caller
+        /// (<c>AreaTriggerPresenter</c>) and stored on the <see cref="ObjectInstance"/> so a rebuilt
+        /// presenter does not reset it.</param>
+        /// <param name="isInside">This poll's answer.</param>
+        /// <returns><c>false</c> when the question cannot be answered — no live room, or no player body
+        /// yet. The caller must then leave its latch alone: an absent player is transient (a room is
+        /// presented before he is spawned), not "he left".</returns>
+        public bool TryTickAreaOverlap(RoomInstance room, ObjectInstance trigger, bool wasInside, out bool isInside)
+        {
+            isInside = false;
+
+            if (room == null || trigger == null || !trigger.isActive) return false;
+            if (!room.isActive) return false;
+
+            if (!TryGetPlayerPixelRect(room, out float minX, out float maxX, out float minY, out float maxY))
+            {
+                return false;
+            }
+
+            Rect areaRect = GetTriggerPixelRect(trigger);
+            isInside = AreaPortRules.Overlaps(
+                minX, maxX, minY, maxY,
+                areaRect.xMin, areaRect.xMax, areaRect.yMin, areaRect.yMax);
+            return true;
+        }
+
+        /// <summary>
+        /// The player's body rectangle in <b>room-local pixels</b>, or <c>false</c> when there is no
+        /// player body to ask about.
+        ///
+        /// <para><b>Both the <c>@port</c> half and the enter half use this</b>, so the two cannot
+        /// disagree about where the player is. AS3 builds it as <c>X1 = X - scX/2</c>, <c>X2 = X +
+        /// scX/2</c>, <c>Y1 = Y - scY</c>, <c>Y2 = Y</c> in a y-down space (<c>Unit.as:1873-1880</c>);
+        /// mirrored into the port's y-up space the feet are the LOW edge and the body rises from
+        /// them. The motor's <c>PixelPosition</c> is <i>world</i> pixels, so the room origin is
+        /// subtracted — skipping that works in a room at land (0,0) and silently never fires anywhere
+        /// else.</para>
+        /// </summary>
+        private bool TryGetPlayerPixelRect(RoomInstance room,
+            out float minX, out float maxX, out float minY, out float maxY)
+        {
+            minX = maxX = minY = maxY = 0f;
+
+            PFE.Systems.Physics.TilePhysicsController motor = ResolvePlayerMotor();
+            if (motor == null) return false;
+
+            Vector2 origin = WorldCoordinates.RoomOriginPixel(room);
+            Vector2 feet = motor.PixelPosition - origin;
+
+            float halfWidth = motor.CollisionWidth * 0.5f;
+            minX = feet.x - halfWidth;
+            maxX = feet.x + halfWidth;
+            minY = feet.y;
+            maxY = feet.y + motor.CollisionHeight;
+            return true;
+        }
+
+        /// <summary>
         /// One poll of an area's <c>@port</c> — AS3 <c>Area.step()</c>'s activation block
         /// (<c>Area.as:289-344</c>) and <c>Area.teleport</c> (<c>:420-428</c>).
         /// </summary>
         /// <param name="wasActive">
-        /// The previous poll's answer for this area — AS3 <c>preactive</c>. Owned by the caller
-        /// (<see cref="PFE.Systems.Map.Rendering.AreaTriggerPresenter"/>) because there is exactly one
-        /// presenter per area and the latch must not be shared between rooms.
+        /// The previous poll's answer for this area — AS3 <c>preactive</c>. Passed in rather than kept
+        /// here because <see cref="AreaTriggerSystem"/> is shared by every area in the room; the
+        /// caller owns the per-area latch, and it must live on the <see cref="ObjectInstance"/>
+        /// (<see cref="ObjectInstance.areaPortWasActive"/>) rather than on the presenter, which a room
+        /// rebuild destroys.
         /// </param>
         /// <param name="isActive">This poll's answer, to be fed back as <paramref name="wasActive"/>.</param>
         /// <returns>
@@ -1147,24 +1275,29 @@ namespace PFE.Systems.Map.Scripting
         /// polling it. A <c>false</c> answer lets the presenter stop asking after the first frame.
         /// </returns>
         /// <remarks>
-        /// <para><b>Only the enemy half is ported, and that is stated rather than implied.</b>
-        /// <c>tip == "gg"</c> — the player — returns <c>false</c> here and is left to the existing
-        /// physics trigger path, which today runs the area's scripts but does not move the player.
-        /// 28 authored areas in <c>RoomsProb</c> teleport the <i>player</i> and none of them moved him
-        /// before this change either, so this is an unchanged gap, not a new one. The necromancer's
-        /// eight areas are all <c>tip="en"</c>, which is what the reported fight needed.</para>
+        /// <para><b>Both halves are ported.</b> <c>tip == "en"</c>-style enemy portals go through
+        /// <see cref="IAreaUnitHost"/> (<c>bossnecr1</c>'s eight necromancer areas are what needed
+        /// those); <c>tip == "gg"</c> player portals go through
+        /// <see cref="TryTickPlayerAreaPort"/>, which is the other 28 authored areas in
+        /// <c>RoomsProb</c>. The two are separate because the activator bodies have different owners —
+        /// see that method's remarks.</para>
         ///
-        /// <para><b>Destination occupancy is not tested, and that is the oracle's own omission.</b>
+        /// <para><b>Destination occupancy.</b> The enemy half applies the destination unconditionally:
         /// <c>Area.teleport</c> <i>does</i> guard with <c>loc.collisionUnit(...)</c> (<c>:421-424</c>),
-        /// so a blocked destination silently does nothing. Reproducing the guard needs the room's
-        /// collision query, which lives on the tile query service rather than here; until it is wired,
-        /// the destination is applied unconditionally. The destinations in <c>bossnecr1</c> are the far
-        /// side of an open arena, so this is the difference between "always works" and "works unless
-        /// something is standing on the landing spot".</para>
+        /// but that query belongs to the room's tile service rather than to this type, so the guard is
+        /// not wired there and a blocked landing spot simply works. The player half <i>is</i> guarded,
+        /// because his motor can answer the question exactly. That asymmetry is the honest state, not
+        /// an oversight: the enemy destinations in <c>bossnecr1</c> are the far side of an open arena.
+        /// </para>
         /// </remarks>
         public bool TryTickAreaPort(RoomInstance room, ObjectInstance trigger, bool wasActive, out bool isActive)
         {
             isActive = false;
+
+            // A client never teleports: the host owns every body, including this peer's, and moves it
+            // through the same `@port` rule. Answering `false` also tells the presenter to stop
+            // polling, which is the correct end state for a client.
+            if (!IsScriptAuthority) return false;
 
             if (room == null || trigger == null || !trigger.isActive)
             {
@@ -1191,9 +1324,8 @@ namespace PFE.Systems.Map.Scripting
 
             if (string.Equals(areaTip, AreaPortRules.PlayerTip, System.StringComparison.Ordinal))
             {
-                // Not ported — see the remarks. Answering `true` would make the presenter poll forever
-                // for an answer this type cannot give.
-                return false;
+                return TryTickPlayerAreaPort(
+                    room, portTileX, portTileY, tileSize, areaRect, wasActive, out isActive);
             }
 
             if (_areaUnitHost == null)
@@ -1219,6 +1351,122 @@ namespace PFE.Systems.Map.Scripting
             // rectangle, so the next poll answers false and the edge is armed again.
             return true;
         }
+
+        /// <summary>
+        /// The player half of <c>@port</c> — AS3 <c>Area.step</c>'s <c>tip == "gg"</c> branch
+        /// (<c>Area.as:308-315</c>) and <c>Area.teleport</c> (<c>:420-428</c>).
+        ///
+        /// <para><b>Why the player is not an <see cref="IAreaUnitHost"/>.</b> That interface exists
+        /// because a room's <i>enemies</i> are owned by <c>RoomUnitSpawner</c> and nothing else can map
+        /// a record to a live body. The player is the opposite case: there is exactly one, he is a
+        /// scene singleton (<c>SinglePlayerSlotContext</c>), and his body is the same
+        /// <c>TilePhysicsController</c> motor the rest of the port drives. Pushing him through the
+        /// enemy seam would mean the spawner answering for a body it does not own.</para>
+        ///
+        /// <para><b>The rectangle is rebuilt in room-local pixels, not read off the collider.</b> AS3
+        /// compares <c>gg.X1..Y2</c> (<c>Unit.setPos</c>, <c>Unit.as:1873-1880</c>) against the area's
+        /// own <c>X1..Y2</c>: both are ROOM pixels. The motor's <c>PixelPosition</c> is <i>world</i>
+        /// pixels, so the room origin is subtracted first — skipping that works in a room at land
+        /// (0,0) and silently never fires anywhere else, which is the same trap
+        /// <c>BossNecrBrain.RoomOriginPixels</c> documents.</para>
+        ///
+        /// <para><b>The destination is guarded, unlike the enemy half.</b> <c>Area.teleport</c> tests
+        /// <c>loc.collisionUnit(...)</c> before moving (<c>:421-424</c>), and for the player that
+        /// question has an exact answer: <see cref="PFE.Systems.Physics.TilePhysicsController.CanTeleportTo"/>.
+        /// A blocked landing spot therefore does nothing, as in the oracle, rather than dropping him
+        /// inside a wall.</para>
+        /// </summary>
+        /// <returns>
+        /// Always <c>true</c>: the caller should keep polling. An absent player is a <i>transient</i>
+        /// state — a room is presented before he is spawned — so answering <c>false</c> would latch the
+        /// presenter off for the rest of the room's life. The enemy half answers <c>false</c> for the
+        /// opposite reason: an unbound unit host is a permanent wiring gap.
+        /// </returns>
+        private bool TryTickPlayerAreaPort(
+            RoomInstance room, int portTileX, int portTileY, int tileSize, Rect areaRect,
+            bool wasActive, out bool isActive)
+        {
+            isActive = false;
+
+            // AS3 `Area.step` returns before the scan when the location is not the active one
+            // (`:289`). A prob room parked as a background simulation keeps its presenters, so this is
+            // the gate that stops its portals answering for a player standing somewhere else.
+            if (!room.isActive) return true;
+
+            PFE.Systems.Physics.TilePhysicsController motor = ResolvePlayerMotor();
+            if (motor == null) return true;
+
+            // The body rectangle, shared with the enter poll so the two cannot disagree about where
+            // the player is. `CollisionHeight` is the standing height, which is what `scY` is for the
+            // player; `halfWidth` is reused by the destination guard below.
+            if (!TryGetPlayerPixelRect(room, out float minX, out float maxX, out float minY, out float maxY))
+            {
+                return true;
+            }
+
+            Vector2 origin = WorldCoordinates.RoomOriginPixel(room);
+            float halfWidth = motor.CollisionWidth * 0.5f;
+
+            isActive = AreaPortRules.Overlaps(
+                minX, maxX, minY, maxY,
+                areaRect.xMin, areaRect.xMax, areaRect.yMin, areaRect.yMax);
+
+            if (!AreaPortRules.ShouldTeleport(wasActive, isActive)) return true;
+
+            AreaPortRules.PortDestinationPixels(
+                portTileX, portTileY, tileSize, room.height, room.borderOffset,
+                out float destLocalX, out float destLocalY);
+
+            float destWorldX = origin.x + destLocalX;
+            float destWorldY = origin.y + destLocalY;
+
+            // `if(!loc.collisionUnit(...)) param1.teleport(...)` (`Area.as:421-426`) — a blocked
+            // destination is a silent no-op, not a clamped move.
+            if (!motor.CanTeleportTo(destWorldX, destWorldY, halfWidth, motor.CollisionHeight))
+            {
+                return true;
+            }
+
+            motor.TeleportTo(destWorldX, destWorldY);
+            return true;
+        }
+
+        /// <summary>
+        /// The player's motor, cached — and the cache is the point.
+        ///
+        /// <para><b>Why not resolve per poll.</b> <c>SinglePlayerSlotContext.GetPlayer</c> is a
+        /// <c>FindFirstObjectByType</c> scene scan, and <c>AreaTriggerPresenter.Update</c> polls every
+        /// port area every frame — 28 authored player-port areas in <c>RoomsProb</c> alone, so a
+        /// per-poll resolve would be 28 scene scans per frame in the rooms this feature exists for.</para>
+        ///
+        /// <para><b>Why a retry window rather than a plain lazy cache.</b> The room is presented before
+        /// the player is spawned, so a plain "resolve once, keep null" would latch the feature off in
+        /// exactly the first room after a load. The miss is retried at most once every
+        /// <see cref="PlayerMotorRetryFrames"/> frames instead, which is cheap and self-healing. A
+        /// destroyed player reads as <c>null</c> through Unity's operator, so the same branch covers a
+        /// scene teardown.</para>
+        /// </summary>
+        private PFE.Systems.Physics.TilePhysicsController ResolvePlayerMotor()
+        {
+            if (_playerMotor != null) return _playerMotor;
+
+            int frame = Time.frameCount;
+            if (frame < _nextPlayerMotorProbeFrame) return null;
+            _nextPlayerMotorProbeFrame = frame + PlayerMotorRetryFrames;
+
+            PFE.Entities.Player.PlayerController player =
+                PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
+            _playerMotor = player != null ? player.GetComponent<PFE.Systems.Physics.TilePhysicsController>() : null;
+            return _playerMotor;
+        }
+
+        /// <summary>How often an absent player is looked for again. Half a second at 60 fps — long
+        /// enough that a room with no player costs nothing, short enough that a spawn is picked up
+        /// before the player can walk into a portal.</summary>
+        private const int PlayerMotorRetryFrames = 30;
+
+        private PFE.Systems.Physics.TilePhysicsController _playerMotor;
+        private int _nextPlayerMotorProbeFrame;
 
         /// <summary>
         /// Hands this room's particle emitter over, for AS3 <c>Interact.shine()</c>. Called by
@@ -1446,6 +1694,13 @@ namespace PFE.Systems.Map.Scripting
                 // lives on the scene singleton that owns the room registry. Null before the first land is
                 // built, which is the reported refusal AS3 takes for an unbuilt prob.
                 probHost: RoomTransitionManager.Instance,
+                // The thirteen terminal branches (`allact='prob_help'`, `electro_check`, `work`,
+                // `app`, `vault`, `hack`…). This site had none, so every terminal reached through an
+                // area trigger — which is how a `termh` in a challenge room is reached when the press
+                // arrives as a trigger rather than as a raycast hit — fell through to the tagged
+                // broadcast and did nothing. Shared with the scene dispatcher so the two cannot drift;
+                // see DoorPropPresenter.CreateTerminalHost.
+                terminalHost: PFE.Systems.Map.Rendering.DoorPropPresenter.CreateTerminalHost(),
                 verbHost: new ObjectVerbHost
                 {
                     // AS3 setAct("open", n) → setDoor(): restamp the object's tiles.
@@ -1469,6 +1724,22 @@ namespace PFE.Systems.Map.Scripting
                     // AS3 `Interact.as:1296-1305` / `:1348-1351` — `scrOpen`/`scrClose`. Bound here for
                     // the same reason as the slot above: the scripts are per-room state this system owns.
                     RunDoorScript = OnObjectDoorStateChanged,
+                },
+                // AS3's unit half of an `allact` broadcast — `Unit.command` (`activate`, `fraction`)
+                // and `UnitTurret.command` (`shoot`, `alarma`, `hack`, `port`). `CreateFull` hard-coded
+                // this to null, so `ObjectInteractionBroadcast.SendToUnit` reported "no unit-verb sink
+                // is wired" for every unit an `allid` tag matched. The host is resolved per call, not
+                // captured: `SetUnitHost` arrives after this system is constructed and is replaced on
+                // every room rebuild. Keyed on `uid` then `code`, which is the pair AS3's `uidObjs`
+                // answers to — the same `IsNamed` rule `RoomUnitSpawner.UnitCommand` applies.
+                unitVerbs: (room, unit, verb, param) =>
+                {
+                    if (_unitHost == null || unit == null) return;
+
+                    string key = !string.IsNullOrEmpty(unit.uid) ? unit.uid : unit.code;
+                    if (string.IsNullOrEmpty(key)) return;
+
+                    _unitHost.UnitCommand(room, key, verb, param);
                 });
         }
 

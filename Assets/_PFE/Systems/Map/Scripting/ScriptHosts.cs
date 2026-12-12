@@ -263,6 +263,34 @@ namespace PFE.Systems.Map.Scripting
 
         /// <summary>AS3 <c>weapch val</c> (<c>Script.as:506-509</c>) — switch weapon.</summary>
         void ChangeWeapon(string weaponId);
+
+        /// <summary>
+        /// AS3 <c>alicorn val</c> (<c>Script.as:510-519</c>) — <c>World.w.gg.alicornOn()</c> /
+        /// <c>alicornOff()</c>, the Alicorn Armor.
+        ///
+        /// <para><b>Not a weapon switch and not an effect.</b> Turning it on unequips the armour,
+        /// grants the five built-in weapons, recalls the companion, ends every effect, heals, zeroes
+        /// radiation/cut/poison and recomputes the whole stat block against the <c>alicorn</c>
+        /// effect row. The call is idempotent in the sense that matters: turning it on twice re-runs
+        /// the same sequence, which is what the oracle's <c>attach()</c> relies on when it restores
+        /// the armour from a save (<c>UnitPlayer.as:488-497</c>).</para>
+        /// </summary>
+        void SetAlicorn(bool on);
+    }
+
+    /// <summary>
+    /// The Alicorn Armor switch — AS3 <c>World.w.gg.alicornOn()</c> / <c>alicornOff()</c>
+    /// (<c>UnitPlayer.as:3964-4002</c>).
+    ///
+    /// <para><b>Why this is its own interface rather than a <c>PlayerController</c> reference.</b>
+    /// The sequence touches six components (stats, unit stats, inventory, loadout, companion,
+    /// controller) and the runner must be able to call it from an offline fixture with none of them.
+    /// Implemented by <c>PlayerAlicornArmor</c>, which is the only type that knows the order.</para>
+    /// </summary>
+    public interface IAlicornArmorHost
+    {
+        /// <summary><c>alicornOn(true)</c> / <c>alicornOff()</c> — <paramref name="on"/> selects which.</summary>
+        void SetAlicorn(bool on);
     }
 
     /// <summary>

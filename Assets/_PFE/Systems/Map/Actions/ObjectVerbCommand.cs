@@ -182,8 +182,11 @@ namespace PFE.Systems.Map.Actions
                     return true;
 
                 case "open":
-                    // Interact.as:1722-1732.
+                    // Interact.as:1722-1732 — `this.open = true; this.setAct("open",1);
+                    // this.t_autoClose = this.autoClose;` in that order, so the countdown is armed
+                    // between the state write and the allAct re-entry.
                     SetOpen(room, obj, true);
+                    ArmAutoClose(obj, true);
                     ReenterIfScripted(room, obj, fromBroadcast);
                     return true;
 
@@ -233,7 +236,14 @@ namespace PFE.Systems.Map.Actions
                     // ToggleOpen in the presenter.
                     if (ShootButtonRules.TogglesOwnState(knob, IsDoorBox(obj), interactionMode))
                     {
-                        SetOpen(room, obj, !IsOpen(obj));
+                        bool opening = !IsOpen(obj);
+                        SetOpen(room, obj, opening);
+
+                        // Interact.as:1306-1310 — `if(this.open) this.t_autoClose = this.autoClose;`
+                        // sits after the scrOpen/scrClose pair and before the allAct re-entry. This is
+                        // the site a shot or a hand press on a `knop2` takes, so it is the one
+                        // `buttons2`/`buttons5`/`buttons6`/`buttons7` depend on.
+                        ArmAutoClose(obj, opening);
                     }
 
                     ReenterIfScripted(room, obj, fromBroadcast);
@@ -334,32 +344,24 @@ namespace PFE.Systems.Map.Actions
         /// AS3 <c>setAct("open", n)</c> (<c>Interact.as:845-880</c>) plus the <c>open</c>/<c>close</c>
         /// field writes.
         ///
-        /// <para><b>The <c>autoClose</c> arm is not ported, and it is worth saying why.</b>
-        /// <c>this.t_autoClose = this.autoClose</c> arms a countdown that <c>Interact.step</c> decrements
-        /// and, at 1, turns into <c>command("close")</c> (<c>:630-637</c>). Six placements in the shipped
-        /// rooms author <c>autoclose</c> — all of them <c>knop2</c> buttons that also carry a
-        /// <c>&lt;move&gt;</c> node. Without a countdown the button stays open instead of springing back,
-        /// so this is a real gap rather than a no-op; it is reported rather than silently dropped,
-        /// because "the button stays out" is a symptom a play-test will see and a report will explain.
-        /// </para>
+        /// <para><b>The <c>autoClose</c> rule is here, and only here.</b> <c>:846-849</c> reads
+        /// <c>if(this.autoClose == 0) this.saveOpen = param2</c> — before the state write, because
+        /// <c>saveOpen</c> is the <i>durable</i> projection and the live state is the transient one. The
+        /// countdown itself is armed by the two callers that AS3 arms it from (<c>command("open")</c> and
+        /// <c>actOsn</c>'s toggle), not by this method: a <c>dam</c> on an <c>inter="0"</c> button opens
+        /// it through <c>setAct</c> without arming, and <c>swap</c> toggles without arming either.</para>
         /// </summary>
         private void SetOpen(RoomInstance room, ObjectInstance obj, bool open)
         {
             obj.EnsureStructuredData();
 
+            // Interact.as:846-849, and BEFORE the state write, which is the oracle's order.
+            WriteSavedOpen(obj, open);
+
             // Read before the write: AS3's script sits inside `this.open = !this.open`, so it runs on a
             // real transition only. See `RunDoorScript`.
             bool changed = obj.runtimeState.isOpen != open;
             obj.runtimeState.isOpen = open;
-
-            if (HasAutoClose(obj))
-            {
-                ReportOnce(
-                    "autoclose",
-                    "This object authors `autoclose` but the port has no countdown for it, so it stays " +
-                    "in its new state instead of springing back. First seen on '" +
-                    obj.GetResolvedDefinitionId() + "'. See Interact.as:630-637.");
-            }
 
             _host.StampDoorTiles?.Invoke(room, obj, open);
 
@@ -453,24 +455,60 @@ namespace PFE.Systems.Map.Actions
             return obj.IsDoorBox();
         }
 
-        /// <summary>AS3 <c>Interact.autoClose</c>, from <c>@autoclose</c> on the definition then the placement (<c>Interact.as:318</c>, <c>:377</c>).</summary>
-        private static bool HasAutoClose(ObjectInstance obj)
+        /// <summary>AS3 <c>Interact.autoClose</c> — the authored countdown length in frames, or
+        /// <see cref="AutoCloseRule.NoAutoClose"/>. See <see cref="AutoCloseRule.Resolve"/> for why the
+        /// definition overrides the placement here.</summary>
+        private static int ResolveAutoClose(ObjectInstance obj)
         {
-            if (obj.definition != null && obj.definition.autoClose)
-            {
-                return true;
-            }
+            return AutoCloseRule.Resolve(
+                obj.GetAttribute(AutoCloseRule.Attribute, null),
+                obj.definition != null
+                    ? obj.definition.GetAttribute(AutoCloseRule.Attribute, null)
+                    : null);
+        }
 
-            if (ReadDefinitionInt(obj, "autoclose") > 0)
-            {
-                return true;
-            }
+        /// <summary>
+        /// AS3 <c>if(this.autoClose == 0) this.saveOpen = param2</c> (<c>Interact.as:846-849</c>) — the
+        /// <b>one</b> writer of <c>savedOpen</c>, and the reason an autoclosing button reloads closed.
+        ///
+        /// <para><b>Public because a script reaches the same write by a different road.</b>
+        /// <c>AreaTriggerSystem</c> implements the <c>&lt;s act="open"/"close"/"swap"/&gt;</c> branches
+        /// inline (they carry no <c>allAct</c> re-entry, so they are not the verb dispatch), and
+        /// <c>Script.as:234</c> routes those through <c>obj.command(...)</c> in the oracle — i.e. through
+        /// this same rule. A second copy of the predicate there would let the two paths disagree about
+        /// which doors are saved open, so both call this.</para>
+        /// </summary>
+        public static void WriteSavedOpen(ObjectInstance obj, bool open)
+        {
+            if (obj == null) return;
 
-            return int.TryParse(
-                obj.GetAttribute("autoclose", string.Empty),
-                System.Globalization.NumberStyles.Integer,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out int placed) && placed > 0;
+            obj.EnsureStructuredData();
+
+            if (AutoCloseRule.PersistsOpenState(ResolveAutoClose(obj)))
+            {
+                obj.runtimeState.savedOpen = open;
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>this.t_autoClose = this.autoClose</c> — arm the countdown, at the two sites the oracle
+        /// arms it: <c>command("open")</c> (<c>Interact.as:1723</c>) and <c>actOsn</c>'s own toggle
+        /// (<c>:1306-1310</c>).
+        ///
+        /// <para><b>Assigned unconditionally, including 0.</b> AS3 writes the authored value whatever it
+        /// is, so opening an object that authors no <c>autoclose</c> <i>disarms</i> a window left over
+        /// from an earlier press. Guarding on <c>&gt; 0</c> would leave that stale window running.</para>
+        ///
+        /// <para><b>Only on open.</b> Both oracle sites are inside <c>if(this.open)</c>; closing never
+        /// arms, and the <c>command("close")</c> branch's own <c>t_autoClose = 150</c> is unreachable
+        /// because it sits after <c>this.open = false</c> (see <c>Apply</c>'s <c>close</c> case).</para>
+        /// </summary>
+        private static void ArmAutoClose(ObjectInstance obj, bool opened)
+        {
+            if (!opened) return;
+
+            obj.EnsureStructuredData();
+            obj.runtimeState.autoCloseTicks = ResolveAutoClose(obj);
         }
 
         /// <summary>AS3 <c>Interact.action</c> — the <c>inter</c> value, placement first then definition (<c>Interact.as:292</c>, <c>:397-400</c>).</summary>

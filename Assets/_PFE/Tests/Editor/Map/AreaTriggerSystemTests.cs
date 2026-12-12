@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using NUnit.Framework;
 using PFE.Core.Messages;
 using PFE.Data.Definitions;
@@ -68,43 +68,38 @@ namespace PFE.Tests.Editor.Map
         }
 
         /// <summary>
-        /// Only the player may fire an area trigger — a spawned NPC must not.
+        /// A spawned NPC standing in an area must not arm it.
         ///
-        /// <para><b>This pins the removed clause.</b> <c>IsPlayerCollider</c> used to fall through to
-        /// <c>other.GetComponentInParent&lt;UnitController&gt;() != null</c>, and <c>RoomUnitSpawner</c>
-        /// puts a <c>UnitController</c> subclass on <b>every</b> spawned unit
+        /// <para><b>The removed clause.</b> <c>IsPlayerCollider</c> used to fall through to
+        /// <c>other.GetComponentInParent&lt;UnitController&gt;() != null</c>, and
+        /// <c>RoomUnitSpawner</c> puts a <c>UnitController</c> subclass on <b>every</b> spawned unit
         /// (<c>RoomUnitSpawner.cs:769</c>), so a wandering enemy stepping on a floor trigger fired
         /// <c>OnPlayerEnter</c> and ran the trigger's script action — including
-        /// <c>gotoland</c>/<c>exit</c>, a room/land change driven by an NPC. The
-        /// <c>PlayerController</c> clause (<c>PlayerController : UnitController</c>) is the precise
-        /// form and already covers the player.</para>
+        /// <c>gotoland</c>/<c>exit</c>, a room/land change driven by an NPC.</para>
         ///
-        /// <para>The negative control carries a real <c>UnitController</c> on purpose: it is the exact
-        /// thing the old clause matched, so this test would fail if the clause came back.</para>
+        /// <para>The poll answers it structurally now: the player body comes from
+        /// <c>ResolvePlayerMotor</c>, so a unit with a collider and no player motor cannot make the
+        /// overlap query answer at all — it returns <c>false</c>, which the caller reads as "leave the
+        /// latch alone".</para>
         /// </summary>
         [Test]
-        public void AreaTriggerPresenter_OnlyThePlayerIsAnActor()
+        public void AreaTriggerPoll_DoesNotSeeANpcStandingInTheArea()
         {
-            var playerGo = new GameObject("Player");
-            playerGo.transform.SetParent(_staticParent);
-            playerGo.tag = "Player";
-            var playerCollider = playerGo.AddComponent<BoxCollider2D>();
-
-            Assert.IsTrue(AreaTriggerPresenter.IsPlayerCollider(playerCollider),
-                "The player is the one actor that may fire an area trigger.");
+            var system = new AreaTriggerSystem();
+            var room = new RoomInstance { isActive = true };
+            var trigger = CreateTrigger("trCont", 640f, 280f, 5, 2);
 
             var unitGo = new GameObject("Unit");
             unitGo.transform.SetParent(_staticParent);
             unitGo.AddComponent<BoxCollider2D>();
             unitGo.AddComponent<PFE.Entities.Units.UnitController>();
-            var unitCollider = unitGo.GetComponent<BoxCollider2D>();
 
-            Assert.IsFalse(AreaTriggerPresenter.IsPlayerCollider(unitCollider),
-                "An NPC standing on a floor area trigger must NOT fire it: the trigger's script can " +
-                "change the room or the land, which is the player's business alone.");
+            bool answered = system.TryTickAreaOverlap(room, trigger, false, out bool isInside);
 
-            Assert.IsFalse(AreaTriggerPresenter.IsPlayerCollider(null),
-                "A null collider is never an actor.");
+            Assert.IsFalse(answered,
+                "With no player body there is no overlap answer at all — an NPC's collider is not " +
+                "an activator, and the caller must keep its latch instead of treating this as an exit.");
+            Assert.IsFalse(isInside, "An unanswered poll is never 'inside'.");
         }
 
         [Test]
@@ -596,11 +591,15 @@ namespace PFE.Tests.Editor.Map
             AreaTriggerPresenter triggerPresenter = presenter.GetComponent<AreaTriggerPresenter>();
 
             Assert.IsNotNull(triggerPresenter);
-            Assert.IsNotNull(triggerPresenter.Collider);
-            Assert.IsTrue(triggerPresenter.Collider.isTrigger);
-            Assert.AreEqual(Vector2.one, triggerPresenter.Collider.size);
-            Assert.AreEqual(new Vector2(0.5f, 0.5f), triggerPresenter.Collider.offset);
+            Assert.IsNull(presenter.GetComponent<BoxCollider2D>(),
+                "The presenter must not carry a collider. A leftover trigger collider reintroduces " +
+                "the defect this rewrite removed: MeleeHitVolume.SetActive toggles a second player " +
+                "collider on every swing, so every attack inside an area would fire an enter/exit " +
+                "pair and replay the area's dialog.");
             Assert.AreSame(triggerSystem, triggerPresenter.TriggerSystem);
+            Assert.AreEqual(0, areaObj.areaOccupantMask,
+                "A freshly created area has never been entered — the latch starts empty, exactly like " +
+                "AS3's preactive = false at Area construction.");
 
             Object.DestroyImmediate(visual.frames[0].texture);
             Object.DestroyImmediate(visual.frames[0]);

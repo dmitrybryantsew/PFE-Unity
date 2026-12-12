@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using PFE.Core;
+using PFE.Core.Endgame;
+using PFE.Sim.RPG;
 using PFE.Systems.Campaign;
 using PFE.Systems.Security;
 using UnityEngine;
@@ -280,6 +282,14 @@ namespace PFE.Systems.Map.Scripting
                 return;
             }
 
+            // At most one in-flight instance per (owner, action list) — see RestartInPlace.
+            RunningScript already = FindRunning(room, owner, unitOwner, script.actions);
+            if (already != null)
+            {
+                RestartInPlace(already, room, owner, unitOwner);
+                return;
+            }
+
             var running = new RunningScript
             {
                 Room = room,
@@ -292,6 +302,61 @@ namespace PFE.Systems.Map.Scripting
             Execute(room, owner, unitOwner, script.actions[0], running);
             running.Tcom = FramesOf(script.actions[0]);
             _running.Add(running);
+        }
+
+        /// <summary>
+        /// The in-flight instance for this exact script, or <c>null</c>.
+        ///
+        /// <para>Identity is <b>room + owner reference + unit owner + the action list itself</b>.
+        /// Comparing by action list reference is what makes this safe for inline
+        /// <c>&lt;scr&gt;</c> blocks: two different objects may legitimately carry byte-identical
+        /// scripts and both must run, so the owner is part of the key; and one object's script is
+        /// always the same list instance, so the list reference is the precise discriminator.</para>
+        /// </summary>
+        private RunningScript FindRunning(RoomInstance room, ObjectInstance owner, string unitOwner,
+                                          List<MapObjectScriptActionData> actions)
+        {
+            for (int i = 0; i < _running.Count; i++)
+            {
+                RunningScript candidate = _running[i];
+                if (candidate == null) continue;
+                if (!ReferenceEquals(candidate.Actions, actions)) continue;
+                if (!ReferenceEquals(candidate.Owner, owner)) continue;
+                if (!ReferenceEquals(candidate.Room, room)) continue;
+                if (!string.Equals(candidate.UnitOwner, unitOwner, StringComparison.Ordinal)) continue;
+                return candidate;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Rewinds an in-flight script to its first action instead of appending a second waiter.
+        ///
+        /// <para><b>This is AS3's shape.</b> An area's <c>scrOver</c> is a single <c>Script</c> object
+        /// (<c>Area.as:151-158</c>), so a second <c>start()</c> resets that object's <c>ncom</c>,
+        /// <c>tcom</c>, <c>wait</c> and <c>dial_n</c> (<c>Script.as:123-144</c>) — it does not create a
+        /// second runner. The port appended a second <see cref="RunningScript"/> to a list, which is
+        /// strictly worse than either behaviour: two waiters sat on one input latch, the first keypress
+        /// advanced only one of them, and the other blocked forever holding the dialogue lock. The
+        /// visible symptom was a script that "half ran", or a dialog that fired twice and then stopped
+        /// responding.</para>
+        ///
+        /// <para>Rejecting the duplicate outright would have been the other option, but it diverges
+        /// from the oracle for a legitimate repeat — a scripted button that re-triggers its own timer
+        /// script is supposed to start over.</para>
+        /// </summary>
+        private void RestartInPlace(RunningScript running, RoomInstance room, ObjectInstance owner,
+                                    string unitOwner)
+        {
+            running.Ncom = 0;
+            running.Tcom = 0;
+            running.Wait = false;
+            running.DialN = -1;
+            running.ActObj = null;
+
+            Execute(room, owner, unitOwner, running.Actions[0], running);
+            running.Tcom = FramesOf(running.Actions[0]);
         }
 
         /// <summary>
@@ -764,6 +829,13 @@ namespace PFE.Systems.Map.Scripting
                     else _player.ChangeWeapon(action.val);
                     break;
 
+                // `alicorn` — `World.w.gg.alicornOn()/alicornOff()` (Script.as:510-519). The oracle
+                // compares **`val`**, not `n`: `if(param1.val <= 0)`, so an absent `@val` is an OFF.
+                case "alicorn":
+                    if (_player == null) ReportMissing("alicorn");
+                    else _player.SetAlicorn(AlicornArmorRules.IsOn(ParseInt(action.val)));
+                    break;
+
                 // ── Security ───────────────────────────────────────────────────────────────────────
                 case "alarm":
                     // AS3 `Script.as:480-483` — `World.w.loc.signal()`. This is the tripwire half of the
@@ -773,6 +845,37 @@ namespace PFE.Systems.Map.Scripting
                     // reaches the same branch (UnitRaider.as:800-806).
                     if (room == null) ReportMissing("alarm");
                     else SecurityRuntime.RaiseAlarm(room, AlarmOrigin(room, owner), owner?.objectId);
+                    break;
+
+                // ── Prob-room wave ────────────────────────────────────────────────────────────────
+                case "wave":
+                    // AS3 `Script.as:523-529` — `World.w.loc.prob.beginWave()`, and the ONLY caller of
+                    // it in the oracle. The six wave-only prob rooms each author a button
+                    // `<obj id="knop1"><scr><s act="wave"/></scr></obj>`; pressing it starts the
+                    // countdown. Without this branch those rooms could never start a wave at all, so
+                    // their `tip="wave"` con could never be satisfied and the room could never clear.
+                    //
+                    // Resolved through the scene's transition manager rather than injected, because
+                    // `beginWave` lives on the registry that owns the prob rooms and a room script has
+                    // no reference to it — the same allowlisted seam `alarm` uses for
+                    // `SecurityRuntime`. A null answer is "this land has no prob rooms", which
+                    // `BeginWave` reports as null.
+                    if (room == null) ReportMissing("wave");
+                    else PFE.Systems.Map.Streaming.RoomTransitionManager.Instance?.ProbSessions?.BeginWave(room);
+                    break;
+
+                // ── The endings ───────────────────────────────────────────────────────────────────
+                case "gameover":
+                    // `World.w.endgame(1)` (Script.as:541-544) — the bad ending, unconditionally. This is
+                    // what the alicorn death runs at `t_die == 150` and what the authored `gameover`
+                    // block is made of (GameData.as:1704-1710).
+                    GameOverFlow.RequestGameOver();
+                    break;
+
+                case "endgame":
+                    // `World.w.endgame()` (Script.as:536-540) — `param1` defaults to 0, so this is the
+                    // good/normal ending chosen by reputation, not the game over.
+                    GameOverFlow.RequestEndgame();
                     break;
 
                 // ── Blocking ───────────────────────────────────────────────────────────────────────

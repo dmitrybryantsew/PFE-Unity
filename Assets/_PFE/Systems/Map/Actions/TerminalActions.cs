@@ -28,14 +28,24 @@ namespace PFE.Systems.Map.Actions
         /// <summary>AS3 <c>World.w.pip.workTip = allact</c> — which bench the pip-buck should open onto.</summary>
         public Action<string> SetWorkTip;
 
-        /// <summary>AS3 <c>this.loc.prob.showHelp()</c> — the prob room's own help page.</summary>
-        public Func<bool> ShowProbHelp;
+        /// <summary>
+        /// AS3 <c>this.loc.prob.showHelp()</c> — the prob room's own help page
+        /// (<c>Probation.as:266-270</c>, reached from <c>Interact.as:1600-1605</c>).
+        ///
+        /// <para><b>Room-scoped, because the page belongs to the room.</b> The terminal that carries
+        /// <c>allact='prob_help'</c> is a <c>termh</c> standing <i>inside</i> one challenge room, and the
+        /// text it prints is that room's own <c>&lt;map&gt;</c> row plus its own restriction flags. A
+        /// parameterless <c>Func&lt;bool&gt;</c> could only answer for "the room the player is in", which
+        /// is the wrong room the moment two are open (a boss room's wave terminal while a peer stands
+        /// elsewhere) — so the context's room is passed through.</para>
+        /// </summary>
+        public Func<RoomInstance, bool> ShowProbHelp;
 
         /// <summary>AS3 <c>this.loc.electroDam</c> — how much electricity is left in the room.</summary>
-        public Func<int> ElectroDamage;
+        public Func<RoomInstance, int> ElectroDamage;
 
         /// <summary>AS3 <c>this.loc.electroCheck()</c> — recompute the room's electric field.</summary>
-        public Action ElectroCheck;
+        public Action<RoomInstance> ElectroCheck;
 
         /// <summary>AS3 <c>World.w.gg.bindChain(X, Y - 20)</c> — the chain a terminal anchors.</summary>
         public Action<float, float> BindChain;
@@ -149,14 +159,14 @@ namespace PFE.Systems.Map.Actions
     /// <para><b>Thirteen values, and what each one can actually do here.</b> Five of the eighteen
     /// branches are wired by <c>CreateDefault</c> (<c>comein</c>, <c>map</c>, <c>exit</c>,
     /// <c>probreturn</c>, and the <c>prob</c> entry). Of the remaining thirteen, the port has a host for
-    /// nine — the pip-buck page opens, the info banner prints, a broadcast can be sent, a door can be
-    /// opened. The other four need subsystems the port does not have, and each is registered as a
-    /// <b>named gap</b> rather than left to the broadcast: <c>electro_check</c> needs the room's electric
-    /// field, <c>bind</c> needs the chain gadget, <c>stand</c> needs a <c>Stand</c> object that does not
-    /// exist, and <c>prob_help</c> needs the prob room to own a help page.</para>
+    /// eleven — the pip-buck page opens, the info banner prints, a broadcast can be sent, a door can be
+    /// opened, a challenge room can print its own help page, and an electric field can be measured. The
+    /// other two need subsystems the port does not have, and each is registered as a <b>named gap</b>
+    /// rather than left to the broadcast: <c>bind</c> needs the chain gadget, <c>stand</c> needs a
+    /// <c>Stand</c> object that does not exist.</para>
     ///
-    /// <para><b>Why a named gap beats falling through.</b> If these four were left unregistered they
-    /// would be answered by <see cref="BroadcastAction"/>, which would send <c>command("electro_check")</c>
+    /// <para><b>Why a named gap beats falling through.</b> If these two were left unregistered they
+    /// would be answered by <see cref="BroadcastAction"/>, which would send <c>command("bind")</c>
     /// to every object tagged with the terminal's <c>allid</c> — and since no definition carries an
     /// <c>allid</c> (<c>GetAllId</c> documents the empty distribution), that tag is empty and the sweep
     /// hits <b>the whole room</b>. Nothing would break, because no verb matches, but the terminal would
@@ -192,16 +202,10 @@ namespace PFE.Systems.Map.Actions
             dispatcher.Register(new TerminalAction("vault", host, TerminalVerb.PipPage, page: 9));
             dispatcher.Register(new TerminalAction("robocell", host, TerminalVerb.InfoThenOpen));
             dispatcher.Register(new TerminalAction("alarm", host, TerminalVerb.InfoThenOpen));
+            dispatcher.Register(new TerminalAction("prob_help", host, TerminalVerb.ProbHelp));
+            dispatcher.Register(new TerminalAction("electro_check", host, TerminalVerb.ElectroCheck));
 
             // ── branches with no subsystem to talk to ────────────────────────────────────
-
-            RegisterGap(dispatcher, host, "prob_help",
-                "loc.prob.showHelp() — the prob room's own help page. IProbRoomHost has no ShowHelp, so " +
-                "the termh terminal reports and stops. (AllData.as:5015 termh allact='prob_help'.)");
-
-            RegisterGap(dispatcher, host, "electro_check",
-                "loc.electroCheck() and loc.electroDam — the room's electric field. The port has no " +
-                "electric-field model, so the elpanel terminal cannot print electroOn/electroOff.");
 
             RegisterGap(dispatcher, host, "bind",
                 "World.w.gg.bindChain(X, Y - 20) — the chain gadget. The port has no chain, so the dsph " +
@@ -255,6 +259,12 @@ namespace PFE.Systems.Map.Actions
 
             /// <summary><c>robocell</c>/<c>alarm</c> — <c>Interact.as:1640-1650</c>.</summary>
             InfoThenOpen,
+
+            /// <summary><c>prob_help</c> — <c>Interact.as:1600-1605</c> → <c>Probation.showHelp()</c>.</summary>
+            ProbHelp,
+
+            /// <summary><c>electro_check</c> — <c>Interact.as:1606-1620</c> → <c>Location.electroCheck</c>.</summary>
+            ElectroCheck,
         }
 
         private sealed class TerminalAction : IObjectAction
@@ -324,6 +334,25 @@ namespace PFE.Systems.Map.Actions
                         Info(ActionId == "robocell" ? "robocellOff" : "alarmOff");
                         Require(_host.SetOpen, ActionId, "setAct(\"open\", 1)");
                         _host.SetOpen?.Invoke(context.Room, context.Object);
+                        return true;
+
+                    case TerminalVerb.ProbHelp:
+                        // Interact.as:1600-1605 — `if(this.loc.prob) this.loc.prob.showHelp();`. Note the
+                        // guard is on the *location* having a prob, not on the terminal: a `termh`
+                        // standing in an ordinary room prints nothing, which is why the page is
+                        // assembled by the prob host rather than by this branch.
+                        Require(_host.ShowProbHelp, ActionId, "loc.prob.showHelp()");
+                        return _host.ShowProbHelp?.Invoke(context.Room) ?? false;
+
+                    case TerminalVerb.ElectroCheck:
+                        // Interact.as:1606-1620 — recompute the field, then print `electroOff` when
+                        // `loc.electroDam <= 0` and `electroOn` otherwise. The polarity is inverted
+                        // against the flag's name, and getting it backwards would tell the player the
+                        // floor is safe exactly when it is not.
+                        Require(_host.ElectroCheck, ActionId, "loc.electroCheck()");
+                        _host.ElectroCheck?.Invoke(context.Room);
+                        int remaining = _host.ElectroDamage?.Invoke(context.Room) ?? 0;
+                        Info(remaining > 0 ? "electroOn" : "electroOff");
                         return true;
 
                     default:
