@@ -152,6 +152,19 @@ internal static class UiAndHudInstaller
         // explicit resolve no GameObject is created and the device simply never exists.
         builder.RegisterBuildCallback(container => container.Resolve<PipBuckBootstrapper>());
 
+        // === Game over / endgame ===
+        //
+        // The overlay is the ONLY writer of GameOverFlow.Sink, and it registers itself there in
+        // OnEnable rather than in Awake — a component that exists but is disabled must not be handed a
+        // death it will not draw. It needs the forced resolve for the same reason every bootstrapper
+        // above does: PlayerController and ScriptRunner reach it through a static hub, so nothing in
+        // the container graph asks for it and VContainer would never construct it.
+        builder.RegisterComponentOnNewGameObject<PFE.UI.Endgame.GameOverOverlay>(
+            Lifetime.Singleton, "GameOver");
+
+        builder.RegisterBuildCallback(container =>
+            container.Resolve<PFE.UI.Endgame.GameOverOverlay>());
+
         // The pause gate and the entity-id service are constructor parameters of SimLoop, so the
         // container hands the loop its instance at construction time and the loop holds it before the
         // first tick. A loop built without a container (every fixture) gets null for both: nothing is

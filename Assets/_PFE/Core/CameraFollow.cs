@@ -44,8 +44,12 @@ namespace PFE.Core
         /// <remarks>
         /// Derived from the player's position rather than from a room-change event, so door
         /// transitions, edge walks, restored rooms and save loads all re-centre with no wiring.
-        /// Standard-sized rooms only; AS3's oversized <c>zoom &gt; 1</c> rooms are not modelled by
-        /// the port's room grid yet.
+        /// Standard-sized rooms only: this resolves the <b>land cell</b>, not the live room, so it
+        /// cannot see a room's own world scale. That is acceptable because AS3 never uses the static
+        /// camera in one — <c>Camera.setLoc</c> only goes static when
+        /// <c>limX - 40 &lt;= screenX</c> (<c>Camera.as:83</c>), and the Thunder Head arena's
+        /// <c>limX</c> is 5760 against a 1280 px stage, so it takes the <c>moved = true</c> follow
+        /// branch (<c>:91-94</c>) — which is the port's default mode too.
         /// </remarks>
         public static Vector3 GetStaticRoomCenter(Vector3 playerWorldUnity)
         {
