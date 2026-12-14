@@ -42,6 +42,12 @@ namespace PFE.Sim.Replication
         private readonly Queue<SimScriptPresentation> _pendingPresentations =
             new Queue<SimScriptPresentation>(16);
 
+        // Scratch for SendCommands, which runs every tick per peer. The arrays are sized to the
+        // exact command count because the wire record writes their raw Length; in steady state the
+        // window size does not change, so after warmup they are reused with zero allocation.
+        private PlayerCommand[] _commandAllScratch = Array.Empty<PlayerCommand>();
+        private PlayerCommand[] _commandWindowScratch = Array.Empty<PlayerCommand>();
+
         private SimSnapshotReceiver _receiver = new SimSnapshotReceiver();
 
         private uint _envelopeSequence;
@@ -231,7 +237,11 @@ namespace PFE.Sim.Replication
             if (total == 0) return false;   // Nothing to publish is not an error and sends no packet.
 
             int take = total < windowSize ? total : windowSize;
-            var all = new PlayerCommand[total];
+            if (_commandAllScratch.Length != total)
+            {
+                _commandAllScratch = new PlayerCommand[total];
+            }
+            PlayerCommand[] all = _commandAllScratch;
             int copied = buffer.CopyOldestFirst(all);
             if (copied != total)
             {
@@ -241,7 +251,11 @@ namespace PFE.Sim.Replication
 
             // A tape longer than the window contributes its newest suffix; dropping the oldest keeps
             // the batch contiguous in ticks, which the ingress requires.
-            var window = new PlayerCommand[take];
+            if (_commandWindowScratch.Length != take)
+            {
+                _commandWindowScratch = new PlayerCommand[take];
+            }
+            PlayerCommand[] window = _commandWindowScratch;
             int start = total - take;
             for (int i = 0; i < take; i++)
             {
