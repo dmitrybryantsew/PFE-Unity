@@ -40,15 +40,20 @@ namespace PFE.Sim.Content
         /// <summary>Byte order, locale-independent. See the class remarks for why this is not optional.</summary>
         private static readonly StringComparer Ordering = StringComparer.Ordinal;
 
+        private const ulong FnvOffsetBasis = 14695981039346656037UL;
+        private const ulong FnvPrime = 1099511628211UL;
+
         private static readonly ContentInternTable EmptyTable = Build(Array.Empty<string>());
 
         private readonly Dictionary<string, ushort> _byId;
         private readonly string[] _byKey;
+        private readonly ulong _contentHash;
 
         private ContentInternTable(Dictionary<string, ushort> byId, string[] byKey)
         {
             _byId = byId;
             _byKey = byKey;
+            _contentHash = ComputeContentHash(_byKey);
         }
 
         /// <summary>The table with no entries. Usable, not null — an unconfigured build must still answer.</summary>
@@ -56,6 +61,14 @@ namespace PFE.Sim.Content
 
         /// <summary>How many definitions are interned (excludes <see cref="Uninterned"/>).</summary>
         public int Count => _byKey.Length - 1;
+
+        /// <summary>
+        /// The deterministic 64-bit content digest of this table — FNV-1a over the ordinal-sorted
+        /// entry ids, so two builds of the same content set agree regardless of registration order.
+        /// <c>0UL</c> means "unconfigured" (an empty table): the world contract reserves that value
+        /// for "content digest not populated", so an empty table must never fold to a non-zero value.
+        /// </summary>
+        public ulong ContentHash => _contentHash;
 
         /// <summary>
         /// Build the table from a content id sequence. Order of <paramref name="ids"/> is irrelevant —
@@ -143,6 +156,85 @@ namespace PFE.Sim.Content
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// The world-contract content digest: one 64-bit value naming the unit and weapon intern
+        /// tables together, in a fixed order. <c>0UL</c> only when both tables are empty — the
+        /// "content not populated" sentinel the contract carries — so a table that has content can
+        /// never be confused with an unconfigured build.
+        /// </summary>
+        public static ulong CombineContentHash(ContentInternTable units, ContentInternTable weapons)
+        {
+            if (units == null) units = Empty;
+            if (weapons == null) weapons = Empty;
+
+            ulong unitsHash = units._contentHash;
+            ulong weaponsHash = weapons._contentHash;
+            if (unitsHash == 0UL && weaponsHash == 0UL) return 0UL;
+
+            ulong hash = FnvOffsetBasis;
+            hash = FoldUInt64(hash, unitsHash);
+            hash = FoldUInt64(hash, weaponsHash);
+            return hash != 0UL ? hash : 1UL;
+        }
+
+        private static ulong ComputeContentHash(string[] byKey)
+        {
+            int count = byKey.Length - 1;
+            if (count == 0) return 0UL;
+
+            unchecked
+            {
+                ulong hash = FnvOffsetBasis;
+                hash = FoldInt32(hash, count);
+                for (int i = 1; i <= count; i++)
+                {
+                    hash = FoldString(hash, byKey[i]);
+                }
+                return hash != 0UL ? hash : 1UL;
+            }
+        }
+
+        private static ulong FoldString(ulong hash, string id)
+        {
+            unchecked
+            {
+                // The length prefix keeps ["ab", "c"] and ["a", "bc"] from folding to the same digest.
+                hash = FoldInt32(hash, id.Length);
+                for (int i = 0; i < id.Length; i++)
+                {
+                    char c = id[i];
+                    hash ^= (byte)(c & 0xFF); hash *= FnvPrime;
+                    hash ^= (byte)(c >> 8); hash *= FnvPrime;
+                }
+                return hash;
+            }
+        }
+
+        private static ulong FoldInt32(ulong hash, int value)
+        {
+            unchecked
+            {
+                hash ^= (byte)(value & 0xFF); hash *= FnvPrime;
+                hash ^= (byte)((value >> 8) & 0xFF); hash *= FnvPrime;
+                hash ^= (byte)((value >> 16) & 0xFF); hash *= FnvPrime;
+                hash ^= (byte)((value >> 24) & 0xFF); hash *= FnvPrime;
+                return hash;
+            }
+        }
+
+        private static ulong FoldUInt64(ulong hash, ulong value)
+        {
+            unchecked
+            {
+                for (int shift = 0; shift < 64; shift += 8)
+                {
+                    hash ^= (byte)((value >> shift) & 0xFF);
+                    hash *= FnvPrime;
+                }
+                return hash;
+            }
         }
     }
 }

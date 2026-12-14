@@ -26,6 +26,14 @@ namespace PFE.Net
         CampaignDivergence = 3,
         NoLocalWorld = 4,
         NoHostWorld = 5,
+        /// <summary>
+        /// Both peers built a world, and the worlds agree — but their interned content tables
+        /// (<c>ContentInternTable</c>) differ, so a <c>ushort</c> weapon/unit key means something
+        /// else on the two machines. Applying host state is actively wrong, exactly like a world
+        /// mismatch. <b>Appended, never renumbered:</b> <c>NetForensics</c> records verdicts as
+        /// integers, so the existing values are a wire/telemetry contract.
+        /// </summary>
+        ContentMismatch = 6,
     }
 
     /// <summary>
@@ -113,6 +121,20 @@ namespace PFE.Net
         /// retuning somebody else's learning rate.</para>
         /// </summary>
         public int RuleFlags;
+
+        /// <summary>
+        /// The deterministic digest of both interned content tables —
+        /// <c>ContentInternTable.CombineContentHash(units, weapons)</c> — so two peers running
+        /// different mods or content builds fail the handshake instead of silently misinterpreting
+        /// each other's <c>WeaponKey</c> / <c>DefinitionId</c> ordinals.
+        ///
+        /// <para><b><c>0UL</c> means "not populated", not "empty content".</b> A capture reads the
+        /// tables lazily, and an offline fixture or a build whose content load has not finished yet
+        /// legitimately has no digest. <see cref="PfeWorldContractRules.Compare"/> therefore treats a
+        /// zero on either side as unknown rather than different, so a default-constructed contract
+        /// still compares as compatible.</para>
+        /// </summary>
+        public ulong ContentHash;
     }
 
     /// <summary>
@@ -141,8 +163,13 @@ namespace PFE.Net
         /// and let the version check refuse an older peer. It is not merely informational — the client
         /// adopts the flags before it compares worlds, because <c>SkipTraining</c> decides the start
         /// land and therefore the room set.</para>
+        ///
+        /// <para>v5 appends <c>ContentHash</c>, the combined interned unit/weapon table digest. Same
+        /// rule again: append, and let the version check refuse a v4 frame. The field is what turns a
+        /// content/mod divergence from a silent misinterpretation of <c>WeaponKey</c> /
+        /// <c>DefinitionId</c> ordinals into a <see cref="PfeWorldVerdict.ContentMismatch"/>.</para>
         /// </summary>
-        public const int CurrentVersion = 4;
+        public const int CurrentVersion = 5;
 
         /// <summary>A sanity bound on <c>RoomCount</c>, not an array capacity any more.</summary>
         public const int MaxRooms = 4096;
@@ -193,6 +220,7 @@ namespace PFE.Net
                 writer.Write((byte)(value.LandVisited ? 1 : 0));
                 writer.Write((byte)(value.LandMbaseVisited ? 1 : 0));
                 writer.Write(value.RuleFlags);
+                writer.Write(value.ContentHash);
                 writer.Flush();
                 bytes = stream.ToArray();
                 return true;
@@ -266,6 +294,9 @@ namespace PFE.Net
                     if (!HasBytes(reader, 4)) return Refuse(out reason, "truncated world contract (rule flags)");
                     int ruleFlags = reader.ReadInt32();
 
+                    if (!HasBytes(reader, 8)) return Refuse(out reason, "truncated world contract (content hash)");
+                    ulong contentHash = reader.ReadUInt64();
+
                     // A well-formed prefix followed by garbage is still a malformed frame. Refusing it
                     // keeps a future field append from silently reading the old layout.
                     if (reader.BaseStream.Position != reader.BaseStream.Length)
@@ -286,6 +317,7 @@ namespace PFE.Net
                         LandVisited = visitedFlag == 1,
                         LandMbaseVisited = mbaseFlag == 1,
                         RuleFlags = ruleFlags,
+                        ContentHash = contentHash,
                     };
                     reason = "none";
                     return true;
@@ -508,6 +540,21 @@ namespace PFE.Net
                 return PfeWorldVerdict.WorldMismatch;
             }
 
+            // Content is a world-identity-class property too: the room set agrees, but the interned
+            // unit/weapon tables that name the records may still not. 0 on either side is "not
+            // populated yet", not "different content" — only a pair of non-zero, unequal digests is a
+            // proven content mismatch, so an offline fixture or a still-loading build never blocks a
+            // healthy session. A real divergence is named with both hex digests, because two mod sets
+            // are a build problem an operator fixes by loading the same content, not by reconciling.
+            if (host.ContentHash != 0UL && local.ContentHash != 0UL
+                && host.ContentHash != local.ContentHash)
+            {
+                reason = "content digest differs (host 0x" + host.ContentHash.ToString("X16")
+                    + ", local 0x" + local.ContentHash.ToString("X16")
+                    + ") — the two builds intern units/weapons differently";
+                return PfeWorldVerdict.ContentMismatch;
+            }
+
             // Campaign scalars are compared in a fixed order so a named reason is deterministic.
             if (!string.Equals(host.LandId ?? "", local.LandId ?? "", StringComparison.Ordinal))
             {
@@ -543,13 +590,16 @@ namespace PFE.Net
         }
 
         /// <summary>
-        /// Gate BEFORE the tile/loot/unit applier. Only a definite foreign map is blocked; every other
+        /// Gate BEFORE the tile/loot/unit applier. A definite foreign map and a definite content
+        /// divergence are both blocked, because applying host snapshots whose <c>WeaponKey</c> /
+        /// <c>DefinitionId</c> ordinals name different definitions is actively wrong. Every other
         /// verdict (including "no contract yet" and a campaign divergence) still applies host state,
         /// because blocking those would regress the working session into a permanently frozen client.
         /// </summary>
         public static bool CanApplyHostState(PfeWorldVerdict verdict)
         {
-            return verdict != PfeWorldVerdict.WorldMismatch;
+            return verdict != PfeWorldVerdict.WorldMismatch
+                && verdict != PfeWorldVerdict.ContentMismatch;
         }
 
         /// <summary>Whether a client with a pending host contract should re-capture its own world.</summary>
@@ -572,6 +622,7 @@ namespace PFE.Net
             {
                 case PfeWorldVerdict.Match: return "match";
                 case PfeWorldVerdict.WorldMismatch: return "WORLD MISMATCH";
+                case PfeWorldVerdict.ContentMismatch: return "CONTENT MISMATCH";
                 case PfeWorldVerdict.CampaignDivergence: return "campaign diverged";
                 case PfeWorldVerdict.NoLocalWorld: return "local world pending";
                 case PfeWorldVerdict.NoHostWorld: return "host contract pending";

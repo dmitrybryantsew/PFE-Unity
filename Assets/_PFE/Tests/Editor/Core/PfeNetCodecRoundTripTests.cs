@@ -2,6 +2,7 @@ using System;
 using NUnit.Framework;
 using PFE.Core.Input;
 using PFE.Net;
+using PFE.Sim.Content;
 using PFE.Sim.Replication;
 
 namespace PFE.Tests.Editor.Core
@@ -253,6 +254,9 @@ namespace PFE.Tests.Editor.Core
                 // wrote or read the wrong offset would still produce 0 for a clean value, so the
                 // fixture has to carry bits that can be seen to move.
                 RuleFlags = 33,
+                // A non-zero digest so the codec must actually carry 8 bytes; the compare tests
+                // below replace it with 0 or a divergent value for the negative controls.
+                ContentHash = 0x0123456789ABCDEFUL,
             };
         }
 
@@ -278,6 +282,9 @@ namespace PFE.Tests.Editor.Core
             Assert.AreEqual(33, read.RuleFlags,
                 "the host's rule set must survive the contract — the client adopts it before comparing " +
                 "worlds, and SkipTraining is what decides the start land");
+            Assert.AreEqual(0x0123456789ABCDEFUL, read.ContentHash,
+                "the interned content digest must survive the contract — the client compares it before " +
+                "trusting a WeaponKey/DefinitionId ordinal");
         }
 
         [Test]
@@ -303,6 +310,111 @@ namespace PFE.Tests.Editor.Core
                 "A truncated world contract was accepted.");
             Assert.IsNull(value);
             Assert.That(reason, Is.Not.EqualTo("none"), "A refusal must name why, or the overlay cannot report it.");
+        }
+
+        /// <summary>
+        /// v5 is an append, so the bytes before <c>ContentHash</c> are exactly a v4 frame. The codec
+        /// must refuse a v4 peer by version and a v5 frame whose trailing digest is missing by bounds,
+        /// never misread either.
+        /// </summary>
+        [Test]
+        public void WorldContract_RefusesV4FrameAndTruncatedV5ContentHash()
+        {
+            Assert.IsTrue(PfeWorldContractCodec.TrySerialize(Contract(), out byte[] v5, out _));
+
+            var v4 = new byte[v5.Length - 8];
+            Array.Copy(v5, v4, v4.Length);
+            WriteInt32LittleEndian(v4, 4, 4);
+
+            Assert.IsFalse(PfeWorldContractCodec.TryDeserialize(v4, out PfeWorldContract v4Value, out string v4Reason),
+                "A v4 frame was accepted by the v5 codec.");
+            Assert.IsNull(v4Value);
+            Assert.That(v4Reason, Does.Contain("version"), "A v4 frame must be refused by version, not misread.");
+
+            var truncated = new byte[v5.Length - 8];
+            Array.Copy(v5, truncated, truncated.Length);
+
+            Assert.IsFalse(PfeWorldContractCodec.TryDeserialize(truncated, out PfeWorldContract truncatedValue, out string reason),
+                "A v5 frame missing its ContentHash tail was accepted.");
+            Assert.IsNull(truncatedValue);
+            Assert.That(reason, Does.Contain("content hash"),
+                "The refusal must name the missing digest, or the overlay cannot report it.");
+        }
+
+        [Test]
+        public void WorldContract_CompareContentHashPositiveAndNegativeControls()
+        {
+            PfeWorldContract host = Contract();
+            PfeWorldContract local = Contract();
+
+            Assert.AreEqual(PfeWorldVerdict.Match,
+                PfeWorldContractRules.Compare(host, local, out _),
+                "Matching non-zero digests must be a match.");
+
+            local.ContentHash = 0xFFFFFFFFFFFFFFFFUL;
+            Assert.AreEqual(PfeWorldVerdict.ContentMismatch,
+                PfeWorldContractRules.Compare(host, local, out string reason),
+                "Two different non-zero digests are a proven content divergence.");
+            Assert.That(reason, Does.Contain("content digest"));
+            Assert.That(reason, Does.Contain("0x0123456789ABCDEF"));
+            Assert.That(reason, Does.Contain("0xFFFFFFFFFFFFFFFF"));
+            Assert.IsFalse(PfeWorldContractRules.CanApplyHostState(PfeWorldVerdict.ContentMismatch),
+                "Host snapshots must be blocked when interned tables disagree.");
+
+            // 0 is the "not populated" sentinel, not a real digest. A default-constructed contract
+            // (both 0) and a one-sided 0 must stay compatible, or an offline fixture / a still-loading
+            // build would freeze a healthy session.
+            host.ContentHash = 0UL;
+            local.ContentHash = 0UL;
+            Assert.AreEqual(PfeWorldVerdict.Match,
+                PfeWorldContractRules.Compare(host, local, out _));
+
+            host.ContentHash = 0x0123456789ABCDEFUL;
+            local.ContentHash = 0UL;
+            Assert.AreEqual(PfeWorldVerdict.Match,
+                PfeWorldContractRules.Compare(host, local, out _),
+                "A one-sided zero digest is unknown, not a proven mismatch.");
+        }
+
+        [Test]
+        public void ContentInternTable_ContentHashIsDeterministicAndCombineUsesZeroSentinel()
+        {
+            ContentInternTable forward = ContentInternTable.Build(new[] { "sniper", "pistol", "plasma" });
+            ContentInternTable reversed = ContentInternTable.Build(new[] { "plasma", "pistol", "sniper" });
+
+            Assert.AreEqual(forward.ContentHash, reversed.ContentHash,
+                "The digest must not depend on registration order.");
+
+            Assert.AreNotEqual(forward.ContentHash,
+                ContentInternTable.Build(new[] { "sniper", "pistol", "plasma", "acidgr" }).ContentHash,
+                "Adding a definition must move the digest.");
+            Assert.AreNotEqual(forward.ContentHash,
+                ContentInternTable.Build(new[] { "sniper", "pistol", "plasmaX" }).ContentHash,
+                "Renaming a definition must move the digest.");
+
+            Assert.AreEqual(0UL, ContentInternTable.Empty.ContentHash,
+                "An empty table is the unconfigured sentinel, never a real digest.");
+
+            ContentInternTable units = ContentInternTable.Build(new[] { "zombie", "skeleton" });
+            ContentInternTable weapons = ContentInternTable.Build(new[] { "pistol" });
+
+            Assert.AreEqual(0UL,
+                ContentInternTable.CombineContentHash(ContentInternTable.Empty, ContentInternTable.Empty),
+                "Both empty is the unconfigured sentinel.");
+            Assert.AreNotEqual(0UL, ContentInternTable.CombineContentHash(units, weapons));
+            Assert.AreEqual(ContentInternTable.CombineContentHash(units, weapons),
+                ContentInternTable.CombineContentHash(units, weapons));
+            Assert.AreNotEqual(ContentInternTable.CombineContentHash(units, weapons),
+                ContentInternTable.CombineContentHash(ContentInternTable.Build(new[] { "zombie" }), weapons),
+                "A unit-table change must move the combined digest.");
+        }
+
+        private static void WriteInt32LittleEndian(byte[] buffer, int offset, int value)
+        {
+            buffer[offset] = (byte)(value & 0xFF);
+            buffer[offset + 1] = (byte)((value >> 8) & 0xFF);
+            buffer[offset + 2] = (byte)((value >> 16) & 0xFF);
+            buffer[offset + 3] = (byte)((value >> 24) & 0xFF);
         }
     }
 }

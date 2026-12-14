@@ -2,6 +2,8 @@ using System.Collections.Generic;
 using FishNet.Connection;
 using FishNet.Managing;
 using FishNet.Transporting;
+using PFE.Core;
+using PFE.Sim.Content;
 using PFE.Sim.Replication;
 using PFE.Sim.State;
 using PFE.Core.Scripting;
@@ -147,6 +149,11 @@ namespace PFE.Net
                 LandStage = landStage,
                 LandVisited = landVisited,
                 LandMbaseVisited = landMbaseVisited,
+                // The digest both peers must agree on before a WeaponKey/DefinitionId ordinal is
+                // trusted. 0 means "content not populated yet" and is treated as unknown, not a
+                // mismatch — see PfeWorldContractRules.Compare.
+                ContentHash = ContentInternTable.CombineContentHash(
+                    ContentInternContext.Units, ContentInternContext.Weapons),
             };
         }
 
@@ -329,6 +336,10 @@ namespace PFE.Net
             if (_verdict == PfeWorldVerdict.WorldMismatch)
             {
                 _session._lastError = "host world mismatch: " + _reason + "; host state not applied";
+            }
+            else if (_verdict == PfeWorldVerdict.ContentMismatch)
+            {
+                _session._lastError = "host content mismatch: " + _reason + "; host state not applied";
             }
         }
 

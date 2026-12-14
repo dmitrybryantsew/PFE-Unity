@@ -2151,10 +2151,11 @@ namespace PFE.Net
                 // costs one frame of visibility, not the geometry itself.
                 if (map == null) return;
 
-                // A proven foreign map is the one case where applying host state is wrong: every
-                // RoomHash addresses a room this client may not have. Every other verdict (no contract
-                // yet, local world still building, campaign diverged) must still apply, or a healthy
-                // session would freeze at startup.
+                // A proven foreign map, and a proven content/mod divergence, are the cases where
+                // applying host state is wrong: every RoomHash addresses a room this client may not
+                // have, and every interned WeaponKey/DefinitionId may name a different definition.
+                // Every other verdict (no contract yet, local world still building, campaign diverged)
+                // must still apply, or a healthy session would freeze at startup.
                 if (!PfeWorldContractRules.CanApplyHostState(World.Verdict))
                 {
                     World.NoteApplySkipped();
