@@ -609,6 +609,38 @@ namespace PFE.Net
                 && tickCount > 0 && tickCount % LocalWorldRetryTicks == 0;
         }
 
+        /// <summary>
+        /// Whether the client should re-capture because its content tables have not finished loading yet.
+        ///
+        /// <para><b>The late-content gap.</b> <see cref="Compare"/> treats a zero digest as "unknown",
+        /// so a host that already knows its <see cref="PfeWorldContract.ContentHash"/> and a client
+        /// that is still loading its tables compare as <see cref="PfeWorldVerdict.Match"/> — correct
+        /// at that instant, but the comparison is never repeated once the client's own digest becomes
+        /// non-zero, so a genuine mod/content divergence would slip past the handshake silently.
+        /// Re-capturing on the same cadence as <see cref="ShouldRetryLocalCapture"/> closes the gap
+        /// the moment the tables finish loading, and stops dead the instant <c>local.ContentHash</c>
+        /// is non-zero (zero steady-state overhead).</para>
+        ///
+        /// <para><b>Never resurrect a terminal verdict.</b> A proven <see cref="PfeWorldVerdict.WorldMismatch"/>
+        /// or <see cref="PfeWorldVerdict.ContentMismatch"/> is final — re-capturing it would only burn
+        /// a capture to re-print the same refusal.</para>
+        /// </summary>
+        public static bool ShouldRetryContentHash(PfeWorldContract host, PfeWorldContract local,
+            PfeWorldVerdict verdict, int tickCount)
+        {
+            if (ShouldRetryLocalCapture(verdict, tickCount)) return true;
+
+            if (verdict == PfeWorldVerdict.WorldMismatch
+                || verdict == PfeWorldVerdict.ContentMismatch) return false;
+
+            // Only a host digest we can actually compare against, and only until the client reads its
+            // own. Once both are non-zero the handshake has resolved content for good.
+            if (host == null || host.ContentHash == 0UL) return false;
+            if (local != null && local.ContentHash != 0UL) return false;
+
+            return tickCount > 0 && tickCount % LocalWorldRetryTicks == 0;
+        }
+
         /// <summary>Host only, and only once its own world exists. A contract with zero rooms would make
         /// every client compare against "no host world" forever.</summary>
         public static bool ShouldPublish(bool isHost, bool alreadyPublished, PfeWorldContract contract)

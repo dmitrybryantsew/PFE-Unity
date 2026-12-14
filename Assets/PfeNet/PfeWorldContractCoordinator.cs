@@ -158,7 +158,16 @@ namespace PFE.Net
         }
 
         /// <summary>Send one contract per newly bound peer, on the reliable channel. The peer is queued
-        /// at join and served on a later tick so a half-built world cannot be published.</summary>
+        /// at join and served on a later tick so a half-built world cannot be published.
+        ///
+        /// <para><b>The host can legitimately publish <c>ContentHash == 0UL</c>.</b> <see cref="Capture"/>
+        /// reads the interned tables lazily, and the host's own content load may not have finished when
+        /// its world is. That is safe, not a startup blocker: <see cref="PfeWorldContractRules.Compare"/>
+        /// treats a zero digest as "unknown" (a match), and
+        /// <see cref="PfeWorldContractRules.ShouldRetryContentHash"/> only re-captures the client while
+        /// the <i>host</i> digest is non-zero, so a zero-host session behaves exactly as it did before
+        /// v5 — it simply cannot prove a content divergence it does not know about.</para>
+        /// </summary>
         internal void PublishPending()
         {
             if (_session._pendingContractPeers.Count == 0) return;

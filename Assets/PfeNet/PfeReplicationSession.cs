@@ -895,10 +895,13 @@ namespace PFE.Net
                 EnsureClient();
             }
 
-            // The contract can arrive before the local world build finishes. Re-capture periodically
-            // while the last comparison said "no local world", so the verdict does not stay stale.
-            if (World.HostContract != null
-                && PfeWorldContractRules.ShouldRetryLocalCapture(World.Verdict, _tickCount))
+            // The contract can arrive before the local world build finishes, and the client's own
+            // content tables can finish loading AFTER a successful comparison. Re-capture while the
+            // last comparison said "no local world", or while the host carries a content digest the
+            // client has not read yet — either way the verdict must not stay stale.
+            if (PfeWorldContractRules.ShouldRetryLocalCapture(World.Verdict, _tickCount)
+                || PfeWorldContractRules.ShouldRetryContentHash(
+                    World.HostContract, World.LocalContract, World.Verdict, _tickCount))
             {
                 RefreshWorldVerdict();
             }

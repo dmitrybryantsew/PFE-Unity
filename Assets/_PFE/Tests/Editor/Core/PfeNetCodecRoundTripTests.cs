@@ -377,6 +377,89 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
+        public void WorldContract_RetriesContentHashUntilLocalTablesLoad()
+        {
+            int cadence = PfeWorldContractRules.LocalWorldRetryTicks;
+
+            PfeWorldContract host = Contract();
+            PfeWorldContract local = Contract();
+            local.ContentHash = 0UL;
+
+            // Positive control: the host already knows its digest, the client does not. The comparison
+            // reads Match (zero is "unknown"), so only this retry can ever learn the truth later.
+            Assert.IsTrue(
+                PfeWorldContractRules.ShouldRetryContentHash(host, local, PfeWorldVerdict.Match, cadence),
+                "A host digest with a still-loading local digest must re-capture on the retry cadence, " +
+                "or a genuine content divergence slips past the handshake silently.");
+
+            // Off-cadence ticks are cheap: no capture, no comparison.
+            Assert.IsFalse(
+                PfeWorldContractRules.ShouldRetryContentHash(host, local, PfeWorldVerdict.Match, cadence + 1),
+                "An off-cadence tick must not re-capture.");
+
+            // Once both digests are non-zero the handshake has resolved content for good.
+            local.ContentHash = host.ContentHash;
+            Assert.IsFalse(
+                PfeWorldContractRules.ShouldRetryContentHash(host, local, PfeWorldVerdict.Match, cadence),
+                "A resolved pair of non-zero digests must not re-capture — that is steady-state cost for nothing.");
+
+            // A host that has not populated its own tables cannot be compared against at all.
+            host.ContentHash = 0UL;
+            local.ContentHash = 0UL;
+            Assert.IsFalse(
+                PfeWorldContractRules.ShouldRetryContentHash(host, local, PfeWorldVerdict.Match, cadence),
+                "A zero host digest is unknown; re-capturing cannot resolve it.");
+
+            // A terminal mismatch is final: re-capturing would only re-print the same refusal.
+            host.ContentHash = Contract().ContentHash;
+            Assert.IsFalse(
+                PfeWorldContractRules.ShouldRetryContentHash(host, local, PfeWorldVerdict.WorldMismatch, cadence),
+                "A proven world mismatch must not be retried.");
+            Assert.IsFalse(
+                PfeWorldContractRules.ShouldRetryContentHash(host, local, PfeWorldVerdict.ContentMismatch, cadence),
+                "A proven content mismatch must not be retried.");
+
+            // The existing "no local world" path is preserved by the new rule too.
+            Assert.IsTrue(
+                PfeWorldContractRules.ShouldRetryContentHash(host, local, PfeWorldVerdict.NoLocalWorld, cadence),
+                "The new rule must subsume the original no-local-world retry.");
+        }
+
+        /// <summary>
+        /// The whole late-content path as one flow: a still-loading client compares as Match (and asks
+        /// to retry), then finishes loading a divergent table and the next comparison blocks host state.
+        /// </summary>
+        [Test]
+        public void WorldContract_LateContentLoadEndsInAContentMismatch()
+        {
+            int cadence = PfeWorldContractRules.LocalWorldRetryTicks;
+
+            PfeWorldContract host = Contract();
+            PfeWorldContract local = Contract();
+            local.ContentHash = 0UL;
+
+            Assert.AreEqual(PfeWorldVerdict.Match,
+                PfeWorldContractRules.Compare(host, local, out _),
+                "A zero local digest is unknown, so the first comparison must not yet fail.");
+            Assert.IsTrue(
+                PfeWorldContractRules.ShouldRetryContentHash(host, local, PfeWorldVerdict.Match, cadence),
+                "The first comparison must ask for a retry so the late load is observed.");
+
+            // The client's tables finish loading — and they name a different content build.
+            local.ContentHash = 0xFFFFFFFFFFFFFFFFUL;
+
+            Assert.AreEqual(PfeWorldVerdict.ContentMismatch,
+                PfeWorldContractRules.Compare(host, local, out string reason),
+                "Once both digests are non-zero, a divergence must fail the handshake.");
+            Assert.That(reason, Does.Contain("content digest"));
+            Assert.IsFalse(PfeWorldContractRules.CanApplyHostState(PfeWorldVerdict.ContentMismatch),
+                "Host snapshots must be blocked once the interned tables are proven to disagree.");
+            Assert.IsFalse(
+                PfeWorldContractRules.ShouldRetryContentHash(host, local, PfeWorldVerdict.ContentMismatch, cadence),
+                "A terminal content mismatch must not be retried.");
+        }
+
+        [Test]
         public void ContentInternTable_ContentHashIsDeterministicAndCombineUsesZeroSentinel()
         {
             ContentInternTable forward = ContentInternTable.Build(new[] { "sniper", "pistol", "plasma" });
