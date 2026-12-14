@@ -124,6 +124,20 @@ namespace PFE.Sim.Replication
         private readonly Dictionary<ulong, uint> _peerByNonce = new Dictionary<ulong, uint>();
         private readonly List<SimTileMutation> _baselineScratch = new List<SimTileMutation>(16);
 
+        // Scratch state for the per-tick / per-ack paths. Each list is owned by one call site so a
+        // nested send (RemovePeer broadcasting PeerLeft while RemoveTimedOutPeers iterates) cannot
+        // clobber the outer iteration's snapshot of the peer set.
+        private readonly List<uint> _tickPeerIds = new List<uint>(16);
+        private readonly List<uint> _removalPeerIds = new List<uint>(16);
+        private readonly List<uint> _broadcastPeerIds = new List<uint>(16);
+        private readonly List<uint> _staleSnapshotScratch = new List<uint>(16);
+        private readonly List<SimTileMutation> _journalScratch = new List<SimTileMutation>(64);
+        private readonly List<SimRoomDelta> _roomFilterScratch = new List<SimRoomDelta>(16);
+        private SimRoomDelta[] _roomFilterScratchArray = Array.Empty<SimRoomDelta>();
+        private SimRoomDelta[] _bandwidthRoomScratch = Array.Empty<SimRoomDelta>();
+        private SimUnitState[][] _bandwidthUnitScratch = Array.Empty<SimUnitState[]>();
+        private readonly List<SimUnitState> _bandwidthKeptScratch = new List<SimUnitState>(64);
+
         private uint _nextPeerId = 1u;
         private long _globalRevision;
         private bool _hasGlobalRevision;
@@ -325,17 +339,18 @@ namespace PFE.Sim.Replication
         {
             if (timeoutTicks <= 0 || _peers.Count == 0) return 0;
 
-            uint[] ids = JoinedPeerIds();
+            CopyJoinedPeerIds(_removalPeerIds);
             int removed = 0;
-            for (int i = 0; i < ids.Length; i++)
+            for (int i = 0; i < _removalPeerIds.Count; i++)
             {
+                uint peerId = _removalPeerIds[i];
                 PeerState peer;
-                if (!_peers.TryGetValue(ids[i], out peer)) continue;
+                if (!_peers.TryGetValue(peerId, out peer)) continue;
                 if (_hostTick - peer.LastHeardTick > timeoutTicks)
                 {
-                    if (RemovePeer(ids[i]))
+                    if (RemovePeer(peerId))
                     {
-                        removedPeers?.Add(ids[i]);
+                        removedPeers?.Add(peerId);
                         removed++;
                     }
                 }
@@ -357,10 +372,10 @@ namespace PFE.Sim.Replication
         {
             if (_peers.Count == 0) return;
             byte[] payload = SimReplicationPayloadSerializer.Serialize(expansion);
-            uint[] ids = JoinedPeerIds();
-            for (int i = 0; i < ids.Length; i++)
+            CopyJoinedPeerIds(_broadcastPeerIds);
+            for (int i = 0; i < _broadcastPeerIds.Count; i++)
             {
-                Send(_peers[ids[i]], SimReplicationMessageKind.LandExpansion, payload);
+                Send(_peers[_broadcastPeerIds[i]], SimReplicationMessageKind.LandExpansion, payload);
             }
         }
 
@@ -369,10 +384,10 @@ namespace PFE.Sim.Replication
         {
             if (_peers.Count == 0) return;
             byte[] payload = SimReplicationPayloadSerializer.Serialize(transition);
-            uint[] ids = JoinedPeerIds();
-            for (int i = 0; i < ids.Length; i++)
+            CopyJoinedPeerIds(_broadcastPeerIds);
+            for (int i = 0; i < _broadcastPeerIds.Count; i++)
             {
-                Send(_peers[ids[i]], SimReplicationMessageKind.LandTransition, payload);
+                Send(_peers[_broadcastPeerIds[i]], SimReplicationMessageKind.LandTransition, payload);
             }
         }
 
@@ -391,10 +406,10 @@ namespace PFE.Sim.Replication
         {
             if (_peers.Count == 0) return;
             byte[] payload = SimReplicationPayloadSerializer.Serialize(presentation);
-            uint[] ids = JoinedPeerIds();
-            for (int i = 0; i < ids.Length; i++)
+            CopyJoinedPeerIds(_broadcastPeerIds);
+            for (int i = 0; i < _broadcastPeerIds.Count; i++)
             {
-                Send(_peers[ids[i]], SimReplicationMessageKind.ScriptPresentation, payload);
+                Send(_peers[_broadcastPeerIds[i]], SimReplicationMessageKind.ScriptPresentation, payload);
             }
         }
 
@@ -406,10 +421,10 @@ namespace PFE.Sim.Replication
                 LeftPeerId = leftPeerId,
                 LeftSlot = leftSlot,
             });
-            uint[] ids = JoinedPeerIds();
-            for (int i = 0; i < ids.Length; i++)
+            CopyJoinedPeerIds(_broadcastPeerIds);
+            for (int i = 0; i < _broadcastPeerIds.Count; i++)
             {
-                Send(_peers[ids[i]], SimReplicationMessageKind.PeerLeft, payload);
+                Send(_peers[_broadcastPeerIds[i]], SimReplicationMessageKind.PeerLeft, payload);
             }
         }
 
@@ -448,10 +463,10 @@ namespace PFE.Sim.Replication
             }
 
             // Deterministic peer order: two hosts with the same inputs must emit identical bytes.
-            uint[] ids = JoinedPeerIds();
-            for (int i = 0; i < ids.Length; i++)
+            CopyJoinedPeerIds(_tickPeerIds);
+            for (int i = 0; i < _tickPeerIds.Count; i++)
             {
-                PeerState peer = _peers[ids[i]];
+                PeerState peer = _peers[_tickPeerIds[i]];
 
                 // A join admitted before the producer had a frame. The accept and the baseline go
                 // out together, on the first tick that has one, so the revision in the accept is the
@@ -700,12 +715,18 @@ namespace PFE.Sim.Replication
 
             // Drop high-water entries at or below the acked snapshot; the dictionary must not grow
             // for the whole session.
-            var stale = new List<uint>();
+            _staleSnapshotScratch.Clear();
             foreach (KeyValuePair<uint, uint> entry in peer.HighWaterBySnapshot)
             {
-                if (!SimStalenessRules.IsNewer(entry.Key, ack.SnapshotSequence)) stale.Add(entry.Key);
+                if (!SimStalenessRules.IsNewer(entry.Key, ack.SnapshotSequence))
+                {
+                    _staleSnapshotScratch.Add(entry.Key);
+                }
             }
-            for (int i = 0; i < stale.Count; i++) peer.HighWaterBySnapshot.Remove(stale[i]);
+            for (int i = 0; i < _staleSnapshotScratch.Count; i++)
+            {
+                peer.HighWaterBySnapshot.Remove(_staleSnapshotScratch[i]);
+            }
 
             AppliedAckCount++;
             TrimGlobalJournal();
@@ -1066,23 +1087,29 @@ namespace PFE.Sim.Replication
 
         private void IngestGlobalEvents(PeerState peer)
         {
-            SimTileMutation[] global = _source.Journal.ToArray();
+            SimTileJournal journal = _source.Journal;
 
-            var fresh = new List<SimTileMutation>(global.Length);
-            for (int i = 0; i < global.Length; i++)
+            // Steady state: the peer has consumed the global high-water mark, so there is nothing to
+            // filter, copy or re-stamp. This is the overwhelmingly common tick and used to allocate a
+            // journal copy, a `fresh` list and a filtered array to discover it had no work to do.
+            if (!SimStalenessRules.IsNewer(journal.LastSequence, peer.LastGlobalSequenceConsumed))
             {
-                if (SimStalenessRules.IsNewer(global[i].EventSequence, peer.LastGlobalSequenceConsumed))
-                {
-                    fresh.Add(global[i]);
-                }
+                return;
             }
 
-            SimTileMutation[] interesting =
-                SimReplicationInterestRules.FilterJournal(fresh.ToArray(), peer.Interest);
-
-            for (int i = 0; i < interesting.Length; i++)
+            journal.CopyJournalTo(_journalScratch);
+            for (int i = 0; i < _journalScratch.Count; i++)
             {
-                SimTileMutation mutation = interesting[i];
+                SimTileMutation mutation = _journalScratch[i];
+                if (!SimStalenessRules.IsNewer(mutation.EventSequence, peer.LastGlobalSequenceConsumed))
+                {
+                    continue;
+                }
+                if (!peer.Interest.Contains(mutation.RoomHash))
+                {
+                    continue;
+                }
+
                 mutation.WorldRevision = peer.WorldRevision;
                 mutation.EventSequence = peer.NextLocalEventSequence;
                 peer.NextLocalEventSequence =
@@ -1090,13 +1117,13 @@ namespace PFE.Sim.Replication
                 peer.View.Add(mutation);
             }
 
-            peer.LastGlobalSequenceConsumed = _source.Journal.LastSequence;
+            peer.LastGlobalSequenceConsumed = journal.LastSequence;
         }
 
         private void SendBaseline(PeerState peer, SimSnapshot source)
         {
             peer.SnapshotSequence = SimSnapshotProjectionRules.NextSnapshotSequence(peer.SnapshotSequence);
-            SimRoomDelta[] rooms = SimReplicationInterestRules.FilterRooms(source.Rooms, peer.Interest);
+            SimRoomDelta[] rooms = FilterRoomsForPeer(peer.Interest, source.Rooms);
             RecordBaselineUnits(peer, rooms);
 
             var baseline = new SimSnapshot
@@ -1108,7 +1135,7 @@ namespace PFE.Sim.Replication
                 BaselineHash = 0UL,
                 AckedCommandTick = peer.LastProcessedCommandTick,
                 Rooms = rooms,
-                TileMutations = peer.View.ToArray(),
+                TileMutations = SnapshotView(peer),
             };
 
             RecordHighWater(peer, baseline.SnapshotSequence);
@@ -1136,7 +1163,7 @@ namespace PFE.Sim.Replication
         private void SendSnapshot(PeerState peer, SimSnapshot source)
         {
             peer.SnapshotSequence = SimSnapshotProjectionRules.NextSnapshotSequence(peer.SnapshotSequence);
-            SimRoomDelta[] rooms = SimReplicationInterestRules.FilterRooms(source.Rooms, peer.Interest);
+            SimRoomDelta[] rooms = FilterRoomsForPeer(peer.Interest, source.Rooms);
             if (_unitHeartbeatInterval > 1)
             {
                 rooms = FilterUnitsForBandwidth(peer, rooms);
@@ -1151,7 +1178,7 @@ namespace PFE.Sim.Replication
                 BaselineHash = 0UL,
                 AckedCommandTick = peer.LastProcessedCommandTick,
                 Rooms = rooms,
-                TileMutations = peer.View.ToArray(),
+                TileMutations = SnapshotView(peer),
             };
 
             RecordHighWater(peer, snapshot.SnapshotSequence);
@@ -1177,12 +1204,50 @@ namespace PFE.Sim.Replication
             }
         }
 
+        private SimRoomDelta[] FilterRoomsForPeer(SimPeerInterest interest, SimRoomDelta[] rooms)
+        {
+            if (interest == null) throw new ArgumentNullException(nameof(interest));
+            if (rooms == null || rooms.Length == 0) return Array.Empty<SimRoomDelta>();
+
+            _roomFilterScratch.Clear();
+            for (int i = 0; i < rooms.Length; i++)
+            {
+                if (interest.Contains(rooms[i].RoomHash)) _roomFilterScratch.Add(rooms[i]);
+            }
+
+            int count = _roomFilterScratch.Count;
+            if (count == 0) return Array.Empty<SimRoomDelta>();
+            if (_roomFilterScratchArray.Length != count)
+            {
+                _roomFilterScratchArray = new SimRoomDelta[count];
+            }
+            for (int i = 0; i < count; i++)
+            {
+                _roomFilterScratchArray[i] = _roomFilterScratch[i];
+            }
+            return _roomFilterScratchArray;
+        }
+
+        private static SimTileMutation[] SnapshotView(PeerState peer)
+        {
+            return peer.View.Count == 0 ? Array.Empty<SimTileMutation>() : peer.View.ToArray();
+        }
+
         private SimRoomDelta[] FilterUnitsForBandwidth(PeerState peer, SimRoomDelta[] rooms)
         {
             if (rooms == null || rooms.Length == 0) return rooms;
 
             uint interval = (uint)_unitHeartbeatInterval;
-            var filteredRooms = new SimRoomDelta[rooms.Length];
+            if (_bandwidthRoomScratch.Length != rooms.Length)
+            {
+                _bandwidthRoomScratch = new SimRoomDelta[rooms.Length];
+            }
+            if (_bandwidthUnitScratch.Length < rooms.Length)
+            {
+                var grown = new SimUnitState[rooms.Length][];
+                Array.Copy(_bandwidthUnitScratch, grown, _bandwidthUnitScratch.Length);
+                _bandwidthUnitScratch = grown;
+            }
 
             for (int r = 0; r < rooms.Length; r++)
             {
@@ -1198,11 +1263,12 @@ namespace PFE.Sim.Replication
                 SimUnitState[] units = room.Units;
                 if (units == null || units.Length == 0)
                 {
-                    filteredRooms[r] = room;
+                    _bandwidthRoomScratch[r] = room;
                     continue;
                 }
 
-                List<SimUnitState> kept = null;
+                _bandwidthKeptScratch.Clear();
+                bool filtered = false;
                 for (int u = 0; u < units.Length; u++)
                 {
                     SimUnitState unit = units[u];
@@ -1222,23 +1288,37 @@ namespace PFE.Sim.Replication
                     if (include)
                     {
                         if (unit.EntityHash != 0UL) peer.LastSentUnits[unit.EntityHash] = unit;
-                        if (kept != null) kept.Add(unit);
+                        _bandwidthKeptScratch.Add(unit);
                     }
-                    else if (kept == null)
+                    else
                     {
-                        kept = new List<SimUnitState>(units.Length - 1);
-                        for (int j = 0; j < u; j++) kept.Add(units[j]);
+                        filtered = true;
                     }
                 }
 
-                if (kept != null)
+                if (filtered)
                 {
-                    room.Units = kept.ToArray();
+                    int count = _bandwidthKeptScratch.Count;
+                    if (count == 0)
+                    {
+                        room.Units = Array.Empty<SimUnitState>();
+                    }
+                    else
+                    {
+                        SimUnitState[] target = _bandwidthUnitScratch[r];
+                        if (target == null || target.Length != count)
+                        {
+                            target = new SimUnitState[count];
+                            _bandwidthUnitScratch[r] = target;
+                        }
+                        for (int i = 0; i < count; i++) target[i] = _bandwidthKeptScratch[i];
+                        room.Units = target;
+                    }
                 }
-                filteredRooms[r] = room;
+                _bandwidthRoomScratch[r] = room;
             }
 
-            return filteredRooms;
+            return _bandwidthRoomScratch;
         }
 
         private void RecordHighWater(PeerState peer, uint snapshotSequence)

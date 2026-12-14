@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using NUnit.Framework;
+using PFE.Core.Input;
 using PFE.Sim.Replication;
 using PFE.Sim.State;
 
@@ -410,5 +411,168 @@ namespace PFE.Tests.EditMode.Core
                 $"[NETPERF]   GC: {gcDeltaBytes / (double)(measured):F0} bytes/iter delta, " +
                 $"gen0 collections {gc0Collections} over {measured} iters");
         }
+
+        /// <summary>
+        /// Allocation regression guard for the steady-state pure-C# replication loop.
+        ///
+        /// <para><b>What it measures.</b> Per iteration: one <see cref="SimReplicationHost.Tick"/> for
+        /// every joined peer, one <see cref="SimReplicationHost.Receive"/> per peer for its
+        /// <c>SnapshotAck</c>, and one <see cref="SimReplicationClient.SendCommands"/> per peer. Those
+        /// are the three per-tick hot paths where a fresh array or list used to be built on every
+        /// call. <c>GC.GetAllocatedBytesForCurrentThread</c> counts managed allocation volume, not the
+        /// live heap, so the number is the garbage the loop actually produces.</para>
+        ///
+        /// <para><b>Why the acks are pre-serialized.</b> The ack payload is a fixed 16-byte record;
+        /// the harness writes the new <c>SnapshotSequence</c> into the same buffer so the measurement
+        /// names <see cref="SimReplicationHost.Receive"/>'s allocation, not the test's. Snapshots are
+        /// dropped rather than applied: the client's deserialize builds a fresh world by design, and
+        /// including it would bury the host-side signal. The snapshot payload itself is still
+        /// serialized inside <c>Tick</c> — that byte[] is the envelope contract and is expected.</para>
+        ///
+        /// <para><b>Why a bound and not a byte-for-byte pin.</b> Determinism guarantees identical wire
+        /// bytes, not identical runtime allocation accounting across CLR versions. The bound is chosen
+        /// well below the pre-reuse baseline and leaves room for a runtime's own small variances while
+        /// still failing if a scratch buffer regresses to a per-tick allocation.</para>
+        /// </summary>
+        [Test]
+        [Category("Performance")]
+        public void SteadyState_ManagedAllocationsStayBounded()
+        {
+            const int rooms = 3;
+            const int unitsPerRoom = 30;
+            const int projectiles = 8;
+            const int dropped = 12;
+            const int peers = 4;
+            const int windowSize = 16;
+            const int warmup = 30;
+            const int measured = 200;
+
+            var roomDeltas = new SimRoomDelta[rooms];
+            for (int i = 0; i < rooms; i++)
+            {
+                roomDeltas[i] = Room(i, unitsPerRoom, projectiles, dropped);
+            }
+
+            var bench = new Bench(Source(roomDeltas), peers);
+            bench.PumpUntilQuiet();
+
+            // Observe one tick to learn each peer's next snapshot sequence; this also primes the
+            // high-water table the acks are matched against. Outside the measured window.
+            bench.Host.Tick();
+            var nextSnapshotSequence = new uint[peers];
+            for (int i = 0; i < bench.ToClient.Count; i++)
+            {
+                SimReplicationEnvelope envelope = bench.ToClient[i];
+                if (envelope.Kind != SimReplicationMessageKind.Snapshot) continue;
+                SimSnapshot snapshot = SimSnapshotSerializer.Deserialize(envelope.Payload);
+                nextSnapshotSequence[(int)envelope.PeerId - 1] = snapshot.SnapshotSequence + 1u;
+            }
+            bench.ToClient.Clear();
+
+            // One serialized ack template per peer. The measured loop only rewrites the trailing
+            // SnapshotSequence field, so the harness itself adds no allocation to the ack path.
+            var ackPayloads = new byte[peers][];
+            for (int p = 0; p < peers; p++)
+            {
+                ackPayloads[p] = SimReplicationPayloadSerializer.Serialize(new SimSnapshotAck
+                {
+                    WorldRevision = bench.Host.PeerWorldRevision((uint)(p + 1)),
+                    LastEventSequence = 0u,
+                    SnapshotSequence = 0u,
+                });
+            }
+
+            // A full redundant window per client, exactly what the 30 Hz caller publishes.
+            var commandBuffers = new PlayerCommandBuffer[peers];
+            for (int p = 0; p < peers; p++)
+            {
+                var buffer = new PlayerCommandBuffer(windowSize);
+                for (int k = 0; k < windowSize; k++)
+                {
+                    buffer.Enqueue(new PlayerCommand
+                    {
+                        TickIndex = k,
+                        SlotIndex = (byte)(p + 1),
+                        Sequence = (uint)(k + 1),
+                    });
+                }
+                commandBuffers[p] = buffer;
+            }
+
+            long tickBytes = 0;
+            long ackBytes = 0;
+            long commandBytes = 0;
+            uint ackEnvelopeSequence = 1000u;
+
+            for (int iter = 0; iter < warmup + measured; iter++)
+            {
+                bool count = iter >= warmup;
+
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                bench.Host.Tick();
+                // Snapshots leave on the wire; the wide world-building deserialize is not host cost.
+                bench.ToClient.Clear();
+                long afterTick = GC.GetAllocatedBytesForCurrentThread();
+
+                for (int p = 0; p < peers; p++)
+                {
+                    uint sequence = nextSnapshotSequence[p];
+                    nextSnapshotSequence[p] = unchecked(sequence + 1u);
+
+                    byte[] payload = ackPayloads[p];
+                    payload[12] = (byte)sequence;
+                    payload[13] = (byte)(sequence >> 8);
+                    payload[14] = (byte)(sequence >> 16);
+                    payload[15] = (byte)(sequence >> 24);
+
+                    bench.Host.Receive(new SimReplicationEnvelope
+                    {
+                        ProtocolVersion = SimReplicationProtocolRules.CurrentProtocolVersion,
+                        SessionId = SessionId,
+                        PeerId = (uint)(p + 1),
+                        Kind = SimReplicationMessageKind.SnapshotAck,
+                        Sequence = ackEnvelopeSequence++,
+                        Payload = payload,
+                    });
+                }
+                bench.ToHost.Clear();
+                long afterAck = GC.GetAllocatedBytesForCurrentThread();
+
+                for (int p = 0; p < peers; p++)
+                {
+                    bench.Clients[p].SendCommands(commandBuffers[p], windowSize);
+                }
+                bench.ToHost.Clear();
+                long afterCommand = GC.GetAllocatedBytesForCurrentThread();
+
+                if (count)
+                {
+                    tickBytes += afterTick - before;
+                    ackBytes += afterAck - afterTick;
+                    commandBytes += afterCommand - afterAck;
+                }
+            }
+
+            long perIteration = (tickBytes + ackBytes + commandBytes) / measured;
+            UnityEngine.Debug.Log(
+                $"[GCPERF] steady-state allocations: total {perIteration} B/iter " +
+                $"(tick {tickBytes / measured} B, ack {ackBytes / measured} B, " +
+                $"send-commands {commandBytes / measured} B) over {measured} iters, {peers} peers, " +
+                $"{rooms} rooms x {unitsPerRoom} units");
+
+            Assert.That(perIteration, Is.LessThan(SteadyStateAllocationBudgetBytes),
+                $"The steady-state replication loop allocated {perIteration} B/iter, above the " +
+                $"{SteadyStateAllocationBudgetBytes} B budget. A scratch buffer on Tick, HandleAck or " +
+                "SendCommands has regressed to a per-call allocation.");
+        }
+
+        /// <summary>
+        /// The measured ceiling for <see cref="SteadyState_ManagedAllocationsStayBounded"/>. The
+        /// pre-reuse loop measured 81,448 B/iter (the 66 KB of serialized snapshot payloads is the
+        /// envelope contract); scratch reuse brings steady state to ~72.6 KB/iter. This bound sits
+        /// below the old baseline with room for runtime variance, so regressing any scratch buffer
+        /// back to a per-call allocation fails by name at the perf seam.
+        /// </summary>
+        private const long SteadyStateAllocationBudgetBytes = 75_000L;
     }
 }
