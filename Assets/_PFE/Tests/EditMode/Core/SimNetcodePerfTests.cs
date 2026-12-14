@@ -194,14 +194,16 @@ namespace PFE.Tests.EditMode.Core
             public readonly SimReplicationHost Host;
             public readonly List<SimReplicationClient> Clients = new List<SimReplicationClient>();
 
-            public Bench(SimSnapshot snapshot, int peers)
+            public Bench(SimSnapshot snapshot, int peers, Func<int, SimPeerInterest> interestForPeer = null)
             {
                 Source.Snapshot = snapshot;
                 Host = new SimReplicationHost(SessionId, Source, ToClient, ChunkSize);
                 for (ulong nonce = 1; nonce <= (ulong)peers; nonce++)
                 {
                     var client = new SimReplicationClient(nonce, ToHost);
-                    client.Join(InterestAll(snapshot.Rooms.Length));
+                    client.Join(interestForPeer != null
+                        ? interestForPeer((int)nonce - 1)
+                        : InterestAll(snapshot.Rooms.Length));
                     Clients.Add(client);
                 }
             }
@@ -565,6 +567,81 @@ namespace PFE.Tests.EditMode.Core
                 $"{SteadyStateAllocationBudgetBytes} B budget. A scratch buffer on Tick, HandleAck or " +
                 "SendCommands has regressed to a per-call allocation.");
         }
+
+        /// <summary>
+        /// Heterogeneous-AOI allocation guard. Two peers with <b>different</b> room counts in their
+        /// interest (peer 1: 1 room x 30 units, peer 2: 3 rooms x 90 units) both run on the same
+        /// 30-unit-per-room projection. When the room/unit filter scratch lived on the host, the two
+        /// peers reallocated the shared arrays against each other on every tick — the arrays were
+        /// sized for whichever peer ran last, so the next peer always saw a length mismatch and
+        /// allocated again. Moving the sized scratch onto <see cref="SimReplicationHost.PeerState"/>
+        /// makes each peer stabilize at its own AOI shape, so the only per-tick allocation left is the
+        /// serialized snapshot payload (the envelope contract) plus bookkeeping.
+        ///
+        /// <para><b>What is measured.</b> Only <c>Tick</c> allocation: snapshots are dropped rather than
+        /// applied, because the client's world-building deserialize is not host cost and would bury
+        /// the scratch signal. The peers are pumped through the handshake first so their baselines are
+        /// already delivered outside the measured window.</para>
+        /// </summary>
+        [Test]
+        [Category("Performance")]
+        public void SteadyState_HeterogeneousPeersDoNotThrashScratch()
+        {
+            const int rooms = 3;
+            const int unitsPerRoom = 30;
+            const int projectiles = 8;
+            const int dropped = 12;
+            const int peers = 2;
+            const int warmup = 30;
+            const int measured = 200;
+
+            var roomDeltas = new SimRoomDelta[rooms];
+            for (int i = 0; i < rooms; i++)
+            {
+                roomDeltas[i] = Room(i, unitsPerRoom, projectiles, dropped);
+            }
+
+            // Peer 0 sees one room, peer 1 sees all three — the heterogeneous shape that used to
+            // thrash the host-level scratch arrays back and forth every tick.
+            var bench = new Bench(Source(roomDeltas), peers,
+                peerIndex => InterestAll(peerIndex == 0 ? 1 : rooms));
+            bench.Host.UnitHeartbeatInterval = 6;
+            bench.PumpUntilQuiet();
+
+            long tickBytes = 0;
+            for (int iter = 0; iter < warmup + measured; iter++)
+            {
+                bool count = iter >= warmup;
+
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                bench.Host.Tick();
+                bench.ToClient.Clear();
+                long afterTick = GC.GetAllocatedBytesForCurrentThread();
+
+                if (count) tickBytes += afterTick - before;
+            }
+
+            long perIteration = tickBytes / measured;
+            UnityEngine.Debug.Log(
+                $"[GCPERF] heterogeneous AOI allocations: tick {perIteration} B/iter over " +
+                $"{measured} iters, {peers} peers (1 room vs {rooms} rooms), " +
+                $"{unitsPerRoom} units/room, heartbeat {bench.Host.UnitHeartbeatInterval}");
+
+            Assert.That(perIteration, Is.LessThan(HeterogeneousAllocationBudgetBytes),
+                $"The heterogeneous-AOI tick allocated {perIteration} B/iter, above the " +
+                $"{HeterogeneousAllocationBudgetBytes} B budget. The room/unit filter scratch has " +
+                "regressed to a per-call allocation that thrashes across peers with different AOI.");
+        }
+
+        /// <summary>
+        /// The measured ceiling for <see cref="SteadyState_HeterogeneousPeersDoNotThrashScratch"/>.
+        /// With the shared host scratch the 1-room/3-room pair reallocated the room arrays against
+        /// each other every tick and measured <b>14,552 B/iter</b>; per-peer scratch stabilizes each
+        /// peer's shape and measures <b>13,880 B/iter</b> (deterministic on this runtime). The bound
+        /// sits below the pre-change baseline but above the per-peer steady state, so a regression
+        /// that shares or reallocates the scratch across peers fails by name at the perf seam.
+        /// </summary>
+        private const long HeterogeneousAllocationBudgetBytes = 14_200L;
 
         /// <summary>
         /// The measured ceiling for <see cref="SteadyState_ManagedAllocationsStayBounded"/>. The

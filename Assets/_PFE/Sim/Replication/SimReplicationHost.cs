@@ -109,6 +109,31 @@ namespace PFE.Sim.Replication
 
             /// <summary>Last sent unit state per entity hash for WAN delta/heartbeat culling.</summary>
             public readonly Dictionary<ulong, SimUnitState> LastSentUnits = new Dictionary<ulong, SimUnitState>(32);
+
+            // ── Per-peer sized scratch ─────────────────────────────────────────────────────────
+            // These arrays are sized to THIS peer's AOI shape and reused across ticks. They used to
+            // live on the host, where two peers with different room counts (or different filtered
+            // unit counts per room) reallocated the shared arrays against each other on every tick.
+            // Keeping them per peer lets each stabilize at its own shape with zero cross-peer
+            // thrashing. The unsized List<T> scratch stays on the host: it is cleared and consumed
+            // synchronously within one peer's send and never observed by another.
+
+            /// <summary>Filtered rooms for this peer's interest, reused tick to tick.</summary>
+            public SimRoomDelta[] RoomFilterScratchArray = Array.Empty<SimRoomDelta>();
+
+            /// <summary>Bandwidth-filtered room set for this peer, reused tick to tick.</summary>
+            public SimRoomDelta[] BandwidthRoomScratch = Array.Empty<SimRoomDelta>();
+
+            /// <summary>Per-room kept-unit arrays for bandwidth filtering, indexed by room slot.</summary>
+            public SimUnitState[][] BandwidthUnitScratch = Array.Empty<SimUnitState[]>();
+
+            /// <summary>
+            /// Snapshot copy of <see cref="View"/>. <see cref="SimSnapshot"/> is serialized
+            /// synchronously inside <c>SendSnapshot</c>/<c>SendBaseline</c> and never retained
+            /// afterwards (only the serialized <c>byte[]</c> crosses the wire), so the snapshot can
+            /// alias this array instead of allocating a fresh <c>ToArray()</c> every send.
+            /// </summary>
+            public SimTileMutation[] ViewScratch = Array.Empty<SimTileMutation>();
         }
 
         private readonly ulong _sessionId;
@@ -133,9 +158,6 @@ namespace PFE.Sim.Replication
         private readonly List<uint> _staleSnapshotScratch = new List<uint>(16);
         private readonly List<SimTileMutation> _journalScratch = new List<SimTileMutation>(64);
         private readonly List<SimRoomDelta> _roomFilterScratch = new List<SimRoomDelta>(16);
-        private SimRoomDelta[] _roomFilterScratchArray = Array.Empty<SimRoomDelta>();
-        private SimRoomDelta[] _bandwidthRoomScratch = Array.Empty<SimRoomDelta>();
-        private SimUnitState[][] _bandwidthUnitScratch = Array.Empty<SimUnitState[]>();
         private readonly List<SimUnitState> _bandwidthKeptScratch = new List<SimUnitState>(64);
 
         private uint _nextPeerId = 1u;
@@ -1061,6 +1083,14 @@ namespace PFE.Sim.Replication
             peer.View.Clear();
             peer.HighWaterBySnapshot.Clear();
             peer.LastSentUnits.Clear();
+
+            // Drop the sized scratch references at a lifetime boundary so arrays that alias a previous
+            // AOI shape (and the SimRoomDelta unit arrays they hold) are not retained across a world
+            // change or an interest gain. The baseline that follows re-sizes them to the new shape.
+            peer.RoomFilterScratchArray = Array.Empty<SimRoomDelta>();
+            peer.BandwidthRoomScratch = Array.Empty<SimRoomDelta>();
+            peer.BandwidthUnitScratch = Array.Empty<SimUnitState[]>();
+            peer.ViewScratch = Array.Empty<SimTileMutation>();
             peer.NextLocalEventSequence = SimSnapshotReceiver.FirstReliableEventSequence;
             peer.LastAckedLocalSequence = 0u;
             peer.NeedsBaseline = false;
@@ -1123,7 +1153,7 @@ namespace PFE.Sim.Replication
         private void SendBaseline(PeerState peer, SimSnapshot source)
         {
             peer.SnapshotSequence = SimSnapshotProjectionRules.NextSnapshotSequence(peer.SnapshotSequence);
-            SimRoomDelta[] rooms = FilterRoomsForPeer(peer.Interest, source.Rooms);
+            SimRoomDelta[] rooms = FilterRoomsForPeer(peer, source.Rooms);
             RecordBaselineUnits(peer, rooms);
 
             var baseline = new SimSnapshot
@@ -1163,7 +1193,7 @@ namespace PFE.Sim.Replication
         private void SendSnapshot(PeerState peer, SimSnapshot source)
         {
             peer.SnapshotSequence = SimSnapshotProjectionRules.NextSnapshotSequence(peer.SnapshotSequence);
-            SimRoomDelta[] rooms = FilterRoomsForPeer(peer.Interest, source.Rooms);
+            SimRoomDelta[] rooms = FilterRoomsForPeer(peer, source.Rooms);
             if (_unitHeartbeatInterval > 1)
             {
                 rooms = FilterUnitsForBandwidth(peer, rooms);
@@ -1204,8 +1234,9 @@ namespace PFE.Sim.Replication
             }
         }
 
-        private SimRoomDelta[] FilterRoomsForPeer(SimPeerInterest interest, SimRoomDelta[] rooms)
+        private SimRoomDelta[] FilterRoomsForPeer(PeerState peer, SimRoomDelta[] rooms)
         {
+            SimPeerInterest interest = peer.Interest;
             if (interest == null) throw new ArgumentNullException(nameof(interest));
             if (rooms == null || rooms.Length == 0) return Array.Empty<SimRoomDelta>();
 
@@ -1217,20 +1248,41 @@ namespace PFE.Sim.Replication
 
             int count = _roomFilterScratch.Count;
             if (count == 0) return Array.Empty<SimRoomDelta>();
-            if (_roomFilterScratchArray.Length != count)
+
+            // Sized to this peer's AOI room count and reused across ticks. A second peer with a
+            // different room count never touches this array, so there is no cross-peer resize churn.
+            SimRoomDelta[] filtered = peer.RoomFilterScratchArray;
+            if (filtered.Length != count)
             {
-                _roomFilterScratchArray = new SimRoomDelta[count];
+                filtered = new SimRoomDelta[count];
+                peer.RoomFilterScratchArray = filtered;
             }
             for (int i = 0; i < count; i++)
             {
-                _roomFilterScratchArray[i] = _roomFilterScratch[i];
+                filtered[i] = _roomFilterScratch[i];
             }
-            return _roomFilterScratchArray;
+            return filtered;
         }
 
         private static SimTileMutation[] SnapshotView(PeerState peer)
         {
-            return peer.View.Count == 0 ? Array.Empty<SimTileMutation>() : peer.View.ToArray();
+            int count = peer.View.Count;
+            if (count == 0) return Array.Empty<SimTileMutation>();
+
+            // The snapshot is serialized synchronously and never retained, so the view copy may alias
+            // this per-peer scratch. Reusing it turns the repeated unacked-tile send from a fresh
+            // ToArray() every snapshot into a stable array copy.
+            SimTileMutation[] scratch = peer.ViewScratch;
+            if (scratch.Length != count)
+            {
+                scratch = new SimTileMutation[count];
+                peer.ViewScratch = scratch;
+            }
+            for (int i = 0; i < count; i++)
+            {
+                scratch[i] = peer.View[i];
+            }
+            return scratch;
         }
 
         private SimRoomDelta[] FilterUnitsForBandwidth(PeerState peer, SimRoomDelta[] rooms)
@@ -1238,15 +1290,15 @@ namespace PFE.Sim.Replication
             if (rooms == null || rooms.Length == 0) return rooms;
 
             uint interval = (uint)_unitHeartbeatInterval;
-            if (_bandwidthRoomScratch.Length != rooms.Length)
+            if (peer.BandwidthRoomScratch.Length != rooms.Length)
             {
-                _bandwidthRoomScratch = new SimRoomDelta[rooms.Length];
+                peer.BandwidthRoomScratch = new SimRoomDelta[rooms.Length];
             }
-            if (_bandwidthUnitScratch.Length < rooms.Length)
+            if (peer.BandwidthUnitScratch.Length < rooms.Length)
             {
                 var grown = new SimUnitState[rooms.Length][];
-                Array.Copy(_bandwidthUnitScratch, grown, _bandwidthUnitScratch.Length);
-                _bandwidthUnitScratch = grown;
+                Array.Copy(peer.BandwidthUnitScratch, grown, peer.BandwidthUnitScratch.Length);
+                peer.BandwidthUnitScratch = grown;
             }
 
             for (int r = 0; r < rooms.Length; r++)
@@ -1263,7 +1315,7 @@ namespace PFE.Sim.Replication
                 SimUnitState[] units = room.Units;
                 if (units == null || units.Length == 0)
                 {
-                    _bandwidthRoomScratch[r] = room;
+                    peer.BandwidthRoomScratch[r] = room;
                     continue;
                 }
 
@@ -1305,20 +1357,20 @@ namespace PFE.Sim.Replication
                     }
                     else
                     {
-                        SimUnitState[] target = _bandwidthUnitScratch[r];
+                        SimUnitState[] target = peer.BandwidthUnitScratch[r];
                         if (target == null || target.Length != count)
                         {
                             target = new SimUnitState[count];
-                            _bandwidthUnitScratch[r] = target;
+                            peer.BandwidthUnitScratch[r] = target;
                         }
                         for (int i = 0; i < count; i++) target[i] = _bandwidthKeptScratch[i];
                         room.Units = target;
                     }
                 }
-                _bandwidthRoomScratch[r] = room;
+                peer.BandwidthRoomScratch[r] = room;
             }
 
-            return _bandwidthRoomScratch;
+            return peer.BandwidthRoomScratch;
         }
 
         private void RecordHighWater(PeerState peer, uint snapshotSequence)
