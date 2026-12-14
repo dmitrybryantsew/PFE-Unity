@@ -197,7 +197,7 @@ namespace PFE.Core.Scripting
                               "  editor          - Open LittlePip Character/Loadout Editor (F2)\n" +
                               "  heal <n>        - Heal the player by n\n" +
                               "  damage <n>      - Damage the player by n\n" +
-                              "  god             - Set the player's HP to max\n" +
+                              "  god [on|off]    - Toggle full invulnerability (no damage, no death, no radiation)\n" +
                               "  kill            - Kill the player\n" +
                               "  killall         - Kill every non-player unit in the scene\n" +
                               "  weapon <id>     - Equip a weapon by content id (e.g. weapon 10mm)\n" +
@@ -206,6 +206,7 @@ namespace PFE.Core.Scripting
                               "  tp <x> <y>      - Teleport to a world position\n" +
                               "  room <x> <y>    - Teleport to the room at a land coordinate\n" +
                               "  status          - Report position, health and equipped weapon\n" +
+                              "  alicorn         - Toggle the Alicorn Armor (the endgame World.w.alicorn flag)\n" +
                               "  -- simulation --\n" +
                               "  tick <n>        - Set the sim tick rate (30/60/90/120)\n" +
                               "  dif [n]         - Read, or set, the run difficulty setting (0-4)\n" +
@@ -457,9 +458,36 @@ namespace PFE.Core.Scripting
                     result = _playerCommands.Damage(dmg);
                     return true;
 
+                // `god` is a full-invulnerability toggle, not the old heal: `PlayerController`'s
+                // `IsCheatInvulnerable` refuses every damage/death entry point, stops enemy targeting,
+                // skips knockback and closes the radiation block. Bare `god` toggles, like `fog`; an
+                // explicit on/off is accepted so a script or a player can set rather than flip it.
                 case "god":
+                case "invuln":
+                case "invulnerable":
                     if (_playerCommands == null) return false;
-                    result = _playerCommands.SetHealth(float.MaxValue);
+                    if (parts.Length > 1)
+                    {
+                        switch (parts[1].ToLowerInvariant())
+                        {
+                            case "on":
+                            case "1":
+                            case "true":
+                            case "enable":
+                                result = _playerCommands.God(true);
+                                return true;
+                            case "off":
+                            case "0":
+                            case "false":
+                            case "disable":
+                                result = _playerCommands.God(false);
+                                return true;
+                            default:
+                                result = "Usage: god [on|off]   (bare 'god' toggles)";
+                                return true;
+                        }
+                    }
+                    result = _playerCommands.God();
                     return true;
 
                 case "kill":
@@ -525,6 +553,16 @@ namespace PFE.Core.Scripting
                 case "pos":
                     if (_playerCommands == null) return false;
                     result = _playerCommands.Status();
+                    return true;
+
+                // AS3 `alicorn` (Consol.as:516-526) — a bare toggle of World.w.alicorn, the endgame
+                // armour. Kept as a toggle rather than a set, because the oracle's is one and because
+                // the only interesting question is "what changes when it flips". Deliberately NOT an
+                // alias of `inv armor ali`: that equips the paper-doll sprite set, this turns on the
+                // armour itself (five built-in weapons, the alicorn effect row, flight, no pet).
+                case "alicorn":
+                    if (_playerCommands == null) return false;
+                    result = _playerCommands.Alicorn();
                     return true;
 
                 case "save":

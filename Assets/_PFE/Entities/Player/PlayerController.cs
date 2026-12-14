@@ -1762,12 +1762,11 @@ namespace PFE.Entities.Player
         /// </remarks>
         bool IDamageContextSink.OnDamageContext(in DamageContext context)
         {
-            // The Debt pays differently for a boss than for a mob (see CoopDeathRules.DebtCredit), and
-            // the landed-damage path has no attacker on it — this pre-hit inspection is the only place
-            // the source is still known. One-shot: the damage call that follows consumes it.
-            _lastHitFromBoss = IsBossAttacker(context.OwnerId);
-
-            if (PsyEffectRules.IsPsyHit(context.DopEffect))
+            // AS3 `UnitPlayer.damage():3253-3268` runs the psy roll at the top of the override, before
+            // `super.damage()` — whose first statement (`Unit.as:3519`) is `if(this.invulner) return 0;`.
+            // So the scripted invulnerability (cutscene control lock) keeps the psy effect and then
+            // refuses the hit; the cheat refuses the whole hit, psy included ("full invulnerability").
+            if (!_cheatInvulnerable && PsyEffectRules.IsPsyHit(context.DopEffect))
             {
                 // The draw is passed, not pre-computed: AS3's second `isrnd()` is conditional, and
                 // drawing both up front would shift the RNG stream for every later hit in the tick.
@@ -1775,7 +1774,31 @@ namespace PFE.Entities.Player
                 _unitStats?.Effects?.AddEffect(effectId, 0f);
             }
 
+            // Refusing here is what makes the hit do nothing at all: DamageSystem returns
+            // `DamageVerdict.Refused` before armour wear, crit, on-hit status effects, blood, the
+            // floating number and knockback. The round still stops, which is AS3's `return 0`.
+            if (IsInvulnerable) return true;
+
+            // The Debt pays differently for a boss than for a mob (see CoopDeathRules.DebtCredit), and
+            // the landed-damage path has no attacker on it — this pre-hit inspection is the only place
+            // the source is still known. One-shot: the damage call that follows consumes it.
+            _lastHitFromBoss = IsBossAttacker(context.OwnerId);
+
             return false;
+        }
+
+        /// <summary>
+        /// The player's half of the effect-payload entry point — AS3 <c>owner.damage(val, type, null,
+        /// true)</c>, which the base <see cref="UnitController.ReportEffectDamage"/> routes through
+        /// <c>DamageSystem</c>. The early return covers the unarmoured fallback (no <c>DamageSystem</c>
+        /// in the scene), which would otherwise write <c>UnitStats.Damage</c> straight past every gate
+        /// above. Radiation elemental ticks, drowning and the bleed/poison/burn effect ticks all arrive
+        /// here.
+        /// </summary>
+        protected override void ReportEffectDamage(float damage, PFE.Data.Definitions.DamageType type)
+        {
+            if (IsInvulnerable) return;
+            base.ReportEffectDamage(damage, type);
         }
 
         /// <summary>
@@ -2183,6 +2206,10 @@ namespace PFE.Entities.Player
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
 
+            // AS3 `Unit.damage():3519-3522` — `if(this.invulner) return 0;` is the first statement of
+            // the base body. Nothing is subtracted, no organ is touched and the Debt is not credited.
+            if (IsInvulnerable) return;
+
             // While downed the body is untouchable: the bleedout is the timer that decides this death,
             // and a hit that killed a downed player outright would make the ten seconds decorative.
             // The Debt still pays for the hit — standing in fire is supposed to be how it clears.
@@ -2199,7 +2226,8 @@ namespace PFE.Entities.Player
             CreditDebt(damage, _lastHitFromBoss);
             _lastHitFromBoss = false;
 
-            if (_characterStats != null)
+            if (_characterStats != null &&
+                PFE.Sim.RPG.AlicornArmorRules.OrganDamageApplies(_isAlicornForm))
             {
                 _characterStats.ApplyOrganDamage(damage);
             }
@@ -2214,6 +2242,9 @@ namespace PFE.Entities.Player
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
 
+            // AS3 `Unit.damage():3519-3522`: an invulnerable target takes nothing and breaks nothing.
+            if (IsInvulnerable) return false;
+
             if (_coopPhase == CoopDownedPhase.Downed)
             {
                 CreditDebt(outcome.HpDamage, _lastHitFromBoss);
@@ -2226,9 +2257,14 @@ namespace PFE.Entities.Player
             CreditDebt(outcome.HpDamage, _lastHitFromBoss);
             _lastHitFromBoss = false;
 
-            if (_characterStats != null && outcome.HpDamage > 0f)
+            // UnitPlayer.as:3337-3341 — while the armour is worn the organ and blood pools take no
+            // damage at all; the only death left is the health bar reaching zero. Without this gate
+            // an organ (sized from inMaxHP, not the armour's x5 maxhp) reaches zero and Pers.die()
+            // ends the run with the main bar still well above zero.
+            if (_characterStats != null && outcome.HpDamage > 0f &&
+                PFE.Sim.RPG.AlicornArmorRules.OrganDamageApplies(_isAlicornForm))
             {
-                _characterStats.ApplyOrganDamage(outcome.HpDamage);
+                _characterStats.ApplyOrganDamage(outcome.HpDamage, (int)outcome.DamageType);
             }
 
             TryBarkPlayerDamaged(outcome.HpDamage);
@@ -2371,6 +2407,64 @@ namespace PFE.Entities.Player
             HostWriteGuard.Check(SimAuthority.Authoritative);
             _isAlicornForm = active;
         }
+
+        // ── Dev cheat: full invulnerability ──────────────────────────────────────
+
+        /// <summary>
+        /// The dev-console <c>god</c> / F2-cheats "Full Invulnerability" toggle.
+        ///
+        /// <para><b>Why a dedicated bit rather than AS3's <c>World.w.godMode</c>.</b> The oracle's
+        /// <c>godMode</c> only restores HP after a hit, skips armour wear and organ damage, and refuses
+        /// <c>die()</c> — the player is still targeted, knocked back, disoriented and radiated. This
+        /// cheat is the port's "full" form: it folds into <see cref="IsInvulnerable"/> (so the AI stops
+        /// selecting the player, knockback is skipped and the radiation ticker's <c>invulnerable</c>
+        /// arm closes), and the damage/death entry points below refuse the hit outright. The scripted
+        /// cutscene bit (<see cref="UnitController.RuntimeInvulnerable"/>) stays separate because
+        /// <c>PlayerScriptControlLock</c> clears it on <c>control on</c>; a cheat that a cutscene
+        /// ending would switch off is not a cheat.</para>
+        /// </summary>
+        [LocalOnly(Note = "Dev cheat: full player invulnerability toggle; local debug state, never replicated")]
+        private bool _cheatInvulnerable;
+
+        /// <summary>Whether the full-invulnerability cheat is on.</summary>
+        public bool IsCheatInvulnerable => _cheatInvulnerable;
+
+        /// <summary>
+        /// Turns the full-invulnerability cheat on or off.
+        ///
+        /// <para>Turning it on while the body is downed also stands it back up: a downed player is held
+        /// alive at 1 HP and bleeds out on a timer that no damage gate touches. No Debt is charged —
+        /// the Debt is paid by taking damage, which this cheat refuses.</para>
+        /// </summary>
+        public void SetCheatInvulnerable(bool active)
+        {
+            _cheatInvulnerable = active;
+
+            if (!active) return;
+
+            if (_coopPhase == CoopDownedPhase.Downed)
+            {
+                _coopPhase = CoopDownedPhase.Alive;
+                _bleedoutTicksLeft = 0;
+                IsDownedState = false;
+
+                UnitStats stats = Stats;
+                if (stats != null && stats.CurrentHp.Value < CoopDeathRules.DownedHp)
+                {
+                    float floor = stats.MaxHp.Value * CoopDeathRules.ReviveHpFraction;
+                    if (floor < CoopDeathRules.DownedHp) floor = CoopDeathRules.DownedHp;
+                    stats.CurrentHp.Value = floor;
+                }
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.invulner</c> for the player: the scripted runtime bit, the authored flag, or the
+        /// full-invulnerability cheat. Every reader of <see cref="UnitController.IsInvulnerable"/> —
+        /// enemy target selection, pet targeting, knockback, the radiation ticker — sees the cheat
+        /// through this override without needing a second check.
+        /// </summary>
+        public override bool IsInvulnerable => _cheatInvulnerable || base.IsInvulnerable;
 
         // ── Co-op death: downed, bleedout, revive, Debt, reroll ─────────────────
 
@@ -2711,8 +2805,42 @@ namespace PFE.Entities.Player
             _locomotion?.SetFlying(flying);
         }
 
-        /// <summary>AS3 <c>UnitPlayer.isFly</c> — whether the player is currently in flight.</summary>
-        public bool IsFlying => _locomotion != null && _locomotion.IsFlying;
+        /// <summary>
+        /// AS3 <c>UnitPlayer.isFly</c> — whether the player is currently in flight.
+        ///
+        /// <para><b>This is the <see cref="UnitController.IsFlying"/> override, not a shadow.</b> It
+        /// used to be a plain <c>public bool IsFlying</c>, which hides rather than overrides the
+        /// base <c>protected virtual IsFlying</c>, so <see cref="UnitController.IsFlyingUnit"/>
+        /// stayed <c>false</c> for the player: <c>TilePhysicsController.ApplyGravity</c> never took
+        /// its flyer arm, nothing damped <c>dy</c> while flying, and the hover bob's
+        /// <c>sin(t_fly)/5</c> accumulated into a steady upward drift (~2 px/frame). Callers outside
+        /// the class read <see cref="UnitController.IsFlyingUnit"/>.</para>
+        /// </summary>
+        protected override bool IsFlying => _locomotion != null && _locomotion.IsFlying;
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.as:734-756</c> — the player's own <c>isFly</c> arm of <c>forces()</c>:
+        /// a pure per-frame damp on the vertical (<c>dy *= 0.96</c> while the run key is held,
+        /// <c>* 0.9</c> otherwise), with <b>no</b> <c>maxSpeed</c> clamp and <b>no</b> brake deadzone
+        /// (that cap-and-deadzone law is the NPC arm, <c>Unit.as:1934-1952</c>, which the base
+        /// implementation keeps). The horizontal is left to the motor's own drag — see
+        /// <see cref="FlightMath"/>'s class doc.
+        ///
+        /// <para><b>Order matters.</b> The motor calls this in <c>ApplyGravity</c> (step 2) BEFORE it
+        /// consumes the pending vertical impulse (step 2c), so the damp hits the previous frame's
+        /// velocity and the bob/climb is added after — the oracle's <c>forces()</c> order. Damped,
+        /// the bob is a bounded zero-mean oscillation instead of a drift.</para>
+        /// </summary>
+        protected override Vector2 ApplyFlightBrakeCore(Vector2 velocityPixelsPerFrame, float rateFrames)
+        {
+            if (_locomotion == null)
+            {
+                return velocityPixelsPerFrame;
+            }
+
+            velocityPixelsPerFrame.y *= FlightMath.DampOverFrames(_locomotion.IsRunHeld, rateFrames);
+            return velocityPixelsPerFrame;
+        }
 
         /// <summary>
         /// The Alicorn Armor does not bleed — AS3 <c>if(!(this.player &amp;&amp; World.w.alicorn))</c>
@@ -2733,6 +2861,9 @@ namespace PFE.Entities.Player
         /// </summary>
         private void OnCharacterDeath()
         {
+            // A cheat invulnerable player cannot be killed by an organ reaching zero either.
+            if (_cheatInvulnerable) return;
+
             _pendingOrganEvacuation = true;
             if (_characterDeathHandled) return;
 
@@ -2768,6 +2899,16 @@ namespace PFE.Entities.Player
         protected override void OnDeath()
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
+
+            // Safety net for the cheat: every damage path is already refused above, but if something
+            // outside the pipeline zeroes HP directly (a script, a debug write), the run must not end.
+            // Restoring 1 HP leaves the body alive, so `RaiseDeath` releases its latch again.
+            if (_cheatInvulnerable)
+            {
+                UnitStats stats = Stats;
+                if (stats != null && stats.CurrentHp.Value < 1f) stats.CurrentHp.Value = 1f;
+                return;
+            }
 
             // A body already on the floor is not dying again: the bleedout owns what happens next. The
             // clamp is what keeps a radiation tick or a wound from turning the wait into a corpse — and
@@ -2983,6 +3124,11 @@ namespace PFE.Entities.Player
         public void KillFromRadiation()
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
+
+            // The radiation ticker already skips absorption for an invulnerable player; this closes
+            // the direct call too (the ticker's death arm would otherwise zero HP on its own).
+            if (IsInvulnerable) return;
+
             if (base._unitStats == null || !IsAlive)
             {
                 return;

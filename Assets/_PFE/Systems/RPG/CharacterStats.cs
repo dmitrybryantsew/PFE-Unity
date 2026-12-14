@@ -3599,6 +3599,15 @@ namespace PFE.Systems.RPG
         float IWeaponStatSource.MeleeRun     => meleeRun;
         float IWeaponStatSource.MeleeR       => meleeR;
 
+        /// <summary>
+        /// AS3 <c>World.w.alicorn</c>, forwarded from the one place the port keeps it — the same
+        /// <see cref="IsAlicornForm"/> the locomotion, mana and spell layers already read. The weapon
+        /// controllers use it to drop the single-shot tap debounce while the armour is on
+        /// (<c>Weapon.as:1299</c>, <c>WMagic.as:23</c>), which is the only way a held trigger streams
+        /// the armour's non-<c>auto</c> weapons.
+        /// </summary>
+        bool IWeaponStatSource.AlicornForm => IsAlicornForm;
+
         // The two attacker-side hit procs. Unlike the multipliers above, AS3 does not copy these
         // into setParams — it stamps them on the bullet at fire time (Weapon.as:1697 for critInvis,
         // :1525-1527 for desintegr). They are on this interface anyway so the controllers have one
@@ -3631,6 +3640,25 @@ namespace PFE.Systems.RPG
         // taking a perk or spending a point must move the next shot with no re-equip.
         float IWeaponStatSource.WeaponSkillMultiplier(int skillCode) => GetWeaponSkillMultiplier(skillCode);
         int   IWeaponStatSource.OwnerWeaponSkillLevel(int skillCode) => GetSkillTierForWeapon(skillCode);
+
+        // The owner's damage multipliers — Weapon.setPers (:979-983) and WMagic.setPers (:97). They
+        // were already real fields on this class (the F2 overlay and the Pip-Boy's info pane read
+        // them); the weapon controllers simply had no way to reach them through the interface, so
+        // no shot in the game carried them.
+        float IWeaponStatSource.AllDamMult    => allDamMult;
+        float IWeaponStatSource.GunsDamMult   => gunsDamMult;
+        float IWeaponStatSource.SpellsDamMult => spellsDamMult;
+
+        // The owner's crit channel — Weapon.setBullet (:1696-1698) reads it off the Unit.
+        float IWeaponStatSource.CritCh      => critCh;
+        float IWeaponStatSource.CritDamMult => critDamMult;
+
+        // The weapon's perk family — Weapon.setPers's ten-family pass (:999-1041). `WeaponPerkStat`
+        // is already public with exactly this signature (the Pip-Boy pane calls it), so the explicit
+        // form only routes the interface at it; the identity-per-suffix rule lives at the call sites
+        // in DamageContext, not here.
+        float IWeaponStatSource.WeaponPerkStat(string family, string stat, float fallback)
+            => WeaponPerkStat(family, stat, fallback);
 
         // ── IManaSource ──────────────────────────────────────────────────────────────────────
         // The live mana the magic weapon path spends. Explicit for the same reason as the block

@@ -168,6 +168,14 @@ namespace PFE.Systems.Weapons.Controllers
         private float JammedMult => _statSource != null ? _statSource.JammedMult : 1f;
 
         /// <summary>
+        /// AS3 <c>World.w.alicorn</c> — the Alicorn Armor is on, so <c>Weapon.attack()</c> drops the
+        /// single-shot tap debounce (<c>Weapon.as:1299</c>: <c>!param1 &amp;&amp; !World.w.alicorn &amp;&amp;
+        /// !this.auto &amp;&amp; this.t_auto &gt; 0</c>). Without this term a held trigger on any of the
+        /// armour's non-<c>auto</c> weapons fired once per click.
+        /// </summary>
+        private bool AlicornForm => _statSource != null && _statSource.AlicornForm;
+
+        /// <summary>
         /// A per-weapon reload multiplier that is <b>not</b> an owner stat — AS3's
         /// <c>weapon.reloadMult</c> written directly by a unit that owns the weapon rather than by
         /// <c>Pers</c>.
@@ -215,6 +223,26 @@ namespace PFE.Systems.Weapons.Controllers
         private float WeaponSkillMultiplier => _statSource != null
             ? _statSource.WeaponSkillMultiplier(_def.skillLevel)
             : 1f;
+
+        /// <summary>
+        /// AS3 <c>damMult</c> from <c>Weapon.setPers</c> (<c>Weapon.as:979-983</c>):
+        /// <c>Pers.allDamMult</c>, times <c>Pers.gunsDamMult</c> for the three gun skill codes
+        /// (2 small guns / 3 repair / 4 energy). 1 for a rig with no owner stats.
+        ///
+        /// <para><b>Nothing read this before.</b> The attack skill's +5 %/tier, the damage perks and
+        /// effects, and the Alicorn Armor's x5 all land in <c>allDamMult</c>; the weapon controllers
+        /// had no accessor for it, so a shot's damage was the row's number scaled only by the weapon
+        /// skill. See <see cref="IWeaponStatSource.AllDamMult"/>.</para>
+        /// </summary>
+        private float OwnerDamageMultiplier
+        {
+            get
+            {
+                if (_statSource == null) return 1f;
+                bool gunSkill = _def.skillLevel == 2 || _def.skillLevel == 3 || _def.skillLevel == 4;
+                return _statSource.AllDamMult * (gunSkill ? _statSource.GunsDamMult : 1f);
+            }
+        }
 
         // Total frames at reload start — used to compute ReloadProgress each tick.
         private int _reloadTotal;
@@ -290,9 +318,23 @@ namespace PFE.Systems.Weapons.Controllers
                 Log?.Invoke($"[RangedWeaponController] EndAttack weapon='{_def.weaponId}' ammo={State.CurrentAmmo}.");
         }
 
+        /// <summary>
+        /// The R key — AS3 <c>UnitPlayer.as:2362-2371</c>, the tap half of <c>keyReload</c>:
+        /// <c>if(currentWeapon &amp;&amp; this.t_reload &gt; 0 &amp;&amp; this.t_reload &lt; 10)
+        /// currentWeapon.initReload();</c>.
+        ///
+        /// <para><b>An EMPTY magazine is exactly the case this must accept.</b> The guard used to read
+        /// <c>&amp;&amp; !State.NeedsReload</c>, which refused the reload precisely when
+        /// <c>CurrentAmmo &lt; ammoPerShot</c> — i.e. the gun the player most needs to load. AS3's
+        /// <c>initReload</c> refuses only a <b>full</b> magazine (<c>Weapon.as:1899</c>:
+        /// <c>hold == holder</c>), and that is what <c>CurrentAmmo &lt; magazineSize</c> already
+        /// says. The consequence was reported as "weapons arrive empty and unreloadable": a gun born
+        /// with <c>hold = 0</c> (which is what <c>Invent.addWeapon</c> produces —
+        /// <c>Weapon.as:88</c>) could never be loaded by hand.</para>
+        /// </summary>
         public void StartReload()
         {
-            if (State.TReload <= 0 && State.CurrentAmmo < _def.magazineSize && !State.NeedsReload)
+            if (State.TReload <= 0 && State.CurrentAmmo < _def.magazineSize)
                 InitReload();
         }
 
@@ -441,8 +483,14 @@ namespace PFE.Systems.Weapons.Controllers
             // an NPC's is (`UnitNPC.control()` calls `attack()` every frame). Without it the branch is
             // taken on every frame after the first shot and the weapon fires once per engagement; see
             // WeaponRuntimeState.AutomaticTrigger for the full trace and the divergence it records.
+            //
+            // `AlicornForm` is the third exemption and the one the port used to be missing entirely:
+            // `Weapon.as:1299` reads `!param1 && !World.w.alicorn && !this.auto && this.t_auto > 0`, so
+            // the armour turns every weapon in hand into a streaming one. Leaving the term out made a
+            // held trigger on `a_fire`-style rows (no `auto`, but `rapid='2'` → IsAuto true) fine and
+            // the genuinely slow ones click-only — the reported "I have to click to fire it".
             bool isAuto = _def.IsAuto;
-            if (!isAuto && State.TAuto > 0 && !State.AutomaticTrigger)
+            if (!isAuto && !AlicornForm && State.TAuto > 0 && !State.AutomaticTrigger)
             {
                 State.TAuto = 3; // refresh debounce window
                 State.Pow++;
@@ -738,7 +786,23 @@ namespace PFE.Systems.Weapons.Controllers
                 // knock, prec, probiv) and its damage-type override into the context; the row also
                 // rides along on DamageContext.Ammo so a later consumer (the burning effect, when a
                 // status system exists) can still reach it without re-resolving the id.
-                ammo: ammo);
+                ammo: ammo,
+                // `damMult` — Pers.allDamMult x gunsDamMult (Weapon.setPers:979-983). Without it a
+                // shot ignored the attack skill, the damage perks and the Alicorn Armor entirely.
+                ownerDamageMultiplier: OwnerDamageMultiplier,
+                // `b.critCh = weapon.critCh + owner.critCh + critchAdd` and
+                // `b.critDamMult = owner.critDamMult + critDamPlus` (Weapon.setBullet:1696-1698).
+                // The owner's half was missing, so a player rolled the row's 10 % where the Pip-Boy
+                // printed 15 %.
+                ownerCritChance:     _statSource != null ? _statSource.CritCh : 0f,
+                ownerCritMultiplier: _statSource != null ? _statSource.CritDamMult : (float?)null,
+                // The weapon's perk family — `opt[node.@perk]` (Weapon.as:427) and the ten-family
+                // pass that follows (:999-1041). The family is not on the definition; the factory
+                // stamps it onto the state from AllData. Without these two arguments the `Dam`,
+                // `Det`, `Critch`, `Pier`, `Knock` and `Stun` stats of the 86 perk-bearing weapons
+                // stayed inert while the Pip-Boy printed them.
+                ownerStats: _statSource,
+                perkFamily: State.PerkFamily);
 
             // ── Wear penalty on damage (AS3 Weapon.resultDamage, :1629) ────────
             // `(1 - breaking*0.3)` is the last factor of the base resultDamage and had no consumer
@@ -806,6 +870,19 @@ namespace PFE.Systems.Weapons.Controllers
 
             // ── Post-shot state updates ────────────────────────────────────────
             // Consume ammo — unless the owner recycles the round (AS3 Weapon.as:1584-1595).
+            //
+            // **`"not"` is NOT an exemption here.** The oracle's deplete block guards only
+            // `holder > 0 && hold > 0`; the ammo type appears inside it solely on the *training
+            // refund* (`:1590` `loc.train && ammo != "recharg" && ammo != "not"`) and outside it on
+            // `status()` (`:1837`) and `avail()` (`:1875`), which merely stop reporting a suit-fed
+            // weapon as out-of-ammo. So `hold` really does burn down: after `holder` shots
+            // `hold < rashod`, `attack()` calls `initReload()` (`:1311-1314`) and `reloadWeapon()`'s
+            // else branch refills it for free (`:1738-1743`).
+            //
+            // That is what makes the Alicorn Armor's `a_fire`/`a_energ`/`a_expl` unlimited *and*
+            // still a real weapon: `holder` rounds, then a reload pause. Exempting `"not"` from the
+            // deplete instead froze the magazine, so the reload could never trigger and the guns were
+            // simply free — the reported "they have reload but can't be depleted, just infinite ammo".
             if (_def.magazineSize > 0 && !RoundIsRecycled())
                 State.CurrentAmmo = Mathf.Max(0, State.CurrentAmmo - _def.ammoPerShot);
 
@@ -909,7 +986,10 @@ namespace PFE.Systems.Weapons.Controllers
                 breaking:              State.Breaking(),
                 skillConfidence:       HitAvoidance.SkillConfidence(_def.weaponLevel, OwnerWeaponSkillLevel),
                 weaponSkillMultiplier: WeaponSkillMultiplier,
-                mazil:                 _statSource != null ? _statSource.MazilAdd : 0f);
+                mazil:                 _statSource != null ? _statSource.MazilAdd : 0f,
+                // The perk family's `Dev` (Weapon.as:1038) — `perfDev` is authored in the data, so
+                // four `perf` weapons were firing a wider cone than the oracle's.
+                devMult:               WeaponSpreadMath.PerkDevMult(_statSource, State.PerkFamily));
         }
 
         /// <summary>
@@ -950,8 +1030,22 @@ namespace PFE.Systems.Weapons.Controllers
         private void InitReload()
         {
             if (State.TReload > 0) return; // already reloading
-            if (_def.magazineSize <= 0)    return; // no magazine (melee, unarmed, "not" ammo)
-            if (State.ResolvedAmmoType == "not") return; // infinite-ammo weapon — never reloads
+            if (_def.magazineSize <= 0)    return; // no magazine (melee, unarmed)
+
+            // ── "not" ammo is NOT a reason to refuse ─────────────────────────────────────────────
+            //
+            // This used to `return` on `ResolvedAmmoType == "not"`, on the theory that a suit-fed
+            // weapon has nothing to load. The oracle does the opposite: `initReload`'s only guards are
+            // `holder <= 0`, a FULL magazine and `recharg` (Weapon.as:1899) — `ammo` is not consulted —
+            // and `reloadWeapon()`'s `else` branch then fills the magazine for free when the ammo is
+            // `"not"` (Weapon.as:1738-1743: `this.hold = this.holder`). That is the whole mechanism
+            // behind the Alicorn Armor's five built-ins: `alicornOn` adds them with `hold = 0`
+            // (`Invent.as:760-790`, `param3` defaulted to 0), and the first trigger pull fills them.
+            //
+            // Refusing here left `a_fire`/`a_energ`/`a_expl` permanently empty — they cannot fire
+            // (`hold < rashod`) and cannot load — which is the reported "the armour's weapons can't
+            // load". `CompleteReload` already fills unconditionally for `"not"`, so the refusal was
+            // the only thing standing in the way.
 
             // NOTE: State.Jammed is deliberately NOT cleared here. AS3 clears it in
             // reloadWeapon() (Weapon.as:1710) — the function that FILLS the magazine, which this
@@ -977,7 +1071,7 @@ namespace PFE.Systems.Weapons.Controllers
         /// Fill magazine from inventory. Mirrors Weapon.reloadWeapon() in AS3.
         ///
         /// Three cases:
-        ///   "recharg" ammo  — self-regenerating; just fill, no inventory deduction.
+        ///   "recharg"/"not" ammo — self-regenerating or suit-fed; just fill, no inventory deduction.
         ///   _ammoSource null — training / no-inventory mode; fill unconditionally.
         ///   otherwise       — pull (magazineSize - CurrentAmmo) rounds from IAmmoSource.
         ///                     If the source has fewer than one shot's worth, the reload
@@ -994,9 +1088,14 @@ namespace PFE.Systems.Weapons.Controllers
             // fill from the wrong inventory bucket while the guard above used the override.
             string ammoType = State.ResolvedAmmoType;
 
-            if (ammoType == "recharg" || _ammoSource == null)
+            if (ammoType == "recharg" || ammoType == "not" || _ammoSource == null)
             {
-                // Training mode or self-recharging weapon — fill unconditionally.
+                // Training mode, a self-recharging weapon, or a suit-fed one — fill unconditionally.
+                // The "not" arm is AS3's `reloadWeapon` else branch (Weapon.as:1738-1743,
+                // `this.hold = this.holder`) and it is the ONLY way the Alicorn Armor's built-ins ever
+                // get rounds: `alicornOn` adds them with `hold = 0`. A partial magazine must still not
+                // try to pull a nonexistent "not" item from the inventory, which is why the fill is
+                // unconditional here rather than through `_ammoSource`.
                 toLoad = _def.magazineSize - State.CurrentAmmo;
             }
             else

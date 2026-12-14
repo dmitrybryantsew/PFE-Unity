@@ -70,6 +70,25 @@ public class MapBridge : MonoBehaviour
     [SerializeField] private string _overrideTemplateId = "";
     [SerializeField] private string _overrideRoomType = "";
 
+    /// <summary>
+    /// Whether the debug room override actually applies to THIS boot, decided once in
+    /// <see cref="Construct"/>.
+    ///
+    /// <para><b>A pending load outranks the override.</b> The override is a shortcut for pressing Play
+    /// on a single room: it skips the world build and drops the player into one template. That is the
+    /// wrong boot for a save, whose rooms live in the land it was made in. The scene ships with
+    /// <c>_useRoomOverride: 1</c>, so with the override winning unconditionally every main-menu load
+    /// skipped <c>TryBuildPendingSaveLandAsync</c>, built the override's collection (<c>rooms_rbl</c>,
+    /// land <c>begin</c>) instead of the saved land (<c>thunder</c>), and restored the save's room
+    /// coordinates into a land that does not have them — the cross-land warning in the log. A boot
+    /// with no pending load (plain Play, New Game) keeps the override exactly as before.</para>
+    ///
+    /// <para><b>Captured, not re-read.</b> The pending load is consumed by <c>GameManager.Start</c>
+    /// before the first room is shown, so <c>WaitForInitialization</c> can no longer ask
+    /// <c>GameBootData.HasPendingLoad</c> — it has to remember the answer Construct saw.</para>
+    /// </summary>
+    private bool _roomOverrideActive;
+
     private GameManager _gameManager;
     private RoomGenerator _roomGenerator;
     private Transform _playerTransform;
@@ -217,7 +236,16 @@ public class MapBridge : MonoBehaviour
             damageSystem, registry, particleWorld, particleCatalog,
             particleTileWater, particleEmitter, objectResolver, simClock, simLoop);
 
-        if (_useRoomOverride)
+        // A pending load from the menu outranks the debug room override: the save's rooms belong to
+        // the land it was made in, so boot has to build THAT land (`TryBuildPendingSaveLandAsync`),
+        // which is skipped when `skipWorldBuild` is set. See `_roomOverrideActive`.
+        _roomOverrideActive = _useRoomOverride && !GameBootData.HasPendingLoad;
+        if (_useRoomOverride && !_roomOverrideActive)
+        {
+            Debug.Log("[MapBridge] debug room override suppressed: a pending save load takes priority, " +
+                      "so the save's own land is built and restored.");
+        }
+        if (_roomOverrideActive)
             gameManager.SetSkipWorldBuild(true);
     }
 
@@ -340,7 +368,7 @@ public class MapBridge : MonoBehaviour
         {
             if (_debugSettings?.LogMapBridgeLifecycle == true)
                 Debug.Log($"[MapBridge] LandMap has {landMap.GetRoomCount()} rooms");
-            if (_useRoomOverride)
+            if (_roomOverrideActive)
             {
                 TryApplyRoomOverride(landMap);
                 PFE.Core.Profiling.PfeProfiler.Mark("map.roomOverride.applied");

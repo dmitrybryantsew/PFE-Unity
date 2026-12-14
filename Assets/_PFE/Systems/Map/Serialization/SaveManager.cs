@@ -223,7 +223,7 @@ namespace PFE.Systems.Map.Serialization
             }
             catch (Exception e)
             {
-                Debug.LogError($"Exception during save: {e.Message}");
+                Debug.LogError($"Exception during save: {e}");
                 OnSaveFailed?.Invoke(saveId);
                 return false;
             }
@@ -347,7 +347,10 @@ namespace PFE.Systems.Map.Serialization
             }
             catch (Exception e)
             {
-                Debug.LogError($"Exception during load: {e.Message}");
+                // `e` (not `e.Message`): the message alone hid where inside the restore the throw came
+                // from — the room-tile resize bug logged only "Index was outside the bounds of the array"
+                // with the stack pointing at this catch. The stack is what names the failing step.
+                Debug.LogError($"Exception during load: {e}");
                 return false;
             }
         }

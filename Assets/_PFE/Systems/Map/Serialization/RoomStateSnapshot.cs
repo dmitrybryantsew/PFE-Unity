@@ -229,8 +229,18 @@ namespace PFE.Systems.Map.Serialization
             room.id = roomId;
             room.templateId = templateId;
             room.landPosition = landPosition;
-            room.width = width;
-            room.height = height;
+
+            // The snapshot carries the grid it was taken from, and the live room is not necessarily
+            // that size. A room the map did not already hold is created by `RestoreToMap` at the
+            // `RoomInstance` defaults (48x25), and an authored zoom room (rooms_thunder's 144x75 boss
+            // arena) is three times that. Writing `room.width`/`room.height` does NOT reallocate
+            // `room.tiles`, so the tile loop below indexed `room.tiles[48, 0]` on a 48x25 array and
+            // threw IndexOutOfRangeException — every load of a save whose room size differed from the
+            // live room failed. Resize the grid to the snapshot's dimensions before writing tiles.
+            room.width = width > 0 ? width : room.width;
+            room.height = height > 0 ? height : room.height;
+            ResizeTileGrid(room);
+
             room.isActive = isActive;
             room.isVisited = isVisited;
             room.hasBackgroundLayer = hasBackgroundLayer;
@@ -250,7 +260,7 @@ namespace PFE.Systems.Map.Serialization
             }
 
             // Restore tiles
-            if (tiles != null && room.tiles != null)
+            if (tiles != null && width > 0 && height > 0 && room.tiles != null)
             {
                 for (int x = 0; x < width && x < room.width; x++)
                 {
@@ -406,6 +416,37 @@ namespace PFE.Systems.Map.Serialization
             }
 
             room.RebuildRuntimeLayers();
+        }
+
+        /// <summary>
+        /// Make <paramref name="room"/>.tiles match the room's declared <see cref="RoomInstance.width"/> /
+        /// <see cref="RoomInstance.height"/>.
+        ///
+        /// <para>Assigning those two fields does not reallocate the 2-D array, so a snapshot larger than
+        /// the live grid made the restore loop index past the end of the old array. Existing cells are
+        /// copied across so a snapshot without tile data does not blank the room.</para>
+        /// </summary>
+        private static void ResizeTileGrid(RoomInstance room)
+        {
+            int oldWidth = room.tiles != null ? room.tiles.GetLength(0) : 0;
+            int oldHeight = room.tiles != null ? room.tiles.GetLength(1) : 0;
+            if (room.tiles != null && oldWidth == room.width && oldHeight == room.height)
+            {
+                return;
+            }
+
+            var resized = new TileData[room.width, room.height];
+            int copyWidth = Mathf.Min(oldWidth, room.width);
+            int copyHeight = Mathf.Min(oldHeight, room.height);
+            for (int x = 0; x < copyWidth; x++)
+            {
+                for (int y = 0; y < copyHeight; y++)
+                {
+                    resized[x, y] = room.tiles[x, y];
+                }
+            }
+
+            room.tiles = resized;
         }
     }
 

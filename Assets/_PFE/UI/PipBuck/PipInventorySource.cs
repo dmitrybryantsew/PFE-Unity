@@ -192,14 +192,20 @@ namespace PFE.UI.PipBuck
                     Hidden = hidden,
                     Equipped = !string.IsNullOrEmpty(currentWeaponId) && currentWeaponId == id,
 
-                    // PipPageInv.as:144-155 — the `ammo` column is the rounds in the weapon, and the
+                    // PipPageInv.as:144-155 — the `ammo` column is **the whole stock for this weapon**:
+                    // the bag's total for the round family plus the rounds in the magazine, and the
                     // `ammotip` column is the *name* of the round it is loaded with. The Oracle reads
                     // that name off the round's row in the item bag (`inv.items[ammoBase].nazv`,
                     // :151). The port keeps only one id for a loaded round (`LoadedAmmoType`) where the
                     // Oracle splits a base from a per-round type, so the same bag lookup is done with
                     // that id; the raw id is shown when the bag has no row for it, which is the Oracle's
                     // own "loaded with a round you hold none of" case.
-                    Extra = weapon.CurrentAmmo.ToString(),
+                    //
+                    // **The count used to be `weapon.CurrentAmmo` alone** — the magazine — which is the
+                    // reported "the weapon tab shows the loaded rounds instead of the total". See
+                    // AmmoColumnText for the two-branch rule and why `hold` is not already inside the
+                    // bag total.
+                    Extra = AmmoColumnText(inventory, weapon.LoadedAmmoType, weapon.CurrentAmmo),
                     ExtraTip = AmmoTip(inventory, weapon.LoadedAmmoType),
 
                     Favorite = FavoriteLabel(inventory, id),
@@ -341,6 +347,60 @@ namespace PFE.UI.PipBuck
         }
 
         // ── Shared ────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// The weapons page's <c>ammo</c> column — the rounds the player owns for this weapon, which is
+        /// <c>inv.ammos[ammoBase] + hold</c> (<c>PipPageInv.as:148</c>) with the Oracle's fallback to
+        /// <c>inv.items[ammo].kol</c> (<c>:152</c>). The arithmetic and the branch are
+        /// <see cref="PipInventoryList.AmmoColumn"/>; this method only gathers the two bag totals.
+        ///
+        /// <para><b>The bag total is a family total.</b> <c>Invent.getKolAmmos</c>
+        /// (<c>Invent.as:1562-1575</c>) adds <c>item.kol</c> for every bag row with a non-empty
+        /// <c>@base</c> under that base — so <c>p556</c> and its armour-piercing and modded variants
+        /// share one number, which is what the Oracle prints. A base round declares <i>itself</i> as its
+        /// base (<c>&lt;item base='p556' id='p556'&gt;</c>), so the family total includes it without a
+        /// special case.</para>
+        ///
+        /// <para><b>Why the marker is set by any row, not by the loaded round.</b>
+        /// <c>inv.ammos[ammoBase] != null</c> is a property of the <i>item table</i>, not of the bag. The
+        /// port cannot see the table, so it marks the base when any bag row declares it. The two differ
+        /// only when the player holds nothing of that family at all, where both branches answer
+        /// <c>0 + hold</c> — so the difference is unobservable.</para>
+        ///
+        /// <para><b>The empty case is blank, not zero.</b> The Oracle gates the entire block on
+        /// <c>_loc2_.ammo != ""</c> and writes both columns as <c>""</c> otherwise
+        /// (<c>PipPageInv.as:144</c>, <c>:410-413</c>) — a knife has no rounds, and printing a bare
+        /// <c>0</c> in a column headed "rounds" is a different string from the Oracle's.</para>
+        /// </summary>
+        private static string AmmoColumnText(GameInventory inventory, string ammoBase, int roundsInWeapon)
+        {
+            if (string.IsNullOrEmpty(ammoBase)) return string.Empty;
+
+            int byBase = 0;
+            int ofTheRound = 0;
+            bool ammoBaseIsABase = false;
+
+            foreach (KeyValuePair<string, GameItemInstance> pair in inventory.Items)
+            {
+                GameItemInstance item = pair.Value;
+                ItemDefinition definition = item?.Definition;
+                if (definition == null) continue;
+
+                // Invent.as:1570-1574 — `if(_loc2_.base != "") this.ammos[_loc2_.base] += _loc2_.kol`.
+                if (!string.IsNullOrEmpty(definition.baseItemId) && definition.baseItemId == ammoBase)
+                {
+                    ammoBaseIsABase = true;
+                    byBase += item.Quantity;
+                }
+
+                // PipPageInv.as:152 — `inv.items[_loc2_.ammo].kol`, the one round's own stack.
+                if (definition.itemId == ammoBase) ofTheRound += item.Quantity;
+            }
+
+            return PipInventoryList
+                .AmmoColumn(byBase, ofTheRound, ammoBaseIsABase, roundsInWeapon)
+                .ToString();
+        }
 
         /// <summary>
         /// The loaded round's display name, or the raw id when the item bag has no row for it —

@@ -1205,19 +1205,30 @@ namespace PFE.Core.Scripting
                 _cheatAbilities = player.GetComponent<PlayerLocomotionAbilities>();
 
             PlayerLocomotionAbilities abil = _cheatAbilities;
+
+            CharacterStats stats = player.CharacterStats;
+            bool hasStats = stats != null;
+
+            _cheatsScroll = GUILayout.BeginScrollView(_cheatsScroll);
+
+            // Full invulnerability first: the console's `god` toggle, and the one cheat that needs no
+            // other component to be healthy.
+            DrawGodCheat(player);
+
+            // Drawn before the locomotion gate below, and on purpose: the Alicorn Armor needs none of
+            // those abilities, and it is the one cheat that answers a campaign question ("what does the
+            // endgame armour actually do?") rather than a movement one.
+            DrawAlicornCheat(player, stats);
+
             if (abil == null)
             {
                 GUILayout.Box(
                     "PlayerController has no PlayerLocomotionAbilities component, so there are no " +
                     "locomotion cheats to drive.",
                     _cardStyle, GUILayout.ExpandWidth(true));
+                GUILayout.EndScrollView();
                 return;
             }
-
-            CharacterStats stats = player.CharacterStats;
-            bool hasStats = stats != null;
-
-            _cheatsScroll = GUILayout.BeginScrollView(_cheatsScroll);
 
             // ── The named cheats ────────────────────────────────────────────────────────────────────
             GUILayout.Label("<b>Locomotion cheats</b>  <color=#AAAAAA>PlayerLocomotionAbilities — the " +
@@ -1302,6 +1313,122 @@ namespace PFE.Core.Scripting
             GUILayout.EndVertical();
 
             GUILayout.EndScrollView();
+        }
+
+        /// <summary>
+        /// The full-invulnerability cheat — the same switch the console's <c>god</c> verb drives.
+        ///
+        /// <para><b>What "full" means here.</b> It is not a heal: <see cref="PlayerController"/>'s
+        /// <c>IsCheatInvulnerable</c> folds into <c>IsInvulnerable</c>, so enemy target selection skips
+        /// the player, knockback is skipped and the radiation ticker stops absorbing; every damage and
+        /// death entry point (the resolver's context sink, <c>TakeDamage</c>, <c>ApplyDamage</c>,
+        /// effect payloads, radiation death, organ death, <c>OnDeath</c>) refuses the hit.</para>
+        /// </summary>
+        private void DrawGodCheat(PlayerController player)
+        {
+            bool on = player.IsCheatInvulnerable;
+
+            GUILayout.Label("<b>Full Invulnerability</b>  <color=#AAAAAA>the console's `god` toggle — " +
+                            "no damage, no death, no radiation, enemies do not target you</color>");
+            GUILayout.BeginVertical(_cardStyle);
+
+            GUILayout.Label(
+                on
+                    ? "<color=#55FF55><b>▶ ON</b></color> — every damage and death path refuses the hit."
+                    : "<b>OFF</b> — ordinary damage.",
+                GUILayout.ExpandWidth(true));
+
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(on
+                        ? "🛡️ Turn full invulnerability OFF (god off)"
+                        : "🛡️ Turn full invulnerability ON (god on)",
+                    GUILayout.Height(24)))
+            {
+                player.SetCheatInvulnerable(!on);
+                Debug.Log($"[Cheats] SetCheatInvulnerable({!on}) -> IsCheatInvulnerable=" +
+                          $"{player.IsCheatInvulnerable}, IsInvulnerable={player.IsInvulnerable}.");
+            }
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            GUILayout.Label(
+                $"<color=#AAAAAA>IsInvulnerable={player.IsInvulnerable} " +
+                $"(cheat={player.IsCheatInvulnerable}, runtime={player.RuntimeInvulnerable}). " +
+                "Console: `god` | `god on` | `god off`.</color>",
+                GUILayout.ExpandWidth(true));
+
+            GUILayout.EndVertical();
+            GUILayout.Space(6);
+        }
+
+        /// <summary>
+        /// The Alicorn Armor toggle — the endgame armour, as the campaign's own script would grant it.
+        ///
+        /// <para><b>Why this is on the Cheats tab and not the Armor tab.</b> The Armor tab equips
+        /// <see cref="ItemDefinition"/> rows, and the <c>ali</c> row there is the paper-doll sprite set
+        /// plus its ratings. The Alicorn Armor is not an item: it is <c>World.w.alicorn</c>, a world
+        /// flag that empties the armour slot, grants five built-in weapons, clears addictions and
+        /// applies the <c>alicorn</c> effect row (<c>UnitPlayer.as:3964-3990</c>). Equipping <c>ali</c>
+        /// gives the look and none of the behaviour — which is exactly the report this block answers.</para>
+        ///
+        /// <para><b>It calls <c>SetAlicorn</c>, the same entry point the script command uses</b>, so what
+        /// is exercised here is the shipped sequence, not a debug-only shortcut that could drift.</para>
+        /// </summary>
+        private void DrawAlicornCheat(PlayerController player, CharacterStats stats)
+        {
+            PlayerAlicornArmor armour = player.AlicornArmor;
+
+            GUILayout.Label("<b>Alicorn Armor</b>  <color=#AAAAAA>World.w.alicorn — the endgame armour, " +
+                            "as `stablePi4` grants it</color>");
+            GUILayout.BeginVertical(_cardStyle);
+
+            if (armour == null)
+            {
+                GUILayout.Label(
+                    "<color=#FFAA33>PlayerController has no PlayerAlicornArmor component.</color> " +
+                    "It is created in PlayerController.Awake; a rig assembled by hand does not get one.",
+                    GUILayout.ExpandWidth(true));
+                GUILayout.EndVertical();
+                return;
+            }
+
+            bool on = armour.IsOn;
+
+            GUILayout.Label(
+                on
+                    ? "<color=#55FF55><b>▶ ON</b></color> — the armour slot is empty, five built-in " +
+                      "weapons are in the bag, and the alicorn effect row is applied."
+                    : "<b>OFF</b> — ordinary gear and ordinary stats.",
+                GUILayout.ExpandWidth(true));
+
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(on ? "🔓 Turn the armour OFF (alicornOff)" : "🪽 Turn the armour ON (alicornOn)",
+                    GUILayout.Height(24)))
+            {
+                armour.SetAlicorn(!on);
+                Debug.Log($"[Cheats] Alicorn SetAlicorn({!on}) -> IsOn={armour.IsOn}; " +
+                          $"switches on={armour.SwitchesOn} off={armour.SwitchesOff}.");
+            }
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            if (stats != null)
+            {
+                GUILayout.Label(
+                    $"damage x{stats.allDamMult:0.##}   accuracy x{stats.allPrecMult:0.##}   " +
+                    $"speed x{stats.allSpeedMult:0.##}   heal x{stats.healMult:0.##}   " +
+                    $"spell cost x{stats.allDManaMult:0.##}   melee {stats.meleeR:0.#}   " +
+                    $"mana floor {stats.recManaMin:0.#}",
+                    GUILayout.ExpandWidth(true));
+            }
+
+            GUILayout.Label(
+                "<color=#AAAAAA>This is not the `ali` row on the Armor tab — that one is the sprite set " +
+                "and its ratings. Flight is the Jump key while airborne; the five weapons are `a_melee`, " +
+                "`a_fire`, `a_energ`, `a_expl`, `a_magic`. Console: `alicorn`.</color>",
+                GUILayout.ExpandWidth(true));
+
+            GUILayout.EndVertical();
         }
 
         /// <summary>
@@ -3921,6 +4048,24 @@ namespace PFE.Core.Scripting
                     if (GUILayout.Button("unset", GUILayout.Width(52)))
                     {
                         QueueTriggerUnset(t.Name);
+                    }
+
+                    // The three quick buttons above only reach 0 and 1, and a story stage is not a
+                    // boolean: `storm` runs 0..5 and `fin` runs 1..3. Without a stepper the endgame is
+                    // unreachable from this tab — `storm = 4` is what puts you in `stable_pi_atk`, and
+                    // the only other way to write it is to play the whole storm quest chain. A step
+                    // rather than a text field because the write is queued and applied after the draw
+                    // pass: four clicks land as four writes, and a field would need its own buffer.
+                    if (GUILayout.Button("−", GUILayout.Width(24)))
+                    {
+                        QueueTriggerSet(t.Name,
+                            TriggerValue.FromInt(campaign.GetTrigger(t.Name).AsInt(0) - 1));
+                    }
+
+                    if (GUILayout.Button("+", GUILayout.Width(24)))
+                    {
+                        QueueTriggerSet(t.Name,
+                            TriggerValue.FromInt(campaign.GetTrigger(t.Name).AsInt(0) + 1));
                     }
                 }
                 else

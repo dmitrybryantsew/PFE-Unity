@@ -576,7 +576,15 @@ namespace PFE.Systems.Map.Streaming
                 var follow = mainCam.GetComponent<PFE.Core.CameraFollow>();
                 float camZ = follow != null ? follow.offset.z : -10f;
                 Vector3 playerPos = target.transform.position;
-                if (PFE.Core.CameraFollow.StaticRoomCamera)
+                if (PFE.Core.CameraFollow.NeedsWholeRoomFit(room))
+                {
+                    // Oversized room (the Thunder Head arena): park on the room centre at the
+                    // whole-room fit, the same view CameraFollow holds while the room is current.
+                    Vector3 center = PFE.Core.CameraFollow.GetRoomFitCenter(room);
+                    mainCam.transform.position = new Vector3(center.x, center.y, camZ);
+                    mainCam.orthographicSize = PFE.Core.CameraFollow.GetRoomFitOrthoSize(room, mainCam.aspect);
+                }
+                else if (PFE.Core.CameraFollow.StaticRoomCamera)
                 {
                     Vector3 center = PFE.Core.CameraFollow.GetStaticRoomCenter(playerPos);
                     mainCam.transform.position = new Vector3(center.x, center.y, camZ);
@@ -1124,7 +1132,15 @@ namespace PFE.Systems.Map.Streaming
             {
                 var follow = mainCam.GetComponent<PFE.Core.CameraFollow>();
                 float camZ = follow != null ? follow.offset.z : -10f;
-                if (PFE.Core.CameraFollow.StaticRoomCamera)
+                if (PFE.Core.CameraFollow.NeedsWholeRoomFit(toRoom))
+                {
+                    // Oversized room (the Thunder Head arena): park on the room centre at the
+                    // whole-room fit, the same view CameraFollow holds while the room is current.
+                    Vector3 center = PFE.Core.CameraFollow.GetRoomFitCenter(toRoom);
+                    mainCam.transform.position = new Vector3(center.x, center.y, camZ);
+                    mainCam.orthographicSize = PFE.Core.CameraFollow.GetRoomFitOrthoSize(toRoom, mainCam.aspect);
+                }
+                else if (PFE.Core.CameraFollow.StaticRoomCamera)
                 {
                     Vector3 center = PFE.Core.CameraFollow.GetStaticRoomCenter(spawnPos);
                     mainCam.transform.position = new Vector3(center.x, center.y, camZ);

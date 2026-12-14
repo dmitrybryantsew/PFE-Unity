@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -244,7 +244,15 @@ namespace PFE.Systems.Map.DataMigration
             if (name.Contains("surf", StringComparison.OrdinalIgnoreCase)) return "surf";
             if (name.Contains("end", StringComparison.OrdinalIgnoreCase)) return "end";
 
-            return "pass";
+            // NOT `"pass"`. An absent `tip` is AS3 `undefined`, and `newTipLoc` compares
+            // `room.tip == tip` — `undefined` matches nothing, so a room without a tip is never a tip
+            // room; it is ordinary random fill, which is what `allowRandom` (derived independently
+            // from the same absent tip, line 111) already says. Returning `"pass"` here made every
+            // untipped room in a collection a candidate for `newTipLoc("pass")`: in `rooms_pi` that
+            // was 25 impostors against the one real `конец`, so the endgame room was chosen 1 time in
+            // 26 and the Alicorn Armor sequence was effectively unreachable. It also put those rooms
+            // in `SpecialRoomTypes`, which excluded them from random fill — the opposite of AS3.
+            return string.Empty;
         }
 
         // =====================================================

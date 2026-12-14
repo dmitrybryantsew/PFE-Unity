@@ -187,9 +187,11 @@ namespace PFE.Entities.Player
                 ambientWaterRad: room != null ? room.environment.waterRadiation : 0f,
                 inWater: _controller != null && _controller.IsInWater,
                 invulnerable: _controller != null && _controller.IsInvulnerable,
-                // AS3's `World.w.godMode` has no port switch — the dev console has no god verb and no
-                // cheat writes it. Passing false is the honest answer rather than inventing a setting.
-                godMode: false);
+                // AS3's `World.w.godMode` is the dev-console `god` cheat; in the port that verb drives
+                // the player's full-invulnerability toggle (`PlayerController.IsCheatInvulnerable`),
+                // which `IsInvulnerable` above already covers. Fed here as well so the pure
+                // `RadiationMath.Tick` arm keeps its second guard exercised.
+                godMode: _controller != null && _controller.IsCheatInvulnerable);
 
             ApplyHealth(result, hp);
 

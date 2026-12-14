@@ -198,6 +198,29 @@ namespace PFE.Tests.EditMode.Sim
             Assert.IsTrue (AlicornArmorRules.MassPenaltyApplies(penaltiesApply: true,  alicorn: false));
         }
 
+        // ── The armour's damage immunity for the organ pool (UnitPlayer.as:3337-3341) ──────────
+
+        /// <summary>
+        /// While the armour is worn, <c>Pers.damage</c> and <c>Pers.bloodDamage</c> are not called:
+        /// <c>else if(!World.w.alicorn) { this.pers.damage(_loc6_,param2); this.pers.bloodDamage(...); }</c>
+        /// (<c>UnitPlayer.as:3337-3341</c>).
+        ///
+        /// <para><b>Why this predicate is pinned here.</b> The organ pools are sized from
+        /// <c>inMaxHP</c> (200 + 40/level), not from the armour's ×5 <c>maxhp</c>. A port that still
+        /// rolls organ damage in alicorn form kills the player through <c>Pers.die()</c> long before
+        /// the 1500-point health bar empties — the reported "GAME OVER at 1050 / 1500". The positive
+        /// control is the other half: outside the armour the organ pools must still take damage, or
+        /// the gate would have been "fixed" by disabling organ damage everywhere.</para>
+        /// </summary>
+        [Test]
+        public void OrganDamage_IsSkippedOnlyInTheArmour()
+        {
+            Assert.IsFalse(AlicornArmorRules.OrganDamageApplies(alicorn: true),
+                "UnitPlayer.as:3337 — `else if(!World.w.alicorn)` guards pers.damage and bloodDamage");
+            Assert.IsTrue(AlicornArmorRules.OrganDamageApplies(alicorn: false),
+                "outside the armour the organ pool is still damaged on every hit");
+        }
+
         // ── The armour's own regeneration (UnitPlayer.as:968-990) ─────────────────────────────
 
         /// <summary>

@@ -1,5 +1,6 @@
 using UnityEngine;
 using PFE.Systems.Map;
+using PFE.Systems.Physics;
 
 namespace PFE.Core
 {
@@ -73,6 +74,56 @@ namespace PFE.Core
             return Mathf.Max(room.y * 0.5f, room.x * 0.5f / Mathf.Max(0.1f, aspect));
         }
 
+        /// <summary>
+        /// True when the room is bigger than the authored 48×25 grid — the Thunder Head arena
+        /// (<c>rooms_thunder/room_0_0</c>, <c>&lt;options sky="1" zoom="3"/&gt;</c>, generated as
+        /// 144×75 cells = 5760×3000 px). The only shipped case; a standard room answers false.
+        ///
+        /// <para><b>Why it is not "larger than the viewport".</b> The follow camera's default view
+        /// (ortho 5 → ~1777×1000 px at 16:9) is already narrower than a standard 1920 px room, so a
+        /// viewport test would fire on every room and turn the follow camera into the static one.
+        /// The oracle's distinction is the room itself: a standard room fits the 1280×800 stage at
+        /// <c>isZoom=2</c>, the arena does not and is shown in full at <c>scaleV = 0.222</c>.</para>
+        /// </summary>
+        public static bool NeedsWholeRoomFit(RoomInstance room)
+        {
+            if (room == null) return false;
+            return room.width > WorldConstants.ROOM_WIDTH || room.height > WorldConstants.ROOM_HEIGHT;
+        }
+
+        /// <summary>
+        /// Orthographic size that fits a whole oversized room at the current aspect — the port's
+        /// equivalent of AS3 <c>Camera.setZoom(2)</c>: <c>scaleV = min(screenX/maxsx, screenY/maxsy)</c>
+        /// (<c>Camera.as:123-126</c>). For the 5760×3000 px arena at 16:9 this is
+        /// <c>max(15, 28.8/1.778) = 16.2</c> rather than the follow view's 5.
+        /// </summary>
+        public static float GetRoomFitOrthoSize(RoomInstance room, float aspect)
+        {
+            if (room == null) return 0f;
+            float widthUnits = room.width * WorldConstants.TILE_SIZE / 100f;
+            float heightUnits = room.height * WorldConstants.TILE_SIZE / 100f;
+            return Mathf.Max(heightUnits * 0.5f, widthUnits * 0.5f / Mathf.Max(0.1f, aspect));
+        }
+
+        /// <summary>
+        /// Centre of an oversized room in Unity world units — where the camera parks while the room
+        /// is shown in full. AS3's <c>calc()</c> centres both axes when the scaled room is no bigger
+        /// than the stage (<c>maxvx &lt;= 0</c> → <c>vx = -maxvx/2</c>, <c>maxvy &lt; 0</c> →
+        /// <c>vy = -maxvy/2</c>; <c>Camera.as:230-249</c>): the arena's <c>maxvx</c> is exactly 0 at
+        /// the oracle's stage and negative at a wider one, so the view is the room's centre, not the
+        /// player's.
+        /// </summary>
+        public static Vector3 GetRoomFitCenter(RoomInstance room)
+        {
+            if (room == null) return Vector3.zero;
+            Vector2 origin = WorldCoordinates.RoomOriginPixel(room);
+            float widthPx = room.width * WorldConstants.TILE_SIZE;
+            float heightPx = room.height * WorldConstants.TILE_SIZE;
+            return WorldCoordinates.PixelToUnity(new Vector2(
+                origin.x + widthPx * 0.5f,
+                origin.y + heightPx * 0.5f));
+        }
+
         [Header("Target")]
         [Tooltip("The target to follow (usually the player)")]
         public Transform target;
@@ -111,6 +162,38 @@ namespace PFE.Core
         /// </summary>
         private float _followOrthographicSize = -1f;
 
+        /// <summary>
+        /// The motor the current <see cref="target"/> carries — the live room source, read fresh
+        /// every frame from <see cref="IMovementMotor.CurrentRoom"/>. That is the same room object
+        /// <c>PlayerLocomotionController</c> reads its <c>levitoff</c>/<c>sky</c> flags from, so the
+        /// camera cannot disagree with the movement about which room is current (transitions,
+        /// restores, console teleports all update the motor).
+        /// </summary>
+        private IMovementMotor _roomMotor;
+        private Transform _roomMotorTarget;
+
+        private RoomInstance ResolveFitRoom()
+        {
+            if (target == null)
+            {
+                return null;
+            }
+
+            if (_roomMotorTarget != target)
+            {
+                _roomMotorTarget = target;
+                _roomMotor = target.GetComponentInParent<IMovementMotor>();
+            }
+
+            if (_roomMotor == null)
+            {
+                return null;
+            }
+
+            RoomInstance room = _roomMotor.CurrentRoom;
+            return NeedsWholeRoomFit(room) ? room : null;
+        }
+
         private void LateUpdate()
         {
             using (PFE.Core.Profiling.PfeViewMarkers.CameraLateUpdate.Auto())
@@ -118,6 +201,29 @@ namespace PFE.Core
             if (_camera == null)
                 _camera = GetComponent<Camera>();
             Camera cam = _camera;
+
+            // Whole-room fit for an oversized room (the Thunder Head arena): AS3 `Land.as:1267-1272`
+            // forces `cam.setZoom(2)` on entry to a sky room, which fits the whole 5760×3000 arena
+            // onto one stage at `scaleV = min(1280/5760, 800/3000)` and centres it — the view never
+            // scrolls. Without this the follow camera showed ~1/9 of the arena at 1:1 ("really narrow
+            // screen"). It sits above the static branch because the oracle forces zoom 2 in a sky
+            // room regardless of the player's zoom setting (`Camera.as:166-173`).
+            RoomInstance fitRoom = ResolveFitRoom();
+            if (fitRoom != null && cam != null)
+            {
+                Vector3 fitCenter = GetRoomFitCenter(fitRoom);
+                Vector3 fitParked = fitCenter + new Vector3(0f, 0f, offset.z);
+                if (snapToPixelGrid)
+                    fitParked = SnapToPixelGrid(fitParked);
+                transform.position = fitParked;
+
+                if (_followOrthographicSize < 0f)
+                    _followOrthographicSize = cam.orthographicSize;
+                float roomFit = GetRoomFitOrthoSize(fitRoom, cam.aspect);
+                if (!Mathf.Approximately(cam.orthographicSize, roomFit))
+                    cam.orthographicSize = roomFit;
+                return;
+            }
 
             // The static branch comes BEFORE the target null-guard: a room-static camera needs no
             // player to know where to sit, and the F2 tab must work in a scene with no player.

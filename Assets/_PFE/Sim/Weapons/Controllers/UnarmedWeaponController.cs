@@ -342,7 +342,21 @@ namespace PFE.Systems.Weapons.Controllers
             DamageContext baseDmg = DamageContext.FromWeapon(
                 _def, State.OwnerFaction,
                 critInvisChance: _statSource != null ? _statSource.CritInvis : 0f,
-                desintegrChance: _statSource != null ? _statSource.Desintegr : 0f);
+                desintegrChance: _statSource != null ? _statSource.Desintegr : 0f,
+                // `b.critCh = weapon.critCh + owner.critCh + critchAdd` (Weapon.setBullet:1696-1698) —
+                // WKick builds its bullet in the constructor through setBullet, so the hoof carries
+                // the owner's crit chance like any other shot. NO `ownerDamageMultiplier` here: WKick
+                // assigns `b.damage = damage * pers.punchDamMult` (WKick.as:47) straight from the
+                // row, never through `resultDamage`, so `damMult`/allDamMult does not apply to a hoof.
+                //
+                // For the same reason NO `perkFamily` is passed, and that is deliberate rather than an
+                // oversight: every perk stat FromWeapon would fold — `Dam`, `Det`, `Pier`, `Knock` —
+                // is consumed by `resultDamage`/`setBullet` arithmetic the kick path never runs. Only
+                // `Critch` would legitimately apply, and the `punch` row carries no `@perk`
+                // (AllData.as:25), so there is no family to lose. Passing one would ADD a phantom
+                // `Det` to a kick.
+                ownerCritChance:     _statSource != null ? _statSource.CritCh : 0f,
+                ownerCritMultiplier: _statSource != null ? _statSource.CritDamMult : (float?)null);
 
             // `punchDamMult` scales BOTH damage and knockback (unlike melee, where the knock has no
             // stat term at all — WClub.as:594).

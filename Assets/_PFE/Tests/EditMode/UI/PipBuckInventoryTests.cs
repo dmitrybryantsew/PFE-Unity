@@ -485,6 +485,55 @@ namespace PFE.Tests.EditMode.UI
             Assert.AreEqual("24", row.Extra);
         }
 
+        // ── The weapons page's ammo column (PipPageInv.as:144-155) ───────────
+        //
+        // The reported defect: the row showed the rounds in the magazine and nothing else, so a gun
+        // holding 24 read "24" while the player was carrying 300 spare. The Oracle's number is
+        // `inv.ammos[ammoBase] + hold` — the bag's total for the round family plus the magazine.
+
+        [Test]
+        public void AmmoColumn_IsTheBagTotalPlusTheMagazine()
+        {
+            // PipPageInv.as:148 — `inv.ammos[_loc2_.ammoBase] + _loc2_.hold`. 40 spare and 24 in the
+            // gun is 64 rounds owned; the magazine alone (24) is the defect, and 30 is what a reader
+            // that added only the one round's stack would print.
+            int column = PipInventoryList.AmmoColumn(
+                bagRoundsByBase: 40, bagRoundsOfTheRound: 6, ammoBaseIsABase: true, roundsInWeapon: 24);
+
+            Assert.AreEqual(64, column);
+            Assert.AreNotEqual(24, column, "the magazine alone is the reported 'shows the loaded rounds'");
+            Assert.AreNotEqual(30, column, "the fallback round's stack is not the family total");
+        }
+
+        [Test]
+        public void AmmoColumn_FallsBackToTheOneRoundsStackWhenTheAmmoIsNotABase()
+        {
+            // PipPageInv.as:152 — `inv.items[_loc2_.ammo].kol`. `saw`, `rocket`, `bcell`, `egg`, `not`
+            // and `recharg` are weapon `<a>` values that no item row declares as a `@base`, so
+            // `inv.ammos[ammoBase]` is null and the Oracle reads that one round's own stack. Taking the
+            // family total here would print 0 for a chainsaw the player has fuel for.
+            int column = PipInventoryList.AmmoColumn(
+                bagRoundsByBase: 0, bagRoundsOfTheRound: 6, ammoBaseIsABase: false, roundsInWeapon: 24);
+
+            Assert.AreEqual(30, column);
+            Assert.AreNotEqual(24, column, "the magazine alone is the defect, on this branch too");
+        }
+
+        [Test]
+        public void AmmoColumn_AnEmptyMagazineStillReportsTheWholeBag()
+        {
+            // The boundary the two branches meet on: a gun that is not loaded reports the bag, and a
+            // gun whose round is nobody's base reports its own stack. Both must survive `hold == 0` —
+            // a rule that only worked with rounds in the gun would read "0" for an unloaded weapon.
+            Assert.AreEqual(40, PipInventoryList.AmmoColumn(40, 6, true, 0));
+            Assert.AreEqual(6, PipInventoryList.AmmoColumn(40, 6, false, 0));
+
+            // …and an empty bag reports the magazine rather than nothing, which is what the Oracle's
+            // `0 + hold` gives for a player who has loaded their last round.
+            Assert.AreEqual(24, PipInventoryList.AmmoColumn(0, 0, true, 24));
+            Assert.AreEqual(24, PipInventoryList.AmmoColumn(0, 0, false, 24));
+        }
+
         [Test]
         public void BuildRow_PendingDropTakesOverTheAmmoTipColumn()
         {

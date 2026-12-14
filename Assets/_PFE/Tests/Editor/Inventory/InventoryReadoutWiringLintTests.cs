@@ -443,5 +443,54 @@ namespace PFE.Tests.EditMode.Systems.Inventory
             Assert.That(body, Does.Not.Contain("ExtraTip = definition.legacyTip"),
                 "the raw @tip is what printed `a`/`e` in a column meant to read `ammunition`");
         }
+
+        /// <summary>
+        /// The weapons page's <c>ammo</c> column must be the whole stock, not the magazine.
+        ///
+        /// <para><b>The defect.</b> <c>PipPageInv.as:148</c> writes
+        /// <c>inv.ammos[ammoBase] + hold</c> — the bag's total for the round family plus the rounds in
+        /// the gun. The reader wrote <c>weapon.CurrentAmmo</c> alone, so the row read "24" for a gun
+        /// with a full magazine and 300 spare rounds in the bag. <see cref="PipInventoryList.AmmoColumn"/>
+        /// proves the arithmetic; this is the half that proves the reader calls it, because the reader
+        /// itself cannot run offline (it needs a live <c>GameInventory</c> and its
+        /// <c>ScriptableObject</c> rows).</para>
+        /// </summary>
+        [Test]
+        public void TheInventorySource_AddsTheBagToTheMagazineInTheAmmoColumn()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(PipSourcePath), "private void AddWeapons(GameInventory inventory)");
+
+            Assert.That(body, Does.Contain("PipItemNames.Weapon"),
+                "positive control: this has to be the weapon-list builder's real body");
+
+            Assert.That(body, Does.Contain("Extra = AmmoColumnText("),
+                "the column must go through the Oracle's bag + magazine rule");
+
+            Assert.That(body, Does.Not.Contain("Extra = weapon.CurrentAmmo.ToString()"),
+                "that is the reported defect verbatim: the magazine printed as if it were the stock");
+        }
+
+        /// <summary>
+        /// …and a weapon with no ammo id must leave the column <b>blank</b>, not print <c>0</c>.
+        ///
+        /// <para><c>PipPageInv.as:144</c> gates the whole block on <c>_loc2_.ammo != ""</c> and
+        /// <c>:410-413</c> writes both columns as <c>""</c> otherwise — so a knife's row has an empty
+        /// rounds cell. A <c>0</c> there is a different string from the Oracle's and reads as "this
+        /// weapon is out of ammunition" rather than "this weapon takes none".</para>
+        /// </summary>
+        [Test]
+        public void TheInventorySource_BlanksTheAmmoColumnForAWeaponThatTakesNoAmmo()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(PipSourcePath),
+                "private static string AmmoColumnText(GameInventory inventory, string ammoBase, int roundsInWeapon)");
+
+            Assert.That(body, Does.Contain("PipInventoryList"),
+                "positive control: this has to be the ammo column's real body");
+
+            Assert.That(body, Does.Contain("if (string.IsNullOrEmpty(ammoBase)) return string.Empty;"),
+                "without this guard a melee weapon prints `0` where the Oracle leaves the cell empty");
+        }
     }
 }

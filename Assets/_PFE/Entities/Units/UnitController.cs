@@ -4315,6 +4315,24 @@ namespace PFE.Entities.Units
         /// </summary>
         public Vector2 ApplyFlightBrakeToPixels(Vector2 velocityPixelsPerFrame, float rateFrames)
         {
+            return ApplyFlightBrakeCore(velocityPixelsPerFrame, rateFrames);
+        }
+
+        /// <summary>
+        /// The body of <see cref="ApplyFlightBrakeToPixels"/> — the <b>NPC</b> flyer arm
+        /// (<c>Unit.as:1934-1952</c>): a <c>maxSpeed</c> clamp, then a brake deadzone that zeroes
+        /// either axis below the unit's <c>brake</c>.
+        ///
+        /// <para><b>Why this is a separate virtual and the public seam is not.</b> The player's
+        /// <c>isFly</c> arm (<c>UnitPlayer.as:734-756</c>) is a different law — a pure per-frame
+        /// damp (<c>dy *= 0.96</c> with run held, <c>* 0.9</c> otherwise), with <b>no</b>
+        /// <c>maxSpeed</c> clamp and <b>no</b> deadzone. <c>PlayerController</c> overrides this core
+        /// so the motor and the motor-less path both get the player's law through the one public
+        /// seam, while the base text keeps its exact signature (pinned by
+        /// <c>MotorGroundStateLintTests</c>).</para>
+        /// </summary>
+        protected virtual Vector2 ApplyFlightBrakeCore(Vector2 velocityPixelsPerFrame, float rateFrames)
+        {
             // AS3's `maxSpeed` is not a constant: `control()` rewrites it every frame from the unit's
             // own state (`UnitBloat.as:232`/`:237`/`:250` — `runSpeed`/`walkSpeed`/`sitSpeed`;
             // `UnitBat.as:251`/`:269` — `runSpeed`/`walkSpeed`/`runSpeed * 2.5`/`0`). The definition

@@ -747,6 +747,14 @@ namespace PFE.Systems.Physics
             simClock != null ? simClock.StepScale : 1f);
 
         /// <summary>
+        /// Public read of <see cref="RateFramesPerStep"/> for a locomotion brain that has to advance
+        /// a per-frame <b>phase</b> — the flight bob's <c>t_fly += 0.1</c> — by the same number of
+        /// canonical frames the motor scales the matching impulse by. <see cref="IMovementMotor"/>
+        /// carries no rate accessor; a rig that is not this motor is one frame per step.
+        /// </summary>
+        public float CanonicalRateFramesPerStep => RateFramesPerStep;
+
+        /// <summary>
         /// Wall-clock seconds covered by a single step. Timers stored in seconds
         /// (<c>dashTimer</c>, <c>platformDropTimer</c>) decrement by this so their duration stops
         /// depending on the tick rate.

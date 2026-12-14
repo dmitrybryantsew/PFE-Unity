@@ -70,6 +70,18 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             public float WeaponSkillMult = 1f;
             public int   OwnerSkillLevel = PFE.Systems.Combat.HitAvoidance.UnknownOwnerSkillLevel;
 
+            // The owner's damage multipliers (`Weapon.as:979-983`, `WMagic.as:97`). All 1 is the
+            // AS3 Pers declaration default. Only `AllDamMult` reaches a melee swing — the melee
+            // controller folds it in beside `meleeDamMult`, and the other two are gun/spell only.
+            public float AllDamMult    = 1f;
+            public float GunsDamMult   = 1f;
+            public float SpellsDamMult = 1f;
+
+            // The owner's crit channel (`Weapon.as:1696-1698`). 0 chance keeps the crit roll off
+            // this fixture's RNG stream; 2 is the UnitPlayer crit damage default.
+            public float CritCh      = 0f;
+            public float CritDamMult = 2f;
+
             float IWeaponStatSource.ReloadMult   => ReloadMult;
             float IWeaponStatSource.RecoilMult   => RecoilMult;
             float IWeaponStatSource.JammedMult   => JammedMult;
@@ -91,6 +103,27 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             float IWeaponStatSource.PrecisionMultiplier => ComposedPrecisionMultiplier;
             float IWeaponStatSource.WeaponSkillMultiplier(int skillCode) => WeaponSkillMult;
             int   IWeaponStatSource.OwnerWeaponSkillLevel(int skillCode) => OwnerSkillLevel;
+            float IWeaponStatSource.AllDamMult    => AllDamMult;
+            float IWeaponStatSource.GunsDamMult   => GunsDamMult;
+            float IWeaponStatSource.SpellsDamMult => SpellsDamMult;
+            float IWeaponStatSource.CritCh        => CritCh;
+            float IWeaponStatSource.CritDamMult   => CritDamMult;
+
+            /// <summary>AS3 <c>World.w.alicorn</c>; the melee path never consults it.</summary>
+            bool IWeaponStatSource.AlicornForm => false;
+
+            /// <summary>
+            /// Perk-family stats keyed <c>family + suffix</c> (<c>"shotKnock"</c>). Empty by default, so
+            /// every lookup returns the caller's fallback — the state of a weapon with no <c>@perk</c>,
+            /// which is what this fixture's pre-existing assertions assume.
+            /// </summary>
+            public Dictionary<string, float> PerkStats;
+
+            float IWeaponStatSource.WeaponPerkStat(string family, string stat, float fallback)
+                => PerkStats != null && family != null && stat != null
+                   && PerkStats.TryGetValue(family + stat, out float v)
+                    ? v
+                    : fallback;
         }
 
         private sealed class NullHitVolume : IMeleeHitVolume

@@ -313,6 +313,101 @@ namespace PFE.Tests.Map
             Assert.AreEqual(0, target.droppedItems.Count);
         }
 
+        // ── tile-grid resize on restore ──────────────────────────────────────
+
+        /// <summary>
+        /// Regression: a save made in a room larger than the live one (rooms_thunder's 144x75 arena
+        /// restored into a freshly created 48x25 room) threw <c>IndexOutOfRangeException</c> from
+        /// <c>RestoreToRoom</c> — assigning <c>room.width</c>/<c>room.height</c> did not reallocate
+        /// <c>room.tiles</c>, so the tile loop indexed <c>room.tiles[48, 0]</c> on a 48x25 array and
+        /// every load of that save failed.
+        /// </summary>
+        [Test]
+        public void Snapshot_Restore_IntoSmallerRoom_ResizesTheTileGridInsteadOfThrowing()
+        {
+            RoomInstance source = CreateRoom("room_a", new Vector3Int(0, 0, 0));
+            source.width = 9;
+            source.height = 5;
+            source.InitializeTiles();
+            source.tiles[1, 1] = new TileData { gridPosition = new Vector2Int(1, 1), physicsType = TilePhysicsType.Wall };
+            source.tiles[8, 4] = new TileData { gridPosition = new Vector2Int(8, 4), physicsType = TilePhysicsType.Wall };
+
+            RoomStateSnapshot snapshot = RoomStateSnapshot.CreateFromRoom(source);
+
+            RoomInstance target = CreateRoom("room_b", new Vector3Int(0, 0, 0));
+            Assert.AreEqual(4, target.tiles.GetLength(0));
+            Assert.AreEqual(3, target.tiles.GetLength(1));
+
+            Assert.DoesNotThrow(() => snapshot.RestoreToRoom(target),
+                "a snapshot bigger than the live room must resize the grid, not index past the old one");
+
+            Assert.AreEqual(9, target.width);
+            Assert.AreEqual(5, target.height);
+            Assert.AreEqual(9, target.tiles.GetLength(0));
+            Assert.AreEqual(5, target.tiles.GetLength(1));
+            Assert.IsNotNull(target.tiles[8, 4], "the cell past the old 4x3 bound is restored");
+            Assert.AreEqual(TilePhysicsType.Wall, target.tiles[8, 4].physicsType);
+            Assert.AreEqual(new Vector2Int(8, 4), target.tiles[8, 4].gridPosition);
+            Assert.AreEqual(TilePhysicsType.Wall, target.tiles[1, 1].physicsType);
+        }
+
+        /// <summary>
+        /// The other direction: a smaller snapshot must shrink the live grid to the snapshot's size so
+        /// room.width/height and the array agree for every later bounds check.
+        /// </summary>
+        [Test]
+        public void Snapshot_Restore_IntoLargerRoom_ShrinksTheTileGridToTheSnapshotSize()
+        {
+            RoomInstance source = CreateRoom("room_a", new Vector3Int(0, 0, 0));
+            RoomStateSnapshot snapshot = RoomStateSnapshot.CreateFromRoom(source);
+
+            RoomInstance target = CreateRoom("room_b", new Vector3Int(0, 0, 0));
+            target.width = 9;
+            target.height = 5;
+            target.InitializeTiles();
+
+            Assert.DoesNotThrow(() => snapshot.RestoreToRoom(target));
+
+            Assert.AreEqual(4, target.width);
+            Assert.AreEqual(3, target.height);
+            Assert.AreEqual(4, target.tiles.GetLength(0));
+            Assert.AreEqual(3, target.tiles.GetLength(1));
+        }
+
+        /// <summary>
+        /// A snapshot with no tile array (a malformed or hand-trimmed file) still resizes the grid to
+        /// the snapshot's dimensions, but must not blank cells the live room already held.
+        /// </summary>
+        [Test]
+        public void Snapshot_Restore_WithNoTileArray_KeepsExistingTilesWhenResizing()
+        {
+            RoomInstance target = CreateRoom("room_b", new Vector3Int(0, 0, 0));
+            target.tiles[1, 1] = new TileData { gridPosition = new Vector2Int(1, 1), physicsType = TilePhysicsType.Wall };
+
+            var snapshot = new RoomStateSnapshot
+            {
+                roomId = "room_b",
+                width = 6,
+                height = 4,
+                tiles = null,
+                doors = System.Array.Empty<DoorStateSnapshot>(),
+                spawnPoints = System.Array.Empty<SpawnPointSnapshot>(),
+                backgroundDecorations = System.Array.Empty<BackgroundDecorationSnapshot>(),
+                units = System.Array.Empty<UnitStateSnapshot>(),
+                objects = System.Array.Empty<ObjectStateSnapshot>(),
+                droppedItems = System.Array.Empty<DroppedItemSnapshot>(),
+                destroyedTiles = System.Array.Empty<Vector2Int>(),
+                unitOverrides = System.Array.Empty<UnitOverrideSnapshot>(),
+            };
+
+            snapshot.RestoreToRoom(target);
+
+            Assert.AreEqual(6, target.tiles.GetLength(0));
+            Assert.AreEqual(4, target.tiles.GetLength(1));
+            Assert.IsNotNull(target.tiles[1, 1], "an overlapping cell survives a resize with no tile data");
+            Assert.AreEqual(TilePhysicsType.Wall, target.tiles[1, 1].physicsType);
+        }
+
         // ── room-local conversion ────────────────────────────────────────────
 
         /// <summary>
@@ -347,7 +442,11 @@ namespace PFE.Tests.Map
             Vector2 localAtOrigin = WorldItemPickup.ToRoomLocal(atOrigin, world);
             Vector2 localOneRight = WorldItemPickup.ToRoomLocal(oneRight, world);
 
-            float roomWidthPixels = WorldConstants.ROOM_SIZE_PIXELS.x;
+            // The origin is the room's OWN canvas (`RoomOriginPixel` uses `room.width`, not the land
+            // default), and this fixture builds 4x3 rooms -- so the column step is 4 tiles, not the
+            // 48-tile `ROOM_SIZE_PIXELS.x`. Asserting the land default pinned a value the conversion
+            // no longer produces.
+            float roomWidthPixels = atOrigin.width * WorldConstants.TILE_SIZE;
             Assert.AreEqual(roomWidthPixels, localAtOrigin.x - localOneRight.x, 0.01f,
                 "the second room's local X is one room-width smaller for the same world point");
             Assert.AreEqual(0f, localAtOrigin.y - localOneRight.y, 0.01f,

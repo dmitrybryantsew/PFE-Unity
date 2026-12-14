@@ -150,6 +150,23 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             public float WeaponSkillMult = 1f;
             public int   OwnerSkillLevel = PFE.Systems.Combat.HitAvoidance.UnknownOwnerSkillLevel;
 
+            // The owner's damage multipliers — `Weapon.as:979-983` (`allDamMult`, and
+            // `gunsDamMult` for skill codes 2/3/4) plus `WMagic.as:97` (`spellsDamMult`).
+            // All 1 is the AS3 Pers declaration default, i.e. "the owner changes nothing", so
+            // every pre-existing damage assertion in this fixture keeps its old expected value.
+            public float AllDamMult    = 1f;
+            public float GunsDamMult   = 1f;
+            public float SpellsDamMult = 1f;
+
+            // The owner's crit channel — `Weapon.as:1696-1698`:
+            //   b.critCh = weapon.critCh + owner.critCh + critchAdd
+            //   b.critDamMult = owner.critDamMult + critDamPlus
+            // 0 / 2 are the UnitPlayer declaration defaults. CritCh is 0 rather than the player's
+            // 0.05 because these fixtures are about the firing cycle, not about crit odds: a
+            // non-zero chance would make the crit roll consume a number from the fake RNG stream.
+            public float CritCh      = 0f;
+            public float CritDamMult = 2f;
+
             /// <summary>
             /// Optional per-skill-code tier override, consulted before <see cref="OwnerSkillLevel"/>.
             /// Lets a fixture make the owner good at one skill and untrained in another, so a test can
@@ -184,6 +201,37 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 => TierByCode != null && TierByCode.TryGetValue(skillCode, out int tier)
                     ? tier
                     : OwnerSkillLevel;
+            float IWeaponStatSource.AllDamMult    => AllDamMult;
+            float IWeaponStatSource.GunsDamMult   => GunsDamMult;
+            float IWeaponStatSource.SpellsDamMult => SpellsDamMult;
+            float IWeaponStatSource.CritCh        => CritCh;
+            float IWeaponStatSource.CritDamMult   => CritDamMult;
+
+            /// <summary>
+            /// AS3 <c>World.w.alicorn</c> — the Alicorn Armor's tap-debounce exemption
+            /// (<c>Weapon.as:1299</c>). False by default: the debounce is the oracle's behaviour for
+            /// every ordinary owner, and a fixture that flips it proves the exemption is the cause.
+            /// </summary>
+            public bool AlicornForm { get; set; }
+
+            /// <summary>
+            /// The weapon's perk family stats, keyed exactly as AS3 concatenates them
+            /// (<c>family + suffix</c> — <c>"pyroDam"</c>). Empty by default, so every lookup misses
+            /// and returns the caller's fallback: the state of a weapon that opted into no family,
+            /// which is what every pre-existing assertion in this fixture assumes.
+            ///
+            /// <para>A dictionary rather than one field per suffix because the interesting property is
+            /// <i>which</i> suffix was asked for: a fixture that sets <c>pyroDam</c> and sees the
+            /// damage move proves the caller passed <c>"Dam"</c>, and a fixture that sets only
+            /// <c>pyroDet</c> proves it did not confuse the two.</para>
+            /// </summary>
+            public Dictionary<string, float> PerkStats;
+
+            float IWeaponStatSource.WeaponPerkStat(string family, string stat, float fallback)
+                => PerkStats != null && family != null && stat != null
+                   && PerkStats.TryGetValue(family + stat, out float v)
+                    ? v
+                    : fallback;
         }
 
         private sealed class RecordingAmmoSource : IAmmoSource

@@ -131,6 +131,25 @@
         public static bool TraumaApplies(bool alicorn) => !alicorn;
 
         /// <summary>
+        /// <c>if(World.w.godMode) hp = _loc5_; else if(!World.w.alicorn)
+        /// { this.pers.damage(_loc6_,param2); this.pers.bloodDamage(_loc6_,param2); }</c>
+        /// (<c>UnitPlayer.as:3337-3341</c>) — the organ pool and the blood pool take <b>no</b> damage
+        /// while the armour is worn.
+        ///
+        /// <para><b>Why this is the difference between a fair final fight and a death at 70 % HP.</b>
+        /// The organ pools are sized from <c>inMaxHP</c> (200 + 40 per level, <c>Pers.as:157,847</c>),
+        /// <i>not</i> from the armour's ×5 <c>maxhp</c>. With the gate missing, every hit still rolls a
+        /// random organ (20 % head at ×2, 40 % torso, 40 % legs) and a zero there calls
+        /// <c>Pers.die()</c> → <c>gameover</c> while the main health bar is still high — the reported
+        /// "game over arrives at 1050 / 1500". In the oracle that branch is simply never entered in
+        /// alicorn form: the only death left is the health bar reaching zero.</para>
+        ///
+        /// <para>The caller (<c>PlayerController.TakeDamage</c> / <c>ApplyDamage</c>) owns the call;
+        /// this predicate is the rule so the gate is a value an offline fixture can pin.</para>
+        /// </summary>
+        public static bool OrganDamageApplies(bool alicorn) => !alicorn;
+
+        /// <summary>
         /// <c>setInvParameters</c> is inside the <c>else</c> of the alicorn branch
         /// (<c>Pers.as:2207-2244</c>). Carried-item <c>&lt;sk&gt;</c> rows — the screwdriver's
         /// <c>possLockPick</c>, the figurines, the talismans, the modules — therefore stop granting

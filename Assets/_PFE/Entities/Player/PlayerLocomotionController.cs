@@ -427,7 +427,7 @@ namespace PFE.Entities.Player
             // 1.3 but makes the approach slower, which is what reads as drifting rather than running.
             float accelMult = _characterStats != null ? _characterStats.accelMult : 1f;
             _motor.SetAccelerationMultiplier(
-                _isFlying ? accelMult * FlightMath.AccelMultiplier : accelMult);
+                _isFlying ? accelMult * FlightMath.AccelMultiplierFor(AlicornBoostActive) : accelMult);
             _motor.SetCrouching(_isCrouching);
 
             // AS3 `UnitPlayer.as:2640` — `throu = (ctr.keyJump || !stay) && ctr.keySit || …`, which
@@ -668,6 +668,27 @@ namespace PFE.Entities.Player
             }
         }
 
+        /// <summary>
+        /// AS3 <c>loc.sky</c> (<c>&lt;options sky="1"&gt;</c>, the Thunder Head arena) — the room
+        /// where flight is not a toggle but the only way to be in the air (<c>Land.as:1267-1272</c>,
+        /// <c>UnitPlayer.as:1607-1610</c>), and where the movement ceiling is multiplied
+        /// (<c>:2463-2466</c>, <c>:2507-2510</c>).
+        ///
+        /// <para>Read fresh from <see cref="TilePhysicsController.CurrentRoom"/> for the same reason
+        /// <see cref="LevitationAllowed"/> is: the flag is per-room and the player crosses rooms
+        /// without a respawn. <c>hasSky</c> is the importer's <c>sky="1"</c> / <c>backwall="sky"</c>
+        /// flag (<c>RoomEnvironment.hasSky</c>), the same value <c>RoomCollisionTileGrid.OpenSky</c>
+        /// reads.</para>
+        /// </summary>
+        private bool InSkyRoom
+        {
+            get
+            {
+                PFE.Systems.Map.RoomInstance room = _motor != null ? _motor.CurrentRoom : null;
+                return room != null && room.environment != null && room.environment.hasSky;
+            }
+        }
+
         private void UpdateLevitation(MovementMotorState state, float dt)
         {
             if (_isLevitating)
@@ -737,8 +758,10 @@ namespace PFE.Entities.Player
         /// 0.96 with run held) every frame instead of accelerating it. Zeroing the velocity here
         /// would make the toggle read as a hard brake, which is not what it feels like.</para>
         ///
-        /// <para><b><c>if(loc.sky) isFly = true;</c> is not reproduced</b> (<c>:2716-2719</c>): the
-        /// port has no sky layer, so there is no location that forces flight on.</para>
+        /// <para><b><c>if(loc.sky) isFly = true;</c> is reproduced</b> (<c>:2716-2719</c>, and the
+        /// entry half at <c>Land.as:1267-1272</c>): in a sky room the toggle can only ever end with
+        /// flight ON — see <see cref="InSkyRoom"/>. The every-frame forcing lives in
+        /// <see cref="UpdateFlight"/>.</para>
         ///
         /// <para><b>The oracle's second toggle arm is not reproduced, and it is unreachable in
         /// practice.</b> <c>:2760-2769</c> is <c>else if(ableFly &amp;&amp; loc.levitOn &amp;&amp; rat == 0)</c>,
@@ -753,6 +776,10 @@ namespace PFE.Entities.Player
         private void ToggleFlight()
         {
             _isFlying = !_isFlying;
+            if (InSkyRoom)
+            {
+                _isFlying = true;
+            }
             _flightTime = 0f;
         }
 
@@ -763,7 +790,14 @@ namespace PFE.Entities.Player
         }
 
         /// <summary>
-        /// The three ways flight ends without the player toggling it.
+        /// The three ways flight ends without the player toggling it — and the one room that forces
+        /// it back on.
+        ///
+        /// <para><b>A sky room</b> — <c>UnitPlayer.as:1607-1610</c> runs <c>if(loc.sky) isFly =
+        /// true;</c> every frame, and <c>Land.as:1267-1272</c> sets the same on entry. The arena has
+        /// no floor to stand on, so flight is not a toggle there and <c>ableFly</c> is never
+        /// required; the <c>!LevitationAllowed</c> gate below still wins (no shipped room is both
+        /// <c>sky</c> and <c>levitoff</c>).</para>
         ///
         /// <para><b>Water</b> — <c>isFly = false</c> is the first line of the oracle's submerged
         /// branch (<c>UnitPlayer.as:1364</c>), so a flyer who enters deep water is grounded for the
@@ -782,6 +816,16 @@ namespace PFE.Entities.Player
         /// </summary>
         private void UpdateFlight(MovementMotorState state)
         {
+            // AS3 `UnitPlayer.as:1607-1610` — `if(loc.sky) isFly = true;`, every frame and
+            // unconditionally. The entry half is `Land.as:1267-1272` (`gg.isFly = true`), but the
+            // arena is entered through transitions that never run that line, so forcing the flag
+            // here covers entry, the double-jump toggle and any other path that cleared it. Water
+            // still wins (`:1364`): a submerged flyer is not flying.
+            if (InSkyRoom && !state.IsFullySubmerged)
+            {
+                _isFlying = true;
+            }
+
             if (!_isFlying)
             {
                 return;
@@ -796,6 +840,14 @@ namespace PFE.Entities.Player
             if (!LevitationAllowed)
             {
                 EndFlight();
+                return;
+            }
+
+            // A sky room never needs the `ableFly` grant: the oracle's `Land.as:1267` sets `isFly`
+            // on entry with no potion, and `:1607` keeps it set. Without this the flight would end
+            // the frame after it started in the arena, where the player carries no `potion_fly`.
+            if (InSkyRoom)
+            {
                 return;
             }
 
@@ -842,7 +894,13 @@ namespace PFE.Entities.Player
                 _motor.AddVerticalImpulse(-levidy);
             }
 
-            _flightTime = FlightMath.AdvanceFlightTime(_flightTime);
+            // The phase advances by the canonical frames this step covers, exactly like the impulse
+            // the motor scales by `RateFramesPerStep` — at 60 Hz sim a step is half a 30 Hz frame, so
+            // the bob's frequency stays the oracle's 20π-frame period instead of doubling.
+            float rateFrames = _motor is TilePhysicsController tileMotor
+                ? tileMotor.CanonicalRateFramesPerStep
+                : 1f;
+            _flightTime = FlightMath.AdvanceFlightTime(_flightTime, rateFrames);
             _motor.AddVerticalImpulse(FlightMath.Bob(_flightTime));
         }
 
@@ -1059,23 +1117,37 @@ namespace PFE.Entities.Player
 
             if (_isFlying)
             {
-                // AS3 `:2500-2502` — `if(isFly) maxSpeed *= 1.3`. Read before the crouch/water arms
-                // because the oracle's `isFly` block sits after every one of them and OVERWRITES the
-                // ceiling; a flying player who crouches still flies at 1.3×.
-                speed = walkSpeed * FlightMath.SpeedMultiplier;
+                // AS3 `UnitPlayer.as:2456-2516` — the movement block is a LADDER that picks a
+                // ceiling, and the `isFly` arm then MULTIPLIES that pick by 1.3 (`:2500-2502`); it
+                // does not reset to walking speed. The run term (`:2472-2474` `if(isRun && stay)
+                // maxSpeed = runSpeed`) is therefore still live while flight is on: a grounded flyer
+                // holding Shift runs at `runSpeed * 1.3`. The port used to assign `walkSpeed * 1.3`
+                // here outright, which silently dropped the run key for as long as `_isFlying` was
+                // set (the double-jump toggle, a potion, the Alicorn Armour, a sky room) — the
+                // "can't sprint any more" report once the flight fix let the flag engage.
+                //
+                // `:2463-2466` `if(loc.sky) maxSpeed *= 3;` runs BEFORE the run assignment, so a
+                // grounded runner in a sky room gets `runSpeed` (not x3) and an airborne flyer gets
+                // `walkSpeed * 3`; both orderings live in FlightMath.FlyingCeiling. Crouch sits
+                // after run in the ladder (`:2476-2478`) and overwrites it; water cannot reach this
+                // branch because a submerged flyer's flight is ended in UpdateFlight.
+                speed = Crouching(state)
+                    ? walkSpeed * Mathf.Clamp(crouchSpeedMultiplier, 0.1f, 1f) * FlightMath.SpeedMultiplier
+                    : FlightMath.FlyingCeiling(
+                        walkSpeed,
+                        runSpeed,
+                        running: (_runHeld || RunForced) && state.IsGrounded,
+                        inSky: InSkyRoom);
 
-                // `:2503-2511` — the Alicorn Armor's Shift boost replaces that ceiling with
-                // `runSpeed * pers.alicornFlyMult`, and needs more than 20 mana. `_runHeld` is the
-                // port's run key (AS3 `ctr.keyRun`); the mana floor is read from the budget the
-                // drain charges.
-                if (_characterStats != null && _characterStats.IsAlicornForm
-                    && FlightMath.AlicornBoostActive(
-                        alicorn: true,
-                        runHeld: _runHeld || RunForced,
-                        mana: _unitStats != null ? _unitStats.Mana.Value : 0f))
+                // `:2503-2511` — the Alicorn Armor's Shift boost REPLACES that ceiling with
+                // `runSpeed * pers.alicornFlyMult`, and needs more than 20 mana. The boost's own
+                // `if(loc.sky) maxSpeed *= 2` is its own term: the ladder's terms are overwritten,
+                // not compounded (`maxSpeed = runSpeed * …` is an assignment).
+                if (AlicornBoostActive)
                 {
                     ResolveWalkAndRun(out _, out float flyRunSpeed);
-                    speed = FlightMath.AlicornFlySpeed(flyRunSpeed, _characterStats.alicornFlyMult);
+                    speed = FlightMath.AlicornFlySpeed(flyRunSpeed, _characterStats.alicornFlyMult)
+                        * (InSkyRoom ? FlightMath.SkyBoostMultiplier : 1f);
                 }
             }
             else if (_isLevitating)
@@ -1184,6 +1256,21 @@ namespace PFE.Entities.Player
         /// place.</para>
         /// </summary>
         private bool RunForced => _characterStats != null && _characterStats.runForever > 0;
+
+        /// <summary>
+        /// AS3 <c>World.w.alicorn &amp;&amp; this.ctr.keyRun &amp;&amp; mana &gt; 20</c> (<c>UnitPlayer.as:2503</c>)
+        /// — the Alicorn Armor's Shift boost. It raises the flying ceiling
+        /// (<see cref="ResolveTargetHorizontalSpeed"/>) and restores the full acceleration ramp
+        /// (<c>_loc4_ = accel</c>, <c>:2505</c>; see <c>FixedUpdate</c>), which is why both read
+        /// this one predicate. <c>_runHeld</c> is the port's run key (AS3 <c>ctr.keyRun</c>); the
+        /// mana floor is read from the budget the drain charges.
+        /// </summary>
+        private bool AlicornBoostActive =>
+            _characterStats != null && _characterStats.IsAlicornForm
+            && FlightMath.AlicornBoostActive(
+                alicorn: true,
+                runHeld: _runHeld || RunForced,
+                mana: _unitStats != null ? _unitStats.Mana.Value : 0f);
 
         // ──────────────────────────────────────
         //  Gravity

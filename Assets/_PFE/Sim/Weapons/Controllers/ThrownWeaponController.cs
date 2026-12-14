@@ -181,6 +181,15 @@ namespace PFE.Systems.Weapons.Controllers
         /// </summary>
         private float Mazil => _statSource != null ? _statSource.MazilAdd : 0f;
 
+        /// <summary>
+        /// <c>Pers.allDamMult</c> — the base <c>Weapon.setPers</c> half of <c>damMult</c>
+        /// (<c>Weapon.as:979</c>), which <c>WThrow.shoot</c> multiplies into both the impact and the
+        /// blast (<c>WThrow.as:185-186</c>). WThrow does not override <c>setPers</c>, so the only
+        /// other factor is <c>gunsDamMult</c> for skills 2/3/4 — a thrown weapon's skill is 5
+        /// (explosives), so it never applies. 1 for a rig with no owner stats.
+        /// </summary>
+        private float AllDamMult => _statSource != null ? _statSource.AllDamMult : 1f;
+
         private readonly List<ShotPlan> _plans = new();
 
         // ── Constructor ───────────────────────────────────────────────────────
@@ -309,6 +318,14 @@ namespace PFE.Systems.Weapons.Controllers
             // → t_auto = 3, no shot. The `param1` half is the "fired by a system, not by a click" flag;
             // its port equivalent is `State.AutomaticTrigger`, set for an NPC's weapon so a held
             // trigger is not locked out after one throw. See WeaponRuntimeState.AutomaticTrigger.
+            //
+            // NOTE: the oracle's third term, `!World.w.alicorn` (WThrow.as:73), is deliberately NOT
+            // added here yet, because this branch is currently unreachable: the `if (State.TAttack > 0)
+            // return;` above skips it for the whole throw window, by which time `TAuto` has decayed to
+            // 0, and for `rapid <= 3` — the only cadence that could reach it — `IsAuto` is already
+            // true. So a held trigger streams today regardless of the flag, and adding the term would
+            // be inert code. Recorded rather than papered over; the term becomes necessary the moment
+            // that early return is moved below the debounce, which is the real fix for WThrow parity.
             bool isAuto = _def.IsAuto;
             if (!isAuto && State.TAuto > 0 && !State.AutomaticTrigger)
             {
@@ -357,14 +374,31 @@ namespace PFE.Systems.Weapons.Controllers
 
             DamageContext damCtx = DamageContext.FromWeapon(
                 _def, State.OwnerFaction,
-                // No ownerWeaponSkillLevel / weaponSkillMultiplier: WThrow's damage shape is NOT the
-                // base one. It inlines `(damage + damAdd) * damMult * (1 + (_loc1_ - 1) * 0.5)`
-                // (:185-186) — half the skill bonus the base resultDamage() applies, and without
-                // skillPlusDam or the `(1 - breaking*0.3)` wear term. Encoding that per-class shape
-                // belongs to the weapon-skill plan, not to a shared factory, so the shot is built
-                // unscaled here and the gap is recorded in
-                // docs/AUDIT_throwable_and_explosive_2026-10-03.md.
-                ammo: ammo);
+                // WThrow's damage shape is its own, and `FromWeapon` now encodes it from
+                // `weaponType == Thrown`: `(damage + damAdd) * damMult * (1 + (_loc1_-1)*0.5)`
+                // (WThrow.as:185-186) — HALF the skill bonus, no skillPlusDam, no wear term, and a
+                // precision that goes through `setBullet` without the owner's precMult at all.
+                //
+                // So the multiplier is passed and the factory halves it. It used to be withheld
+                // entirely, which was recorded as a known gap; the effect was that throwing skill
+                // moved a grenade's velocity (`getVel` takes `_loc1_ * skillConf`) but never its
+                // damage.
+                weaponSkillMultiplier: WeaponSkill,
+                ammo: ammo,
+                // `damMult`'s base half is NOT part of that shape difference: WThrow uses the base
+                // `damMult`, so `Pers.allDamMult` scales a grenade exactly as it scales a
+                // bullet (Weapon.as:979). Read live, so a mid-run perk or the Alicorn Armor moves it.
+                ownerDamageMultiplier: AllDamMult,
+                // Weapon.setBullet:1696-1698 — `b.critDamMult = 1` is then overwritten for a
+                // physical throw (:195), but the crit CHANCE the bullet carries is the owner's, and
+                // an explosive throw's blast keeps the full crit multiplier.
+                ownerCritChance:     _statSource != null ? _statSource.CritCh : 0f,
+                ownerCritMultiplier: _statSource != null ? _statSource.CritDamMult : (float?)null,
+                // The weapon's perk family (Weapon.setPers:999-1041). WThrow calls setBullet, so the
+                // `Pier`/`Knock`/`Critch` terms reach a grenade through the same payload fields a
+                // bullet uses; `Dam`/`Det` ride the damage expression above.
+                ownerStats: _statSource,
+                perkFamily: State.PerkFamily);
 
             ShotCues cues = new ShotCues(
                 playShootSound:   !string.IsNullOrEmpty(_def.soundShoot),
@@ -466,6 +500,11 @@ namespace PFE.Systems.Weapons.Controllers
                 worldPosition: new Vector2(State.X, State.Y),
                 angleRad:      0f,
                 kind:          ShotKind.Mine,
+                // A SIGNAL, not a damage carrier: the spawner reads FuseFrames==0 to call
+                // `MineObject.DetonateAll`, and each already-placed mine detonates with the context
+                // it was given at placement time (the throw path above, owner stats included). So
+                // the defaults here are inert on purpose — do not "fix" them by passing owner stats,
+                // that would put a second, differently-scaled context on a shot that deals no damage.
                 damage:        DamageContext.FromWeapon(_def, State.OwnerFaction),
                 pelletIndex:   0,
                 totalPellets:  1,

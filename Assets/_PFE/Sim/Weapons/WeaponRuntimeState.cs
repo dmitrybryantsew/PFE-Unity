@@ -228,6 +228,27 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public FactionType OwnerFaction = FactionType.Neutral;
 
+        /// <summary>
+        /// The weapon's root <c>@perk</c> family — AS3's <c>this.opt[family]</c>
+        /// (<c>Weapon.as:427</c>), the key <c>Weapon.setPers</c> tests before applying any of the ten
+        /// perk stats (<c>:999-1041</c>). <c>null</c> or empty means "no family", which is AS3's state
+        /// for a row with no <c>@perk</c>.
+        ///
+        /// <para><b>Why here and not on the definition.</b> Same reason as
+        /// <see cref="AmmoTypeOverride"/> one field up: <c>WeaponDefinition</c> is a shared
+        /// <c>ScriptableObject</c> and does not even carry this attribute — <c>@perk</c> lives in
+        /// AllData and the importer never read it, so the only existing source is
+        /// <c>WeaponXmlExtrasReader</c>. The state is per instance, created by
+        /// <c>WeaponControllerFactory</c>, which is the one place that can resolve the row and stamp
+        /// it. Controllers read it as <c>State.PerkFamily</c> and hand it to
+        /// <c>DamageContext.FromWeapon</c>.</para>
+        ///
+        /// <para><b>Null is the safe default.</b> An enemy built without the AllData text, or a test
+        /// rig, gets no family and therefore every perk stat at its identity — AS3's behaviour for a
+        /// weapon that opted into nothing.</para>
+        /// </summary>
+        public string PerkFamily;
+
         // ── Observable state for the view ─────────────────────────────────────
         //
         // Plain values, not R3 ReactiveProperty<T>: PFE.Sim must not reference R3.Unity, and the

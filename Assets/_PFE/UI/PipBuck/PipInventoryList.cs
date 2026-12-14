@@ -121,7 +121,10 @@ namespace PFE.UI.PipBuck
         public string Favorite;
 
         /// <summary>
-        /// The <c>ammo</c> column. For a weapon, the rounds in it; for a valuable item, its price.
+        /// The <c>ammo</c> column. For a weapon, <b>the rounds the player owns for it</b> — the bag's
+        /// total for that round family plus the rounds in the magazine, which is what
+        /// <c>PipPageInv.as:148</c> writes (<see cref="PipInventoryList.AmmoColumn"/>), <i>not</i> the
+        /// magazine alone. For a valuable item, its price.
         /// </summary>
         public string Extra;
 
@@ -549,6 +552,44 @@ namespace PFE.UI.PipBuck
             }
 
             return key;
+        }
+
+        /// <summary>
+        /// The weapons page's <c>ammo</c> column — how many rounds of this weapon's ammunition the
+        /// player <b>owns</b>, not how many are in the magazine.
+        ///
+        /// <para><c>PipPageInv.as:144-155</c> is the whole rule:</para>
+        /// <code>
+        /// if(inv.ammos[_loc2_.ammoBase] != null) _loc5_.ammo = inv.ammos[_loc2_.ammoBase] + _loc2_.hold;
+        /// else                                     _loc5_.ammo = inv.items[_loc2_.ammo].kol + _loc2_.hold;
+        /// </code>
+        /// <para><c>inv.ammos[base]</c> is the bag's total for that round <i>family</i> —
+        /// <c>Invent.getKolAmmos</c> (<c>Invent.as:1562-1575</c>) zeroes the map and then adds
+        /// <c>item.kol</c> for every bag row whose <c>@base</c> is non-empty — and <c>hold</c> is the
+        /// rounds in the gun. Those are <b>disjoint</b> stocks: loading removes the rounds from the bag
+        /// stack (<c>Weapon.as:1719-1732</c>), so bag + magazine is the whole supply. A column showing
+        /// <c>hold</c> alone reads as "this gun has 24 rounds" when the player is carrying 300.</para>
+        ///
+        /// <para><b>Why the branch survives into the port.</b> <c>ammos</c> is keyed by the <c>@base</c>
+        /// values the <i>item table</i> declares (<c>Invent.as:91-94</c>), so a weapon whose
+        /// <c>&lt;a&gt;</c> names a round that is nobody's base — <c>saw</c>, <c>rocket</c>,
+        /// <c>bcell</c>, <c>egg</c>, <c>not</c>, <c>recharg</c> — has no entry, and the Oracle falls
+        /// back to that one round's own stack. Reading the family total there would print <c>0</c> for
+        /// a chainsaw the player has fuel for.</para>
+        /// </summary>
+        /// <param name="bagRoundsByBase">
+        /// The bag's total for the round family — <c>inv.ammos[ammoBase]</c>.
+        /// </param>
+        /// <param name="bagRoundsOfTheRound">
+        /// The bag's total for that one round — <c>inv.items[ammo].kol</c>.
+        /// </param>
+        /// <param name="ammoBaseIsABase">Whether <c>inv.ammos[ammoBase] != null</c>.</param>
+        /// <param name="roundsInWeapon">The magazine — <c>hold</c>.</param>
+        public static int AmmoColumn(int bagRoundsByBase, int bagRoundsOfTheRound,
+            bool ammoBaseIsABase, int roundsInWeapon)
+        {
+            int bag = ammoBaseIsABase ? bagRoundsByBase : bagRoundsOfTheRound;
+            return bag + roundsInWeapon;
         }
 
         /// <summary>

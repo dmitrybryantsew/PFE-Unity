@@ -106,6 +106,15 @@ namespace PFE.Systems.Weapons
 
             var state = new WeaponRuntimeState(def);
             state.OwnerFaction = ownerFaction;
+            // AS3 `this.opt[node.@perk] = true` (Weapon.as:427): which of the ten perk families this
+            // weapon opted into. `WeaponDefinition` does not carry `@perk` — the importer never read
+            // it — so it is resolved from the shipped AllData row here and stamped onto the state,
+            // which is the per-instance seam the controllers read (`State.PerkFamily`).
+            //
+            // Null is correct and common: most rows declare no family, and every context built from
+            // one then gets each perk stat at its identity. Resolved once per weapon creation, never
+            // on the fire path, and cached by weapon id inside the resolver.
+            state.PerkFamily = WeaponPerkFamily.Resolve(PlayerInventory.AllDataText, def.weaponId);
 
             if (_debugSettings?.LogWeaponControllerDiagnostics == true)
                 Debug.Log($"[WeaponControllerFactory] Created UnarmedWeaponController (WKick) for '{def.weaponId}'.");
@@ -158,6 +167,15 @@ namespace PFE.Systems.Weapons
 
             var state = new WeaponRuntimeState(def);
             state.OwnerFaction = ownerFaction;
+            // AS3 `this.opt[node.@perk] = true` (Weapon.as:427): which of the ten perk families this
+            // weapon opted into. `WeaponDefinition` does not carry `@perk` — the importer never read
+            // it — so it is resolved from the shipped AllData row here and stamped onto the state,
+            // which is the per-instance seam the controllers read (`State.PerkFamily`).
+            //
+            // Null is correct and common: most rows declare no family, and every context built from
+            // one then gets each perk stat at its identity. Resolved once per weapon creation, never
+            // on the fire path, and cached by weapon id inside the resolver.
+            state.PerkFamily = WeaponPerkFamily.Resolve(PlayerInventory.AllDataText, def.weaponId);
 
             // Mirror Weapon.create() dispatch in AS3 (Weapon.as:345-394), same precedence:
             // tip first, then punch, then the ranged base class.
@@ -182,8 +200,10 @@ namespace PFE.Systems.Weapons
 
                 case WeaponType.Magic:          // tip 5 → WMagic
                     // Takes the stat source too, for the `checkAvail` skill gate WMagic.attack() runs
-                    // (WMagic.as:46-52) — the same gate ranged and melee already apply.
-                    controller = new MagicWeaponController(state, _manaSource, _statSource);
+                    // (WMagic.as:46-52) — the same gate ranged and melee already apply. And the RNG:
+                    // `super.shoot()` inherits the muzzle-angle deviation draw (Weapon.as:1460), so a
+                    // spell needs the same combat stream a bullet does.
+                    controller = new MagicWeaponController(state, _manaSource, _statSource, _rng);
                     break;
 
                 case (WeaponType)PaintTip:      // tip 12 → WPaint — no Unity class, and no data uses it

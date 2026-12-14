@@ -1620,12 +1620,24 @@ namespace PFE.UI.PipBuck.Pages
             bool failOpen = tier >= 100;
             int razn = failOpen ? 0 : lvl - tier;
             float skillConf = razn == 1 ? 0.75f : razn >= 2 ? 0.5f : 1f;
-            float skillPlusDam = razn < 0 ? 1f - razn * 0.1f : 1f;
+            // Weapon.as:984-992 — the over-qualification bonus, which the BASE resultDamage applies
+            // (:1629). **WMagic.resultDamage does not** (WMagic.as:100-103: `(p1 + damAdd) * damMult
+            // * p2`), so a spell must pass 1 here or the pane prints a number the game will never
+            // deal: at magic tier 5 a_magic (lvl 0) has razn -5, i.e. x1.5, and the pane said 570
+            // where the oracle's own pane says 380.
+            float skillPlusDam = tip == 5 || razn >= 0 ? 1f : 1f - razn * 0.1f;
 
             float damMult = stats != null ? stats.allDamMult : 1f;
             if (skill == 2 || skill == 3 || skill == 4)             // Weapon.as:980-983
             {
                 damMult *= stats != null ? stats.gunsDamMult : 1f;
+            }
+            // WMagic.setPers:97 — `damMult *= param2.spellsDamMult`. The magic override runs after
+            // the base setPers, so a spell's damMult is allDamMult x spellsDamMult. The pane was
+            // missing this term, which made a spell-damage perk or potion invisible here.
+            if (tip == 5)
+            {
+                damMult *= stats != null ? stats.spellsDamMult : 1f;
             }
 
             // PipPage.as:551 reads `w.precMult`, which setPers builds from allPrecMult (Weapon.as:976)

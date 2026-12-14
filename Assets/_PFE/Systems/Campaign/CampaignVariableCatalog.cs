@@ -264,9 +264,13 @@ namespace PFE.Systems.Campaign
                 "GameData.as:818, GameData.as:1562, GameData.as:1611"),
 
             new ImportantTriggerInfo(
-                "storm", "2 | 3",
-                "Storm story stage; set by the quest scripts that run the storm sequence.",
-                "GameData.as:695, GameData.as:742, GameData.as:803"),
+                "storm", "0..5",
+                "Storm story stage, and the endgame's only switch. 0 reset (vse), 1 the storm arrives " +
+                "(stablePi0), 2/3 the storm quests, 4 the Stable Pi has fallen to the attack " +
+                "(dialStorm5) and 5 the Alicorn Armour is on (stablePi4). Entering `stable_pi` while " +
+                "this is 4 lands you in `stable_pi_atk` — the land that holds the `конец` room, the " +
+                "professor's death and the armour — and while it is 5 in `stable_pi_surf`.",
+                "Game.as:405-424 (Encounter), GameData.as:695/742/803/817, GameData.as:1548/1574/1610"),
 
             new ImportantTriggerInfo(
                 "observer", "0 | 1",

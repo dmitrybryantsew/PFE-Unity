@@ -329,6 +329,16 @@ namespace PFE.Systems.Weapons.Controllers
         private float MeleeDamMult => _statSource != null ? _statSource.MeleeDamMult : 1f;
 
         /// <summary>
+        /// <c>Pers.allDamMult</c> — the other half of the melee <c>damMult</c>. <c>WClub.setPers</c>
+        /// calls the base <c>Weapon.setPers</c> first, which seeds <c>damMult = Pers.allDamMult</c>
+        /// (<c>Weapon.as:979</c>), and only then multiplies the melee factor in
+        /// (<c>WClub.as:205</c>). The port had the melee half and not the base half, so a swing
+        /// ignored the attack skill, the damage perks and the Alicorn Armor. Skill code 1 is not one
+        /// of the gun codes, so <c>gunsDamMult</c> never applies here.
+        /// </summary>
+        private float AllDamMult => _statSource != null ? _statSource.AllDamMult : 1f;
+
+        /// <summary>
         /// The owner's weapon-skill <b>tier</b> for this weapon's skill code — AS3
         /// <c>(owner as UnitPlayer).pers.getWeapLevel(this.skill)</c> (<c>Weapon.as:1368</c>), a 0..5
         /// tier, not a point total. <see cref="HitAvoidance.UnknownOwnerSkillLevel"/> when there is no
@@ -819,7 +829,20 @@ namespace PFE.Systems.Weapons.Controllers
                 ownerWeaponSkillLevel: OwnerWeaponSkillLevel,
                 weaponSkillMultiplier: WeaponSkillMultiplier,
                 critInvisChance: _statSource != null ? _statSource.CritInvis : 0f,
-                desintegrChance: _statSource != null ? _statSource.Desintegr : 0f);
+                desintegrChance: _statSource != null ? _statSource.Desintegr : 0f,
+                // `damMult`'s base half (Weapon.setPers:979). The melee factor rides on
+                // WithScaledDamage below, where it already was.
+                ownerDamageMultiplier: AllDamMult,
+                // Weapon.setBullet:1696-1698 — the owner's crit chance and crit multiplier.
+                ownerCritChance:     _statSource != null ? _statSource.CritCh : 0f,
+                ownerCritMultiplier: _statSource != null ? _statSource.CritDamMult : (float?)null,
+                // The weapon's perk family (Weapon.setPers:999-1041). WClub.resultDamage is
+                // `(p1 + damAdd) * damMult * p2 * skillPlusDam * (1 - breaking*0.6)`
+                // (WClub.as:647-650), so the family's `Det` addend and `Dam` multiplier reach a swing
+                // exactly as they reach a bullet — only the wear factor differs, and that is applied
+                // below in wearMult.
+                ownerStats: _statSource,
+                perkFamily: State.PerkFamily);
             // Apply power / combo multiplier to base damage. Scaled through one method rather than a
             // positional re-construction: the 16-argument copy this replaced silently dropped
             // ownerFaction, and would drop every field added to DamageContext afterwards.

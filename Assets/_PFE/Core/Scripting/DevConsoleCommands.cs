@@ -11,6 +11,7 @@ using PFE.Systems.Combat;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Streaming;
+using PFE.Systems.RPG;
 using PFE.Systems.Weapons;
 using PFE.UI.MainMenu;
 using UnityEngine;
@@ -179,6 +180,52 @@ namespace PFE.Core.Scripting
 
             player.Stats.Damage(player.Stats.MaxHp.Value + 1f);
             return "[player] Player killed.";
+        }
+
+        /// <summary>
+        /// Toggle full invulnerability for the player — <c>god</c> in the console,
+        /// <c>player:God()</c> from Lua.
+        ///
+        /// <para><b>Not a heal dressed up as a god mode.</b> The old <c>god</c> verb called
+        /// <see cref="SetHealth"/> with <c>float.MaxValue</c>, and <c>UnitStats.Heal</c> clamps to the
+        /// health ceiling — so it was a full heal and nothing more: organ damage, bleeding, poison,
+        /// radiation, drowning and a killing blow all still landed. This drives
+        /// <see cref="PlayerController.SetCheatInvulnerable"/>, which refuses every damage and death
+        /// entry point, keeps the AI from targeting the player, skips knockback and closes the
+        /// radiation block. Turning it on also tops the health bar up to its ceiling.</para>
+        /// </summary>
+        public string God()
+        {
+            var player = Player();
+            if (player == null) return "[god] No player in scene.";
+            return God(!player.IsCheatInvulnerable);
+        }
+
+        /// <summary>Set full invulnerability on (<paramref name="enabled"/>) or off.</summary>
+        public string God(bool enabled)
+        {
+            var player = Player();
+            if (player == null) return "[god] No player in scene.";
+
+            player.SetCheatInvulnerable(enabled);
+
+            if (enabled && player.Stats != null)
+            {
+                player.Stats.Heal(player.Stats.MaxHp.Value);
+            }
+
+            if (player.IsCheatInvulnerable != enabled)
+            {
+                return $"[god] Asked for {(enabled ? "ON" : "OFF")} but the player is still " +
+                       $"{(player.IsCheatInvulnerable ? "ON" : "OFF")}.";
+            }
+
+            string hp = player.Stats != null
+                ? $"{player.Stats.CurrentHp.Value:0.#}/{player.Stats.MaxHp.Value:0.#}"
+                : "n/a";
+            return $"[god] Full invulnerability {(enabled ? "ON" : "OFF")} — hp {hp}, " +
+                   $"invulnerable={player.IsInvulnerable} " +
+                   $"(cheat={player.IsCheatInvulnerable}, runtime={player.RuntimeInvulnerable}).";
         }
 
         // ── Weapons ───────────────────────────────────────────────────────────
@@ -551,6 +598,65 @@ namespace PFE.Core.Scripting
                    $"{player.Stats.ArmourIntegrity.CurrentValue * 100f:0.#}%.";
         }
 
+        /// <summary>
+        /// Toggle the Alicorn Armor — <c>alicorn</c> in the console, <c>player:Alicorn()</c> from Lua.
+        ///
+        /// <para><b>Why this exists.</b> The armour is granted by one script action in one room of one
+        /// land (<c>stablePi4</c>, the <c>конец</c> room), and that room is only placed in
+        /// <c>stable_pi_atk</c> — so until the campaign is actually played to the endgame there is no
+        /// way to look at the thing at all. AS3 had the same verb in its own console
+        /// (<c>Consol.as:516-526</c>: <c>if(World.w.alicorn) gg.alicornOff(); else gg.alicornOn();</c>),
+        /// and this is its port.</para>
+        ///
+        /// <para><b>It reports the stat block, not just the flag.</b> The armour's whole effect arrives
+        /// through one recompute that reads the flag, so a silent toggle and a broken recompute look
+        /// identical from the outside. Printing the multipliers is what tells them apart — and it is
+        /// what the bug report ("equipping it gives nothing related") could not answer.</para>
+        ///
+        /// <para><b>Equipping the <c>ali</c> armour row is not this.</b> That row is the paper-doll
+        /// sprite set and its ratings; the Alicorn Armor is a <c>World.w.alicorn</c> world flag that
+        /// empties the armour slot, grants five built-in weapons and applies the <c>alicorn</c> effect
+        /// row. The F2 Armor tab can only do the former.</para>
+        /// </summary>
+        public string Alicorn()
+        {
+            var player = Player();
+            if (player == null) return "[alicorn] No player in scene.";
+
+            PlayerAlicornArmor armour = player.AlicornArmor;
+            if (armour == null)
+            {
+                return "[alicorn] The player has no PlayerAlicornArmor component. It is created in " +
+                       "PlayerController.Awake; a rig assembled by hand does not get one.";
+            }
+
+            bool wantOn = !armour.IsOn;
+            armour.SetAlicorn(wantOn);
+
+            if (armour.IsOn != wantOn)
+            {
+                return $"[alicorn] Asked for {(wantOn ? "ON" : "OFF")} but the armour is still " +
+                       $"{(armour.IsOn ? "ON" : "OFF")} — the component was never constructed " +
+                       "(see the warning it logged).";
+            }
+
+            CharacterStats stats = player.CharacterStats;
+            if (stats == null) return $"[alicorn] {(armour.IsOn ? "ON" : "OFF")} (no CharacterStats to report).";
+
+            return $"[alicorn] {(armour.IsOn ? "ON" : "OFF")} — " +
+                   $"hp {player.Stats.CurrentHp.Value:0.#}/{player.Stats.MaxHp.Value:0.#}, " +
+                   $"damage x{stats.allDamMult:0.##}, " +
+                   $"accuracy x{stats.allPrecMult:0.##}, " +
+                   $"speed x{stats.allSpeedMult:0.##}, " +
+                   $"heal x{stats.healMult:0.##}, " +
+                   $"spell cost x{stats.allDManaMult:0.##}, " +
+                   $"melee {stats.meleeR:0.#}, " +
+                   $"mana regen floor {stats.recManaMin:0.#}, " +
+                   $"flight {(player.IsFlyingUnit ? "on" : "off")}, " +
+                   $"switches on={armour.SwitchesOn} off={armour.SwitchesOff}, " +
+                   $"refused weapons={armour.RefusedWeapons}.";
+        }
+
         /// <summary>Report the player's position, health, equipped weapon and armour.</summary>
         public string Status()
         {
@@ -570,6 +676,7 @@ namespace PFE.Core.Scripting
             sb.Append(string.IsNullOrEmpty(armourId)
                 ? " armour=none"
                 : $" armour='{armourId}' condition={player.Stats.ArmourIntegrity.CurrentValue * 100f:0.#}%");
+            sb.Append($" god={(player.IsCheatInvulnerable ? "on" : "off")}");
 
             return sb.ToString();
         }

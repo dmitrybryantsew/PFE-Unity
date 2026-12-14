@@ -138265,6 +138265,11 @@ MonoBehaviour:
   - armorId: ali
     hidesMane: 1
     partOverrides:
+    - partIndex: 0
+      armorSprite: {fileID: -39957892216141377, guid: 59f910e7938fdc345b72e9d400ecc51d, type: 3}
+      pivotOverride: {x: 0.69472796, y: 0.23930298}
+      positionOffset: {x: 0, y: 0}
+      localOffset: {x: 0, y: 0}
     - partIndex: 1
       armorSprite: {fileID: -3448757404833851647, guid: 988d8976915e44b459bbb2d8cf90837e, type: 3}
       pivotOverride: {x: 0.63366336, y: 0.8568019}
@@ -138325,6 +138330,11 @@ MonoBehaviour:
       pivotOverride: {x: 1.6214689, y: -0.7109045}
       positionOffset: {x: 0, y: 0}
       localOffset: {x: 0.122999996, y: -0.157}
+    - partIndex: 28
+      armorSprite: {fileID: -39957892216141377, guid: 2060223ab0db0604aaf4147fc817245d, type: 3}
+      pivotOverride: {x: 0.875969, y: 0.65979385}
+      positionOffset: {x: 0, y: 0}
+      localOffset: {x: 0, y: 0}
     hiddenHeadParts:
     - morda_base
     - forelock

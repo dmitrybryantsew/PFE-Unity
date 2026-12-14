@@ -389,6 +389,72 @@ namespace PFE.Tests.Editor.Entities.Units
         }
 
         /// <summary>
+        /// The Thunder Head's body is <b>assigned</b> by its track, and the assignment has to reach the
+        /// motor — pinning the controller alone is not enough.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The reported defect.</b> The 29 bound weapon mounts orbited the arena while the
+        /// Thunder Head itself never left its spawn tile. <c>ThunderHeadBrain.ApplyTrack</c> — the port
+        /// of <c>UnitThunderHead.setUgolPos()</c> (<c>UnitThunderHead.as:241-255</c>) — wrote
+        /// <c>_controller.transform.position</c> and nothing else. A spawned unit's motor
+        /// (<c>TilePhysicsController.StepMotor</c>) rebuilds the transform from <c>MotorData.Px/Py</c>
+        /// every non-fixed step and runs one tick <i>after</i> the brain
+        /// (<c>EnemyBrain.TickOrder = UnitMotor - 1</c>), so the transform was overwritten with the
+        /// stale spawn record before it was ever drawn. The turrets moved because
+        /// <c>SyncTurrets</c> places them from the computed orbit point and
+        /// <c>ThunderTurretController.IsFixed</c> keeps their own motors off them.</para>
+        ///
+        /// <para><b>Two things must hold, hence two assertions.</b> The controller must pin its motor
+        /// (<c>IsFixed</c>) — AS3 gets the same effect by overriding <c>run()</c> to only rewrite the
+        /// collision box, never applying <c>dx</c>/<c>dy</c> — or <c>StepMotor</c> walks the huge
+        /// collider through tile collision and clamps the track to the room rectangle. And
+        /// <c>ApplyTrack</c> must push the position into the motor with <c>TeleportTo</c>, the same
+        /// seam <c>BossAlicornBrain.TeleportToMovePoint</c> uses, so <c>MotorData</c> stays truthful
+        /// for snapshots and readbacks. The direct transform write may survive only as the
+        /// <c>_motor == null</c> fallback, which is why the order is pinned.</para>
+        ///
+        /// <para><b>Why a lint.</b> Reproducing this needs a spawned head, a 29-turret swarm, a room and
+        /// a stepping motor; outside the editor the first <c>new GameObject()</c> throws
+        /// <c>SecurityException: ECall methods must be packaged into a system module</c> before any
+        /// assertion runs. The arithmetic of the track is already pinned behaviourally in
+        /// <c>ThunderHeadRulesTests</c>.</para>
+        /// </remarks>
+        [Test]
+        public void TheThunderHead_PinsItsMotorAndWritesTheTrackThroughIt()
+        {
+            string controllerBody = SourceLint.MethodBody(
+                SourceLint.ReadStripped("Entities/Enemies/Bosses/BossController.cs"),
+                "public class ThunderHeadController : BossController");
+
+            Assert.That(controllerBody, Does.Contain("BuildTurretSwarm"),
+                "positive control: this has to be ThunderHeadController's real body");
+
+            Assert.That(controllerBody, Does.Contain("public override bool IsFixed => true;"),
+                "UnitThunderHead.run() (UnitThunderHead.as:233-239) only rewrites the collision box " +
+                "and setUgolPos() (:241-255) assigns X/Y outright — the motor must not integrate, " +
+                "collide or room-clamp the colossus on top of the brain's track position.");
+
+            string trackBody = SourceLint.MethodBody(
+                SourceLint.ReadStripped("Entities/Enemies/Bosses/ThunderHeadBrain.cs"),
+                "void ApplyTrack()");
+
+            Assert.That(trackBody, Does.Contain("OrbitPosition"),
+                "positive control: this has to be ApplyTrack's real body");
+
+            Assert.That(trackBody, Does.Contain("_motor.TeleportTo("),
+                "the track position must go into MotorData via IMovementMotor.TeleportTo — writing " +
+                "transform.position alone is overwritten by StepMotor's SyncUnityPosition one tick " +
+                "later, leaving the head at spawn while the turrets orbit around it.");
+
+            int teleport = trackBody.IndexOf("_motor.TeleportTo(", System.StringComparison.Ordinal);
+            int transformWrite = trackBody.IndexOf("transform.position =", System.StringComparison.Ordinal);
+
+            Assert.That(transformWrite, Is.GreaterThan(teleport),
+                "the direct transform write is only the _motor == null fallback — if it appears " +
+                "before TeleportTo (or replaces it) the motor record goes stale again.");
+        }
+
+        /// <summary>
         /// The complement, and it is what makes the test above mean anything: an <i>unpinned</i> unit
         /// driven by the same motor <b>must</b> move. Without it, "the position did not change" would
         /// also pass if the motor never stepped at all — a room-less motor, a null unit, or a step that

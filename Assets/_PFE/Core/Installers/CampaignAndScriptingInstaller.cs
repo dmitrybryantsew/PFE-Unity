@@ -265,10 +265,34 @@ internal static class CampaignAndScriptingInstaller
         // remarks for why this is a decorator rather than a call inside `ScriptRunner`: the presentation
         // host is already the single funnel for all fourteen verbs, so wrapping it means a verb added
         // later replicates without touching the interpreter.
+        //
+        // **`IScriptPresentationHost` means THE RELAY in this container** (that is what the view-layer
+        // consumers — `ScriptSystem`, `GameOverOverlay` — must receive, or their verbs never reach a
+        // peer). The plain host stays registered as its own type only, for the client's replayer.
+        //
+        // **Why the interface is registered through a Func and not `.As<IScriptPresentationHost>()`.**
+        // VContainer's build-time circular check walks CONSTRUCTOR PARAMETER TYPES through the registry
+        // and never consults `WithParameter` overrides (TypeAnalyzer.CheckCircularDependencyRecursive,
+        // `registry.TryGet(x.ParameterType, ...)` — VContainer 1.x, Runtime/Internal/TypeAnalyzer.cs).
+        // The relay's own ctor takes an `IScriptPresentationHost`, so mapping the interface to the relay
+        // is a self-edge in that static graph: the container refused to build with
+        // "Circular dependency detected! [1] ScriptPresentationRelay..ctor(inner) --> ScriptPresentationRelay"
+        // even though runtime resolution was already correct (the override below hands the ctor the
+        // plain host). A Func registration has no injectable constructor, so the walk stops there — and
+        // the checker exempts a `FuncInstanceProvider` explicitly anyway (same file, a few lines above
+        // the TryGet). The lazy hop it inserts is the literal truth: the interface resolves to the
+        // relay, and the relay's ctor gets the plain host.
+        //
+        // Dropping `.As<>` is also required by that Func, which resolves the relay by its CONCRETE
+        // type: a registration that carries interface mappings marks its own implementation type with a
+        // NULL registry entry (Registry.Build), so `Resolve<ScriptPresentationRelay>()` answers "not
+        // registered" for as long as `.As<IScriptPresentationHost>()` is in place.
         builder.Register<ScriptPresentationRelay>(Lifetime.Singleton)
-            .As<IScriptPresentationHost>()
             .WithParameter<IScriptPresentationHost>(
                 resolver => resolver.Resolve<ScriptPresentationHost>());
+
+        builder.Register<IScriptPresentationHost>(
+            resolver => resolver.Resolve<ScriptPresentationRelay>(), Lifetime.Singleton);
 
         // The player-facing half (`perk`, `xp`, `item`, `armor`, `effect`, `weapon`). `stats` is a
         // factory and not a value: CharacterStats is a scene MonoBehaviour that may not exist yet when

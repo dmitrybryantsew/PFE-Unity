@@ -575,5 +575,268 @@ namespace PFE.Tests.Editor.Combat
                 "the volume must read the wielder's query, not carry its own — that is what makes " +
                 "the unit's room binding the one answer for a swing, a door and a decal");
         }
+
+        // ── 8. The perk family: resolved once, then handed to every shot ────────
+        //
+        // Weapon.setPers's ten-family pass (Weapon.as:999-1041) applies to the 86 weapons whose root
+        // carries `@perk`. Three links have to hold for it to reach a bullet, and none of them can be
+        // exercised offline: the family is read from the AllData TEXT (a Resources load), the resolver
+        // is called from a factory that is built by a MonoBehaviour, and the controllers read the
+        // result off their runtime state. The arithmetic each link feeds is pinned behaviourally in
+        // DamageContextFromWeaponTests; the resolver itself in WeaponXmlBlocksTests. What no
+        // behavioural test here can see is whether the value is ever handed over — the failure mode
+        // this whole fixture exists for.
+
+        private const string FactoryPath = "Systems/Weapons/WeaponControllerFactory.cs";
+
+        [Test]
+        public void TheFactory_StampsThePerkFamilyOntoEveryNewWeaponState()
+        {
+            string source = SourceLint.ReadStripped(FactoryPath);
+
+            Assert.That(source, Does.Contain("new WeaponRuntimeState(def)"),
+                "positive control: the factory has to still build the state");
+
+            string create = SourceLint.MethodBody(source, "public IWeaponController Create(");
+            Assert.That(create, Does.Contain("WeaponPerkFamily.Resolve"),
+                "the perk family is not on WeaponDefinition — the importer never read @perk — so it " +
+                "must be resolved from the AllData row here, or every shot takes the no-family path " +
+                "and 86 weapons lose their Dam/Det/Critch/Pier/Knock/Stun stats");
+            Assert.That(create, Does.Contain("state.PerkFamily ="),
+                "…and stamped onto the state the controllers read. Resolving without storing is the " +
+                "'producer with no consumer' shape this project keeps hitting.");
+        }
+
+        [Test]
+        public void TheFactory_ResolvesTheFamilyFromTheShippedAllDataText()
+        {
+            string source = SourceLint.ReadStripped(FactoryPath);
+
+            string create = SourceLint.MethodBody(source, "public IWeaponController Create(");
+
+            // The needle is the SOURCE of the text, not the resolver's name: `Resolve(null, id)`
+            // returns null for every weapon, which would look wired and behave as if no weapon had a
+            // family. PFE.Sim must not call Resources itself, so the text has to come from here.
+            Assert.That(create, Does.Contain("PlayerInventory.AllDataText"),
+                "the resolver needs the document; without it every Resolve returns null and the " +
+                "whole perk channel is silently inert");
+        }
+
+        [Test]
+        public void EveryShotController_HandsThePerkFamilyAndOwnerToTheContext()
+        {
+            // One method per controller, each the one that builds the shot's context. Two are not
+            // named Shoot: melee delegates to EmitMeleePlan (which also runs on a charge refresh), and
+            // thrown has a SECOND FromWeapon call for the radio detonation SIGNAL that deliberately
+            // carries nothing — so the check has to be scoped or it would pass on the wrong call.
+            var sites = new[]
+            {
+                (path: "Sim/Weapons/Controllers/RangedWeaponController.cs", body: "private void Shoot()"),
+                (path: "Sim/Weapons/Controllers/MeleeWeaponController.cs",  body: "private Vector2 EmitMeleePlan()"),
+                (path: "Sim/Weapons/Controllers/MagicWeaponController.cs",  body: "private void Shoot()"),
+                (path: "Sim/Weapons/Controllers/ThrownWeaponController.cs", body: "private void Shoot()"),
+            };
+
+            foreach (var site in sites)
+            {
+                string body = SourceLint.MethodBody(SourceLint.ReadStripped(site.path), site.body);
+
+                Assert.That(body, Does.Contain("DamageContext.FromWeapon("),
+                    $"positive control: {site.path} must still build a context in Shoot()");
+                Assert.That(body, Does.Contain("perkFamily: State.PerkFamily"),
+                    $"{site.path} must pass the family it was handed. FromWeapon cannot look it up " +
+                    "itself — the definition does not carry @perk — so a missing argument here is " +
+                    "silently 'this weapon has no perks'.");
+                Assert.That(body, Does.Contain("ownerStats: _statSource"),
+                    $"{site.path} must pass the owner too: the perk VALUES are Pers fields, so the " +
+                    "family alone resolves nothing.");
+            }
+        }
+
+        [Test]
+        public void TheRangedAndMagicControllers_ScaleTheSpreadByThePerkDev()
+        {
+            // `perfDev` is authored in the shipped data, so `devMult` (Weapon.as:1038/:1460) is a live
+            // term and not the dead seam an earlier comment claimed. Both controllers that draw a
+            // muzzle angle must fold it.
+            string ranged = SourceLint.ReadStripped("Sim/Weapons/Controllers/RangedWeaponController.cs");
+            string magic  = SourceLint.ReadStripped("Sim/Weapons/Controllers/MagicWeaponController.cs");
+
+            Assert.That(ranged, Does.Contain("WeaponSpreadMath.PerkDevMult"),
+                "positive control: the helper has to be called from the ranged deviation");
+            Assert.That(magic, Does.Contain("WeaponSpreadMath.PerkDevMult"),
+                "a spell inherits the same deviation draw (WMagic calls super.shoot)");
+
+            // The magic controller is the one that had NO deviation at all: it fired down State.Rot
+            // with only the pellet fan, which made a_magic's deviation='10' inert.
+            string shoot = SourceLint.MethodBody(magic, "private void Shoot()");
+            Assert.That(shoot, Does.Contain("WeaponSpreadMath.Deviation("),
+                "WMagic reaches Weapon.as:1460 through super.shoot(), so the controller must draw it");
+            Assert.That(shoot, Does.Contain("State.Rot + deviation"),
+                "…and add it to the shot's angle. Drawing a number and not using it is the same " +
+                "silent no-op as not drawing one.");
+        }
+
+        // ── 9. The pane and the shot must print the same spell number ───────────
+        //
+        // The play-test that started this round was not "the damage is wrong" but "the pane says 38
+        // and I do not feel 38". A pane that disagrees with the shot is a different defect from a
+        // shot that disagrees with the oracle, and it is the one a player sees. These three lints
+        // pin the rules WMagic overrides, on BOTH sides of the seam.
+        //
+        // The pane cannot be exercised offline at all: BuildWeaponInfoText takes a WeaponDefinition,
+        // which is a ScriptableObject, and CreateInstance throws SecurityException outside the
+        // editor. That is why the arithmetic is asserted here and the shared inputs are asserted
+        // behaviourally in DamageContextFromWeaponTests.
+
+        private const string PanePath = "UI/PipBuck/Pages/PipPageInvView.cs";
+        private const string MagicControllerPath = "Sim/Weapons/Controllers/MagicWeaponController.cs";
+        private const string DamageContextPath = "Sim/Combat/DamageContext.cs";
+
+        [Test]
+        public void TheWeaponPane_DoesNotGiveASpellTheOverQualificationBonus()
+        {
+            string pane = SourceLint.ReadStripped(PanePath);
+
+            Assert.That(pane, Does.Contain("float skillPlusDam ="),
+                "positive control: the pane still computes the over-qualification bonus");
+
+            // WMagic.resultDamage is `(p1 + damAdd) * damMult * p2` (WMagic.as:100-103) — it does not
+            // multiply by skillPlusDam at all. A spell therefore has to pass 1.
+            Assert.That(pane, Does.Contain("tip == 5 || razn >= 0"),
+                "the pane must exclude tip 5 from skillPlusDam, or it prints a number the shot can " +
+                "never deal: at magic tier 5 a_magic (lvl 0) has razn -5, i.e. x1.5");
+
+            string context = SourceLint.ReadStripped(DamageContextPath);
+            Assert.That(context, Does.Contain("bool isMagic"),
+                "positive control: the shot factory still names the magic branch");
+            Assert.That(context, Does.Contain("(isMagic || isThrown)"),
+                "…and it must be one of the shapes that suppresses skillPlusDamage. The pane and the " +
+                "shot disagreeing on this term is a 50% error in the direction the player checks.");
+        }
+
+        [Test]
+        public void TheWeaponPane_FoldsSpellsDamMultForASpell()
+        {
+            string pane = SourceLint.ReadStripped(PanePath);
+
+            Assert.That(pane, Does.Contain("float damMult = stats != null ? stats.allDamMult : 1f;"),
+                "positive control: the pane still starts damMult at allDamMult (Weapon.as:979)");
+
+            // WMagic.setPers:97 runs after the base setPers, so a spell's damMult is
+            // allDamMult x spellsDamMult. Without this the pane ignores every spell-damage perk.
+            const string fold = "damMult *= stats != null ? stats.spellsDamMult : 1f;";
+            Assert.That(pane, Does.Contain(fold),
+                "the pane must fold spellsDamMult into a spell's damMult, or a spell-damage perk is " +
+                "invisible in the only number the player reads");
+
+            // …and it must be GUARDED, not folded for every weapon: gunsDamMult is the skill 2/3/4
+            // term and spellsDamMult is magic-only, so applying either unconditionally inflates the
+            // other four skill families.
+            int guard = pane.IndexOf("if (tip == 5)", System.StringComparison.Ordinal);
+            int at    = pane.IndexOf(fold, System.StringComparison.Ordinal);
+            Assert.That(guard, Is.GreaterThanOrEqualTo(0),
+                "the spellsDamMult fold must sit under an `if (tip == 5)` guard");
+            Assert.That(guard, Is.LessThan(at),
+                "…and the guard must come BEFORE the fold, or the fold runs for every weapon");
+
+            // The shot side must compose the same product. The magic controller owns it because
+            // `damMult` is a setPers value and the controller is what calls setPers.
+            string magic = SourceLint.ReadStripped(MagicControllerPath);
+            Assert.That(magic, Does.Contain("AllDamMult * _statSource.SpellsDamMult"),
+                "the shot must use the same product the pane prints: allDamMult x spellsDamMult");
+        }
+
+        [Test]
+        public void TheWeaponPane_ReadsTheSamePerkFamilyTheShotDoes()
+        {
+            string pane = SourceLint.ReadStripped(PanePath);
+
+            // The pane was ALREADY reading the family before the shot was, which is how the
+            // disagreement surfaced: it printed perk-scaled damage for a shot that applied none.
+            // Now that both read it, the pair is what has to stay true.
+            Assert.That(pane, Does.Contain("CharacterStats.IsWeaponPerkId(extras.Perk)"),
+                "positive control: the pane still gates the perk pass on a real family");
+            Assert.That(pane, Does.Contain("stats.WeaponPerkStat(extras.Perk,"),
+                "the pane must read the family's Pers stats — without it every perk weapon shows " +
+                "setPers's defaults (damAdd 0, pierAdd 0, critchAdd 0, consMult 1)");
+
+            // The needle is the CALL, not the suffix literal: ReadStripped blanks `\"Dam\"`, so a
+            // suffix-pinned lint would be asserting on whitespace.
+            string context = SourceLint.ReadStripped(DamageContextPath);
+            Assert.That(context, Does.Contain("ownerStats.WeaponPerkStat(perkFamily,"),
+                "…and the shot must read the SAME channel off the family it was handed");
+            Assert.That(context, Does.Contain("string perkFamily"),
+                "the factory takes the family as a parameter precisely because the definition does " +
+                "not carry @perk; dropping the parameter would make every weapon perkless");
+        }
+
+        // ── 9b. The other numbers the pane prints ────────────────────────────────
+        //
+        // The three tests above cover the damage line. The pane also prints crit chance and
+        // penetration, and both are computed on BOTH sides of the seam — the pane for display, the
+        // shot for real — so the same class of drift applies: drop a term on one side and the
+        // player reads a number the game will not produce. There is no behavioural test that can
+        // see this, because the pane cannot run offline (WeaponDefinition is a ScriptableObject).
+        //
+        // Deliberately NOT pinned: the thrown weapon's damage shape. AS3's own pane calls
+        // `w.resultDamage(...)`, and `WThrow` does not override it (only WMagic and WClub do), so
+        // the oracle's pane shows the BASE formula for a thrown weapon while `WThrow.shoot` uses
+        // the halved `(1+(_loc1_-1)*0.5)` shape. The port mirrors both halves, so the pane and the
+        // shot disagree for tip 4 exactly as AS3 does. A lint asserting they agree would be
+        // asserting against the oracle.
+
+        [Test]
+        public void TheWeaponPane_GuardsGunsDamMultByTheSameThreeSkillCodesAsTheShot()
+        {
+            string pane = SourceLint.ReadStripped(PanePath);
+
+            Assert.That(pane, Does.Contain("if (skill == 2 || skill == 3 || skill == 4)"),
+                "the pane must multiply gunsDamMult for exactly the three gun skill codes " +
+                "(Weapon.as:980-983). Applying it unconditionally inflates melee/magic/thrown, and " +
+                "dropping a code silently makes one gun family ignore every gun damage perk");
+
+            string ranged = SourceLint.ReadStripped("Sim/Weapons/Controllers/RangedWeaponController.cs");
+            Assert.That(ranged, Does.Contain("_def.skillLevel == 2 || _def.skillLevel == 3 || _def.skillLevel == 4"),
+                "…and the shot must use the SAME three codes, or the pane prints a multiplier the " +
+                "bullet does not carry");
+        }
+
+        [Test]
+        public void TheWeaponPane_ShowsTheSameCritChanceTheShotRolls()
+        {
+            string pane = SourceLint.ReadStripped(PanePath);
+
+            // Weapon.setBullet:1696 — `b.critCh = weapon.critCh + owner.critCh + weapon.critchAdd`.
+            // The three terms are in a different ORDER here than in the shot; that is harmless for a
+            // sum, so the lint pins the three terms being present, not their order.
+            Assert.That(pane, Does.Contain("float critChance = def.critChance + critchAdd +"),
+                "the pane must add the perk family's Critch (rifle → rifleCritch) to the row's own");
+            Assert.That(pane, Does.Contain("stats.critCh"),
+                "…and the owner's crit channel; without it a crit perk is invisible in the one number " +
+                "the player reads");
+
+            string context = SourceLint.ReadStripped(DamageContextPath);
+            Assert.That(context, Does.Contain("float shotCritChance = def.critChance + ownerCritChance + perkCritAdd;"),
+                "the shot must roll the same three terms the pane prints");
+        }
+
+        [Test]
+        public void TheWeaponPane_AddsTheSamePerkPierceTheShotCarries()
+        {
+            string pane = SourceLint.ReadStripped(PanePath);
+
+            // Weapon.as:1672 — `b.pier = weapon.pier + weapon.pierAdd + ammoPier`; the pane shows the
+            // weapon's half only (it has no loaded round). The perk term must be on BOTH.
+            Assert.That(pane, Does.Contain("def.armorPenetration + pierAdd"),
+                "the pane must include the perk family's Pier (shot → shotPier, acute → acutePier)");
+            Assert.That(pane, Does.Contain("def.armorPenetration + pierAdd > 0"),
+                "…and the >0 gate must count the perk term too, or a 0-base perk-pierce weapon " +
+                "prints no penetration line at all");
+
+            string context = SourceLint.ReadStripped(DamageContextPath);
+            Assert.That(context, Does.Contain("def.piercing + perkPierceAdd + ammoPierce"),
+                "the shot must carry the same perk term the pane prints");
+        }
     }
 }

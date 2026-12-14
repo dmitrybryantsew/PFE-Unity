@@ -21,6 +21,11 @@ namespace PFE.Systems.Weapons.Controllers
     ///   - NO durability charge — AS3's Weapon.shoot() charges `hp` only for
     ///     `owner.player && tip < 4 && tip != 0` (Weapon.as:1596), which excludes tip 5
     ///   - No magazine/reload — magic weapons are resource-gated, not ammo-gated
+    ///   - Carries Weapon.as:1460's muzzle deviation: one random draw per shot, added to
+    ///     State.Rot ahead of the symmetric pellet fan. `breaking` is structurally 0 for tip 5
+    ///     (nothing charges `hp`), and WMagic.attack pins `skillConf = 1` as its first act
+    ///     (WMagic.as:27), so only `deviation / (weaponSkill + 0.01)`, `mazil` and the perk
+    ///     family's `Dev` multiplier actually move the angle.
     ///
     /// AS3 source: WMagic.as + Weapon.as (tip==5 branches)
     ///
@@ -39,10 +44,16 @@ namespace PFE.Systems.Weapons.Controllers
     /// <item>The <c>infoText</c> / <c>gui.bulb</c> / <c>Snd.ps</c> feedback for every refusal
     /// (<c>WMagic.as:35-37</c>, <c>:42-43</c>, <c>:63-65</c>, <c>:83-85</c>) — this path has no
     /// message layer.</item>
-    /// <item><c>setPers</c> <b>damage</b> scaling (<c>WMagic.as:92-108</c>): <c>damMult</c> ×
-    /// <c>pers.spellsDamMult</c>, plus the <c>resultDamage</c>/<c>resultPrec</c> overrides
-    /// (<c>resultDamage</c> drops the <c>skillPlusDam</c> and <c>breaking</c> terms the base class
-    /// applies). The mana half of <c>setPers</c> <b>is</b> modelled, via
+    /// <item><b><c>setPers</c> damage scaling is ported</b> (<c>WMagic.as:92-108</c>): the shot
+    /// carries <c>damMult</c> = <c>Pers.allDamMult</c> x <c>Pers.spellsDamMult</c>, the
+    /// <c>resultDamage</c> override's shape (no <c>skillPlusDam</c>, no <c>breaking</c>) and the
+    /// <c>resultPrec</c> override's shape (no halved weapon-skill term). The <c>Weapon.shoot</c>
+    /// channels it rides on — the per-point <c>weaponSkill</c> multiplier (<c>_loc1_</c>), the
+    /// owner's crit chance and crit multiplier, and the weapon's perk family
+    /// (<c>damAdd</c> / <c>critchAdd</c> / <c>damMult x perkDam</c>, resolved from the row's
+    /// <c>perk</c> attribute by <see cref="WeaponPerkFamily"/> and stamped onto
+    /// <see cref="WeaponRuntimeState.PerkFamily"/>) — are all passed from <see cref="Shoot"/>.
+    /// The mana half of <c>setPers</c> is modelled through
     /// <see cref="IManaSource.ManaCostMultiplier"/>.</item>
     /// </list>
     ///
@@ -87,6 +98,21 @@ namespace PFE.Systems.Weapons.Controllers
         /// </summary>
         private readonly IWeaponStatSource _statSource;
 
+        /// <summary>
+        /// The combat RNG stream, for the muzzle-angle deviation of <c>Weapon.as:1460</c>.
+        ///
+        /// <para><b>A spell inherits that draw</b>, because <c>WMagic.shoot</c> calls
+        /// <c>super.shoot()</c> (<c>WMagic.as:110-122</c>) and the draw sits in the base method before
+        /// the pellet loop opens. This controller used to emit dead straight, which made
+        /// <c>a_magic</c>'s <c>deviation='10'</c> inert — the port was <i>more</i> accurate than the
+        /// oracle, never less, which is why it could not explain a damage complaint.</para>
+        ///
+        /// <para>A null service falls back to an unseeded PCG stream, the same substitution
+        /// <c>RangedWeaponController</c> makes, so a rig that does not care about determinism still
+        /// gets a jittered shot instead of a perfectly straight one.</para>
+        /// </summary>
+        private readonly PFE.Core.Rng.IRngService _rng;
+
         private float _frameAccum;
         private bool  _attackHeld;
 
@@ -95,12 +121,16 @@ namespace PFE.Systems.Weapons.Controllers
         // ── Constructor ───────────────────────────────────────────────────────
 
         public MagicWeaponController(WeaponRuntimeState state, IManaSource manaSource = null,
-                                     IWeaponStatSource statSource = null)
+                                     IWeaponStatSource statSource = null,
+                                     PFE.Core.Rng.IRngService rng = null)
         {
             State      = state;
             _def       = state.Def;
             _mana      = manaSource;
             _statSource = statSource;
+            _rng       = rng != null
+                ? rng.GetStream(PFE.Core.Rng.RngStream.Combat)
+                : new PFE.Core.Rng.PcgRngService().GetStream(PFE.Core.Rng.RngStream.Combat);
         }
 
         // ── Owner stats ───────────────────────────────────────────────────────
@@ -114,11 +144,50 @@ namespace PFE.Systems.Weapons.Controllers
             : HitAvoidance.UnknownOwnerSkillLevel;
 
         /// <summary>
+        /// <c>Pers.weaponSkills[skill]</c> — AS3 <c>_loc1_</c> in <c>Weapon.shoot</c>
+        /// (<c>Weapon.as:1451-1459</c>), which <c>WMagic.resultDamage</c> takes as its <c>p2</c>
+        /// (<c>WMagic.as:100-103</c>). <b>This is the term that was missing</b>: magic shots were
+        /// built from the definition alone, so 20 points of magic skill — a x2.0 multiplier — moved
+        /// nothing. 1 is the identity for a rig with no <c>CharacterStats</c>.
+        /// </summary>
+        private float WeaponSkillMultiplier => _statSource != null
+            ? _statSource.WeaponSkillMultiplier(_def.skillLevel)
+            : 1f;
+
+        /// <summary>
+        /// <c>WMagic.setPers</c>'s <c>damMult</c> (<c>WMagic.as:92-98</c>): the base
+        /// <c>Weapon.setPers</c> seeds it with <c>Pers.allDamMult</c> (<c>Weapon.as:979</c>) — which
+        /// is where the attack skill's +5 %/tier, the damage perks and the Alicorn Armor's x5 live —
+        /// and the magic override multiplies <c>Pers.spellsDamMult</c> in (<c>:97</c>). Skill codes
+        /// 2/3/4 would also fold <c>gunsDamMult</c> (<c>Weapon.as:980-983</c>); a magic weapon's code
+        /// is 6, so it never applies.
+        /// </summary>
+        private float OwnerDamageMultiplier
+        {
+            get
+            {
+                if (_statSource == null) return 1f;
+                return _statSource.AllDamMult * _statSource.SpellsDamMult;
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>World.w.alicorn</c> — the Alicorn Armor is on, so the tap debounce in
+        /// <c>WMagic.attack</c> is skipped (<c>WMagic.as:23</c>) and a held trigger streams. This is
+        /// what makes the armour's own <c>a_magic</c> automatic; see the call site in
+        /// <see cref="RunAttack"/>.
+        /// </summary>
+        private bool AlicornForm => _statSource != null && _statSource.AlicornForm;
+
+        /// <summary>
         /// AS3 <c>Weapon.checkAvail()</c> (<c>Weapon.as:1366-1388</c>) — may this owner fire? Only the
-        /// refuse half is here (gap &gt; 2); the 0.8/0.6 penalties are the round's miss term and live
-        /// in <c>HitAvoidance.MissChance</c>, as they do for ranged.
+        /// refuse half is here (gap &gt; 2); the 0.8/0.6 penalties are the round's miss term, and for
+        /// a spell that term is <b>always 0</b>: <c>WMagic.attack</c> hard-codes
+        /// <c>skillConf = 1</c> (<c>WMagic.as:27</c>), so a magic weapon either fires or is refused
+        /// outright, with no in-between. <c>DamageContext.FromWeapon</c> applies that rule off
+        /// <c>weaponType</c>; do not route magic through <c>HitAvoidance.MissChance</c>.
         ///
-        /// <para><b>This was missing from magic only.</b> <c>WMagic.attack()</c> calls it at
+        /// <para><b>This gate was missing from magic only.</b> <c>WMagic.attack()</c> calls it at
         /// <c>WMagic.as:46-52</c>, inside the same <c>owner.player</c> guard as the <c>spellsPoss</c>
         /// and <c>respect</c> checks. Ranged, thrown and melee all gate; magic did not, so a
         /// level-1 character could cast <c>fireball</c> (weaponLevel 12, magic skill 6) that AS3
@@ -243,13 +312,13 @@ namespace PFE.Systems.Weapons.Controllers
             // and the debounce would otherwise become a permanent lockout after one shot. See
             // WeaponRuntimeState.AutomaticTrigger.
             //
-            // The `World.w.alicorn` term is NOT reproduced: the port has no world-level flag object,
-            // and this controller holds only `IWeaponStatSource` (a per-owner read of `Pers`), which
-            // is the wrong shape for a global. The consequence is narrow and bounded — an alicorn
-            // firing a non-auto magic weapon keeps the 3-frame tap lockout the oracle drops — so it
-            // is recorded here rather than papered over with a per-owner guess that would also fire
-            // for an NPC's weapon. A world-flags service is the seam that would close it.
-            if (!_def.IsAuto && State.TAuto > 0 && !State.AutomaticTrigger)
+            // `World.w.alicorn` is the THIRD term and it is now modelled. It used to be recorded as an
+            // accepted divergence on the grounds that a world flag has no per-owner shape — which was
+            // true until the flag became reachable as `CharacterStats.IsAlicornForm`, and the cost of
+            // leaving it out was not narrow at all: `a_magic` is the armour's spell weapon, `rapid='8'`
+            // with no `auto` attribute, so `IsAuto` is false and the debounce turned a held trigger
+            // into one click = one shot. That is the reported "I have to click to fire it".
+            if (!_def.IsAuto && !AlicornForm && State.TAuto > 0 && !State.AutomaticTrigger)
             {
                 State.TAuto = 3;
                 return;
@@ -364,7 +433,39 @@ namespace PFE.Systems.Weapons.Controllers
             if (State.IsBroken) return;
 
             // Build damage context and cues.
-            DamageContext damCtx = DamageContext.FromWeapon(_def, State.OwnerFaction);
+            //
+            // **Every owner channel a magic shot reads is passed here, and leaving one out is
+            // silent.** AS3's WMagic goes through the same `Weapon.shoot` as every other type
+            // (`WMagic.as:110-122` calls `super.shoot()`), so it inherits:
+            //
+            //   Weapon.as:1516   b.damage = resultDamage(damage, _loc1_) * ammoDamage
+            //   Weapon.as:1520   b.damageExpl = resultDamage(damageExpl, _loc1_)
+            //   Weapon.as:1531   b.precision = resultPrec(owner.precMult, _loc1_)
+            //   Weapon.as:1696-8 b.critCh / critInvis / critDamMult off the owner
+            //
+            // and WMagic only changes the two `result*` shapes (no skillPlusDam, no halved-skill
+            // precision term), which `DamageContext.FromWeapon` now derives from `weaponType`.
+            //
+            // The bug this closes: the call used to be `FromWeapon(_def, State.OwnerFaction)` with
+            // every default, so `a_magic` dealt its row's 38 damage at magic 0 and at magic 20,
+            // with the Alicorn Armor on or off — the reported "gave myself 20 levels in magic
+            // skill — still 38".
+            DamageContext damCtx = DamageContext.FromWeapon(
+                _def, State.OwnerFaction,
+                ownerWeaponSkillLevel: OwnerWeaponSkillLevel,
+                weaponSkillMultiplier: WeaponSkillMultiplier,
+                critInvisChance:       _statSource != null ? _statSource.CritInvis : 0f,
+                desintegrChance:       _statSource != null ? _statSource.Desintegr : 0f,
+                precisionMultiplier:   _statSource != null ? _statSource.PrecisionMultiplier : 1f,
+                ownerDamageMultiplier: OwnerDamageMultiplier,
+                ownerCritChance:       _statSource != null ? _statSource.CritCh : 0f,
+                ownerCritMultiplier:   _statSource != null ? _statSource.CritDamMult : (float?)null,
+                // The weapon's perk family (Weapon.setPers:999-1041). WMagic overrides the two
+                // `result*` shapes but inherits the family pass unchanged, so a magic weapon that
+                // opted into one still takes its `Dam`/`Det`/`Critch`/`Pier` — `pyroDam` on a fire
+                // spell is the obvious case.
+                ownerStats: _statSource,
+                perkFamily: State.PerkFamily);
 
             ShotCues cues = new ShotCues(
                 playShootSound:   !string.IsNullOrEmpty(_def.soundShoot),
@@ -376,12 +477,37 @@ namespace PFE.Systems.Weapons.Controllers
 
             // Magic weapons fire from the horn point (HornPoint origin).
             int pellets = Mathf.Max(1, _def.projectilesPerShot);
+
+            // ── Muzzle-angle deviation (Weapon.as:1460) ───────────────────────
+            // WMagic inherits this through `super.shoot()`, so a spell is NOT perfectly straight:
+            //     (rand - 0.5) * (deviation * (1+breaking*2) / skillConf / (_loc1_+0.01) + mazil)
+            //                   * 3.1415/180 * devMult
+            //
+            // Drawn ONCE per shot, before the loop, exactly where the oracle draws it — the same rule
+            // and the same reason as RangedWeaponController.CalculateDeviation: the loop adds the one
+            // value to every pellet, and drawing per pellet would consume N numbers from the shared
+            // combat stream where the oracle consumes one.
+            //
+            // `breaking` is 0 and `skillConf` is 1 because both are structural for this class rather
+            // than measured: tip 5 is excluded from the wear charge (Weapon.as:1596), and
+            // WMagic.attack hard-codes `skillConf = 1` (:27).
+            float deviation = WeaponSpreadMath.Deviation(
+                random01:              _rng.NextFloat(),
+                deviation:             _def.deviation,
+                breaking:              0f,
+                skillConfidence:       1f,
+                weaponSkillMultiplier: WeaponSkillMultiplier,
+                mazil:                 _statSource != null ? _statSource.MazilAdd : 0f,
+                devMult:               WeaponSpreadMath.PerkDevMult(_statSource, State.PerkFamily));
+
             for (int i = 0; i < pellets; i++)
             {
                 float spreadOffset = pellets > 1
                     ? (i - (pellets - 1) / 2f) * _def.deviation * Mathf.PI / 360f
                     : 0f;
-                float pelletAngle = State.Rot + spreadOffset;
+                // AS3 `:1496`: `rot - rotUp*storona/50 + _loc2_ + (_loc3_ - (kol-1)/2)*deviation*π/360`.
+                // The deviation is the shared per-shot term; only the fan term differs per pellet.
+                float pelletAngle = State.Rot + deviation + spreadOffset;
 
                 _plans.Add(new ShotPlan(
                     origin:        ShotOrigin.HornPoint,

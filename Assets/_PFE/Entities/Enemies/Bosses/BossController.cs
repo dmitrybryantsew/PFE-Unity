@@ -1555,6 +1555,31 @@ namespace PFE.Entities.Enemies.Bosses
         /// </summary>
         protected override bool IsFlying => true;
 
+        /// <summary>
+        /// The colossus's position is <b>assigned</b> by its track, never integrated by the motor.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why pinned, when AS3's constructor does not set <c>fixed = true</c>.</b> In the oracle
+        /// the body moves because <c>UnitThunderHead.run()</c> is <i>overridden</i> to only rewrite the
+        /// collision box (<c>UnitThunderHead.as:233-239</c>) — it never applies <c>dx</c>/<c>dy</c> — and
+        /// <c>setUgolPos()</c> (<c>:241-255</c>) writes <c>X</c>/<c>Y</c> outright at the end of
+        /// <c>control()</c>. In the port <c>run()</c> is the motor: on every non-fixed step
+        /// <c>StepMotor</c> rewrites the transform from <c>MotorData.Px/Py</c>, walks tile collision and
+        /// clamps the body to the room rectangle (<c>CheckRoomBoundaryExit</c>). All three are wrong for
+        /// this boss: the track radius reaches past the room edge (<c>limX/2 + radius</c>), its 6000×3000
+        /// box overlaps the arena's border tiles at every track position, and the brain writes the
+        /// position itself — through <c>_motor.TeleportTo</c>, which keeps <c>MotorData</c> truthful —
+        /// one tick <i>before</i> the motor runs (<c>EnemyBrain.TickOrder = UnitMotor - 1</c>).</para>
+        ///
+        /// <para><b>The same two side effects the blade accepts.</b> As with
+        /// <see cref="PFE.Entities.Units.ScytheController.IsFixed"/>, a spell blast takes no displacement
+        /// from it — unobservable here because <c>setUgolPos</c> overwrites the position every tick
+        /// anyway. Damage is untouched. Without this override the motor overwrites the track position
+        /// with the stale spawn record each step: the head stays pinned while
+        /// <c>ThunderHeadBrain.SyncTurrets</c> drags the 29 bound mounts around the orbit.</para>
+        /// </remarks>
+        public override bool IsFixed => true;
+
         readonly List<ThunderTurretController> _turrets = new List<ThunderTurretController>(
             ThunderHeadRules.TurretCount);
 

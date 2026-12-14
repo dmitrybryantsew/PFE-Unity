@@ -72,6 +72,65 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             "\t<ammo holder='12' reload='35' rashod='1' mana='50' magic='100' recharg='0'/>\n" +
             "</weapon>";
 
+        // ── The perk family (Weapon.as:427 / :999-1041) ───────────────────────
+
+        /// <summary>
+        /// A document with one perk-bearing row and one without, in the shape
+        /// <see cref="WeaponPerkFamily"/> is asked about. The plain row is the control: a resolver
+        /// that returned anything non-empty would make every weapon in the game take a family.
+        /// </summary>
+        private const string PerkDoc =
+            "<weapon id='pyrow' tip='0' skill='2' perk='pyro'>\n" +
+            "\t<char damage='20' rapid='8'/>\n" +
+            "</weapon>\n" +
+            "<weapon id='plaingun' tip='2' skill='2' lvl='1'>\n" +
+            "\t<char damage='11' rapid='7'/>\n" +
+            "</weapon>";
+
+        [Test]
+        public void Resolve_ReadsTheRootPerkAttribute_AndReturnsNullWithoutOne()
+        {
+            // The family is what `opt[node.@perk]` keys on (Weapon.as:427). It lives only in AllData —
+            // the definition does not carry it — so this lookup is the sole way a shot can learn which
+            // of the ten families its weapon opted into.
+            Assert.AreEqual("pyro", WeaponPerkFamily.Resolve(PerkDoc, "pyrow"),
+                "the root @perk must come back as the family key.");
+
+            Assert.IsNull(WeaponPerkFamily.Resolve(PerkDoc, "plaingun"),
+                "a row with no @perk must yield no family — otherwise every weapon takes the " +
+                "identity-fallback path of some arbitrary family.");
+        }
+
+        [Test]
+        public void Resolve_UnknownId_ReturnsNull()
+        {
+            Assert.IsNull(WeaponPerkFamily.Resolve(PerkDoc, "no_such_weapon"),
+                "an unknown id has no row, so no family.");
+            Assert.IsNull(WeaponPerkFamily.Resolve(null, "pyrow"),
+                "no document means no family — the state of a rig with no AllData text.");
+            Assert.IsNull(WeaponPerkFamily.Resolve(PerkDoc, null),
+                "no id means no lookup.");
+        }
+
+        [Test]
+        public void Resolve_KeysItsCacheByTheDocument_NotJustTheWeaponId()
+        {
+            // The resolver caches by weapon id, so the cache must be invalidated when the DOCUMENT
+            // changes — otherwise a test (or a mod load) that swaps in a different table reads the
+            // previous run's answer. Two distinct documents that disagree about the same id is the
+            // only way to observe that.
+            const string otherDoc =
+                "<weapon id='pyrow' tip='0' skill='2' perk='laser'>\n" +
+                "\t<char damage='20' rapid='8'/>\n" +
+                "</weapon>";
+
+            Assert.AreEqual("pyro",  WeaponPerkFamily.Resolve(PerkDoc, "pyrow"));
+            Assert.AreEqual("laser", WeaponPerkFamily.Resolve(otherDoc, "pyrow"),
+                "a new document must invalidate the cache — the same id maps to a different family here.");
+            Assert.AreEqual("pyro",  WeaponPerkFamily.Resolve(PerkDoc, "pyrow"),
+                "…and switching back must re-read the first document rather than serving the second.");
+        }
+
         // ── The regression ────────────────────────────────────────────────────
 
         /// <summary>

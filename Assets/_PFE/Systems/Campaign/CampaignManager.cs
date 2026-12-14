@@ -341,12 +341,27 @@ namespace PFE.Systems.Campaign
             }
 
             string previousLandId = _currentLandId.Value;
-            string resolvedId = targetLandId;
+
+            // AS3 `Game.Encounter()` runs at the top of `enterToCurLand` (Game.as:340), i.e. AFTER
+            // `gotoLand` wrote the target id and BEFORE `curLand` is resolved from it — so the
+            // substitution is invisible to the caller and the build request already names the land
+            // that will be built. This is the campaign's only route into `stable_pi_atk` /
+            // `stable_pi_surf` (neither has a map node and nothing gotolands to them), which is why
+            // the Alicorn Armour sequence was unreachable without it.
+            string resolvedId = EncounterRules.Resolve(targetLandId, GetTrigger);
+            if (!string.Equals(resolvedId, targetLandId, StringComparison.Ordinal))
+            {
+                Debug.Log($"[CampaignManager] Encounter(): '{targetLandId}' resolves to '{resolvedId}' " +
+                          $"(storm={GetTrigger(EncounterRules.StormTrigger).AsString() ?? "unset"}).");
+            }
 
             CampaignCatalog catalog = Catalog;
             if (catalog != null)
             {
-                var landDef = catalog.GetLand(targetLandId);
+                // The SUBSTITUTED id, not the requested one — AS3 resolves `curLand` from the id
+                // `Encounter()` left behind. Looking up the requested id would silently undo the
+                // rewrite at the very next line (the old code reassigned `resolvedId` from it).
+                var landDef = catalog.GetLand(resolvedId);
                 if (landDef != null)
                 {
                     resolvedId = landDef.landId;
@@ -357,14 +372,14 @@ namespace PFE.Systems.Campaign
                 {
                     // Do NOT claim success when the catalog lookup failed — the old log did, which is
                     // what made a dead transition read as a working one (03_GAP_LEDGER.md §1, D1).
-                    Debug.LogWarning($"[CampaignManager] Land '{targetLandId}' is not in the catalog; " +
+                    Debug.LogWarning($"[CampaignManager] Land '{resolvedId}' is not in the catalog; " +
                                      "transitioning by id only.");
-                    _currentLandId.Value = targetLandId;
+                    _currentLandId.Value = resolvedId;
                 }
             }
             else
             {
-                _currentLandId.Value = targetLandId;
+                _currentLandId.Value = resolvedId;
             }
 
             // AS3 enterToCurLand clears upStage on entry (Game.as:396-399) — that is what lets the next

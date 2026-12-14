@@ -325,11 +325,27 @@ namespace PFE.Entities.Enemies.Bosses
         /// <c>setUgolPos()</c> — assign the body's position from the track, then drag the swarm with it.
         /// </summary>
         /// <remarks>
-        /// <b>The position is assigned, not steered.</b> <c>X = …; Y = …</c> is a teleport by the port's
-        /// standards, which is why the velocity is zeroed first: leaving the previous frame's velocity in
-        /// place would let the motor add a drift on top of a position that is about to be overwritten
-        /// anyway, and a knockback would survive one tick and then be silently discarded — the worst of
-        /// both.
+        /// <para><b>The position is assigned, not steered.</b> <c>X = …; Y = …</c> is a teleport by the
+        /// port's standards, which is why the velocity is zeroed first: leaving the previous frame's
+        /// velocity in place would let the motor add a drift on top of a position that is about to be
+        /// overwritten anyway, and a knockback would survive one tick and then be silently discarded —
+        /// the worst of both.</para>
+        ///
+        /// <para><b>It has to go through the motor.</b> For a spawned unit the motor is the position
+        /// authority: <c>TilePhysicsController.StepMotor</c> rebuilds the transform from
+        /// <c>MotorData.Px/Py</c> on every step, and it runs at <c>SimTickOrder.UnitMotor</c> (25) —
+        /// one tick <i>after</i> this brain (24). Writing <c>transform.position</c> alone was therefore
+        /// overwritten with the stale spawn record before the frame was drawn: the head sat still at
+        /// the arena's spawn tile while <see cref="SyncTurrets"/> — which positions the turrets from the
+        /// computed <c>as3</c> point, not from the body's transform — carried all 29 mounts around the
+        /// orbit without it. <c>IMovementMotor.TeleportTo</c> is the same seam
+        /// <see cref="BossAlicornBrain.TeleportToMovePoint"/> uses: it writes the motor's pixel
+        /// position, clears <c>dx</c>/<c>dy</c> and syncs the transform, and
+        /// <see cref="ThunderHeadController.IsFixed"/> stops the motor from walking collision or
+        /// clamping the track to the room rectangle afterwards.</para>
+        ///
+        /// <para>The <c>_motor == null</c> arm is the bare-spawn/test fallback and writes the transform
+        /// directly, exactly as <c>BossAlicornBrain</c> does.</para>
         /// </remarks>
         void ApplyTrack()
         {
@@ -337,8 +353,17 @@ namespace PFE.Entities.Enemies.Bosses
             Vector3 world = ToWorld(as3);
 
             _controller.SetVelocityPixelsPerFrame(Vector2.zero);
-            _controller.transform.position = new Vector3(
-                world.x, world.y, _controller.transform.position.z);
+
+            if (_motor != null)
+            {
+                Vector2 worldPixels = ToWorldPixels(world);
+                _motor.TeleportTo(worldPixels.x, worldPixels.y);
+            }
+            else
+            {
+                _controller.transform.position = new Vector3(
+                    world.x, world.y, _controller.transform.position.z);
+            }
 
             SyncTurrets(as3);
         }

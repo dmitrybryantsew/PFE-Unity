@@ -43,6 +43,7 @@ namespace PFE.Tests.EditMode.UI
         private const string PipManagerPath = "UI/PipBuck/PipBuckManager.cs";
         private const string DeserializerPath = "Systems/Map/Serialization/WorldDeserializer.cs";
         private const string SceneTransitionPath = "Core/SceneTransition.cs";
+        private const string MapBridgePath = "Systems/Map/MapBridge.cs";
 
         private static int IndexOf(string source, string needle)
         {
@@ -220,6 +221,65 @@ namespace PFE.Tests.EditMode.UI
             Assert.That(body, Does.Contain("playerLevel = saveData.player"),
                 "the player's level is not read out of the save, so the rebuilt land's difficulty " +
                 "comes from a level-1 assumption");
+        }
+
+        // ── Debug room override vs a pending load ─────────────────────────────
+
+        /// <summary>
+        /// A pending load must outrank the debug room override. The scene ships with
+        /// <c>_useRoomOverride: 1</c>, and the override used to win unconditionally: it set
+        /// <c>skipWorldBuild</c>, so boot skipped <c>TryBuildPendingSaveLandAsync</c>, built the
+        /// override's collection (<c>rooms_rbl</c> / land <c>begin</c>) instead of the saved land
+        /// (<c>thunder</c>), and restored the save's room coordinates into a land that does not have
+        /// them. The flag is decided once in <c>Construct</c> — where the pending load is still set —
+        /// and <c>SetSkipWorldBuild</c> is gated on the flag. The expression is pinned whole, because a
+        /// guard that reads <c>_useRoomOverride</c> again is the same defect wearing a different name.
+        /// </summary>
+        [Test]
+        public void MapBridge_PendingLoadSuppressesTheDebugRoomOverride()
+        {
+            string construct = SourceLint.MethodBody(
+                SourceLint.ReadStripped(MapBridgePath), "public void Construct(");
+
+            int decide = IndexOf(construct, "_roomOverrideActive = _useRoomOverride && !GameBootData.HasPendingLoad;");
+            int skipGuard = IndexOf(construct, "if (_roomOverrideActive)");
+            int skipCall = IndexOf(construct, "SetSkipWorldBuild(true)");
+
+            Assert.Less(decide, skipCall,
+                "the override is decided after the skip is already set, so a pending load still skips " +
+                "the saved-land build");
+            Assert.Less(skipGuard, skipCall,
+                "SetSkipWorldBuild(true) is not guarded by the decided flag");
+            Assert.That(construct.Substring(skipGuard, skipCall - skipGuard), Does.Not.Contain("_useRoomOverride"),
+                "the skip guard reads the raw override flag, so a pending load still boots the override " +
+                "land and restores the save's rooms into the wrong land");
+        }
+
+        /// <summary>
+        /// The coroutine that applies the override must use the <b>Construct-time</b> decision. It runs
+        /// after <c>GameManager.Start</c> has consumed the pending load, so asking
+        /// <c>GameBootData.HasPendingLoad</c> here would always answer false and bring the override
+        /// back on — after the saved land was built — replacing the restored rooms with the debug
+        /// collection.
+        /// </summary>
+        [Test]
+        public void MapBridge_WaitForInitialization_AppliesTheOverrideOnlyWhenItWasDecidedActive()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(MapBridgePath), "private IEnumerator WaitForInitialization()");
+
+            int guard = IndexOf(body, "if (_roomOverrideActive)");
+            int apply = IndexOf(body, "TryApplyRoomOverride(landMap)");
+
+            Assert.Less(guard, apply,
+                "the override is applied without the Construct-time guard, so a loaded save is " +
+                "overwritten by the debug collection");
+            Assert.That(body.Substring(guard, apply - guard), Does.Not.Contain("_useRoomOverride"),
+                "the apply guard reads the raw override flag, so the debug collection replaces the land " +
+                "a loaded save was restored into");
+            Assert.That(body, Does.Not.Contain("GameBootData.HasPendingLoad"),
+                "the coroutine re-reads the pending load after it was consumed, so the answer is always " +
+                "false there and the override comes back on");
         }
 
         // ── Settings: one writer, loaded before anything reads it ─────────────

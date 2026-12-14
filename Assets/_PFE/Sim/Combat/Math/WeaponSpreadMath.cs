@@ -32,10 +32,12 @@ namespace PFE.Systems.Weapons
         ///                        * 3.1415 / 180 * devMult
         /// </code>
         ///
-        /// <para>AS3 multiplies by <c>devMult</c> as well; it is omitted because no
-        /// <c>&lt;perk&gt;</c> row in <c>AllData.as</c> defines a <c>*Dev</c> field, so the factor is
-        /// always 1 (see <c>Weapon.as:1038</c>, which is the only writer). Adding a parameter nothing
-        /// can set would be a dead seam.</para>
+        /// <para>AS3 multiplies by <c>devMult</c> as well — the last factor of the same expression.
+        /// It is the <c>perf</c> perk family's <c>perfDev</c> stat (<c>Weapon.as:1038</c> is its only
+        /// writer), and the shipped data <b>does</b> author it: <c>&lt;sk id='perfDev' …/&gt;</c> exists
+        /// in AllData. An earlier revision of this comment claimed no <c>*Dev</c> row existed and
+        /// omitted the factor as a dead seam; that was wrong, and four <c>perf</c> weapons were
+        /// shooting a tighter cone than the oracle allows.</para>
         ///
         /// <para><b>The divisor is <c>weaponSkillMultiplier + 0.01</c>, and there is no guard against
         /// it being small.</b> That is the oracle's own shape: a shooter with no points in the skill
@@ -48,14 +50,32 @@ namespace PFE.Systems.Weapons
         /// <param name="skillConfidence">AS3 <c>skillConf</c> from <c>checkAvail</c>; see <c>HitAvoidance.SkillConfidence</c>.</param>
         /// <param name="weaponSkillMultiplier">AS3 <c>_loc1_</c>; see <c>IWeaponStatSource.WeaponSkillMultiplier</c>.</param>
         /// <param name="mazil">AS3 <c>owner.mazil</c>, a flat addend applied <i>after</i> the division; see <c>IWeaponStatSource.MazilAdd</c>.</param>
+        /// <param name="devMult">AS3 <c>devMult</c> — the perk family's <c>Dev</c> multiplier; see
+        /// <see cref="PerkDevMult"/>. 1 when the weapon opted into no family.</param>
         public static float Deviation(
             float random01, float deviation, float breaking,
-            float skillConfidence, float weaponSkillMultiplier, float mazil)
+            float skillConfidence, float weaponSkillMultiplier, float mazil,
+            float devMult = 1f)
         {
             return (random01 - 0.5f)
                  * (deviation * (1f + breaking * 2f) / skillConfidence / (weaponSkillMultiplier + 0.01f)
                     + mazil)
-                 * OraclePi / 180f;
+                 * OraclePi / 180f * devMult;
+        }
+
+        /// <summary>
+        /// The perk family's <c>Dev</c> multiplier for a weapon — <c>Pers[family + "Dev"]</c>, the
+        /// <c>devMult</c> that scales the muzzle-angle draw (<c>Weapon.as:1038</c>, <c>:1460</c>).
+        ///
+        /// <para>Returns 1 for a weapon with no family or a family that authors no <c>Dev</c>, which
+        /// is AS3's <c>hasOwnProperty</c> miss and the identity for a multiplier. Shared here rather
+        /// than open-coded in each controller because the same two-branch guard is exactly the kind
+        /// of thing one caller forgets.</para>
+        /// </summary>
+        public static float PerkDevMult(IWeaponStatSource stats, string family)
+        {
+            if (stats == null || string.IsNullOrEmpty(family)) return 1f;
+            return stats.WeaponPerkStat(family, "Dev", 1f);
         }
 
         /// <summary>

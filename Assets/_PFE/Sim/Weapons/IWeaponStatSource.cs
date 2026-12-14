@@ -47,6 +47,29 @@ namespace PFE.Systems.Weapons
         /// </summary>
         float Recyc { get; }
 
+        /// <summary>
+        /// AS3 <c>World.w.alicorn</c> — is the owner wearing the Alicorn Armor?
+        ///
+        /// <para><b>This is not a multiplier and it is not read off <c>Pers</c>.</b> It is here
+        /// because both weapon <c>attack()</c> implementations consult it for one decision the port
+        /// was silently getting wrong: the single-shot tap debounce</para>
+        ///
+        /// <code>
+        /// Weapon.as:1299   if(!param1 &amp;&amp; !World.w.alicorn &amp;&amp; !this.auto &amp;&amp; this.t_auto > 0) { … return true; }
+        /// WMagic.as:23     if(!param1 &amp;&amp; !World.w.alicorn &amp;&amp; !auto &amp;&amp; t_auto > 0)          { … return false; }
+        /// </code>
+        ///
+        /// <para>With the armour on, the oracle drops the debounce entirely, so a <b>held</b> trigger
+        /// streams. Without the term the port kept the debounce and every alicorn weapon that is not
+        /// <c>auto</c> — the <c>a_magic</c> spell weapon above all, <c>rapid='8'</c> and no
+        /// <c>auto</c> attribute — fired exactly once per click.</para>
+        ///
+        /// <para><b>A null source answers false</b>, which keeps the debounce: an enemy has no
+        /// <c>Pers</c> and cannot be in alicorn form, and a test double that does not care leaves the
+        /// oracle's default behaviour intact.</para>
+        /// </summary>
+        bool AlicornForm { get; }
+
         // ── Melee / unarmed multipliers ────────────────────────────────────────
         //
         // Four of these are copied onto the weapon instance by the melee override of setPers
@@ -306,5 +329,98 @@ namespace PFE.Systems.Weapons
         /// scale as <see cref="WeaponSkillMultiplier"/>, which reads raw points.</para>
         /// </summary>
         int OwnerWeaponSkillLevel(int skillCode);
+
+        // ── The owner's damage multipliers (Weapon.setPers / WMagic.setPers) ───
+        //
+        // AS3 copies these onto the WEAPON INSTANCE once per setPers, and the weapon's own
+        // resultDamage then multiplies by the resulting `damMult`:
+        //
+        //   Weapon.as:979      this.damMult = param2.allDamMult;
+        //   Weapon.as:980-983  if(skill == 2 || 3 || 4) this.damMult *= param2.gunsDamMult;
+        //   WMagic.as:97       this.damMult *= param2.spellsDamMult;
+        //
+        // The port had none of the three on this interface, so every controller's shot ignored
+        // them: `allDamMult` (the attack skill's +5 %/tier, the Alicorn Armor's x5, the damage
+        // perks and effects) and `spellsDamMult` (the spell-damage perks and potions) never
+        // reached a bullet. The observable defect: with the Alicorn Armor on, `a_magic` dealt
+        // the same 38 damage per bolt as at 0 attack power.
+        //
+        // Null source = AS3's Pers declaration defaults, all 1.
+
+        /// <summary><c>Pers.allDamMult</c> (<c>Pers.as:373</c>, 1) — the global damage multiplier.</summary>
+        float AllDamMult { get; }
+
+        /// <summary><c>Pers.gunsDamMult</c> (<c>Pers.as:427</c>, 1) — the small-guns/big-guns/energy
+        /// multiplier, folded into <c>damMult</c> only for skill codes 2, 3 and 4
+        /// (<c>Weapon.as:980-983</c>).</summary>
+        float GunsDamMult { get; }
+
+        /// <summary><c>Pers.spellsDamMult</c> (<c>Pers.as:425</c>, 1) — the magic-weapon damage
+        /// multiplier, folded into <c>damMult</c> by <c>WMagic.setPers</c> (<c>WMagic.as:97</c>).</summary>
+        float SpellsDamMult { get; }
+
+        // ── The owner's crit channel (Weapon.setBullet) ───────────────────────
+        //
+        //   Weapon.as:1696-1698
+        //     param1.critCh     = this.critCh + this.owner.critCh + this.critchAdd;
+        //     param1.critInvis  = this.owner.critInvis;
+        //     param1.critDamMult = this.owner.critDamMult + this.critDamPlus;
+        //
+        // `owner` here is the UnitPlayer, whose declaration defaults are critCh 0.05
+        // (UnitPlayer.as:357) and critDamMult 2 (Unit.as:320-324). The port's `DamageContext` only
+        // ever carried the weapon's own critChance, so a player's shots rolled 10 % instead of the
+        // 15 % the Pip-Boy prints. `critchAdd` (the weapon's perk family) is still unread by the
+        // controllers — the perk id lives in AllData and is not on IWeaponStats — so it is not
+        // part of these two members; a weapon with a perk family still under-reports crit here.
+
+        /// <summary><c>Unit.critCh</c> (<c>UnitPlayer.as:357</c>, 0.05) — the owner's base critical
+        /// chance. 0 for a null source (AS3's Unit default, i.e. an enemy).</summary>
+        float CritCh { get; }
+
+        /// <summary><c>Unit.critDamMult</c> (<c>Unit.as:320-324</c>, 2) — the owner's critical damage
+        /// multiplier. 0 for a null source; callers then keep the weapon definition's own value.</summary>
+        float CritDamMult { get; }
+
+        // ── The weapon's perk family (Weapon.setPers's ten-family pass) ────────
+        //
+        // `Weapon.as:999-1041` walks `weaponPerks` and, for the ONE family the weapon opted into
+        // (`opt[node.@perk] = true`, `:427`), multiplies/adds up to ten `Pers` fields:
+        //
+        //   :1004  precMult  *= Pers[family+"Prec"]      :1022  damAdd    += Pers[family+"Det"]
+        //   :1008  damMult   *= Pers[family+"Dam"]       :1026  pierAdd   += Pers[family+"Pier"]
+        //   :1010  consMult  *= Pers[family+"Cons"]      :1030  critchAdd += Pers[family+"Critch"]
+        //   :1014  speedMult *= Pers[family+"Speed"]     :1034  otbrosMult*= Pers[family+"Knock"]
+        //   :1038  devMult   *= Pers[family+"Dev"]       :1041  Stun: dopEffect='stun', dopCh=1
+        //
+        // The port had none of this: the weapon definition does not carry `@perk` (it lives only in
+        // AllData, so the info pane reads it through `WeaponXmlExtrasReader`), and this interface had
+        // no way to ask for the values. **86 of the shipped weapons opt into a family**, so the
+        // observable defect was wide: a `pyro` weapon ignored `pyroDam`, a `rifle` ignored
+        // `rifleCritch`, a `shot` weapon ignored `shotKnock`/`shotPier` — while the Pip-Boy printed
+        // all of them, because the pane resolves the family itself.
+        //
+        // Measured against the shipped data, the suffixes that actually exist are `Dam` (acute,
+        // laser, pyro), `Pier` (acute, perf, shot), `Det` (commando), `Prec` (commando, pistol,
+        // plasma), `Cons` (pistol), `Critch` (rifle), `Knock` (shot, stunning), `Stun` (stunning),
+        // `Dev` (perf) and `Speed` (plasma). A family that authors nothing returns the fallback for
+        // every suffix, which is AS3's `hasOwnProperty` miss.
+
+        /// <summary>
+        /// <c>Pers[family + stat]</c> — one field of the weapon's perk family, or
+        /// <paramref name="fallback"/> when the owner does not carry it.
+        ///
+        /// <para><b>The fallback IS the AS3 semantic, not a convenience.</b> <c>Weapon.setPers</c>
+        /// gates every one of these on <c>hasOwnProperty</c>, so an unheld stat is <i>absent</i>
+        /// rather than zero — and the identity differs per stat: 1 for the multipliers
+        /// (<c>Dam</c>/<c>Prec</c>/<c>Knock</c>/<c>Dev</c>/<c>Cons</c>/<c>Speed</c>) and 0 for the
+        /// addends (<c>Det</c>/<c>Pier</c>/<c>Critch</c>). Callers must pass the right identity; a
+        /// blanket 0 would zero every perk weapon's damage.</para>
+        /// </summary>
+        /// <param name="family">The weapon's root <c>@perk</c> — <c>pistol</c>, <c>rifle</c>,
+        /// <c>pyro</c>, … An unknown or null family simply misses every lookup.</param>
+        /// <param name="stat">The suffix, exactly as AS3 concatenates it: <c>Dam</c>, <c>Det</c>,
+        /// <c>Critch</c>, <c>Pier</c>, <c>Knock</c>, <c>Stun</c>, <c>Prec</c>, <c>Cons</c>,
+        /// <c>Speed</c>, <c>Dev</c>.</param>
+        float WeaponPerkStat(string family, string stat, float fallback);
     }
 }

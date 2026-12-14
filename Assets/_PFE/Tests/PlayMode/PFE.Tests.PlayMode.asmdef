@@ -6,6 +6,7 @@
         "UnityEditor.TestRunner",
         "PFE.View",
         "PFE.Data",
+        "PFE.ModAPI",
         "PFE.Tests",
         "PFE.Sim",
         "VContainer",

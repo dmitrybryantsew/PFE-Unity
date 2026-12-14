@@ -1,4 +1,4 @@
-%YAML 1.1
+﻿%YAML 1.1
 %TAG !u! tag:unity3d.com,2011:
 --- !u!114 &11400000
 MonoBehaviour:
@@ -14,7 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: PFE.Data::PFE.Systems.Map.RoomTemplate
   id: "\u0441\u043B\u0443\u0436. \u043F\u043E\u043C.2"
   sourceCollectionId: rooms_pi
-  type: pass
+  type: 
   fixedPosition: {x: 0, y: 0, z: 0}
   difficultyLevel: 1
   maxInstances: 2

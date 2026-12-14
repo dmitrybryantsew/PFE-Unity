@@ -303,6 +303,66 @@ namespace PFE.Systems.Weapons
     }
 
     /// <summary>
+    /// Resolves a weapon's root <c>@perk</c> family from the shipped AllData text — the key
+    /// <c>Weapon.setPers</c> needs to apply any of the ten perk stats (<c>Weapon.as:999-1041</c>).
+    ///
+    /// <para><b>Why a lookup rather than a field on the definition.</b> <c>@perk</c> was never
+    /// imported — <c>WeaponDefinition</c> does not carry it, and the note at
+    /// <c>WeaponDefinition.cs:327</c> records that the info pane reads it through
+    /// <see cref="WeaponXmlExtrasReader"/> instead. Adding the field would mean re-importing all 213
+    /// weapon assets; the shipped text is already there, already parsed by
+    /// <see cref="WeaponXmlBlocks"/>, and reachable from PFE.Sim without a <c>Resources</c> call —
+    /// the caller supplies the text. Same trade as <c>PlayerInventory.WeaponRowMess</c>, which reads
+    /// a row's <c>mess</c> key at runtime for exactly this reason.</para>
+    ///
+    /// <para><b>Cached, because it is read once per weapon creation, not once per shot.</b> The
+    /// result is stamped onto <c>WeaponRuntimeState.PerkFamily</c>; nothing on the fire path calls
+    /// this.</para>
+    /// </summary>
+    public static class WeaponPerkFamily
+    {
+        private static readonly Dictionary<string, string> Cache = new Dictionary<string, string>();
+        private static string _cachedFor;
+
+        /// <summary>
+        /// The family for <paramref name="weaponId"/>, or <c>null</c> when the row has no
+        /// <c>@perk</c>, the id is unknown, or the text is unavailable.
+        /// </summary>
+        /// <param name="allDataText">The shipped AllData document — <c>Resources/Loot/AllData</c>.
+        /// Supplied by the caller so this stays offline-testable and PFE.Sim keeps no
+        /// <c>Resources</c> dependency.</param>
+        /// <param name="weaponId">The weapon's row id (a variant's <c>^n</c> suffix is stripped,
+        /// because <c>@perk</c> is a property of the base row — the variant node carries only the
+        /// attributes it overrides).</param>
+        public static string Resolve(string allDataText, string weaponId)
+        {
+            if (string.IsNullOrEmpty(allDataText) || string.IsNullOrEmpty(weaponId))
+                return null;
+
+            // The cache is keyed by the text identity, not by weapon id alone: a test that swaps in
+            // a synthetic document must not read the previous run's answers.
+            if (!ReferenceEquals(_cachedFor, allDataText))
+            {
+                Cache.Clear();
+                _cachedFor = allDataText;
+            }
+
+            if (Cache.TryGetValue(weaponId, out string cached))
+                return cached;
+
+            string family = null;
+            if (WeaponXmlBlocks.TryGetBlock(allDataText, weaponId, out WeaponXmlBlock block))
+            {
+                WeaponXmlExtras extras = WeaponXmlExtrasReader.Read(block);
+                family = string.IsNullOrEmpty(extras.Perk) ? null : extras.Perk;
+            }
+
+            Cache[weaponId] = family;
+            return family;
+        }
+    }
+
+    /// <summary>
     /// Attribute access on an AllData.as element — the four readers the weapon importer uses.
     ///
     /// <para><b>The bug this exists to prevent: an attribute name that is the SUFFIX of another

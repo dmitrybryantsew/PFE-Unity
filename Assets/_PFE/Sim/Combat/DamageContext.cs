@@ -702,11 +702,16 @@ namespace PFE.Systems.Weapons
         /// <c>dop='1'</c>, so the value is <c>1 + 0.05 * skillPoints</c> — 1.45 at 9, 2.0 at the 20
         /// cap.</para>
         ///
-        /// <para><b>Do not pass this from a type whose own <c>resultDamage</c> differs.</b> Only the
-        /// base <c>Weapon</c> uses <c>* _loc1_</c> for damage and the halved form for precision.
+        /// <para><b>This one is safe to pass from any weapon type.</b> It used to be documented as
+        /// "do not pass this from a type whose own <c>resultDamage</c> differs", because only the
+        /// base <c>Weapon</c> uses <c>* _loc1_</c> for damage and the halved form for precision —
         /// <c>WThrow</c> applies <c>(1 + (_loc1_-1)*0.5)</c> to damage as well, and
         /// <c>WMagic.resultPrec</c> drops the precision term entirely (<c>WMagic.as:105-108</c>).
-        /// 1 is the identity, and is the correct default until a caller has checked its own type.</para>
+        /// That put the burden on every caller to remember its own type, and the magic controller
+        /// duly passed 1 — which is how a spell ignored the caster's magic skill. The factory now
+        /// applies each class's shape itself off <c>def.weaponType</c> (see the per-class block
+        /// below), so pass the real multiplier and let it decide. <c>WThrow</c> remains the one
+        /// exception because its damage field is built by its own controller, not here.</para>
         /// </param>
         /// <param name="critInvisChance">
         /// <c>owner.critInvis</c> — the stealth-crit probability, read off the owner at
@@ -733,7 +738,12 @@ namespace PFE.Systems.Weapons
             float critInvisChance = 0f,
             float desintegrChance = 0f,
             float precisionMultiplier = 1f,
-            IAmmoStats ammo = null)
+            IAmmoStats ammo = null,
+            float ownerDamageMultiplier = 1f,
+            float ownerCritChance = 0f,
+            float? ownerCritMultiplier = null,
+            IWeaponStatSource ownerStats = null,
+            string perkFamily = null)
         {
             // ── Ammo fire-time fold (AS3 Weapon.setAmmo, Weapon.as:1746-1809) ───────────────────
             //
@@ -811,6 +821,102 @@ namespace PFE.Systems.Weapons
             // definition, so a debug-swapped round changes the budget too.
             float shotProbiv = Mathf.Clamp01(def.penetration + (ammo != null ? ammo.penetrationBudget : 0f));
 
+            // ── Per-class resultDamage / resultPrec shape ────────────────────────────────────────
+            //
+            // `Weapon.shoot` calls `resultDamage(damage, _loc1_)` and `resultPrec(owner.precMult,
+            // _loc1_)` virtually, and WMagic overrides BOTH (WMagic.as:100-108):
+            //
+            //   resultDamage(p1, p2) = (p1 + damAdd) * damMult * p2
+            //       → no `skillPlusDam`, no `(1 - breaking*0.3)` (magic weapons never wear, so the
+            //         breaking term is 0 for them anyway; the skill-plus term is the live one).
+            //   resultPrec(p1, p2)   = precision * precMult * p1
+            //       → drops the `(1 + (p2-1)*0.5)` halved weapon-skill term the base class applies.
+            //
+            // The type is on the definition, so the factory applies each class's own shape rather
+            // than trusting every caller to remember it. Only `WeaponType.Magic` differs today;
+            // WThrow's half-skill damage shape lives in its own controller (it never calls
+            // FromWeapon's damage fields — see ThrownWeaponController).
+            bool isMagic  = def.weaponType == WeaponType.Magic;
+            bool isThrown = def.weaponType == WeaponType.Thrown;
+
+            // WThrow inlines its own damage expression instead of calling resultDamage
+            // (WThrow.as:185-186):
+            //     b.damage = (damage + damAdd) * damMult * (1 + (_loc1_ - 1) * 0.5)
+            // so the skill bonus is HALVED rather than applied outright, and neither skillPlusDam nor
+            // the `(1 - breaking*0.3)` wear term appears at all. WMagic keeps the FULL factor. The
+            // base class keeps the full factor too, which is why only thrown differs here.
+            float damageSkillFactor = isThrown
+                ? 1f + (weaponSkillMultiplier - 1f) * 0.5f
+                : weaponSkillMultiplier;
+
+            float skillPlusDamage = (isMagic || isThrown)
+                ? 1f
+                : HitAvoidance.SkillPlusDamage(def.weaponLevel, ownerWeaponSkillLevel);
+            // WMagic.resultPrec drops the halved term (WMagic.as:105-108). WThrow does not call
+            // resultPrec at all — it goes through `setBullet`, which writes
+            // `b.precision = precision * ammoPrec` (:1676), i.e. the raw value with neither the skill
+            // term NOR the owner's precMult. So a thrown weapon's accuracy is the row's own, and the
+            // whole multiplier collapses to the round's `prec`.
+            float skillPrecisionFactor = (isMagic || isThrown)
+                ? 1f
+                : 1f + (weaponSkillMultiplier - 1f) * 0.5f;
+
+            // ── The weapon's perk family (Weapon.setPers:999-1041) ──────────────────────────────
+            //
+            // `opt[node.@perk]` selects ONE of the ten families, and the pass then folds that
+            // family's `Pers` fields. Which family a weapon opted into is not on the definition —
+            // it is resolved from AllData and stamped onto `WeaponRuntimeState.PerkFamily`, so this
+            // factory takes it as a string and asks the owner for the values.
+            //
+            // The identities are per suffix and they are not interchangeable: 1 for the multipliers,
+            // 0 for the addends. That asymmetry is AS3's `hasOwnProperty` gate — an unheld `Dam`
+            // leaves damMult alone (1), an unheld `Det` adds nothing (0). A blanket 0 would zero
+            // every perk weapon's damage; a blanket 1 would add a phantom point of damage.
+            float perkDamageMult    = 1f;
+            float perkPrecisionMult = 1f;
+            float perkKnockMult     = 1f;
+            float perkDamageAdd     = 0f;
+            float perkPierceAdd     = 0f;
+            float perkCritAdd       = 0f;
+            float perkStun          = 0f;
+            if (ownerStats != null && !string.IsNullOrEmpty(perkFamily))
+            {
+                perkDamageMult    = ownerStats.WeaponPerkStat(perkFamily, "Dam",    1f);   // :1008
+                perkPrecisionMult = ownerStats.WeaponPerkStat(perkFamily, "Prec",   1f);   // :1004
+                perkDamageAdd     = ownerStats.WeaponPerkStat(perkFamily, "Det",    0f);   // :1022
+                perkPierceAdd     = ownerStats.WeaponPerkStat(perkFamily, "Pier",   0f);   // :1026
+                perkCritAdd       = ownerStats.WeaponPerkStat(perkFamily, "Critch", 0f);   // :1030
+                perkKnockMult     = ownerStats.WeaponPerkStat(perkFamily, "Knock",  1f);   // :1034
+                perkStun          = ownerStats.WeaponPerkStat(perkFamily, "Stun",   0f);   // :1041
+            }
+
+            // AS3:1022/1041 — the `stunning` family sets `dopEffect='stun'`, ADDS to dopDamage and
+            // forces `dopCh = 1`. It runs in setPers, i.e. AFTER the row's own <dop> was read, so it
+            // overrides the effect and the chance. Applied here because this factory is the one place
+            // the three dop fields are composed.
+            bool perkForcesStun = perkStun > 0f;
+            string shotDopEffect  = perkForcesStun ? "stun" : def.dopEffect;
+            float  shotDopDamage  = perkForcesStun ? def.dopDamage + perkStun : def.dopDamage;
+            float  shotDopChance  = perkForcesStun ? 1f : def.dopChance;
+
+            // ── Owner crit channel (Weapon.setBullet, Weapon.as:1696-1698) ──────────────────────
+            //
+            //   b.critCh     = weapon.critCh + owner.critCh + weapon.critchAdd
+            //   b.critDamMult = owner.critDamMult + weapon.critDamPlus
+            //
+            // `critchAdd` is the weapon's perk family stat and is not on IWeaponStats; a null
+            // ownerCritMultiplier keeps the definition's own value (the port's stand-in for the
+            // Unit default of 2, which every weapon row also authors).
+            float critDamPlus = 0f;
+            if (ownerFaction == FactionType.Player)
+            {
+                // Weapon.as:580-590 — the weapon constructor adds it for the player only.
+                if (def.damageType == DamageType.PhysicalBullet) critDamPlus = 0.2f;
+                else if (def.damageType == DamageType.Plasma)   critDamPlus = -0.2f;
+            }
+            float shotCritChance = def.critChance + ownerCritChance + perkCritAdd;
+            float shotCritMultiplier = (ownerCritMultiplier ?? def.critMultiplier) + critDamPlus;
+
             return new DamageContext(
                 ownerId:           EntityId.Empty,
                 weapon:            def,
@@ -824,12 +930,25 @@ namespace PFE.Systems.Weapons
                 // opposite rule: p2 rewards points spent, skillPlusDam rewards a tier ABOVE the
                 // weapon's requirement. AS3 caches it on the weapon in setPers (:984-992); the port
                 // derives it live off the same two inputs it already has.
-                baseDamage:        def.baseDamage * ammoDamage * weaponSkillMultiplier
-                                   * HitAvoidance.SkillPlusDamage(def.weaponLevel, ownerWeaponSkillLevel),
-                explosionDamage:   def.explosionDamage,
+                //
+                // `ownerDamageMultiplier` is `damMult` from setPers — `pers.allDamMult`
+                // (Weapon.as:979), times `pers.gunsDamMult` for skills 2/3/4 (:980-983), times
+                // `pers.spellsDamMult` for WMagic (WMagic.as:97). Without it every skill, perk,
+                // effect and the Alicorn Armor's x5 was invisible to the shot.
+                baseDamage:        (def.baseDamage + perkDamageAdd) * ammoDamage * damageSkillFactor
+                                   * skillPlusDamage * ownerDamageMultiplier * perkDamageMult,
+                // AS3 :1520 `b.damageExpl = resultDamage(this.damageExpl, _loc1_)` — the same
+                // resultDamage shape as the direct hit, and notably WITHOUT `* ammoDamage`. That
+                // includes `damAdd`: `resultDamage` adds it to whatever p1 it is handed, so a
+                // `commando` weapon's blast carries the same flat addend its bullet does.
+                explosionDamage:   (def.explosionDamage + perkDamageAdd) * damageSkillFactor
+                                   * skillPlusDamage * ownerDamageMultiplier * perkDamageMult,
                 armorMultiplier:   ammoArmor,
-                piercing:          def.piercing + ammoPierce,
-                knockback:         shotKnock,
+                // AS3 :1672 `param1.pier = this.pier + this.pierAdd + this.ammoPier`.
+                piercing:          def.piercing + perkPierceAdd + ammoPierce,
+                // AS3 :1671 `param1.otbros = this.otbros * this.otbrosMult * this.ammoOtbros` — the
+                // `shot`/`stunning` families' Knock term is a MULTIPLIER on the row's knockback.
+                knockback:         shotKnock * perkKnockMult,
                 // Deliberately ZERO, not Vector2.right. This factory has the weapon but not the shot, so
                 // it cannot know which way a hit will throw — and a placeholder direction would be
                 // activated the moment the resolver started applying knockback, shoving every target
@@ -839,8 +958,8 @@ namespace PFE.Systems.Weapons
                 // WithScaledDamage — the projectile from its launch vector (Weapon.as:1507-1508), the
                 // melee controllers from the attacker's facing (WClub.as:152-153).
                 knockbackDir:      Vector2.zero,
-                critChance:        def.critChance,
-                critMultiplier:    def.critMultiplier,
+                critChance:        shotCritChance,
+                critMultiplier:    shotCritMultiplier,
                 damageType:        shotType,
                 destroyTiles:      shotDestroy,
                 penetrationChance: shotProbiv,
@@ -853,11 +972,23 @@ namespace PFE.Systems.Weapons
                 // that simply never sets anything on fire is indistinguishable from one that does not
                 // have the feature. The ammo's separate `fire` channel (`ammoFireDamage`) is a
                 // different attribute and was already wired; this is the weapon's own `<dop>`.
-                dopEffect:         def.dopEffect,
-                dopDamage:         def.dopDamage,
-                dopChance:         def.dopChance,
+                dopEffect:         shotDopEffect,
+                dopDamage:         shotDopDamage,
+                dopChance:         shotDopChance,
                 ownerFaction:      ownerFaction,
-                missChance:        HitAvoidance.MissChance(def.weaponLevel, ownerWeaponSkillLevel),
+                // `b.miss = 1 - this.skillConf` (Weapon.as:1523), but WMagic overrides the ONLY
+                // place skillConf is assigned: `WMagic.attack` hard-codes `skillConf = 1` as its
+                // first act (WMagic.as:27), before it even looks at the tier. So a spell's miss
+                // chance is 0 whatever the caster's magic tier is — the under-skill penalty that
+                // makes a rifle buck at gaps 1 and 2 simply does not exist for magic. WMagic does
+                // still call `checkAvail()` (WMagic.as:45-50), so a gap above 2 refuses the shot
+                // upstream; there is no middle ground where it fires but misses.
+                //
+                // This has to be explicit rather than falling out of the default: the magic
+                // controller passes the owner's real tier (it needs it for that same gate), so
+                // without the gate here a magic weapon with `lvl` 1..2 above the caster's tier
+                // would acquire a 20-40% miss the oracle never applies.
+                missChance:        isMagic ? 0f : HitAvoidance.MissChance(def.weaponLevel, ownerWeaponSkillLevel),
                 precision:         def.precision,
                 antiPrecision:     def.antiPrecision,
                 // AS3 sets `b.tipBullet = 1` only in WClub.shoot() (WClub.as:150), and
@@ -875,9 +1006,13 @@ namespace PFE.Systems.Weapons
                 //
                 // The weapon skill enters through the same call — `resultPrec(owner.precMult, _loc1_)`
                 // (:1531) — but HALVED: `(1 + (_loc1_-1) * 0.5)` (:1634). So a x2.0 skill multiplier
-                // (20 points) tightens the spread by x1.5, not x2.
-                precisionMultiplier: precisionMultiplier * ammoPrec
-                                     * (1f + (weaponSkillMultiplier - 1f) * 0.5f),
+                // (20 points) tightens the spread by x1.5, not x2. WMagic overrides resultPrec and
+                // drops that term entirely (WMagic.as:105-108), which is why `skillPrecisionFactor`
+                // is 1 for magic.
+                precisionMultiplier: isThrown
+                                     ? ammoPrec
+                                     : precisionMultiplier * ammoPrec * skillPrecisionFactor
+                                       * perkPrecisionMult,
                 ammo:              ammo
             );
         }
