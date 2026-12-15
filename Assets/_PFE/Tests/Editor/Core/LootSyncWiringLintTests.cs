@@ -95,13 +95,12 @@ namespace PFE.Tests.Editor.Core
         public void Presenter_TheHostEntryRunsTheOpenWithoutAUser()
         {
             string source = Read(PresenterPath);
-            string body = SourceLint.MethodBody(source, "public bool InteractHost()");
+            string body = SourceLint.MethodBody(source, "public bool InteractHost(GameObject user = null)");
 
             AssertContains(body, "Admits(IsContainer, IsLooted)",
                 "The idempotency re-check that keeps a duplicated edge from re-rolling the chest.");
-            AssertContains(body, "PerformOpen(null)",
-                "The host open runs with no local user: the peer's inventory and perks live on the " +
-                "client's machine.");
+            AssertContains(body, "PerformOpen(user)",
+                "The host open forwards the peer's own body so its sheet drives the roll.");
         }
 
         [Test]
@@ -198,11 +197,12 @@ namespace PFE.Tests.Editor.Core
         public void Session_ConstructsTheHostWithTheInteractSink()
         {
             string source = ReadNet(SessionFile);
-            AssertContains(source, "_interactSink = new PfeInteractSink(FindRoomByHash, LookupBodyBySlot);",
-                "The sink resolves rooms by the same RoomKey the projector hashes and bodies from " +
-                "the live slot index.");
             AssertContains(source,
-                "_config.CommandWindow, _sink, this, _interactSink, this);",
+                "_interactSink = new PfeInteractSink(FindRoomByHash, LookupBodyBySlot, () => _bodyBySlot.Values);",
+                "The sink resolves rooms by the same RoomKey the projector hashes and bodies from " +
+                "the live slot index, and enumerates every simulated body for the revive search.");
+            AssertContains(source,
+                "_config.CommandWindow, _sink, this, _interactSink, this, _loadoutApplier, World);",
                 "A SimReplicationHost built without the interact sink admits the batch and drops " +
                 "the edge — every chest stays closed on both screens. Without the loot sink (the " +
                 "fifth argument) a TakeDropRequest is parsed and discarded, so nothing is ever " +
@@ -285,7 +285,7 @@ namespace PFE.Tests.Editor.Core
             string source = ReadNet(SinkFile);
             AssertContains(source, "SimHostInteractRules.Admit(",
                 "Every guard is the pure rule's verdict, never a local policy re-implementation.");
-            AssertContains(source, "presenter.InteractHost()",
+            AssertContains(source, "presenter.InteractHost(RemoteActorFor(body))",
                 "The authoritative open itself runs on the presenter that owns the roll.");
             AssertContains(source, "AppliedOpens++",
                 "A readback that separates 'the peer never pressed' from 'the host never ran it'.");

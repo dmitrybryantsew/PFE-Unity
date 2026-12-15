@@ -56,15 +56,15 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
-        public void ProtocolV18_VersionAndCommandKindsAreDeclaredInShippingSource()
+        public void ProtocolV20_VersionAndCommandKindsAreDeclaredInShippingSource()
         {
             // Pinned to the current number, not to 11: the v11 form of this assertion outlived three
             // bumps and could never fail, which is the exact failure mode a stripped-source lint is
-            // supposed to prevent. A bump must update this line in the same commit — v18 is the co-op
-            // `SimUnitState.DebtProgress` byte.
-            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 18;",
-                "The handshake shares this constant. A rollback to 17 admits a peer whose " +
-                "SimUnitState has no debt-progress byte, so every unit after the first is misaligned.");
+            // supposed to prevent. A bump must update this line in the same commit — v20 is the
+            // campaign sync kinds (19/20/21) carrying triggers, quests and campaign identity.
+            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 20;",
+                "The handshake shares this constant. A rollback to 19 admits a peer that drops " +
+                "CampaignState/CampaignFlag/CampaignQuest as unknown envelopes.");
             AssertContains(Read(EnvelopePath), "PlayerCommandBatch = 8",
                 "The first intent-carrying kind must keep a stable wire value.");
             AssertContains(Read(EnvelopePath), "PeerRoomTransition = 9",
@@ -278,6 +278,18 @@ namespace PFE.Tests.Editor.Core
                 "non-interact command would consume the next command's bytes.");
             AssertContains(reader, "if ((command.Buttons & Button.TeleportHeld) != 0)",
                 "The cursor read must be gated on TeleportHeld for the same reason.");
+            AssertContains(reader, "if ((command.Buttons & (Button.SpellCastHeld | Button.SpellHotkeyHeld)) != 0)",
+                "The v19 spell block read must be gated on the same spell bits the writer used.");
+            AssertContains(reader, "if ((command.Buttons & Button.InteractUnitPressed) != 0)",
+                "The v19 unit-interact block read must be gated on InteractUnitPressed.");
+            AssertContains(reader, "if ((command.Buttons & Button.GrenadePressed) != 0)",
+                "The v19 throw-key read must be gated on GrenadePressed.");
+            AssertContains(body, "writer.Write(SpellIdHash);",
+                "v19: the spell cast target must survive the wire.");
+            AssertContains(body, "writer.Write(TargetEntityHash);",
+                "v19: the world-unit interact target must survive the wire.");
+            AssertContains(body, "writer.Write(ThrowWeaponKey);",
+                "v19: the throwable slot key must survive the wire.");
         }
 
         [Test]

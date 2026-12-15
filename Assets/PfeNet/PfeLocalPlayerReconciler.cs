@@ -80,13 +80,15 @@ namespace PFE.Net
 
             if (!found) return;
 
+            // Always mirror vitals, even for a dead record: returning before this froze a downed
+            // client at IsDown=true / HP=1 forever once the host resolved the death.
+            player.ApplyMirroredVitals(record);
+
             if (!SimPlayerReconcileRules.CanCorrect(
                     record.IsDead, record.Generation, player.UnitState.Generation))
             {
                 return;
             }
-
-            player.ApplyMirroredVitals(record);
 
             // The same space the producer reads (UnitController.SyncUnitRecordForProjection:
             // localPosition -> UnityToPixel), so a round trip through this method is an identity when

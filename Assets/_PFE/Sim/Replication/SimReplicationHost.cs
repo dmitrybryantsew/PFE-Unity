@@ -144,6 +144,7 @@ namespace PFE.Sim.Replication
         private readonly ISimRoomTransitionSink _roomTransitions;
         private readonly ISimLootSink _lootSink;
         private readonly ISimPeerLoadoutSink _loadoutSink;
+        private readonly ISimCampaignStateSource _campaignSource;
 
         private readonly Dictionary<uint, PeerState> _peers = new Dictionary<uint, PeerState>();
         private readonly Dictionary<ulong, uint> _peerByNonce = new Dictionary<ulong, uint>();
@@ -192,7 +193,7 @@ namespace PFE.Sim.Replication
             ISimReplicationWire wire, int chunkSize, int commandWindow = 0,
             ISimCommandSink commandSink = null, ISimRoomTransitionSink roomTransitionSink = null,
             ISimInteractSink interactSink = null, ISimLootSink lootSink = null,
-            ISimPeerLoadoutSink loadoutSink = null)
+            ISimPeerLoadoutSink loadoutSink = null, ISimCampaignStateSource campaignSource = null)
         {
             if (sessionId == 0UL) throw new ArgumentException("A host session id must be non-zero.", nameof(sessionId));
             if (source == null) throw new ArgumentNullException(nameof(source));
@@ -207,6 +208,7 @@ namespace PFE.Sim.Replication
             _roomTransitions = roomTransitionSink;
             _lootSink = lootSink;
             _loadoutSink = loadoutSink;
+            _campaignSource = campaignSource;
 
             // The producer only projects while a consumer is attached (a single-player session has
             // none, and its projector is 0.37 ms/tick of a 2.48 ms tick spent on a payload nobody
@@ -432,6 +434,42 @@ namespace PFE.Sim.Replication
             for (int i = 0; i < _broadcastPeerIds.Count; i++)
             {
                 Send(_peers[_broadcastPeerIds[i]], SimReplicationMessageKind.ScriptPresentation, payload);
+            }
+        }
+
+        /// <summary>Broadcast the host's full campaign state reliably to all joined peers.</summary>
+        public void BroadcastCampaignState(in SimCampaignState state)
+        {
+            if (_peers.Count == 0) return;
+            byte[] payload = SimReplicationPayloadSerializer.Serialize(state);
+            CopyJoinedPeerIds(_broadcastPeerIds);
+            for (int i = 0; i < _broadcastPeerIds.Count; i++)
+            {
+                Send(_peers[_broadcastPeerIds[i]], SimReplicationMessageKind.CampaignState, payload);
+            }
+        }
+
+        /// <summary>Broadcast one story-trigger mutation reliably to all joined peers.</summary>
+        public void BroadcastCampaignFlag(in SimCampaignTrigger flag)
+        {
+            if (_peers.Count == 0) return;
+            byte[] payload = SimReplicationPayloadSerializer.Serialize(flag);
+            CopyJoinedPeerIds(_broadcastPeerIds);
+            for (int i = 0; i < _broadcastPeerIds.Count; i++)
+            {
+                Send(_peers[_broadcastPeerIds[i]], SimReplicationMessageKind.CampaignFlag, payload);
+            }
+        }
+
+        /// <summary>Broadcast one quest's runtime state reliably to all joined peers.</summary>
+        public void BroadcastCampaignQuest(in SimCampaignQuest quest)
+        {
+            if (_peers.Count == 0) return;
+            byte[] payload = SimReplicationPayloadSerializer.Serialize(quest);
+            CopyJoinedPeerIds(_broadcastPeerIds);
+            for (int i = 0; i < _broadcastPeerIds.Count; i++)
+            {
+                Send(_peers[_broadcastPeerIds[i]], SimReplicationMessageKind.CampaignQuest, payload);
             }
         }
 
@@ -1188,6 +1226,15 @@ namespace PFE.Sim.Replication
             }
 
             SentBaselineChunkCount += chunks.Length;
+
+            // The campaign rides every baseline, not only the first one: a peer joining a loaded save
+            // must adopt the host's flags/quests instead of starting on its own new-game defaults.
+            if (_campaignSource != null
+                && _campaignSource.TryCaptureCampaignState(out SimCampaignState campaignState))
+            {
+                Send(peer, SimReplicationMessageKind.CampaignState,
+                    SimReplicationPayloadSerializer.Serialize(campaignState));
+            }
         }
 
         private void SendSnapshot(PeerState peer, SimSnapshot source)

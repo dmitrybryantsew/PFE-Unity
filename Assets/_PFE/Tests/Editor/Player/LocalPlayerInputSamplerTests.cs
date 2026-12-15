@@ -434,6 +434,8 @@ namespace PFE.Tests.Editor.Player
             public int Grenades;
             public int MagicWeapons;
 
+            public bool IsDowned { get; set; }
+
             public void AttackEdge(bool started) => AttackEdges.Add(started);
             public void ReloadPressed() => Reloads++;
             public void GrenadePressed() => Grenades++;

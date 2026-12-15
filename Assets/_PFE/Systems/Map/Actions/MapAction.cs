@@ -57,6 +57,9 @@ namespace PFE.Systems.Map.Actions
         {
             if (_host == null) return false;
 
+            // A remote peer's wall-map press is a local UI opener: never pop the host's map screen.
+            if (PFE.Core.SimAuthorityContext.IsRemoteActorInteract) return true;
+
             // Interact.as:1638-1640. The three steps and their order live on the host, because the NPC
             // `travel` path needs exactly the same sequence (NPC.as:213-215) and duplicating it is how the
             // trailing re-grant gets "tidied away" in one copy and not the other.

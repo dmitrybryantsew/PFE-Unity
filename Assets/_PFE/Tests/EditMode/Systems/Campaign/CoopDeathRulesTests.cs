@@ -87,6 +87,40 @@ namespace PFE.Tests.EditMode.Systems.Campaign
         }
 
         [Test]
+        public void OnlyADownedBodyWithoutADebtCanBeRevived()
+        {
+            Assert.That(CoopDeathRules.CanRevive(CoopDownedPhase.Downed, hasDebt: false), Is.True);
+            Assert.That(CoopDeathRules.CanRevive(CoopDownedPhase.Alive, hasDebt: false), Is.False,
+                "a standing player offers no revive");
+            Assert.That(CoopDeathRules.CanRevive(CoopDownedPhase.Resolving, hasDebt: false), Is.False,
+                "the resolving frame is between downed and dead and must not re-enter the downed branch");
+            Assert.That(CoopDeathRules.CanRevive(CoopDownedPhase.Downed, hasDebt: true), Is.False,
+                "in permadeath the Debt is the gate that makes a second downing permanent");
+        }
+
+        [Test]
+        public void ARevivedBodyStandsUpAtAFractionOfMaxHpWithALiveFloor()
+        {
+            Assert.That(CoopDeathRules.ReviveHealth(200f), Is.EqualTo(50f));
+            Assert.That(CoopDeathRules.ReviveHealth(100f), Is.EqualTo(25f));
+            Assert.That(CoopDeathRules.ReviveHealth(4f), Is.EqualTo(CoopDeathRules.DownedHp),
+                "a fraction below the downed floor must clamp at one live hp, never zero");
+            Assert.That(CoopDeathRules.ReviveHealth(0f), Is.EqualTo(CoopDeathRules.DownedHp));
+            Assert.That(CoopDeathRules.ReviveHealth(-10f), Is.EqualTo(CoopDeathRules.DownedHp));
+        }
+
+        [Test]
+        public void EveryDownedOutcomeIsSymmetricAcrossBothModes()
+        {
+            // The same table both a host player and a simulated peer body consult.
+            Assert.That(CoopDeathRules.ResolveDowned(false, false, false), Is.EqualTo(CoopDownedOutcome.BleedOut));
+            Assert.That(CoopDeathRules.ResolveDowned(true, false, false), Is.EqualTo(CoopDownedOutcome.BleedOut));
+            Assert.That(CoopDeathRules.ResolveDowned(true, true, false), Is.EqualTo(CoopDownedOutcome.Reroll));
+            Assert.That(CoopDeathRules.ResolveDowned(false, false, true), Is.EqualTo(CoopDownedOutcome.PartyRespawn));
+            Assert.That(CoopDeathRules.ResolveDowned(true, false, true), Is.EqualTo(CoopDownedOutcome.PartyWipe));
+        }
+
+        [Test]
         public void DebtIsThreeTimesMaxHealth()
         {
             Assert.That(CoopDeathRules.RequiredDebtDamage(200f), Is.EqualTo(600f));

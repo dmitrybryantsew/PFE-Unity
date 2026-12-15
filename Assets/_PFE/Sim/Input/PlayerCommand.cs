@@ -81,6 +81,26 @@ namespace PFE.Core.Input
             /// </para>
             /// </summary>
             RevivePressed = 1 << 8,
+
+            /// <summary>The quick-grenade/mine key (G) was pressed this tick (edge). The host-side
+            /// throw mount fires the peer's throwable once; <see cref="PlayerCommand.ThrowWeaponKey"/>
+            /// names the throwable while the bit is set.</summary>
+            GrenadePressed = 1 << 9,
+
+            /// <summary>The Def-key supportive spell cast is held this tick (level). The cast spell is
+            /// named by <see cref="PlayerCommand.SpellIdHash"/>; the host-side spell caster runs the
+            /// same prod/cooldown rule a local caster does.</summary>
+            SpellCastHeld = 1 << 10,
+
+            /// <summary>A favourite-spell hotkey is held this tick (level). Same wire payload as
+            /// <see cref="SpellCastHeld"/>; kept distinct so host policy can mirror AS3's Def-vs-hotkey
+            /// asymmetries (rat guard, alicorn substitution).</summary>
+            SpellHotkeyHeld = 1 << 11,
+
+            /// <summary>The interact key was pressed while pointing at a <b>world unit</b> (npc/trader)
+            /// this tick (edge). The target is named by <see cref="PlayerCommand.TargetEntityHash"/>,
+            /// because a unit lives outside the room-object spawn-index address space.</summary>
+            InteractUnitPressed = 1 << 12,
         }
 
         /// <summary>Monotonic simulation tick this command applies to. The only time source.</summary>
@@ -129,6 +149,35 @@ namespace PFE.Core.Input
         public int TargetObjectIndex;
 
         /// <summary>
+        /// The spell a cast bit names, as <c>SimSnapshotProjectionRules.LootItemKey(id, isWeapon: false)</c>
+        /// — spell rows are item definitions. Zero means "no spell", which the host refuses rather than
+        /// guessing the peer's selection. Written only on a tick with <see cref="Button.SpellCastHeld"/>
+        /// or <see cref="Button.SpellHotkeyHeld"/> set.
+        /// </summary>
+        public ulong SpellIdHash;
+
+        /// <summary>The spell cast target in Unity world units (the same space the local caster's
+        /// aim provider uses). Written with <see cref="SpellIdHash"/>.</summary>
+        public float SpellTargetWorldX;
+
+        /// <summary>Spell cast target Y, Unity world units. See <see cref="SpellTargetWorldX"/>.</summary>
+        public float SpellTargetWorldY;
+
+        /// <summary>
+        /// The throwable in the peer's grenade slot as an interned key into
+        /// <c>ContentInternContext.Weapons</c>. Written only on a tick with
+        /// <see cref="Button.GrenadePressed"/> set: the host cannot derive which throwable the peer
+        /// selected without this, and the throw key changes only when the loadout does.
+        /// </summary>
+        public ushort ThrowWeaponKey;
+
+        /// <summary>
+        /// The world unit (npc/trader) an <see cref="Button.InteractUnitPressed"/> edge names, as the
+        /// unit's <c>EntityId.Hash</c>. Written only when that bit is set.
+        /// </summary>
+        public ulong TargetEntityHash;
+
+        /// <summary>
         /// The equipped weapon as an interned key into <c>ContentInternContext.Weapons</c>
         /// (<see cref="PFE.Sim.Content.ContentInternTable"/>), replicated ride-along on every tick.
         /// The host cannot derive what the peer holds — equipped weapons live in the peer's
@@ -167,6 +216,25 @@ namespace PFE.Core.Input
         /// <summary>Whether the press this tick was aimed at a downed teammate — see
         /// <see cref="Button.RevivePressed"/>.</summary>
         public readonly bool RevivePressed => (Buttons & Button.RevivePressed) != 0;
+
+        /// <summary>Whether the quick-grenade/mine key was pressed this tick — see
+        /// <see cref="Button.GrenadePressed"/>.</summary>
+        public readonly bool GrenadePressed => (Buttons & Button.GrenadePressed) != 0;
+
+        /// <summary>Whether the Def-key supportive spell cast is held this tick — see
+        /// <see cref="Button.SpellCastHeld"/>.</summary>
+        public readonly bool SpellCastHeld => (Buttons & Button.SpellCastHeld) != 0;
+
+        /// <summary>Whether a favourite-spell hotkey is held this tick — see
+        /// <see cref="Button.SpellHotkeyHeld"/>.</summary>
+        public readonly bool SpellHotkeyHeld => (Buttons & Button.SpellHotkeyHeld) != 0;
+
+        /// <summary>Either spell trigger is active this tick.</summary>
+        public readonly bool SpellCastActive => (Buttons & (Button.SpellCastHeld | Button.SpellHotkeyHeld)) != 0;
+
+        /// <summary>Whether the press this tick was aimed at a world unit — see
+        /// <see cref="Button.InteractUnitPressed"/>.</summary>
+        public readonly bool InteractUnitPressed => (Buttons & Button.InteractUnitPressed) != 0;
 
         /// <summary>
         /// Builds a command from the same intent <c>SetIntent</c> receives today. This is the bridge
@@ -213,7 +281,16 @@ namespace PFE.Core.Input
             int targetObjectIndex = 0,
             ushort weaponKey = 0,
             bool fireHeld = false,
-            bool revivePressed = false)
+            bool revivePressed = false,
+            bool grenadePressed = false,
+            bool spellCastHeld = false,
+            bool spellHotkeyHeld = false,
+            ulong spellIdHash = 0UL,
+            float spellTargetWorldX = 0f,
+            float spellTargetWorldY = 0f,
+            ushort throwWeaponKey = 0,
+            bool interactUnitPressed = false,
+            ulong targetEntityHash = 0UL)
         {
             Button buttons = Button.None;
             if (jumpHeld) buttons |= Button.JumpHeld;
@@ -225,6 +302,10 @@ namespace PFE.Core.Input
             if (interactPressed) buttons |= Button.InteractPressed;
             if (fireHeld) buttons |= Button.FireHeld;
             if (revivePressed) buttons |= Button.RevivePressed;
+            if (grenadePressed) buttons |= Button.GrenadePressed;
+            if (spellCastHeld) buttons |= Button.SpellCastHeld;
+            if (spellHotkeyHeld) buttons |= Button.SpellHotkeyHeld;
+            if (interactUnitPressed) buttons |= Button.InteractUnitPressed;
 
             return new PlayerCommand
             {
@@ -240,6 +321,11 @@ namespace PFE.Core.Input
                 TargetObjectIndex = targetObjectIndex,
                 WeaponKey = weaponKey,
                 Buttons = buttons,
+                SpellIdHash = spellIdHash,
+                SpellTargetWorldX = spellTargetWorldX,
+                SpellTargetWorldY = spellTargetWorldY,
+                ThrowWeaponKey = throwWeaponKey,
+                TargetEntityHash = targetEntityHash,
             };
         }
 
@@ -251,16 +337,20 @@ namespace PFE.Core.Input
         }
 
         /// <summary>
-        /// Phase 5 (command uplink); protocol v10 layout: the fixed head, then two conditional
+        /// Phase 5 (command uplink); protocol v19 layout: the fixed head, then five conditional
         /// blocks. Appends this intent to the wire in the exact order documented below.
         ///
         /// <para><b>Layout (little-endian).</b> Fixed head: <c>TickIndex i32, SlotIndex u8, Sequence
         /// u32, MoveX i8, MoveY i8, AimAngle f32, WeaponKey u16, Buttons u16</c> — 19 bytes.
         /// <see cref="Buttons"/> is written <b>before</b> the conditional blocks because
-        /// <see cref="ReadFrom"/> branches on it. Conditional tail: when
+        /// <see cref="ReadFrom"/> branches on it. Conditional tail, in this exact order: when
         /// <see cref="Button.InteractPressed"/> is set, <c>TargetRoomHash u64, TargetObjectIndex
         /// i32</c> (+12); when <see cref="Button.TeleportHeld"/> is set, <c>CursorWorldX f32,
-        /// CursorWorldY f32</c> (+8). A tick with neither flag costs 19 bytes; the maximum is 39.
+        /// CursorWorldY f32</c> (+8); when either spell bit is set, <c>SpellIdHash u64,
+        /// SpellTargetWorldX f32, SpellTargetWorldY f32</c> (+16); when
+        /// <see cref="Button.InteractUnitPressed"/> is set, <c>TargetEntityHash u64</c> (+8); when
+        /// <see cref="Button.GrenadePressed"/> is set, <c>ThrowWeaponKey u16</c> (+2). A tick with
+        /// no flags costs 19 bytes; the maximum is 65.
         /// </para>
         ///
         /// <para><b>Why the tail is conditional.</b> The interact target is meaningful only on the
@@ -298,6 +388,20 @@ namespace PFE.Core.Input
                 writer.Write(CursorWorldX);
                 writer.Write(CursorWorldY);
             }
+            if ((Buttons & (Button.SpellCastHeld | Button.SpellHotkeyHeld)) != 0)
+            {
+                writer.Write(SpellIdHash);
+                writer.Write(SpellTargetWorldX);
+                writer.Write(SpellTargetWorldY);
+            }
+            if ((Buttons & Button.InteractUnitPressed) != 0)
+            {
+                writer.Write(TargetEntityHash);
+            }
+            if ((Buttons & Button.GrenadePressed) != 0)
+            {
+                writer.Write(ThrowWeaponKey);
+            }
         }
 
         /// <summary>Reads one command in the exact order <see cref="WriteTo"/> wrote it: the fixed
@@ -328,6 +432,20 @@ namespace PFE.Core.Input
                 command.CursorWorldX = reader.ReadSingle();
                 command.CursorWorldY = reader.ReadSingle();
             }
+            if ((command.Buttons & (Button.SpellCastHeld | Button.SpellHotkeyHeld)) != 0)
+            {
+                command.SpellIdHash = reader.ReadUInt64();
+                command.SpellTargetWorldX = reader.ReadSingle();
+                command.SpellTargetWorldY = reader.ReadSingle();
+            }
+            if ((command.Buttons & Button.InteractUnitPressed) != 0)
+            {
+                command.TargetEntityHash = reader.ReadUInt64();
+            }
+            if ((command.Buttons & Button.GrenadePressed) != 0)
+            {
+                command.ThrowWeaponKey = reader.ReadUInt16();
+            }
             return command;
         }
 
@@ -344,7 +462,12 @@ namespace PFE.Core.Input
                 && TargetRoomHash == other.TargetRoomHash
                 && TargetObjectIndex == other.TargetObjectIndex
                 && WeaponKey == other.WeaponKey
-                && Buttons == other.Buttons;
+                && Buttons == other.Buttons
+                && SpellIdHash == other.SpellIdHash
+                && SpellTargetWorldX.Equals(other.SpellTargetWorldX)
+                && SpellTargetWorldY.Equals(other.SpellTargetWorldY)
+                && ThrowWeaponKey == other.ThrowWeaponKey
+                && TargetEntityHash == other.TargetEntityHash;
         }
 
         public override readonly bool Equals(object obj) => obj is PlayerCommand other && Equals(other);
@@ -365,6 +488,11 @@ namespace PFE.Core.Input
                 hash = (hash * 397) ^ TargetObjectIndex;
                 hash = (hash * 397) ^ WeaponKey;
                 hash = (hash * 397) ^ (int)Buttons;
+                hash = (hash * 397) ^ SpellIdHash.GetHashCode();
+                hash = (hash * 397) ^ SpellTargetWorldX.GetHashCode();
+                hash = (hash * 397) ^ SpellTargetWorldY.GetHashCode();
+                hash = (hash * 397) ^ ThrowWeaponKey;
+                hash = (hash * 397) ^ TargetEntityHash.GetHashCode();
                 return hash;
             }
         }
@@ -373,7 +501,9 @@ namespace PFE.Core.Input
         {
             return $"PlayerCommand(tick={TickIndex} slot={SlotIndex} seq={Sequence} " +
                    $"move=({MoveXFloat:F2},{MoveYFloat:F2}) aim={AimAngle:F1} buttons={Buttons} " +
-                   $"target=({TargetRoomHash:X16},{TargetObjectIndex}) weaponKey={WeaponKey})";
+                   $"target=({TargetRoomHash:X16},{TargetObjectIndex}) weaponKey={WeaponKey} " +
+                   $"spell=({SpellIdHash:X16},{SpellTargetWorldX:F2},{SpellTargetWorldY:F2}) " +
+                   $"throwKey={ThrowWeaponKey} unitTarget={TargetEntityHash:X16})";
         }
     }
 }

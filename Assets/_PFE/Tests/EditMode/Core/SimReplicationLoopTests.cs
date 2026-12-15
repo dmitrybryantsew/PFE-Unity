@@ -148,10 +148,12 @@ namespace PFE.Tests.EditMode.Core
             public readonly SimReplicationHost Host;
             public readonly List<SimReplicationClient> Clients = new List<SimReplicationClient>();
 
-            public Loop(SimSnapshot snapshot, int chunkSize = ChunkSize)
+            public Loop(SimSnapshot snapshot, int chunkSize = ChunkSize,
+                ISimCampaignStateSource campaignSource = null)
             {
                 Source.Snapshot = snapshot;
-                Host = new SimReplicationHost(SessionId, Source, ToClient, chunkSize);
+                Host = new SimReplicationHost(SessionId, Source, ToClient, chunkSize,
+                    campaignSource: campaignSource);
             }
 
             public SimReplicationClient AddClient(ulong nonce)
@@ -1216,11 +1218,11 @@ namespace PFE.Tests.EditMode.Core
                 declared++;
             }
 
-            Assert.AreEqual(18, declared,
-                "JoinRequest..ScriptPresentation, no gaps. The literal went stale at 16 when PeerLoadout "
-                + "(17) was added and again at 17 when ScriptPresentation (18) was, so it had stopped "
-                + "counting the top of the range; a new member must be declared after "
-                + "ScriptPresentation so HighestKnownKind moves with it.");
+            Assert.AreEqual(21, declared,
+                "JoinRequest..CampaignQuest, no gaps. The literal went stale at 16 when PeerLoadout "
+                + "(17) was added, again at 17 when ScriptPresentation (18) was, and now carries the "
+                + "three campaign sync kinds (19..21); a new member must be declared after "
+                + "CampaignQuest so HighestKnownKind moves with it.");
 
             var above = (SimReplicationMessageKind)((byte)SimReplicationProtocolRules.HighestKnownKind + 1);
             Assert.IsFalse(SimReplicationProtocolRules.IsKnownKind(above),
@@ -1548,6 +1550,169 @@ namespace PFE.Tests.EditMode.Core
             using var reader = new BinaryReader(stream);
             Assert.Throws<InvalidDataException>(() => SimLandTransition.ReadFrom(reader),
                 "An unbounded settings string must be refused at the codec, not parsed by the receiver");
+        }
+
+        // ── v20: campaign/quest sync rides the reliable host stream ───────────
+
+        private sealed class FixedCampaignSource : ISimCampaignStateSource
+        {
+            public SimCampaignState State;
+            public bool TryCaptureCampaignState(out SimCampaignState state)
+            {
+                state = State;
+                return true;
+            }
+        }
+
+        private static SimCampaignState SampleCampaignState(string landId = "thunder")
+        {
+            return new SimCampaignState
+            {
+                LandId = landId,
+                MissionId = "m_02",
+                HasCheckpoint = true,
+                CheckpointLandId = landId,
+                CheckpointRoomX = 3,
+                CheckpointRoomY = 4,
+                CheckpointRoomZ = 1,
+                CheckpointCode = "cp_7",
+                Difficulty = 2,
+                LandStage = 3,
+                LandVisited = true,
+                LandMbaseVisited = true,
+                RunDifficulty = 5,
+                LandStates = new[]
+                {
+                    new SimCampaignLandState
+                    {
+                        LandId = landId,
+                        LandStage = 3,
+                        UpStage = true,
+                        LastCpCode = "cp_7",
+                        Access = true,
+                        Visited = true,
+                        Passed = false,
+                    },
+                },
+                Triggers = new[]
+                {
+                    new SimCampaignTrigger { Name = "mbase_visited", Kind = SimCampaignTrigger.KindInt, IntValue = 1 },
+                    new SimCampaignTrigger { Name = "calam_stage", Kind = SimCampaignTrigger.KindString, StringValue = "wait" },
+                },
+                Quests = new[]
+                {
+                    new SimCampaignQuest
+                    {
+                        QuestId = "toExit",
+                        State = 2,
+                        Subs = new[]
+                        {
+                            new SimCampaignQuestSub { SubId = "1", State = 2, Est = 1, Gived = 0, Invis = false },
+                        },
+                    },
+                },
+            };
+        }
+
+        [Test]
+        public void CampaignState_RidesTheBaselineForEveryJoiner()
+        {
+            var campaign = new FixedCampaignSource { State = SampleCampaignState("thunder") };
+            var loop = new Loop(Source(Room(RoomA, Loot(LootA, 1))), chunkSize: 4096,
+                campaignSource: campaign);
+
+            SimReplicationClient first = loop.AddClient(NonceA);
+            first.Join(InterestAB());
+            loop.Pump();
+
+            Assert.AreEqual(1, first.CampaignStatesReceived,
+                "A joining peer must receive the host's full campaign state with its baseline.");
+            Assert.IsTrue(first.TryDequeueCampaignEvent(out SimCampaignEvent firstEvent));
+            Assert.AreEqual(SimCampaignEventKind.State, firstEvent.Kind);
+            Assert.AreEqual(campaign.State, firstEvent.State,
+                "Every campaign field must survive the baseline round trip.");
+
+            campaign.State = SampleCampaignState("rbl");
+            SimReplicationClient second = loop.AddClient(NonceB);
+            second.Join(InterestAB());
+            loop.Pump();
+
+            Assert.AreEqual(1, second.CampaignStatesReceived,
+                "A late joiner gets its own copy of the current campaign state, not the old one.");
+            Assert.IsTrue(second.TryDequeueCampaignEvent(out SimCampaignEvent secondEvent));
+            Assert.AreEqual("rbl", secondEvent.State.LandId);
+            Assert.AreEqual(0, second.CampaignFlagsReceived,
+                "Only one state message rides the baseline — an extra delta would mean it was replayed.");
+        }
+
+        [Test]
+        public void CampaignFlagAndQuestBroadcasts_ArriveInOrderReliably()
+        {
+            var campaign = new FixedCampaignSource { State = SampleCampaignState() };
+            var loop = new Loop(Source(Room(RoomA, Loot(LootA, 1))), chunkSize: 4096,
+                campaignSource: campaign);
+            SimReplicationClient client = loop.AddClient(NonceA);
+            client.Join(InterestAB());
+            loop.Pump();
+            while (client.TryDequeueCampaignEvent(out _)) { }
+
+            var flag = new SimCampaignTrigger
+            {
+                Name = "rbl_visited",
+                Kind = SimCampaignTrigger.KindInt,
+                IntValue = 1,
+            };
+            var quest = new SimCampaignQuest
+            {
+                QuestId = "toExit",
+                State = 2,
+                Subs = new[]
+                {
+                    new SimCampaignQuestSub { SubId = "1", State = 2, Est = 3, Gived = 0, Invis = true },
+                },
+            };
+
+            loop.Host.BroadcastCampaignFlag(in flag);
+            loop.Host.BroadcastCampaignQuest(in quest);
+            loop.Pump();
+
+            Assert.AreEqual(1, client.CampaignFlagsReceived);
+            Assert.AreEqual(1, client.CampaignQuestsReceived);
+
+            Assert.IsTrue(client.TryDequeueCampaignEvent(out SimCampaignEvent first));
+            Assert.IsTrue(client.TryDequeueCampaignEvent(out SimCampaignEvent second));
+            Assert.AreEqual(SimCampaignEventKind.Flag, first.Kind,
+                "Reliable flag and quest updates must keep host send order.");
+            Assert.AreEqual(flag, first.Flag);
+            Assert.AreEqual(SimCampaignEventKind.Quest, second.Kind);
+            Assert.AreEqual(quest, second.Quest);
+            Assert.IsFalse(client.TryDequeueCampaignEvent(out _),
+                "Only the two mutations were sent.");
+        }
+
+        [Test]
+        public void CampaignState_RefusesMalformedCampaignPayload()
+        {
+            var loop = new Loop(Source(Room(RoomA, Loot(LootA, 1))), chunkSize: 4096);
+            SimReplicationClient client = loop.AddClient(NonceA);
+            client.Join(InterestAB());
+            loop.Pump();
+
+            var malformed = new SimReplicationEnvelope
+            {
+                ProtocolVersion = SimReplicationProtocolRules.CurrentProtocolVersion,
+                SessionId = Loop.SessionId,
+                PeerId = client.PeerId,
+                Kind = SimReplicationMessageKind.CampaignState,
+                Sequence = 900u,
+                Payload = new byte[] { 1, 2, 3 },
+            };
+            client.Receive(ThroughBytes(malformed));
+
+            Assert.AreEqual(0, client.CampaignStatesReceived,
+                "A truncated campaign payload must be refused, not queued.");
+            Assert.AreEqual(1, client.MalformedEnvelopeCount,
+                "The refusal must be counted so the overlay can report it.");
         }
 
         private static SimLandTransition ThroughLandTransitionBytes(in SimLandTransition sent)

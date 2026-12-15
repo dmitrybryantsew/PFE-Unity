@@ -955,6 +955,453 @@ namespace PFE.Sim.Replication
             unchecked((int)Verb * 397 ^ (Text?.GetHashCode() ?? 0) * 31 ^ Number);
     }
 
+    /// <summary>
+    /// One entry of the campaign's story-trigger table, in the wire's own vocabulary.
+    ///
+    /// <para>The Sim layer cannot reference <c>PFE.Systems.Campaign.TriggerValue</c> — that lives in a
+    /// Unity-dependent assembly — so the union is restated here as <see cref="Kind"/> plus the two
+    /// payload slots. <c>0</c> is "unset", which is also the delta meaning "remove this trigger".</para>
+    /// </summary>
+    [Serializable]
+    public struct SimCampaignTrigger : IEquatable<SimCampaignTrigger>
+    {
+        public const int MaxNameLength = 128;
+        public const int MaxValueLength = 128;
+        public const byte KindUnset = 0;
+        public const byte KindInt = 1;
+        public const byte KindString = 2;
+
+        public string Name;
+        public byte Kind;
+        public int IntValue;
+        public string StringValue;
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            writer.Write(Name ?? string.Empty);
+            writer.Write(Kind);
+            writer.Write(IntValue);
+            writer.Write(StringValue ?? string.Empty);
+        }
+
+        public static SimCampaignTrigger ReadFrom(BinaryReader reader)
+        {
+            string name = reader.ReadString();
+            byte kind = reader.ReadByte();
+            int intValue = reader.ReadInt32();
+            string stringValue = reader.ReadString();
+
+            if (string.IsNullOrEmpty(name) || name.Length > MaxNameLength)
+                throw new InvalidDataException("Campaign trigger carries an invalid name.");
+            if (kind > KindString)
+                throw new InvalidDataException("Campaign trigger carries an unknown value kind.");
+            if (stringValue.Length > MaxValueLength)
+                throw new InvalidDataException("Campaign trigger carries an over-long string value.");
+
+            return new SimCampaignTrigger
+            {
+                Name = name,
+                Kind = kind,
+                IntValue = intValue,
+                StringValue = stringValue,
+            };
+        }
+
+        public readonly bool Equals(SimCampaignTrigger other) =>
+            string.Equals(Name ?? string.Empty, other.Name ?? string.Empty, StringComparison.Ordinal)
+            && Kind == other.Kind && IntValue == other.IntValue
+            && string.Equals(StringValue ?? string.Empty, other.StringValue ?? string.Empty, StringComparison.Ordinal);
+
+        public override readonly bool Equals(object obj) =>
+            obj is SimCampaignTrigger other && Equals(other);
+
+        public override readonly int GetHashCode() =>
+            unchecked(((Name?.GetHashCode() ?? 0) * 397 ^ Kind) * 31 ^ IntValue);
+    }
+
+    /// <summary>One land's runtime state on the wire (stage, access, visited, passed, last checkpoint code).</summary>
+    [Serializable]
+    public struct SimCampaignLandState : IEquatable<SimCampaignLandState>
+    {
+        public const int MaxLandIdLength = 128;
+        public const int MaxCodeLength = 128;
+
+        public string LandId;
+        public int LandStage;
+        public bool UpStage;
+        public string LastCpCode;
+        public bool Access;
+        public bool Visited;
+        public bool Passed;
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            writer.Write(LandId ?? string.Empty);
+            writer.Write(LandStage);
+            writer.Write(UpStage);
+            writer.Write(LastCpCode ?? string.Empty);
+            writer.Write(Access);
+            writer.Write(Visited);
+            writer.Write(Passed);
+        }
+
+        public static SimCampaignLandState ReadFrom(BinaryReader reader)
+        {
+            string landId = reader.ReadString();
+            int stage = reader.ReadInt32();
+            bool upStage = reader.ReadBoolean();
+            string lastCpCode = reader.ReadString();
+            bool access = reader.ReadBoolean();
+            bool visited = reader.ReadBoolean();
+            bool passed = reader.ReadBoolean();
+
+            if (string.IsNullOrEmpty(landId) || landId.Length > MaxLandIdLength)
+                throw new InvalidDataException("Campaign land state carries an invalid land id.");
+            if (lastCpCode.Length > MaxCodeLength)
+                throw new InvalidDataException("Campaign land state carries an over-long checkpoint code.");
+
+            return new SimCampaignLandState
+            {
+                LandId = landId,
+                LandStage = stage,
+                UpStage = upStage,
+                LastCpCode = lastCpCode,
+                Access = access,
+                Visited = visited,
+                Passed = passed,
+            };
+        }
+
+        public readonly bool Equals(SimCampaignLandState other) =>
+            string.Equals(LandId ?? string.Empty, other.LandId ?? string.Empty, StringComparison.Ordinal)
+            && LandStage == other.LandStage && UpStage == other.UpStage
+            && string.Equals(LastCpCode ?? string.Empty, other.LastCpCode ?? string.Empty, StringComparison.Ordinal)
+            && Access == other.Access && Visited == other.Visited && Passed == other.Passed;
+
+        public override readonly bool Equals(object obj) =>
+            obj is SimCampaignLandState other && Equals(other);
+
+        public override readonly int GetHashCode() =>
+            unchecked((LandId?.GetHashCode() ?? 0) * 397 ^ LandStage);
+    }
+
+    /// <summary>One quest sub-objective's mutable runtime state on the wire.</summary>
+    [Serializable]
+    public struct SimCampaignQuestSub : IEquatable<SimCampaignQuestSub>
+    {
+        public const int MaxSubIdLength = 128;
+
+        public string SubId;
+        public int State;
+        public int Est;
+        public int Gived;
+        public bool Invis;
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            writer.Write(SubId ?? string.Empty);
+            writer.Write(State);
+            writer.Write(Est);
+            writer.Write(Gived);
+            writer.Write(Invis);
+        }
+
+        public static SimCampaignQuestSub ReadFrom(BinaryReader reader)
+        {
+            string subId = reader.ReadString();
+            int state = reader.ReadInt32();
+            int est = reader.ReadInt32();
+            int gived = reader.ReadInt32();
+            bool invis = reader.ReadBoolean();
+
+            if (string.IsNullOrEmpty(subId) || subId.Length > MaxSubIdLength)
+                throw new InvalidDataException("Campaign quest sub carries an invalid sub id.");
+
+            return new SimCampaignQuestSub
+            {
+                SubId = subId,
+                State = state,
+                Est = est,
+                Gived = gived,
+                Invis = invis,
+            };
+        }
+
+        public readonly bool Equals(SimCampaignQuestSub other) =>
+            string.Equals(SubId ?? string.Empty, other.SubId ?? string.Empty, StringComparison.Ordinal)
+            && State == other.State && Est == other.Est && Gived == other.Gived
+            && Invis == other.Invis;
+
+        public override readonly bool Equals(object obj) =>
+            obj is SimCampaignQuestSub other && Equals(other);
+
+        public override readonly int GetHashCode() =>
+            unchecked(((SubId?.GetHashCode() ?? 0) * 397) ^ State);
+    }
+
+    /// <summary>One quest's runtime state and its ordered sub-objective rows.</summary>
+    [Serializable]
+    public struct SimCampaignQuest : IEquatable<SimCampaignQuest>
+    {
+        public const int MaxQuestIdLength = 128;
+        public const int MaxSubs = 256;
+
+        public string QuestId;
+        public int State;
+        public SimCampaignQuestSub[] Subs;
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            writer.Write(QuestId ?? string.Empty);
+            writer.Write(State);
+            SimCampaignQuestSub[] subs = Subs;
+            writer.Write(subs?.Length ?? 0);
+            if (subs == null) return;
+            for (int i = 0; i < subs.Length; i++) subs[i].WriteTo(writer);
+        }
+
+        public static SimCampaignQuest ReadFrom(BinaryReader reader)
+        {
+            string questId = reader.ReadString();
+            int state = reader.ReadInt32();
+            int count = reader.ReadInt32();
+            if (string.IsNullOrEmpty(questId) || questId.Length > MaxQuestIdLength)
+                throw new InvalidDataException("Campaign quest carries an invalid quest id.");
+            if (count < 0 || count > MaxSubs)
+                throw new InvalidDataException("Campaign quest declares an absurd sub-objective count.");
+
+            var subs = new SimCampaignQuestSub[count];
+            for (int i = 0; i < count; i++) subs[i] = SimCampaignQuestSub.ReadFrom(reader);
+
+            return new SimCampaignQuest
+            {
+                QuestId = questId,
+                State = state,
+                Subs = subs,
+            };
+        }
+
+        public readonly bool Equals(SimCampaignQuest other)
+        {
+            if (!string.Equals(QuestId ?? string.Empty, other.QuestId ?? string.Empty, StringComparison.Ordinal)
+                || State != other.State) return false;
+            SimCampaignQuestSub[] a = Subs;
+            SimCampaignQuestSub[] b = other.Subs;
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (!a[i].Equals(b[i])) return false;
+            }
+            return true;
+        }
+
+        public override readonly bool Equals(object obj) =>
+            obj is SimCampaignQuest other && Equals(other);
+
+        public override readonly int GetHashCode() =>
+            unchecked((QuestId?.GetHashCode() ?? 0) * 397 ^ State);
+    }
+
+    /// <summary>
+    /// Host → client (reliable): the host's complete campaign state. Carried once with every baseline
+    /// so a joining client adopts the host's land, mission, checkpoint, difficulty, triggers, quests
+    /// and per-land runtime state instead of sitting on its own new-game defaults.
+    /// </summary>
+    [Serializable]
+    public struct SimCampaignState : IEquatable<SimCampaignState>
+    {
+        public const int MaxStringLength = 128;
+        public const int MaxTriggers = 4096;
+        public const int MaxLandStates = 2048;
+        public const int MaxQuests = 1024;
+
+        public string LandId;
+        public string MissionId;
+        public bool HasCheckpoint;
+        public string CheckpointLandId;
+        public int CheckpointRoomX;
+        public int CheckpointRoomY;
+        public int CheckpointRoomZ;
+        public string CheckpointCode;
+        public int Difficulty;
+        public int LandStage;
+        public bool LandVisited;
+        public bool LandMbaseVisited;
+        public int RunDifficulty;
+
+        public SimCampaignLandState[] LandStates;
+        public SimCampaignTrigger[] Triggers;
+        public SimCampaignQuest[] Quests;
+
+        public readonly void WriteTo(BinaryWriter writer)
+        {
+            writer.Write(LandId ?? string.Empty);
+            writer.Write(MissionId ?? string.Empty);
+            writer.Write(HasCheckpoint);
+            writer.Write(CheckpointLandId ?? string.Empty);
+            writer.Write(CheckpointRoomX);
+            writer.Write(CheckpointRoomY);
+            writer.Write(CheckpointRoomZ);
+            writer.Write(CheckpointCode ?? string.Empty);
+            writer.Write(Difficulty);
+            writer.Write(LandStage);
+            writer.Write(LandVisited);
+            writer.Write(LandMbaseVisited);
+            writer.Write(RunDifficulty);
+
+            SimCampaignLandState[] landStates = LandStates;
+            writer.Write(landStates?.Length ?? 0);
+            if (landStates != null)
+            {
+                for (int i = 0; i < landStates.Length; i++) landStates[i].WriteTo(writer);
+            }
+
+            SimCampaignTrigger[] triggers = Triggers;
+            writer.Write(triggers?.Length ?? 0);
+            if (triggers != null)
+            {
+                for (int i = 0; i < triggers.Length; i++) triggers[i].WriteTo(writer);
+            }
+
+            SimCampaignQuest[] quests = Quests;
+            writer.Write(quests?.Length ?? 0);
+            if (quests != null)
+            {
+                for (int i = 0; i < quests.Length; i++) quests[i].WriteTo(writer);
+            }
+        }
+
+        public static SimCampaignState ReadFrom(BinaryReader reader)
+        {
+            string landId = reader.ReadString();
+            string missionId = reader.ReadString();
+            bool hasCheckpoint = reader.ReadBoolean();
+            string checkpointLandId = reader.ReadString();
+            int checkpointRoomX = reader.ReadInt32();
+            int checkpointRoomY = reader.ReadInt32();
+            int checkpointRoomZ = reader.ReadInt32();
+            string checkpointCode = reader.ReadString();
+            int difficulty = reader.ReadInt32();
+            int landStage = reader.ReadInt32();
+            bool landVisited = reader.ReadBoolean();
+            bool landMbaseVisited = reader.ReadBoolean();
+            int runDifficulty = reader.ReadInt32();
+
+            if (landId.Length > MaxStringLength || missionId.Length > MaxStringLength
+                || checkpointLandId.Length > MaxStringLength || checkpointCode.Length > MaxStringLength)
+                throw new InvalidDataException("Campaign state carries an over-long string field.");
+            if (runDifficulty < 0 || runDifficulty > 100)
+                throw new InvalidDataException("Campaign state carries an impossible run difficulty.");
+
+            int landStateCount = reader.ReadInt32();
+            if (landStateCount < 0 || landStateCount > MaxLandStates)
+                throw new InvalidDataException("Campaign state declares an absurd land-state count.");
+            var landStates = new SimCampaignLandState[landStateCount];
+            for (int i = 0; i < landStateCount; i++) landStates[i] = SimCampaignLandState.ReadFrom(reader);
+
+            int triggerCount = reader.ReadInt32();
+            if (triggerCount < 0 || triggerCount > MaxTriggers)
+                throw new InvalidDataException("Campaign state declares an absurd trigger count.");
+            var triggers = new SimCampaignTrigger[triggerCount];
+            for (int i = 0; i < triggerCount; i++) triggers[i] = SimCampaignTrigger.ReadFrom(reader);
+
+            int questCount = reader.ReadInt32();
+            if (questCount < 0 || questCount > MaxQuests)
+                throw new InvalidDataException("Campaign state declares an absurd quest count.");
+            var quests = new SimCampaignQuest[questCount];
+            for (int i = 0; i < questCount; i++) quests[i] = SimCampaignQuest.ReadFrom(reader);
+
+            return new SimCampaignState
+            {
+                LandId = landId,
+                MissionId = missionId,
+                HasCheckpoint = hasCheckpoint,
+                CheckpointLandId = checkpointLandId,
+                CheckpointRoomX = checkpointRoomX,
+                CheckpointRoomY = checkpointRoomY,
+                CheckpointRoomZ = checkpointRoomZ,
+                CheckpointCode = checkpointCode,
+                Difficulty = difficulty,
+                LandStage = landStage,
+                LandVisited = landVisited,
+                LandMbaseVisited = landMbaseVisited,
+                RunDifficulty = runDifficulty,
+                LandStates = landStates,
+                Triggers = triggers,
+                Quests = quests,
+            };
+        }
+
+        public readonly bool Equals(SimCampaignState other)
+        {
+            if (!string.Equals(LandId ?? string.Empty, other.LandId ?? string.Empty, StringComparison.Ordinal)
+                || !string.Equals(MissionId ?? string.Empty, other.MissionId ?? string.Empty, StringComparison.Ordinal)
+                || HasCheckpoint != other.HasCheckpoint
+                || !string.Equals(CheckpointLandId ?? string.Empty, other.CheckpointLandId ?? string.Empty, StringComparison.Ordinal)
+                || CheckpointRoomX != other.CheckpointRoomX
+                || CheckpointRoomY != other.CheckpointRoomY
+                || CheckpointRoomZ != other.CheckpointRoomZ
+                || !string.Equals(CheckpointCode ?? string.Empty, other.CheckpointCode ?? string.Empty, StringComparison.Ordinal)
+                || Difficulty != other.Difficulty
+                || LandStage != other.LandStage
+                || LandVisited != other.LandVisited
+                || LandMbaseVisited != other.LandMbaseVisited
+                || RunDifficulty != other.RunDifficulty)
+            {
+                return false;
+            }
+
+            return ArraysEqual(LandStates, other.LandStates)
+                && ArraysEqual(Triggers, other.Triggers)
+                && ArraysEqual(Quests, other.Quests);
+        }
+
+        private static bool ArraysEqual<T>(T[] a, T[] b) where T : struct, IEquatable<T>
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (!a[i].Equals(b[i])) return false;
+            }
+            return true;
+        }
+
+        public override readonly bool Equals(object obj) =>
+            obj is SimCampaignState other && Equals(other);
+
+        public override readonly int GetHashCode() =>
+            unchecked((LandId?.GetHashCode() ?? 0) * 397 ^ Difficulty);
+    }
+
+    /// <summary>Which campaign message a client queued for the view to apply.</summary>
+    public enum SimCampaignEventKind : byte
+    {
+        None = 0,
+        State = 1,
+        Flag = 2,
+        Quest = 3,
+    }
+
+    /// <summary>One ordered campaign update received from the host, for the view layer to apply.</summary>
+    public struct SimCampaignEvent
+    {
+        public SimCampaignEventKind Kind;
+        public SimCampaignState State;
+        public SimCampaignTrigger Flag;
+        public SimCampaignQuest Quest;
+    }
+
+    /// <summary>
+    /// The host-side source of the initial campaign state that rides each baseline. Implemented by
+    /// the view adapter, which owns the live <c>CampaignManager</c>.
+    /// </summary>
+    public interface ISimCampaignStateSource
+    {
+        bool TryCaptureCampaignState(out SimCampaignState state);
+    }
+
     /// <summary>Host-side consumer of client loot pickup and drop requests.</summary>
     public interface ISimLootSink
     {
@@ -1413,8 +1860,21 @@ namespace PFE.Sim.Replication
 
         public static byte[] Serialize(SimScriptPresentation value) => Write(w => value.WriteTo(w));
 
+        public static byte[] Serialize(SimCampaignState value) => Write(w => value.WriteTo(w));
+        public static byte[] Serialize(SimCampaignTrigger value) => Write(w => value.WriteTo(w));
+        public static byte[] Serialize(SimCampaignQuest value) => Write(w => value.WriteTo(w));
+
         public static SimScriptPresentation ReadScriptPresentation(byte[] bytes) =>
             Read(SimScriptPresentation.ReadFrom, bytes);
+
+        public static SimCampaignState ReadCampaignState(byte[] bytes) =>
+            Read(SimCampaignState.ReadFrom, bytes);
+
+        public static SimCampaignTrigger ReadCampaignTrigger(byte[] bytes) =>
+            Read(SimCampaignTrigger.ReadFrom, bytes);
+
+        public static SimCampaignQuest ReadCampaignQuest(byte[] bytes) =>
+            Read(SimCampaignQuest.ReadFrom, bytes);
 
         private static byte[] Write(Action<BinaryWriter> body)
         {

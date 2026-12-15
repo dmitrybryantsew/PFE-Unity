@@ -77,8 +77,14 @@ namespace PFE.Entities.Player
             /// <summary>Drop any queued S.A.T.S. plan — the §3.11 ledger's player-side triggers.</summary>
             void InvalidateSats(SatsInvalidationReason reason);
 
+            /// <summary>Whether the player is currently downed — every discrete action is suppressed.</summary>
+            bool IsDowned { get; }
+
             /// <summary>The interactable under the cursor within reach, if any (no nearest-target fallback).</summary>
             IInteractable FindCursorTarget();
+
+            /// <summary>The [E]-key interact target, which may include a proximity revive probe.</summary>
+            IInteractable FindInteractTarget();
 
             /// <summary>Begins a hold or acts at once; true when the target consumed the press.</summary>
             bool BeginOrPerformInteract(IInteractable target);
@@ -234,9 +240,12 @@ namespace PFE.Entities.Player
 
         // ── Discrete action edges (AS3 immediate-action semantics: act on the press frame) ──────────
 
+        public bool IsDowned => _context.IsDowned;
+
         /// <summary>Attack button edge — the moved <c>HandleAttackStart</c>/<c>HandleAttackEnd</c>.</summary>
         public void AttackEdge(bool started)
         {
+            if (started && _context.IsDowned) return;
             if (started)
             {
                 HandleAttackStart();
@@ -250,6 +259,7 @@ namespace PFE.Entities.Player
         /// <summary>Start attacking when attack button is pressed.</summary>
         private void HandleAttackStart()
         {
+            if (_context.IsDowned) return;
             // AS3 `:2334-2340` — a manual attack while a plan is standing cancels the plan **and is
             // itself swallowed** (`keyAttack = false`). So the click that ends a plan does not also
             // spend a round; the player who meant to cancel gets the cancel, not a shot they did not
@@ -309,12 +319,14 @@ namespace PFE.Entities.Player
         /// <summary>R — the reload key press: magazine reload, or a radio throwable's detonator.</summary>
         public void ReloadPressed()
         {
+            if (_context.IsDowned) return;
             _loadout?.StartReload();
         }
 
         /// <summary>G — AS3 `keyGrenad`: throws the player's `throwWeapon`, a slot of its own.</summary>
         public void GrenadePressed()
         {
+            if (_context.IsDowned) return;
             // AS3 `:2186` — `… && this.atkPoss && (atkWeapon == 0 || atkWeapon == 2)`, on the same
             // line as the `attackForever` term. The gate is a *player control* rule, not a weapon
             // rule: the same `ThrowGrenade()` is what a script or a test calls.
@@ -336,6 +348,7 @@ namespace PFE.Entities.Player
             _context.InvalidateSats(SatsInvalidationReason.Grenade);
 
             bool threw = _loadout != null && _loadout.ThrowGrenade();
+            if (threw) SimInteractCommandLatch.RaiseGrenade();
             if (_debugSettings != null && _debugSettings.LogWeaponLifecycle)
             {
                 Debug.Log(threw
@@ -349,6 +362,7 @@ namespace PFE.Entities.Player
         /// <param name="kicked">AS3's `keyRun` sampled at the press — the back kick versus the front strike.</param>
         public void PunchPressed(bool kicked)
         {
+            if (_context.IsDowned) return;
             // AS3 `:2377` gates the whole block on `attackForever <= 0 && Boolean(this.atkPoss)` —
             // the `vote` effect and the shadow potion both lock striking out, the same pair the
             // grenade arm honours (:2186).
@@ -376,6 +390,7 @@ namespace PFE.Entities.Player
         /// <summary>Q edge: telekinesis grab/drop and the locomotion's teleport charge latch.</summary>
         public void TeleportEdge(bool started)
         {
+            if (started && _context.IsDowned) return;
             TelekinesisTrace.Log(
                 $"PlayerCommandExecutor got TeleportEdge started={started}  " +
                 $"telekinesis={(_telekinesis != null ? "present" : "NULL")}  " +
@@ -403,6 +418,7 @@ namespace PFE.Entities.Player
         /// <summary>E / right-click edge — the moved <c>HandleInteract</c>/<c>EndInteract</c>.</summary>
         public void InteractEdge(bool pressed)
         {
+            if (pressed && _context.IsDowned) return;
             if (pressed)
             {
                 HandleInteract();
@@ -443,7 +459,7 @@ namespace PFE.Entities.Player
             // actAction() only re-checks the incumbent (:1924-1930).
             if (_actionInteractor != null && _actionInteractor.IsHolding) return;
 
-            _context.BeginOrPerformInteract(_context.FindCursorTarget());
+            _context.BeginOrPerformInteract(_context.FindInteractTarget());
         }
 
         /// <summary>
@@ -461,20 +477,21 @@ namespace PFE.Entities.Player
         /// <summary>T — AS3 `keyMagic`: the assault magic weapon is a separate slot; a press cancels the plan.</summary>
         public void MagicWeaponPressed()
         {
+            if (_context.IsDowned) return;
             _context.InvalidateSats(SatsInvalidationReason.MagicWeapon);
         }
 
         /// <summary>C — the defend spell (:2228-2231). The spell caster consumes the message itself.</summary>
         public void DefendSpellEdge(bool held)
         {
-            if (!held) return;
+            if (!held || _context.IsDowned) return;
             _context.InvalidateSats(SatsInvalidationReason.DefendSpell);
         }
 
         /// <summary>Any favourite-spell hotkey (:2259-2262). The spell caster consumes the message itself.</summary>
         public void SpellHotkeyEdge(int slot, bool held)
         {
-            if (!held) return;
+            if (!held || _context.IsDowned) return;
             _context.InvalidateSats(SatsInvalidationReason.SpellHotkey);
         }
     }

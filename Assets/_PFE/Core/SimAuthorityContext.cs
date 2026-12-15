@@ -72,6 +72,7 @@ namespace PFE.Core
         private static SimWriteContext _current = SimWriteContext.HostSimulation;
         private static int _scopeDepth;
         private static int _predictionDepth;
+        private static int _remoteActorInteractDepth;
 
         /// <summary>Pushed once by the DI root. Defaults to Host so headless fixtures stay silent.</summary>
         public static SimPeerRole PeerRole { get; private set; } = SimPeerRole.Host;
@@ -104,6 +105,30 @@ namespace PFE.Core
         /// <summary>Diagnostics for the offline fixtures; a leaked scope is a failed test, not a silent skip.</summary>
         public static int ScopeDepth => _scopeDepth;
 
+        /// <summary>True while a host-side interact is running on behalf of a remote peer rather than
+        /// the local player. UI screens and local-player mutations must not fire inside this scope.</summary>
+        public static bool IsRemoteActorInteract => _remoteActorInteractDepth > 0;
+
+        /// <summary>Marks one remote-peer interact call stack. Scoped with <c>using</c> so a failure
+        /// inside an interact handler cannot leave the flag latched.</summary>
+        public static RemoteActorInteractScope EnterRemoteActorInteract()
+        {
+            _remoteActorInteractDepth++;
+            return new RemoteActorInteractScope();
+        }
+
+        public sealed class RemoteActorInteractScope : IDisposable
+        {
+            private bool _disposed;
+
+            public void Dispose()
+            {
+                if (_disposed) return;
+                _disposed = true;
+                if (_remoteActorInteractDepth > 0) _remoteActorInteractDepth--;
+            }
+        }
+
         /// <summary>
         /// Called exactly once at bootstrap. Only recomputes the ambient context when no scope is
         /// active, so a late re-push cannot clobber an in-flight tick.
@@ -126,6 +151,7 @@ namespace PFE.Core
             _current = SimWriteContext.HostSimulation;
             _scopeDepth = 0;
             _predictionDepth = 0;
+            _remoteActorInteractDepth = 0;
         }
 
         /// <summary>Scope a whole <c>SimLoop.StepOnce()</c> dispatch. Compiled out of release builds at the call site.</summary>

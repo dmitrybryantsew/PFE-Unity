@@ -42,6 +42,9 @@ namespace PFE.Sim.Replication
         private readonly Queue<SimScriptPresentation> _pendingPresentations =
             new Queue<SimScriptPresentation>(16);
 
+        /// <summary>Campaign updates in arrival order: state, flag and quest messages share one stream.</summary>
+        private readonly Queue<SimCampaignEvent> _pendingCampaign = new Queue<SimCampaignEvent>(16);
+
         // Scratch for SendCommands, which runs every tick per peer. The arrays are sized to the
         // exact command count because the wire record writes their raw Length; in steady state the
         // window size does not change, so after warmup they are reused with zero allocation.
@@ -128,6 +131,9 @@ namespace PFE.Sim.Replication
         public int LandTransitionsReceived { get; private set; }
         public int PeersLeftReceived { get; private set; }
         public int PresentationsReceived { get; private set; }
+        public int CampaignStatesReceived { get; private set; }
+        public int CampaignFlagsReceived { get; private set; }
+        public int CampaignQuestsReceived { get; private set; }
         public int HeartbeatsSent { get; private set; }
 
         /// <summary>
@@ -170,6 +176,13 @@ namespace PFE.Sim.Replication
         {
             if (_pendingPresentations.Count > 0) { presentation = _pendingPresentations.Dequeue(); return true; }
             presentation = default;
+            return false;
+        }
+
+        public bool TryDequeueCampaignEvent(out SimCampaignEvent campaignEvent)
+        {
+            if (_pendingCampaign.Count > 0) { campaignEvent = _pendingCampaign.Dequeue(); return true; }
+            campaignEvent = default;
             return false;
         }
 
@@ -470,7 +483,10 @@ namespace PFE.Sim.Replication
                 || envelope.Kind == SimReplicationMessageKind.LandExpansion
                 || envelope.Kind == SimReplicationMessageKind.LandTransition
                 || envelope.Kind == SimReplicationMessageKind.PeerLeft
-                || envelope.Kind == SimReplicationMessageKind.ScriptPresentation;
+                || envelope.Kind == SimReplicationMessageKind.ScriptPresentation
+                || envelope.Kind == SimReplicationMessageKind.CampaignState
+                || envelope.Kind == SimReplicationMessageKind.CampaignFlag
+                || envelope.Kind == SimReplicationMessageKind.CampaignQuest;
             if (!isHostKind)
             {
                 RejectedEnvelopeCount++;
@@ -532,6 +548,30 @@ namespace PFE.Sim.Replication
                         _pendingPresentations.Enqueue(
                             SimReplicationPayloadSerializer.ReadScriptPresentation(envelope.Payload));
                         PresentationsReceived++;
+                        break;
+                    case SimReplicationMessageKind.CampaignState:
+                        _pendingCampaign.Enqueue(new SimCampaignEvent
+                        {
+                            Kind = SimCampaignEventKind.State,
+                            State = SimReplicationPayloadSerializer.ReadCampaignState(envelope.Payload),
+                        });
+                        CampaignStatesReceived++;
+                        break;
+                    case SimReplicationMessageKind.CampaignFlag:
+                        _pendingCampaign.Enqueue(new SimCampaignEvent
+                        {
+                            Kind = SimCampaignEventKind.Flag,
+                            Flag = SimReplicationPayloadSerializer.ReadCampaignTrigger(envelope.Payload),
+                        });
+                        CampaignFlagsReceived++;
+                        break;
+                    case SimReplicationMessageKind.CampaignQuest:
+                        _pendingCampaign.Enqueue(new SimCampaignEvent
+                        {
+                            Kind = SimCampaignEventKind.Quest,
+                            Quest = SimReplicationPayloadSerializer.ReadCampaignQuest(envelope.Payload),
+                        });
+                        CampaignQuestsReceived++;
                         break;
                 }
             }

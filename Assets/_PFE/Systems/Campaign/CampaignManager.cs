@@ -166,6 +166,16 @@ namespace PFE.Systems.Campaign
         // TriggerValue's own docs for why the two oracle readers do NOT disagree about a string "1".
         private readonly Dictionary<string, TriggerValue> _triggers = new Dictionary<string, TriggerValue>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// Raised after every game-code write to the trigger table (set, remove, refill). Deliberately
+        /// separate from <see cref="CampaignEventBus"/>: the replication layer lives outside this
+        /// assembly's DI graph and must not depend on a MessagePipe broker being wired.
+        /// </summary>
+        public event Action<string, TriggerValue> TriggerWritten;
+
+        /// <summary>Raised after a quest's runtime state changes (grant, reveal, close, progress).</summary>
+        public event Action<string> QuestWritten;
+
         // Quest progress.
         //
         // AS3 keeps a Quest object per quest — a *tree*: the parent carries `state` and an ordered list
@@ -599,6 +609,7 @@ namespace PFE.Systems.Campaign
                 for (int i = 0; i < waiting.Count; i++)
                 {
                     _triggers[waiting[i]] = TriggerValue.FromInt(1);
+                    TriggerWritten?.Invoke(waiting[i], TriggerValue.FromInt(1));
                 }
             }
 
@@ -1454,6 +1465,7 @@ namespace PFE.Systems.Campaign
             if (_triggers.Remove(triggerName))
             {
                 Debug.Log($"[CampaignManager] Trigger '{triggerName}' removed (unset).");
+                TriggerWritten?.Invoke(triggerName, TriggerValue.Unset);
                 return true;
             }
 
@@ -1479,6 +1491,7 @@ namespace PFE.Systems.Campaign
             // `LoadTriggers` deliberately does not raise this: a load is not gameplay progress, and a
             // save with 200 triggers would fire 200 events through a hook that expects a story beat.
             _events?.PublishTriggerChanged(triggerName, previous, value);
+            TriggerWritten?.Invoke(triggerName, value);
         }
 
         /// <summary>
@@ -1627,6 +1640,12 @@ namespace PFE.Systems.Campaign
             }
         }
 
+        /// <summary>Set the mission land directly, including clearing it back to empty.</summary>
+        public void SetMissionId(string missionId)
+        {
+            _missionId = missionId ?? string.Empty;
+        }
+
         /// <summary>
         /// The mutable runtime state of a quest — AS3's <c>game.quests[id]</c>.
         ///
@@ -1751,6 +1770,7 @@ namespace PFE.Systems.Campaign
                 {
                     Debug.Log($"[CampaignManager] Quest '{questId}' is now in progress.");
                     PublishQuestStateChanged(existing, (int)QuestState.NotStarted, (int)QuestState.Active);
+                    QuestWritten?.Invoke(questId);
 
                     // A quest whose subs are already satisfied closes the moment it is granted — that is
                     // how a "collect 3" objective completed before the quest was given resolves at once.
@@ -1782,6 +1802,7 @@ namespace PFE.Systems.Campaign
                 if (QuestRules.IsClosed(runtime)) CloseQuest(questId, null);
             }
 
+            QuestWritten?.Invoke(questId);
             return runtime;
         }
 
@@ -1808,6 +1829,7 @@ namespace PFE.Systems.Campaign
             if (QuestRules.ShowQuest(facts, runtime, n))
             {
                 Debug.Log($"[CampaignManager] Quest '{questId}' revealed sub-objective '{n}'.");
+                QuestWritten?.Invoke(questId);
             }
         }
 
@@ -1880,6 +1902,10 @@ namespace PFE.Systems.Campaign
                 {
                     ApplyQuestClose(QuestRules.ParentPayout(facts), (int)QuestState.Active);
                 }
+                else
+                {
+                    QuestWritten?.Invoke(pair.Key);
+                }
             }
         }
 
@@ -1904,6 +1930,10 @@ namespace PFE.Systems.Campaign
                     // Same reasoning as IncQuests above: `Check` already closed the parent, so the
                     // payout has to be projected rather than produced by a second CloseParent.
                     ApplyQuestClose(QuestRules.ParentPayout(facts), before);
+                }
+                else if (before != pair.Value.State)
+                {
+                    QuestWritten?.Invoke(pair.Key);
                 }
             }
         }
@@ -1988,6 +2018,7 @@ namespace PFE.Systems.Campaign
 
             PublishQuestStateChanged(runtime, previousState,
                 runtime?.State ?? previousState, outcome.IsParent ? null : outcome.SubId);
+            QuestWritten?.Invoke(outcome.QuestId);
 
             // AS3 `if(this.endScript != null) World.w.game.runScript(this.endScript);` (:704-707).
             if (!string.IsNullOrEmpty(outcome.EndScript))

@@ -232,6 +232,251 @@ namespace PFE.Tests.Editor.Core
             Assert.AreEqual(4, sink.CoalescedOverflowCommands);
         }
 
+        /// <summary>
+        /// The v19 one-shot edges (quick grenade, spell trigger, world-unit interact) must survive
+        /// the same overflow coalescing as jump/interact: a burst that drops the tick carrying one
+        /// must carry its payload fields onto the surviving command, not lose the action.
+        /// </summary>
+        [Test]
+        public void Sink_OverflowCoalescesTheNewV19OneShotEdges()
+        {
+            var sink = new PfeRemoteCommandSink();
+            int capacity = PfeRemoteCommandSink.MaxQueuedCommandsPerSlot;
+
+            var batch = new PlayerCommand[capacity + 1];
+            batch[0] = new PlayerCommand
+            {
+                TickIndex = 0,
+                SlotIndex = 2,
+                Sequence = 0,
+                Buttons = PlayerCommand.Button.GrenadePressed
+                          | PlayerCommand.Button.SpellCastHeld
+                          | PlayerCommand.Button.InteractUnitPressed,
+                ThrowWeaponKey = 77,
+                SpellIdHash = 0x1111222233334444UL,
+                SpellTargetWorldX = 5f,
+                SpellTargetWorldY = 6f,
+                TargetEntityHash = 0xAABBCCDDEEFF0011UL,
+            };
+            for (int i = 1; i < batch.Length; i++) batch[i] = Command(i, 2);
+
+            sink.Apply(peerId: 9, slot: 2, commands: batch, firstNewIndex: 0);
+
+            bool grenade = false, spell = false, unit = false;
+            while (sink.TryDequeueNext(2, out PlayerCommand command))
+            {
+                if ((command.Buttons & PlayerCommand.Button.GrenadePressed) != 0)
+                {
+                    grenade = true;
+                    Assert.AreEqual((ushort)77, command.ThrowWeaponKey,
+                        "The grenade edge survived without the throwable slot key.");
+                }
+
+                if ((command.Buttons & PlayerCommand.Button.SpellCastHeld) != 0)
+                {
+                    spell = true;
+                    Assert.AreEqual(0x1111222233334444UL, command.SpellIdHash,
+                        "The spell trigger survived without the spell id.");
+                    Assert.AreEqual(5f, command.SpellTargetWorldX);
+                    Assert.AreEqual(6f, command.SpellTargetWorldY);
+                }
+
+                if ((command.Buttons & PlayerCommand.Button.InteractUnitPressed) != 0)
+                {
+                    unit = true;
+                    Assert.AreEqual(0xAABBCCDDEEFF0011UL, command.TargetEntityHash,
+                        "The world-unit interact survived without its entity hash.");
+                }
+            }
+
+            Assert.IsTrue(grenade, "The oldest command's grenade edge was dropped instead of coalesced.");
+            Assert.IsTrue(spell, "The oldest command's spell trigger was dropped instead of coalesced.");
+            Assert.IsTrue(unit, "The oldest command's unit-interact edge was dropped instead of coalesced.");
+        }
+
+        [Test]
+        public void Codec_RoundTripsABatchOfClientIntents()
+        {
+            const ulong sessionId = 0x1122334455667788UL;
+            var commands = new[]
+            {
+                new PlayerCommand
+                {
+                    TickIndex = 100,
+                    SlotIndex = 1,
+                    Sequence = 100u,
+                    Buttons = PlayerCommand.Button.GrenadePressed,
+                    ThrowWeaponKey = 9,
+                },
+                new PlayerCommand
+                {
+                    TickIndex = 101,
+                    SlotIndex = 1,
+                    Sequence = 101u,
+                    Buttons = PlayerCommand.Button.SpellHotkeyHeld,
+                    SpellIdHash = 0xDEAD0000BEEF0001UL,
+                    SpellTargetWorldX = -2.5f,
+                    SpellTargetWorldY = 7.25f,
+                },
+                new PlayerCommand
+                {
+                    TickIndex = 102,
+                    SlotIndex = 1,
+                    Sequence = 102u,
+                    Buttons = PlayerCommand.Button.InteractUnitPressed,
+                    TargetEntityHash = 0x0123456789ABCDEFUL,
+                },
+            };
+
+            byte[] payload = SimReplicationPayloadSerializer.Serialize(new SimPlayerCommandBatch
+            {
+                SessionId = sessionId,
+                PeerId = 1,
+                Commands = commands,
+            });
+
+            byte[] bytes = PfeReplicationCodec.Encode(Envelope(
+                SimReplicationMessageKind.PlayerCommandBatch, payload));
+
+            Assert.IsTrue(PfeReplicationCodec.TryDecode(bytes, out SimReplicationEnvelope received));
+            SimPlayerCommandBatch batch =
+                SimReplicationPayloadSerializer.ReadPlayerCommandBatch(received.Payload, commands.Length);
+
+            Assert.AreEqual(3, batch.Commands.Length);
+            Assert.AreEqual((ushort)9, batch.Commands[0].ThrowWeaponKey);
+            Assert.IsTrue((batch.Commands[0].Buttons & PlayerCommand.Button.GrenadePressed) != 0);
+            Assert.AreEqual(0xDEAD0000BEEF0001UL, batch.Commands[1].SpellIdHash);
+            Assert.AreEqual(-2.5f, batch.Commands[1].SpellTargetWorldX);
+            Assert.AreEqual(7.25f, batch.Commands[1].SpellTargetWorldY);
+            Assert.IsTrue((batch.Commands[1].Buttons & PlayerCommand.Button.SpellHotkeyHeld) != 0);
+            Assert.AreEqual(0x0123456789ABCDEFUL, batch.Commands[2].TargetEntityHash);
+            Assert.IsTrue((batch.Commands[2].Buttons & PlayerCommand.Button.InteractUnitPressed) != 0);
+        }
+
+        // ── Campaign sync payloads (protocol v20) ──────────────────────────────
+
+        private static SimCampaignState CampaignStateSample()
+        {
+            return new SimCampaignState
+            {
+                LandId = "surf",
+                MissionId = "m_02",
+                HasCheckpoint = true,
+                CheckpointLandId = "surf",
+                CheckpointRoomX = 1,
+                CheckpointRoomY = 2,
+                CheckpointRoomZ = 3,
+                CheckpointCode = "cp_3",
+                Difficulty = 2,
+                LandStage = 4,
+                LandVisited = true,
+                LandMbaseVisited = false,
+                RunDifficulty = 7,
+                LandStates = new[]
+                {
+                    new SimCampaignLandState
+                    {
+                        LandId = "surf", LandStage = 4, UpStage = true, LastCpCode = "cp_3",
+                        Access = true, Visited = true, Passed = true,
+                    },
+                    new SimCampaignLandState { LandId = "rbl", LandStage = 0, Passed = false },
+                },
+                Triggers = new[]
+                {
+                    new SimCampaignTrigger { Name = "mbase_visited", Kind = SimCampaignTrigger.KindInt, IntValue = 1 },
+                    new SimCampaignTrigger { Name = "calam_stage", Kind = SimCampaignTrigger.KindString, StringValue = "wait" },
+                },
+                Quests = new[]
+                {
+                    new SimCampaignQuest
+                    {
+                        QuestId = "toExit",
+                        State = 1,
+                        Subs = new[]
+                        {
+                            new SimCampaignQuestSub { SubId = "1", State = 2, Est = 1, Gived = 0, Invis = false },
+                            new SimCampaignQuestSub { SubId = "2", State = 0, Est = 0, Gived = 1, Invis = true },
+                        },
+                    },
+                },
+            };
+        }
+
+        [Test]
+        public void Codec_RoundTripsCampaignStateThroughTheEnvelope()
+        {
+            SimCampaignState sent = CampaignStateSample();
+            byte[] payload = SimReplicationPayloadSerializer.Serialize(sent);
+            byte[] bytes = PfeReplicationCodec.Encode(
+                Envelope(SimReplicationMessageKind.CampaignState, payload));
+
+            Assert.IsTrue(PfeReplicationCodec.TryDecode(bytes, out SimReplicationEnvelope received),
+                "A CampaignState envelope must pass the wire admission rules.");
+            Assert.AreEqual(SimReplicationMessageKind.CampaignState, received.Kind);
+
+            SimCampaignState read = SimReplicationPayloadSerializer.ReadCampaignState(received.Payload);
+            Assert.AreEqual(sent, read, "Full campaign state must round-trip field for field.");
+        }
+
+        [Test]
+        public void Codec_RoundTripsCampaignFlagAndQuestPayloads()
+        {
+            var flag = new SimCampaignTrigger
+            {
+                Name = "dial_dialCalam2",
+                Kind = SimCampaignTrigger.KindInt,
+                IntValue = 1,
+            };
+            SimCampaignTrigger readFlag = SimReplicationPayloadSerializer.ReadCampaignTrigger(
+                SimReplicationPayloadSerializer.Serialize(flag));
+            Assert.AreEqual(flag, readFlag);
+
+            var quest = new SimCampaignQuest
+            {
+                QuestId = "toExit",
+                State = 2,
+                Subs = new[]
+                {
+                    new SimCampaignQuestSub { SubId = "1", State = 2, Est = 4, Gived = 2, Invis = true },
+                },
+            };
+            SimCampaignQuest readQuest = SimReplicationPayloadSerializer.ReadCampaignQuest(
+                SimReplicationPayloadSerializer.Serialize(quest));
+            Assert.AreEqual(quest, readQuest);
+
+            // A kind-0 trigger is the delta "remove this flag": it must survive as unset.
+            var removed = new SimCampaignTrigger { Name = "temp", Kind = SimCampaignTrigger.KindUnset };
+            Assert.AreEqual(removed, SimReplicationPayloadSerializer.ReadCampaignTrigger(
+                SimReplicationPayloadSerializer.Serialize(removed)));
+        }
+
+        [Test]
+        public void CampaignPayloads_RefuseUnknownKindsTrailingBytesAndTruncation()
+        {
+            var unknown = new SimCampaignTrigger
+            {
+                Name = "bad",
+                Kind = 99,
+            };
+            byte[] unknownBytes = SimReplicationPayloadSerializer.Serialize(unknown);
+            Assert.Throws<System.IO.InvalidDataException>(
+                () => SimReplicationPayloadSerializer.ReadCampaignTrigger(unknownBytes),
+                "An unknown trigger value kind is a newer build's payload and must be refused.");
+
+            byte[] good = SimReplicationPayloadSerializer.Serialize(CampaignStateSample());
+            byte[] trailing = new byte[good.Length + 1];
+            Array.Copy(good, trailing, good.Length);
+            Assert.Throws<System.IO.InvalidDataException>(
+                () => SimReplicationPayloadSerializer.ReadCampaignState(trailing),
+                "The strict reader must refuse trailing bytes.");
+
+            var half = new byte[good.Length / 2];
+            Array.Copy(good, half, half.Length);
+            Assert.Throws<System.IO.EndOfStreamException>(
+                () => SimReplicationPayloadSerializer.ReadCampaignState(half),
+                "A truncated campaign state must refuse rather than fabricate fields.");
+        }
+
         // ── World contract ────────────────────────────────────────────────────────────
 
         private static PfeWorldContract Contract()

@@ -54,7 +54,7 @@ namespace PFE.Entities.Player
         {
             if (_owner == null || user == null) return false;
             if (user == _owner.gameObject) return false;
-            return _owner.IsDowned;
+            return _owner.IsDowned && !_owner.HasDebt;
         }
 
         /// <summary>

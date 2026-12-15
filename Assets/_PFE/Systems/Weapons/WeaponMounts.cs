@@ -54,6 +54,15 @@ namespace PFE.Systems.Weapons
 
         // ── Public accessors ───────────────────────────────────────────────────
 
+        /// <summary>Code-built rigs (remote bodies) have no serialized inspector slots; bind their
+        /// generated hold-point transforms through this seam.</summary>
+        public void SetMountPoints(Transform weaponHoldPoint, Transform magicHoldPoint, Transform throwPoint)
+        {
+            _weaponHoldPoint = weaponHoldPoint;
+            _magicHoldPoint = magicHoldPoint;
+            _throwPoint = throwPoint;
+        }
+
         /// <summary>
         /// Whether an explicit weapon hold Transform was assigned.
         ///

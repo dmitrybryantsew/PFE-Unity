@@ -128,8 +128,8 @@ namespace PFE.Tests.EditMode.Systems.Campaign
                 "the clamp is what keeps a drain from finishing a downed player off");
 
             string revive = SourceLint.MethodBody(player, "public bool TryRevive()");
-            Assert.That(revive, Does.Contain("CoopDeathRules.ReviveHpFraction"),
-                "a revive must restore a fraction of max hp, not a flat number");
+            Assert.That(revive, Does.Contain("CoopDeathRules.ReviveHealth("),
+                "a revive must restore a fraction of max hp through the shared rule, not a flat number");
             Assert.That(revive, Does.Contain("BeginDebt()"),
                 "permadeath charges the revive — without this the two modes are the same game");
             Assert.That(revive, Does.Contain("HasDebt"),

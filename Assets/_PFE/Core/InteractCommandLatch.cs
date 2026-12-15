@@ -57,6 +57,9 @@ namespace PFE.Core
             _roomHash = 0UL;
             _objectIndex = 0;
             _revivePending = false;
+            _grenadePending = false;
+            _unitPending = false;
+            _unitHash = 0UL;
         }
 
         private static bool _revivePending;
@@ -78,6 +81,47 @@ namespace PFE.Core
         {
             if (!_revivePending) return false;
             _revivePending = false;
+            return true;
+        }
+
+        private static bool _grenadePending;
+
+        /// <summary>Record the quick-grenade/mine key press (G). Consumed by the next command build.</summary>
+        public static void RaiseGrenade() => _grenadePending = true;
+
+        /// <summary>Take the pending grenade edge, if any. Exactly one consumer gets it.</summary>
+        public static bool TryConsumeGrenade()
+        {
+            if (!_grenadePending) return false;
+            _grenadePending = false;
+            return true;
+        }
+
+        private static bool _unitPending;
+        private static ulong _unitHash;
+
+        /// <summary>
+        /// Record an interact press aimed at a <b>world unit</b> (trader/npc). Carries the unit's
+        /// entity hash, because a unit is not addressable by a room-object spawn index.
+        /// </summary>
+        public static void RaiseUnitInteract(ulong entityHash)
+        {
+            _unitPending = true;
+            _unitHash = entityHash;
+        }
+
+        /// <summary>Take the pending unit-interact edge, if any. Exactly one consumer gets it.</summary>
+        public static bool TryConsumeUnitInteract(out ulong entityHash)
+        {
+            if (!_unitPending)
+            {
+                entityHash = 0UL;
+                return false;
+            }
+
+            _unitPending = false;
+            entityHash = _unitHash;
+            _unitHash = 0UL;
             return true;
         }
     }

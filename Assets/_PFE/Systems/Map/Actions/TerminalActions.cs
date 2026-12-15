@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using UnityEngine;
 
 namespace PFE.Systems.Map.Actions
 {
@@ -58,6 +59,10 @@ namespace PFE.Systems.Map.Actions
 
         /// <summary>AS3 <c>for each(unit) unit.hack(World.w.pers.security)</c> — <c>hack_robot</c>'s sweep.</summary>
         public Action<RoomInstance> HackUnits;
+
+        /// <summary>Actor-aware variant of <see cref="HackUnits"/> so a remote peer's own security
+        /// sheet drives the sweep instead of the host player's.</summary>
+        public Action<RoomInstance, GameObject> HackUnitsForActor;
 
         /// <summary>AS3 <c>this.setAct("open", 1)</c> — what <c>robocell</c> and <c>alarm</c> end with.</summary>
         public Action<RoomInstance, ObjectInstance> SetOpen;
@@ -290,6 +295,8 @@ namespace PFE.Systems.Map.Actions
 
             public bool Execute(in ObjectActionContext context)
             {
+                bool remote = PFE.Core.SimAuthorityContext.IsRemoteActorInteract;
+
                 switch (_verb)
                 {
                     case TerminalVerb.HackRobot:
@@ -298,8 +305,15 @@ namespace PFE.Systems.Map.Actions
                         // faction filter: a robot terminal rewrites the whole room's robots.
                         Info("term1Act");
                         _host.Bulb?.Invoke(context.Room, context.Object);
-                        Require(_host.HackUnits, "hack_robot", "World.w.pers.security + Unit.hack()");
-                        _host.HackUnits?.Invoke(context.Room);
+                        if (_host.HackUnitsForActor != null)
+                        {
+                            _host.HackUnitsForActor.Invoke(context.Room, context.User);
+                        }
+                        else
+                        {
+                            Require(_host.HackUnits, "hack_robot", "World.w.pers.security + Unit.hack()");
+                            _host.HackUnits?.Invoke(context.Room);
+                        }
                         return true;
 
                     case TerminalVerb.HackLock:
@@ -316,6 +330,7 @@ namespace PFE.Systems.Map.Actions
                     case TerminalVerb.WorkBench:
                         // Interact.as:1621-1625. `pip.workTip = this.allact` then `pip.onoff(7)` — page 7
                         // is the workbench page, and workTip says which bench it is.
+                        if (remote) return true;
                         _host.SetWorkTip?.Invoke(ActionId);
                         Require(_host.OpenPipPage, ActionId, "World.w.pip.onoff(7)");
                         _host.OpenPipPage?.Invoke(7, 0);
@@ -323,6 +338,7 @@ namespace PFE.Systems.Map.Actions
 
                     case TerminalVerb.PipPage:
                         // Interact.as:1626-1629 (`app` → 8) and :1646-1649 (`vault` → 9).
+                        if (remote) return true;
                         Require(_host.OpenPipPage, ActionId, "World.w.pip.onoff(" + _page + ")");
                         _host.OpenPipPage?.Invoke(_page, 0);
                         return true;
@@ -341,6 +357,7 @@ namespace PFE.Systems.Map.Actions
                         // guard is on the *location* having a prob, not on the terminal: a `termh`
                         // standing in an ordinary room prints nothing, which is why the page is
                         // assembled by the prob host rather than by this branch.
+                        if (remote) return true;
                         Require(_host.ShowProbHelp, ActionId, "loc.prob.showHelp()");
                         return _host.ShowProbHelp?.Invoke(context.Room) ?? false;
 

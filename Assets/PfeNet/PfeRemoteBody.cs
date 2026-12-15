@@ -11,7 +11,9 @@ using PFE.Sim.Replication;
 using PFE.Sim.State;
 using PFE.Systems.Combat;
 using PFE.Systems.Effects;
+using PFE.Systems.Campaign;
 using PFE.Systems.Inventory;
+using PFE.Systems.Magic;
 using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Particles.Adapters;
@@ -83,6 +85,14 @@ namespace PFE.Net
         /// "неправильный патрон" branch.
         /// </summary>
         public PFE.Systems.Weapons.IAmmoResolver AmmoResolver;
+
+        /// <summary>The live land map for the peer's spell caster (line-of-sight / wall spawns). Null
+        /// degrades to the body's own room query.</summary>
+        public LandMap LandMap;
+
+        /// <summary>The content registry the peer's spell book resolves <c>ItemDefinition.spellData</c>
+        /// from. Null leaves the spell book empty (spells refused rather than guessed).</summary>
+        public PFE.Data.ContentRegistry ContentRegistry;
     }
 
     /// <summary>
@@ -122,6 +132,11 @@ namespace PFE.Net
         private readonly PfeRemoteWeaponView _weaponView;
         private readonly PeerAvatarViewSource _avatarSource;
         private readonly PFE.Systems.Weapons.EnemyWeaponMount _weaponMount;
+        private readonly PFE.Systems.Weapons.EnemyWeaponMount _throwMount;
+        private readonly PlayerSpellCaster _spellCaster;
+        private Vector2 _spellAimWorld;
+        private ulong _mountedThrowHash;
+        private readonly PfeRemoteReviveInteractable _reviveInteractable;
         private readonly PFE.Systems.Combat.IProjectileFactory _projectileFactory;
         private readonly VContainer.IObjectResolver _resolver;
         private readonly PFE.Systems.Audio.ISoundService _sound;
@@ -183,6 +198,13 @@ namespace PFE.Net
             UnitController unit, PlayerLocomotionController locomotion, TilePhysicsController motor,
             CharacterQuadAssembler assembler, PfeRemoteWeaponView weaponView,
             PeerAvatarViewSource avatarSource, PFE.Systems.Weapons.EnemyWeaponMount weaponMount,
+            PFE.Systems.Weapons.EnemyWeaponMount throwMount,
+            PlayerSpellCaster spellCaster,
+            PFE.Systems.RPG.CharacterStats characterStats,
+            PFE.Systems.Weapons.WeaponMounts spellMounts,
+            LandMap landMap,
+            PFE.Data.ContentRegistry contentRegistry,
+            SimLoop loop,
             PFE.Systems.Combat.IProjectileFactory projectileFactory,
             VContainer.IObjectResolver resolver,
             PFE.Systems.Audio.ISoundService sound,
@@ -201,12 +223,38 @@ namespace PFE.Net
             _weaponView = weaponView;
             _avatarSource = avatarSource;
             _weaponMount = weaponMount;
+            _throwMount = throwMount;
+            _spellCaster = spellCaster;
+            _characterStats = characterStats;
             _projectileFactory = projectileFactory;
             _resolver = resolver;
             _sound = sound;
             _rng = rng;
             _debug = debug;
             _ammoResolver = ammoResolver;
+
+            if (simulated && _spellCaster != null)
+            {
+                _spellCaster.Construct(
+                    characterStats,
+                    unit != null ? unit.UnitStats : null,
+                    spellMounts,
+                    landMap,
+                    sound,
+                    contentRegistry,
+                    () => _spellAimWorld,
+                    () => _motor != null ? _motor.CurrentRoom : null);
+                _spellCaster.Attach(loop != null ? loop.Clock : null, loop);
+            }
+
+            _reviveInteractable = root != null
+                ? root.GetComponent<PfeRemoteReviveInteractable>()
+                : null;
+
+            if (!simulated && _reviveInteractable != null)
+            {
+                _reviveInteractable.ConstructClient(this);
+            }
         }
 
         public byte Slot { get; }
@@ -214,6 +262,47 @@ namespace PFE.Net
         public PlayerLocomotionController Locomotion { get; }
         public ulong BodyHash => _id.Hash;
         public bool IsSimulated => _simulated;
+
+        /// <summary>The co-op downed-model unit when this is a simulated host body, else null.</summary>
+        public PfeRemotePlayerUnit CoopUnit => Unit as PfeRemotePlayerUnit;
+
+        /// <summary>Whether this body is on the floor waiting for a teammate.</summary>
+        public bool IsDowned => CoopUnit != null && CoopUnit.IsDowned;
+
+        /// <summary>Whether this body still carries a permadeath Debt.</summary>
+        public bool HasDebt => CoopUnit != null && CoopUnit.HasDebt;
+
+        /// <summary>Host: advance the peer body's bleedout one authoritative tick.</summary>
+        public void TickCoopDowned()
+        {
+            if (_simulated) CoopUnit?.TickCoopDowned();
+        }
+
+        /// <summary>Host: pick this peer body up. Gated by the shared co-op rule inside the unit.</summary>
+        public bool TryRevive()
+        {
+            if (!_simulated) return false;
+            return CoopUnit != null && CoopUnit.TryRevive();
+        }
+
+        /// <summary>Host: bring this peer back with the host's party respawn / resurrection.</summary>
+        public void ResurrectForParty()
+        {
+            if (_simulated) CoopUnit?.ResurrectForParty();
+        }
+
+        /// <summary>The revive prompt hung on this body, for the host cursor and the client probe.</summary>
+        public PfeRemoteReviveInteractable ReviveInteractable => _reviveInteractable;
+
+        /// <summary>Client: the host's record says this display body is downed.</summary>
+        public bool ClientDowned { get; private set; }
+
+        /// <summary>Client: the host's record says this display body still carries a Debt.</summary>
+        public bool ClientHasDebt { get; private set; }
+
+        /// <summary>Whether a display body is currently shown; a hidden peer has left this room.</summary>
+        public bool IsClientVisible =>
+            !_simulated && _root != null && _root.gameObject.activeInHierarchy;
 
         /// <summary>The peer's announced character sheet, or null when they have never sent one.</summary>
         public PFE.Systems.RPG.CharacterStats CharacterStats => _characterStats;
@@ -256,7 +345,8 @@ namespace PFE.Net
             }
 
             _characterStats = Unit.GetComponent<PFE.Systems.RPG.CharacterStats>()
-                              ?? Unit.gameObject.AddComponent<PFE.Systems.RPG.CharacterStats>();
+                              ?? (PFE.Systems.RPG.CharacterStats)Unit.gameObject.AddComponent(
+                                  typeof(PFE.Systems.RPG.CharacterStats));
 
             // Bind BEFORE any data lands: BindUnitStats is what writes MaxHp onto the body's UnitStats,
             // and RecalculateStats preserves the current/max fraction — so an unbound sheet would
@@ -316,10 +406,21 @@ namespace PFE.Net
 
             if (!_simulated || _weaponMount == null) return;
 
+            if (_spellCaster != null)
+            {
+                PfePeerInventoryMirror mirror = _ammoSource as PfePeerInventoryMirror;
+                _spellCaster.SetRemoteSpellOwnership(
+                    id => mirror != null && mirror.Has(id, isWeapon: false, quantity: 1));
+            }
+
             // Re-arm through the same path a weapon change takes, so there is exactly one place that
             // builds a controller. The retry latch is cleared because this is a NEW reason to arm, not
             // a repeat of the last failed attempt.
-            if (_mountedWeaponHash == 0UL) return;
+            if (_mountedWeaponHash == 0UL)
+            {
+                if (_mountedThrowHash != 0UL) TryArmThrowMount(_mountedThrowHash);
+                return;
+            }
 
             // A repeat announcement that names the same gun at the same tier is not a reason to
             // rebuild: see the remarks above.
@@ -327,6 +428,11 @@ namespace PFE.Net
 
             _mountArmRetried = false;
             TryArmMount(_mountedWeaponHash);
+
+            if (_mountedThrowHash != 0UL)
+            {
+                TryArmThrowMount(_mountedThrowHash);
+            }
         }
 
         /// <summary>
@@ -623,6 +729,10 @@ namespace PFE.Net
                 TilePhysicsController motor = null;
                 PeerAvatarViewSource avatarSource = null;
                 EnemyWeaponMount weaponMount = null;
+                EnemyWeaponMount throwMount = null;
+                PlayerSpellCaster spellCaster = null;
+                PFE.Systems.RPG.CharacterStats spellStats = null;
+                WeaponMounts spellMounts = null;
 
                 // The held-weapon visual is built for BOTH body shapes: the client ghost needs it to
                 // draw the peer's gun, and the simulated host body needs it so the HOST sees the same
@@ -663,7 +773,12 @@ namespace PFE.Net
                     // `PlayerRigBuilder`. Sizing it here as well would give one box two writers.
                     go.AddComponent<BoxCollider2D>();
 
-                    unit = go.AddComponent<UnitController>();
+                    // The remote player body runs the same co-op downed/bleedout/revive model as the
+                    // local PlayerController. Subclassing is what lets OnDeath intercept the zero
+                    // before the ordinary death reaction runs.
+                    PfeRemotePlayerUnit remoteUnit = go.AddComponent<PfeRemotePlayerUnit>();
+                    remoteUnit.BindSlot(ctx.Slot);
+                    unit = remoteUnit;
                     unit.Initialize(ctx.Definition, new UnitStats());
                     unit.SetTileQuery(new UnifiedTileQueryService(ctx.Room));
                     unit.SetDamageSystem(ctx.DamageSystem);
@@ -711,6 +826,27 @@ namespace PFE.Net
                     // SetRuntimeFaction writes the instance layer, never the shared ScriptableObject.
                     unit.SetRuntimeFaction(FactionType.Player);
 
+                    // The peer's character sheet and spell caster. The sheet is created as soon as
+                    // the body exists (a default 100-hp sheet until the loadout announcement lands)
+                    // so the remote spell caster always has a live mana pool to read; the loadout
+                    // applier reuses the same component instance and recalculates it.
+                    spellStats = go.GetComponent<PFE.Systems.RPG.CharacterStats>()
+                                 ?? go.AddComponent<PFE.Systems.RPG.CharacterStats>();
+                    if (unit.UnitStats != null) spellStats.BindUnitStats(unit.UnitStats);
+                    spellMounts = go.AddComponent<WeaponMounts>();
+                    spellCaster = go.AddComponent<PlayerSpellCaster>();
+
+                    float holdHeight = ctx.OwnerDefinition != null && ctx.OwnerDefinition.Height > 0f
+                        ? ctx.OwnerDefinition.Height
+                        : 0.7f;
+                    var magicHold = new GameObject("MagicHoldPoint");
+                    magicHold.transform.SetParent(go.transform, false);
+                    magicHold.transform.localPosition = new Vector3(0f, holdHeight * 0.75f, 0f);
+                    var weaponHold = new GameObject("WeaponHoldPoint");
+                    weaponHold.transform.SetParent(go.transform, false);
+                    weaponHold.transform.localPosition = new Vector3(0f, holdHeight * 0.55f, 0f);
+                    spellMounts.SetMountPoints(weaponHold.transform, magicHold.transform, weaponHold.transform);
+
                     // Abilities with the mana gates removed (see RemoteBodyAbilities). Without this
                     // the body can never levitate, double-jump or teleport — no ILocomotionAbilities
                     // resolves on it — and the host simulation diverges from the client the moment
@@ -723,6 +859,12 @@ namespace PFE.Net
                     // like PlayerController does for the local player, or swimming integrates at the
                     // FixedUpdate cadence and the body drifts from the client's own simulation.
                     if (ctx.Clock != null && ctx.Loop != null) locomotion.AttachSimulation(ctx.Clock, ctx.Loop);
+
+                    // The peer's mana pool must regenerate at the same sim cadence as the local rig,
+                    // or every spell cast on the host eventually fails its mana gate.
+                    var manaTicker = go.AddComponent<PlayerManaTicker>();
+                    manaTicker.Construct(spellStats, locomotion, null);
+                    if (ctx.Clock != null && ctx.Loop != null) manaTicker.Attach(ctx.Clock, ctx.Loop);
 
                     // The animation FSM the local rig runs. It resolves the assembler and the
                     // locomotion by GetComponent in Awake (deferred to SetActive below), so it must be
@@ -751,11 +893,38 @@ namespace PFE.Net
                         weaponMount.CustomHoldProvider = weaponView.ComputeHoldWorldPosition;
                         weaponMount.CustomMuzzleProvider = weaponView.ComputeMuzzleWorldPosition;
                     }
+
+                    // The quick-grenade/mine mount, a second weapon slot beside the one in hand
+                    // (AS3's `throwWeapon`). It lives on its own child because EnemyWeaponMount is
+                    // DisallowMultipleComponent and owns its own spawner/presenter.
+                    var throwGo = new GameObject("ThrowMount");
+                    throwGo.transform.SetParent(go.transform, false);
+                    throwMount = throwGo.AddComponent<EnemyWeaponMount>();
+                    throwMount.ForceNonRigidMount = true;
+                    if (weaponView != null)
+                    {
+                        throwMount.CustomHoldProvider = weaponView.ComputeHoldWorldPosition;
+                        throwMount.CustomMuzzleProvider = weaponView.ComputeMuzzleWorldPosition;
+                    }
+
+                    // The host's local player finds this body by collider overlap, exactly like it
+                    // finds the local PlayerController's ReviveInteractable. Without it host -> client
+                    // revives have no prompt to press E on.
+                    var remoteRevive = go.AddComponent<PfeRemoteReviveInteractable>();
+                    remoteRevive.Construct(remoteUnit);
+                }
+                else
+                {
+                    // Display bodies have no UnitController but still carry the client-side revive
+                    // prompt component; it is added while inactive so its Awake sees the full body.
+                    go.AddComponent<PfeRemoteReviveInteractable>();
                 }
 
                 go.SetActive(true);
                 return new PfeRemoteBody(ctx.Slot, id, go.transform, ctx.Simulated, unit, locomotion,
                     motor, assembler, weaponView, avatarSource, weaponMount,
+                    throwMount, spellCaster, spellStats, spellMounts,
+                    ctx.LandMap, ctx.ContentRegistry, ctx.Loop,
                     ctx.ProjectileFactory, ctx.Resolver, ctx.Sound, ctx.Rng, ctx.Debug,
                     ctx.AmmoResolver);
             }
@@ -838,6 +1007,24 @@ namespace PFE.Net
             }
 
             _lastCommandSequence = command.Sequence;
+
+            if ((CoopUnit != null && (CoopUnit.IsDowned || CoopUnit.CoopPhase != CoopDownedPhase.Alive))
+                || (Unit != null && !Unit.IsAlive))
+            {
+                // A downed or dead body is on the floor: no movement, no teleport, no trigger. The
+                // sequence is still acknowledged so the peer's command tape advances normally.
+                PlayerCommand idle = default;
+                idle.SlotIndex = command.SlotIndex;
+                idle.AimAngle = command.AimAngle;
+                Locomotion.SetIntent(idle);
+                Locomotion.SetTeleportHeld(false);
+                if (_weaponMount != null) _weaponMount.SetFiring(false);
+                if (_throwMount != null) _throwMount.SetFiring(false);
+                _spellCaster?.SetRemoteSpellIntent(false, null);
+                AppliedCommands++;
+                return;
+            }
+
             Locomotion.SetIntent(PfeRemoteBodyRules.ToBodyIntent(command, Slot));
 
             // Facing rides the command because it is the ONLY channel that carries it: snapshots are
@@ -875,6 +1062,8 @@ namespace PFE.Net
             }
 
             DriveWeapon(in command, weaponHash);
+            DriveThrow(in command);
+            DriveSpell(in command);
 
             // The remote gun's own fire clip. The mount fires the rounds; this view draws them, and
             // it is driven by the COMMAND rather than by the mount so the two faults stay separable:
@@ -967,15 +1156,7 @@ namespace PFE.Net
             // is close enough that the gun is on the far side of that point, it also flips
             // `Mathf.Sign(State.X - aimTarget.x)` and the recoil lift pushes the wrong way.
             float aimRad = command.AimAngle * Mathf.Deg2Rad;
-            Vector3 origin = _root != null ? _root.position : Vector3.zero;
-            Vector2? hold = _weaponView != null ? _weaponView.ComputeHoldWorldPosition() : null;
-            if (hold.HasValue)
-            {
-                origin = new Vector3(hold.Value.x, hold.Value.y, 0f);
-            }
-
-            Vector3 target = origin +
-                new Vector3(Mathf.Cos(aimRad), Mathf.Sin(aimRad), 0f) * 10f;
+            Vector3 target = ResolveAimTarget(in command, aimRad);
             _weaponMount.SetAimTarget(target);
             _weaponMount.SetFiring(command.FireHeld);
 
@@ -983,6 +1164,86 @@ namespace PFE.Net
             // the angle the command carried, and the angle the mount was actually pointed with.
             LastCommandAimDegrees = command.AimAngle;
             LastMountedAimDegrees = aimRad * Mathf.Rad2Deg;
+        }
+
+        /// <summary>The point along the command's aim ray the mounts are pointed at. The length is
+        /// arbitrary — only the direction is read.</summary>
+        private Vector3 ResolveAimTarget(in PlayerCommand command, float aimRad)
+        {
+            Vector3 origin = _root != null ? _root.position : Vector3.zero;
+            Vector2? hold = _weaponView != null ? _weaponView.ComputeHoldWorldPosition() : null;
+            if (hold.HasValue)
+            {
+                origin = new Vector3(hold.Value.x, hold.Value.y, 0f);
+            }
+
+            return origin + new Vector3(Mathf.Cos(aimRad), Mathf.Sin(aimRad), 0f) * 10f;
+        }
+
+        /// <summary>
+        /// Host: drive the peer's quick-grenade/mine slot from the command's <c>[G]</c> edge.
+        /// The throwable rides the interned key exactly like the held weapon; the mount fires one
+        /// pulse per edge (<see cref="EnemyWeaponMount.FireOnce"/>), matching AS3's single
+        /// <c>throwWeapon.attack()</c> call rather than a held trigger.
+        /// </summary>
+        private void DriveThrow(in PlayerCommand command)
+        {
+            if (_throwMount == null) return;
+
+            ulong throwHash = ToWeaponHash(command.ThrowWeaponKey);
+            if (command.GrenadePressed && throwHash != 0UL && throwHash != _mountedThrowHash)
+            {
+                _mountedThrowHash = throwHash;
+                TryArmThrowMount(throwHash);
+            }
+
+            if (!_throwMount.IsArmed) return;
+
+            float aimRad = command.AimAngle * Mathf.Deg2Rad;
+            _throwMount.SetAimTarget(ResolveAimTarget(in command, aimRad));
+            _throwMount.SetFiring(false);
+            if (command.GrenadePressed && throwHash != 0UL) _throwMount.FireOnce();
+        }
+
+        private void TryArmThrowMount(ulong weaponHash)
+        {
+            WeaponDefinition def = weaponHash == 0UL
+                ? null
+                : PfeRemoteWeaponCatalog.Resolve(weaponHash);
+
+            bool armable = def != null && !def.IsUnarmed && _projectileFactory != null;
+            _throwMount.Initialize(
+                armable ? def : null,
+                FactionType.Player,
+                armable ? _projectileFactory : null,
+                _resolver, _sound, _debug, _rng,
+                _ammoSource, _statSource, _manaSource,
+                _ammoResolver);
+            _throwMount.SetHeldVisualVisible(false);
+        }
+
+        /// <summary>
+        /// Host: drive the peer's supportive spell caster from the command's spell trigger. The
+        /// spell id rides the command as a content hash (a spell row is an item definition); the
+        /// reverse lookup resolves it against this build's content, so an unknown id is refused
+        /// rather than guessed. The caster itself runs the normal prod/cooldown/mana rule.
+        /// </summary>
+        private void DriveSpell(in PlayerCommand command)
+        {
+            if (_spellCaster == null) return;
+
+            _spellAimWorld = new Vector2(command.SpellTargetWorldX, command.SpellTargetWorldY);
+
+            bool active = command.SpellCastActive && command.SpellIdHash != 0UL;
+            string spellId = null;
+            if (active
+                && !PFE.Sim.State.SimLootHashContext.TryGetId(
+                    command.SpellIdHash, isWeapon: false, out spellId))
+            {
+                spellId = null;
+            }
+
+            _spellCaster.SetRemoteSpellIntent(active && !string.IsNullOrEmpty(spellId), spellId);
         }
 
         /// <summary>
@@ -1092,8 +1353,10 @@ namespace PFE.Net
         /// </summary>
         public void TickWeapons()
         {
-            if (!_simulated || _weaponMount == null || !_weaponMount.IsArmed) return;
-            _weaponMount.Tick(1f / SimClock.FramesPerSecond);
+            if (!_simulated) return;
+            float dt = 1f / SimClock.FramesPerSecond;
+            if (_weaponMount != null && _weaponMount.IsArmed) _weaponMount.Tick(dt);
+            if (_throwMount != null && _throwMount.IsArmed) _throwMount.Tick(dt);
         }
 
         /// <summary>
@@ -1135,6 +1398,11 @@ namespace PFE.Net
             }
 
             if (!PfeRemoteBodyRules.IsUsablePosition(state.Px, state.Py)) return;
+
+            // Downed/revive state is host truth carried on the same unit record; mirror it so the
+            // client draws the prompt and offers the revive verb only when the host will accept it.
+            ClientDowned = state.IsDown;
+            ClientHasDebt = state.DebtProgress > 0;
 
             PushInterpTarget(state.Px, state.Py);
 

@@ -163,8 +163,22 @@ namespace PFE.Sim.State
         /// v17 peer reads a complete v17 record and is then refused for trailing bytes, which turns a
         /// missing field into a counted malformed snapshot rather than a revive prompt that never
         /// works.</para>
+        /// <para>v19 (2026-12-15, client intents): <c>PlayerCommand</c> gained the quick-grenade key
+        /// (<c>G</c>), the two supportive-spell cast bits with their conditional
+        /// <c>(SpellIdHash, SpellTargetX/Y)</c> block, and a unit-target interact edge with its
+        /// conditional <c>TargetEntityHash</c> block. A v18 host would read the caste/throw bits as
+        /// part of the fixed head and then mis-frame every following command in the batch, so the
+        /// handshake must reject before interpreting a payload. The snapshot record itself is
+        /// unchanged.</para>
+        /// <para>v20 (2026-12-15, campaign sync): the envelope gained three reliable host → client
+        /// kinds — <c>CampaignState</c> (19), <c>CampaignFlag</c> (20) and <c>CampaignQuest</c> (21).
+        /// They carry the host's trigger table, quest progress and land/mission/checkpoint state to a
+        /// joining or live client so it stops sitting on its own new-game defaults and reporting
+        /// <c>CampaignDivergence</c>. A v19 host would drop the kinds as unknown envelopes, so the
+        /// handshake must reject before either side believes it is in one session. The snapshot record
+        /// itself is unchanged.</para>
         /// </remarks>
-        public const uint CurrentProtocolVersion = 18;
+        public const uint CurrentProtocolVersion = 20;
 
         /// <summary>"PFES" — PFE Snapshot. Rejects a payload that is not a snapshot at all before the
         /// version is even read.</summary>

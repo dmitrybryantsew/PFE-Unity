@@ -320,7 +320,9 @@ namespace PFE.Net
                 LandRuntimeState state = campaign.LandStates.Get(tx.LandId);
                 state.landStage = tx.LandStage;
                 state.visited = tx.LandVisited;
+                campaign.RestoreLandAndMission(tx.LandId, null);
             }
+            _session.World.MarkLandRepairPending();
 
             _session._predictionHistory.Clear();
             _session._declaredTransitionRoomId = null;
@@ -350,6 +352,7 @@ namespace PFE.Net
             // Build at the host's difficulty, not ours. Passing it explicitly (rather than setting a
             // field the build might read later) is what makes the rule true even if two transitions
             // overlap: the value travels with the call.
+            PFE.Systems.Map.Serialization.SaveManager.SuppressCheckpointSave = true;
             _session._mapBridge.StartCoroutine(
                 _session._mapBridge.PerformLandTransition(tx.LandId, entry, tx.RunDifficulty));
         }
@@ -367,6 +370,7 @@ namespace PFE.Net
                 MaxX = maxBounds.x,
                 MaxY = maxBounds.y,
             });
+            _session.World.NotifyHostWorldDirty();
         }
 
         internal void HandleHostLandTransitionStarted(string targetLand, Vector3Int? entry)

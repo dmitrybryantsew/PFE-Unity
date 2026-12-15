@@ -511,6 +511,12 @@ namespace PFE.Entities.Units
         /// </summary>
         public void ApplyMirroredVitals(in SimUnitState state)
         {
+            // The co-op downed flag and Debt ride the same record to the client; mirror them BEFORE
+            // the runtime-health guard so a state that never stamped health still carries the
+            // status, and so the local player's own downed prompt agrees with host truth.
+            SimData.IsDown = state.IsDown;
+            SimData.DebtProgress = state.DebtProgress;
+
             if (_unitStats == null || !state.HasRuntimeHealth) return;
 
             if (_unitStats.MaxHp.Value != state.MaxHealth) _unitStats.MaxHp.Value = state.MaxHealth;

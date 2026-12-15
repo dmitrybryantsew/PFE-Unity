@@ -2,6 +2,16 @@ using PFE.Core.Input;
 
 namespace PFE.Sim.Replication
 {
+    /// <summary>What address space an admitted interact edge names.</summary>
+    public enum SimInteractTargetKind
+    {
+        /// <summary>A room object, addressed by <c>(RoomHash, spawnIndex)</c>.</summary>
+        RoomObject = 0,
+
+        /// <summary>A world unit (npc/trader), addressed by <c>EntityId.Hash</c>.</summary>
+        WorldUnit = 1,
+    }
+
     /// <summary>
     /// One well-formed "open this container" request, extracted from a
     /// <see cref="PlayerCommand"/>'s interact edge.
@@ -16,8 +26,19 @@ namespace PFE.Sim.Replication
         public SimInteractRequest(int tickIndex, ulong roomHash, int objectIndex)
         {
             TickIndex = tickIndex;
+            Kind = SimInteractTargetKind.RoomObject;
             RoomHash = roomHash;
             ObjectIndex = objectIndex;
+            EntityHash = 0UL;
+        }
+
+        public SimInteractRequest(int tickIndex, ulong entityHash, bool worldUnit)
+        {
+            TickIndex = tickIndex;
+            Kind = SimInteractTargetKind.WorldUnit;
+            RoomHash = 0UL;
+            ObjectIndex = 0;
+            EntityHash = entityHash;
         }
 
         /// <summary>The tick the edge belongs to. Not a de-duplication key on its own — the redundancy
@@ -25,15 +46,28 @@ namespace PFE.Sim.Replication
         /// pass on — but it is what makes a log line or a refusal traceable to one frame.</summary>
         public int TickIndex { get; }
 
-        /// <summary>The target room, as <c>SimSnapshotProjectionRules.RoomKey</c> hashes it.</summary>
+        /// <summary>Which address space <see cref="RoomHash"/>/<see cref="ObjectIndex"/> or
+        /// <see cref="EntityHash"/> belongs to.</summary>
+        public SimInteractTargetKind Kind { get; }
+
+        /// <summary>The target room, as <c>SimSnapshotProjectionRules.RoomKey</c> hashes it. Zero for a
+        /// <see cref="SimInteractTargetKind.WorldUnit"/> request.</summary>
         public ulong RoomHash { get; }
 
-        /// <summary>The target container's <c>ObjectInstance.spawnIndex</c>.</summary>
+        /// <summary>The target container's <c>ObjectInstance.spawnIndex</c>. Zero for a
+        /// <see cref="SimInteractTargetKind.WorldUnit"/> request.</summary>
         public int ObjectIndex { get; }
+
+        /// <summary>The target world unit's <c>EntityId.Hash</c>. Zero for a room-object request.</summary>
+        public ulong EntityHash { get; }
+
+        public bool IsWorldUnit => Kind == SimInteractTargetKind.WorldUnit;
 
         public override string ToString()
         {
-            return $"SimInteractRequest(tick={TickIndex} room={RoomHash:X16} object={ObjectIndex})";
+            return IsWorldUnit
+                ? $"SimInteractRequest(tick={TickIndex} unit=0x{EntityHash:X16})"
+                : $"SimInteractRequest(tick={TickIndex} room={RoomHash:X16} object={ObjectIndex})";
         }
     }
 
@@ -100,15 +134,21 @@ namespace PFE.Sim.Replication
         /// </summary>
         public static bool TryRead(in PlayerCommand command, out SimInteractRequest request)
         {
-            if (!command.InteractPressed || command.TargetRoomHash == 0UL || command.TargetObjectIndex < 0)
+            if (command.InteractPressed && command.TargetRoomHash != 0UL && command.TargetObjectIndex >= 0)
             {
-                request = default;
-                return false;
+                request = new SimInteractRequest(
+                    command.TickIndex, command.TargetRoomHash, command.TargetObjectIndex);
+                return true;
             }
 
-            request = new SimInteractRequest(
-                command.TickIndex, command.TargetRoomHash, command.TargetObjectIndex);
-            return true;
+            if (command.InteractUnitPressed && command.TargetEntityHash != 0UL)
+            {
+                request = new SimInteractRequest(command.TickIndex, command.TargetEntityHash, worldUnit: true);
+                return true;
+            }
+
+            request = default;
+            return false;
         }
 
         /// <summary>

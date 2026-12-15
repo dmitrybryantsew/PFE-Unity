@@ -47,7 +47,12 @@ namespace PFE.Core.Input
             PlayerCommand.Button.JumpPressed |
             PlayerCommand.Button.DashPressed |
             PlayerCommand.Button.DropThroughPressed |
-            PlayerCommand.Button.InteractPressed;
+            PlayerCommand.Button.InteractPressed |
+            PlayerCommand.Button.InteractUnitPressed |
+            PlayerCommand.Button.GrenadePressed |
+            PlayerCommand.Button.SpellCastHeld |
+            PlayerCommand.Button.SpellHotkeyHeld |
+            PlayerCommand.Button.RevivePressed;
 
         /// <summary>
         /// Held signals: the newest frame of the tick is authoritative. TeleportHeld and FireHeld are
@@ -139,6 +144,26 @@ namespace PFE.Core.Input
             {
                 merged.TargetRoomHash = frame.TargetRoomHash;
                 merged.TargetObjectIndex = frame.TargetObjectIndex;
+            }
+
+            if ((frame.Buttons & PlayerCommand.Button.InteractUnitPressed) != 0
+                && (accumulated.Buttons & PlayerCommand.Button.InteractUnitPressed) == 0)
+            {
+                merged.TargetEntityHash = frame.TargetEntityHash;
+            }
+
+            if ((frame.Buttons & PlayerCommand.Button.GrenadePressed) != 0
+                && (accumulated.Buttons & PlayerCommand.Button.GrenadePressed) == 0)
+            {
+                merged.ThrowWeaponKey = frame.ThrowWeaponKey;
+            }
+
+            if ((frame.Buttons & (PlayerCommand.Button.SpellCastHeld | PlayerCommand.Button.SpellHotkeyHeld)) != 0
+                && (accumulated.Buttons & (PlayerCommand.Button.SpellCastHeld | PlayerCommand.Button.SpellHotkeyHeld)) == 0)
+            {
+                merged.SpellIdHash = frame.SpellIdHash;
+                merged.SpellTargetWorldX = frame.SpellTargetWorldX;
+                merged.SpellTargetWorldY = frame.SpellTargetWorldY;
             }
 
             // TickIndex, SlotIndex, Sequence and WeaponKey deliberately stay the accumulated (first)

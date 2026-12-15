@@ -72,6 +72,11 @@ namespace PFE.Tests.Editor.Core
             InterestGraphFile, WorldCoordinatorFile, ReconcilerFile, LootHandlerFile,
             InteractSinkFile,
             BodyFile,
+            "PfeRemotePlayerUnit.cs",
+            "PfeRemoteReviveInteractable.cs",
+            "PfeNetSyncDebugOverlay.cs",
+            "PfePeerAppearanceCodec.cs",
+            "PfeWireTelemetry.cs",
             WorldBroadcastFile,
             WeaponCatalogFile, WeaponViewFile,
             ProjectileViewFile, ProjectileDisplayFile,
@@ -372,7 +377,7 @@ namespace PFE.Tests.Editor.Core
             // shape inlined a ternary per branch, which is how the heartbeat came to ride Reliable
             // while advancing its own counter — the sender believed it was unreliable and the wire
             // disagreed.
-            string send = SourceLint.MethodBody(wire, "public void Send(SimReplicationEnvelope envelope)");
+            string send = SourceLint.MethodBody(wire, "private void SendCore(SimReplicationEnvelope envelope)");
             Assert.That(Regex.Matches(send, Regex.Escape("RidesUnreliable(envelope.Kind)")).Count,
                 Is.EqualTo(2),
                 "Both directions must route through the single unreliable-kind table.");
@@ -427,7 +432,7 @@ namespace PFE.Tests.Editor.Core
                 + "peer times out while its heartbeats are sent and refused.");
 
             string rules = SourceLint.ReadStripped("Sim/Replication/SimReplicationEnvelope.cs");
-            AssertContains(rules, "HighestKnownKind = SimReplicationMessageKind.Heartbeat",
+            AssertContains(rules, "HighestKnownKind = SimReplicationMessageKind.CampaignQuest",
                 "The highest kind must be the enum's last member, or the two drift again.");
             AssertContains(rules, "kind <= HighestKnownKind",
                 "The range must be expressed against the constant, never a literal.");
@@ -437,9 +442,9 @@ namespace PFE.Tests.Editor.Core
         public void SessionWiresTheWholeV5LoopIncludingTheCommandUplink()
         {
             string source = ReadAdapter(SessionFile);
-            AssertContains(source, "new SimReplicationHost(sessionId, projector, _wire, _config.ChunkSize,",
+            AssertContains(source, "new SimReplicationHost(sessionId, projector, Wire, _config.ChunkSize,",
                 "The host must publish snapshots from the projector.");
-            AssertContains(source, "new SimReplicationClient(_clientNonce, _wire)",
+            AssertContains(source, "new SimReplicationClient(_clientNonce, Wire)",
                 "The client endpoint must share the same wire.");
             AssertContains(source, "_client.Join(BuildInterest(_declaredLocalHash));",
                 "Without a join the host never admits the peer.");
@@ -1225,13 +1230,13 @@ namespace PFE.Tests.Editor.Core
             string raw = SourceLint.StripCommentsKeepStrings(
                 File.ReadAllText(Path.Combine(AdapterDir, SessionFile)));
             string apply = SourceLint.MethodBody(session,
-                "private void ApplyBodyStates(in SimSnapshot snapshot)");
+                "private void ApplyBodyStatesCore(in SimSnapshot snapshot)");
             AssertContains(apply, "ulong localRoomHash = CurrentRoomHash();",
                 "The receiver must name its own room with the same RoomKey the delta carries.");
             AssertContains(apply, "ulong roomHash = snapshot.Rooms[r].RoomHash;",
                 "Without reading the delta's room hash there is nothing to compare against.");
             AssertContains(SourceLint.MethodBody(raw,
-                    "private void ApplyBodyStates(in SimSnapshot snapshot)"),
+                    "private void ApplyBodyStatesCore(in SimSnapshot snapshot)"),
                 "if (!PfeRemoteBodyRules.CanPlaceBodyInRoom(roomHash, localRoomHash))",
                 "Pin the NEGATED gate: mentioning the rule without branching on it is not a guard.");
             AssertContains(apply, "continue;",
@@ -1338,7 +1343,7 @@ namespace PFE.Tests.Editor.Core
 
             AssertContains(session, "ISimRoomTransitionSink",
                 "The session is the host-side consumer of admitted room transitions.");
-            AssertContains(session, "_config.CommandWindow, _sink, this, _interactSink, this);",
+            AssertContains(session, "_config.CommandWindow, _sink, this, _interactSink, this, _loadoutApplier, World);",
                 "The host endpoint must receive the transition sink, or it refuses the kind — the " +
                 "interact sink, or a peer's container open is admitted and dropped — and the loot " +
                 "sink, or a take/drop request is parsed and then thrown away with no grant.");
@@ -1691,7 +1696,10 @@ namespace PFE.Tests.Editor.Core
 
             string helper = SourceLint.MethodBody(session, "private void TickDisplayBodyVisuals()");
             AssertContains(helper,
-                "if (body != null && !body.IsSimulated) body.TickVisual(Time.deltaTime);",
+                "if (body.IsSimulated)",
+                "Simulated host bodies are sampled on their own branch before the display tick.");
+            AssertContains(helper,
+                "body.TickVisual(Time.deltaTime);",
                 "Only display bodies ease; a simulated host body's motor owns its transform.");
         }
 
@@ -2011,7 +2019,7 @@ namespace PFE.Tests.Editor.Core
                 "and the reader has to re-derive FNV by hand to learn one of them says player:0.");
 
             string rooms = SourceLint.MethodBody(mirror,
-                "public void ApplyRoomUnits(in SimRoomDelta room)");
+                "private void ApplyRoomUnitsCore(in SimRoomDelta room)");
             AssertContains(rooms, "NetForensics.NoteHostUnit(hash, room.RoomHash)",
                 "The host key space must be the hashes actually arriving in the room deltas, with " +
                 "the room they arrived in.");
@@ -2648,15 +2656,19 @@ namespace PFE.Tests.Editor.Core
             string body = ReadSource(Path.Combine(AdapterDir, BodyFile));
             string drive = SourceLint.MethodBody(body,
                 "private void DriveWeapon(in PlayerCommand command, ulong weaponHash)");
+            string aim = SourceLint.MethodBody(body,
+                "private Vector3 ResolveAimTarget(in PlayerCommand command, float aimRad)");
 
-            AssertContains(drive, "ComputeHoldWorldPosition()",
+            AssertContains(drive, "ResolveAimTarget(in command, aimRad)",
+                "The projection origin resolves through the shared aim helper.");
+            AssertContains(aim, "ComputeHoldWorldPosition()",
                 "The projection origin must be the weapon's own hold point: that is the point the " +
                 "controller measures the shot angle from on both sides.");
-            AssertContains(drive, "origin = new Vector3(hold.Value.x, hold.Value.y, 0f);",
+            AssertContains(aim, "origin = new Vector3(hold.Value.x, hold.Value.y, 0f);",
                 "Resolving the hold point and not using it is the same as not resolving it.");
 
-            int hold = drive.IndexOf("ComputeHoldWorldPosition()", StringComparison.Ordinal);
-            int project = drive.IndexOf("* 10f", StringComparison.Ordinal);
+            int hold = aim.IndexOf("ComputeHoldWorldPosition()", StringComparison.Ordinal);
+            int project = aim.IndexOf("* 10f", StringComparison.Ordinal);
             Assert.GreaterOrEqual(hold, 0, "the hold-point lookup moved; this lint must follow it");
             Assert.GreaterOrEqual(project, 0, "the aim projection moved; this lint must follow it");
             Assert.Less(hold, project,

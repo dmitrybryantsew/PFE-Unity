@@ -80,6 +80,8 @@ namespace PFE.UI.MainMenu
         Text _connectStatusText;
         PfeNetLaunchRole _connectRole = PfeNetLaunchRole.Host;
         Text _loadText;
+        Toggle _loadHostToggle;
+        Text _loadStatusText;
         RectTransform _loadListContainer;
         readonly List<SaveSlotCardView> _loadCards = new();
         Text _modsText;
@@ -581,7 +583,7 @@ namespace PFE.UI.MainMenu
             // readable, but nothing in it could be clicked, so Load game was a dead end and Continue
             // had nowhere to send the player.
             RectTransform scrollViewport = MakeRect("LoadScrollViewport", rect, Center, Center, Center,
-                new Vector2(660f, 300f), new Vector2(0f, 10f));
+                new Vector2(660f, 282f), new Vector2(0f, 20f));
             Image viewportBg = scrollViewport.gameObject.AddComponent<Image>();
             viewportBg.color = new Color(0f, 0f, 0f, 0.28f);
             scrollViewport.gameObject.AddComponent<RectMask2D>();
@@ -600,7 +602,33 @@ namespace PFE.UI.MainMenu
             _loadText = MakeText("Empty", rect, string.Empty, 16, PanelText, TextAnchor.MiddleCenter,
                 new Vector2(0f, 10f), new Vector2(620f, 120f), Center, Center, Center);
 
-            MakeActionButton(rect, "Close", new Vector2(0f, -186f), new Vector2(180f, 44f), () => _menuManager.ShowTitle(), "close");
+            RectTransform hostRow = MakeRect("LoadHostRow", rect, Center, Center, Center,
+                new Vector2(520f, 28f), new Vector2(0f, -140f));
+            _loadHostToggle = hostRow.gameObject.AddComponent<Toggle>();
+            _loadHostToggle.transition = Selectable.Transition.None;
+            Image hostOff = MakeImage("Off", hostRow, _sprites.checkboxOff, Color.white,
+                Center, Center, Center, new Vector2(-246f, 0f), new Vector2(16f, 16f));
+            Image hostOn = MakeImage("On", hostRow, _sprites.checkboxOn, Color.white,
+                Center, Center, Center, new Vector2(-246f, 0f), new Vector2(16f, 16f));
+            hostOff.raycastTarget = true;
+            hostOn.enabled = false;
+            _loadHostToggle.targetGraphic = hostOff;
+            _loadHostToggle.graphic = hostOn;
+            Text hostLabel = MakeText("Label", hostRow, "Host this save on LAN", 15, PanelText,
+                TextAnchor.MiddleLeft, new Vector2(14f, 0f), new Vector2(480f, 24f),
+                Center, Center, Center);
+            _loadHostToggle.onValueChanged.AddListener(isOn =>
+            {
+                hostOn.enabled = isOn;
+                hostLabel.color = isOn ? Accent : PanelText;
+            });
+
+            _loadStatusText = MakeText("LoadStatus", rect, string.Empty, 13, Version,
+                TextAnchor.MiddleCenter, new Vector2(0f, -164f), new Vector2(640f, 18f),
+                Center, Center, Center);
+
+            MakeActionButton(rect, "Close", new Vector2(0f, -200f), new Vector2(180f, 40f),
+                () => _menuManager.ShowTitle(), "close");
             PopulateLoadPanel();
             return panel;
         }
@@ -1566,6 +1594,11 @@ namespace PFE.UI.MainMenu
 
         void OnLoadPressed()
         {
+            if (_loadHostToggle != null)
+            {
+                _loadHostToggle.SetIsOnWithoutNotify(false);
+                _loadHostToggle.onValueChanged.Invoke(false);
+            }
             PopulateLoadPanel();
             _menuManager.ShowLoadGame();
         }
@@ -1611,6 +1644,47 @@ namespace PFE.UI.MainMenu
             GameBootData.ClearPendingNewGame();
             GameBootData.SetPendingLoad(saveId, landId);
 
+            SceneLoader.LoadSceneAsync(SampleSceneName, useFade: true, fadeDuration: 0.22f).Forget();
+        }
+
+        /// <summary>
+        /// Start a hosted LAN session that opens an existing save instead of a fresh New Game.
+        /// The launch request is written before the scene transition, exactly like
+        /// <see cref="OnConnectStartPressed"/>; only the boot hand-off differs (pending load rather
+        /// than pending new game).
+        /// </summary>
+        void StartLoadAsHost(string saveId, string landId)
+        {
+            if (string.IsNullOrEmpty(saveId))
+            {
+                Debug.LogWarning("[MainMenu] A hosted load was requested for a save with no id; ignoring it.");
+                return;
+            }
+
+            int port = PfeNetLaunchRules.DefaultPort;
+            if (_connectPortInput != null
+                && int.TryParse(_connectPortInput.text, NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out int parsedPort)
+                && PfeNetLaunchRules.IsValidPort(parsedPort))
+            {
+                port = parsedPort;
+            }
+
+            if (!PfeNetLaunchData.TryRequest(PfeNetLaunchRole.Host, null, port))
+            {
+                if (_loadStatusText != null)
+                {
+                    _loadStatusText.text = "Cannot host: " + PfeNetLaunchData.LastError;
+                }
+                return;
+            }
+
+            GameBootData.ClearPendingNewGame();
+            GameBootData.SetPendingLoad(saveId, landId);
+            if (_loadStatusText != null)
+            {
+                _loadStatusText.text = "Hosting save on LAN port " + port + "...";
+            }
             SceneLoader.LoadSceneAsync(SampleSceneName, useFade: true, fadeDuration: 0.22f).Forget();
         }
 
@@ -1695,7 +1769,17 @@ namespace PFE.UI.MainMenu
             // variable would make every card open whichever save was last rendered.
             string clickSaveId = saveId;
             string clickLandId = save != null ? save.landId : null;
-            button.onClick.AddListener(() => StartLoad(clickSaveId, clickLandId));
+            button.onClick.AddListener(() =>
+            {
+                if (_loadHostToggle != null && _loadHostToggle.isOn)
+                {
+                    StartLoadAsHost(clickSaveId, clickLandId);
+                }
+                else
+                {
+                    StartLoad(clickSaveId, clickLandId);
+                }
+            });
 
             string playerName = save != null && !string.IsNullOrEmpty(save.playerName)
                 ? save.playerName

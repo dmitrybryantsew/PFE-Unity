@@ -63,6 +63,8 @@ namespace PFE.Entities.Player
             void DefendSpellEdge(bool held);
             /// <summary>A favourite-spell hotkey edge (the spell caster consumes the message itself).</summary>
             void SpellHotkeyEdge(int slot, bool held);
+            /// <summary>Whether the local player is downed; every input edge is suppressed.</summary>
+            bool IsDowned { get; }
         }
 
         /// <summary>
@@ -196,10 +198,12 @@ namespace PFE.Entities.Player
             {
                 if (_debugSettings != null && _debugSettings.LogWeaponLifecycle)
                     Debug.Log($"[LocalPlayerInputSampler] AttackMessage received — IsStarted={message.IsStarted}.");
+                if (_sink == null) return;
+                if (message.IsStarted && _sink.IsDowned) return;
                 if (message.IsStarted)
-                    _sink?.AttackEdge(true);
+                    _sink.AttackEdge(true);
                 else
-                    _sink?.AttackEdge(false);
+                    _sink.AttackEdge(false);
             }).AddTo(_disposables);
 
             // R — the reload key. AS3's `keyReload` (inter/Ctr.as:24) drives two things from one
@@ -212,9 +216,10 @@ namespace PFE.Entities.Player
             reloadSubscriber.Subscribe(message =>
             {
                 if (!message.IsStarted) return;
+                if (_sink == null || _sink.IsDowned) return;
                 if (_debugSettings != null && _debugSettings.LogWeaponLifecycle)
                     Debug.Log("[LocalPlayerInputSampler] ReloadMessage received — forwarding to the loadout.");
-                _sink?.ReloadPressed();
+                _sink.ReloadPressed();
             }).AddTo(_disposables);
 
             // G — AS3 `keyGrenad` (UnitPlayer.as:2188-2204). Fires the player's `throwWeapon`, a slot
@@ -226,7 +231,8 @@ namespace PFE.Entities.Player
             grenadeSubscriber.Subscribe(message =>
             {
                 if (!message.IsHeld) return;
-                _sink?.GrenadePressed();
+                if (_sink == null || _sink.IsDowned) return;
+                _sink.GrenadePressed();
             }).AddTo(_disposables);
 
             // F — AS3 `keyPunch` (inter/Ctr.as:23), handled at UnitPlayer.as:2377-2385.
@@ -239,12 +245,13 @@ namespace PFE.Entities.Player
             punchSubscriber.Subscribe(message =>
             {
                 if (!message.IsHeld) return;
+                if (_sink == null || _sink.IsDowned) return;
 
                 // Shift is AS3's `keyRun`. The port binds it as `Dash` (PfeInputSettings.dash) and the
                 // locomotion block already reads it as `runHeld`, so this is the same signal, not a
                 // second opinion about it.
                 bool kicked = _input != null && _input.IsDashing.Value;
-                _sink?.PunchPressed(kicked);
+                _sink.PunchPressed(kicked);
             }).AddTo(_disposables);
 
             teleportSubscriber.Subscribe(message =>
@@ -261,6 +268,7 @@ namespace PFE.Entities.Player
                 // InputReader; this is the receive half.
                 TelekinesisRecorder.Write($"[DELIVER] TeleportMessage IsStarted={message.IsStarted}");
 
+                if (message.IsStarted && _sink != null && _sink.IsDowned) return;
                 _sink?.TeleportEdge(message.IsStarted);
             }).AddTo(_disposables);
 
@@ -269,6 +277,7 @@ namespace PFE.Entities.Player
                 // Both edges carry: acting is a hold (AS3 keeps keyAction as a held boolean) and the
                 // release abandons it. The direct E/right-click poll in PollLegacyInteractEdges backs
                 // this stream and the executor dedups the two by frame.
+                if (message.IsPressed && _sink != null && _sink.IsDowned) return;
                 _sink?.InteractEdge(message.IsPressed);
             }).AddTo(_disposables);
 
@@ -285,19 +294,22 @@ namespace PFE.Entities.Player
             magicWeaponSubscriber.Subscribe(message =>
             {
                 if (!message.IsHeld) return;
-                _sink?.MagicWeaponPressed();
+                if (_sink == null || _sink.IsDowned) return;
+                _sink.MagicWeaponPressed();
             }).AddTo(_disposables);
 
             spellCastSubscriber.Subscribe(message =>
             {
                 if (!message.IsHeld) return;
-                _sink?.DefendSpellEdge(true);
+                if (_sink == null || _sink.IsDowned) return;
+                _sink.DefendSpellEdge(true);
             }).AddTo(_disposables);
 
             spellHotkeySubscriber.Subscribe(message =>
             {
                 if (!message.IsHeld) return;
-                _sink?.SpellHotkeyEdge(message.Slot, true);
+                if (_sink == null || _sink.IsDowned) return;
+                _sink.SpellHotkeyEdge(message.Slot, true);
             }).AddTo(_disposables);
         }
 
@@ -323,7 +335,13 @@ namespace PFE.Entities.Player
             int commandTick,
             byte commandSlot,
             bool teleportHeld,
-            Vector2 teleportCursorPixels)
+            Vector2 teleportCursorPixels,
+            bool spellCastHeld = false,
+            bool spellHotkeyHeld = false,
+            ulong spellIdHash = 0UL,
+            float spellTargetWorldX = 0f,
+            float spellTargetWorldY = 0f,
+            ushort throwWeaponKey = 0)
         {
             if (_input == null)
             {
@@ -394,6 +412,10 @@ namespace PFE.Entities.Player
             bool interactPressed = SimInteractCommandLatch.TryConsume(
                 out interactRoomHash, out interactObjectIndex);
 
+            ulong unitEntityHash;
+            bool interactUnitPressed = SimInteractCommandLatch.TryConsumeUnitInteract(out unitEntityHash);
+            bool grenadePressed = SimInteractCommandLatch.TryConsumeGrenade();
+
             var command = PlayerCommand.FromIntent(
                 tickIndex: commandTick,
                 slotIndex: commandSlot,
@@ -427,10 +449,21 @@ namespace PFE.Entities.Player
                 // mount on the peer's simulated body fires while the flag is set. What the peer holds
                 // is intent the host cannot derive — the local rig's trigger state lives in the
                 // InputReader, not in any Sim record.
-                fireHeld: _input.IsAttackHeld,
+                fireHeld: _input.IsAttackHeld && !(_sink != null && _sink.IsDowned),
                 // A press aimed at a downed teammate. It cannot ride the interact pair above (a player
                 // body has no room hash and no spawn index), so it is its own bit and its own latch.
-                revivePressed: SimInteractCommandLatch.TryConsumeRevive());
+                revivePressed: SimInteractCommandLatch.TryConsumeRevive(),
+                // New intent channels: the quick-grenade key, the supportive spell triggers + their
+                // spell id/target, and the world-unit interact target.
+                grenadePressed: grenadePressed,
+                spellCastHeld: spellCastHeld,
+                spellHotkeyHeld: spellHotkeyHeld,
+                spellIdHash: spellIdHash,
+                spellTargetWorldX: spellTargetWorldX,
+                spellTargetWorldY: spellTargetWorldY,
+                throwWeaponKey: throwWeaponKey,
+                interactUnitPressed: interactUnitPressed,
+                targetEntityHash: unitEntityHash);
 
             // The tape always contains this frame's intent for the tick — the per-tick fold replaces
             // the buffered entry in place rather than duplicating it (PlayerCommandTape).

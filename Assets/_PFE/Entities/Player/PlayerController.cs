@@ -1385,8 +1385,30 @@ namespace PFE.Entities.Player
             // never reads the tape back — the same fresh frame goes straight to the executor, which is
             // the wiring fact PlayerCommandConsumptionLintTests pins (the 2026-11-06 lost-jump defect
             // was a read-back between these two lines).
+            bool controlActive = ControlActive && !IsDowned;
+
+            bool spellCastHeld = false;
+            bool spellHotkeyHeld = false;
+            string spellId = null;
+            if (_spellCaster != null)
+            {
+                if (_spellCaster.DefHeld)
+                {
+                    spellCastHeld = true;
+                    spellId = _spellCaster.DefSpellId;
+                }
+                else if (_spellCaster.TryGetHeldHotkeySpellId(out spellId))
+                {
+                    spellHotkeyHeld = true;
+                }
+            }
+            ulong spellIdHash = string.IsNullOrEmpty(spellId)
+                ? 0UL
+                : PFE.Sim.State.SimSnapshotProjectionRules.LootItemKey(spellId, isWeapon: false);
+            Vector2 spellTargetWorld = _loadout != null ? _loadout.AimTarget : Vector2.zero;
+
             LocalPlayerInputSampler.SampledFrame frame = _inputSampler.SampleFrame(
-                controlActive: ControlActive,
+                controlActive: controlActive,
                 isWorldPaused: IsWorldPaused,
                 zaput: _characterStats != null && _characterStats.zaput != 0,
                 aimAngle: _aimAngle,
@@ -1400,7 +1422,13 @@ namespace PFE.Entities.Player
                 // The teleport level is read back off the locomotion so the command carries the
                 // POST-telekinesis-steal key state, and the last cursor the camera forwarded.
                 teleportHeld: _locomotion != null && _locomotion.IsTeleportHeld,
-                teleportCursorPixels: _locomotion != null ? _locomotion.CursorWorldPixels : Vector2.zero);
+                teleportCursorPixels: _locomotion != null ? _locomotion.CursorWorldPixels : Vector2.zero,
+                spellCastHeld: spellCastHeld,
+                spellHotkeyHeld: spellHotkeyHeld,
+                spellIdHash: spellIdHash,
+                spellTargetWorldX: spellTargetWorld.x,
+                spellTargetWorldY: spellTargetWorld.y,
+                throwWeaponKey: CurrentThrowWeaponKey());
 
             _commandExecutor.Execute(in frame, frame.HasCommand ? ResolveCursorWorldPixels() : null);
 
@@ -1420,7 +1448,7 @@ namespace PFE.Entities.Player
             //
             // The cost is one `Physics2D.OverlapCircleAll` at the cursor per frame, which is what
             // the Oracle's own per-frame object scan costs; it is not a scene walk.
-            CurrentInteractTarget = ControlActive ? FindCursorTarget() : null;
+            CurrentInteractTarget = ControlActive && !IsDowned ? FindInteractTarget() : null;
 
             // Direct interact check (E key or Right-Click), the poll that backs the Interact message
             // stream. Both edges are read, because acting is a hold: AS3 keeps keyAction as a held
@@ -1430,7 +1458,7 @@ namespace PFE.Entities.Player
             // deliberately NOT gated, so a lock that lands mid-hold still delivers the abandon and
             // the interactor cannot stay stuck in its "acting" state. The executor dedups the two
             // streams by frame, so the redundancy cannot double-fire.
-            _inputSampler.PollLegacyInteractEdges(ControlActive);
+            _inputSampler.PollLegacyInteractEdges(controlActive);
         }
 
         /// <summary>
@@ -1622,6 +1650,17 @@ namespace PFE.Entities.Player
                     ContentInternContext.Weapons, weaponId);
         }
 
+        /// <summary>The grenade-slot weapon as the interned key the command uplink carries (v19), or
+        /// Uninterned when the slot is empty / the id is not in this build's weapon table.</summary>
+        private ushort CurrentThrowWeaponKey()
+        {
+            string weaponId = _loadout != null ? _loadout.ThrowWeapon?.State.Def?.weaponId : null;
+            return string.IsNullOrEmpty(weaponId)
+                ? PFE.Sim.Content.ContentInternTable.Uninterned
+                : PFE.Sim.Content.SimWeaponKeyRules.ResolveWeaponKey(
+                    ContentInternContext.Weapons, weaponId);
+        }
+
         /// <summary>
         /// The <see cref="IUnitAvatarViewSource"/> the local rig installs on itself, so the shared
         /// capture path replicates aim, weapon and animation without <c>UnitController</c> knowing
@@ -1683,6 +1722,8 @@ namespace PFE.Entities.Player
 
             public bool AttackPossible => _owner.AttackPossible;
 
+            public bool IsDowned => _owner.IsDowned;
+
             public bool SatsHasQueuedShots => _owner._sats != null && _owner._sats.HasQueuedShots;
 
             public bool SatsIsActive => _owner._sats != null && _owner._sats.IsActive;
@@ -1691,6 +1732,8 @@ namespace PFE.Entities.Player
                 => _owner.InvalidateSats(reason);
 
             public PFE.Systems.Interaction.IInteractable FindCursorTarget() => _owner.FindCursorTarget();
+
+            public PFE.Systems.Interaction.IInteractable FindInteractTarget() => _owner.FindInteractTarget();
 
             public bool BeginOrPerformInteract(PFE.Systems.Interaction.IInteractable target)
                 => _owner.BeginOrPerformInteract(target);
@@ -2451,9 +2494,7 @@ namespace PFE.Entities.Player
                 UnitStats stats = Stats;
                 if (stats != null && stats.CurrentHp.Value < CoopDeathRules.DownedHp)
                 {
-                    float floor = stats.MaxHp.Value * CoopDeathRules.ReviveHpFraction;
-                    if (floor < CoopDeathRules.DownedHp) floor = CoopDeathRules.DownedHp;
-                    stats.CurrentHp.Value = floor;
+                    stats.CurrentHp.Value = CoopDeathRules.ReviveHealth(stats.MaxHp.Value);
                 }
             }
         }
@@ -2497,8 +2538,10 @@ namespace PFE.Entities.Player
         /// <summary>Where this body is in the co-op death model.</summary>
         public CoopDownedPhase CoopPhase => _coopPhase;
 
-        /// <summary>Whether this body is on the floor waiting for a teammate.</summary>
-        public bool IsDowned => _coopPhase == CoopDownedPhase.Downed;
+        /// <summary>Whether this body is on the floor waiting for a teammate. On a client the host's
+        /// copy is the authority, so the mirrored <c>IsDown</c> flag also answers true while the local
+        /// prediction catches up.</summary>
+        public bool IsDowned => _coopPhase == CoopDownedPhase.Downed || IsDownedState;
 
         /// <summary>Ticks left in the bleedout, for the HUD and for readbacks.</summary>
         public int BleedoutTicksLeft => _bleedoutTicksLeft;
@@ -2528,6 +2571,30 @@ namespace PFE.Entities.Player
         {
             if (_coopPhase != CoopDownedPhase.Downed) return;
 
+            // Re-check the party each tick: the host can go down first and the last standing peer
+            // second, which must resolve the simultaneous-wipe arm immediately rather than letting
+            // the host's bleedout fall through to CheckpointRespawn/Reroll and bypass PartyWipe.
+            int total = global::MapBridge.CoopPartyTotal?.Invoke() ?? 1;
+            if (CoopDeathRules.IsCoop(total))
+            {
+                int othersOut = global::MapBridge.CoopOtherPlayersDownedOrDead?.Invoke() ?? 0;
+                if (othersOut + 1 >= total)
+                {
+                    CoopDownedOutcome outcome =
+                        CoopDeathRules.ResolveDowned(_isHardcoreRun, HasDebt, allPlayersDowned: true);
+                    if (outcome == CoopDownedOutcome.PartyWipe)
+                    {
+                        BeginPartyWipe();
+                        return;
+                    }
+                    if (outcome == CoopDownedOutcome.PartyRespawn)
+                    {
+                        BeginPartyRespawn();
+                        return;
+                    }
+                }
+            }
+
             HoldDownedBody();
 
             if (_bleedoutTicksLeft > 0) _bleedoutTicksLeft--;
@@ -2551,12 +2618,13 @@ namespace PFE.Entities.Player
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
 
-            if (_coopPhase != CoopDownedPhase.Downed) return false;
-
-            if (HasDebt)
+            if (!CoopDeathRules.CanRevive(_coopPhase, HasDebt))
             {
-                Debug.Log("[PlayerController] revive refused: this character is still carrying the Debt " +
-                          "from the last one. In a permadeath run that is permanent.");
+                if (HasDebt)
+                {
+                    Debug.Log("[PlayerController] revive refused: this character is still carrying the Debt " +
+                              "from the last one. In a permadeath run that is permanent.");
+                }
                 return false;
             }
 
@@ -2567,9 +2635,7 @@ namespace PFE.Entities.Player
             UnitStats stats = Stats;
             if (stats != null)
             {
-                float floor = stats.MaxHp.Value * CoopDeathRules.ReviveHpFraction;
-                if (floor < CoopDeathRules.DownedHp) floor = CoopDeathRules.DownedHp;
-                stats.CurrentHp.Value = floor;
+                stats.CurrentHp.Value = CoopDeathRules.ReviveHealth(stats.MaxHp.Value);
             }
 
             // Only permadeath makes the revive cost something. Without it a revive is free and
@@ -3051,6 +3117,9 @@ namespace PFE.Entities.Player
             ResetDeathLatch();
             _characterDeathHandled = false;
             _pendingOrganEvacuation = false;
+            _coopPhase = CoopDownedPhase.Alive;
+            _bleedoutTicksLeft = 0;
+            IsDownedState = false;
 
             ReviveFromCorpse();
             SetVelocityX(0f);
@@ -3110,6 +3179,9 @@ namespace PFE.Entities.Player
                 // AS3 :3494 — pers.setParameters().
                 _characterStats.RecalculateStats();
             }
+
+            // Party respawn/resurrection is symmetric: dead or downed peers come back with the host.
+            global::MapBridge.HostPartyResurrect?.Invoke();
         }
 
         /// <summary>
@@ -3229,6 +3301,28 @@ namespace PFE.Entities.Player
                     {
                         return cursorInteractable;
                     }
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// The [E]-key interact target: the cursor hit first, then the proximity revive probe the
+        /// session supplies on clients. Kept separate from <see cref="FindCursorTarget"/> so a left
+        /// click near a downed teammate is still a shot, not an interact.
+        /// </summary>
+        private IInteractable FindInteractTarget()
+        {
+            IInteractable cursor = FindCursorTarget();
+            if (cursor != null) return cursor;
+
+            if (global::MapBridge.RemoteReviveTargetProbe != null)
+            {
+                IInteractable remote = global::MapBridge.RemoteReviveTargetProbe(gameObject);
+                if (remote != null && remote.CanInteract(gameObject))
+                {
+                    return remote;
                 }
             }
             return null;

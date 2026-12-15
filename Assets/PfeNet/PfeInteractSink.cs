@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using PFE.Core;
+using PFE.Entities.Units;
 using PFE.Sim.Replication;
 using PFE.Sim.State;
+using PFE.Systems.Interaction;
 using PFE.Systems.Loot;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
@@ -37,11 +40,19 @@ namespace PFE.Net
     {
         private readonly Func<ulong, RoomInstance> _roomByHash;
         private readonly Func<byte, PfeRemoteBody> _bodyBySlot;
+        private readonly Func<IEnumerable<PfeRemoteBody>> _allBodies;
 
         public PfeInteractSink(Func<ulong, RoomInstance> roomByHash, Func<byte, PfeRemoteBody> bodyBySlot)
+            : this(roomByHash, bodyBySlot, null)
+        {
+        }
+
+        public PfeInteractSink(Func<ulong, RoomInstance> roomByHash, Func<byte, PfeRemoteBody> bodyBySlot,
+            Func<IEnumerable<PfeRemoteBody>> allBodies)
         {
             _roomByHash = roomByHash ?? throw new ArgumentNullException(nameof(roomByHash));
             _bodyBySlot = bodyBySlot ?? throw new ArgumentNullException(nameof(bodyBySlot));
+            _allBodies = allBodies;
         }
 
         /// <summary>How many admitted edges became authoritative opens.</summary>
@@ -63,8 +74,32 @@ namespace PFE.Net
         /// <summary>The first broken link of the most recent refusal, in operator words.</summary>
         public string LastRefusal { get; private set; } = "none";
 
+        /// <summary>Optional host lookup for unit-target interact requests (traders/npcs), keyed by
+        /// <c>EntityId.Hash</c>. Set by the session after construction so the pinned constructor shape
+        /// stays unchanged.</summary>
+        public Func<ulong, UnitController> UnitLookup { get; set; }
+
+        /// <summary>How many intermediately-admitted non-door world object interacts ran (terminals,
+        /// buttons, script triggers).</summary>
+        public int AppliedWorldInteracts { get; private set; }
+
+        /// <summary>How many non-door world object requests the admission gate refused.</summary>
+        public int RefusedWorldInteracts { get; private set; }
+
+        /// <summary>How many unit-target interacts ran (traders/npcs).</summary>
+        public int AppliedUnitInteracts { get; private set; }
+
+        /// <summary>How many unit-target interacts the admission gate refused.</summary>
+        public int RefusedUnitInteracts { get; private set; }
+
         public void Apply(uint peerId, byte slot, in SimInteractRequest request)
         {
+            if (request.IsWorldUnit)
+            {
+                ApplyUnit(peerId, slot, in request);
+                return;
+            }
+
             RoomInstance room = _roomByHash(request.RoomHash);
             PfeRemoteBody body = _bodyBySlot(slot);
 
@@ -92,14 +127,22 @@ namespace PFE.Net
             bool locked = objectFound && SecurityGate.IsLocked(obj, room);
 
             // An interact edge names an OBJECT, not a verb: the same press that opens a chest also
-            // toggles a door. Container first (the slice-1 path); when the object is not a container,
-            // the door admission gate decides — an edge that is neither is refused with its reason,
-            // never silently dropped.
+            // toggles a door. Container first (the slice-1 path); when the object is a door box, the
+            // door admission gate decides; any other interactable world object (terminal, button,
+            // script trigger) runs through the non-door admission gate.
             if (!isContainer)
             {
-                ApplyDoor(peerId, slot, request, room, body, roomFound, bodyFound,
-                    peerInRoom: bodyFound && ReferenceEquals(body.Room, room),
-                    obj, objectFound, locked);
+                if (!objectFound || obj.IsDoorBox())
+                {
+                    ApplyDoor(peerId, slot, request, room, body, roomFound, bodyFound,
+                        peerInRoom: bodyFound && ReferenceEquals(body.Room, room),
+                        obj, objectFound, locked);
+                }
+                else
+                {
+                    ApplyWorldObject(peerId, slot, request, room, body, roomFound, bodyFound,
+                        peerInRoom, obj, objectFound, locked);
+                }
                 return;
             }
 
@@ -120,7 +163,13 @@ namespace PFE.Net
                 return;
             }
 
-            if (presenter.InteractHost(RemoteActorFor(body)))
+            bool applied;
+            using (SimAuthorityContext.EnterRemoteActorInteract())
+            {
+                applied = presenter.InteractHost(RemoteActorFor(body));
+            }
+
+            if (applied)
             {
                 AppliedOpens++;
                 LastRefusal = "none";
@@ -162,7 +211,13 @@ namespace PFE.Net
                 return;
             }
 
-            if (door.InteractHost(RemoteActorFor(body)))
+            bool applied;
+            using (SimAuthorityContext.EnterRemoteActorInteract())
+            {
+                applied = door.InteractHost(RemoteActorFor(body));
+            }
+
+            if (applied)
             {
                 AppliedDoorToggles++;
                 LastRefusal = "none";
@@ -177,6 +232,88 @@ namespace PFE.Net
                               " (room 0x" + request.RoomHash.ToString("X16") +
                               ", object " + request.ObjectIndex + ", peer " + peerId + ")";
             }
+        }
+
+        private void ApplyWorldObject(uint peerId, byte slot, in SimInteractRequest request,
+            RoomInstance room, PfeRemoteBody body,
+            bool roomFound, bool bodyFound, bool peerInRoom,
+            ObjectInstance obj, bool objectFound, bool locked)
+        {
+            DoorPropPresenter door = null;
+            bool presenterFound = objectFound && DoorPropPresenter.TryGetPresenter(obj, out door);
+            bool isInteractable = presenterFound && door != null && door.IsInteractableDoor;
+
+            SimHostWorldInteractVerdict verdict = SimHostWorldInteractRules.Admit(
+                roomFound, bodyFound, peerInRoom, objectFound,
+                isInteractable, locked, presenterFound);
+
+            if (verdict != SimHostWorldInteractVerdict.Admit)
+            {
+                RefusedWorldInteracts++;
+                LastRefusal = "world: " + SimHostWorldInteractRules.Describe(verdict) +
+                              " (room 0x" + request.RoomHash.ToString("X16") +
+                              ", object " + request.ObjectIndex + ", peer " + peerId + ")";
+                return;
+            }
+
+            bool applied;
+            using (SimAuthorityContext.EnterRemoteActorInteract())
+            {
+                applied = door.InteractHost(RemoteActorFor(body));
+            }
+
+            if (applied)
+            {
+                AppliedWorldInteracts++;
+                LastRefusal = "none";
+            }
+            else
+            {
+                RefusedWorldInteracts++;
+                LastRefusal = "world: presenter refused" +
+                              " (room 0x" + request.RoomHash.ToString("X16") +
+                              ", object " + request.ObjectIndex + ", peer " + peerId + ")";
+            }
+        }
+
+        private void ApplyUnit(uint peerId, byte slot, in SimInteractRequest request)
+        {
+            PfeRemoteBody body = _bodyBySlot(slot);
+            bool bodyFound = body != null && body.IsSimulated && body.Unit != null;
+
+            UnitController unit = bodyFound && UnitLookup != null ? UnitLookup(request.EntityHash) : null;
+            bool targetFound = unit != null;
+
+            GameObject actor = bodyFound ? body.Unit.gameObject : null;
+            IInteractable interactable = targetFound
+                ? (unit.GetComponent<IInteractable>() ?? unit.GetComponentInChildren<IInteractable>())
+                : null;
+
+            bool targetInRoom = bodyFound && targetFound
+                && ReferenceEquals(unit.Room, body.Room);
+            bool withinReach = bodyFound && targetFound
+                && Vector2.Distance(unit.transform.position, body.Unit.transform.position)
+                   <= WorldConstants.ACTION_REACH;
+            bool targetAdmits = targetFound && interactable != null && interactable.CanInteract(actor);
+
+            SimHostUnitInteractVerdict verdict = SimHostUnitInteractRules.Admit(
+                bodyFound, targetFound, targetInRoom, withinReach, targetAdmits);
+
+            if (verdict != SimHostUnitInteractVerdict.Admit)
+            {
+                RefusedUnitInteracts++;
+                LastRefusal = "unit: " + SimHostUnitInteractRules.Describe(verdict) +
+                              " (unit 0x" + request.EntityHash.ToString("X16") +
+                              ", peer " + peerId + ")";
+                return;
+            }
+
+            using (SimAuthorityContext.EnterRemoteActorInteract())
+            {
+                interactable.Interact(actor);
+            }
+            AppliedUnitInteracts++;
+            LastRefusal = "none";
         }
 
         /// <summary>
@@ -225,15 +362,27 @@ namespace PFE.Net
                 return;
             }
 
-            PFE.Entities.Player.PlayerController target = FindDownedPlayerNear(body.Unit.transform.position);
-            if (target == null)
+            // A body on the floor cannot pick a teammate up: the local player's input is disabled
+            // while downed, and a peer's stale edge must not slip past the same rule.
+            if (body.IsDowned || !body.Unit.IsAlive)
+            {
+                RefusedRevives++;
+                LastRefusal = "revive: slot " + slot + " is downed or dead (peer " + peerId + ")";
+                return;
+            }
+
+            if (!FindDownedPlayerNear(body, out ReviveTarget target))
             {
                 RefusedRevives++;
                 LastRefusal = "revive: nothing downed within reach of slot " + slot + " (peer " + peerId + ")";
                 return;
             }
 
-            if (target.TryRevive())
+            bool revived = target.Local != null
+                ? target.Local.TryRevive()
+                : target.Remote != null && target.Remote.TryRevive();
+
+            if (revived)
             {
                 AppliedRevives++;
                 LastRefusal = "none";
@@ -244,20 +393,99 @@ namespace PFE.Net
             LastRefusal = "revive: the target refused (carrying a Debt, or no longer downed)";
         }
 
-        /// <summary>
-        /// The downed player nearest <paramref name="from"/>, within <c>ACTION_REACH</c>, or null.
-        ///
-        /// <para>Only the local player is a <c>PlayerController</c> on this machine — a peer's body is a
-        /// plain unit — so this is a one-candidate search today. It is written as a search anyway
-        /// because the day peer bodies carry the downed state, this is the line that has to change.</para>
-        /// </summary>
-        private static PFE.Entities.Player.PlayerController FindDownedPlayerNear(Vector3 from)
+        /// <summary>One candidate's concrete handle: the host player or a simulated peer body.</summary>
+        private readonly struct ReviveTarget
         {
-            PFE.Entities.Player.PlayerController player = MapBridge.LocalPlayer;
-            if (player == null || !player.IsDowned) return null;
+            public ReviveTarget(PFE.Entities.Player.PlayerController local, PfeRemoteBody remote)
+            {
+                Local = local;
+                Remote = remote;
+            }
 
-            float reach = WorldConstants.ACTION_REACH;
-            return Vector3.Distance(player.transform.position, from) <= reach ? player : null;
+            public PFE.Entities.Player.PlayerController Local { get; }
+            public PfeRemoteBody Remote { get; }
+        }
+
+        /// <summary>
+        /// The revivable teammate nearest <paramref name="from"/>, within <c>ACTION_REACH</c>.
+        ///
+        /// <para><b>Every rescuer uses the same proximity rule.</b> The local host player and every
+        /// simulated peer body are candidates, so a host can pick up a peer, a peer can pick up the
+        /// host, and one peer can pick up another. The acting body's own slot is excluded: a downed
+        /// body must never revive itself. The nearest-candidate arithmetic itself lives in
+        /// <see cref="SimReviveTargetRules"/> so the pure layer can be executed offline.</para>
+        /// </summary>
+        private bool FindDownedPlayerNear(PfeRemoteBody actingBody, out ReviveTarget target)
+        {
+            target = default;
+            if (actingBody == null || actingBody.Unit == null) return false;
+
+            RoomInstance actingRoom = actingBody.Room;
+            if (actingRoom == null) return false;
+
+            Vector3 from = actingBody.Unit.transform.position;
+            var candidates = new List<SimReviveCandidate>(8);
+            var targets = new List<ReviveTarget>(8);
+
+            PFE.Entities.Player.PlayerController player = MapBridge.LocalPlayer;
+            if (player != null && player.transform != null)
+            {
+                RoomInstance candidateRoom = player.CurrentRoom ?? player.Room;
+                if (ReferenceEquals(candidateRoom, actingBody.Room))
+                {
+                    Vector3 p = player.transform.position;
+                    candidates.Add(new SimReviveCandidate(p.x, p.y, player.IsDowned && !player.HasDebt));
+                    targets.Add(new ReviveTarget(player, null));
+                }
+            }
+
+            var bodies = new List<PfeRemoteBody>(8);
+            foreach (PfeRemoteBody body in EnumerateBodies())
+            {
+                if (body == null || !body.IsSimulated || body.Unit == null) continue;
+                if (body.Slot == actingBody.Slot) continue;
+                RoomInstance candidateRoom = body.Room;
+                if (!ReferenceEquals(candidateRoom, actingBody.Room)) continue;
+                bodies.Add(body);
+            }
+            bodies.Sort((a, b) => a.Slot.CompareTo(b.Slot));
+
+            for (int i = 0; i < bodies.Count; i++)
+            {
+                PfeRemoteBody body = bodies[i];
+                Vector3 p = body.Unit.transform.position;
+                candidates.Add(new SimReviveCandidate(p.x, p.y, body.IsDowned && !body.HasDebt));
+                targets.Add(new ReviveTarget(null, body));
+            }
+
+            int index = SimReviveTargetRules.FindNearest(
+                from.x, from.y, candidates.ToArray(), WorldConstants.ACTION_REACH);
+            if (index < 0)
+            {
+                target = default;
+                return false;
+            }
+
+            target = targets[index];
+            return true;
+        }
+
+        private IEnumerable<PfeRemoteBody> EnumerateBodies()
+        {
+            if (_allBodies != null) return _allBodies();
+
+            // Fallback for the two-argument constructor: byte slots are bounded, so a slot walk is a
+            // complete enumeration with no extra session seam.
+            return EnumerateBodiesBySlot();
+        }
+
+        private IEnumerable<PfeRemoteBody> EnumerateBodiesBySlot()
+        {
+            for (int i = 0; i <= byte.MaxValue; i++)
+            {
+                PfeRemoteBody body = _bodyBySlot((byte)i);
+                if (body != null) yield return body;
+            }
         }
 
         private static ObjectInstance FindBySpawnIndex(RoomInstance room, int spawnIndex)

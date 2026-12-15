@@ -71,7 +71,11 @@ namespace PFE.Tests.EditMode.Core
         }
 
         private static PlayerCommand Command(int tick, uint sequence,
-            bool interact = false, ulong room = 0UL, int objectIndex = 0, bool revive = false)
+            bool interact = false, ulong room = 0UL, int objectIndex = 0, bool revive = false,
+            bool grenade = false, ushort throwWeaponKey = 0,
+            bool spellCast = false, bool spellHotkey = false, ulong spellId = 0UL,
+            float spellX = 0f, float spellY = 0f,
+            bool interactUnit = false, ulong entityHash = 0UL)
         {
             PlayerCommand command = PlayerCommand.FromIntent(
                 tickIndex: tick,
@@ -88,8 +92,29 @@ namespace PFE.Tests.EditMode.Core
                 interactPressed: interact,
                 targetRoomHash: room,
                 targetObjectIndex: objectIndex,
-                revivePressed: revive);
+                revivePressed: revive,
+                grenadePressed: grenade,
+                spellCastHeld: spellCast,
+                spellHotkeyHeld: spellHotkey,
+                spellIdHash: spellId,
+                spellTargetWorldX: spellX,
+                spellTargetWorldY: spellY,
+                throwWeaponKey: throwWeaponKey,
+                interactUnitPressed: interactUnit,
+                targetEntityHash: entityHash);
             return command;
+        }
+
+        private static PlayerCommand RoundTrip(PlayerCommand source)
+        {
+            using var stream = new System.IO.MemoryStream();
+            using (var writer = new System.IO.BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                source.WriteTo(writer);
+            }
+            stream.Position = 0;
+            using var reader = new System.IO.BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            return PlayerCommand.ReadFrom(reader);
         }
 
         private static SimReplicationEnvelope BatchEnvelope(uint envelopeSequence, params PlayerCommand[] commands)
@@ -242,6 +267,182 @@ namespace PFE.Tests.EditMode.Core
                 "the revive reader must not deliver the ordinary open — the two edges are separate");
             Assert.That(sink.LastPeerId, Is.EqualTo(PeerId));
             Assert.That(sink.LastSlot, Is.EqualTo(Slot));
+        }
+
+        [Test]
+        public void PlayerCommand_RoundTripsTheReviveEdge()
+        {
+            PlayerCommand source = Command(50, 9u, revive: true);
+
+            using var stream = new System.IO.MemoryStream();
+            using (var writer = new System.IO.BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                source.WriteTo(writer);
+            }
+            stream.Position = 0;
+            PlayerCommand roundTripped;
+            using (var reader = new System.IO.BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                roundTripped = PlayerCommand.ReadFrom(reader);
+            }
+
+            Assert.That(roundTripped.RevivePressed, Is.True,
+                "The revive bit did not survive the codec, so the host never sees the press.");
+            Assert.That(roundTripped, Is.EqualTo(source));
+        }
+
+        // ── The v19 client intents: grenade, spells, world-unit interacts ─────
+
+        [Test]
+        public void PlayerCommand_RoundTripsTheGrenadeEdge()
+        {
+            PlayerCommand source = Command(60, 10u, grenade: true, throwWeaponKey: 42);
+
+            PlayerCommand roundTripped = RoundTrip(source);
+
+            Assert.That(roundTripped.GrenadePressed, Is.True,
+                "The quick-grenade edge did not survive the codec.");
+            Assert.That(roundTripped.ThrowWeaponKey, Is.EqualTo((ushort)42),
+                "The throwable slot key did not survive the codec.");
+            Assert.That(roundTripped, Is.EqualTo(source));
+        }
+
+        [Test]
+        public void PlayerCommand_RoundTripsTheSpellCastIntent()
+        {
+            ulong spellId = SimSnapshotProjectionRules.LootItemKey("sp_heal", isWeapon: false);
+            PlayerCommand source = Command(61, 11u, spellCast: true, spellId: spellId,
+                spellX: 12.5f, spellY: -3.25f);
+
+            PlayerCommand roundTripped = RoundTrip(source);
+
+            Assert.That(roundTripped.SpellCastHeld, Is.True,
+                "The spell cast trigger did not survive the codec.");
+            Assert.That(roundTripped.SpellHotkeyHeld, Is.False);
+            Assert.That(roundTripped.SpellIdHash, Is.EqualTo(spellId));
+            Assert.That(roundTripped.SpellTargetWorldX, Is.EqualTo(12.5f));
+            Assert.That(roundTripped.SpellTargetWorldY, Is.EqualTo(-3.25f));
+            Assert.That(roundTripped, Is.EqualTo(source));
+
+            PlayerCommand hotkey = Command(62, 12u, spellHotkey: true, spellId: spellId,
+                spellX: 1f, spellY: 2f);
+            PlayerCommand hotkeyRoundTripped = RoundTrip(hotkey);
+            Assert.That(hotkeyRoundTripped.SpellHotkeyHeld, Is.True);
+            Assert.That(hotkeyRoundTripped.SpellCastHeld, Is.False);
+            Assert.That(hotkeyRoundTripped, Is.EqualTo(hotkey));
+        }
+
+        [Test]
+        public void PlayerCommand_RoundTripsTheUnitInteractTarget()
+        {
+            const ulong entityHash = 0xC0FFEE0000000001UL;
+            PlayerCommand source = Command(63, 13u, interactUnit: true, entityHash: entityHash);
+
+            PlayerCommand roundTripped = RoundTrip(source);
+
+            Assert.That(roundTripped.InteractUnitPressed, Is.True);
+            Assert.That(roundTripped.TargetEntityHash, Is.EqualTo(entityHash),
+                "The world-unit target hash did not survive the codec.");
+            Assert.That(roundTripped, Is.EqualTo(source));
+        }
+
+        [Test]
+        public void InteractRules_ReadsAWorldUnitInteract()
+        {
+            const ulong entityHash = 0xBEEF000000000002UL;
+            PlayerCommand command = Command(70, 1u, interactUnit: true, entityHash: entityHash);
+
+            Assert.That(SimInteractRules.TryRead(command, out SimInteractRequest request), Is.True);
+            Assert.That(request.IsWorldUnit, Is.True);
+            Assert.That(request.EntityHash, Is.EqualTo(entityHash));
+            Assert.That(request.RoomHash, Is.Zero);
+            Assert.That(request.ObjectIndex, Is.Zero);
+            Assert.That(request.TickIndex, Is.EqualTo(70));
+        }
+
+        [Test]
+        public void InteractRules_RefusesAUnitInteractWithAZeroEntityHash()
+        {
+            PlayerCommand command = Command(70, 1u, interactUnit: true, entityHash: 0UL);
+
+            Assert.That(SimInteractRules.TryRead(command, out _), Is.False,
+                "a unit interact with no target names nothing and must be refused.");
+        }
+
+        [Test]
+        public void Ingress_RoutesAUnitInteractAcrossTheRealCodec()
+        {
+            const ulong entityHash = 0xFEEDFACE00000003UL;
+            var sink = new RecordingInteractSink();
+            SimCommandIngress ingress = NewIngress(sink);
+
+            SimCommandReceipt receipt = ingress.Receive(BatchEnvelope(1u,
+                Command(80, 1u),
+                Command(81, 2u, interactUnit: true, entityHash: entityHash)));
+
+            Assert.That(receipt.Applied, Is.True, "The batch was refused: " + receipt.Reason);
+            Assert.That(sink.Requests.Count, Is.EqualTo(1));
+            Assert.That(sink.Requests[0].IsWorldUnit, Is.True);
+            Assert.That(sink.Requests[0].EntityHash, Is.EqualTo(entityHash),
+                "The unit entity hash did not survive the batch codec.");
+            Assert.That(ingress.DispatchedInteractCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void AUnitInteractInTheRepeatedPrefixDoesNotFire()
+        {
+            const ulong entityHash = 0xFEEDFACE00000004UL;
+            PlayerCommand[] window =
+            {
+                Command(90, 1u, interactUnit: true, entityHash: entityHash),
+                Command(91, 2u),
+                Command(92, 3u),
+            };
+
+            var sink = new RecordingInteractSink();
+            int delivered = SimInteractRules.Dispatch(window, firstNewIndex: 2, PeerId, Slot, sink);
+
+            Assert.That(delivered, Is.Zero,
+                "The overlap re-fired a world-unit interact; a trader would open once per resend.");
+            Assert.That(sink.Requests, Is.Empty);
+        }
+
+        [Test]
+        public void HostWorldInteractRules_ReportTheFirstBrokenLink()
+        {
+            Assert.That(SimHostWorldInteractRules.Admit(true, true, true, true, true, false, true),
+                Is.EqualTo(SimHostWorldInteractVerdict.Admit));
+            Assert.That(SimHostWorldInteractRules.Admit(false, true, true, true, true, false, true),
+                Is.EqualTo(SimHostWorldInteractVerdict.RefuseUnknownRoom));
+            Assert.That(SimHostWorldInteractRules.Admit(true, false, true, true, true, false, true),
+                Is.EqualTo(SimHostWorldInteractVerdict.RefuseNoBody));
+            Assert.That(SimHostWorldInteractRules.Admit(true, true, false, true, true, false, true),
+                Is.EqualTo(SimHostWorldInteractVerdict.RefuseBodyInOtherRoom));
+            Assert.That(SimHostWorldInteractRules.Admit(true, true, true, false, true, false, true),
+                Is.EqualTo(SimHostWorldInteractVerdict.RefuseNoObject));
+            Assert.That(SimHostWorldInteractRules.Admit(true, true, true, true, false, false, true),
+                Is.EqualTo(SimHostWorldInteractVerdict.RefuseNotInteractable));
+            Assert.That(SimHostWorldInteractRules.Admit(true, true, true, true, true, true, true),
+                Is.EqualTo(SimHostWorldInteractVerdict.RefuseLocked));
+            Assert.That(SimHostWorldInteractRules.Admit(true, true, true, true, true, false, false),
+                Is.EqualTo(SimHostWorldInteractVerdict.RefuseNoPresenter));
+        }
+
+        [Test]
+        public void HostUnitInteractRules_RequireReachAndAdmission()
+        {
+            Assert.That(SimHostUnitInteractRules.Admit(true, true, true, true, true),
+                Is.EqualTo(SimHostUnitInteractVerdict.Admit));
+            Assert.That(SimHostUnitInteractRules.Admit(false, true, true, true, true),
+                Is.EqualTo(SimHostUnitInteractVerdict.RefuseNoBody));
+            Assert.That(SimHostUnitInteractRules.Admit(true, false, true, true, true),
+                Is.EqualTo(SimHostUnitInteractVerdict.RefuseNoTarget));
+            Assert.That(SimHostUnitInteractRules.Admit(true, true, false, true, true),
+                Is.EqualTo(SimHostUnitInteractVerdict.RefuseTargetInOtherRoom));
+            Assert.That(SimHostUnitInteractRules.Admit(true, true, true, false, true),
+                Is.EqualTo(SimHostUnitInteractVerdict.RefuseTargetOutOfReach));
+            Assert.That(SimHostUnitInteractRules.Admit(true, true, true, true, false),
+                Is.EqualTo(SimHostUnitInteractVerdict.RefuseTargetNotInteractable));
         }
 
         [Test]

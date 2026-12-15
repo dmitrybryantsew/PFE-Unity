@@ -568,6 +568,12 @@ namespace PFE.Systems.Weapons
 
         private void SpawnThrownObject(ShotPlan plan)
         {
+            if (SuppressPhysicsProjectiles)
+            {
+                SuppressedRounds++;
+                return;
+            }
+
             // The scene-wide default is the fallback, not a second source of truth: a spawner that has
             // its own prefab (the player's) always wins. See DefaultThrownObjectPrefab for why an enemy
             // mount can only ever reach the published one.
@@ -654,6 +660,12 @@ namespace PFE.Systems.Weapons
 
         private void SpawnMineOrDetonate(ShotPlan plan)
         {
+            if (SuppressPhysicsProjectiles)
+            {
+                SuppressedRounds++;
+                return;
+            }
+
             // Radio detonation signal: FuseFrames==0 && IsMine==false.
             if (plan.FuseFrames == 0 && !plan.IsMine)
             {

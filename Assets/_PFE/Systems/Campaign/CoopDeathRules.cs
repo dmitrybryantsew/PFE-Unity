@@ -146,6 +146,37 @@ namespace PFE.Systems.Campaign
             return permadeath ? CoopDownedOutcome.Reroll : CoopDownedOutcome.CheckpointRespawn;
         }
 
+        /// <summary>
+        /// Whether a body may be picked up right now.
+        ///
+        /// <para><b>One rule for every rescuer.</b> The local host player (<c>PlayerController.TryRevive</c>)
+        /// and a peer's simulated body (<c>PfeRemotePlayerUnit.TryRevive</c>) must answer this
+        /// identically, or a client can pick up a teammate the host will refuse — the disagreement
+        /// reads as a broken E key. Only a downed body is revivable, and in permadeath a character
+        /// still carrying the Debt is not: a second downing with Debt is permanent.</para>
+        /// </summary>
+        public static bool CanRevive(CoopDownedPhase phase, bool hasDebt)
+        {
+            return phase == CoopDownedPhase.Downed && !hasDebt;
+        }
+
+        /// <summary>
+        /// The health a revived body stands up with — <see cref="ReviveHpFraction"/> of max, but never
+        /// below the <see cref="DownedHp"/> floor that distinguishes a live body from a corpse.
+        ///
+        /// <para><b>Why a shared function rather than the same three lines twice.</b> The local player
+        /// and a remote peer body are two implementations of one rule; a fraction tuned in one and not
+        /// the other would make reviving a friend easier than being revived by one. This is the single
+        /// arithmetic both callers use.</para>
+        /// </summary>
+        public static float ReviveHealth(float maxHp)
+        {
+            if (maxHp <= 0f) return DownedHp;
+
+            float floor = maxHp * ReviveHpFraction;
+            return floor < DownedHp ? DownedHp : floor;
+        }
+
         /// <summary>Total damage a Debt must absorb before it clears.</summary>
         public static float RequiredDebtDamage(float maxHp)
         {

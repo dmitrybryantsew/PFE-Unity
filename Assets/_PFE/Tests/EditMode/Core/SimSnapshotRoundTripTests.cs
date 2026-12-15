@@ -366,18 +366,20 @@ namespace PFE.Tests.EditMode.Core
         // ── v4 (§10.2 gaps 1 and 2) ───────────────────────────────────────────
 
         [Test]
-        public void V18ProtocolVersion_IsEighteen()
+        public void V20ProtocolVersion_IsTwenty()
         {
             // The literal, not the symbol: a test that compares CurrentProtocolVersion against itself
             // stays green through a silent rollback to v14, which is precisely the change this pins.
             // This pin was left at 11 through the v12-v14 bumps, so it had stopped guarding anything;
             // v15 is the bump that restored it (procedural launch on SimLandTransition), v16 is the
             // zebra's `CloakAlpha` — one appended byte — v17 the `ScriptPresentation` kind (snapshot
-            // record unchanged: the bump is the guard), and v18 the co-op `DebtProgress` byte.
-            Assert.AreEqual(18u, SimSnapshotSerializer.CurrentProtocolVersion,
-                "The replication handshake shares this constant. Rolling back to 17 would let a v17 " +
-                "peer join and then read the debt-progress byte as a trailing byte — or, worse, align " +
-                "every record after it one byte early.");
+            // record unchanged: the bump is the guard), v18 the co-op `DebtProgress` byte, v19
+            // the new client intents on PlayerCommand (snapshot record unchanged: the bump guards
+            // the command-batch framing), and v20 the campaign sync kinds CampaignState/Flag/Quest
+            // (snapshot record unchanged: the bump guards the envelope kind range).
+            Assert.AreEqual(20u, SimSnapshotSerializer.CurrentProtocolVersion,
+                "The replication handshake shares this constant. Rolling back to 19 would let a v19 " +
+                "peer join and silently drop every campaign sync message as an unknown envelope.");
         }
 
         /// <summary>

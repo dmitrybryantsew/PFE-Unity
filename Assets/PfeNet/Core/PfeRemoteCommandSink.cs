@@ -176,13 +176,38 @@ namespace PFE.Net
                 PlayerCommand.Button.JumpPressed
                 | PlayerCommand.Button.DashPressed
                 | PlayerCommand.Button.DropThroughPressed
-                | PlayerCommand.Button.InteractPressed;
+                | PlayerCommand.Button.InteractPressed
+                | PlayerCommand.Button.InteractUnitPressed
+                | PlayerCommand.Button.GrenadePressed
+                | PlayerCommand.Button.SpellCastHeld
+                | PlayerCommand.Button.SpellHotkeyHeld
+                | PlayerCommand.Button.RevivePressed;
 
             if ((dropped.Buttons & PlayerCommand.Button.InteractPressed) != 0
                 && (target.Buttons & PlayerCommand.Button.InteractPressed) == 0)
             {
                 target.TargetRoomHash = dropped.TargetRoomHash;
                 target.TargetObjectIndex = dropped.TargetObjectIndex;
+            }
+
+            if ((dropped.Buttons & PlayerCommand.Button.InteractUnitPressed) != 0
+                && (target.Buttons & PlayerCommand.Button.InteractUnitPressed) == 0)
+            {
+                target.TargetEntityHash = dropped.TargetEntityHash;
+            }
+
+            if ((dropped.Buttons & PlayerCommand.Button.GrenadePressed) != 0
+                && (target.Buttons & PlayerCommand.Button.GrenadePressed) == 0)
+            {
+                target.ThrowWeaponKey = dropped.ThrowWeaponKey;
+            }
+
+            if ((dropped.Buttons & (PlayerCommand.Button.SpellCastHeld | PlayerCommand.Button.SpellHotkeyHeld)) != 0
+                && (target.Buttons & (PlayerCommand.Button.SpellCastHeld | PlayerCommand.Button.SpellHotkeyHeld)) == 0)
+            {
+                target.SpellIdHash = dropped.SpellIdHash;
+                target.SpellTargetWorldX = dropped.SpellTargetWorldX;
+                target.SpellTargetWorldY = dropped.SpellTargetWorldY;
             }
 
             target.Buttons |= dropped.Buttons & oneShotMask;

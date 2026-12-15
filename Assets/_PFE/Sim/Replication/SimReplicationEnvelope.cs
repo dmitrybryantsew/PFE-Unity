@@ -65,6 +65,16 @@ namespace PFE.Sim.Replication
         /// this on screen", so it is safe to replay on every peer.</para>
         /// </summary>
         ScriptPresentation = 18,
+        /// <summary>
+        /// Host → client (reliable): the host's full campaign state — land/mission/checkpoint, the
+        /// trigger table, quest progress and per-land runtime state. Sent with every baseline so a
+        /// joiner never starts from default flags, and re-sent when the campaign identity changes.
+        /// </summary>
+        CampaignState = 19,
+        /// <summary>Host → client (reliable): one story-trigger write (or unset/removal).</summary>
+        CampaignFlag = 20,
+        /// <summary>Host → client (reliable): one quest's runtime state, replaced wholesale.</summary>
+        CampaignQuest = 21,
     }
 
     /// <summary>Why a join was refused. There is deliberately no "accepted anyway" member.</summary>
@@ -111,7 +121,7 @@ namespace PFE.Sim.Replication
         /// touching the enum and this line — and the enum's last member <i>is</i> this line, so the
         /// two cannot disagree.</para>
         /// </summary>
-        public const SimReplicationMessageKind HighestKnownKind = SimReplicationMessageKind.ScriptPresentation;
+        public const SimReplicationMessageKind HighestKnownKind = SimReplicationMessageKind.CampaignQuest;
 
         /// <summary>Whether a kind is one this build defines. Used by the transport boundary
         /// before a payload is interpreted.</summary>

@@ -462,6 +462,13 @@ namespace PFE.Systems.Map.Serialization
         }
 
         /// <summary>
+        /// Suppresses checkpoint auto-saves while a client applies a host-driven land rebuild.
+        /// Without this the rebuild's entry checkpoint writes the intermediate client state over
+        /// the player's real autosave on disk.
+        /// </summary>
+        public static bool SuppressCheckpointSave { get; set; }
+
+        /// <summary>
         /// AS3 <c>World.w.saveGame()</c> as a checkpoint calls it (<c>CheckPoint.as:247</c>): an autosave
         /// into the autosave slot, not a named slot.
         ///
@@ -473,6 +480,12 @@ namespace PFE.Systems.Map.Serialization
         /// </summary>
         public bool RequestCheckpointSave()
         {
+            if (SuppressCheckpointSave)
+            {
+                Debug.Log("[SaveManager] checkpoint save suppressed during remote-sync land rebuild.");
+                return false;
+            }
+
             bool ok = SaveGame(AutoSaveSlot);
             Debug.Log(ok
                 ? "[SaveManager] checkpoint save written to the autosave slot."

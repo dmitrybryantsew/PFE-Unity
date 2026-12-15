@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using FishNet.Connection;
 using FishNet.Managing;
@@ -10,6 +11,7 @@ using PFE.Core.Scripting;
 using PFE.Data.Definitions.Campaign;
 using PFE.Systems.Campaign;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Serialization;
 using PFE.Systems.Replication;
 using UnityEngine;
 
@@ -24,7 +26,7 @@ namespace PFE.Net
     /// interleaved with the transport callbacks. It owns the contract objects, the verdict and its
     /// counters; it borrows the session's map, campaign, config and connection bookkeeping.</para>
     /// </summary>
-    internal sealed class PfeWorldContractCoordinator
+    internal sealed class PfeWorldContractCoordinator : ISimCampaignStateSource
     {
         private readonly PfeReplicationSession _session;
 
@@ -37,6 +39,28 @@ namespace PFE.Net
         private int _received;
         private int _errors;
         private int _appliesSkipped;
+
+        // Campaign sync bookkeeping
+        private CampaignManager _hookedCampaign;
+        private SimCampaignState _lastCampaignState;
+        private bool _hasCampaignState;
+        private bool _hasFingerprint;
+        private ulong _lastFingerprint;
+        private bool _forceContractPublish;
+        private bool _hasPublishedContract;
+        private ulong _lastPublishedFingerprint;
+        private int _lastPublishedRoomCount;
+        private byte[] _lastPublishedContractBytes;
+        private bool _landRepairPending;
+        private int _campaignStatesApplied;
+        private int _campaignFlagsApplied;
+        private int _campaignQuestsApplied;
+        private int _campaignStatesBroadcast;
+        private int _campaignFlagsBroadcast;
+        private int _campaignQuestsBroadcast;
+        private SimCampaignState _pendingClientState;
+        private bool _hasPendingClientState;
+        private SaveManager _hookedSaveManager;
 
         internal PfeWorldContractCoordinator(PfeReplicationSession session)
         {
@@ -61,6 +85,14 @@ namespace PFE.Net
         internal int ContractErrors => _errors;
         internal int AppliesSkipped => _appliesSkipped;
 
+        internal int CampaignStatesApplied => _campaignStatesApplied;
+        internal int CampaignFlagsApplied => _campaignFlagsApplied;
+        internal int CampaignQuestsApplied => _campaignQuestsApplied;
+        internal int CampaignStatesBroadcast => _campaignStatesBroadcast;
+        internal int CampaignFlagsBroadcast => _campaignFlagsBroadcast;
+        internal int CampaignQuestsBroadcast => _campaignQuestsBroadcast;
+        internal bool RepairPending => _landRepairPending;
+
         /// <summary>Count one refused snapshot. A counter only: this fires every snapshot while the
         /// verdict is bad, and the event ring is reserved for things that happen once.</summary>
         internal void NoteApplySkipped()
@@ -76,6 +108,12 @@ namespace PFE.Net
             _local = null;
             _verdict = PfeWorldVerdict.Unknown;
             _reason = "no host yet";
+            _landRepairPending = false;
+            _hasCampaignState = false;
+            _lastCampaignState = default;
+            _hasPendingClientState = false;
+            _pendingClientState = default;
+            SaveManager.SuppressCheckpointSave = false;
         }
 
         // ── Host world/campaign contract (P2) ───────────────────────────────────────────
@@ -209,6 +247,7 @@ namespace PFE.Net
                     requireAuthenticated: false, channel: Channel.Reliable);
                 _session._contractSentConnectionIds.Add(connectionId);
                 _sent++;
+                RememberPublishedContract(bytes, _local);
                 _session._pendingContractPeers.RemoveAt(i);
             }
         }
@@ -235,6 +274,7 @@ namespace PFE.Net
             // entirely by its own menu and then refuse every snapshot — a dead session whose only
             // clue is a verdict string.
             AdoptHostRules(contract);
+            RepairStartLand(contract);
 
             Refresh();
         }
@@ -266,14 +306,8 @@ namespace PFE.Net
                       + (PFE.UI.MainMenu.NewGameRuleFlags)local + " -> "
                       + (PFE.UI.MainMenu.NewGameRuleFlags)contract.RuleFlags + ".");
 
-            // The one rule that changes the WORLD rather than a number. A client that booted into a
-            // different start land than the host built different rooms, and the verdict will say so
-            // until it moves. Naming it here means the next reader does not have to rediscover that
-            // `SkipTraining` is the only rule with a map consequence.
-            if (((local ^ contract.RuleFlags) & (int)PFE.UI.MainMenu.NewGameRuleFlags.SkipTraining) != 0)
-            {
-                RepairStartLand(contract);
-            }
+            // A start-land move is handled by RepairStartLand / the replicated CampaignState — the
+            // contract alone does not carry the host's resolved run difficulty.
         }
 
         /// <summary>
@@ -299,20 +333,34 @@ namespace PFE.Net
         private void RepairStartLand(in PfeWorldContract contract)
         {
             if (string.IsNullOrEmpty(contract.LandId)) return;
+            if (!_hasCampaignState) return; // the full CampaignState message drives the initial join repair
 
             CampaignManager campaign = CampaignManager.Current;
-            string current = campaign != null && campaign.CurrentLandId != null
-                ? campaign.CurrentLandId.CurrentValue
-                : null;
+            if (campaign == null) return;
+            _session.CurrentMap();
+            if (_landRepairPending || (_session._mapBridge != null && _session._mapBridge.IsLandTransitionInFlight))
+                return;
 
-            // The two start-land choices can coincide (both rules can resolve to the same authored
-            // land); moving then would rebuild an identical world for nothing.
-            if (!string.IsNullOrEmpty(current) && current == contract.LandId) return;
+            string builtLand = ResolveBuiltLand(campaign);
+            LandDefinition landDef = campaign.Catalog != null
+                ? campaign.Catalog.GetLand(contract.LandId) : null;
+            bool layoutDiffers = false;
+            if (landDef != null && landDef.isProcedural)
+            {
+                LandRuntimeState existing = campaign.LandStates.Get(contract.LandId);
+                layoutDiffers = existing.landStage != contract.LandStage
+                    || existing.visited != contract.LandVisited
+                    || campaign.GetTrigger("mbase_visited").IsGreaterThanZero() != contract.LandMbaseVisited;
+            }
+            bool landDiffers = !string.IsNullOrEmpty(builtLand)
+                && !string.Equals(builtLand, contract.LandId, StringComparison.OrdinalIgnoreCase);
+            if (!landDiffers && !layoutDiffers) return;
 
-            Debug.LogWarning("[PfeNet] Skip-training differs from the host: this client built '" + current +
-                             "' and the host is in '" + contract.LandId + "'. Repairing the start land — " +
+            Debug.LogWarning("[PfeNet] Host world changed: this client built '" + builtLand +
+                             "' and the host is in '" + contract.LandId + "'. Repairing the land — " +
                              "the session would otherwise refuse every snapshot as a world mismatch.");
 
+            _landRepairPending = true;
             _session.ApplyHostLandTransition(new SimLandTransition
             {
                 LandId = contract.LandId,
@@ -321,8 +369,762 @@ namespace PFE.Net
                 LandVisited = contract.LandVisited,
                 LandMbaseVisited = contract.LandMbaseVisited,
                 HasEntryCoord = false,
-                RunDifficulty = contract.Difficulty,
+                RunDifficulty = _hasCampaignState ? _lastCampaignState.RunDifficulty : 0,
             });
+        }
+
+        // ── Live campaign / quest replication ───────────────────────────────────────────
+
+        /// <summary>ISimCampaignStateSource: the host's full campaign state, captured live for baseline.</summary>
+        public bool TryCaptureCampaignState(out SimCampaignState state)
+        {
+            state = default;
+            if (_session == null || _session._config == null || !_session._config.IsHost) return false;
+            CampaignManager campaign = CampaignManager.Current;
+            if (campaign == null) return false;
+            state = CaptureCampaignState(campaign);
+            return true;
+        }
+
+        private static SimCampaignState CaptureCampaignState(CampaignManager campaign)
+        {
+            string landId = campaign.CurrentLandId != null
+                ? campaign.CurrentLandId.CurrentValue ?? string.Empty
+                : string.Empty;
+            CampaignManager.CheckpointRecord? checkpoint = campaign.CurrentCheckpoint;
+            LandRuntimeState currentState = campaign.LandStates.Get(landId);
+            LandDefinition landDef = campaign.Catalog != null
+                ? campaign.Catalog.GetLand(landId) : null;
+            bool proceduralLand = landDef != null && landDef.isProcedural;
+            int landStage = proceduralLand && currentState != null ? currentState.landStage : 0;
+            bool landVisited = proceduralLand && currentState != null && currentState.visited;
+            bool landMbaseVisited = proceduralLand && campaign.GetTrigger("mbase_visited").IsGreaterThanZero();
+
+            var landStates = new List<SimCampaignLandState>();
+            foreach (LandRuntimeState ls in campaign.LandStates.All)
+            {
+                if (ls == null || string.IsNullOrEmpty(ls.landId)) continue;
+                landStates.Add(new SimCampaignLandState
+                {
+                    LandId = ls.landId,
+                    LandStage = ls.landStage,
+                    UpStage = ls.upStage,
+                    LastCpCode = ls.lastCpCode ?? string.Empty,
+                    Access = ls.access,
+                    Visited = ls.visited,
+                    Passed = ls.passed,
+                });
+            }
+            landStates.Sort((a, b) => string.CompareOrdinal(a.LandId, b.LandId));
+
+            var triggers = new List<SimCampaignTrigger>();
+            foreach (KeyValuePair<string, TriggerValue> pair in campaign.Triggers)
+            {
+                if (string.IsNullOrEmpty(pair.Key)) continue;
+                triggers.Add(ToWireTrigger(pair.Key, pair.Value));
+            }
+            triggers.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+
+            List<QuestSaveEntry> questSave = campaign.CaptureQuestSave();
+            questSave.Sort((a, b) => string.CompareOrdinal(a?.questId ?? string.Empty, b?.questId ?? string.Empty));
+            var quests = new List<SimCampaignQuest>(questSave.Count);
+            for (int i = 0; i < questSave.Count; i++)
+            {
+                QuestSaveEntry entry = questSave[i];
+                if (entry == null || string.IsNullOrEmpty(entry.questId)) continue;
+                quests.Add(ToWireQuest(entry));
+            }
+
+            return new SimCampaignState
+            {
+                LandId = landId,
+                MissionId = campaign.MissionId ?? string.Empty,
+                HasCheckpoint = checkpoint.HasValue,
+                CheckpointLandId = checkpoint.HasValue ? checkpoint.Value.landId ?? string.Empty : string.Empty,
+                CheckpointRoomX = checkpoint.HasValue ? checkpoint.Value.roomX : 0,
+                CheckpointRoomY = checkpoint.HasValue ? checkpoint.Value.roomY : 0,
+                CheckpointRoomZ = checkpoint.HasValue ? checkpoint.Value.roomZ : 0,
+                CheckpointCode = checkpoint.HasValue ? checkpoint.Value.code ?? string.Empty : string.Empty,
+                Difficulty = GlobalDifficulty.Value,
+                LandStage = landStage,
+                LandVisited = landVisited,
+                LandMbaseVisited = landMbaseVisited,
+                RunDifficulty = LandSessionService.ResolveRunDifficulty(campaign, MapBridge.LocalPlayerLevel),
+                LandStates = landStates.ToArray(),
+                Triggers = triggers.ToArray(),
+                Quests = quests.ToArray(),
+            };
+        }
+
+        private static SimCampaignTrigger ToWireTrigger(string name, TriggerValue value)
+        {
+            switch (value.Kind)
+            {
+                case TriggerValue.TriggerKind.Int:
+                    return new SimCampaignTrigger
+                    {
+                        Name = name,
+                        Kind = SimCampaignTrigger.KindInt,
+                        IntValue = value.RawInt,
+                        StringValue = string.Empty,
+                    };
+                case TriggerValue.TriggerKind.String:
+                    return new SimCampaignTrigger
+                    {
+                        Name = name,
+                        Kind = SimCampaignTrigger.KindString,
+                        IntValue = 0,
+                        StringValue = value.RawString ?? string.Empty,
+                    };
+                default:
+                    return new SimCampaignTrigger
+                    {
+                        Name = name,
+                        Kind = SimCampaignTrigger.KindUnset,
+                        IntValue = 0,
+                        StringValue = string.Empty,
+                    };
+            }
+        }
+
+        private static TriggerValue FromWireTrigger(SimCampaignTrigger value)
+        {
+            switch (value.Kind)
+            {
+                case SimCampaignTrigger.KindInt: return TriggerValue.FromInt(value.IntValue);
+                case SimCampaignTrigger.KindString: return TriggerValue.FromString(value.StringValue ?? string.Empty);
+                default: return TriggerValue.Unset;
+            }
+        }
+
+        private static SimCampaignQuest ToWireQuest(QuestSaveEntry entry)
+        {
+            QuestSubSaveEntry[] source = entry.subs;
+            var subs = new List<SimCampaignQuestSub>(source?.Length ?? 0);
+            if (source != null)
+            {
+                for (int i = 0; i < source.Length; i++)
+                {
+                    QuestSubSaveEntry sub = source[i];
+                    if (sub == null || string.IsNullOrEmpty(sub.subId)) continue;
+                    subs.Add(new SimCampaignQuestSub
+                    {
+                        SubId = sub.subId,
+                        State = sub.state,
+                        Est = sub.est,
+                        Gived = sub.gived,
+                        Invis = sub.invis,
+                    });
+                }
+            }
+            return new SimCampaignQuest
+            {
+                QuestId = entry.questId,
+                State = entry.state,
+                Subs = subs.ToArray(),
+            };
+        }
+
+        private static SimCampaignQuest ToWireQuest(QuestRuntimeState runtime)
+        {
+            var subs = new List<SimCampaignQuestSub>(runtime.Subs.Count);
+            for (int i = 0; i < runtime.Subs.Count; i++)
+            {
+                QuestSubState sub = runtime.Subs[i];
+                if (sub == null || string.IsNullOrEmpty(sub.SubId)) continue;
+                subs.Add(new SimCampaignQuestSub
+                {
+                    SubId = sub.SubId,
+                    State = sub.State,
+                    Est = sub.Est,
+                    Gived = sub.Gived,
+                    Invis = sub.Invis,
+                });
+            }
+            return new SimCampaignQuest
+            {
+                QuestId = runtime.QuestId,
+                State = runtime.State,
+                Subs = subs.ToArray(),
+            };
+        }
+
+        private static QuestSaveEntry ToQuestSaveEntry(SimCampaignQuest quest)
+        {
+            var entry = new QuestSaveEntry
+            {
+                questId = quest.QuestId,
+                state = quest.State,
+                subs = Array.Empty<QuestSubSaveEntry>(),
+            };
+            if (quest.Subs != null && quest.Subs.Length > 0)
+            {
+                var subs = new List<QuestSubSaveEntry>(quest.Subs.Length);
+                for (int i = 0; i < quest.Subs.Length; i++)
+                {
+                    SimCampaignQuestSub sub = quest.Subs[i];
+                    if (string.IsNullOrEmpty(sub.SubId)) continue;
+                    subs.Add(new QuestSubSaveEntry
+                    {
+                        subId = sub.SubId,
+                        state = sub.State,
+                        est = sub.Est,
+                        gived = sub.Gived,
+                        invis = sub.Invis,
+                    });
+                }
+                entry.subs = subs.ToArray();
+            }
+            return entry;
+        }
+
+        /// <summary>
+        /// Host tick: keeps the campaign hook subscribed, detects campaign-identity changes and
+        /// broadcasts both the full CampaignState and a refreshed world contract.
+        /// </summary>
+        internal void TickHost()
+        {
+            if (_session == null || _session._config == null || !_session._config.IsHost) return;
+            EnsureCampaignHooks();
+            CampaignManager campaign = CampaignManager.Current;
+            if (campaign == null) return;
+
+            ulong fingerprint = CampaignFingerprint(campaign);
+            if (!_hasFingerprint)
+            {
+                _hasFingerprint = true;
+                _lastFingerprint = fingerprint;
+            }
+            else if (fingerprint != _lastFingerprint)
+            {
+                _lastFingerprint = fingerprint;
+                if (_session._host != null && _session._host.JoinedPeerCount > 0
+                    && TryCaptureCampaignState(out SimCampaignState state))
+                {
+                    _session._host.BroadcastCampaignState(in state);
+                    _campaignStatesBroadcast++;
+                }
+
+                _forceContractPublish = true;
+            }
+
+            if (_session._host != null && _session._host.JoinedPeerCount > 0)
+            {
+                PublishChangedContract(campaign, fingerprint);
+            }
+        }
+
+        private void EnsureCampaignHooks()
+        {
+            CampaignManager campaign = CampaignManager.Current;
+            if (ReferenceEquals(campaign, _hookedCampaign)) return;
+
+            if (_hookedCampaign != null)
+            {
+                _hookedCampaign.TriggerWritten -= OnHostTriggerWritten;
+                _hookedCampaign.QuestWritten -= OnHostQuestWritten;
+            }
+
+            _hookedCampaign = campaign;
+            if (campaign != null)
+            {
+                campaign.TriggerWritten += OnHostTriggerWritten;
+                campaign.QuestWritten += OnHostQuestWritten;
+            }
+
+            EnsureSaveLoadedHook();
+        }
+
+        private void EnsureSaveLoadedHook()
+        {
+            SaveManager manager = SaveManager.Instance;
+            if (ReferenceEquals(manager, _hookedSaveManager)) return;
+
+            if (_hookedSaveManager != null)
+            {
+                _hookedSaveManager.OnGameLoaded -= OnHostGameLoaded;
+            }
+
+            _hookedSaveManager = manager;
+            if (manager != null)
+            {
+                manager.OnGameLoaded += OnHostGameLoaded;
+            }
+        }
+
+        private void OnHostGameLoaded(string saveId)
+        {
+            if (_session == null || _session._config == null || !_session._config.IsHost) return;
+
+            EnsureCampaignHooks();
+            _forceContractPublish = true;
+            if (_session._host != null && _session._host.JoinedPeerCount > 0
+                && TryCaptureCampaignState(out SimCampaignState state))
+            {
+                _session._host.BroadcastCampaignState(in state);
+                _campaignStatesBroadcast++;
+            }
+            Refresh();
+        }
+
+        internal void DisposeHostHooks()
+        {
+            if (_hookedCampaign != null)
+            {
+                _hookedCampaign.TriggerWritten -= OnHostTriggerWritten;
+                _hookedCampaign.QuestWritten -= OnHostQuestWritten;
+                _hookedCampaign = null;
+            }
+
+            if (_hookedSaveManager != null)
+            {
+                _hookedSaveManager.OnGameLoaded -= OnHostGameLoaded;
+                _hookedSaveManager = null;
+            }
+
+            SaveManager.SuppressCheckpointSave = false;
+        }
+
+        private void OnHostTriggerWritten(string name, TriggerValue value)
+        {
+            if (_session == null || _session._config == null || !_session._config.IsHost
+                || _session._host == null || _session._host.JoinedPeerCount == 0)
+            {
+                return;
+            }
+            if (string.IsNullOrEmpty(name)) return;
+
+            SimCampaignTrigger flag = ToWireTrigger(name, value);
+            _session._host.BroadcastCampaignFlag(in flag);
+            _campaignFlagsBroadcast++;
+
+            if (string.Equals(name, "mbase_visited", StringComparison.OrdinalIgnoreCase))
+            {
+                _forceContractPublish = true;
+            }
+        }
+
+        private void OnHostQuestWritten(string questId)
+        {
+            if (_session == null || _session._config == null || !_session._config.IsHost
+                || _session._host == null || _session._host.JoinedPeerCount == 0)
+            {
+                return;
+            }
+            CampaignManager campaign = CampaignManager.Current;
+            if (campaign == null || string.IsNullOrEmpty(questId)) return;
+            if (!campaign.TryGetQuestRuntime(questId, out QuestRuntimeState runtime) || runtime == null) return;
+
+            SimCampaignQuest quest = ToWireQuest(runtime);
+            _session._host.BroadcastCampaignQuest(in quest);
+            _campaignQuestsBroadcast++;
+        }
+
+        internal void NotifyHostWorldDirty()
+        {
+            _forceContractPublish = true;
+        }
+
+        internal void MarkLandRepairPending()
+        {
+            _landRepairPending = true;
+        }
+
+        internal void OnLocalLandRebuilt()
+        {
+            _landRepairPending = false;
+            SaveManager.SuppressCheckpointSave = false;
+
+            if (_hasPendingClientState)
+            {
+                SimCampaignState state = _pendingClientState;
+                _hasPendingClientState = false;
+                CampaignManager campaign = CampaignManager.Current;
+                if (campaign != null)
+                {
+                    ApplyCampaignState(campaign, in state);
+                    _lastCampaignState = state;
+                    _hasCampaignState = true;
+                    _campaignStatesApplied++;
+                }
+            }
+
+            Refresh();
+        }
+
+        private void RememberPublishedContract(byte[] bytes, PfeWorldContract local)
+        {
+            _lastPublishedContractBytes = bytes;
+            _hasPublishedContract = true;
+            _lastPublishedFingerprint = CampaignFingerprint(CampaignManager.Current);
+            _lastPublishedRoomCount = local != null ? local.RoomCount : 0;
+            _forceContractPublish = false;
+        }
+
+        private void PublishChangedContract(CampaignManager campaign, ulong fingerprint)
+        {
+            if (_session._mapBridge != null && _session._mapBridge.IsLandTransitionInFlight) return;
+            LandMap map = _session.CurrentMap();
+            if (map == null) return;
+            int roomCount = map.GetRoomCount();
+            if (roomCount == 0) return;
+
+            if (!_forceContractPublish && _hasPublishedContract
+                && _lastPublishedFingerprint == fingerprint
+                && _lastPublishedRoomCount == roomCount)
+            {
+                return;
+            }
+
+            PfeWorldContract contract = Capture();
+            if (!PfeWorldContractRules.IsWorldReady(contract)) return;
+
+            if (!PfeWorldContractCodec.TrySerialize(contract, out byte[] bytes, out string reason))
+            {
+                _errors++;
+                _session._lastError = "world contract refused: " + reason;
+                return;
+            }
+
+            bool same = _lastPublishedContractBytes != null && SameBytes(_lastPublishedContractBytes, bytes);
+            _lastPublishedFingerprint = fingerprint;
+            _lastPublishedRoomCount = roomCount;
+            _forceContractPublish = false;
+            if (same) return;
+
+            BroadcastContractToJoinedPeers(bytes);
+            _lastPublishedContractBytes = bytes;
+            _hasPublishedContract = true;
+        }
+
+        private void BroadcastContractToJoinedPeers(byte[] bytes)
+        {
+            if (_session._host == null || _session._manager == null || _session._manager.ServerManager == null)
+                return;
+
+            uint[] peers = _session._host.JoinedPeerIds();
+            for (int i = 0; i < peers.Length; i++)
+            {
+                int connectionId;
+                if (!_session._router.TryGetConnection(peers[i], out connectionId)) continue;
+                NetworkConnection connection;
+                if (!_session._manager.ServerManager.Clients.TryGetValue(connectionId, out connection)
+                    || connection == null)
+                {
+                    continue;
+                }
+
+                _session._manager.ServerManager.Broadcast(connection,
+                    new PfeWorldContractBroadcast { Bytes = bytes },
+                    requireAuthenticated: false, channel: Channel.Reliable);
+                _sent++;
+            }
+        }
+
+        private static bool SameBytes(byte[] a, byte[] b)
+        {
+            if (a == null || b == null) return ReferenceEquals(a, b);
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i]) return false;
+            }
+            return true;
+        }
+
+        private static ulong CampaignFingerprint(CampaignManager campaign)
+        {
+            if (campaign == null) return 0UL;
+            unchecked
+            {
+                ulong hash = 14695981039346656037UL;
+                MixString(ref hash, campaign.CurrentLandId != null ? campaign.CurrentLandId.CurrentValue : string.Empty);
+                MixString(ref hash, campaign.MissionId);
+                CampaignManager.CheckpointRecord? cp = campaign.CurrentCheckpoint;
+                hash = Mix(hash, cp.HasValue ? 1UL : 0UL);
+                if (cp.HasValue)
+                {
+                    MixString(ref hash, cp.Value.landId);
+                    hash = Mix(hash, unchecked((ulong)(uint)cp.Value.roomX));
+                    hash = Mix(hash, unchecked((ulong)(uint)cp.Value.roomY));
+                    hash = Mix(hash, unchecked((ulong)(uint)cp.Value.roomZ));
+                    MixString(ref hash, cp.Value.code);
+                }
+                hash = Mix(hash, unchecked((ulong)(uint)GlobalDifficulty.Value));
+                hash = Mix(hash, unchecked((ulong)(uint)RunRules.Value));
+                hash = Mix(hash, campaign.GetTrigger("mbase_visited").IsGreaterThanZero() ? 1UL : 0UL);
+
+                foreach (LandRuntimeState ls in campaign.LandStates.All)
+                {
+                    if (ls == null) continue;
+                    MixString(ref hash, ls.landId);
+                    hash = Mix(hash, unchecked((ulong)(uint)ls.landStage));
+                    ulong flags = (ls.upStage ? 1UL : 0UL) | (ls.access ? 2UL : 0UL)
+                        | (ls.visited ? 4UL : 0UL) | (ls.passed ? 8UL : 0UL);
+                    hash = Mix(hash, flags);
+                    MixString(ref hash, ls.lastCpCode);
+                }
+                return hash;
+            }
+        }
+
+        private static ulong Mix(ulong hash, ulong value)
+        {
+            unchecked
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    hash ^= (byte)(value >> (i * 8));
+                    hash *= 1099511628211UL;
+                }
+                return hash;
+            }
+        }
+
+        private static void MixString(ref ulong hash, string value)
+        {
+            unchecked
+            {
+                if (value != null)
+                {
+                    for (int i = 0; i < value.Length; i++)
+                    {
+                        hash ^= value[i];
+                        hash *= 1099511628211UL;
+                    }
+                }
+                hash ^= 0xFFUL;
+                hash *= 1099511628211UL;
+            }
+        }
+
+        internal void OnClientCampaignState(SimCampaignState state)
+        {
+            if (_session == null || _session._config == null || _session._config.IsHost) return;
+            CampaignManager campaign = CampaignManager.Current;
+            if (campaign == null) return;
+
+            _pendingClientState = state;
+            _hasPendingClientState = true;
+
+            // Boot-order race: MapBridge.Start() has not finished building the boot land yet, so
+            // campaign.CurrentLandId still names the boot land. Applying the host state here would
+            // trip MapBridge into stamping the host's land ID onto the wrong built land.
+            _session.CurrentMap();
+            if (_session._mapBridge == null || string.IsNullOrEmpty(_session._mapBridge.CurrentLandId)) return;
+            if (_landRepairPending || _session._mapBridge.IsLandTransitionInFlight) return;
+
+            string builtLand = ResolveBuiltLand(campaign);
+            LandDefinition landDef = campaign.Catalog != null
+                ? campaign.Catalog.GetLand(state.LandId) : null;
+            bool layoutDiffers = false;
+            if (landDef != null && landDef.isProcedural)
+            {
+                LandRuntimeState existing = campaign.LandStates.Get(state.LandId);
+                layoutDiffers = existing.landStage != state.LandStage
+                    || existing.visited != state.LandVisited
+                    || campaign.GetTrigger("mbase_visited").IsGreaterThanZero() != state.LandMbaseVisited;
+            }
+
+            bool landDiffers = !string.IsNullOrEmpty(builtLand)
+                && !string.Equals(builtLand, state.LandId, StringComparison.OrdinalIgnoreCase);
+
+            if (landDiffers || layoutDiffers)
+            {
+                // Keep the host state queued: applying it BEFORE the rebuild corrupts the client's
+                // checkpoint/autosave and is then overwritten by CompleteLandEntry. Re-apply once the
+                // transition finishes in OnLocalLandRebuilt.
+                TryAlignLand(in state, builtLand, layoutDiffers);
+                return;
+            }
+
+            _hasPendingClientState = false;
+            ApplyCampaignState(campaign, in state);
+            _lastCampaignState = state;
+            _hasCampaignState = true;
+            _campaignStatesApplied++;
+            Refresh();
+        }
+
+        private bool ClientBootLandReady()
+        {
+            _session.CurrentMap();
+            MapBridge bridge = _session._mapBridge;
+            return bridge != null && !string.IsNullOrEmpty(bridge.CurrentLandId);
+        }
+
+        internal void TickClient()
+        {
+            if (_session == null || _session._config == null || _session._config.IsHost) return;
+
+            if (_landRepairPending && _session._mapBridge != null
+                && !_session._mapBridge.IsLandTransitionInFlight)
+            {
+                _landRepairPending = false;
+                SaveManager.SuppressCheckpointSave = false;
+            }
+
+            if (!_hasPendingClientState) return;
+            if (_landRepairPending) return;
+            if (_session._mapBridge != null && _session._mapBridge.IsLandTransitionInFlight) return;
+            if (!ClientBootLandReady()) return;
+
+            OnClientCampaignState(_pendingClientState);
+        }
+
+        internal void OnClientCampaignFlag(SimCampaignTrigger flag)
+        {
+            if (_session == null || _session._config == null || _session._config.IsHost) return;
+            if (string.IsNullOrEmpty(flag.Name)) return;
+            CampaignManager campaign = CampaignManager.Current;
+            if (campaign == null) return;
+
+            if (flag.Kind == SimCampaignTrigger.KindUnset)
+            {
+                campaign.RemoveTrigger(flag.Name);
+            }
+            else
+            {
+                campaign.SetTrigger(flag.Name, FromWireTrigger(flag));
+            }
+            _campaignFlagsApplied++;
+
+            if (string.Equals(flag.Name, "mbase_visited", StringComparison.OrdinalIgnoreCase))
+            {
+                Refresh();
+            }
+        }
+
+        internal void OnClientCampaignQuest(SimCampaignQuest quest)
+        {
+            if (_session == null || _session._config == null || _session._config.IsHost) return;
+            if (string.IsNullOrEmpty(quest.QuestId)) return;
+            CampaignManager campaign = CampaignManager.Current;
+            if (campaign == null) return;
+
+            List<QuestSaveEntry> entries = campaign.CaptureQuestSave();
+            bool replaced = false;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (entries[i] != null
+                    && string.Equals(entries[i].questId, quest.QuestId, StringComparison.OrdinalIgnoreCase))
+                {
+                    entries[i] = ToQuestSaveEntry(quest);
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) entries.Add(ToQuestSaveEntry(quest));
+            campaign.RestoreQuestSave(entries);
+            _campaignQuestsApplied++;
+        }
+
+        private static void ApplyCampaignState(CampaignManager campaign, in SimCampaignState state)
+        {
+            if (!string.IsNullOrEmpty(state.LandId))
+            {
+                campaign.RestoreLandAndMission(state.LandId, state.MissionId);
+            }
+            campaign.SetMissionId(state.MissionId);
+
+            if (state.HasCheckpoint)
+            {
+                campaign.RestoreCheckpoint(true, state.CheckpointLandId, state.CheckpointRoomX,
+                    state.CheckpointRoomY, state.CheckpointRoomZ, state.CheckpointCode);
+            }
+            else
+            {
+                campaign.RestoreCheckpoint(false, null, 0, 0, 0, null);
+            }
+
+            if (GlobalDifficulty.Value != state.Difficulty)
+            {
+                GlobalDifficulty.Seed(state.Difficulty);
+            }
+
+            var landStates = new List<LandRuntimeStateSaveData>();
+            if (state.LandStates != null)
+            {
+                for (int i = 0; i < state.LandStates.Length; i++)
+                {
+                    SimCampaignLandState ls = state.LandStates[i];
+                    if (string.IsNullOrEmpty(ls.LandId)) continue;
+                    landStates.Add(new LandRuntimeStateSaveData
+                    {
+                        id = ls.LandId,
+                        st = ls.LandStage,
+                        up = ls.UpStage,
+                        cp = ls.LastCpCode ?? string.Empty,
+                        acc = ls.Access,
+                        vis = ls.Visited,
+                        pass = ls.Passed,
+                    });
+                }
+            }
+            campaign.LandStates.LoadFromSaveData(landStates.ToArray());
+
+            var triggers = new List<KeyValuePair<string, TriggerValue>>();
+            if (state.Triggers != null)
+            {
+                for (int i = 0; i < state.Triggers.Length; i++)
+                {
+                    SimCampaignTrigger t = state.Triggers[i];
+                    if (string.IsNullOrEmpty(t.Name)) continue;
+                    triggers.Add(new KeyValuePair<string, TriggerValue>(t.Name, FromWireTrigger(t)));
+                }
+            }
+            campaign.LoadTriggers(triggers);
+
+            var quests = new List<QuestSaveEntry>();
+            if (state.Quests != null)
+            {
+                for (int i = 0; i < state.Quests.Length; i++)
+                {
+                    SimCampaignQuest q = state.Quests[i];
+                    if (string.IsNullOrEmpty(q.QuestId)) continue;
+                    quests.Add(ToQuestSaveEntry(q));
+                }
+            }
+            campaign.RestoreQuestSave(quests);
+        }
+
+        private string ResolveBuiltLand(CampaignManager campaign)
+        {
+            _session.CurrentMap();
+            string built = _session._mapBridge != null ? _session._mapBridge.CurrentLandId : null;
+            if (!string.IsNullOrEmpty(built)) return built;
+            return campaign != null && campaign.CurrentLandId != null
+                ? campaign.CurrentLandId.CurrentValue ?? string.Empty
+                : string.Empty;
+        }
+
+        private bool TryAlignLand(in SimCampaignState state, string builtLand, bool layoutDiffers)
+        {
+            if (string.IsNullOrEmpty(state.LandId)) return false;
+            _session.CurrentMap();
+            if (_session._mapBridge == null) return false;
+            if (_landRepairPending || _session._mapBridge.IsLandTransitionInFlight) return false;
+
+            bool landDiffers = !string.IsNullOrEmpty(builtLand)
+                && !string.Equals(builtLand, state.LandId, StringComparison.OrdinalIgnoreCase);
+            if (!landDiffers && !layoutDiffers) return false;
+
+            _landRepairPending = true;
+            Debug.LogWarning("[PfeNet] Campaign sync: the client world ('" + builtLand +
+                             "') differs from the host's ('" + state.LandId + "', stage " +
+                             state.LandStage + "). Rebuilding the host's land.");
+
+            _session.ApplyHostLandTransition(new SimLandTransition
+            {
+                LandId = state.LandId,
+                WorldSeed = _session._worldSeed != null ? _session._worldSeed.Value : 0UL,
+                LandStage = state.LandStage,
+                LandVisited = state.LandVisited,
+                LandMbaseVisited = state.LandMbaseVisited,
+                HasEntryCoord = false,
+                RunDifficulty = state.RunDifficulty,
+            });
+            return true;
         }
 
         internal void Refresh()

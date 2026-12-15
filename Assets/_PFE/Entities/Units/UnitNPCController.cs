@@ -1742,6 +1742,15 @@ namespace PFE.Entities.Units
                 return;
             }
 
+            if (PFE.Core.SimAuthorityContext.PeerRole == PFE.Core.SimPeerRole.Client)
+            {
+                if (HasEntityId)
+                {
+                    PFE.Core.SimInteractCommandLatch.RaiseUnitInteract(EntityId.Hash);
+                }
+                return;
+            }
+
             // UnitNPC.as:299-303 — `if(this.zanyato || this.t_ref > 0) return; this.t_ref = 16;`.
             if (_tRef > 0)
             {
@@ -1789,6 +1798,7 @@ namespace PFE.Entities.Units
 
             if (kind == NpcActivationKind.Travel)
             {
+                if (PFE.Core.SimAuthorityContext.IsRemoteActorInteract) return;
                 CampaignManager campaign = CampaignManager.Current;
                 if (campaign == null)
                 {
@@ -1806,6 +1816,7 @@ namespace PFE.Entities.Units
             // fields and opens page 4; the campaign publishes and the device's subscriber opens.
             if (kind == NpcActivationKind.Trade)
             {
+                if (PFE.Core.SimAuthorityContext.IsRemoteActorInteract) return;
                 CampaignManager campaign = CampaignManager.Current;
                 if (campaign == null)
                 {
@@ -1823,6 +1834,7 @@ namespace PFE.Entities.Units
             // clinic page instead. The repair half is the ladder below; the clinic half is page 6.
             if (kind == NpcActivationKind.AutoDocRepair)
             {
+                if (PFE.Core.SimAuthorityContext.IsRemoteActorInteract) return;
                 RunAutoDocRepair();
                 return;
             }
@@ -1830,6 +1842,7 @@ namespace PFE.Entities.Units
             // NPC.as:232-235 — `this.patient()`.
             if (kind == NpcActivationKind.Patient)
             {
+                if (PFE.Core.SimAuthorityContext.IsRemoteActorInteract) return;
                 RunPatient();
                 return;
             }
@@ -1845,6 +1858,7 @@ namespace PFE.Entities.Units
             // the player cannot distinguish from a bug in the doctor's `inter` attribute.
             if (kind == NpcActivationKind.Doctor || kind == NpcActivationKind.AutoDocClinic)
             {
+                if (PFE.Core.SimAuthorityContext.IsRemoteActorInteract) return;
                 CampaignManager campaign = CampaignManager.Current;
                 if (campaign == null)
                 {

@@ -81,6 +81,17 @@ namespace PFE.Systems.Magic
         /// </summary>
         private Func<Vector2> _aimProvider;
 
+        /// <summary>
+        /// Optional room provider for a remote body: its current room is the peer's room, not the
+        /// host's <c>_landMap.currentRoom</c>. Null for the local rig (uses the land map).
+        /// </summary>
+        private Func<RoomInstance> _roomProvider;
+
+        private bool _remoteMode;
+        private bool _remoteHeld;
+        private string _remoteSpellId;
+        private Func<string, bool> _ownsRemoteSpell;
+
         // ── The seam ─────────────────────────────────────────────────────────────────────────────────
 
         private LiveSpellWorld _world;
@@ -143,6 +154,61 @@ namespace PFE.Systems.Magic
         /// <summary>The spell the Def key will cast — AS3's <c>currentSpell</c>.</summary>
         public Spell Selected => _book?.Current;
 
+        /// <summary>Whether the Def cast key is currently held (post-write-back).</summary>
+        public bool DefHeld => _defHeld;
+
+        /// <summary>The spell id the Def key currently names, including the alicorn substitution.</summary>
+        public string DefSpellId
+        {
+            get
+            {
+                if (_book == null) return null;
+                if (AlicornFlag)
+                {
+                    return _book.TryGet(SpellBook.AlicornSpellId, out Spell shield) ? shield.Id : null;
+                }
+                return Selected?.Id;
+            }
+        }
+
+        /// <summary>Resolve the first held favourite-spell hotkey to its spell id, if any.</summary>
+        public bool TryGetHeldHotkeySpellId(out string spellId)
+        {
+            for (int i = 0; i < _hotkeyHeld.Length; i++)
+            {
+                if (!_hotkeyHeld[i]) continue;
+                spellId = ResolveFavouriteSpellId(i + 1);
+                return true;
+            }
+            spellId = null;
+            return false;
+        }
+
+        /// <summary>
+        /// Host-side remote cast entry: the peer's command names the spell id and whether the cast
+        /// trigger is held. The normal <see cref="Step"/> then runs the spell book exactly as the
+        /// local rig does (prod repeat, cooldown, mana).
+        /// </summary>
+        public void SetRemoteSpellIntent(bool held, string spellId)
+        {
+            _remoteMode = true;
+            _remoteHeld = held;
+            _remoteSpellId = spellId;
+        }
+
+        /// <summary>Host-side remote ownership validator: answers whether the peer actually owns the
+        /// spell id their command named. Null means "book lookup only", never "grant anything".</summary>
+        public void SetRemoteSpellOwnership(Func<string, bool> ownsSpell)
+        {
+            _ownsRemoteSpell = ownsSpell;
+        }
+
+        private RoomInstance ResolveRoom()
+        {
+            if (_roomProvider != null) return _roomProvider();
+            return _landMap != null ? _landMap.currentRoom : null;
+        }
+
         /// <summary>The player's own step. See the class remarks for why it shares the mana ticker's order.</summary>
         public int TickOrder => SimTickOrder.PlayerMotor;
 
@@ -160,7 +226,8 @@ namespace PFE.Systems.Magic
             LandMap landMap,
             ISoundService sound,
             ContentRegistry registry,
-            Func<Vector2> aimProvider)
+            Func<Vector2> aimProvider,
+            Func<RoomInstance> roomProvider = null)
         {
             _stats = stats;
             _unitStats = unitStats;
@@ -169,6 +236,7 @@ namespace PFE.Systems.Magic
             _sound = sound;
             _registry = registry;
             _aimProvider = aimProvider;
+            _roomProvider = roomProvider;
 
             // The world is built once: it holds no state, and its own room tracking is the Func below.
             // `alicorn` is a provider because the armour is put on mid-run by the `alicorn` script
@@ -323,8 +391,42 @@ namespace PFE.Systems.Magic
                 aimY = aim.y;
             }
 
+            if (_remoteMode)
+            {
+                StepRemote(aimX, aimY);
+                return;
+            }
+
+            // A joined client never executes spells locally — the host's copy does — and its held
+            // key bits must survive until PlayerController.Update samples them into the command.
+            if (SimAuthorityContext.PeerRole == SimPeerRole.Client) return;
+
             StepDefKey(aimX, aimY);
             StepHotkeys(aimX, aimY);
+        }
+
+        private void StepRemote(float aimX, float aimY)
+        {
+            if (_book == null || !_remoteHeld || string.IsNullOrEmpty(_remoteSpellId)) return;
+
+            if (!_book.TryGet(_remoteSpellId, out Spell spell))
+            {
+                if (_ownsRemoteSpell == null || !_ownsRemoteSpell(_remoteSpellId))
+                {
+                    _remoteHeld = false;
+                    return;
+                }
+
+                spell = _book.GetOrAdd(_remoteSpellId);
+                if (spell == null)
+                {
+                    _remoteHeld = false;
+                    return;
+                }
+            }
+
+            SpellTriggerOutcome outcome = _book.Hotkey(true, _remoteSpellId, aimX, aimY);
+            _remoteHeld = outcome.KeyStaysHeld;
         }
 
         /// <summary>
@@ -408,7 +510,7 @@ namespace PFE.Systems.Magic
         /// </summary>
         private ITileQueryService ResolveTileQuery()
         {
-            RoomInstance room = _landMap != null ? _landMap.currentRoom : null;
+            RoomInstance room = ResolveRoom();
             if (room == null) return null;
 
             if (_derivedTileQuery == null || !ReferenceEquals(_derivedRoom, room))
@@ -609,7 +711,7 @@ namespace PFE.Systems.Magic
         {
             get
             {
-                RoomInstance room = _landMap != null ? _landMap.currentRoom : null;
+                RoomInstance room = ResolveRoom();
                 return room == null || room.environment == null || !room.environment.levitationOff;
             }
         }
@@ -673,7 +775,7 @@ namespace PFE.Systems.Magic
         /// </summary>
         bool ISpellCaster.SpawnMagicWall(float targetX, float targetY, float hp)
         {
-            RoomInstance room = _landMap != null ? _landMap.currentRoom : null;
+            RoomInstance room = ResolveRoom();
             RoomVisualController view = RoomVisualController.FindForRoom(room);
             if (room == null || view == null)
             {
@@ -724,7 +826,7 @@ namespace PFE.Systems.Magic
         /// <summary>AS3 <c>cast_gwall</c> (<c>Spell.as:441-466</c>) — three ghost tiles around the aim.</summary>
         int ISpellCaster.PlaceGhostWalls(float targetX, float targetY, int seconds)
         {
-            RoomInstance room = _landMap != null ? _landMap.currentRoom : null;
+            RoomInstance room = ResolveRoom();
             if (room == null) return 0;
 
             Vector2 worldPx = new Vector2(targetX, targetY) * TileQueryConstants.UnitToPixel;

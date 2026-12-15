@@ -93,7 +93,7 @@ namespace PFE.Net
 
         internal PfeNetConfig _config;
         internal NetworkManager _manager;
-        private PfeReplicationRouter _router;
+        internal PfeReplicationRouter _router;
         internal PfeFishNetWire _wire;
         /// <summary>
         /// The simulated WAN, or <c>null</c> when the run asked for none. Kept beside the transport
@@ -106,6 +106,7 @@ namespace PFE.Net
         internal PfeInteractSink _interactSink;
         internal PfeRemoteProjectileDisplay _projectiles;
         internal PfeUnitMirror _unitMirror;
+        private UnitViewRegistry _unitViews;
         internal SimReplicationHost _host;
         internal SimReplicationClient _client;
 
@@ -719,6 +720,7 @@ namespace PFE.Net
                 // that cannot mirror still has a working world, and the overlay says why.
                 UnitViewRegistry unitViews;
                 if (!scope.Container.TryResolve(out unitViews)) unitViews = null;
+                _unitViews = unitViews;
                 _unitMirror = new PfeUnitMirror(unitViews);
                 _applier.Units = _unitMirror;
             }
@@ -728,13 +730,18 @@ namespace PFE.Net
                 ulong sessionId = unchecked((ulong)DateTime.UtcNow.Ticks) | 1UL;
                 // `this` is both the room-transition sink and the loot sink (host-authoritative
                 // pickup/drop with independent per-player inventories).
-                _interactSink = new PfeInteractSink(FindRoomByHash, LookupBodyBySlot);
+                UnitViewRegistry hostUnitViews;
+                if (!scope.Container.TryResolve(out hostUnitViews)) hostUnitViews = null;
+                _unitViews = hostUnitViews;
+
+                _interactSink = new PfeInteractSink(FindRoomByHash, LookupBodyBySlot, () => _bodyBySlot.Values);
+                _interactSink.UnitLookup = LookupUnitByHash;
                 // Host-side mirror of each peer's character. Created before the host so the host's
                 // ctor can take it: a loadout that arrives during the join handshake must not be
                 // dropped for want of a sink.
                 _loadoutApplier = new PfePeerLoadoutApplier(LookupBodyBySlot);
                 _host = new SimReplicationHost(sessionId, projector, Wire, _config.ChunkSize,
-                    _config.CommandWindow, _sink, this, _interactSink, this, _loadoutApplier);
+                    _config.CommandWindow, _sink, this, _interactSink, this, _loadoutApplier, World);
                 // WAN MTU hygiene: always send players and changed NPCs immediately while staggering
                 // unchanged idle NPCs every 6 snapshots (well below PfeUnitMirror's 30-snapshot window).
                 _host.UnitHeartbeatInterval = 6;
@@ -754,6 +761,9 @@ namespace PFE.Net
                 // that went down five seconds ago may already be back on its feet.
                 MapBridge.CoopPartyTotal = () => 1 + (_host != null ? _host.JoinedPeerCount : 0);
                 MapBridge.CoopOtherPlayersDownedOrDead = CountOtherPlayersOut;
+                MapBridge.CoopOtherPlayersDownedOrDeadForSlot = CountOtherPlayersOutForSlot;
+                MapBridge.HostPartyResurrect = ResurrectHostPeerBodies;
+                MapBridge.RemoteReviveTargetProbe = null;
 
                 // requireAuthentication MUST be false: there is no authenticator in this bootstrap.
                 // FishNet's default true drops every client-to-server broadcast and kicks the sender.
@@ -787,6 +797,9 @@ namespace PFE.Net
                 // "one player", which keeps the single-player death paths in force on this process.
                 MapBridge.CoopPartyTotal = null;
                 MapBridge.CoopOtherPlayersDownedOrDead = null;
+                MapBridge.CoopOtherPlayersDownedOrDeadForSlot = null;
+                MapBridge.HostPartyResurrect = null;
+                MapBridge.RemoteReviveTargetProbe = FindRemoteReviveTarget;
 
                 _manager.ClientManager.RegisterBroadcast<PfeReplicationBroadcast>(OnClientBroadcast);
                 _manager.ClientManager.RegisterBroadcast<PfeWorldContractBroadcast>(OnClientWorldContract);
@@ -796,6 +809,7 @@ namespace PFE.Net
             }
 
             _declaredLocalHash = CurrentRoomHash();
+            MapBridge.OnLandTransitionCompleted = HandleLandTransitionCompleted;
             // The host owns slot 0; a client is assigned a peer slot, and the only body it builds is
             // the host's (slot 0), so its own slot only has to differ from 0.
             _localSlot = _config.IsHost ? PfeRemoteBodyRules.HostSlot : (byte)1;
@@ -856,6 +870,9 @@ namespace PFE.Net
                 BuildPendingBodies();
                 // Drain queued commands per peer body in FIFO order so no jump/dash edges are dropped.
                 DriveBodies();
+                // The bleedout counts sim ticks for every simulated peer body, the same way the
+                // local player's PlayerCoopDeathTicker drives the host player's window.
+                TickCoopDownedBodies();
                 // Rooms follow PLAYERS, not the local transition driver alone: a peer in another
                 // room keeps that room simulated (including background enemies/containers/doors)
                 // and projected.
@@ -864,6 +881,8 @@ namespace PFE.Net
                 // from the tick (not from the join callback) is what lets a zero-room world be retried
                 // until it exists, instead of sending a contract the client can never match.
                 PublishPendingWorldContracts();
+                // Live campaign/identity changes: full state to peers and a refreshed contract.
+                World.TickHost();
                 if (_host != null && _tickCount % _config.TicksPerSnapshot == 0)
                 {
                     // The producing half of the frame: build the snapshot and serialise it onto the
@@ -901,7 +920,9 @@ namespace PFE.Net
             // client has not read yet — either way the verdict must not stay stale.
             if (PfeWorldContractRules.ShouldRetryLocalCapture(World.Verdict, _tickCount)
                 || PfeWorldContractRules.ShouldRetryContentHash(
-                    World.HostContract, World.LocalContract, World.Verdict, _tickCount))
+                    World.HostContract, World.LocalContract, World.Verdict, _tickCount)
+                || (World.RepairPending && World.HostContract != null
+                    && _tickCount % PfeWorldContractRules.LocalWorldRetryTicks == 0))
             {
                 RefreshWorldVerdict();
             }
@@ -915,6 +936,7 @@ namespace PFE.Net
 
             // Drain reliable host events (item grants, procedural expansions, land transitions, peer departures).
             DrainClientReliableEvents();
+            World.TickClient();
 
             ulong localHash = CurrentRoomHash();
             if (localHash != _declaredLocalHash
@@ -1045,6 +1067,7 @@ namespace PFE.Net
                 AnimationSource = animationSource,
                 WeaponVisualSource = weaponVisualSource,
                 SpawnPixel = spawnPixel,
+                LandMap = CurrentMap(),
             };
 
             // The weapon mount's services, resolved from the same container the rest of the body
@@ -1066,10 +1089,12 @@ namespace PFE.Net
                 // builds its resolver from (`ContentRegistryAmmoResolver`), and cached on the session
                 // so a body built per slot does not allocate one each: the resolver holds a registry
                 // reference and one "empty table" warning latch, both of which are per-registry facts.
-                if (_ammoResolver == null)
+                // The same registry lets the peer's spell book resolve its SpellData rows.
+                PFE.Data.ContentRegistry registry;
+                if (_scope.Container.TryResolve(out registry) && registry != null)
                 {
-                    PFE.Data.ContentRegistry registry;
-                    if (_scope.Container.TryResolve(out registry) && registry != null)
+                    context.ContentRegistry = registry;
+                    if (_ammoResolver == null)
                         _ammoResolver = new PFE.Systems.Weapons.ContentRegistryAmmoResolver(registry);
                 }
 
@@ -1354,6 +1379,30 @@ namespace PFE.Net
             return _bodyBySlot.TryGetValue(slot, out body) ? body : null;
         }
 
+        /// <summary>The unit-interact sink's lookup: the live host unit whose entity hash matches the
+        /// wire target (a trader/npc), or null when this host has no such unit.</summary>
+        internal UnitController LookupUnitByHash(ulong entityHash)
+        {
+            if (entityHash == 0UL) return null;
+
+            UnitViewRegistry views = _unitViews;
+            if (views == null && _scope != null && _scope.Container != null)
+            {
+                _scope.Container.TryResolve(out views);
+                _unitViews = views;
+            }
+            if (views == null) return null;
+
+            IReadOnlyList<UnitController> live = views.Live;
+            for (int i = 0; i < live.Count; i++)
+            {
+                UnitController unit = live[i];
+                if (unit == null || !unit.HasEntityId) continue;
+                if (unit.EntityId.Hash == entityHash) return unit;
+            }
+            return null;
+        }
+
         /// <summary>
         /// How many <b>other</b> players are out of the fight — downed or dead — for the "everyone is
         /// down at once" arm of the co-op death model.
@@ -1366,9 +1415,26 @@ namespace PFE.Net
         /// </summary>
         private int CountOtherPlayersOut()
         {
+            return CountPlayersOut(excludedSlot: -1, includeLocalPlayer: false);
+        }
+
+        /// <summary>
+        /// How many players other than <paramref name="excludedSlot"/> are downed or dead, counting
+        /// the local host player — the symmetric readback a simulated peer body asks at its own zero.
+        /// </summary>
+        private int CountOtherPlayersOutForSlot(byte excludedSlot)
+        {
+            return CountPlayersOut(excludedSlot, includeLocalPlayer: true);
+        }
+
+        private int CountPlayersOut(int excludedSlot, bool includeLocalPlayer)
+        {
             int outCount = 0;
-            foreach (PfeRemoteBody body in _bodyBySlot.Values)
+            foreach (KeyValuePair<byte, PfeRemoteBody> entry in _bodyBySlot)
             {
+                if (entry.Key == excludedSlot) continue;
+
+                PfeRemoteBody body = entry.Value;
                 if (body == null || !body.HasUnit) continue;
                 PFE.Entities.Units.UnitController unit = body.Unit;
                 if (unit == null) continue;
@@ -1376,7 +1442,75 @@ namespace PFE.Net
                 PFE.Sim.State.SimUnitState state = unit.UnitState;
                 if (state.IsDown || state.IsDead || !unit.IsAlive) outCount++;
             }
+
+            if (includeLocalPlayer)
+            {
+                PlayerController host = SinglePlayerSlotContext.Current.GetPlayer(0);
+                if (host != null)
+                {
+                    PFE.Sim.State.SimUnitState state = host.UnitState;
+                    if (state.IsDown || state.IsDead || !host.IsAlive) outCount++;
+                }
+            }
+
             return outCount;
+        }
+
+        /// <summary>Host only: count every simulated peer body's bleedout down one authoritative tick.</summary>
+        private void TickCoopDownedBodies()
+        {
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                PfeRemoteBody body = _bodies[i];
+                if (body == null || !body.IsSimulated) continue;
+                body.TickCoopDowned();
+            }
+        }
+
+        private void ResurrectHostPeerBodies()
+        {
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                PfeRemoteBody body = _bodies[i];
+                if (body == null || !body.IsSimulated) continue;
+                body.ResurrectForParty();
+            }
+        }
+
+        /// <summary>
+        /// Client only: the downed remote display body the local player can pick up, or null.
+        ///
+        /// <para><b>Why a probe rather than a collider on the ghost.</b> A display body is deliberately
+        /// physics-free: a collider on it would be a second hit surface for the local player's bullets
+        /// and tile probes. The prompt is still a real <see cref="PfeRemoteReviveInteractable"/>; this
+        /// only answers which one is within <c>ACTION_REACH</c>, using the same pure selection rule
+        /// the host's sink applies when the press arrives.</para>
+        /// </summary>
+        private PFE.Systems.Interaction.IInteractable FindRemoteReviveTarget(GameObject user)
+        {
+            if (_config == null || _config.IsHost || user == null) return null;
+
+            Vector3 from = user.transform.position;
+            var candidates = new List<SimReviveCandidate>(_bodies.Count);
+            var targets = new List<PfeRemoteBody>(_bodies.Count);
+
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                PfeRemoteBody body = _bodies[i];
+                if (body == null || body.IsSimulated) continue;
+                if (!body.IsClientVisible) continue;
+                if (!body.ClientDowned || body.ClientHasDebt) continue;
+                if (body.ReviveInteractable == null) continue;
+
+                Vector3 p = body.WorldPosition;
+                candidates.Add(new SimReviveCandidate(p.x, p.y, true));
+                targets.Add(body);
+            }
+
+            int index = SimReviveTargetRules.FindNearest(
+                from.x, from.y, candidates.ToArray(), WorldConstants.ACTION_REACH);
+            if (index < 0) return null;
+            return targets[index].ReviveInteractable;
         }
 
         private static PFE.Systems.Map.Generation.ProbRoomSessions ProbSessions()
@@ -1886,6 +2020,25 @@ namespace PFE.Net
                 ApplyHostLandTransition(in landTx);
             }
 
+            // Applied in arrival order: a full campaign state is followed by flag and quest deltas
+            // that belong to it, so the queue order is part of the contract.
+            SimCampaignEvent campaignEvent;
+            while (_client.TryDequeueCampaignEvent(out campaignEvent))
+            {
+                switch (campaignEvent.Kind)
+                {
+                    case SimCampaignEventKind.State:
+                        World.OnClientCampaignState(campaignEvent.State);
+                        break;
+                    case SimCampaignEventKind.Flag:
+                        World.OnClientCampaignFlag(campaignEvent.Flag);
+                        break;
+                    case SimCampaignEventKind.Quest:
+                        World.OnClientCampaignQuest(campaignEvent.Quest);
+                        break;
+                }
+            }
+
             SimPeerLeft peerLeft;
             while (_client.TryDequeuePeerLeft(out peerLeft))
             {
@@ -2059,6 +2212,19 @@ namespace PFE.Net
             World.OnClientContract(message, channel);
 
         private void RefreshWorldVerdict() => World.Refresh();
+
+        private void HandleLandTransitionCompleted(string landId)
+        {
+            if (_config == null) return;
+            if (_config.IsHost)
+            {
+                World.NotifyHostWorldDirty();
+            }
+            else
+            {
+                World.OnLocalLandRebuilt();
+            }
+        }
 
         /// <summary>Kept as a forwarder so the panel's call site reads the same as before.</summary>
         internal static int RoomCount(PfeWorldContract contract) =>
@@ -2624,8 +2790,13 @@ namespace PFE.Net
             MapBridge.IsClientMultiplayer = null;
             MapBridge.CoopPartyTotal = null;
             MapBridge.CoopOtherPlayersDownedOrDead = null;
+            MapBridge.CoopOtherPlayersDownedOrDeadForSlot = null;
+            MapBridge.HostPartyResurrect = null;
+            MapBridge.RemoteReviveTargetProbe = null;
             MapBridge.OnHostLandExpanded = null;
             MapBridge.OnHostLandTransitionStarted = null;
+            MapBridge.OnLandTransitionCompleted = null;
+            World.DisposeHostHooks();
             if (_visualController != null)
             {
                 _visualController.ShouldKeepRoomSimulatingInBackground = null;

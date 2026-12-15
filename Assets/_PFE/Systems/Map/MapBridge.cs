@@ -483,6 +483,12 @@ public class MapBridge : MonoBehaviour
         {
             Debug.LogError("[MapBridge] LandMap is null!");
         }
+
+        CampaignManager bootCampaign = _campaign ?? CampaignManager.Current;
+        if (bootCampaign != null && bootCampaign.CurrentLandId != null)
+        {
+            CurrentLandId = bootCampaign.CurrentLandId.CurrentValue ?? string.Empty;
+        }
     }
 
     private bool TryApplyRoomOverride(LandMap landMap)
@@ -1042,6 +1048,10 @@ public class MapBridge : MonoBehaviour
     /// </summary>
     public static System.Func<int> CoopPartyTotal { get; set; }
 
+    /// <summary>Host callback fired when the host player resurrects so dead/downed peer bodies come
+    /// back with it (party respawn / checkpoint restore).</summary>
+    public static System.Action HostPartyResurrect { get; set; }
+
     /// <summary>
     /// How many players <b>other than the local one</b> are currently downed or dead — the second half
     /// of the "everyone is out at once" test.
@@ -1052,6 +1062,27 @@ public class MapBridge : MonoBehaviour
     /// had been written yet. The caller adds itself.</para>
     /// </summary>
     public static System.Func<int> CoopOtherPlayersDownedOrDead { get; set; }
+
+    /// <summary>
+    /// How many players <b>other than the one in <c>slot</c></b> are downed or dead — the remote-body
+    /// half of the same "everyone is out at once" test.
+    ///
+    /// <para><b>Why the slot is a parameter here.</b> <c>CoopOtherPlayersDownedOrDead</c> excludes the
+    /// local host player, which is exactly right for the host player's own death and exactly wrong
+    /// for a simulated peer's body: the peer has to count the host and the other peers, while never
+    /// counting itself (its own liveness has already been decided by the time it asks). Passing the
+    /// caller's slot makes that exclusion one rule instead of two ad-hoc counts.</para>
+    /// </summary>
+    public static System.Func<byte, int> CoopOtherPlayersDownedOrDeadForSlot { get; set; }
+
+    /// <summary>
+    /// Client-side probe for a downed remote body under the local player that offers a revive prompt.
+    /// The session registers a provider that walks its display bodies; a display body has no
+    /// <c>UnitController</c> or collider, so the normal cursor overlap probe cannot find it. Same
+    /// static-seam shape as <see cref="IsClientMultiplayer"/> and <see cref="CoopPartyTotal"/>.
+    /// </summary>
+    public static System.Func<UnityEngine.GameObject, PFE.Systems.Interaction.IInteractable>
+        RemoteReviveTargetProbe { get; set; }
 
     /// <summary>
     /// The local player's level, published so the host can resolve the run difficulty it announces.
@@ -1106,6 +1137,15 @@ public class MapBridge : MonoBehaviour
 
     /// <summary>Host callback fired when a land transition starts: (targetLand, optionalEntryCoord).</summary>
     public static System.Action<string, Vector3Int?> OnHostLandTransitionStarted { get; set; }
+
+    /// <summary>Fired after a land transition has finished building: (landId).</summary>
+    public static System.Action<string> OnLandTransitionCompleted { get; set; }
+
+    /// <summary>Whether a land transition coroutine is currently rebuilding the world.</summary>
+    public bool IsLandTransitionInFlight => _transitionInFlight;
+
+    /// <summary>The land id the live map was last built for, or empty before the boot build completes.</summary>
+    public string CurrentLandId { get; private set; } = string.Empty;
 
     private void HandleProceduralRoomTransitionComplete(RoomInstance toRoom, RoomInstance fromRoom)
     {
@@ -1727,6 +1767,9 @@ public class MapBridge : MonoBehaviour
         // The two campaign writes that end every land entry — `visited` and the `firstroom` trigger —
         // deliberately AFTER the build: both were READ to compute this entry's plan.
         _session.CompleteLandEntry(campaign, targetLand, firstVisit);
+
+        CurrentLandId = targetLand;
+        OnLandTransitionCompleted?.Invoke(targetLand);
 
         Debug.Log($"[MapBridge] Successfully transitioned to land '{targetLand}' ({collectionName}), current room: {currentRoom?.id}");
     }

@@ -2462,7 +2462,7 @@ namespace PFE.Tests.Editor.Core
             Assert.IsTrue(declared.Success, "The player must publish a CSV schema constant.");
             string playerSchema = declared.Groups[1].Value;
 
-            Match required = Regex.Match(checker, @"^NET_CSV_SCHEMA = (\d+)$",
+            Match required = Regex.Match(checker, @"^NET_CSV_SCHEMA = (\d+)\r?$",
                 RegexOptions.Multiline);
             Assert.IsTrue(required.Success, "The checker must declare the CSV schema it reads.");
             Assert.AreEqual(playerSchema, required.Groups[1].Value,

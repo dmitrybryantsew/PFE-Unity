@@ -366,6 +366,14 @@ namespace PFE.Systems.Map.Rendering
                     SecurityRuntime.HackUnitsInRoom(room, security);
                 },
 
+                // Remote peer's own sheet drives the hack roll, never the host player's.
+                HackUnitsForActor = (room, actor) =>
+                {
+                    GameObject player = actor != null ? actor : SecurityRuntime.PlayerObject;
+                    int security = player != null ? SecurityRuntime.ReadActor(player).Security : 0;
+                    SecurityRuntime.HackUnitsInRoom(room, security);
+                },
+
                 // AS3 `for each(obj) obj.inter.command("hack")` (Interact.as:1592-1598).
                 Broadcast = (room, sender, verb, allId) =>
                 {
@@ -380,7 +388,8 @@ namespace PFE.Systems.Map.Rendering
                 // standing in a different challenge room must get that room's restrictions, and the
                 // registry is the only thing that knows which room a bare `termh` belongs to.
                 ShowProbHelp = room =>
-                    PFE.Systems.Map.Streaming.RoomTransitionManager.Instance != null
+                    !PFE.Core.SimAuthorityContext.IsRemoteActorInteract
+                    && PFE.Systems.Map.Streaming.RoomTransitionManager.Instance != null
                     && PFE.Systems.Map.Streaming.RoomTransitionManager.Instance.ShowHelp(room),
 
                 // AS3 `this.loc.electroCheck()` (Location.as:2887-2898) — re-fold the room's field from
@@ -419,6 +428,7 @@ namespace PFE.Systems.Map.Rendering
                 // page 8 for `app` (:1626-1629), page 9 for `vault` (:1646-1649).
                 OpenPipPage = (page, subPage) =>
                 {
+                    if (PFE.Core.SimAuthorityContext.IsRemoteActorInteract) return;
                     PFE.Core.PipPageRouter.Open(page, subPage, page == 7 ? pendingWorkTip : string.Empty);
                 },
             };
@@ -2537,6 +2547,24 @@ namespace PFE.Systems.Map.Rendering
             RunActOsn(user);
         }
 
+        private static bool IsClientLocalUiAction(string allAct)
+        {
+            if (string.IsNullOrEmpty(allAct)) return false;
+            switch (allAct.Trim().ToLowerInvariant())
+            {
+                case "work":
+                case "lab":
+                case "stove":
+                case "app":
+                case "vault":
+                case "map":
+                case "prob_help":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         /// <summary>
         /// AS3 <c>Interact.actOsn()</c> (<c>Interact.as:1265-1327</c>) — everything a press does once the
         /// mine/lock gate has let it through.
@@ -2556,6 +2584,12 @@ namespace PFE.Systems.Map.Rendering
         /// </summary>
         private void RunActOsn(GameObject user)
         {
+            if (PFE.Core.SimAuthorityContext.IsRemoteActorInteract
+                && IsClientLocalUiAction(_objectInstance?.GetAllAct()))
+            {
+                return;
+            }
+
             // ── The object's own state, before its script ────────────────────────────────────────
             //
             // AS3 `Interact.actOsn` (Interact.as:1291-1297) toggles the object's own `open` before it

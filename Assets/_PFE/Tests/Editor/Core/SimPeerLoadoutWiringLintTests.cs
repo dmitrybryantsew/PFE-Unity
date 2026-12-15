@@ -561,10 +561,10 @@ namespace PFE.Tests.Editor.Core
         {
             string sink = ReadAdapter(InteractSinkFile);
 
-            Assert.AreEqual(2, CountOf(sink, "RemoteActorFor(body)"),
-                "Both call sites — the container and the door — must pass the actor. One of the two " +
-                "missing is exactly the shape of the gap: chests would roll perks and doors would not, " +
-                "or the reverse, and neither would be counted.");
+            Assert.AreEqual(3, CountOf(sink, "RemoteActorFor(body)"),
+                "All call sites — the container, the door, and the non-door world object — must pass " +
+                "the actor. One missing is exactly the shape of the gap: chests would roll perks and " +
+                "doors or terminals would not, or the reverse, and neither would be counted.");
 
             string resolve = SourceLint.MethodBody(sink, "private static GameObject RemoteActorFor(");
             AssertContains(resolve, "body.HasCharacterSheet",
