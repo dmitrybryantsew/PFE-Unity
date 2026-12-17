@@ -426,8 +426,9 @@ namespace PFE.Sim.Combat.Sats
         /// rising with points), not the tier.</summary>
         public readonly float SkillMultiplier;
 
-        /// <summary><c>owner.precMultCont</c> — blindness / contusion / drunk / weak. <c>1</c> at rest,
-        /// and the only value the port can produce today (the three counters are unported).</summary>
+        /// <summary><c>owner.precMultCont</c> — blindness / contusion / drunk / weak, read off the
+        /// owner's stat block (<c>Unit.as:328</c>). <c>1</c> at rest and for magic weapons, whose
+        /// <c>WMagic.resultPrec</c> omits the term (<c>WMagic.as:105-108</c>).</summary>
         public readonly float PrecMultCont;
 
         /// <summary><c>weapon.antiprec</c> — the minimum-range threshold in pixels (data × 40).</summary>

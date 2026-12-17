@@ -391,7 +391,8 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             public float MeleeR => 100f;
             public float CritInvis => 0f;
             public float Desintegr => 0f;
-            public float AllPrecMult => 1f;
+            public float AllPrecMult { get; set; } = 1f;
+            public float PrecMultCont { get; set; } = 1f;
             public float RunPenalty => 0.5f;
             public float JumpPenalty => 0.3f;
             public float BackPenalty => 0.4f;
@@ -608,6 +609,91 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "control: 1.5 owner x (1 + (2-1)*0.5) skill = 2.25 for a ranged shot.");
             Assert.AreEqual(1f, grenade.PrecisionMultiplier, 0.0001f,
                 "a thrown weapon's precision is the row's own — setBullet applies neither term.");
+        }
+
+        // ── Prec composition (Weapon.resultPrec, Weapon.as:1634) ────────────────
+
+        [Test]
+        public void FromWeapon_ComposesAllPrecMultTwice_WeaponHalfAndOwnerHalf()
+        {
+            // AS3 builds `weapon.precMult = allPrecMult * familyPrec` in setPers (Weapon.as:976,
+            // :1006) and `owner.precMult = allPrecMult * situational` every tick
+            // (UnitPlayer.as:1181-1200); resultPrec multiplies both (:1634). The owner's half is
+            // the `precisionMultiplier` argument, the weapon's half comes off the owner stats here,
+            // so `allPrecMult` composes with itself: 2 x 2 = 4.
+            var owner = new PerkSource { AllPrecMult = 2f };
+
+            DamageContext noOwner = DamageContext.FromWeapon(
+                MakeGun(), precisionMultiplier: 2f);
+            DamageContext bothHalves = DamageContext.FromWeapon(
+                MakeGun(), precisionMultiplier: 2f, ownerStats: owner);
+
+            Assert.AreEqual(2f, noOwner.PrecisionMultiplier, 0.0001f,
+                "control: with no stats source only the owner-half argument applies.");
+            Assert.AreEqual(4f, bothHalves.PrecisionMultiplier, 0.0001f,
+                "allPrecMult sits in BOTH halves (weapon.precMult and owner.precMult) so it must " +
+                "multiply twice — 2 x 2 = 4, matching Weapon.as:976/:1634 + UnitPlayer.as:1181.");
+        }
+
+        [Test]
+        public void FromWeapon_AppliesPrecMultContOnlyToTheBaseResultPrecPath()
+        {
+            // `resultPrec` folds `owner.precMultCont` (Weapon.as:1634) for the base Weapon.
+            // WMagic overrides resultPrec without it (WMagic.as:105-108) and WThrow never calls
+            // resultPrec at all (setBullet only), so blindness/contusion must not touch them.
+            var owner = new PerkSource { PrecMultCont = 0.4f };   // blindness
+
+            DamageContext gun = DamageContext.FromWeapon(
+                MakeGun(), precisionMultiplier: 1f, ownerStats: owner);
+            DamageContext spell = DamageContext.FromWeapon(
+                MakeMagic(), precisionMultiplier: 1f, ownerStats: owner);
+            DamageContext grenade = DamageContext.FromWeapon(
+                MakeThrown(), precisionMultiplier: 1f, ownerStats: owner);
+
+            Assert.AreEqual(0.4f, gun.PrecisionMultiplier, 0.0001f,
+                "a gun's precision takes owner.precMultCont (Weapon.as:1634) — blindness scales " +
+                "accuracy to 0.4.");
+            Assert.AreEqual(1f, spell.PrecisionMultiplier, 0.0001f,
+                "WMagic.resultPrec omits precMultCont (WMagic.as:105-108).");
+            Assert.AreEqual(1f, grenade.PrecisionMultiplier, 0.0001f,
+                "WThrow never calls resultPrec, so it never reads precMultCont either.");
+        }
+
+        [Test]
+        public void FromWeapon_AmmoPrecIsOverwrittenByResultPrec_ExceptForThrown()
+        {
+            // Weapon.as:1522 calls setBullet (which writes `b.precision = precision * ammoPrec`,
+            // :1675) and then :1531 overwrites `b.precision` with resultPrec — so a round's `prec`
+            // is DISCARDED for every weapon that calls resultPrec. A thrown weapon calls setBullet
+            // only (WThrow.shoot), so it keeps `ammoPrec`.
+            var ammo = new AmmoSpec { ammoId = "test_prec_round", precisionMultiplier = 0.5f };
+
+            DamageContext gun = DamageContext.FromWeapon(MakeGun(), ammo: ammo);
+            DamageContext grenade = DamageContext.FromWeapon(MakeThrown(), ammo: ammo);
+
+            Assert.AreEqual(1f, gun.PrecisionMultiplier, 0.0001f,
+                "ammo prec must be discarded for a resultPrec gun: setBullet (:1675) is overwritten " +
+                "by :1531.");
+            Assert.AreEqual(0.5f, grenade.PrecisionMultiplier, 0.0001f,
+                "WThrow keeps setBullet's precision * ammoPrec because it never calls resultPrec.");
+        }
+
+        [Test]
+        public void FromWeapon_PerkFamilyPrecMultipliesIntoTheWeaponHalf()
+        {
+            // Weapon.setPers:1006 — `this.precMult *= param2[perk + "Prec"]`, alongside allPrecMult.
+            var owner = new PerkSource();
+            owner.Perks["pistolPrec"] = 1.5f;
+
+            DamageContext noFamily = DamageContext.FromWeapon(
+                MakeGun(), ownerStats: owner, perkFamily: null);
+            DamageContext family = DamageContext.FromWeapon(
+                MakeGun(), ownerStats: owner, perkFamily: "pistol");
+
+            Assert.AreEqual(1f, noFamily.PrecisionMultiplier, 0.0001f,
+                "control: no family means no perk precision factor.");
+            Assert.AreEqual(1.5f, family.PrecisionMultiplier, 0.0001f,
+                "pistolPrec multiplies the weapon half (Weapon.as:1006).");
         }
 
         // ── The content contract ─────────────────────────────────────────────────

@@ -446,15 +446,13 @@ namespace PFE.Entities.Enemies.Archetypes
         /// quarter. The port fired a single fabricated hit at the window's start instead, which is both
         /// the wrong shape and the wrong delivery.</para>
         ///
-        /// <para><b><c>mazil</c> is not modelled — and the guard makes a sniper the one case the port
-        /// already gets right.</b> The oracle raises the shooter's inaccuracy to 16 px (5 while holding
-        /// position, 25 while levitating), but only <c>if(!this.sniper)</c>: <c>Unit.mazil</c> is declared
-        /// <c>0</c> (<c>Unit.as:318</c>) and a sniper never overwrites it. That value reaches the weapon
-        /// through <c>Pers.mazilAdd</c>, and an NPC has no stat source in this port — so the spread is
-        /// the weapon's own for everyone, which is <b>correct for the 17 units whose row authors
-        /// <c>&lt;un sniper='1'/&gt;</c> and under-jittered for every other shooter</b>. Recorded in
-        /// <c>ThrownWeaponController.Mazil</c> and in the worklog; it needs an NPC stat source, not a
-        /// hard-coded literal here.</para>
+        /// <para><b><c>mazil</c> reaches the shot through <see cref="EnemyMazilRules"/>.</b>
+        /// The oracle raises the shooter's inaccuracy to 16 px (5 while holding position, 25 while
+        /// levitating), but only <c>if(!this.sniper)</c>: <c>Unit.mazil</c> is declared <c>0</c>
+        /// (<c>Unit.as:318</c>) and a sniper never overwrites it except through the separate levitation
+        /// write. The family rules live in <c>EnemyMazilRules.ArmedShooter</c>; <c>EnemyController</c>
+        /// hands every enemy mount an <c>EnemyWeaponStatSource</c> whose <c>MazilAdd</c> reads the
+        /// controller's live value, so the spread comes from the same unit state the AI does.</para>
         ///
         /// <para><b>The other <c>sniper</c> reader is satisfied structurally, not skipped.</b>
         /// <c>if(this.aiAttackOch &gt; 0 &amp;&amp; (!this.sniper || celUnit))</c> (<c>:1525</c>) means a

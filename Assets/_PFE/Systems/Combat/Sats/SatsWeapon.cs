@@ -52,6 +52,12 @@ namespace PFE.Systems.Combat.Sats
         /// precision multiplier <c>resultPrec</c> uses. Deliberately not the situational one.</summary>
         public readonly float PrecMult;
 
+        /// <summary><c>owner.precMultCont</c> — the status accuracy multiplier blindness /
+        /// contusion / drunk / weak write onto the owner (<c>Unit.as:328</c>, folded by the base
+        /// <c>Weapon.resultPrec</c> at <c>Weapon.as:1634</c>). Pinned to <c>1</c> for magic weapons
+        /// because <c>WMagic.resultPrec</c> omits the term (<c>WMagic.as:105-108</c>).</summary>
+        public readonly float PrecMultCont;
+
         /// <summary><c>pers.weaponSkills[skill]</c> — the multiplier, not the tier.</summary>
         public readonly float SkillMultiplier;
 
@@ -66,8 +72,8 @@ namespace PFE.Systems.Combat.Sats
         private SatsWeapon(
             bool noSats, bool noPerc, float satsCons, int satsQue, float satsMult, float consMult,
             float precisionPx, float antiPrecisionPx, float deviationDeg, float mazil,
-            float precMult, float skillMultiplier, int skillTier, int weaponLevel, int status,
-            bool isMelee, float explRadius)
+            float precMult, float precMultCont, float skillMultiplier, int skillTier, int weaponLevel,
+            int status, bool isMelee, float explRadius)
         {
             NoSats = noSats;
             NoPerc = noPerc;
@@ -80,6 +86,7 @@ namespace PFE.Systems.Combat.Sats
             DeviationDeg = deviationDeg;
             Mazil = mazil;
             PrecMult = precMult;
+            PrecMultCont = precMultCont;
             SkillMultiplier = skillMultiplier;
             SkillTier = skillTier;
             WeaponLevel = weaponLevel;
@@ -111,6 +118,17 @@ namespace PFE.Systems.Combat.Sats
             {
                 consMult = stats.WeaponPerkStat(extras.Perk, "Cons", 1f);
                 precMult *= stats.WeaponPerkStat(extras.Perk, "Prec", 1f);
+            }
+
+            float precMultCont;
+            if (def.weaponType == WeaponType.Magic)
+            {
+                // WMagic.resultPrec omits owner.precMultCont (WMagic.as:105-108).
+                precMultCont = 1f;
+            }
+            else
+            {
+                precMultCont = stats != null ? stats.precMultCont : 1f;
             }
 
             IWeaponStatSource pers = stats;
@@ -152,6 +170,7 @@ namespace PFE.Systems.Combat.Sats
                 deviationDeg:    def.deviation,
                 mazil:           mazil,
                 precMult:        precMult,
+                precMultCont:    precMultCont,
                 skillMultiplier: skillMult,
                 skillTier:       skillTier,
                 weaponLevel:     def.weaponLevel,

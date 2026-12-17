@@ -675,6 +675,22 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(shoot, Does.Contain("State.Rot + deviation"),
                 "…and add it to the shot's angle. Drawing a number and not using it is the same " +
                 "silent no-op as not drawing one.");
+
+            // Both controllers must compute AS3's `storona` explicitly: State.X < aim.x is +1
+            // (facing right) and everything else is -1, including a straight-vertical aim
+            // (Weapon.as:1060-1067). Mathf.Sign(0f) is +1 in Unity, so relying on it silently
+            // flipped the recoil lift on straight up/down shots.
+            string rangedShoot = SourceLint.MethodBody(ranged, "private void Shoot()");
+            const string explicitFacing = "float facingSign = State.X < _lastAimTarget.x ? 1f : -1f;";
+            Assert.That(rangedShoot, Does.Contain(explicitFacing),
+                "RangedWeaponController must derive the recoil facing sign from State.X < aim.x, " +
+                "not Mathf.Sign(State.X - aim.x), whose zero case is +1 instead of AS3's -1.");
+            Assert.That(rangedShoot, Does.Not.Contain("Mathf.Sign"),
+                "Mathf.Sign has no AS3 storona equivalent at zero; keep the explicit comparison.");
+            Assert.That(shoot, Does.Contain(explicitFacing),
+                "MagicWeaponController inherits Weapon.as:1496 and must use the same explicit storona sign.");
+            Assert.That(shoot, Does.Not.Contain("Mathf.Sign"),
+                "Mathf.Sign(0) would flip the magic shot's lift on a straight-vertical aim.");
         }
 
         // ── 9. The pane and the shot must print the same spell number ───────────
@@ -837,6 +853,41 @@ namespace PFE.Tests.Editor.Combat
             string context = SourceLint.ReadStripped(DamageContextPath);
             Assert.That(context, Does.Contain("def.piercing + perkPierceAdd + ammoPierce"),
                 "the shot must carry the same perk term the pane prints");
+        }
+
+        /// <summary>
+        /// Regression guard for the unarmed <c>NullReferenceException</c> in
+        /// <c>PlayerWeaponLoadout.ResolveHoldPoint()</c> when <c>_current</c> is null (e.g., when
+        /// the player starts unarmed and <c>FixedUpdate</c> ticks <c>TickThrowWeapon</c>,
+        /// <c>TickPunch</c>, and <c>ConsumePendingPlans(ResolveHoldPoint())</c>).
+        ///
+        /// <para>AS3 <c>UnitPlayer.setWeaponPos(param1:int = 0)</c> defaults <c>tip</c> to <c>0</c>
+        /// when no weapon is held, and each weapon calls <c>owner.setWeaponPos(this.tip)</c>
+        /// (<c>Weapon.as:919</c>) with its own <c>tip</c>.</para>
+        /// </summary>
+        [Test]
+        public void ResolveHoldPoint_HandlesUnarmedStateWithoutDereferencingCurrent()
+        {
+            string source = SourceLint.ReadStripped(LoadoutPath);
+            string resolveBody = SourceLint.MethodBody(source, "private Vector2 ResolveHoldPoint(");
+
+            Assert.That(resolveBody, Does.Contain("WeaponHoldPointMath.Resolve"),
+                "positive control: this has to be ResolveHoldPoint's real body");
+            Assert.That(resolveBody, Does.Not.Contain("_current.State.Def"),
+                "ResolveHoldPoint runs while unarmed (TickPunch, TickThrowWeapon, FixedUpdate); " +
+                "unconditionally dereferencing _current.State.Def throws NullReferenceException");
+            Assert.That(resolveBody, Does.Contain("weaponDef ?? _current?.State?.Def"),
+                "ResolveHoldPoint must prefer an explicit weapon definition and fall back null-safely to _current");
+            Assert.That(resolveBody, Does.Contain("def != null ? (int)def.weaponType : 0"),
+                "unarmed hold-point resolution must fall back to tip 0 (AS3 setWeaponPos(param1:int = 0))");
+
+            string punchBody = SourceLint.MethodBody(source, "private void TickPunch()");
+            Assert.That(punchBody, Does.Contain("ResolveHoldPoint(_punchController.State?.Def)"),
+                "TickPunch must pass its own weapon definition (AS3 Weapon.as:919 setWeaponPos(this.tip))");
+
+            string throwBody = SourceLint.MethodBody(source, "private void TickThrowWeapon()");
+            Assert.That(throwBody, Does.Contain("ResolveHoldPoint(_throwController.State?.Def)"),
+                "TickThrowWeapon must pass its own weapon definition (AS3 Weapon.as:919 setWeaponPos(this.tip))");
         }
     }
 }

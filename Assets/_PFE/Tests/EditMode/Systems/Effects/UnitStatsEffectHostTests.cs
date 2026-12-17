@@ -1,8 +1,12 @@
 using System.Collections.Generic;
+using System.Reflection;
 using NUnit.Framework;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
 using PFE.Systems.Effects;
+using PFE.Systems.RPG;
+using PFE.Systems.RPG.Data;
+using PFE.Tests.Editor.Core;
 
 namespace PFE.Tests.EditMode.Systems.Effects
 {
@@ -634,6 +638,130 @@ namespace PFE.Tests.EditMode.Systems.Effects
                 "800s of remaining drunk is past lvl3 750s");
             Assert.That(sink.Hits, Is.EqualTo(new[] { (5f, DamageType.Poison) }),
                 "past level 3 the drunk payload deals D_POISON — Effect.as:438");
+        }
+
+        // ── 6. NPC precMultCont and direct RecalculateStats effect replay ─────
+
+        [Test]
+        public void AddEffect_Blindness_SetsNpcPrecMultCont_AndDoesNotCompound()
+        {
+            var (stats, defs) = NewWired();
+            defs.Add(Def("blindness", effects: new[]
+            {
+                BiParam("precMultCont", 0f, 0.4f, EffectParamRef.Mult),
+            }));
+
+            Assert.That(stats.PrecMultCont, Is.EqualTo(1f).Within(1e-5),
+                "default is AS3 Unit.precMultCont = 1 (Unit.as:328)");
+
+            stats.Effects.AddEffect("blindness");
+            Assert.That(stats.PrecMultCont, Is.EqualTo(0.4f).Within(1e-5),
+                "an NPC's blindness must write precMultCont (Unit.as:3448-3460)");
+
+            // A second pass resets PrecMultCont to 1 before replaying (Unit.as:3475). Without that
+            // reset the same 0.4 would compound to 0.16.
+            defs.Add(Def("other", effects: new[] { Param("skin", 0.1f) }));
+            stats.Effects.AddEffect("other");
+            Assert.That(stats.PrecMultCont, Is.EqualTo(0.4f).Within(1e-5),
+                "second pass resets to 1 and replays blindness at 0.4 — not a compounded 0.16");
+            Assert.That(stats.Effects.UnmappedParamNames.ContainsKey("precMultCont"), Is.False,
+                "precMultCont is a mapped field on the NPC path now, not an unmapped no-op");
+        }
+
+        [Test]
+        public void RecalculateStats_ReplaysActiveBlindness_WithoutCompounding()
+        {
+            var defs = new FakeDefinitions();
+            defs.Add(Def("blindness", durationTicks: 450, effects: new[]
+            {
+                BiParam("precMultCont", 0f, 0.4f, EffectParamRef.Mult),
+            }));
+
+            CharacterStats stats = NewOfflineCharacterStats(defs, out UnitStats unitStats);
+            Assert.That(stats.precMultCont, Is.EqualTo(1f).Within(1e-5));
+
+            unitStats.Effects.AddEffect("blindness");
+            Assert.That(stats.precMultCont, Is.EqualTo(0.4f).Within(1e-5),
+                "precondition: the effect landed via CharacterStats.ApplyEffectParam");
+
+            // The defect: before this fix a direct RecalculateStats reset precMultCont to 1 in
+            // ResetToDefaults and never replayed the active effect.
+            stats.RecalculateStats();
+            Assert.That(stats.precMultCont, Is.EqualTo(0.4f).Within(1e-5),
+                "a direct RecalculateStats must replay active effects (Pers.as:2196-2204)");
+
+            // Called twice: the reset must happen before the replay so 0.4 does not become 0.16.
+            stats.RecalculateStats();
+            Assert.That(stats.precMultCont, Is.EqualTo(0.4f).Within(1e-5),
+                "the reset-then-replay must be idempotent, not compound to 0.16");
+
+            unitStats.Effects.RemoveEffect("blindness");
+            Assert.That(stats.precMultCont, Is.EqualTo(1f).Within(1e-5),
+                "removing blindness must restore the default 1 (Pers.setParameters skips the vse effect)");
+        }
+
+        /// <summary>
+        /// A <see cref="CharacterStats"/> shell with managed state only. Its MonoBehaviour constructor
+        /// is an ECall outside the editor, so the shell skips it (the same pattern as
+        /// <c>DifficultyRulesTests</c>) and this helper seeds the collections and curve/database
+        /// references that <see cref="CharacterStats.RecalculateStats"/> reads, so
+        /// <c>EnsureResources()</c> never calls <c>Resources.Load</c>.
+        /// </summary>
+        private static CharacterStats NewOfflineCharacterStats(FakeDefinitions defs, out UnitStats unitStats)
+        {
+            var stats = (CharacterStats)System.Runtime.CompilerServices.RuntimeHelpers
+                .GetUninitializedObject(typeof(CharacterStats));
+
+            SetPrivateField(stats, "skillLevels", new Dictionary<string, int>());
+            SetPrivateField(stats, "perkRanks", new Dictionary<string, int>());
+            SetPrivateField(stats, "weaponSkills", new Dictionary<string, float>());
+            SetPrivateField(stats, "vulnerabilities", new Dictionary<int, float>());
+            SetPrivateField(stats, "weaponPerkStats", new Dictionary<string, float>());
+            SetPrivateField(stats, "statFactors",
+                new Dictionary<string, List<CharacterStats.StatFactor>>(System.StringComparer.OrdinalIgnoreCase));
+            SetPrivateField(stats, "_warnedUnmappedStats", new HashSet<string>());
+
+            SetPrivateField(stats, "level", 1);
+            SetPrivateField(stats, "maxHp", 100f);
+            SetPrivateField(stats, "inMaxHP", 200f);
+            SetPrivateField(stats, "organMaxHp", 200f);
+            SetPrivateField(stats, "inMaxMana", 400f);
+            SetPrivateField(stats, "inMaxMagic", 1000f);
+            SetPrivateField(stats, "_magicMana", 1000f);
+            SetPrivateField(stats, "headHp", 200f);
+            SetPrivateField(stats, "torsHp", 200f);
+            SetPrivateField(stats, "legsHp", 200f);
+            SetPrivateField(stats, "bloodHp", 200f);
+            SetPrivateField(stats, "_manaHp", 400f);
+            SetPrivateField(stats, "precMultCont", 1f);
+
+            LevelCurve curve = OfflineScriptableObject.Create<LevelCurve>();
+            curve.xpDelta = 5000;
+            curve.skillPointsPerLevel = 5;
+            curve.baseHp = 100;
+            curve.hpPerLevel = 15;
+            curve.organHpPerLevel = 40;
+            curve.baseOrganHp = 200;
+            SetPrivateField(stats, "levelCurve", curve);
+
+            SkillDefinitionDatabase db = OfflineScriptableObject.Create<SkillDefinitionDatabase>();
+            SetPrivateField(db, "skillDict", new Dictionary<string, SkillDefinition>());
+            SetPrivateField(db, "perkDict", new Dictionary<string, PerkDefinition>());
+            SetPrivateField(stats, "skillDatabase", db);
+
+            unitStats = new UnitStats(100f, 400f);
+            unitStats.EnsureEffects(defs, PersMode.Player);
+            stats.BindUnitStats(unitStats);
+            return stats;
+        }
+
+        private static void SetPrivateField(object target, string name, object value)
+        {
+            FieldInfo field = target.GetType().GetField(
+                name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            Assert.That(field, Is.Not.Null,
+                $"Field '{name}' not found on {target.GetType().Name} — update the offline shell helper.");
+            field.SetValue(target, value);
         }
     }
 }

@@ -1,4 +1,8 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
 using NUnit.Framework;
+using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.EditMode.Systems.RPG
 {
@@ -192,6 +196,179 @@ namespace PFE.Tests.EditMode.Systems.RPG
             // must be positive — no penalty can flip the sign of a shot's precision.
             Assert.Greater(Standing(allPrec: 2f), worst, "standing beats running backwards mid-air");
             Assert.Greater(worst, 0f, "the composition is always positive");
+        }
+
+        // ── S.A.T.S. / lurk gate: suppressSituational ─────────────────────────
+
+        [Test]
+        [Description("PrecisionState_SuppressSituational_DefaultsFalse_AndRoundTrips")]
+        public void PrecisionState_SuppressSituational_DefaultsFalse_AndRoundTrips()
+        {
+            var legacy = new PFE.Systems.RPG.CharacterStats.PrecisionState(
+                isGrounded: true, dx: 0f, dy: 0f, weaponFacingDiffers: false);
+            Assert.IsFalse(legacy.SuppressSituational, "the new flag defaults false so existing callers keep the gate open");
+            Assert.IsFalse(PFE.Systems.RPG.CharacterStats.PrecisionState.Standing.SuppressSituational);
+
+            var suppressed = new PFE.Systems.RPG.CharacterStats.PrecisionState(
+                isGrounded: false, dx: 20f, dy: 0f, weaponFacingDiffers: true, suppressSituational: true);
+            Assert.IsTrue(suppressed.SuppressSituational);
+            Assert.AreEqual(false, suppressed.IsGrounded);
+            Assert.AreEqual(20f, suppressed.Dx);
+            Assert.IsTrue(suppressed.WeaponFacingDiffers);
+        }
+
+        [Test]
+        [Description("SuppressSituational_SkipsAllFourTerms_ButKeepsAllPrecMult")]
+        public void SuppressSituational_SkipsAllFourTerms_ButKeepsAllPrecMult()
+        {
+            // AS3: `if(sats.que.length == 0 && !lurked) { ...four terms... }` — with the gate shut
+            // only the seed `allPrecMult` survives, even at the worst possible locomotion state.
+            float suppressedWorst = PFE.Systems.RPG.CharacterStats.ComposePrecisionMultiplier(
+                2f, RunPenalty, JumpPenalty, StayBonus, BackPenalty,
+                isGrounded: false, dx: 20f, dy: 0f, weaponFacingDiffers: true,
+                suppressSituational: true);
+            Assert.AreEqual(2f, suppressedWorst, 1e-5f,
+                "airborne, running and back-facing are all skipped while allPrecMult still applies");
+
+            // The stand-still bonus is also inside the gate, so the suppressed value is never 1.3.
+            float suppressedStill = PFE.Systems.RPG.CharacterStats.ComposePrecisionMultiplier(
+                2f, RunPenalty, JumpPenalty, StayBonus, BackPenalty,
+                isGrounded: true, dx: 0f, dy: 0f, weaponFacingDiffers: false,
+                suppressSituational: true);
+            Assert.AreEqual(2f, suppressedStill, 1e-5f,
+                "the stay bonus is skipped too (UnitPlayer.as:1183,1195)");
+
+            // Default (unsuppressed) still applies the terms.
+            float unsuppressed = PFE.Systems.RPG.CharacterStats.ComposePrecisionMultiplier(
+                2f, RunPenalty, JumpPenalty, StayBonus, BackPenalty,
+                isGrounded: false, dx: 20f, dy: 0f, weaponFacingDiffers: true);
+            Assert.AreEqual(2f * (1f - RunPenalty) * (1f - JumpPenalty) * (1f - BackPenalty),
+                unsuppressed, 1e-5f);
+        }
+
+        [Test]
+        [Description("WeaponFacingDiffers_Alone_AppliesBackPenalty")]
+        public void WeaponFacingDiffers_Alone_AppliesBackPenalty()
+        {
+            float backOnly = PFE.Systems.RPG.CharacterStats.ComposePrecisionMultiplier(
+                2f, runPenalty: 0f, jumpPenalty: 0f, stayBonus: 0f, backPenalty: BackPenalty,
+                isGrounded: true, dx: 2f, dy: 0f, weaponFacingDiffers: true);
+            Assert.AreEqual(2f * (1f - BackPenalty), backOnly, 1e-5f,
+                "weapon facing opposite the body applies 1 - backPenalty (UnitPlayer.as:1197-1199)");
+        }
+
+        // ── S.A.T.S. refresh hook / suppression on the tick the queue empties ────
+
+        [Test]
+        [Description("SatsQueue_EmptiesOnTheChargeTick_AndSuppressionFlipsWithIt")]
+        public void SatsQueue_EmptiesOnTheChargeTick_AndSuppressionFlipsWithIt()
+        {
+            // AS3 runs `sats.act()` before evaluating `if (sats.que.length == 0 && !lurked)`
+            // (UnitPlayer.as:1133-1201). The port publishes precision from the locomotion tick at
+            // execution order -200, before PlayerWeaponLoadout.FixedUpdate (-100) drives the queue,
+            // so the queue-emptying tick needs the loadout's post-DriveSatsQueue refresh hook to flip
+            // SuppressSituational before that tick's shot fires. This fixture drives the real
+            // SatsController through that exact tick transition offline.
+            var pause = new PFE.Core.InterfacePauseGate();
+            var sats = new PFE.Systems.Combat.Sats.SatsController(pause);
+
+            // The queue is private and SetCel needs a live weapon controller (a MonoBehaviour the
+            // offline wall cannot build); seed one single-round cell directly instead.
+            FieldInfo queueField = typeof(PFE.Systems.Combat.Sats.SatsController)
+                .GetField("_queue", BindingFlags.NonPublic | BindingFlags.Instance);
+            Assert.IsNotNull(queueField, "SatsController._queue moved; this fixture must follow it.");
+            var queue = (List<PFE.Systems.Combat.Sats.SatsCell>)queueField.GetValue(sats);
+            queue.Add(new PFE.Systems.Combat.Sats.SatsCell
+            {
+                Kol = 1,
+                Cons = 0f,
+                AimPoint = new UnityEngine.Vector2(100f, 50f),
+            });
+
+            // The early publish (order -200) on the tick the shot is armed sees the cell queued:
+            // HasQueuedShots == true, so the four situational terms are skipped.
+            Assert.IsTrue(sats.HasQueuedShots,
+                "precondition: the queue holds the cell the pre-loadout publish observes");
+            float suppressed = PFE.Systems.RPG.CharacterStats.ComposePrecisionMultiplier(
+                AllPrecMult, RunPenalty, JumpPenalty, StayBonus, BackPenalty,
+                isGrounded: true, dx: 0f, dy: 0f, weaponFacingDiffers: false,
+                suppressSituational: sats.HasQueuedShots);
+            Assert.AreEqual(AllPrecMult, suppressed, 1e-5f,
+                "a non-empty queue suppresses every situational term (UnitPlayer.as:1183)");
+
+            // The next tick's DriveSatsQueue: one round left the barrel, so PreWeaponTick charges it
+            // and pops the last cell — and returns false because nothing remains to arm.
+            Assert.IsFalse(sats.PreWeaponTick(shotsNow: 1, shotsBaseline: 0, out _),
+                "the last cell popped, so PreWeaponTick no longer arms a shot");
+            Assert.IsFalse(sats.HasQueuedShots,
+                "the queue must be empty on the charging tick, not one tick later");
+
+            // What the refresh hook publishes immediately after DriveSatsQueue: the same tick now
+            // sees HasQueuedShots == false, so the standing bonus applies to the shot it fires.
+            float refreshed = PFE.Systems.RPG.CharacterStats.ComposePrecisionMultiplier(
+                AllPrecMult, RunPenalty, JumpPenalty, StayBonus, BackPenalty,
+                isGrounded: true, dx: 0f, dy: 0f, weaponFacingDiffers: false,
+                suppressSituational: sats.HasQueuedShots);
+            Assert.AreEqual(AllPrecMult * (1f + StayBonus), refreshed, 1e-5f,
+                "the post-queue refresh must see the emptied queue on this exact tick (UnitPlayer.as:1133-1201)");
+        }
+
+        [Test]
+        [Description("PrecisionRefreshHook_RunsAfterDriveSatsQueue_AndBeforeTheWeaponAndThrowTicks")]
+        public void PrecisionRefreshHook_IsWiredAfterDriveSatsQueueOnTheSameTick()
+        {
+            string loadout = SourceLint.ReadStripped("Systems/Weapons/PlayerWeaponLoadout.cs");
+            string player = SourceLint.ReadStripped("Entities/Player/PlayerController.cs");
+            string locomotion = SourceLint.ReadStripped("Entities/Player/PlayerLocomotionController.cs");
+
+            string fixedUpdate = SourceLint.MethodBody(loadout, "private void FixedUpdate()");
+            int drive = fixedUpdate.IndexOf("DriveSatsQueue();", StringComparison.Ordinal);
+            int refresh = fixedUpdate.IndexOf("PrecisionRefreshHook?.Invoke();", StringComparison.Ordinal);
+            int throwTick = fixedUpdate.IndexOf("TickThrowWeapon();", StringComparison.Ordinal);
+            int weaponTick = fixedUpdate.IndexOf("_current.Tick(", StringComparison.Ordinal);
+
+            Assert.That(drive, Is.GreaterThanOrEqualTo(0),
+                "FixedUpdate no longer drives the S.A.T.S. queue.");
+            Assert.That(refresh, Is.GreaterThan(drive),
+                "The precision refresh must run AFTER DriveSatsQueue — popping the last cell there is " +
+                "what flips HasQueuedShots on this tick.");
+            Assert.That(throwTick, Is.GreaterThan(refresh),
+                "The refresh must run before the grenade slot ticks, so a thrown weapon carries the " +
+                "post-queue suppression and the updated aim point.");
+            Assert.That(weaponTick, Is.GreaterThan(refresh),
+                "The refresh must run before the held weapon ticks, so a shot fired on the emptying " +
+                "tick carries the post-queue precision state.");
+
+            Assert.That(player, Does.Contain("_loadout.PrecisionRefreshHook = _locomotion.RefreshPrecisionState;"),
+                "PlayerController must wire the loadout's refresh hook to locomotion; without it the " +
+                "stale pre-queue suppression overhangs into the tick after the queue empties.");
+            Assert.That(locomotion, Does.Contain("public void RefreshPrecisionState()"),
+                "PlayerLocomotionController must expose the refresh seam the loadout invokes.");
+            string refreshBody = SourceLint.MethodBody(locomotion, "public void RefreshPrecisionState()");
+            Assert.That(refreshBody, Does.Contain("PublishPrecisionState(_lastPrecisionState);"),
+                "RefreshPrecisionState must re-run the publish so both precision providers are " +
+                "re-read against the post-DriveSatsQueue state.");
+        }
+
+        [Test]
+        [Description("Equip_SeedsWeaponStateXAndY_SoFirstTickFacingIsNotComparedAgainstWorldOrigin")]
+        public void Equip_SeedsWeaponStatePosition()
+        {
+            string loadout = SourceLint.ReadStripped("Systems/Weapons/PlayerWeaponLoadout.cs");
+            string equip = SourceLint.MethodBody(loadout, "public void Equip(WeaponDefinition def)");
+
+            int create = equip.IndexOf("_factory.Create(", StringComparison.Ordinal);
+            int seedX = equip.IndexOf("_current.State.X = firstHold.x;", StringComparison.Ordinal);
+            int seedY = equip.IndexOf("_current.State.Y = firstHold.y;", StringComparison.Ordinal);
+
+            Assert.That(equip, Does.Contain("Vector2 firstHold = effective.weaponType == WeaponType.Magic"),
+                "The seed point must pick the horn point for magic and the hold point otherwise — " +
+                "Weapon.actions() snaps a magic weapon to the horn (Weapon.as:1070-1074).");
+            Assert.That(seedX, Is.GreaterThan(create),
+                "_current.State.X must be seeded after the controller is created, or State.X starts " +
+                "at the world origin and the first WeaponFacingDiffersProvider compares against 0f.");
+            Assert.That(seedY, Is.GreaterThan(seedX),
+                "_current.State.Y must be seeded from the same first-tick mount point.");
         }
     }
 }

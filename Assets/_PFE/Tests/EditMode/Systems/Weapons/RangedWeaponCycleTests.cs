@@ -196,6 +196,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             /// <summary>AS3 <c>Pers.drotMult</c>; a test double tracks at 1× unless a test overrides.</summary>
             float IWeaponStatSource.WeaponRotationMultiplier => WeaponRotationMultiplier;
             float IWeaponStatSource.PrecisionMultiplier => ComposedPrecisionMultiplier;
+            float IWeaponStatSource.PrecMultCont => 1f;
             float IWeaponStatSource.WeaponSkillMultiplier(int skillCode) => WeaponSkillMult;
             int   IWeaponStatSource.OwnerWeaponSkillLevel(int skillCode)
                 => TierByCode != null && TierByCode.TryGetValue(skillCode, out int tier)

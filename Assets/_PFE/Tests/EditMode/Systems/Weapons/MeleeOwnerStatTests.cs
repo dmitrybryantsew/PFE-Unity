@@ -101,6 +101,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             float IWeaponStatSource.StayBonus    => StayBonus;
             float IWeaponStatSource.MazilAdd     => MazilAdd;
             float IWeaponStatSource.PrecisionMultiplier => ComposedPrecisionMultiplier;
+            float IWeaponStatSource.PrecMultCont => 1f;
             float IWeaponStatSource.WeaponSkillMultiplier(int skillCode) => WeaponSkillMult;
             int   IWeaponStatSource.OwnerWeaponSkillLevel(int skillCode) => OwnerSkillLevel;
             float IWeaponStatSource.AllDamMult    => AllDamMult;

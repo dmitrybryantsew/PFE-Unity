@@ -317,9 +317,9 @@ namespace PFE.Data.Definitions
     //          come free once the node is read. The second <com> node, which carries a variant's own
     //          price, is held on `variant.ComAttrs`.
     //   <dop>  @shoot / @vision — the on-hit "make the target shoot/see" effects, unimplemented.
-    //   <phis> @drot / @drot2 / @distexpl / @grav2 / @long / @m / @minlong / @volna / @recoil /
+    //   <phis> @drot / @drot2 / @distexpl / @grav2 / @long / @m / @minlong / @volna /
     //          @massa — AS3's rotation/gravity/range variants; the port's ballistic model reads
-    //          speed/grav/accel/flame/navod only.
+    //          speed/grav/accel/flame/navod plus @recoil (recoilFrames/recoilLift) now.
     //   <vis>  @flare / @grav / @icomult / @lasm / @loot / @vweap — presentation metadata the port
     //          derives elsewhere (icomult is folded into the sprite, flare is a muzzle effect).
     //   <snd>  @dem / @t11 / @t21 — see the note on soundFall/soundSens below.
@@ -957,7 +957,12 @@ namespace PFE.Data.Definitions
             if (WeaponVariantOverrides.Has(o.Grav))      target.bulletGravity   = o.Grav;
             if (WeaponVariantOverrides.Has(o.Accel))     target.bulletAccel     = o.Accel;
             if (WeaponVariantOverrides.Has(o.Navod))     target.bulletNavod     = o.Navod;
-            if (WeaponVariantOverrides.Has(o.Recoil))    target.recoilFrames    = o.Recoil;
+            if (WeaponVariantOverrides.Has(o.Recoil))
+            {
+                target.recoilFrames = o.Recoil;
+                // AS3 `recoilUp = recoil / 2` is int division (truncates toward zero).
+                target.recoilLift   = o.Recoil / 2;
+            }
             if (o.Bumc == 1)                             target.bumc            = true;
 
             // dlina / mindlina: parsed, and DELIBERATELY NOT APPLIED. They are not part of

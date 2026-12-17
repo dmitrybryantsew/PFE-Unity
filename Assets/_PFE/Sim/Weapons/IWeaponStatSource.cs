@@ -200,14 +200,18 @@ namespace PFE.Systems.Weapons
         //                                            * p1 * owner.precMultCont;
         //         Weapon.as:1531  this.b.precision = this.resultPrec(this.owner.precMult, _loc1_);
         //
-        //  So `b.precision` is the ROUND's precision in pixels (data value * 40), already carrying
-        //  the owner's multipliers — which is why the port can fold them into DamageContext.Precision
-        //  and let the existing HitAvoidance reader take the value unchanged.
+        //  Both `weapon.precMult` (allPrecMult * familyPrec, :976/:1006) and `owner.precMult`
+        //  (allPrecMult * situational, UnitPlayer.as:1181-1200) carry the standing `allPrecMult`, so
+        //  the product contains allPrecMult² — that is the oracle's own composition, not a bug.
+        //  `Weapon.as:1531` runs AFTER `setBullet` (:1522), so `ammoPrec` written at :1675 is
+        //  overwritten for every weapon that calls `resultPrec`; only a thrown weapon (WThrow, which
+        //  calls `setBullet` and never `resultPrec`) keeps `precision * ammoPrec`.
         //
         //  `precMultCont` (Unit.as:328, reset by Pers.defaultParams:886) is a *status* multiplier —
         //  blindness 0.4, contusion 0.8, drunk 0.9/0.8/0.5/0.2, weak 0.5 (AllData.as:5928..6007).
-        //  It is folded into the same PrecisionMultiplier term; note it is read off `owner`
-        //  (UnitPlayer) and NOT off Pers, whereas `allPrecMult` is read off Pers. Both are 1 at rest.
+        //  It is read off `owner` (the unit) and NOT off Pers, whereas `allPrecMult` is read off
+        //  Pers. Both are 1 at rest. WMagic.resultPrec (WMagic.as:105-108) omits it and WThrow never
+        //  reads it, so it stays its own channel rather than being folded into PrecisionMultiplier.
 
         /// <summary>
         /// <c>Pers.allPrecMult</c> (<c>Pers.as:369</c>, 1) — the owner's standing precision
@@ -250,10 +254,10 @@ namespace PFE.Systems.Weapons
         float StayBonus { get; }
 
         /// <summary>
-        /// <c>Pers.mazilAdd</c> (<c>Pers.as:371</c>, 0) — the "miss radius" addend, in the spread
-        /// model's own units (<c>Weapon.as:1460</c>, <c>WThrow.as:139</c>). <b>Not</b> part of
-        /// <c>precMult</c>: AS3 adds it to the muzzle-angle divisor, a different mechanism. Carried
-        /// so the value is live; the launch path does not roll an angle yet.
+        /// AS3 <c>owner.mazil</c> (<c>Pers.as:371</c> for the player, <c>Unit.as:318</c> for an NPC) —
+        /// the "miss radius" addend, in the spread model's own units (<c>Weapon.as:1460</c>,
+        /// <c>WThrow.as:139</c>). <b>Not</b> part of <c>precMult</c>: AS3 adds it to the muzzle-angle
+        /// divisor, and <c>WeaponSpreadMath.Deviation</c> adds it after the skill division.
         /// </summary>
         float MazilAdd { get; }
 
@@ -286,6 +290,19 @@ namespace PFE.Systems.Weapons
         /// the weapon's own precision untouched.</para>
         /// </summary>
         float PrecisionMultiplier { get; }
+
+        /// <summary>
+        /// <c>Unit.precMultCont</c> (<c>Unit.as:328</c>, default <b>1</b>; reset to 1 by
+        /// <c>Pers.defaultParams</c>, <c>Pers.as:886</c>) — the owner's <b>status</b> accuracy
+        /// multiplier (blindness 0.4, contusion 0.8, drunk 0.9/0.8/0.5/0.2, weak 0.5).
+        ///
+        /// <para>AS3's base <c>Weapon.resultPrec</c> multiplies it in beside <c>owner.precMult</c>
+        /// (<c>Weapon.as:1634</c>), so a gun shot carries it. <c>WMagic.resultPrec</c> overrides
+        /// without it (<c>WMagic.as:105-108</c>), and <c>WThrow</c> never calls <c>resultPrec</c>.
+        /// <see cref="DamageContext.FromWeapon"/> therefore folds it per weapon class. A null source
+        /// answers <b>1</b>, which leaves the shot untouched.</para>
+        /// </summary>
+        float PrecMultCont { get; }
 
         // ── Weapon-skill channel (AS3 `_loc1_` in Weapon.shoot) ────────────────
         //

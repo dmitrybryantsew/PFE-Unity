@@ -913,7 +913,7 @@ PrefabInstance:
     - target: {fileID: 4174538866660574423, guid: 069739f15e2188c46a31e77a8dd43461, type: 3}
       propertyPath: _startingWeaponDef
       value: 
-      objectReference: {fileID: 11400000, guid: 9bf81db80091b3b448a279a0d56b1545, type: 2}
+      objectReference: {fileID: 0}
     - target: {fileID: 4313158047856038044, guid: 069739f15e2188c46a31e77a8dd43461, type: 3}
       propertyPath: m_Name
       value: Player

@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using R3;
 using UnityEngine;
 using VContainer;
@@ -428,6 +428,22 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public Vector2 AimTarget => _aimTarget;
 
+        /// <summary>
+        /// Re-publish the owner's precision state after <see cref="DriveSatsQueue"/> has run this
+        /// tick. <c>PlayerController</c> wires this to
+        /// <see cref="PFE.Entities.Player.PlayerLocomotionController.RefreshPrecisionState"/>.
+        ///
+        /// <para><b>Why the loadout invokes it.</b> The locomotion controller runs first (-200) and
+        /// publishes <c>CharacterStats.CurrentPrecisionState</c> before this component's
+        /// <c>FixedUpdate</c> (-100) drives the S.A.T.S. queue. On the tick that charges and pops the
+        /// queue's last cell, or that moves <c>_aimTarget</c> to the front cell's point, that early
+        /// publish is already stale for the shot this tick fires. AS3 runs <c>sats.act()</c> before
+        /// evaluating <c>if (sats.que.length == 0 &amp;&amp; !lurked)</c>
+        /// (<c>UnitPlayer.as:1133-1201</c>), so the refresh must land between the queue drive and
+        /// the weapon/throw ticks.</para>
+        /// </summary>
+        public System.Action PrecisionRefreshHook { get; set; }
+
         /// <summary>Equip a weapon by definition, disposing the previous controller.</summary>
         public void Equip(WeaponDefinition def)
         {
@@ -559,6 +575,21 @@ namespace PFE.Systems.Weapons
                 Debug.LogWarning($"[PlayerWeaponLoadout] No controller for '{def.weaponId}' — nothing equipped.");
                 return;
             }
+
+            // ── The weapon's world position starts at its mount point, not the world origin ─────────
+            //
+            // State.X/Y are born at (0, 0) and only move toward the hold point inside Tick(). The
+            // locomotion controller publishes precision state at execution order -200, before this
+            // component's FixedUpdate (-100) runs the first Tick(), so the first publish's
+            // WeaponFacingDiffersProvider would compare the aim point against 0f instead of the
+            // barrel's actual side — wrong whenever the body is not standing near the origin.
+            // Weapon.actions() snaps a magic weapon to the horn point (Weapon.as:1070-1074) and a
+            // gun toward the hold point, so start the state on the same side at equip time.
+            Vector2 firstHold = effective.weaponType == WeaponType.Magic
+                ? ResolveHornPoint()
+                : ResolveHoldPoint();
+            _current.State.X = firstHold.x;
+            _current.State.Y = firstHold.y;
 
             // ── The magazine comes out of the bag, not out of the constructor ───────────────────────
             //
@@ -805,7 +836,7 @@ namespace PFE.Systems.Weapons
 
             if (_punchController == null) return;
 
-            Vector2 holdPoint = ResolveHoldPoint();
+            Vector2 holdPoint = ResolveHoldPoint(_punchController.State?.Def);
             Vector2 hornPoint = ResolveHornPoint();
 
             // Same per-tick push the melee controller gets: the controller is a plain class with no
@@ -1198,6 +1229,13 @@ namespace PFE.Systems.Weapons
             // the one-tick relationship between "a round left" and "a cell is spent" survives.
             DriveSatsQueue();
 
+            // The queue drive may have popped its last cell (PreWeaponTick → Act) or moved
+            // `_aimTarget` to the front cell's point. Re-publish the precision state now, before the
+            // held weapon and grenade slot tick, exactly as AS3 evaluates `sats.que.length == 0 &&
+            // !lurked` after `sats.act()` (UnitPlayer.as:1133-1201) — without this the S.A.T.S.
+            // suppression overhangs into the first tick after the queue empties.
+            PrecisionRefreshHook?.Invoke();
+
             // The grenade slot ticks even when the player is unarmed — AS3 runs
             // `throwWeapon.actions()` from `UnitPlayer.as:1202-1205` unconditionally, which is what
             // advances `t_attack`/`t_auto` between throws. Placed before the `_current == null` early
@@ -1363,7 +1401,7 @@ namespace PFE.Systems.Weapons
         {
             if (_throwController == null) return;
 
-            Vector2 holdPoint = ResolveHoldPoint();
+            Vector2 holdPoint = ResolveHoldPoint(_throwController.State?.Def);
             Vector2 hornPoint = ResolveHornPoint();
 
             bool fire = _throwRequested;
@@ -1413,7 +1451,7 @@ namespace PFE.Systems.Weapons
         /// <c>UnitController</c> there is no body box, so a rig that supplies its own point (and that
         /// point is not inside the weapon) keeps it.</para>
         /// </summary>
-        private Vector2 ResolveHoldPoint()
+        private Vector2 ResolveHoldPoint(IWeaponStats weaponDef = null)
         {
             if (_ownerUnit == null)
             {
@@ -1426,7 +1464,7 @@ namespace PFE.Systems.Weapons
             }
 
             UnitDefinition stats = _ownerUnit.Stats;
-            IWeaponStats def = _current.State.Def;
+            IWeaponStats def = weaponDef ?? _current?.State?.Def;
 
             var inputs = new WeaponHoldPointMath.Inputs
             {
@@ -1440,8 +1478,9 @@ namespace PFE.Systems.Weapons
                 AimX       = _aimTarget.x,
                 // WeaponType is imported straight from the AS3 tip attribute
                 // (`WeaponDataImporter.cs:213` — `(WeaponType)AttrI(rootAttrs, "tip", 0)`), so the
-                // enum's numeric value *is* the oracle's `tip`.
-                Tip        = (int)def.weaponType,
+                // enum's numeric value *is* the oracle's `tip`. When unarmed (`def == null`), fall back
+                // to `0`, matching AS3 `UnitPlayer.setWeaponPos(param1:int = 0)`.
+                Tip        = def != null ? (int)def.weaponType : 0,
                 // AS3 `weaponKrep` is the owner's `krep` attribute, which the port stores as
                 // UnitDefinition.isStable (`UnitDataImporter.cs:553-558`, `krep == 1`). It is the
                 // branch selector: zero means "derive the hold point", non-zero means "use the base

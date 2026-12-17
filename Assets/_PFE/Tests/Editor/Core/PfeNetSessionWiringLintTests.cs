@@ -3423,6 +3423,73 @@ namespace PFE.Tests.Editor.Core
                 "Writing the animator directly leaves IsVisible true, so the record claims a buried " +
                 "unit is visible and every client draws it.");
         }
+
+        // ── The peer body's weapon-derived precision inputs ─────────────────────────────────────
+        //
+        // The host simulates a peer body from its admitted commands, so the same two weapon
+        // situational terms the local PlayerController supplies to PlayerLocomotionController —
+        // currentWeapon.massa (heavy-weapon run slow, Weapon.as:715-721) and
+        // currentWeapon.storona != storona (back-penalty facing, Weapon.as:1060-1067) — must be
+        // wired there too, or the host's run speed and shot precision drift from the client's own
+        // prediction. Both are lambdas over the mount, so only a source lint can see them offline.
+
+        [Test]
+        public void RemoteBodyWiresWeaponMassAndFacingProviders()
+        {
+            string body = ReadAdapter(BodyFile);
+
+            string wire = SourceLint.MethodBody(body, "private void WireLocomotionPrecisionProviders()");
+
+            AssertContains(wire, "Locomotion.WeaponMassProvider =",
+                "The host-simulated peer body must answer the locomotion layer's heavy-weapon mass " +
+                "query from the mount's definition, or its run speed diverges from the client.");
+            AssertContains(wire, "def.meleeMassa / 50f",
+                "AS3 Weapon.massa is the raw meleeMassa divided by 50 (Weapon.as:715-721), the same " +
+                "expression PlayerController uses; another divisor would make the slow disagree.");
+            AssertContains(wire, "Locomotion.WeaponFacingDiffersProvider =",
+                "Without the facing provider the host never applies the behind-the-back precision " +
+                "penalty to a peer's shot.");
+            AssertContains(wire, "_weaponMount == null || !_weaponMount.IsArmed || _weaponMount.Controller == null",
+                "The provider must refuse to guess when the mount is missing or unarmed.");
+            AssertContains(wire, "_lastWeaponAimTargetX > _weaponMount.Controller.State.X ? 1 : -1",
+                "Pin the facing expression: it must apply AS3's `storona = X < celX ? 1 : -1` " +
+                "(Weapon.as:1060-1067) against the mount's tracked barrel X, exactly as " +
+                "PlayerController.cs:937-940 does for the local player.");
+            AssertContains(wire, "return weaponFacing != Unit.FacingDirection;",
+                "The weapon facing must be compared against the body's own facing; returning false " +
+                "unconditionally would wire the provider and apply nothing.");
+            AssertContains(wire, "Locomotion.SetCharacterStats(_characterStats);",
+                "PlayerLocomotionController.PublishPrecisionState early-returns without a " +
+                "CharacterStats; without this binding the facing provider is never consulted on the " +
+                "host body.");
+            AssertAbsent(wire, "Locomotion.SuppressSituationalPrecisionProvider =",
+                "S.A.T.S. and lurk are [LocalOnly] interface state on PlayerController and are not " +
+                "replicated to a peer body; the host must not synthesize a suppression flag.");
+
+            string rawBody = File.ReadAllText(Path.Combine(AdapterDir, BodyFile));
+            Assert.That(rawBody, Does.Contain("SuppressSituationalPrecisionProvider"),
+                "The deliberate omission must stay documented in the source so a later edit does " +
+                "not quietly wire it to an unreplicated value.");
+
+            AssertContains(ReadTryCreate(), "body.WireLocomotionPrecisionProviders();",
+                "TryCreate must actually call the wiring; an uncalled private method compiles clean " +
+                "and leaves both providers null on every peer body.");
+
+            // The aim the facing provider compares against is the projected command target (celX).
+            string drive = SourceLint.MethodBody(body,
+                "private void DriveWeapon(in PlayerCommand command, ulong weaponHash)");
+            AssertContains(drive, "Vector3 target = ResolveAimTarget(in command, aimRad);",
+                "The aim target is the point the mount is commanded to point at.");
+            AssertContains(drive, "_lastWeaponAimTargetX = target.x;",
+                "The facing provider reads the last aim target X; without this write it would stay 0.");
+
+            // The mount's tracked barrel X must not start at the world origin — the first-tick
+            // stale State.X the player's Equip() seeding also closes.
+            string arm = SourceLint.MethodBody(body, "private void TryArmMount(ulong weaponHash)");
+            AssertContains(arm, "_weaponMount.Controller.State.X = holdPoint.x;",
+                "TryArmMount must seed the controller's State.X from the hold point so the first " +
+                "precision publish does not compare the aim against the world origin.");
+        }
     }
 
     /// <summary>

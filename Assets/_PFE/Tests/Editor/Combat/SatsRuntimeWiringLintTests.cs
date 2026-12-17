@@ -28,7 +28,11 @@ namespace PFE.Tests.Editor.Combat
     {
         private const string BootstrapperPath = "Systems/Combat/Sats/SatsBootstrapper.cs";
         private const string TargetingPath = "Systems/Combat/Sats/SatsTargeting.cs";
+        private const string WeaponPath = "Systems/Combat/Sats/SatsWeapon.cs";
         private const string ScopePath = "Core/Installers/GameLifetimeScope.cs";
+
+        private static string Flat(string s) =>
+            s.Replace(" ", "").Replace("\t", "").Replace("\r", "").Replace("\n", "");
 
         /// <summary>
         /// Source with comments removed but string literals preserved — for lints whose subject IS the
@@ -160,6 +164,54 @@ namespace PFE.Tests.Editor.Combat
                 "visibility 1, not 0. A 0 here hides every target in a scene with no room.");
             Assert.IsFalse(body.Contains("visibility = 0f;"),
                 "The seam still defaults to pitch black, which is the inverted reading.");
+        }
+
+        // ── 4. The owner's status precision multiplier reaches the percentage ───
+
+        /// <summary>
+        /// <c>FillHitChances</c> must feed <c>weapon.PrecMultCont</c> into <c>SatsPrecInputs</c>, and
+        /// <c>SatsWeapon.Read</c> must sample <c>owner.precMultCont</c> — with the WMagic exception —
+        /// rather than a constant.
+        ///
+        /// <para><b>The defect this prevents.</b> The targeting loop hardcoded <c>precMultCont: 1f</c>
+        /// with a "not modelled" comment, so blindness (×0.4), contusion (×0.8), drunk and weak never
+        /// changed a S.A.T.S. percentage — unlike <c>Sats.as:334</c>, which calls
+        /// <c>weapon.resultPrec</c> and therefore folds <c>owner.precMultCont</c> for every
+        /// non-magic weapon (<c>Weapon.as:1634</c>, omitted by <c>WMagic.as:105-108</c>). The
+        /// arithmetic is pinned by <c>SatsRulesTests.Precision_ScalesByOwnerPrecMultCont_Blindness</c>.</para>
+        /// </summary>
+        [Test]
+        public void Targeting_PassesTheLiveStatusPrecisionMultiplier()
+        {
+            string source = SourceLint.ReadStripped(TargetingPath);
+            string body = SourceLint.MethodBody(source,
+                "public void FillHitChances(UnitController player, in SatsWeapon weapon, float skillConf, bool showPercent)");
+            string flat = Flat(body);
+
+            Assert.IsTrue(body.Contains("SatsPrecInputs"),
+                "MethodBody did not return FillHitChances; every assertion below would be vacuous.");
+            Assert.IsTrue(flat.Contains("precMultCont:weapon.PrecMultCont"),
+                "FillHitChances no longer passes weapon.PrecMultCont into SatsPrecInputs. Sats.as:334 " +
+                "calls weapon.resultPrec, which folds owner.precMultCont (Weapon.as:1634).");
+            Assert.IsFalse(flat.Contains("precMultCont:1f"),
+                "FillHitChances is back to a hardcoded 1 for precMultCont, so blindness/contusion/" +
+                "drunk/weak never change the S.A.T.S. percentage.");
+        }
+
+        [Test]
+        public void Weapon_SamplesOwnerPrecMultCont_ExceptForMagic()
+        {
+            string source = SourceLint.ReadStripped(WeaponPath);
+            string flat = Flat(source);
+
+            Assert.IsTrue(source.Contains("public readonly float PrecMultCont;"),
+                "SatsWeapon no longer carries the sampled owner.precMultCont.");
+            Assert.IsTrue(flat.Contains("precMultCont:precMultCont"),
+                "SatsWeapon.Read no longer forwards the sampled status multiplier into the snapshot.");
+            Assert.IsTrue(source.Contains("stats.precMultCont"),
+                "SatsWeapon.Read no longer reads owner.precMultCont off the player block.");
+            Assert.IsTrue(source.Contains("WeaponType.Magic"),
+                "The WMagic exception (WMagic.as:105-108 omits owner.precMultCont) is gone.");
         }
 
         // ── 3. Key placeholders before newline conversion ──────────────────────

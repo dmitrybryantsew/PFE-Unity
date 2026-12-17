@@ -204,6 +204,30 @@ namespace PFE.Tests.Editor.RPG
             Assert.IsFalse(o.Overloaded, "the overMass notice belongs to the tier branch, which did not run.");
         }
 
+        [Test]
+        public void InAlicornForm_TheCountIsStillMade_ButTheSpeedsAreNotTouched()
+        {
+            // AS3 Pers.as:2120 — `if(World.w.loc && !loc.base && !loc.train && !World.w.alicorn)`.
+            // Enabling Alicorn Armor adds 5 built-in weapons to the bag; without this exemption
+            // a single overload step drops maxSpeed to 7, clamping both walkSpeed (4 * 1.8 = 7.2)
+            // and runSpeed (14.4) to 7 so Shift plays the run animation with zero speed boost.
+            CarryWeightRules.Outcome oneStep = CarryWeightRules.Evaluate(In(weaponMass: 8f, alicorn: true));
+            Assert.AreEqual(1, oneStep.SpeedShtr);
+            Assert.AreEqual(100f, oneStep.MaxSpeed, 1e-6f);
+            Assert.AreEqual(1f, oneStep.AccelMult, 1e-6f);
+            Assert.AreEqual(1f, oneStep.JumpMult, 1e-6f);
+            Assert.IsFalse(oneStep.NoStairs);
+            Assert.IsFalse(oneStep.Overloaded);
+
+            CarryWeightRules.Outcome threeStep = CarryWeightRules.Evaluate(In(weaponMass: 11.1f, alicorn: true));
+            Assert.AreEqual(3, threeStep.SpeedShtr);
+            Assert.AreEqual(100f, threeStep.MaxSpeed, 1e-6f);
+            Assert.AreEqual(1f, threeStep.AccelMult, 1e-6f);
+            Assert.AreEqual(1f, threeStep.JumpMult, 1e-6f);
+            Assert.IsFalse(threeStep.NoStairs);
+            Assert.IsFalse(threeStep.Overloaded);
+        }
+
         // ── magic mass (Pers.as:2141-2147) ───────────────────────────────────────────────────────
 
         [Test]

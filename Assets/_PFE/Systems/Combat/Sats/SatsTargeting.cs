@@ -170,7 +170,7 @@ namespace PFE.Systems.Combat.Sats
                     precisionPx:        weapon.PrecisionPx,
                     precMult:           weapon.PrecMult,
                     skillMultiplier:    weapon.SkillMultiplier,
-                    precMultCont:       1f,   // precMultCont is not modelled — see the deferred table
+                    precMultCont:       weapon.PrecMultCont,
                     antiPrecisionPx:    weapon.AntiPrecisionPx,
                     deviationDeg:       weapon.DeviationDeg,
                     mazil:              weapon.Mazil,

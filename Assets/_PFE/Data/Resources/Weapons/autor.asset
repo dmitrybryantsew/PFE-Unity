@@ -44,8 +44,8 @@ MonoBehaviour:
   prepFrames: 0
   ammoPerShot: 1
   rechargeFrames: 0
-  recoilFrames: 0
-  recoilLift: 0
+  recoilFrames: 7
+  recoilLift: 3
   magicPoolCost: 0
   manaHealthCost: 0
   throwTip: 0

@@ -176,8 +176,7 @@ namespace PFE.Systems.Weapons.Controllers
         /// AS3 <c>owner.mazil</c> (<c>WThrow.as:139</c>) — the muzzle inaccuracy addend, in the
         /// deviation model's own units. For the player this is <c>Pers.mazilAdd</c>
         /// (<c>UnitPlayer.as:1182</c>), which is what <see cref="IWeaponStatSource.MazilAdd"/> carries;
-        /// enemy units set <c>mazil</c> to a hardcoded AI value (5/16/25) in their own controllers,
-        /// which the port does not model — 0 is that gap, recorded rather than invented.
+        /// enemies supply their AI value through <c>EnemyWeaponStatSource</c>.
         /// </summary>
         private float Mazil => _statSource != null ? _statSource.MazilAdd : 0f;
 

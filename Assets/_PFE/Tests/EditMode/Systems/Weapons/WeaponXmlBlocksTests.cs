@@ -1030,10 +1030,10 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         [Test]
         public void UnreadAttributeNames_IsSorted_SoTheImportLogIsStable()
         {
-            // The five names the shipped file actually produces on a <phis> override, in the order the
-            // import log will print them. See WeaponVariantXml.UnreadAttributeNames for why each is here
-            // — four are attributes the port reads nowhere, and `recoil` is a field that exists on
-            // WeaponDefinition and that the importer never fills.
+            // The four names the shipped file actually produces on a <phis> override, in the order
+            // the import log will print them. See WeaponVariantXml.UnreadAttributeNames for why
+            // each is here — all four are attributes the port reads nowhere. `recoil` is imported
+            // now (recoilFrames/recoilLift), so it must NOT be reported as unread.
             var data = WeaponVariantXml.Read(
                 "<char damage='6'/><char damage='7'/>" +
                 "<phis speed='1'/><phis speed='1' drot='1' m='1' massa='1' drot2='1' recoil='1'/>", 1);
@@ -1041,7 +1041,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             var unread = WeaponVariantXml.UnreadAttributeNames(data);
 
             CollectionAssert.AreEqual(
-                new[] { "phis.drot", "phis.drot2", "phis.m", "phis.massa", "phis.recoil" }, unread);
+                new[] { "phis.drot", "phis.drot2", "phis.m", "phis.massa" }, unread);
         }
 
         // ── The whole path, end to end, on a real weapon body ───────────────

@@ -164,6 +164,8 @@ namespace PFE.Systems.Weapons.Controllers
         // reads its own copy. The port reads the live source instead, so a perk taken mid-fight
         // applies to the next shot without re-equipping.
         private float ReloadMult => (_statSource != null ? _statSource.ReloadMult : 1f) * ReloadMultOverride;
+        // AS3 declares `recoilMult:int` (Weapon.as:190), but the port keeps it float so the `hardness`
+        // perk's v1='0.2' (AllData.as:5444) scales recoil instead of truncating the multiplier to 0.
         private float RecoilMult => _statSource != null ? _statSource.RecoilMult : 1f;
         private float JammedMult => _statSource != null ? _statSource.JammedMult : 1f;
 
@@ -844,10 +846,13 @@ namespace PFE.Systems.Weapons.Controllers
                 // shared term above uses). See WeaponSpreadMath.PelletSpread.
                 float spreadOffset = WeaponSpreadMath.PelletSpread(i, pellets, _def.deviation);
 
-                float pelletAngle = State.Rot
-                    - State.RotUp * Mathf.Sign(State.X - _lastAimTarget.x) / 50f
-                    + baseDevRad
-                    + spreadOffset;
+                // AS3 :1496: `b.rot = rot - rotUp*storona/50 + ...`. `storona` (Weapon.as:1060-1067)
+                // is +1 when the muzzle is left of the aim point (facing right) and -1 otherwise
+                // (including a straight-vertical aim). In Unity's Y-up space the lift is
+                // `+rotUp*storona/50`: facing right adds rotUp/50 (CCW = muzzle UP), facing left
+                // subtracts it from pi (also UP).
+                float facingSign = State.X < _lastAimTarget.x ? 1f : -1f;
+                float pelletAngle = State.Rot + baseDevRad + State.RotUp * facingSign / 50f + spreadOffset;
 
                 _plans.Add(new ShotPlan(
                     origin:        ShotOrigin.MuzzlePoint,
@@ -902,7 +907,21 @@ namespace PFE.Systems.Weapons.Controllers
             State.TRet = Mathf.RoundToInt(_def.recoilFrames * RecoilMult);
             if (_def.recoilFrames > 3 && State.TRet < 3)
                 State.TRet = 3;
-            State.RotUp += _def.recoilLift * RecoilMult;
+            // AS3 Weapon.as:570-573 scales recoilUp by 0.2 for any non-player owner, and AS3's
+            // `recoilUp` is an int (Weapon.as:188) so that scale truncates toward zero.
+            float baseLift = State.OwnerFaction == FactionType.Player
+                ? _def.recoilLift
+                : (int)(_def.recoilLift * 0.2f);
+            State.RotUp += baseLift * RecoilMult;
+            // Recorded divergence, not ported: UnitEncl.addVisual() (UnitEncl.as:61-65) also zeroes
+            // `recoil` and quarters `recoilUp` (`*= 0.25`, int truncation) for Enclave units, so AS3
+            // gives an Enclave weapon no recoil window and no lift. The port has no per-unit recoil
+            // seam (`recoilFrames` lives on the shared definition and `usesEnclaveWeapons` is never
+            // imported), so an Enclave mount keeps its authored TRet — 1..3 for the 14 weapons
+            // `encl1..4` roll and 10 for rail. TRet only drives the WeaponPresenter vis push-back
+            // (Weapon.as:1973), never aim or damage. Lift is already 0 for every Enclave roll except
+            // rail (recoil 10 -> lift 5 -> enemy 0.2 truncates to 1); AS3's 0.25 then truncates that
+            // 1 to 0, so rail alone carries a 1/50 rad port lift AS3 does not.
 
             // Animation trigger.
             if (_def.weaponVisual != null && _def.weaponVisual.shootFrameStart >= 0 && State.TShoot <= 1)

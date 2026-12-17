@@ -228,6 +228,18 @@ private float _overkill;
     /// <summary>Scales the armour's flat reduction. AS3 <c>armorMult</c>. 1 = unmodified.</summary>
     public float armorEffectiveness = 1f;
 
+    /// <summary>
+    /// Status accuracy multiplier — AS3 <c>Unit.precMultCont</c> (<c>Unit.as:328</c>, default <b>1</b>;
+    /// reset to <b>1</b> by <c>Unit.setEffParams</c>, <c>Unit.as:3475</c>). Written by the
+    /// <c>blindness</c> (0.4), <c>contusion</c> (0.8), <c>drunk</c> (0.9/0.8/0.5/0.2) and <c>weak</c>
+    /// (0.5) effect rows and folded into the base <c>Weapon.resultPrec</c> (<c>Weapon.as:1634</c>).
+    ///
+    /// <para><b>NPC path only.</b> The player's copy lives on <c>CharacterStats.precMultCont</c>
+    /// (whose <c>EffectParamSink</c> takes over the replay entirely); this is the field the NPC
+    /// <see cref="ApplyEffectParam"/> writes so an enemy with blindness fires with the same penalty.</para>
+    /// </summary>
+    public float PrecMultCont { get; private set; } = 1f;
+
     // === Derived: incoming-damage vulnerability (AS3 gg.vulner) ===
 
     /// <summary>
@@ -752,7 +764,9 @@ private float _overkill;
     ///
     /// <para>Installed by the player's bootstrap together with <see cref="EffectParamSink"/>, and wired
     /// to <c>CharacterStats.RecalculateStats</c> (the port's <c>setParameters</c>: reset, level, skills,
-    /// perks, trauma, sync — but <b>not</b> the effect replay, which stays here). A null reset sink
+    /// perks, trauma, sync). On a direct call that method replays the live effects too, but while
+    /// <see cref="EffectParamPassInProgress"/> is true it skips that replay because
+    /// <see cref="RunEffectParamPass"/> performs it immediately after this sink returns. A null reset sink
     /// means "this owner has no separate derived block", which is the NPC case: the oracle's
     /// <c>Unit.setEffParams</c> resets only vulnerability plus the three <c>Cont</c> counters, and an
     /// NPC-reachable effect writes nothing else — see <see cref="RunEffectParamPass"/>.</para>
@@ -767,6 +781,20 @@ private float _overkill;
     /// up as a value that is too high after a second pass.
     /// </summary>
     public bool HasEffectResetSink => EffectResetSink != null;
+
+    private int _effectParamPassDepth;
+
+    /// <summary>
+    /// True while <see cref="RunEffectParamPass"/> is executing — including while its
+    /// <see cref="EffectResetSink"/> runs.
+    ///
+    /// <para><b>Why the reset sink needs to know.</b> The reset sink is
+    /// <c>CharacterStats.RecalculateStats</c>, and that method now replays the active effects on a
+    /// direct call. Inside this pass the replay is this class's own job (the loop after the reset),
+    /// so the sink must skip it or every effect write would land twice — blindness's ×0.4 would
+    /// compound to ×0.16.</para>
+    /// </summary>
+    public bool EffectParamPassInProgress => _effectParamPassDepth > 0;
 
     /// <summary>
     /// The payload extension for a block <see cref="UnitStats"/> cannot reach — the player's organ
@@ -980,9 +1008,10 @@ private float _overkill;
     /// <c>Cont</c> counters the oracle names explicitly — checked against all 79 <c>&lt;eff&gt;</c>
     /// rows: <c>contusion</c>/<c>freezing</c> write <c>tormoz</c>, <c>blindness</c>/<c>contusion</c>
     /// write <c>precMultCont</c>, <c>contusion</c> writes <c>rapidMultCont</c>, and the rest are
-    /// <c>tip='res'</c>. The three counters have no home on this NPC-side object (the port keeps them
-    /// on <c>CharacterStats</c>, which is the player block), so the NPC reset here is exactly this
-    /// channel.</item>
+    /// <c>tip='res'</c>. <c>precMultCont</c> lives on this object (<see cref="PrecMultCont"/>) and is
+    /// reset to 1 below; <c>tormoz</c>/<c>rapidMultCont</c> still have no home on this NPC-side object
+    /// (the player's copies live on <c>CharacterStats</c>), so for them the NPC reset here is exactly
+    /// the vulnerability channel.</item>
     /// <item><b>The player's derived block</b> — owned by <c>CharacterStats</c>, reached through
     /// <see cref="EffectResetSink"/>. See that property for why its absence made a player buff
     /// compound.</item>
@@ -1002,14 +1031,37 @@ private float _overkill;
     /// </summary>
     private void RunEffectParamPass()
     {
-        // Reset 1 — this owner's derived block, when it has one that is not this class. Must run
-        // BEFORE the replay (AS3: defaultParams() at Pers.as:2164, then the eff loop at :2199).
-        EffectResetSink?.Invoke();
+        _effectParamPassDepth++;
+        try
+        {
+            // Reset 1 — this owner's derived block, when it has one that is not this class. Must run
+            // BEFORE the replay (AS3: defaultParams() at Pers.as:2164, then the eff loop at :2199).
+            EffectResetSink?.Invoke();
 
-        // Reset 2 — the vulnerability channel, so an effect's `tip='res'` write is replaced rather
-        // than multiplied in again — AS3's `vulner[i] = begvulner[i]` loop (Unit.as:3480-3484).
-        RecalculateVulnerabilities();
+            // Reset 1b — AS3 Unit.setEffParams:3475 `this.precMultCont = 1` before the replay.
+            PrecMultCont = 1f;
 
+            // Reset 2 — the vulnerability channel, so an effect's `tip='res'` write is replaced rather
+            // than multiplied in again — AS3's `vulner[i] = begvulner[i]` loop (Unit.as:3480-3484).
+            RecalculateVulnerabilities();
+
+            ReplayEffectsToSink();
+        }
+        finally
+        {
+            _effectParamPassDepth--;
+        }
+    }
+
+    /// <summary>
+    /// Replay every live effect's <c>&lt;sk&gt;</c> writes through <see cref="EffectParamSink"/> (or
+    /// the unit's own field handler when no sink is installed) — the replay half of
+    /// <see cref="RunEffectParamPass"/>. Exposed so a direct <c>CharacterStats.RecalculateStats()</c>
+    /// can restore the active status writes after its reset pass without re-entering this class's
+    /// reset-then-replay cycle.
+    /// </summary>
+    public void ReplayEffectsToSink()
+    {
         foreach ((EffectParam param, int index) in Effects.EnumerateParams(EffectMode))
         {
             ApplyEffectParam(param, index);
@@ -1074,6 +1126,9 @@ private float _overkill;
                 break;
             case "dodgePlus":
                 dodge = ApplyOp(dodge, param.op, value);
+                break;
+            case "precMultCont":
+                PrecMultCont = ApplyOp(PrecMultCont, param.op, value);
                 break;
             case "armorMult":
             case "armorEffectiveness":

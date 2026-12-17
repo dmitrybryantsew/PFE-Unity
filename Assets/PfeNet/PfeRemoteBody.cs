@@ -146,6 +146,17 @@ namespace PFE.Net
         private ulong _mountedWeaponHash;
         private bool _mountArmWarned;
 
+        /// <summary>
+        /// The world X the weapon mount was last aimed at (the remote body's <c>owner.celX</c>).
+        /// Written by <see cref="DriveWeapon"/> from the point <see cref="ResolveAimTarget"/>
+        /// projects along the command's aim ray, so the locomotion precision provider can compare
+        /// it against the mount's tracked barrel X exactly as <c>PlayerController.cs:937-940</c>
+        /// does. <see cref="_hasWeaponAimTarget"/> stays false until the first armed command
+        /// carries an aim — comparing against 0 before that would invent a facing.
+        /// </summary>
+        private float _lastWeaponAimTargetX;
+        private bool _hasWeaponAimTarget;
+
         /// <summary>Whether the one retry for the CURRENT carried weapon has been spent. Bounded by
         /// the hash rather than by a tick count: a weapon that cannot arm (an unarmed definition, a
         /// build without the asset) must not be re-initialised every command, and a weapon that can
@@ -255,6 +266,63 @@ namespace PFE.Net
             {
                 _reviveInteractable.ConstructClient(this);
             }
+        }
+
+        /// <summary>
+        /// Wire the movement-precision inputs the host-simulated body shares with the local player.
+        ///
+        /// <para><b>Why the peer body needs them.</b> The host simulates this body from the peer's
+        /// admitted commands, so the two weapon-dependent situational terms that change movement and
+        /// shot precision must be answered from the peer's own mount the way
+        /// <c>PlayerController.Awake</c> answers them for the local player:</para>
+        /// <list type="bullet">
+        /// <item><description><c>WeaponMassProvider</c> — AS3 <c>currentWeapon.massa</c>, the raw
+        /// <c>meleeMassa</c> divided by 50 (<c>Weapon.as:715-721</c>), so a heavy weapon slows the
+        /// peer's run on the host exactly as it slows the client's own prediction.</description></item>
+        /// <item><description><c>WeaponFacingDiffersProvider</c> — AS3 <c>currentWeapon.storona !=
+        /// storona</c> (<c>UnitPlayer.as:1197-1199</c>): the weapon faces along
+        /// <c>Weapon.actions()</c>'s <c>X &lt; owner.celX ? 1 : -1</c>
+        /// (<c>Weapon.as:1060-1067</c>), compared against the body's own facing.</description></item>
+        /// </list>
+        ///
+        /// <para><b><c>SuppressSituationalPrecisionProvider</c> is deliberately left unset.</b>
+        /// Its two sources — the S.A.T.S. shot queue and the lurk flag — are both
+        /// <c>[LocalOnly]</c> interface state on <c>PlayerController</c> today and are not
+        /// replicated to a peer body. Supplying a guessed flag would silently change the peer's
+        /// precision multiplier; leaving the provider null is the honest "suppression not known
+        /// here" value and keeps the four situational terms active until those flags replicate.</para>
+        /// </summary>
+        private void WireLocomotionPrecisionProviders()
+        {
+            if (!_simulated || Locomotion == null) return;
+
+            // The precision publish early-returns without a CharacterStats; bind the peer's sheet
+            // the same way PlayerController hands its own to the locomotion.
+            if (_characterStats != null) Locomotion.SetCharacterStats(_characterStats);
+
+            Locomotion.WeaponMassProvider = () =>
+            {
+                EnemyWeaponMount mount = _weaponMount;
+                WeaponDefinition def = mount != null ? mount.Definition : null;
+                return def != null ? def.meleeMassa / 50f : 0f;
+            };
+
+            Locomotion.WeaponFacingDiffersProvider = () =>
+            {
+                if (_weaponMount == null || !_weaponMount.IsArmed || _weaponMount.Controller == null
+                    || Unit == null)
+                {
+                    return false;
+                }
+
+                // No command has aimed the mount yet, so there is no celX to compare against.
+                if (!_hasWeaponAimTarget) return false;
+
+                // AS3 Weapon.actions() (Weapon.as:1060-1067): storona = X < owner.celX ? 1 : -1.
+                // X is the mount's tracked barrel position; celX is the command's projected aim point.
+                int weaponFacing = _lastWeaponAimTargetX > _weaponMount.Controller.State.X ? 1 : -1;
+                return weaponFacing != Unit.FacingDirection;
+            };
         }
 
         public byte Slot { get; }
@@ -921,12 +989,14 @@ namespace PFE.Net
                 }
 
                 go.SetActive(true);
-                return new PfeRemoteBody(ctx.Slot, id, go.transform, ctx.Simulated, unit, locomotion,
+                PfeRemoteBody body = new PfeRemoteBody(ctx.Slot, id, go.transform, ctx.Simulated, unit, locomotion,
                     motor, assembler, weaponView, avatarSource, weaponMount,
                     throwMount, spellCaster, spellStats, spellMounts,
                     ctx.LandMap, ctx.ContentRegistry, ctx.Loop,
                     ctx.ProjectileFactory, ctx.Resolver, ctx.Sound, ctx.Rng, ctx.Debug,
                     ctx.AmmoResolver);
+                body.WireLocomotionPrecisionProviders();
+                return body;
             }
             catch (Exception ex)
             {
@@ -1157,6 +1227,8 @@ namespace PFE.Net
             // `Mathf.Sign(State.X - aimTarget.x)` and the recoil lift pushes the wrong way.
             float aimRad = command.AimAngle * Mathf.Deg2Rad;
             Vector3 target = ResolveAimTarget(in command, aimRad);
+            _lastWeaponAimTargetX = target.x;
+            _hasWeaponAimTarget = true;
             _weaponMount.SetAimTarget(target);
             _weaponMount.SetFiring(command.FireHeld);
 
@@ -1294,6 +1366,18 @@ namespace PFE.Net
                 // divergence that grows with the length of the fight.
                 _ammoResolver);
             _weaponMount.SetHeldVisualVisible(false);
+
+            // Seed the controller's tracked world position to the mount's hold point — the same
+            // first-tick stale State.X fix PlayerWeaponLoadout.Equip applies to the local player.
+            // State.X is born at 0, and the host locomotion's precision publish runs before the
+            // mount's first Tick, so a peer far from the world origin would otherwise have its
+            // weapon facing compared against the origin instead of the barrel's actual side.
+            if (_weaponMount.IsArmed && _weaponMount.Controller != null)
+            {
+                Vector2 holdPoint = _weaponMount.ResolveHoldPoint();
+                _weaponMount.Controller.State.X = holdPoint.x;
+                _weaponMount.Controller.State.Y = holdPoint.y;
+            }
 
             // ── The wear the peer announced, applied to the state the shot is computed from ─────
             //

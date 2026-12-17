@@ -189,8 +189,9 @@ namespace PFE.Sim.RPG
             if (input.StuffMass > input.MaxStuffMass) speedShtr++;
             if (input.StuffMass > input.MaxStuffMass * BulkOverageRatio) speedShtr++;
 
-            // :2120-2139 — the speed tiers, and the only arm the location gate guards.
-            if (input.PenaltiesApply)
+            // :2120-2139 — the speed tiers, gated by both location and `!World.w.alicorn`.
+            bool penaltiesApply = AlicornArmorRules.MassPenaltyApplies(input.PenaltiesApply, input.Alicorn);
+            if (penaltiesApply)
             {
                 if (speedShtr >= 3)
                 {
@@ -223,7 +224,7 @@ namespace PFE.Sim.RPG
                 manaResMult = 0f;
             }
 
-            bool overloaded = input.PenaltiesApply && speedShtr >= 3;
+            bool overloaded = penaltiesApply && speedShtr >= 3;
             return new Outcome(speedShtr, maxSpeed, accelMult, jumpMult, noStairs, manaResMult, overloaded);
         }
     }

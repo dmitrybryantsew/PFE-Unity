@@ -93,6 +93,9 @@ namespace PFE.Systems.RPG
         private UnitStats _unitStats;
         public UnitStats BoundUnitStats => _unitStats;
 
+        // Guards RecalculateStats' own effect replay against re-entrant recomputation.
+        private bool _replayingActiveEffects;
+
         [Header("Derived Vitals")]
         [SerializeField] private float maxHp = 100f;
         [SerializeField] private float inMaxHP = 200f;
@@ -433,6 +436,22 @@ namespace PFE.Systems.RPG
         [HideInInspector] public float allPrecMult = 1.0f;
 
         /// <summary>
+        /// AS3 <c>Unit.precMultCont</c> (<c>Unit.as:328</c>, default <b>1</b>; reset to 1 by
+        /// <c>Pers.defaultParams</c>, <c>Pers.as:886</c>) — the <b>status</b> accuracy multiplier.
+        /// Written only by effect rows (<c>&lt;sk id='precMultCont' ref='mult'&gt;</c>):
+        /// blindness 0.4, contusion 0.8, drunk 0.9/0.8/0.5/0.2, weak 0.5.
+        ///
+        /// <para><b>Separate from <see cref="PrecisionMultiplier"/> on purpose.</b> AS3 applies this
+        /// inside the base <c>Weapon.resultPrec</c> (<c>Weapon.as:1634</c>) beside the owner's
+        /// <c>precMult</c>, but <c>WMagic.resultPrec</c> overrides without it
+        /// (<c>WMagic.as:105-108</c>) and <c>WThrow</c> never calls <c>resultPrec</c> at all. Keeping
+        /// it as its own channel lets <see cref="DamageContext"/> compose it per weapon class
+        /// exactly where the oracle does; folding it into <see cref="PrecisionMultiplier"/> would
+        /// wrongly penalise spells and thrown weapons.</para>
+        /// </summary>
+        [HideInInspector] public float precMultCont = 1.0f;
+
+        /// <summary>
         /// AS3 <c>Pers.runSpeedMult</c> (<c>Pers.as:353</c>, 2) — the run/walk ratio, applied by
         /// <c>setSpeeds</c> (<c>UnitPlayer.as:530</c>) and read by
         /// <c>PlayerLocomotionController.ResolveWalkAndRun</c>.
@@ -635,13 +654,17 @@ namespace PFE.Systems.RPG
             public readonly float Dy;
             /// <summary>AS3 <c>currentWeapon.storona != storona</c> — weapon faces away from the body.</summary>
             public readonly bool WeaponFacingDiffers;
+            /// <summary>AS3 <c>sats.que.length != 0 || lurked</c> — skips all four situational terms.</summary>
+            public readonly bool SuppressSituational;
 
-            public PrecisionState(bool isGrounded, float dx, float dy, bool weaponFacingDiffers)
+            public PrecisionState(bool isGrounded, float dx, float dy, bool weaponFacingDiffers,
+                                  bool suppressSituational = false)
             {
-                IsGrounded         = isGrounded;
-                Dx                 = dx;
-                Dy                 = dy;
+                IsGrounded          = isGrounded;
+                Dx                  = dx;
+                Dy                  = dy;
                 WeaponFacingDiffers = weaponFacingDiffers;
+                SuppressSituational = suppressSituational;
             }
 
             /// <summary>A grounded, motionless player facing the same way as the weapon.</summary>
@@ -666,7 +689,7 @@ namespace PFE.Systems.RPG
         /// </summary>
         public float PrecisionMultiplier => ComputePrecisionMultiplier(
             _precisionState.IsGrounded, _precisionState.Dx, _precisionState.Dy,
-            _precisionState.WeaponFacingDiffers);
+            _precisionState.WeaponFacingDiffers, _precisionState.SuppressSituational);
 
         /// <summary>
         /// AS3 <c>Pers.recMana</c> — the magic budget's per-tick regeneration, added to the
@@ -1910,10 +1933,11 @@ namespace PFE.Systems.RPG
             }
 
             // The reset half. RecalculateStats is the port's Pers.setParameters: reset -> level ->
-            // skills -> perks -> trauma -> sync. It deliberately does NOT replay effects; that is the
-            // pass in UnitStats.RunEffectParamPass, which calls this first and then replays. Wiring it
-            // to ResetToDefaults alone would be wrong — AS3's defaultParams() is step 2 of eight, not
-            // the whole thing.
+            // skills -> perks -> trauma -> replay -> sync. On a direct call the replay restores the
+            // active status effects after ResetToDefaults; inside UnitStats.RunEffectParamPass the
+            // sink sees EffectParamPassInProgress and skips it, because RunEffectParamPass replays
+            // immediately after this returns. Wiring it to ResetToDefaults alone would be wrong —
+            // AS3's defaultParams() is step 2 of eight, not the whole thing.
             _unitStats.EffectResetSink = RecalculateStats;
             _unitStats.EffectParamSink = ApplyEffectParam;
             _unitStats.EffectPayloadSink = ApplyEffectPayload;
@@ -2961,6 +2985,9 @@ namespace PFE.Systems.RPG
             // perk is dropped — but it is not the oracle, so do not "fix" desintegr to match it.
             allSpeedMult = 1.0f;
             allPrecMult = 1.0f;
+            // Pers.as:886 — `this.gg.precMultCont = 1` inside defaultParams(), so every recompute
+            // re-seeds the status accuracy multiplier before the effect pass multiplies into it.
+            precMultCont = 1.0f;
             runSpeedMult = 2.0f;
             stamRun = 1.0f;
             stamRes = 2.0f;
@@ -3508,6 +3535,39 @@ namespace PFE.Systems.RPG
                 ApplyTraumaModifiers();
             }
 
+            // 7.5 Replay live status effects — AS3 Pers.setParameters' `for each(eff in this.gg.effects)`
+            // loop (Pers.as:2196-2204), which runs after the skill/perk/trauma passes and BEFORE the
+            // health write / bridge sync / invMassParam (Pers.as:2245, :2282).
+            //
+            // ResetToDefaults above restored every effect target (precMultCont, maxhp, dexter, …) to
+            // its neutral value. Without this replay any direct RecalculateStats (level-up, armour
+            // swap, skill point, inventory mass change, trauma) silently wiped blindness / contusion /
+            // drunk / weak and the food buffs until the next effect add/remove triggered a pass.
+            // UnitStats.RunEffectParamPass replays right after its reset sink returns, so it is
+            // skipped there (`EffectParamPassInProgress`) to avoid applying every write twice — a
+            // ×0.4 blindness would compound to ×0.16.
+            if (_unitStats != null)
+            {
+                // Re-seed the skill/perk `tip='res'` baseline first so an effect's own resistance
+                // write composes on top of it, matching RunEffectParamPass' reset ->
+                // RecalculateVulnerabilities -> replay order. Step 8 below only syncs the mirrored
+                // fields (SyncUnitStatsFields), so the effect's deduction survives this pass.
+                PushVulnerabilityBaseline();
+
+                if (!_unitStats.EffectParamPassInProgress && !_replayingActiveEffects)
+                {
+                    _replayingActiveEffects = true;
+                    try
+                    {
+                        _unitStats.ReplayEffectsToSink();
+                    }
+                    finally
+                    {
+                        _replayingActiveEffects = false;
+                    }
+                }
+            }
+
             // 8. Push to UnitStats bridge
             //
             // THE ORDER IS LOAD-BEARING: the ceiling first, the health second. AS3 does the same —
@@ -3525,7 +3585,7 @@ namespace PFE.Systems.RPG
                 // (Pers.as:2152+) preserves the ORGAN's fraction across a max change and never
                 // touches Unit.mana. This line used to copy the organ value into the budget,
                 // which is one of the ways the two pools stayed merged.
-                SyncUnitStats();
+                SyncUnitStatsFields();
 
                 _unitStats.CurrentHp.Value = Mathf.Clamp(maxHp * procHp, 0, maxHp);
             }
@@ -3546,6 +3606,12 @@ namespace PFE.Systems.RPG
         public void SyncUnitStats()
         {
             if (_unitStats == null) return;
+            SyncUnitStatsFields();
+            PushVulnerabilityBaseline();
+        }
+
+        private void SyncUnitStatsFields()
+        {
             _unitStats.MaxHp.Value = maxHp;
             // inMaxMagic, not inMaxMana: this is Unit.maxmana (the 1000 budget), and
             // inMaxMana is Pers.inMaxMana (the 400 organ). Writing the organ's ceiling here
@@ -3567,7 +3633,10 @@ namespace PFE.Systems.RPG
             _unitStats.skinResistance = skin;
             _unitStats.dexterity = dexter;
             _unitStats.dodge = dodgePlus;
+        }
 
+        private void PushVulnerabilityBaseline()
+        {
             // AS3 folds the skill/perk `tip='res'` deductions into gg.vulner, which is the table
             // Unit.damage() multiplies every hit by (Unit.as:3529). UnitStats owns that table and
             // rebuilds it from a baseline plus armour resists, so the baseline is the correct seam.
@@ -3620,6 +3689,7 @@ namespace PFE.Systems.RPG
         // composed value on the bullet (UnitPlayer.as:1181-1200 -> Weapon.as:1634). See
         // IWeaponStatSource for the full chain, including why mazilAdd is NOT in precMult.
         float IWeaponStatSource.AllPrecMult  => allPrecMult;
+        float IWeaponStatSource.PrecMultCont => precMultCont;
         float IWeaponStatSource.RunPenalty   => runPenalty;
         float IWeaponStatSource.JumpPenalty  => jumpPenalty;
         float IWeaponStatSource.BackPenalty  => backPenalty;
@@ -3704,11 +3774,9 @@ namespace PFE.Systems.RPG
         /// whole point of the four terms.</para>
         ///
         /// <para><b>The gate.</b> AS3 wraps all four in <c>if(sats.que.length == 0 &amp;&amp; !lurked)</c>
-        /// — no VATS queue and not lurking. The port has no VATS and no lurked state, so both terms
-        /// are permanently falsy and the gate is <b>always open</b>. That is the oracle's own
-        /// behaviour for a player who is neither aiming in VATS nor lurking, so it is written as a
-        /// comment rather than as a field that would always be true (see the triage note in
-        /// <c>docs/RPG_Step4_Open_Questions_2026-10-02.md</c>).</para>
+        /// — no queued S.A.T.S. shots and not lurking. <see cref="PrecisionState.SuppressSituational"/>
+        /// carries the combined condition from the player wiring; when true only <c>allPrecMult</c>
+        /// applies.</para>
         /// </summary>
         /// <param name="isGrounded">
         /// AS3 <c>stay</c> — the player's grounded state, <b>not</b> "the player is standing still".
@@ -3733,11 +3801,12 @@ namespace PFE.Systems.RPG
         /// turn a shot's precision negative.
         /// </returns>
         public float ComputePrecisionMultiplier(bool isGrounded, float dx, float dy,
-                                                bool weaponFacingDiffers)
+                                                bool weaponFacingDiffers,
+                                                bool suppressSituational = false)
         {
             return ComposePrecisionMultiplier(
                 allPrecMult, runPenalty, jumpPenalty, stayBonus, backPenalty,
-                isGrounded, dx, dy, weaponFacingDiffers);
+                isGrounded, dx, dy, weaponFacingDiffers, suppressSituational);
         }
 
         /// <summary>
@@ -3760,38 +3829,41 @@ namespace PFE.Systems.RPG
         /// <param name="weaponFacingDiffers">AS3 <c>currentWeapon.storona != storona</c>.</param>
         public static float ComposePrecisionMultiplier(
             float allPrecMult, float runPenalty, float jumpPenalty, float stayBonus, float backPenalty,
-            bool isGrounded, float dx, float dy, bool weaponFacingDiffers)
+            bool isGrounded, float dx, float dy, bool weaponFacingDiffers,
+            bool suppressSituational = false)
         {
             float precMult = allPrecMult;
 
-            // AS3: `if(this.sats.que.length == 0 && !this.lurked)` — always true in the port.
-            // See the instance method's remarks; the gate is reproduced as a comment, not dead state.
-
-            // `runPenalty > 0` is a real guard, not a formality: the perk sets it to 0.25, but a
-            // future `<sk ref='mult'>` could zero it, and AS3 would then skip the term entirely
-            // rather than multiplying by 1.
-            if (runPenalty > 0f && (dx > 10f || dx < -10f || dy > 10f || dy < -10f))
+            // AS3: `if(this.sats.que.length == 0 && !this.lurked)` — all four situational terms
+            // sit inside this gate; allPrecMult is assigned before it.
+            if (!suppressSituational)
             {
-                precMult *= 1f - runPenalty;
-            }
+                // `runPenalty > 0` is a real guard, not a formality: the perk sets it to 0.25, but a
+                // future `<sk ref='mult'>` could zero it, and AS3 would then skip the term entirely
+                // rather than multiplying by 1.
+                if (runPenalty > 0f && (dx > 10f || dx < -10f || dy > 10f || dy < -10f))
+                {
+                    precMult *= 1f - runPenalty;
+                }
 
-            // Airborne. Note this is `!stay`, so it fires on *every* jump, not only while rising.
-            if (!isGrounded)
-            {
-                precMult *= 1f - jumpPenalty;
-            }
+                // Airborne. Note this is `!stay`, so it fires on *every* jump, not only while rising.
+                if (!isGrounded)
+                {
+                    precMult *= 1f - jumpPenalty;
+                }
 
-            // Grounded AND nearly stationary. Mutually exclusive with the jump term by construction
-            // (`stay` vs `!stay`), which is why the oracle can write them as two separate ifs.
-            if (isGrounded && dx < 1f && dx > -1f)
-            {
-                precMult *= 1f + stayBonus;
-            }
+                // Grounded AND nearly stationary. Mutually exclusive with the jump term by construction
+                // (`stay` vs `!stay`), which is why the oracle can write them as two separate ifs.
+                if (isGrounded && dx < 1f && dx > -1f)
+                {
+                    precMult *= 1f + stayBonus;
+                }
 
-            // Firing behind yourself.
-            if (weaponFacingDiffers)
-            {
-                precMult *= 1f - backPenalty;
+                // Firing behind yourself.
+                if (weaponFacingDiffers)
+                {
+                    precMult *= 1f - backPenalty;
+                }
             }
 
             return precMult;
@@ -3958,6 +4030,13 @@ namespace PFE.Systems.RPG
                 case "allPrecMult":
                     allPrecMult = ApplyFloatOp(allPrecMult, refType, val);
                     TrackFactor("allPrecMult", sourceId ?? "stat", sourceType, val, allPrecMult);
+                    break;
+                case "precMultCont":
+                    // Unit.as:328 / Pers.as:886 — the status accuracy multiplier written by the
+                    // blindness / contusion / drunk / weak effect rows (`ref='mult'`, Unit.as:1634's
+                    // `this.owner.precMultCont`). The effect pass resets it to 1 first, then replays.
+                    precMultCont = ApplyFloatOp(precMultCont, refType, val);
+                    TrackFactor("precMultCont", sourceId ?? "stat", sourceType, val, precMultCont);
                     break;
                 case "runSpeedMult":
                     runSpeedMult = ApplyFloatOp(runSpeedMult, refType, val);

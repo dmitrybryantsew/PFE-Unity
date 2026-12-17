@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
+using PFE.Systems.Combat;
 using PFE.Systems.Loot;
 using PFE.Systems.Map;
 using PFE.Systems.Weapons;
@@ -486,6 +487,21 @@ namespace PFE.Entities.Enemies.Archetypes
                 rolled != null ? (int)rolled.weaponType : 0,
                 WeaponKrep,
                 rolled != null);
+        }
+
+        protected override float ResolveEnemyMazil()
+        {
+            UnitDefinition def = Definition;
+            if (def == null) return 0f;
+
+            ArmedShooterBrain brain = ShooterBrain;
+            int familyState = brain != null ? brain.FamilyState : 0;
+            return EnemyMazilRules.ArmedShooter(
+                FamilyId,
+                def.isSniper,
+                familyState,
+                AttackerType,
+                IsLevitated);
         }
 
         /// <summary>

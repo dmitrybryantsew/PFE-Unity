@@ -133,6 +133,7 @@ namespace PFE.Entities.Enemies.Bosses
         protected int _aiTCh = InitialAiTCh;
         protected int _aiJump;
         protected int _aiAttackT;
+        protected float _mazil;
         protected int _kolEmit = 8;
 
         /// <summary>AS3 <c>called</c> (<c>:22</c>) — how many quarter-HP reinforcements have been called.</summary>
@@ -154,6 +155,7 @@ namespace PFE.Entities.Enemies.Bosses
         public int BossState => _bossState;
         public int Variant { get => _variant; set => _variant = value; }
         public int AiTicks => _aiTCh;
+        public float Mazil => _mazil;
 
         /// <summary>How many quarter-HP reinforcement calls have been made (<c>called</c>, <c>:22</c>).</summary>
         public int ReinforcementsCalled => _called;
@@ -181,12 +183,14 @@ namespace PFE.Entities.Enemies.Bosses
         protected override void Awake()
         {
             base.Awake();
+            _mazil = 0f;
             ApplyTuning();
         }
 
         public override void OnDefinitionAssigned()
         {
             base.OnDefinitionAssigned();
+            _mazil = 0f;
             ApplyTuning();
         }
 
@@ -260,6 +264,7 @@ namespace PFE.Entities.Enemies.Bosses
         public override void Initialize(ITileQueryService tileQuery, SimLoop simLoop)
         {
             base.Initialize(tileQuery, simLoop);
+            _mazil = 0f;
             AnchorSpawnHeight();
         }
 
@@ -538,6 +543,8 @@ namespace PFE.Entities.Enemies.Bosses
         /// </summary>
         protected virtual void Attack()
         {
+            _mazil = EnemyMazilRules.BossRaider(_bossState, _mazil);
+
             // Release first, then let the branch below press it: `EnemyWeaponMount` latches its trigger
             // until told otherwise, so a tick that does not fire must actively let go. This is the bug
             // `ArmedShooterBrain` documents at length ("the trigger was never true while a mount ticked").
@@ -591,10 +598,6 @@ namespace PFE.Entities.Enemies.Bosses
         /// </summary>
         protected virtual void AttackRanged()
         {
-            // `mazil = 10;` (`:517`) is the shot-spread penalty — `Weapon.as:1460` adds it, in degrees,
-            // to the weapon's own `deviation`. Not modelled, for the reason `ArmedShooterBrain` records at
-            // its own `mazil` line: `Unit.mazil` reaches the shot through `Pers.mazilAdd`, and an NPC in
-            // this port has no stat source to put it on. Recorded here rather than invented.
             if (AttackOch > 0)
             {
                 if (_aiAttackT <= 0)

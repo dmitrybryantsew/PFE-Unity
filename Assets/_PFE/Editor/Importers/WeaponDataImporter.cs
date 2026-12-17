@@ -484,6 +484,12 @@ namespace PFE.Editor.Importers
 
             def.projectileSpeed = AttrF(phis, "speed",     100f);
             def.deviation       = AttrF(phis, "deviation", 0f);
+            // Recoil — Weapon.as:735 reads `<phis recoil>` into `this.recoil` (int), and
+            // Weapon.as:569 derives `recoilUp = recoil / 2` — AS3 int division, truncating toward
+            // zero — with the AS3 enemy x0.2 applied at runtime, not in the data. Store the lift
+            // alongside the frame count so the controllers read the same rule.
+            def.recoilFrames    = AttrI(phis, "recoil",    0);
+            def.recoilLift      = def.recoilFrames / 2;
             def.bulletGravity   = AttrF(phis, "grav",      0f);
             def.bulletAccel     = AttrF(phis, "accel",     0f);
             def.bulletFlame     = AttrI(phis, "flame",     0);

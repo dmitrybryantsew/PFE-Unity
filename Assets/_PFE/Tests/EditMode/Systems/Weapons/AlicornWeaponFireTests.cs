@@ -126,6 +126,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             public float MazilAdd => 0f;
             public float WeaponRotationMultiplier => 1f;
             public float PrecisionMultiplier => 1f;
+            public float PrecMultCont => 1f;
             public float WeaponSkillMultiplier(int skillCode) => 1f;
             public int   OwnerWeaponSkillLevel(int skillCode) => HitAvoidance.UnknownOwnerSkillLevel;
 

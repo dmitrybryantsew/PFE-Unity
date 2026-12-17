@@ -178,6 +178,9 @@ namespace PFE.Entities.Enemies.Bosses
         public static string WeaponIdFor(int variant) =>
             variant == 2 ? FlamerWeaponId : CarbineWeaponId;
 
+        protected override float ResolveEnemyMazil()
+            => BossBrain is BossRaiderBrain raider ? raider.Mazil : 0f;
+
         /// <summary>
         /// Build the mount for the variant's weapon — the constructor half of
         /// <c>UnitBossRaider</c> that the port was missing, which is why the boss had no gun.

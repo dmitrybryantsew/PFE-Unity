@@ -214,10 +214,14 @@ namespace PFE.Systems.Weapons
         public readonly float AntiPrecision;
 
         /// <summary>
-        /// The owner's precision multiplier — AS3 <c>owner.precMult</c> as consumed by
-        /// <c>Weapon.resultPrec</c> (<c>Weapon.as:1634</c>), i.e. the product of
+        /// The owner's half of the shot's precision multiplier — AS3 <c>owner.precMult</c> as
+        /// consumed by <c>Weapon.resultPrec</c> (<c>Weapon.as:1634</c>), i.e. the product of
         /// <c>Pers.allPrecMult</c> and the four situational locomotion terms
-        /// (<c>UnitPlayer.as:1181-1200</c>).
+        /// (<c>UnitPlayer.as:1181-1200</c>). <see cref="FromWeapon"/> multiplies this by the weapon's
+        /// own half (<c>allPrecMult * familyPrec</c>, <c>Weapon.as:976/:1006</c>), the halved skill
+        /// term, and — for the base weapon path only — the owner's
+        /// <see cref="IWeaponStatSource.PrecMultCont"/> status multiplier (<c>Unit.precMultCont</c>,
+        /// <c>:1634</c>).
         ///
         /// <para><b>Why this is a separate field and not pre-multiplied into
         /// <see cref="Precision"/>.</b> They have different origins and different lifetimes:
@@ -758,8 +762,12 @@ namespace PFE.Systems.Weapons
             //   armor (ammoArmor)  is a MULTIPLIER on armour effectiveness (Unit.damage:3636-3640),
             //                      so it composes multiplicatively with the weapon's own value.
             //   knock (ammoOtbros) is a knockback MULTIPLIER (Unit.damage:4092 area), same shape.
-            //   prec  (ammoPrec)   multiplies the bullet's accuracy, so it composes with the owner's
-            //                      precision multiplier rather than replacing it.
+            //   prec  (ammoPrec)   reaches the bullet through `setBullet` (`b.precision = precision *
+            //                      ammoPrec`, Weapon.as:1675), but Weapon.shoot calls setBullet at
+            //                      :1522 and then overwrites b.precision at :1531 with resultPrec —
+            //                      so for every resultPrec weapon (guns, melee, magic) the round's
+            //                      prec is DISCARDED. Only thrown weapons (WThrow, which calls
+            //                      setBullet and never resultPrec) keep `precision * ammoPrec`.
             //   damage (ammoDamage) is a DIRECT multiplier on the shot's damage — AS3
             //                      `b.damage = resultDamage(damage, skill) * this.ammoDamage`
             //                      (Weapon.as:1516; the melee twin is WClub.as:593). It applies to the
@@ -838,6 +846,12 @@ namespace PFE.Systems.Weapons
             // FromWeapon's damage fields — see ThrownWeaponController).
             bool isMagic  = def.weaponType == WeaponType.Magic;
             bool isThrown = def.weaponType == WeaponType.Thrown;
+            bool isMelee  = def.weaponType == WeaponType.Melee;
+            // WClub (melee), WKick/WPunch (unarmed) and WThrow (thrown) build their bullet through
+            // setBullet only — they never call `Weapon.resultPrec`, so `b.precision` stays
+            // `precision * ammoPrec` (:1675). Everything else (base Weapon, WMagic via `super.shoot`)
+            // reaches :1531, which OVERWRITES that with resultPrec and discards `ammoPrec`.
+            bool usesResultPrec = !(isThrown || isMelee || def.IsUnarmed);
 
             // WThrow inlines its own damage expression instead of calling resultDamage
             // (WThrow.as:185-186):
@@ -860,6 +874,19 @@ namespace PFE.Systems.Weapons
             float skillPrecisionFactor = (isMagic || isThrown)
                 ? 1f
                 : 1f + (weaponSkillMultiplier - 1f) * 0.5f;
+
+            // AS3 `Weapon.resultPrec` (Weapon.as:1634) builds the shot's precision from the WEAPON's
+            // `precMult` and the OWNER's `precMult`:
+            //   weapon.precMult = Pers.allPrecMult * familyPrec   (setPers, :976/:1006)
+            //   owner.precMult  = Pers.allPrecMult * situational   (UnitPlayer.as:1181-1200)
+            // The `precisionMultiplier` argument is the owner half (PrecisionMultiplier), and the
+            // standing `allPrecMult` appears in BOTH halves — so the product carries `allPrecMult²`,
+            // which is the oracle's own composition. `PrecMultCont` is the separate status
+            // multiplier (blindness/contusion/drunk/weak) that `resultPrec` folds from `owner`;
+            // WMagic.resultPrec omits it (:105-108) and WThrow never calls resultPrec, so it is
+            // applied only for the base weapon path.
+            float ownerAllPrecMult  = ownerStats != null ? ownerStats.AllPrecMult  : 1f;
+            float ownerPrecMultCont = ownerStats != null ? ownerStats.PrecMultCont : 1f;
 
             // ── The weapon's perk family (Weapon.setPers:999-1041) ──────────────────────────────
             //
@@ -994,25 +1021,26 @@ namespace PFE.Systems.Weapons
                 // AS3 sets `b.tipBullet = 1` only in WClub.shoot() (WClub.as:150), and
                 // Weapon.create() routes tip==1 to WClub — so the weapon type *is* the tipBullet
                 // signal. Deriving it here means a new melee weapon cannot forget to set it.
-                isMelee:           def.weaponType == WeaponType.Melee,
+                isMelee:           isMelee,
                 // The two attacker-side proc channels, carried on the shot exactly as AS3 carries them
                 // on the bullet.
                 critInvis:         critInvisChance,
                 desintegr:         desintegrChance,
                 // AS3's resultPrec folds owner.precMult into the bullet's precision at fire time
-                // (Weapon.as:1634, :1531). The port carries it as a factor so the raw weapon value
-                // stays visible; whoever evaluates accuracy composes the two. The round's own `prec`
-                // rides here too, for the same reason.
+                // (Weapon.as:1634, :1531), alongside the weapon's own `precMult` half
+                // (`allPrecMult * familyPrec`). The port carries it as a factor so the raw weapon
+                // value stays visible; whoever evaluates accuracy composes the two.
                 //
                 // The weapon skill enters through the same call — `resultPrec(owner.precMult, _loc1_)`
                 // (:1531) — but HALVED: `(1 + (_loc1_-1) * 0.5)` (:1634). So a x2.0 skill multiplier
                 // (20 points) tightens the spread by x1.5, not x2. WMagic overrides resultPrec and
                 // drops that term entirely (WMagic.as:105-108), which is why `skillPrecisionFactor`
-                // is 1 for magic.
-                precisionMultiplier: isThrown
-                                     ? ammoPrec
-                                     : precisionMultiplier * ammoPrec * skillPrecisionFactor
-                                       * perkPrecisionMult,
+                // is 1 for magic. The round's `ammoPrec` never survives here: `setBullet` wrote it
+                // before `:1531` overwrote `b.precision` with `resultPrec`.
+                precisionMultiplier: usesResultPrec
+                                     ? precisionMultiplier * ownerAllPrecMult * skillPrecisionFactor
+                                       * perkPrecisionMult * (isMagic ? 1f : ownerPrecMultCont)
+                                     : ammoPrec,
                 ammo:              ammo
             );
         }

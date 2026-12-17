@@ -115,6 +115,11 @@ namespace PFE.Systems.Weapons.Controllers
 
         private float _frameAccum;
         private bool  _attackHeld;
+        private Vector2 _lastAimTarget;
+
+        // AS3 declares `recoilMult:int` (Weapon.as:190), but the port keeps it float so the `hardness`
+        // perk's v1='0.2' (AllData.as:5444) scales recoil instead of truncating the multiplier to 0.
+        private float RecoilMult => _statSource != null ? _statSource.RecoilMult : 1f;
 
         private readonly List<ShotPlan> _plans = new();
 
@@ -278,6 +283,8 @@ namespace PFE.Systems.Weapons.Controllers
 
         private void TickOneFlashFrame(Vector2 hornPoint, Vector2 aimTarget)
         {
+            _lastAimTarget = aimTarget;
+
             // ── Position: SNAP to horn point every frame (no lerp) ────────────
             // AS3: X = owner.magicX; Y = owner.magicY  (inside tip==5 branch)
             State.X = hornPoint.x;
@@ -505,9 +512,13 @@ namespace PFE.Systems.Weapons.Controllers
                 float spreadOffset = pellets > 1
                     ? (i - (pellets - 1) / 2f) * _def.deviation * Mathf.PI / 360f
                     : 0f;
-                // AS3 `:1496`: `rot - rotUp*storona/50 + _loc2_ + (_loc3_ - (kol-1)/2)*deviation*π/360`.
+                // AS3 :1496: `rot - rotUp*storona/50 + _loc2_ + (_loc3_ - (kol-1)/2)*deviation*π/360`.
                 // The deviation is the shared per-shot term; only the fan term differs per pellet.
-                float pelletAngle = State.Rot + deviation + spreadOffset;
+                // `storona` (Weapon.as:1060-1067) is +1 when the muzzle is left of the aim point
+                // (facing right) and -1 otherwise, including a straight-vertical aim; in Unity's
+                // Y-up space the lift is `+rotUp*storona/50`.
+                float facingSign = State.X < _lastAimTarget.x ? 1f : -1f;
+                float pelletAngle = State.Rot + deviation + State.RotUp * facingSign / 50f + spreadOffset;
 
                 _plans.Add(new ShotPlan(
                     origin:        ShotOrigin.HornPoint,
@@ -531,8 +542,18 @@ namespace PFE.Systems.Weapons.Controllers
             // No durability charge. AS3's Weapon.shoot() (Weapon.as:1596) reads
             //   if(owner.player && tip < 4 && tip != 0 && !(loc.train || World.w.alicorn)) hp -= 1 + ammoHP;
             // — tip 5 is excluded, so magic weapons never wear out. The port charged 1 per shot.
-            State.TRet   = _def.recoilFrames;
-            State.RotUp += _def.recoilLift;
+            // AS3 Weapon.as:1612-1617 (inherited by WMagic.shoot via super.shoot()): recoilMult
+            // scales both the window and the angular lift, and a weapon whose authored recoil is
+            // above 3 never gets a window shorter than 3 frames.
+            State.TRet = Mathf.RoundToInt(_def.recoilFrames * RecoilMult);
+            if (_def.recoilFrames > 3 && State.TRet < 3)
+                State.TRet = 3;
+            // AS3 Weapon.as:570-573 scales recoilUp by 0.2 for any non-player owner, and AS3's
+            // `recoilUp` is an int (Weapon.as:188) so that scale truncates toward zero.
+            float baseLift = State.OwnerFaction == FactionType.Player
+                ? _def.recoilLift
+                : (int)(_def.recoilLift * 0.2f);
+            State.RotUp += baseLift * RecoilMult;
             // `if(this.animated && this.t_shoot <= 1) { vis.gotoAndPlay("shoot"); t_shoot = 3; }`
             // (Weapon.as:1600). `Animated` is false for a charge-up weapon, so mray never arms the
             // lockout and the presenter falls through to its prep branch.

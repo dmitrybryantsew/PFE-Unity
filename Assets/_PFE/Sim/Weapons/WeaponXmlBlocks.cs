@@ -709,7 +709,7 @@ namespace PFE.Systems.Weapons
                                "knock", "destroy", "pier", "kol", "dkol", "expl", "damexpl", "expltip",
                                "explkol", "prep", "time", "radio", "sens", "tipdam", "crit" },
             ["phis"] = new[] { "speed", "deviation", "grav", "accel", "flame", "navod", "long", "minlong",
-                               "bumc" },
+                               "bumc", "recoil" },
             ["vis"]  = new[] { "vweap", "vbul", "visexpl", "spring", "bulanim", "shell", "phisbul",
                                "shine", "tipdec", "flare" },
             ["snd"]  = new[] { "shoot", "reload", "hit", "prep", "t1", "t2", "noise", "fall", "sens" },
@@ -856,15 +856,13 @@ namespace PFE.Systems.Weapons
         /// dropped with no trace at all (constraint 12) — that is how a whole subsystem went missing
         /// before. Naming them turns a silent drop into a line in the import log.</para>
         ///
-        /// <para><b>On the shipped <c>AllData.as</c> this returns exactly five names, all on
-        /// <c>&lt;phis&gt;</c>:</b> <c>drot</c>, <c>drot2</c>, <c>m</c>, <c>massa</c> and <c>recoil</c>.
-        /// Four of them (<c>drot</c>, <c>drot2</c>, <c>m</c>, <c>massa</c>) are attributes the port reads
-        /// nowhere, variant or not — AS3's rotation/gravity variants and its <c>&lt;phis m&gt;</c> mass
-        /// override, both already recorded as unimported on <c>WeaponDefinition</c>. <c>recoil</c> is the
-        /// interesting one: <c>WeaponDefinition.recoilFrames</c> <i>exists</i> and the importer never
-        /// fills it, so this list surfaces a pre-existing gap on the base tier too. That the list is
-        /// <b>non-empty</b> is what makes this report provably not vacuous — a control, not a
-        /// decoration.</para>
+        /// <para><b>On the shipped <c>AllData.as</c> this returns exactly four names, all on
+        /// <c>&lt;phis&gt;</c>:</b> <c>drot</c>, <c>drot2</c>, <c>m</c> and <c>massa</c>.
+        /// All four are attributes the port reads nowhere, variant or not — AS3's rotation/gravity
+        /// variants and its <c>&lt;phis m&gt;</c> mass override, both already recorded as unimported
+        /// on <c>WeaponDefinition</c>. <c>recoil</c> is now imported (into <c>recoilFrames</c> and
+        /// <c>recoilLift</c>), so it is no longer reported. That the list is <b>non-empty</b> is what
+        /// makes this report provably not vacuous — a control, not a decoration.</para>
         /// </summary>
         public static List<string> UnreadAttributeNames(WeaponVariantData data)
         {

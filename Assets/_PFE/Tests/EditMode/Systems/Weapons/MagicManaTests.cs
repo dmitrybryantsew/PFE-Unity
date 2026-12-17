@@ -105,6 +105,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             /// <summary>AS3 <c>Pers.drotMult</c>; a test double tracks at 1×.</summary>
             public float WeaponRotationMultiplier => 1f;
             public float PrecisionMultiplier => 1f;
+            public float PrecMultCont => 1f;
             public float WeaponSkillMultiplier(int skillCode) => WeaponSkillMult;
             public int OwnerWeaponSkillLevel(int skillCode) => OwnerSkillLevel;
 

@@ -74,16 +74,24 @@ namespace PFE.Entities.Player
         // rather than defaulted, so a model that is not there cannot silently report a multiplier.
         private PFE.Systems.RPG.CharacterStats _characterStats;
 
+        // The locomotion state PublishPrecisionState last composed from, kept so
+        // RefreshPrecisionState can re-evaluate the two providers after
+        // PlayerWeaponLoadout.DriveSatsQueue() without re-deriving movement from the motor.
+        // _hasPrecisionState guards a refresh arriving before the first movement tick.
+        private MovementMotorState _lastPrecisionState;
+        private bool _hasPrecisionState;
+
         /// <summary>
         /// AS3 <c>currentWeapon.massa</c> — the equipped weapon's mass, already divided by 50
         /// (<c>Weapon.as:715-721</c>), or <c>null</c> when nothing supplies one.
         /// </summary>
         /// <remarks>
         /// <para><b>A provider, not a reference, because locomotion does not own the weapon.</b> The
-        /// weapon's facing is already left to the owner for the same reason (see the
-        /// <c>weaponFacingDiffers: false</c> publish), so adding a weapon dependency here would create a
-        /// second owner for one piece of state. <c>PlayerController</c> — which does own the loadout —
-        /// wires this up.</para>
+        /// weapon's facing is supplied the same way through <see cref="WeaponFacingDiffersProvider"/>
+        /// (see <see cref="SuppressSituationalPrecisionProvider"/> for the S.A.T.S./lurk gate), so
+        /// adding a weapon dependency here would create a second owner for one piece of state.
+        /// <c>PlayerController</c> — which does own the loadout — wires these up for the local
+        /// player, and <c>PfeRemoteBody</c> wires them for a host-simulated peer.</para>
         ///
         /// <para><b>Null means "no weapon", which is a real state</b> — unarmed, or a rig with no
         /// loadout — and it skips the penalty rather than treating it as mass 0. The two happen to
@@ -91,6 +99,12 @@ namespace PFE.Entities.Player
         /// distinction matters if the rule ever grows a term for "no weapon at all".</para>
         /// </remarks>
         public System.Func<float> WeaponMassProvider { get; set; }
+
+        /// <summary>AS3 <c>sats.que.length != 0 || lurked</c> — skips all four situational precision terms.</summary>
+        public System.Func<bool> SuppressSituationalPrecisionProvider { get; set; }
+
+        /// <summary>AS3 <c>currentWeapon.storona != storona</c> — weapon faces opposite the body.</summary>
+        public System.Func<bool> WeaponFacingDiffersProvider { get; set; }
 
         private Vector2 _moveInput;
         private bool _jumpHeld;
@@ -298,28 +312,61 @@ namespace PFE.Entities.Player
         /// 60/90/120 Hz build, which is exactly what "nothing may derive from a different value"
         /// forbids.</para>
         ///
-        /// <para><b>Weapon-facing is left false here.</b> AS3's term is
-        /// <c>currentWeapon.storona != storona</c> — a comparison of the equipped weapon's facing
-        /// against the body's. The weapon's facing is derived from the cursor
-        /// (<c>Weapon.as:1062-1066</c>), which the locomotion layer does not own, so publishing
-        /// <c>false</c> is the honest "not known here" value and keeps the term out of the multiplier
-        /// rather than guessing it. The back-penalty therefore reads as not-applied until a caller
-        /// that knows both facings supplies it — recorded as an open divergence, not silently
-        /// approximated.</para>
+        /// <para><b>Weapon-facing and the S.A.T.S./lurk gate come from providers.</b> AS3's term is
+        /// <c>currentWeapon.storona != storona</c>, and all four terms sit inside
+        /// <c>sats.que.length == 0 &amp;&amp; !lurked</c>. The locomotion layer does not own the weapon,
+        /// S.A.T.S. queue or lurk state, so <see cref="SuppressSituationalPrecisionProvider"/> and
+        /// <see cref="WeaponFacingDiffersProvider"/> are wired by <c>PlayerController</c>, which owns
+        /// all three. A null provider is the honest "not known here" value and keeps the term out of
+        /// the multiplier rather than guessing it.</para>
         /// </summary>
         private void PublishPrecisionState(MovementMotorState state)
         {
+            _lastPrecisionState = state;
+            _hasPrecisionState = true;
+
             if (_characterStats == null)
                 return;
 
             const float fps = PFE.Core.SimClock.FramesPerSecond;   // canonical 30, not the live rate
             float unitsToPixelsPerFrame = TileQueryConstants.UnitToPixel / fps;
 
+            bool suppressSituational =
+                SuppressSituationalPrecisionProvider != null && SuppressSituationalPrecisionProvider();
+            bool weaponFacingDiffers =
+                WeaponFacingDiffersProvider != null && WeaponFacingDiffersProvider();
+
             _characterStats.CurrentPrecisionState = new PFE.Systems.RPG.CharacterStats.PrecisionState(
                 isGrounded:          state.IsGrounded,
                 dx:                  state.Velocity.x * unitsToPixelsPerFrame,
                 dy:                  state.Velocity.y * unitsToPixelsPerFrame,
-                weaponFacingDiffers: false);
+                weaponFacingDiffers: weaponFacingDiffers,
+                suppressSituational: suppressSituational);
+        }
+
+        /// <summary>
+        /// Re-publish <see cref="PFE.Systems.RPG.CharacterStats.CurrentPrecisionState"/> from the
+        /// tick's already-resolved locomotion state, re-evaluating the providers against state the
+        /// weapon layer has just changed.
+        ///
+        /// <para><b>Why one tick needs a second publish.</b> This controller runs at execution order
+        /// -200 and <c>PlayerWeaponLoadout</c> at -100, so the publish at the end of
+        /// <see cref="FixedUpdate"/> reads <see cref="SuppressSituationalPrecisionProvider"/> and
+        /// <see cref="WeaponFacingDiffersProvider"/> <i>before</i> the loadout's
+        /// <c>DriveSatsQueue()</c> runs. On the tick that charges and pops the queue's last cell, AS3
+        /// runs <c>sats.act()</c> first and only then evaluates <c>if (sats.que.length == 0 &amp;&amp;
+        /// !lurked)</c> (<c>UnitPlayer.as:1133-1201</c>); without this refresh the suppression
+        /// overhangs by one tick. The loadout invokes it immediately after <c>DriveSatsQueue()</c>,
+        /// before the held weapon and the grenade slot tick, so every shot or throw on that tick
+        /// carries the post-queue suppression and the freshly moved aim point. Movement inputs stay
+        /// the ones this tick published — only the providers are re-read.</para>
+        /// </summary>
+        public void RefreshPrecisionState()
+        {
+            if (!_hasPrecisionState)
+                return;
+
+            PublishPrecisionState(_lastPrecisionState);
         }
 
         /// <summary>
@@ -676,9 +723,9 @@ namespace PFE.Entities.Player
         ///
         /// <para>Read fresh from <see cref="TilePhysicsController.CurrentRoom"/> for the same reason
         /// <see cref="LevitationAllowed"/> is: the flag is per-room and the player crosses rooms
-        /// without a respawn. <c>hasSky</c> is the importer's <c>sky="1"</c> / <c>backwall="sky"</c>
-        /// flag (<c>RoomEnvironment.hasSky</c>), the same value <c>RoomCollisionTileGrid.OpenSky</c>
-        /// reads.</para>
+        /// without a respawn. <c>hasSky</c> is the importer's <c>sky="1"</c> flag
+        /// (<c>RoomEnvironment.hasSky</c>), the same value <c>RoomCollisionTileGrid.OpenSky</c>
+        /// reads. Visual <c>backwall="sky"</c> is unrelated and never grants flight.</para>
         /// </summary>
         private bool InSkyRoom
         {
@@ -1131,13 +1178,30 @@ namespace PFE.Entities.Player
                 // `walkSpeed * 3`; both orderings live in FlightMath.FlyingCeiling. Crouch sits
                 // after run in the ladder (`:2476-2478`) and overwrites it; water cannot reach this
                 // branch because a submerged flyer's flight is ended in UpdateFlight.
-                speed = Crouching(state)
+                bool flyingGroundedRun = (_runHeld || RunForced) && state.IsGrounded;
+                bool flyingCrouched = Crouching(state);
+                speed = flyingCrouched
                     ? walkSpeed * Mathf.Clamp(crouchSpeedMultiplier, 0.1f, 1f) * FlightMath.SpeedMultiplier
                     : FlightMath.FlyingCeiling(
                         walkSpeed,
                         runSpeed,
                         running: (_runHeld || RunForced) && state.IsGrounded,
                         inSky: InSkyRoom);
+
+                // AS3 `UnitPlayer.as:2488-2491` runs BEFORE `if(isFly)` (`:2500-2516`):
+                //   - Normal airborne cruising (`!flyingGroundedRun && !InSkyRoom`) has `maxSpeed == walkSpeed`
+                //     at `:2488`, so heavy weapons do NOT slow it (the `1.3` multiply comes later).
+                //   - Grounded running (`flyingGroundedRun && runSpeed > walkSpeed`) and sky-room non-boost
+                //     cruising (`!flyingGroundedRun && InSkyRoom`) exceed `walkSpeed` at `:2488`, so they DO
+                //     take the penalty (multiplication commutes with `FlightMath.SpeedMultiplier`).
+                //   - `AlicornBoostActive` below overwrites `speed` outright (`:2506`), so heavy Alicorn
+                //     weapons (`a_expl`, `a_fire`, `a_energ`) never slow the Alicorn flight boost.
+                if (!flyingCrouched && WeaponMassProvider != null && (flyingGroundedRun ? runSpeed > walkSpeed : InSkyRoom))
+                {
+                    float bigGunsSlow = _characterStats != null ? _characterStats.bigGunsSlow : 0;
+                    speed = PFE.Sim.Physics.HeavyWeaponSpeedMath.Apply(
+                        speed, walkSpeed, WeaponMassProvider(), bigGunsSlow);
+                }
 
                 // `:2503-2511` — the Alicorn Armor's Shift boost REPLACES that ceiling with
                 // `runSpeed * pers.alicornFlyMult`, and needs more than 20 mana. The boost's own
@@ -1175,13 +1239,9 @@ namespace PFE.Entities.Player
 
             // AS3 `UnitPlayer.as:2488-2490` — a heavy weapon costs you speed while running, and the
             // `bigsize` perk removes the penalty (`Pers.bigGunsSlow` 1 -> 0). It sits AFTER the
-            // run/crouch/swim ladder because the oracle's first term is `maxSpeed > walkSpeed`, i.e. it
-            // only ever bites on the branch that produced a running speed.
-            //
-            // The mass is read through a provider rather than a reference: locomotion does not own the
-            // equipped weapon (the same reason the weapon-facing term at `MovementMotorState` is left
-            // false). `WeaponMassProvider` answers AS3's `currentWeapon.massa`, i.e. `<phis massa>/50`.
-            if (WeaponMassProvider != null)
+            // run/crouch/swim ladder and BEFORE `if(isFly)` (handled inside the flying branch above
+            // so normal flight cruising and the Alicorn boost are not penalized).
+            if (!_isFlying && WeaponMassProvider != null)
             {
                 float bigGunsSlow = _characterStats != null ? _characterStats.bigGunsSlow : 0;
                 speed = PFE.Sim.Physics.HeavyWeaponSpeedMath.Apply(

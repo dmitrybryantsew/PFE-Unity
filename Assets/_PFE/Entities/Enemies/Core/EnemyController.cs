@@ -494,6 +494,17 @@ namespace PFE.Entities.Enemies
         /// </summary>
         protected virtual WeaponHoldRule ResolveHoldRule() => WeaponHoldRule.Base;
 
+        protected virtual float ResolveEnemyMazil() => 0f;
+
+        /// <summary>
+        /// The one stat source every mount this enemy builds reads live from. Cached per controller so
+        /// a multi-weapon enemy — an alicorn's <c>alilight</c> and <c>alipsy</c>, a boss's gun — reuses
+        /// one wrapper and one pair of delegates instead of allocating a source per mount. Both
+        /// providers read live state (<see cref="ResolveEnemyMazil"/> and
+        /// <c>UnitStats.PrecMultCont</c>), so every mount still observes later changes.
+        /// </summary>
+        private EnemyWeaponStatSource _weaponStatSource;
+
         /// <summary>
         /// Equip a weapon by id and return its mount. Idempotent per id: calling twice returns the same
         /// mount rather than stacking a second controller on the unit.
@@ -546,7 +557,12 @@ namespace PFE.Entities.Enemies
             // not one shared fraction of the body.
             mount.HoldRule = ResolveHoldRule();
 
-            mount.Initialize(def, Faction, _projectileFactory, _resolver, _soundService, _debugSettings, _rng);
+            _weaponStatSource ??= new EnemyWeaponStatSource(
+                mazil: ResolveEnemyMazil,
+                precMultCont: () => UnitStats != null ? UnitStats.PrecMultCont : 1f);
+
+            mount.Initialize(def, Faction, _projectileFactory, _resolver, _soundService, _debugSettings, _rng,
+                statSource: _weaponStatSource);
 
             // Two per-instance factors stamp every mount this unit ever builds — the starred enemy's
             // and the room level's — including one built by a re-roll long after both were known. See

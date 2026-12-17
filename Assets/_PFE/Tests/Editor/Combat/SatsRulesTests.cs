@@ -33,13 +33,14 @@ namespace PFE.Tests.Editor.Combat
             float mazil = 0f,
             float dexterity = 1f,
             float bodyHeightPx = 80f,
-            float precMult = 1f)
+            float precMult = 1f,
+            float precMultCont = 1f)
         {
             return new SatsPrecInputs(
                 precisionPx: precisionPx,
                 precMult: precMult,
                 skillMultiplier: skillMultiplier,
-                precMultCont: 1f,
+                precMultCont: precMultCont,
                 antiPrecisionPx: antiPrecisionPx,
                 deviationDeg: deviationDeg,
                 mazil: mazil,
@@ -91,6 +92,29 @@ namespace PFE.Tests.Editor.Combat
             Assert.AreEqual(0.9090909f, p, Tol,
                 "Weapon.as:1634's `(1 + (skill - 1) * 0.5)` is a 50%-per-multiplier ramp. Dropping it " +
                 "makes every weapon read as if the player had no points in the skill.");
+        }
+
+        [Test]
+        public void Precision_ScalesByOwnerPrecMultCont_Blindness()
+        {
+            // 320 / 1000 / 1.1 = 0.290909…; blindness's precMultCont (0.4) multiplies resultPrec
+            // (Weapon.as:1634), so the Oracle reports 0.116363…
+            float clear = SatsRules.HitChance(Neutral(distancePx: 1000f));
+            float blinded = SatsRules.HitChance(Neutral(distancePx: 1000f, precMultCont: 0.4f));
+
+            Assert.AreEqual(0.1163636f, blinded, Tol,
+                "Sats.as:334 calls weapon.resultPrec(1, skill), and the base Weapon.resultPrec folds " +
+                "owner.precMultCont (Weapon.as:1634). A status multiplier of 0.4 must scale the " +
+                "S.A.T.S. hit chance by 0.4 — a hardcoded 1.0 makes blindness invisible to S.A.T.S.");
+            Assert.AreEqual(clear * 0.4f, blinded, Tol);
+
+            // The antiprec branch assigns p directly and never touches resultPrec (Sats.as:336-339),
+            // so the status multiplier must not scale it either.
+            float anti = SatsRules.HitChance(Neutral(distancePx: 160f, antiPrecisionPx: 320f));
+            float antiBlinded = SatsRules.HitChance(
+                Neutral(distancePx: 160f, antiPrecisionPx: 320f, precMultCont: 0.4f));
+            Assert.AreEqual(anti, antiBlinded, Tol,
+                "inside the minimum range the Oracle replaces p with the ramp and never reads resultPrec");
         }
 
         // ── getPrec: the antiprec branch (Sats.as:336-339) ─────────────────────────────────

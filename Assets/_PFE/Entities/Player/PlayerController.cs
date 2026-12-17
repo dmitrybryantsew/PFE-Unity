@@ -928,6 +928,28 @@ namespace PFE.Entities.Player
                     var weapon = _loadout != null ? _loadout.Current?.State.Def : null;
                     return weapon != null ? weapon.meleeMassa / 50f : 0f;
                 };
+                _locomotion.SuppressSituationalPrecisionProvider = () =>
+                    (_sats != null && _sats.HasQueuedShots) || (_lurk != null && _lurk.IsLurked);
+                _locomotion.WeaponFacingDiffersProvider = () =>
+                {
+                    var weapon = _loadout != null ? _loadout.Current : null;
+                    if (weapon == null) return false;
+                    // AS3 Weapon.actions(): storona = X < owner.celX ? 1 : -1.
+                    float aimX = _loadout.AimTarget.x;
+                    int weaponFacing = aimX > weapon.State.X ? 1 : -1;
+                    return weaponFacing != FacingDirection;
+                };
+
+                // The locomotion publish runs at -200, before PlayerWeaponLoadout.FixedUpdate (-100)
+                // drives the S.A.T.S. queue. The loadout invokes this immediately after
+                // DriveSatsQueue(), so a tick that empties the queue (or moves the aim to the front
+                // cell) publishes the post-queue suppression and aim before any shot is fired; AS3
+                // checks `sats.que.length == 0 && !lurked` after `sats.act()`
+                // (UnitPlayer.as:1133-1201).
+                if (_loadout != null)
+                {
+                    _loadout.PrecisionRefreshHook = _locomotion.RefreshPrecisionState;
+                }
             }
             // The replication seam for the avatar extras (aim/weapon/animation). Test rigs without
             // an assembler simply report "state unknown" forever; that is the safe default, not a
