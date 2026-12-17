@@ -9347,10 +9347,10 @@ namespace PFE.Core.Scripting
         private Vector2 _cameraScroll;
 
         /// <summary>
-        /// Camera tab. One toggle implements the AS3 <c>zoom100</c> option: the shipped default
-        /// (<c>isZoom=2</c>) fits the whole room and holds it centred, while 1:1 follows the player.
-        /// Everything else here is a LIVE readout — the flag has exactly one owner, the static on
-        /// <see cref="PFE.Core.CameraFollow"/>, so this tab cannot disagree with the camera.
+        /// Camera tab. Two toggles, each backed by a static on <see cref="PFE.Core.CameraFollow"/>:
+        /// the AS3 <c>zoom100</c> option (<c>StaticRoomCamera</c>) and the oversized-sky-room
+        /// auto-fit (<c>AutoFitOversizedSkyRooms</c>, Thunder Head). Everything else here is a LIVE
+        /// readout — read from that one owner, so this tab cannot disagree with the camera.
         /// </summary>
         private void DrawCameraTab(PlayerController player)
         {
@@ -9369,6 +9369,15 @@ namespace PFE.Core.Scripting
                 EnsureCameraDriver(player);
                 isStatic = next;
             }
+
+            bool autoFitSky = PFE.Core.CameraFollow.AutoFitOversizedSkyRooms;
+            bool nextAutoFitSky = CheatToggle(autoFitSky, "Auto-fit oversized sky rooms",
+                "ON = oversized sky arenas (Thunder Head) auto-fit whole room. OFF = follow camera in large rooms too.");
+            if (nextAutoFitSky != autoFitSky)
+            {
+                PFE.Core.CameraFollow.AutoFitOversizedSkyRooms = nextAutoFitSky;
+                EnsureCameraDriver(player);
+            }
             GUILayout.EndVertical();
 
             GUILayout.Space(6);
@@ -9381,12 +9390,37 @@ namespace PFE.Core.Scripting
             }
             else
             {
-                Vector2 room = PFE.Core.CameraFollow.RoomSizeUnity;
-                float fit = PFE.Core.CameraFollow.GetStaticOrthoSize(cam.aspect);
-                Vector3 anchor = player != null ? player.transform.position : cam.transform.position;
-                Vector3 center = PFE.Core.CameraFollow.GetStaticRoomCenter(anchor);
+                RoomInstance currentRoom = null;
+                if (player != null)
+                {
+                    IMovementMotor motor = player.GetComponentInParent<IMovementMotor>();
+                    currentRoom = motor != null ? motor.CurrentRoom : null;
+                    if (currentRoom == null) currentRoom = player.CurrentRoom;
+                }
+                else
+                {
+                    currentRoom = ResolveCurrentRoom(out _);
+                }
 
-                GUILayout.Label($"mode <b>{(isStatic ? "static (whole room)" : "follow player")}</b>   " +
+                bool fitActive = PFE.Core.CameraFollow.NeedsWholeRoomFit(currentRoom);
+                Vector2 room = currentRoom != null
+                    ? new Vector2(
+                        currentRoom.width * WorldConstants.TILE_SIZE / 100f,
+                        currentRoom.height * WorldConstants.TILE_SIZE / 100f)
+                    : PFE.Core.CameraFollow.RoomSizeUnity;
+                float fit = currentRoom != null
+                    ? PFE.Core.CameraFollow.GetRoomFitOrthoSize(currentRoom, cam.aspect)
+                    : PFE.Core.CameraFollow.GetStaticOrthoSize(cam.aspect);
+                Vector3 anchor = player != null ? player.transform.position : cam.transform.position;
+                Vector3 center = currentRoom != null
+                    ? PFE.Core.CameraFollow.GetRoomFitCenter(currentRoom)
+                    : PFE.Core.CameraFollow.GetStaticRoomCenter(anchor);
+
+                string mode = fitActive
+                    ? "sky-room whole fit"
+                    : (isStatic ? "static (whole room)" : "follow player");
+
+                GUILayout.Label($"mode <b>{mode}</b>   " +
                                 $"<color=#AAAAAA>ortho {cam.orthographicSize:0.###} · aspect {cam.aspect:0.###} · " +
                                 $"{(cam.orthographic ? "orthographic" : "perspective")}</color>",
                     GUILayout.ExpandWidth(true));
@@ -9403,8 +9437,8 @@ namespace PFE.Core.Scripting
             GUILayout.Space(6);
             GUILayout.BeginVertical(_cardStyle);
             GUILayout.Label("<b>Scope</b>", GUILayout.ExpandWidth(true));
-            GUILayout.Label("<color=#AAAAAA><size=11>Runtime-only: this is an F2 debug toggle, not a persisted option. It resets when Play Mode restarts.</size></color>", GUILayout.ExpandWidth(true));
-            GUILayout.Label("<color=#AAAAAA><size=11>Standard 48x25 rooms. AS3's oversized rooms scrolled even when zoomed out; the port has no such room rect yet.</size></color>", GUILayout.ExpandWidth(true));
+            GUILayout.Label("<color=#AAAAAA><size=11>Runtime-only: these are F2 debug toggles, not persisted options. They reset when Play Mode restarts.</size></color>", GUILayout.ExpandWidth(true));
+            GUILayout.Label("<color=#AAAAAA><size=11>Oversized sky rooms (Thunder Head) auto-fit the whole room; large non-sky rooms (RandomRooms) keep the follow camera.</size></color>", GUILayout.ExpandWidth(true));
             GUILayout.Label("<color=#AAAAAA><size=11>Mouse aim, world-anchored overlays, audio pan and the LandFon backdrop read Camera.main live — no rewiring was needed.</size></color>", GUILayout.ExpandWidth(true));
             GUILayout.Label("<color=#AAAAAA><size=11>Not ported: keyZoom cycling, quake screen shake, showOn cutscene pan, cinematic bars.</size></color>", GUILayout.ExpandWidth(true));
             GUILayout.EndVertical();

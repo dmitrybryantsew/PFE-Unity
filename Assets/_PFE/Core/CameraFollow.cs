@@ -34,6 +34,14 @@ namespace PFE.Core
         /// </summary>
         public static bool StaticRoomCamera { get; set; }
 
+        /// <summary>
+        /// True = oversized sky rooms (the Thunder Head arena, AS3 <c>Land.as:1267-1272</c>) auto-fit
+        /// the whole room into the viewport; false = always follow the player, even in an oversized
+        /// sky room. Runtime-only (the toggle lives in the F2 Camera tab); not persisted to an options
+        /// file. Read live every <c>LateUpdate</c>, so flipping it takes effect on the next frame.
+        /// </summary>
+        public static bool AutoFitOversizedSkyRooms { get; set; } = true;
+
         /// <summary>Standard room size in Unity units: 48 x 25 cells of 40 px at 100 px/unit.</summary>
         public static Vector2 RoomSizeUnity => WorldConstants.CellSizePixels / 100f;
 
@@ -45,12 +53,10 @@ namespace PFE.Core
         /// <remarks>
         /// Derived from the player's position rather than from a room-change event, so door
         /// transitions, edge walks, restored rooms and save loads all re-centre with no wiring.
-        /// Standard-sized rooms only: this resolves the <b>land cell</b>, not the live room, so it
-        /// cannot see a room's own world scale. That is acceptable because AS3 never uses the static
-        /// camera in one — <c>Camera.setLoc</c> only goes static when
-        /// <c>limX - 40 &lt;= screenX</c> (<c>Camera.as:83</c>), and the Thunder Head arena's
-        /// <c>limX</c> is 5760 against a 1280 px stage, so it takes the <c>moved = true</c> follow
-        /// branch (<c>:91-94</c>) — which is the port's default mode too.
+        /// Standard-sized fallback only: this resolves the <b>land cell</b>, not the live room, so it
+        /// cannot see a room's own size. The camera prefers the live room's own centre and extent
+        /// (<see cref="GetRoomFitCenter"/>, <see cref="GetRoomFitOrthoSize"/>) whenever the target's
+        /// motor reports one, and falls back to this land-cell answer only for a roomless scene.
         /// </remarks>
         public static Vector3 GetStaticRoomCenter(Vector3 playerWorldUnity)
         {
@@ -75,9 +81,16 @@ namespace PFE.Core
         }
 
         /// <summary>
-        /// True when the room is bigger than the authored 48×25 grid — the Thunder Head arena
-        /// (<c>rooms_thunder/room_0_0</c>, <c>&lt;options sky="1" zoom="3"/&gt;</c>, generated as
-        /// 144×75 cells = 5760×3000 px). The only shipped case; a standard room answers false.
+        /// True when <paramref name="room"/> is an <b>oversized sky room</b> — the case
+        /// <c>Land.as:1267-1272</c> zooms out for (<c>if(this.loc.sky) { ... cam.setZoom(2); }</c>):
+        /// the Thunder Head arena (<c>rooms_thunder/room_0_0</c>, <c>&lt;options sky="1" zoom="3"/&gt;</c>,
+        /// generated as 144×75 cells = 5760×3000 px). A large non-sky room — the procedural lands'
+        /// 64×32 default up to 500×250 — keeps the follow camera, and a standard 48×25 room answers
+        /// false whether or not it is a sky room.
+        ///
+        /// <para><see cref="AutoFitOversizedSkyRooms"/> turns the auto-fit off: when false every room
+        /// answers false so the F2 Camera tab can keep the follow camera in an oversized sky arena
+        /// too.</para>
         ///
         /// <para><b>Why it is not "larger than the viewport".</b> The follow camera's default view
         /// (ortho 5 → ~1777×1000 px at 16:9) is already narrower than a standard 1920 px room, so a
@@ -87,8 +100,10 @@ namespace PFE.Core
         /// </summary>
         public static bool NeedsWholeRoomFit(RoomInstance room)
         {
+            if (!AutoFitOversizedSkyRooms) return false;
             if (room == null) return false;
-            return room.width > WorldConstants.ROOM_WIDTH || room.height > WorldConstants.ROOM_HEIGHT;
+            bool isSkyRoom = room.environment != null && room.environment.hasSky;
+            return isSkyRoom && (room.width > WorldConstants.ROOM_WIDTH || room.height > WorldConstants.ROOM_HEIGHT);
         }
 
         /// <summary>
@@ -157,10 +172,19 @@ namespace PFE.Core
         private Camera _camera;
 
         /// <summary>
-        /// The orthographic size the scene shipped with, captured the first time static mode runs so
-        /// switching back restores the real value instead of a hardcoded 5. Negative = not captured.
+        /// The orthographic size to restore once whole-room fit / static mode turns off — the scene's
+        /// authored follow size (5). Captured in <see cref="Awake"/> from the camera so a room
+        /// transition snap that runs before the first <c>LateUpdate</c> cannot poison the restore
+        /// value; negative = not captured yet.
         /// </summary>
         private float _followOrthographicSize = -1f;
+
+        private void Awake()
+        {
+            _camera = GetComponent<Camera>();
+            if (_camera != null && _followOrthographicSize < 0f)
+                _followOrthographicSize = _camera.orthographicSize;
+        }
 
         /// <summary>
         /// The motor the current <see cref="target"/> carries — the live room source, read fresh
@@ -172,7 +196,7 @@ namespace PFE.Core
         private IMovementMotor _roomMotor;
         private Transform _roomMotorTarget;
 
-        private RoomInstance ResolveFitRoom()
+        private RoomInstance ResolveCurrentRoom()
         {
             if (target == null)
             {
@@ -185,12 +209,12 @@ namespace PFE.Core
                 _roomMotor = target.GetComponentInParent<IMovementMotor>();
             }
 
-            if (_roomMotor == null)
-            {
-                return null;
-            }
+            return _roomMotor != null ? _roomMotor.CurrentRoom : null;
+        }
 
-            RoomInstance room = _roomMotor.CurrentRoom;
+        private RoomInstance ResolveFitRoom()
+        {
+            RoomInstance room = ResolveCurrentRoom();
             return NeedsWholeRoomFit(room) ? room : null;
         }
 
@@ -227,10 +251,14 @@ namespace PFE.Core
 
             // The static branch comes BEFORE the target null-guard: a room-static camera needs no
             // player to know where to sit, and the F2 tab must work in a scene with no player.
+            // It fits the LIVE room when one is reachable, so a large non-sky procedural room
+            // (RandomRooms 64×32 .. 500×250) shows whole instead of being framed at the standard
+            // 48×25 land-cell rect; the land-cell helpers still cover a roomless scene.
             if (StaticRoomCamera)
             {
+                RoomInstance staticRoom = ResolveCurrentRoom();
                 Vector3 anchor = target != null ? target.position : transform.position;
-                Vector3 center = GetStaticRoomCenter(anchor);
+                Vector3 center = staticRoom != null ? GetRoomFitCenter(staticRoom) : GetStaticRoomCenter(anchor);
                 Vector3 parked = center + new Vector3(0f, 0f, offset.z);
                 if (snapToPixelGrid)
                     parked = SnapToPixelGrid(parked);
@@ -240,7 +268,9 @@ namespace PFE.Core
                 {
                     if (_followOrthographicSize < 0f)
                         _followOrthographicSize = cam.orthographicSize;
-                    float fit = GetStaticOrthoSize(cam.aspect);
+                    float fit = staticRoom != null
+                        ? GetRoomFitOrthoSize(staticRoom, cam.aspect)
+                        : GetStaticOrthoSize(cam.aspect);
                     if (!Mathf.Approximately(cam.orthographicSize, fit))
                         cam.orthographicSize = fit;
                 }

@@ -586,8 +586,11 @@ namespace PFE.Systems.Map.Streaming
                 }
                 else if (PFE.Core.CameraFollow.StaticRoomCamera)
                 {
-                    Vector3 center = PFE.Core.CameraFollow.GetStaticRoomCenter(playerPos);
+                    // Room-static fits the live room rather than the standard 48x25 land cell, so a
+                    // large non-sky procedural room (RandomRooms 64x32 .. 500x250) shows whole.
+                    Vector3 center = PFE.Core.CameraFollow.GetRoomFitCenter(room);
                     mainCam.transform.position = new Vector3(center.x, center.y, camZ);
+                    mainCam.orthographicSize = PFE.Core.CameraFollow.GetRoomFitOrthoSize(room, mainCam.aspect);
                 }
                 else
                 {
@@ -1142,8 +1145,9 @@ namespace PFE.Systems.Map.Streaming
                 }
                 else if (PFE.Core.CameraFollow.StaticRoomCamera)
                 {
-                    Vector3 center = PFE.Core.CameraFollow.GetStaticRoomCenter(spawnPos);
+                    Vector3 center = PFE.Core.CameraFollow.GetRoomFitCenter(toRoom);
                     mainCam.transform.position = new Vector3(center.x, center.y, camZ);
+                    mainCam.orthographicSize = PFE.Core.CameraFollow.GetRoomFitOrthoSize(toRoom, mainCam.aspect);
                 }
                 else
                 {

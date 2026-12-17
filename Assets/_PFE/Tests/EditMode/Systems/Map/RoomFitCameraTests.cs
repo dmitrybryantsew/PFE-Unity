@@ -15,21 +15,83 @@ namespace PFE.Tests.EditMode.Systems.Map
     [TestFixture]
     public class RoomFitCameraTests
     {
-        private static RoomInstance Arena() => new RoomInstance
+        [SetUp]
+        public void SetUp()
         {
-            width = WorldConstants.ROOM_WIDTH * 3,
-            height = WorldConstants.ROOM_HEIGHT * 3,
+            CameraFollow.AutoFitOversizedSkyRooms = true;
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            CameraFollow.AutoFitOversizedSkyRooms = true;
+        }
+
+        private static RoomInstance Room(int width, int height, bool sky) => new RoomInstance
+        {
+            width = width,
+            height = height,
             landPosition = Vector3Int.zero,
+            environment = new RoomEnvironment { hasSky = sky },
         };
+
+        private static RoomInstance Arena() => Room(
+            WorldConstants.ROOM_WIDTH * 3,
+            WorldConstants.ROOM_HEIGHT * 3,
+            sky: true);
 
         [Test]
         public void OnlyRoomsBiggerThanTheAuthoredGridNeedTheFit()
         {
             Assert.IsFalse(CameraFollow.NeedsWholeRoomFit(null));
             Assert.IsFalse(CameraFollow.NeedsWholeRoomFit(new RoomInstance()),
-                "a standard 48x25 room keeps the existing camera behaviour");
+                "a standard 48x25 non-sky room keeps the existing camera behaviour");
+            Assert.IsFalse(CameraFollow.NeedsWholeRoomFit(Room(64, 32, sky: false)),
+                "a large non-sky RandomRooms room keeps the follow camera");
+            Assert.IsFalse(CameraFollow.NeedsWholeRoomFit(
+                    Room(WorldConstants.ROOM_WIDTH * 3, WorldConstants.ROOM_HEIGHT * 3, sky: false)),
+                "even a 144x75 room keeps the follow camera when it is not a sky room");
             Assert.IsTrue(CameraFollow.NeedsWholeRoomFit(Arena()),
-                "the 144x75 Thunder Head arena is the oversized room");
+                "the 144x75 Thunder Head arena is an oversized sky room");
+        }
+
+        [Test]
+        public void LargeNonSkyRoomsStayOnTheFollowCamera()
+        {
+            // RandomRooms generates 64x32 by default, up to 500x250; none of these is an AS3 sky room.
+            Assert.IsFalse(CameraFollow.NeedsWholeRoomFit(Room(64, 32, sky: false)));
+            Assert.IsFalse(CameraFollow.NeedsWholeRoomFit(Room(144, 75, sky: false)));
+            Assert.IsFalse(CameraFollow.NeedsWholeRoomFit(Room(500, 250, sky: false)));
+            Assert.IsFalse(CameraFollow.NeedsWholeRoomFit(new RoomInstance
+            {
+                width = 144,
+                height = 75,
+                environment = null,
+            }), "a missing environment is not a sky room");
+        }
+
+        [Test]
+        public void StandardSizedSkyRoomsDoNotNeedTheFit()
+        {
+            Assert.IsFalse(CameraFollow.NeedsWholeRoomFit(
+                    Room(WorldConstants.ROOM_WIDTH, WorldConstants.ROOM_HEIGHT, sky: true)),
+                "a 48x25 sky room is not oversized and keeps the follow camera");
+            Assert.IsFalse(CameraFollow.NeedsWholeRoomFit(
+                Room(WorldConstants.ROOM_WIDTH - 1, WorldConstants.ROOM_HEIGHT, sky: true)));
+        }
+
+        [Test]
+        public void OversizedSkyRoomFitCanBeToggledOff()
+        {
+            Assert.IsTrue(CameraFollow.AutoFitOversizedSkyRooms, "auto-fit defaults to ON");
+            Assert.IsTrue(CameraFollow.NeedsWholeRoomFit(Arena()));
+
+            CameraFollow.AutoFitOversizedSkyRooms = false;
+            Assert.IsFalse(CameraFollow.NeedsWholeRoomFit(Arena()),
+                "toggling auto-fit OFF keeps the follow camera even in the Thunder Head arena");
+
+            CameraFollow.AutoFitOversizedSkyRooms = true;
+            Assert.IsTrue(CameraFollow.NeedsWholeRoomFit(Arena()));
         }
 
         [Test]

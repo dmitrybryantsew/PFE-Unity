@@ -34,6 +34,7 @@ namespace PFE.Tests.Editor.Entities.Player
         private const string MotorPath = "Systems/Physics/TilePhysicsController.cs";
         private const string CameraPath = "Core/CameraFollow.cs";
         private const string TransitionPath = "Systems/Map/Streaming/RoomTransitionManager.cs";
+        private const string OverlayPath = "Core/Scripting/PlayerDebugEditorOverlay.cs";
         private const string DevConsolePath = "Core/Scripting/DevConsoleCommands.cs";
 
         private static string Normalise(string text) => text.Replace("\r\n", "\n");
@@ -239,20 +240,32 @@ namespace PFE.Tests.Editor.Entities.Player
         // ══ 3. the oversized room is shown whole ═════════════════════════════════════════════════════
 
         /// <summary>
-        /// The camera fits the whole oversized room (AS3 <c>setZoom(2)</c> in a sky room) and parks on
-        /// its centre — in <c>LateUpdate</c> and in both transition snaps, so no frame shows the
-        /// player-centred view at the old ortho size.
+        /// The camera fits the whole oversized SKY room (AS3 <c>setZoom(2)</c> in a sky room, never a
+        /// large non-sky procedural room) and parks on its centre — in <c>LateUpdate</c> and in both
+        /// transition snaps, so no frame shows the player-centred view at the old ortho size. The fit
+        /// is gated by the F2 Camera tab's <c>AutoFitOversizedSkyRooms</c> toggle.
         /// </summary>
         [Test]
         public void OversizedRoomsAreFittedWholeAndCentred()
         {
             string camera = Normalise(SourceLint.ReadStripped(CameraPath));
             string transition = Normalise(SourceLint.ReadStripped(TransitionPath));
+            string overlay = Normalise(SourceLint.ReadStripped(OverlayPath));
+
+            Assert.That(camera,
+                Does.Contain("public static bool AutoFitOversizedSkyRooms { get; set; } = true;"),
+                "CameraFollow lost its AutoFitOversizedSkyRooms toggle (default ON).");
 
             string needs = SourceLint.MethodBody(camera, "public static bool NeedsWholeRoomFit(RoomInstance room)");
             Assert.That(needs,
-                Does.Contain("return room.width > WorldConstants.ROOM_WIDTH || room.height > WorldConstants.ROOM_HEIGHT;"),
-                "NeedsWholeRoomFit no longer tests the room's own size against the authored 48x25 grid.");
+                Does.Contain("if (!AutoFitOversizedSkyRooms) return false;"),
+                "NeedsWholeRoomFit no longer honours the AutoFitOversizedSkyRooms toggle.");
+            Assert.That(needs,
+                Does.Contain("bool isSkyRoom = room.environment != null && room.environment.hasSky;"),
+                "NeedsWholeRoomFit no longer requires the room to be a sky room (Land.as:1267-1272).");
+            Assert.That(needs,
+                Does.Contain("return isSkyRoom && (room.width > WorldConstants.ROOM_WIDTH || room.height > WorldConstants.ROOM_HEIGHT);"),
+                "NeedsWholeRoomFit no longer requires the room to be sky AND bigger than the authored 48x25 grid.");
 
             string fit = SourceLint.MethodBody(camera,
                 "public static float GetRoomFitOrthoSize(RoomInstance room, float aspect)");
@@ -273,6 +286,26 @@ namespace PFE.Tests.Editor.Entities.Player
                 "ApplyRestoredRoom no longer snaps to the whole-room fit.");
             Assert.That(transition, Does.Contain("NeedsWholeRoomFit(toRoom)"),
                 "PerformTransition no longer snaps to the whole-room fit.");
+
+            string tab = SourceLint.MethodBody(overlay,
+                "private void DrawCameraTab(PlayerController player)");
+            Assert.That(tab, Does.Contain("PFE.Core.CameraFollow.AutoFitOversizedSkyRooms"),
+                "the F2 Camera tab no longer exposes AutoFitOversizedSkyRooms.");
+            Assert.That(tab, Does.Contain("PFE.Core.CameraFollow.AutoFitOversizedSkyRooms = nextAutoFitSky;"),
+                "the F2 Camera tab no longer writes the AutoFitOversizedSkyRooms toggle.");
+
+            string overlayWithStrings = Normalise(SourceLint.StripCommentsKeepStrings(
+                System.IO.File.ReadAllText(System.IO.Path.Combine(
+                    SourceLint.ProjectRoot(), "Assets", "_PFE",
+                    OverlayPath.Replace('/', System.IO.Path.DirectorySeparatorChar)))));
+            Assert.That(overlayWithStrings, Does.Contain("\"Auto-fit oversized sky rooms\""),
+                "the F2 Camera tab lost the Auto-fit oversized sky rooms label.");
+            Assert.That(overlayWithStrings, Does.Contain("\"sky-room whole fit\""),
+                "the F2 Camera tab mode readout no longer reports sky-room whole fit.");
+            Assert.That(overlayWithStrings, Does.Contain("\"static (whole room)\""),
+                "the F2 Camera tab mode readout no longer reports static (whole room).");
+            Assert.That(overlayWithStrings, Does.Contain("\"follow player\""),
+                "the F2 Camera tab mode readout no longer reports follow player.");
         }
     }
 }
