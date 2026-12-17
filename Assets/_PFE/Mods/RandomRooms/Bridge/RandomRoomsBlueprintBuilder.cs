@@ -73,16 +73,12 @@ namespace PFE.Mods.RandomRooms.Unity
             {
                 environment.MusicTrack = synth.options.music ?? "music_0";
                 environment.ColorScheme = synth.options.color ?? "";
-                if (string.Equals(synth.options.backwall, "sky", StringComparison.OrdinalIgnoreCase))
-                {
-                    environment.HasSky = true;
-                    environment.BackgroundWall = "";
-                }
-                else
-                {
-                    environment.HasSky = false;
-                    environment.BackgroundWall = synth.options.backwall ?? "";
-                }
+                // `backwall="sky"` is a visual backdrop only (AS3 Grafon.as:730-733): no tiled
+                // backwall bitmap is drawn, so the land's `fon` shows through. `HasSky` is a
+                // different flag — AS3 `<options sky="1">`, the Thunder Head arena, which forces
+                // flight. Procedural rooms are never that arena, so HasSky stays false.
+                environment.HasSky = false;
+                environment.BackgroundWall = synth.options.backwall ?? "";
                 environment.WaterType = synth.options.wtip;
                 // wrad is water radiation (not room-wide air radiation).
                 environment.WaterRadiation = synth.options.wrad;

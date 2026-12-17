@@ -125,6 +125,35 @@ namespace PFE.Tests.EditMode.Systems.Map.RoomTerrain
             }
         }
 
+        // ─── A sky backdrop joins every background ──────────────
+
+        [Test]
+        public void BuildStates_SkyBackdrop_JoinsBackgroundsWithoutTheArenaSkyFlag()
+        {
+            // AS3 `backwall="sky"` (Grafon.as:730-733) means "no backdrop bitmap, and every
+            // background joins every other into one silhouette". That silhouette rule is read from
+            // backgroundWall now — it used to be read only from hasSky, which is the separate
+            // Thunder Head arena flag (`<options sky="1">`). Two different backwall graphics side
+            // by side must therefore fuse when backgroundWall is "sky", without hasSky being set.
+            RoomInstance room = AirRoom();
+            room.environment.backgroundWall = "sky";
+            room.environment.hasSky = false;
+            for (int x = 0; x < 3; x++)
+            {
+                for (int y = 0; y < 3; y++)
+                {
+                    room.tiles[x, y].SetBackGraphic(x < 1 ? "tConcrete" : "tMetal");
+                }
+            }
+
+            RoomQuarterStates states = RoomTerrainRenderer.BuildStates(room);
+
+            Assert.AreEqual(RoomQuarterRules.Inside, states.Back(0, 1, RoomQuarter.TopRight),
+                "a sky-backdrop room must join different backgrounds into one silhouette");
+            Assert.AreEqual(RoomQuarterRules.Inside, states.Back(1, 1, RoomQuarter.TopLeft),
+                "and the join is symmetric");
+        }
+
         // ─── The neighbour above the wall loses its edge ────────
 
         [Test]

@@ -359,6 +359,31 @@ namespace PFE.Mods.RandomRooms.Tests
         }
 
         [Test]
+        public void BuildInitialLand_OutdoorRooms_KeepSkyBackdropWithoutTheArenaSkyFlag()
+        {
+            // Band 0 of an above-ground district is the street: RR3D marks it open-air and sets
+            // `Backwall = "sky"`, but that must stay a visual backdrop only. `HasSky` is AS3
+            // `<options sky="1">` (the Thunder Head arena), which forces flight and whole-room fit.
+            var settings = new StubSettings()
+                .With(RR3DLandProvider.SettingDepth, "2")
+                .With(RR3DLandProvider.SettingAbove, "2");
+            ProceduralLandBuildResult build = Run(new RR3DLandProvider(settings), 4242u, "mane");
+
+            bool sawSkyBackdrop = false;
+            foreach (ProceduralRoomBlueprint room in build.Rooms)
+            {
+                Assert.That(room.Environment.HasSky, Is.False,
+                    $"room z={room.Position.z} must not opt into the Thunder Head aerial arena");
+                if (string.Equals(room.Environment.BackgroundWall, "sky", StringComparison.OrdinalIgnoreCase))
+                {
+                    sawSkyBackdrop = true;
+                }
+            }
+            Assert.That(sawSkyBackdrop, Is.True,
+                "the street band must still carry the outdoor sky backdrop");
+        }
+
+        [Test]
         public void BuildInitialLand_TileDataHasOneRowPerCanvasRow()
         {
             // TileDecoder reads sourceRow 0 as the top of the room and indexes a fixed 0..width-1 range,

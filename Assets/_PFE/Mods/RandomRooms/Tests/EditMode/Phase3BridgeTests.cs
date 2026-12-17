@@ -58,6 +58,28 @@ namespace PFE.Mods.RandomRooms.Tests.EditMode
             }
         }
 
+        [Test]
+        public void BlueprintBuilder_SkyBackdrop_DoesNotGrantTheArenaSkyFlag()
+        {
+            // AS3 `<options backwall="sky">` is a visual backdrop only (Grafon.as:730-733): the room
+            // draws no backwall bitmap so the land's `fon` shows through. `<options sky="1">` is a
+            // different flag — the Thunder Head boss arena where flight is forced — and a procedural
+            // room must never look like that arena.
+            var synth = new SynthesizedRoom
+            {
+                name = "outdoor_rooftop",
+                archetype = "pass",
+                options = new SceneOptions { backwall = "sky", music = "music_mane_1" }
+            };
+
+            ProceduralRoomBlueprint bp = RandomRoomsBlueprintBuilder.ToBlueprint(synth, Vector3Int.zero);
+
+            Assert.That(bp.Environment.BackgroundWall, Is.EqualTo("sky"),
+                "backwall=\"sky\" must reach RoomBackdropRenderer, which skips the tiled backwall for it");
+            Assert.That(bp.Environment.HasSky, Is.False,
+                "an outdoor backdrop must not turn the room into the Thunder Head flight arena");
+        }
+
         [TestCase("plant", 1001)]
         [TestCase("stable", 2002)]
         [TestCase("sewer", 3003)]

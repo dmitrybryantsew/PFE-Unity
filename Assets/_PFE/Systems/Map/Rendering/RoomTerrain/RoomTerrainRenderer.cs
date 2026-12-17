@@ -1276,11 +1276,15 @@ namespace PFE.Systems.Map.Rendering.RoomTerrain
         /// <c>sky</c> is the one backdrop value with behaviour rather than art: in the original it
         /// means "no backdrop, and every background joins every other into one silhouette". It is a
         /// room option rather than a tile property, so it is read from the room's environment record —
-        /// <c>RoomEnvironment.hasSky</c>, which the room importer fills from <c>backwall="sky"</c>.
+        /// <c>RoomEnvironment.backgroundWall</c> (<c>backwall="sky"</c>, AS3 <c>Grafon.as:730-733</c>).
+        /// <c>hasSky</c> is a different flag (AS3 <c>&lt;options sky="1"&gt;</c>, the Thunder Head
+        /// arena) and is ORed in so a room authored with that option keeps the same silhouette join.
         /// </summary>
         private static bool IsSkyBackdrop(RoomInstance room)
         {
-            return room.environment != null && room.environment.hasSky;
+            if (room.environment == null) return false;
+            return string.Equals(room.environment.backgroundWall, "sky", StringComparison.OrdinalIgnoreCase)
+                || room.environment.hasSky;
         }
 
         private static string MaskName(string maskName)

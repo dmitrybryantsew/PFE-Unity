@@ -344,7 +344,10 @@ namespace PFE.Mods.RandomRooms.Unity
                     MusicTrack = string.IsNullOrEmpty(band.Music) ? "music_0" : band.Music,
                     ColorScheme = band.Color ?? string.Empty,
                     BackgroundWall = band.Backwall ?? string.Empty,
-                    HasSky = band.HasSky,
+                    // `band.HasSky` is RR3D's architectural "open air above the street" flag, which
+                    // selects `Backwall = "sky"`. It is not AS3 `<options sky="1">` — the Thunder
+                    // Head arena that forces flight. Procedural rooms never opt into that mode.
+                    HasSky = false,
                     BorderType = 0,
                     VisibilityMultiplier = 1f
                 };
