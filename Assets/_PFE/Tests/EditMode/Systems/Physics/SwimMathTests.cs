@@ -225,5 +225,74 @@ namespace PFE.Tests.EditMode.Systems.Physics
             Assert.That(sink.Events[1].Id, Is.EqualTo(AnimEvent.WaterExit));
             Assert.That(sink.Events[1].Volume, Is.EqualTo(0.7f).Within(1e-5f), "7 / 10");
         }
+
+        [Test]
+        public void SplashSoundId_MatchesAs3MassTiers()
+        {
+            // Unit.as:2670-2692 — Littlepip has massa='50' / 50 = 1.0 -> fall_water1 / fall_water2.
+            Assert.That(SwimMath.EnterSplashSoundId(2.5f), Is.EqualTo("fall_water0"));
+            Assert.That(SwimMath.EnterSplashSoundId(1.0f), Is.EqualTo("fall_water1"));
+            Assert.That(SwimMath.EnterSplashSoundId(0.3f), Is.EqualTo("fall_water2"));
+            Assert.That(SwimMath.EnterSplashSoundId(0.2f), Is.EqualTo("fall_item_water"));
+
+            Assert.That(SwimMath.ExitSplashSoundId(1.0f), Is.EqualTo("fall_water2"));
+            Assert.That(SwimMath.ExitSplashSoundId(0.4f), Is.Null);
+        }
+
+        [Test]
+        public void SwimState_InWaterActionInterruption_FiresNoPhantomSplash()
+        {
+            var state = new SwimAnimState();
+            var sink = new RecordingSink();
+
+            // Plunge in once (fires WaterEnter).
+            state.CanEnter(InWater(-8f));
+            state.OnEnter("fall", sink);
+            Assert.That(sink.Events, Has.Count.EqualTo(1));
+
+            // Stagger (e.g. toxic water / hit) interrupts Swim while still submerged, then resumes Swim.
+            state.CanEnter(InWater(7f));
+            state.OnExit("derg", sink);
+            state.CanEnter(InWater(-7f));
+            state.OnEnter("derg", sink);
+
+            Assert.That(sink.Events, Has.Count.EqualTo(1),
+                "stagger/melee animation interruptions while submerged must not fire phantom exit/enter splashes");
+        }
+
+        [Test]
+        public void SwimState_UnderwaterDash_FiresNoPhantomSplash()
+        {
+            var state = new SwimAnimState();
+            var sink = new RecordingSink();
+
+            var dashInWater = new PlayerMovementSnapshot(
+                PlayerLocomotionState.Dash,
+                new Vector2(10f, 8f),
+                new Vector2(220f, 40f),
+                isGrounded: false,
+                isInWater: true,
+                isFullySubmerged: true,
+                isOnLadder: false,
+                isDashing: true,
+                isCrouching: false,
+                isRunning: false,
+                facingDirection: 1,
+                aimAngle: 0f,
+                justDoubleJumped: false,
+                justLanded: false,
+                normalizedMoveSpeed: 0f,
+                isLevitating: false,
+                justTeleported: false);
+
+            // Exit Swim into Dash while still in water, then resume Swim when Dash ends.
+            Assert.That(state.CanEnter(dashInWater), Is.False);
+            state.OnExit("jump", sink);
+            Assert.That(state.CanEnter(InWater(-8f)), Is.True);
+            state.OnEnter("jump", sink);
+
+            Assert.That(sink.Events, Is.Empty,
+                "dashing while submerged must not emit phantom WaterExit/WaterEnter splashes");
+        }
     }
 }

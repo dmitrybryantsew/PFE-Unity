@@ -430,6 +430,26 @@ namespace PFE.Tests.EditMode.Sim.Radiation
             Assert.That(state.NoGasFrames, Is.EqualTo(90));
         }
 
+        [TestCase(30)]
+        [TestCase(60)]
+        [TestCase(90)]
+        [TestCase(120)]
+        public void ShouldRunCanonicalTick_FiresThirtyTimesPerSecondAtEverySupportedRate(int ticksPerSecond)
+        {
+            int acc = 0;
+            int executed = 0;
+            for (int i = 0; i < ticksPerSecond; i++)
+            {
+                if (RadiationMath.ShouldRunCanonicalTick(ref acc, ticksPerSecond, 30))
+                {
+                    executed++;
+                }
+            }
+
+            Assert.That(executed, Is.EqualTo(30),
+                $"At {ticksPerSecond} Hz, radiation and geiger ticks must still execute at AS3's 30 Hz cadence.");
+        }
+
         /// <summary>
         /// Runs one frame that is actually billed. A fresh state has <c>noRad = true</c>
         /// (<c>UnitPlayer.as:101</c>), and <c>:901-904</c> spends that flag on the player's first frame

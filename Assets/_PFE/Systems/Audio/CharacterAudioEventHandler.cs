@@ -126,9 +126,11 @@ namespace PFE.Systems.Audio
             // stripped source still shows `AnimEvent.Jump`, and its absence is the invariant.
             AnimEvent.Land          => "fall_body",     // landing thud
 
-            // Water
-            AnimEvent.WaterEnter    => "fall_item_water",
-            AnimEvent.WaterExit     => "fall_item_water",
+            // Water — AS3 Unit.as:2670-2692 for Littlepip (massa='50' / 50 = 1.0 > 0.4):
+            // falling across the surface plays `fall_water1`, rising out plays `fall_water2`.
+            // Both previously mapped to `fall_item_water` (the massa <= 0.2 item plop).
+            AnimEvent.WaterEnter    => "fall_water1",
+            AnimEvent.WaterExit     => "fall_water2",
 
             // Combat. No melee-impact arm: the swing's own sample comes from the weapon controller
             // (`m_big`/`m_med`, WKick.as:81/:105) and the landing sample from MeleeHitVolume.

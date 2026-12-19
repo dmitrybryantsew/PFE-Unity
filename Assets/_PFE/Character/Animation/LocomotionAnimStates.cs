@@ -401,6 +401,8 @@ namespace PFE.Character.Animation
     {
         Vector2 _pos;
         float   _velocityY;
+        bool    _isDashingInWater;
+        bool    _suppressedByInWaterInterruption;
 
         public int  Priority  => 80;
         public bool IsLocked  => false;
@@ -409,6 +411,11 @@ namespace PFE.Character.Animation
         {
             _pos = s.Position;
             _velocityY = s.Velocity.y;
+            _isDashingInWater = s.IsDashing && s.IsInWater;
+            if (!s.IsInWater)
+            {
+                _suppressedByInWaterInterruption = false;
+            }
             return s.LocomotionState == PlayerLocomotionState.Swim;
         }
 
@@ -431,9 +438,20 @@ namespace PFE.Character.Animation
         // transition alone (what this did) turns every stroke of that bob into two full-volume
         // splashes — exit, then re-entry — because the swim impulse now actually carries the unit out
         // of the water. See SwimMath.SplashMinVerticalSpeedPixelsPerFrame.
+        //
+        // In-water animation interruptions (stagger/derg from toxic water or hits, melee, lurk, die/res,
+        // or underwater dash) swap the animation clip without changing `inWater`. Suppressing splashes
+        // across those transitions matches AS3's `pla != this.inWater` gate (`Unit.as:2670-2692`).
 
         public void OnEnter(string prev, IAnimationEventSink e)
         {
+            bool wasInterrupted = _suppressedByInWaterInterruption || IsInWaterActionState(prev);
+            _suppressedByInWaterInterruption = false;
+            if (wasInterrupted)
+            {
+                return;
+            }
+
             if (!SwimMath.ShouldSplashEnteringWater(_velocityY))
             {
                 return;
@@ -444,6 +462,12 @@ namespace PFE.Character.Animation
 
         public void OnExit(string next, IAnimationEventSink e)
         {
+            if (_isDashingInWater || IsInWaterActionState(next))
+            {
+                _suppressedByInWaterInterruption = true;
+                return;
+            }
+
             if (!SwimMath.ShouldSplashLeavingWater(_velocityY))
             {
                 return;
@@ -456,6 +480,12 @@ namespace PFE.Character.Animation
         {
             _pos = s.Position;
             _velocityY = s.Velocity.y;
+            _isDashingInWater = s.IsDashing && s.IsInWater;
+        }
+
+        private static bool IsInWaterActionState(string stateName)
+        {
+            return stateName is "derg" or "punch" or "kick" or "lurk" or "die" or "res";
         }
     }
 

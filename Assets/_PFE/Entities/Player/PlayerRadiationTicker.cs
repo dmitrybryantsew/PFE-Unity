@@ -44,7 +44,9 @@ namespace PFE.Entities.Player
         private LandMap _landMap;
         private ISoundService _soundService;
 
+        private SimClock _clock;
         private SimLoop _loop;
+        private int _canonicalTickAccumulator;
         private bool _registered;
         private bool _warnedLegacy;
         private bool _warnedNoRoom;
@@ -112,9 +114,11 @@ namespace PFE.Entities.Player
                 return;
             }
 
+            _clock = clock;
             _loop = loop;
             if (!_registered)
             {
+                _canonicalTickAccumulator = 0;
                 _loop.Register(this);
                 _registered = true;
             }
@@ -122,6 +126,14 @@ namespace PFE.Entities.Player
 
         public void SimTick(int tickIndex)
         {
+            if (_clock != null && !RadiationMath.ShouldRunCanonicalTick(
+                    ref _canonicalTickAccumulator,
+                    _clock.TicksPerSecond,
+                    SimClock.CanonicalTicksPerSecond))
+            {
+                return;
+            }
+
             Step();
         }
 

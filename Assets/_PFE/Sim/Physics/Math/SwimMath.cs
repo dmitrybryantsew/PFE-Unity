@@ -149,6 +149,29 @@ namespace PFE.Systems.Physics
         }
 
         /// <summary>
+        /// AS3 <c>Unit.as:2670-2688</c> — water-entry splash sound ID selected by <c>massa</c>
+        /// (where <c>Unit.as:1047</c> scales XML <c>@massa</c> by <c>/ 50</c>, so Littlepip's
+        /// <c>massa='50'</c> yields <c>1.0</c> → <c>"fall_water1"</c>).
+        /// </summary>
+        public static string EnterSplashSoundId(float massa)
+        {
+            if (massa > 2f) return "fall_water0";
+            if (massa > 0.4f) return "fall_water1";
+            if (massa > 0.2f) return "fall_water2";
+            return "fall_item_water";
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.as:2689-2692</c> — water-exit splash sound ID: only units with
+        /// <c>massa &gt; 0.4</c> splash on upward breach, using <c>"fall_water2"</c>; lighter units
+        /// are silent (<c>null</c>).
+        /// </summary>
+        public static string ExitSplashSoundId(float massa)
+        {
+            return massa > 0.4f ? "fall_water2" : null;
+        }
+
+        /// <summary>
         /// The speed left after coasting <paramref name="distancePixels"/> against
         /// <paramref name="gravityPerFrame"/> — <c>v² = v₀² - 2·g·d</c>, floored at zero so a unit that
         /// stops before covering the distance reports 0 rather than a NaN.

@@ -351,5 +351,30 @@ namespace PFE.Sim.Radiation
         {
             return playerFeetY - playerHeight * 0.75f - objectCentreY;
         }
+
+        /// <summary>
+        /// Exact integer Bresenham accumulator that paces a canonical 30 Hz AS3 block
+        /// (<c>UnitPlayer.actions()</c>) when the simulation clock runs above 30 Hz (60 / 90 / 120 Hz).
+        /// At 30 Hz it returns <c>true</c> on every tick without altering the accumulator.
+        /// </summary>
+        public static bool ShouldRunCanonicalTick(
+            ref int accumulator,
+            int ticksPerSecond,
+            int canonicalTicksPerSecond = (int)FramesPerSecond)
+        {
+            if (ticksPerSecond <= 0 || canonicalTicksPerSecond <= 0 || ticksPerSecond <= canonicalTicksPerSecond)
+            {
+                return true;
+            }
+
+            accumulator += canonicalTicksPerSecond;
+            if (accumulator < ticksPerSecond)
+            {
+                return false;
+            }
+
+            accumulator -= ticksPerSecond;
+            return true;
+        }
     }
 }
