@@ -1,4 +1,4 @@
-﻿using PFE.Data.Definitions;
+using PFE.Data.Definitions;
 using PFE.Sim.State;
 using PFE.Systems.Combat;
 using PFE.Systems.Map;
@@ -78,6 +78,11 @@ namespace PFE.Net
         private float _prevPx, _prevPy;
         private float _targetPx, _targetPy;
         private float _interpElapsed;
+        private float _vx, _vy;
+        private float _ax, _ay;
+        private long _lastTick;
+        private float _sampleWindowSeconds = PfeRemoteProjectileRules.DefaultSampleWindowSeconds;
+        private bool _hasMultipleSamples;
 
         /// <summary>How many motion samples this view applied. The play-test readback for "projectile
         /// state reached the wire": a firefight in view must move this on the client.</summary>
@@ -109,7 +114,7 @@ namespace PFE.Net
         /// </summary>
         public static PfeRemoteProjectileView Create(
             ulong entityHash, byte kind, WeaponDefinition weapon, in SimProjectileState firstState,
-            RoomInstance localRoom = null)
+            RoomInstance localRoom = null, long snapshotTick = 0)
         {
             var go = new GameObject("PfeRemote" + SimTransientKind.NameOf(kind));
             go.SetActive(false);
@@ -123,6 +128,7 @@ namespace PFE.Net
             view.EntityHash = entityHash;
             view._localRoom = localRoom;
             view.Bind(renderer, kind, weapon);
+            view._lastTick = snapshotTick;
             view.PlaceFromFirstSample(in firstState);
 
             go.SetActive(true);
@@ -209,10 +215,10 @@ namespace PFE.Net
         /// that is not newer than the last applied one is refused (out-of-order unreliable
         /// delivery), so a view never steps backward.
         /// </summary>
-        public bool ApplyState(in SimProjectileState state)
+        public bool ApplyState(in SimProjectileState state, long snapshotTick = 0)
         {
             if (!PfeRemoteProjectileRules.AcceptsSample(state.Sequence, _lastSequence)) return false;
-            ApplySample(in state);
+            ApplySample(in state, snapshotTick);
             return true;
         }
 
@@ -226,7 +232,7 @@ namespace PFE.Net
         /// </summary>
         private void PlaceFromFirstSample(in SimProjectileState state)
         {
-            ApplySample(in state);
+            ApplySample(in state, _lastTick);
 
             // Synchronously, not on the next Update: activation and the first Update are not
             // guaranteed to be the same frame, and the difference is a frame of sprite at (0,0).
@@ -237,11 +243,11 @@ namespace PFE.Net
 
         /// <summary>The half of <see cref="ApplyState"/> that both entry points share: everything
         /// after the ordering gate.</summary>
-        private void ApplySample(in SimProjectileState state)
+        private void ApplySample(in SimProjectileState state, long snapshotTick)
         {
             _lastSequence = state.Sequence;
 
-            PushInterpTarget(state.Px, state.Py);
+            PushInterpTarget(in state, snapshotTick);
 
             // Facing along travel — the same test Projectile's view pass uses (velocity in px/s here,
             // so the epsilon is a pixel fraction, not the host's Unity-unit one).
@@ -303,24 +309,47 @@ namespace PFE.Net
         /// shorter opens a new window from the position the viewer actually sees, so a late sample
         /// eases instead of jumping.
         /// </summary>
-        private void PushInterpTarget(float px, float py)
+        private void PushInterpTarget(in SimProjectileState state, long snapshotTick)
         {
-            if (_hasInterpTarget &&
-                !PfeRemoteInterpolationRules.ShouldSnap(true, _prevPx, _prevPy, px, py))
+            if (_hasInterpTarget)
             {
-                PfeRemoteInterpolationRules.Sample(
+                PfeRemoteProjectileRules.EvaluatePosition(
                     _prevPx, _prevPy, _targetPx, _targetPy,
-                    _interpElapsed, PfeRemoteInterpolationRules.WindowSeconds,
-                    out _prevPx, out _prevPy);
+                    _vx, _vy, _ax, _ay,
+                    _interpElapsed, _sampleWindowSeconds,
+                    _impacting, _hasMultipleSamples,
+                    out float currentPx, out float currentPy);
+
+                if (PfeRemoteInterpolationRules.ShouldSnap(true, currentPx, currentPy, state.Px, state.Py))
+                {
+                    _prevPx = state.Px;
+                    _prevPy = state.Py;
+                }
+                else
+                {
+                    _prevPx = currentPx;
+                    _prevPy = currentPy;
+                }
+
+                _sampleWindowSeconds = PfeRemoteProjectileRules.ComputeSampleWindowSeconds(
+                    _lastTick, snapshotTick, 1f / PFE.Core.SimClock.FramesPerSecond);
+                _hasMultipleSamples = true;
             }
             else
             {
-                _prevPx = px;
-                _prevPy = py;
+                _prevPx = state.Px;
+                _prevPy = state.Py;
+                _sampleWindowSeconds = PfeRemoteProjectileRules.DefaultSampleWindowSeconds;
+                _hasMultipleSamples = false;
             }
 
-            _targetPx = px;
-            _targetPy = py;
+            _targetPx = state.Px;
+            _targetPy = state.Py;
+            _vx = state.Vx;
+            _vy = state.Vy;
+            _ax = state.AccelerationX;
+            _ay = state.AccelerationY;
+            _lastTick = snapshotTick;
             _interpElapsed = 0f;
             _hasInterpTarget = true;
         }
@@ -334,9 +363,11 @@ namespace PFE.Net
             if (!_hasInterpTarget) return;
 
             _interpElapsed += dt;
-            PfeRemoteInterpolationRules.Sample(
+            PfeRemoteProjectileRules.EvaluatePosition(
                 _prevPx, _prevPy, _targetPx, _targetPy,
-                _interpElapsed, PfeRemoteInterpolationRules.WindowSeconds,
+                _vx, _vy, _ax, _ay,
+                _interpElapsed, _sampleWindowSeconds,
+                _impacting, _hasMultipleSamples,
                 out float px, out float py);
             transform.position = WorldCoordinates.PixelToUnity(new Vector2(px, py));
         }

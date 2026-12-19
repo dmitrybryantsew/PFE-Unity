@@ -1659,7 +1659,7 @@ namespace PFE.Tests.Editor.Core
                 "The buffer must actually reach the transform.");
 
             string view = ReadAdapter(ProjectileViewFile);
-            string apply = SourceLint.MethodBody(view, "public bool ApplyState(in SimProjectileState state)");
+            string apply = SourceLint.MethodBody(view, "public bool ApplyState(in SimProjectileState state, long snapshotTick = 0)");
             Assert.That(apply.IndexOf("transform.position =", StringComparison.Ordinal), Is.LessThan(0),
                 "Absent control: the projectile view must not snap either.");
             string tickView = SourceLint.MethodBody(view, "private void TickVisual(float dt)");

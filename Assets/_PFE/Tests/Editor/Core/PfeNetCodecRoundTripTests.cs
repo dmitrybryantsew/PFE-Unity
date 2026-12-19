@@ -745,4 +745,254 @@ namespace PFE.Tests.Editor.Core
             buffer[offset + 3] = (byte)((value >> 24) & 0xFF);
         }
     }
+
+    [TestFixture]
+    public class PfeRemoteProjectileRulesTests
+    {
+        private const float SimDt = 1f / 30f;
+
+        [Test]
+        public void Constants_MatchTheSnapshotCadenceAndExtrapolationBudget()
+        {
+            Assert.That(PfeRemoteProjectileRules.DefaultSampleWindowSeconds,
+                Is.EqualTo(2f / 30f).Within(1e-6f));
+            Assert.That(PfeRemoteProjectileRules.MinSampleWindowSeconds,
+                Is.EqualTo(1f / 30f).Within(1e-6f));
+            Assert.That(PfeRemoteProjectileRules.MaxSampleWindowSeconds,
+                Is.EqualTo(0.20f).Within(1e-6f));
+            Assert.That(PfeRemoteProjectileRules.MaxExtrapolationSeconds,
+                Is.EqualTo(0.12f).Within(1e-6f));
+        }
+
+        [Test]
+        public void ComputeSampleWindowSeconds_UsesTickDeltaWhenValid()
+        {
+            float window = PfeRemoteProjectileRules.ComputeSampleWindowSeconds(10L, 12L, SimDt);
+            Assert.That(window, Is.EqualTo(2f / 30f).Within(1e-5f),
+                "Two sim ticks between 15 Hz snapshots is one 66.7 ms window.");
+        }
+
+        [Test]
+        public void ComputeSampleWindowSeconds_ClampsToMinAndMaxBounds()
+        {
+            Assert.That(PfeRemoteProjectileRules.ComputeSampleWindowSeconds(10L, 11L, 0.001f),
+                Is.EqualTo(PfeRemoteProjectileRules.MinSampleWindowSeconds).Within(1e-6f),
+                "Tiny tick deltas must not shrink the window below one sim tick.");
+            Assert.That(PfeRemoteProjectileRules.ComputeSampleWindowSeconds(10L, 1000L, SimDt),
+                Is.EqualTo(PfeRemoteProjectileRules.MaxSampleWindowSeconds).Within(1e-6f),
+                "A long tick gap must not open an unbounded interpolation window.");
+        }
+
+        [Test]
+        public void ComputeSampleWindowSeconds_FallsBackToDefaultOnInvalidInputs()
+        {
+            float fallback = PfeRemoteProjectileRules.DefaultSampleWindowSeconds;
+
+            Assert.That(PfeRemoteProjectileRules.ComputeSampleWindowSeconds(0L, 12L, SimDt),
+                Is.EqualTo(fallback).Within(1e-6f), "Tick 0 is the no-previous-tick sentinel.");
+            Assert.That(PfeRemoteProjectileRules.ComputeSampleWindowSeconds(12L, 12L, SimDt),
+                Is.EqualTo(fallback).Within(1e-6f), "Equal ticks have no elapsed interval.");
+            Assert.That(PfeRemoteProjectileRules.ComputeSampleWindowSeconds(12L, 10L, SimDt),
+                Is.EqualTo(fallback).Within(1e-6f), "A backwards tick delta is not a window.");
+            Assert.That(PfeRemoteProjectileRules.ComputeSampleWindowSeconds(10L, 12L, 0f),
+                Is.EqualTo(fallback).Within(1e-6f), "Zero sim dt cannot produce a duration.");
+            Assert.That(PfeRemoteProjectileRules.ComputeSampleWindowSeconds(10L, 12L, -SimDt),
+                Is.EqualTo(fallback).Within(1e-6f), "Negative sim dt cannot produce a duration.");
+        }
+
+        [Test]
+        public void EvaluatePosition_FirstSampleIntegratesVelocityAndAcceleration()
+        {
+            PfeRemoteProjectileRules.EvaluatePosition(
+                0f, 0f, 100f, 200f,
+                300f, -150f, 60f, 30f,
+                0.05f, PfeRemoteProjectileRules.DefaultSampleWindowSeconds,
+                isImpacting: false, hasMultipleSamples: false,
+                out float px, out float py);
+
+            Assert.That(px, Is.EqualTo(100f + 300f * 0.05f + 0.5f * 60f * 0.05f * 0.05f).Within(1e-4f));
+            Assert.That(py, Is.EqualTo(200f - 150f * 0.05f + 0.5f * 30f * 0.05f * 0.05f).Within(1e-4f),
+                "First-sample ballistic motion must be visible immediately, not frozen at the spawn point.");
+        }
+
+        [Test]
+        public void EvaluatePosition_FirstSampleClampsExtrapolationHorizon()
+        {
+            const float vx = 300f;
+            const float ax = 60f;
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                0f, 0f, 100f, 0f, vx, 0f, ax, 0f,
+                5f, PfeRemoteProjectileRules.DefaultSampleWindowSeconds,
+                isImpacting: false, hasMultipleSamples: false,
+                out float clampedPx, out float _);
+
+            float max = PfeRemoteProjectileRules.MaxExtrapolationSeconds;
+            float expected = 100f + vx * max + 0.5f * ax * max * max;
+            Assert.That(clampedPx, Is.EqualTo(expected).Within(1e-3f),
+                "A lost sample must stop dead-reckoning at the bounded extrapolation horizon.");
+        }
+
+        [Test]
+        public void EvaluatePosition_FirstSampleNegativeElapsedStaysAtTarget()
+        {
+            PfeRemoteProjectileRules.EvaluatePosition(
+                99f, 99f, 100f, 200f, 300f, -150f, 60f, 30f,
+                -1f, PfeRemoteProjectileRules.DefaultSampleWindowSeconds,
+                isImpacting: false, hasMultipleSamples: false,
+                out float px, out float py);
+
+            Assert.That(px, Is.EqualTo(100f).Within(1e-5f));
+            Assert.That(py, Is.EqualTo(200f).Within(1e-5f));
+        }
+
+        [Test]
+        public void EvaluatePosition_MultiSampleInterpolatesAndExtrapolatesFromTickWindow()
+        {
+            float window = PfeRemoteProjectileRules.ComputeSampleWindowSeconds(30L, 32L, SimDt);
+            Assert.That(window, Is.EqualTo(2f / 30f).Within(1e-5f));
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                0f, 0f, 100f, 50f, 0f, 0f, 0f, 0f,
+                0f, window, isImpacting: false, hasMultipleSamples: true,
+                out float startPx, out float startPy);
+            Assert.That(startPx, Is.EqualTo(0f).Within(1e-5f));
+            Assert.That(startPy, Is.EqualTo(0f).Within(1e-5f));
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                0f, 0f, 100f, 50f, 0f, 0f, 0f, 0f,
+                window * 0.5f, window, isImpacting: false, hasMultipleSamples: true,
+                out float midPx, out float midPy);
+            Assert.That(midPx, Is.EqualTo(50f).Within(1e-4f));
+            Assert.That(midPy, Is.EqualTo(25f).Within(1e-4f));
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                0f, 0f, 100f, 50f, 0f, 0f, 0f, 0f,
+                window, window, isImpacting: false, hasMultipleSamples: true,
+                out float endPx, out float endPy);
+            Assert.That(endPx, Is.EqualTo(100f).Within(1e-4f));
+            Assert.That(endPy, Is.EqualTo(50f).Within(1e-4f));
+        }
+
+        [Test]
+        public void EvaluatePosition_MultiSampleKeepsVelocityDuringWindow()
+        {
+            const float window = 2f / 30f;
+            const float targetPx = 100f;
+            const float vx = 300f;
+            const float ax = 60f;
+            const float elapsed = 0.05f;
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                targetPx, 0f, targetPx, 0f, vx, 0f, ax, 0f,
+                elapsed, window, isImpacting: false, hasMultipleSamples: true,
+                out float px, out float _);
+
+            float expected = targetPx + vx * elapsed + 0.5f * ax * elapsed * elapsed;
+            Assert.That(px, Is.EqualTo(expected).Within(1e-3f),
+                "When prev and target coincide after extrapolation, the buffer must keep moving kinematically.");
+        }
+
+        [Test]
+        public void EvaluatePosition_MultiSampleDecaysPositionErrorAcrossWindow()
+        {
+            const float window = 2f / 30f;
+            const float targetPx = 100f;
+            const float prevPx = 200f;
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                prevPx, 0f, targetPx, 0f, 0f, 0f, 0f, 0f,
+                window * 0.5f, window, isImpacting: false, hasMultipleSamples: true,
+                out float midPx, out float _);
+            Assert.That(midPx, Is.EqualTo(150f).Within(1e-4f));
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                prevPx, 0f, targetPx, 0f, 0f, 0f, 0f, 0f,
+                window, window, isImpacting: false, hasMultipleSamples: true,
+                out float endPx, out float _);
+            Assert.That(endPx, Is.EqualTo(100f).Within(1e-4f));
+        }
+
+        [Test]
+        public void EvaluatePosition_MultiSampleContinuesSmoothlyAfterWindowAndClamps()
+        {
+            float window = PfeRemoteProjectileRules.ComputeSampleWindowSeconds(30L, 32L, SimDt);
+            const float targetPx = 100f;
+            const float vx = 300f;
+            const float ax = 60f;
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                200f, 0f, targetPx, 0f, vx, 0f, ax, 0f,
+                window, window, isImpacting: false, hasMultipleSamples: true,
+                out float atWindowPx, out float _);
+            PfeRemoteProjectileRules.EvaluatePosition(
+                200f, 0f, targetPx, 0f, vx, 0f, ax, 0f,
+                window + 1e-5f, window, isImpacting: false, hasMultipleSamples: true,
+                out float justAfterPx, out float _);
+            Assert.That(justAfterPx, Is.EqualTo(atWindowPx).Within(1e-2f),
+                "Post-window extrapolation must join the interpolation window continuously.");
+
+            float extra = 0.06f;
+            PfeRemoteProjectileRules.EvaluatePosition(
+                200f, 0f, targetPx, 0f, vx, 0f, ax, 0f,
+                window + extra, window, isImpacting: false, hasMultipleSamples: true,
+                out float continuedPx, out float _);
+            float total = window + extra;
+            float expectedContinued = targetPx + vx * total + 0.5f * ax * total * total;
+            Assert.That(continuedPx, Is.EqualTo(expectedContinued).Within(1e-3f),
+                "After the window, the bullet must continue along the sample velocity instead of stalling.");
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                200f, 0f, targetPx, 0f, vx, 0f, ax, 0f,
+                window + 5f, window, isImpacting: false, hasMultipleSamples: true,
+                out float clampedPx, out float _);
+            float maxTotal = window + PfeRemoteProjectileRules.MaxExtrapolationSeconds;
+            float expectedClamped = targetPx + vx * maxTotal + 0.5f * ax * maxTotal * maxTotal;
+            Assert.That(clampedPx, Is.EqualTo(expectedClamped).Within(1e-3f),
+                "Dead reckoning after the window must still be bounded by MaxExtrapolationSeconds.");
+            Assert.That(continuedPx, Is.GreaterThan(atWindowPx),
+                "The post-window path must keep advancing, not freeze at the window boundary.");
+        }
+
+        [Test]
+        public void EvaluatePosition_ImpactEasesToTargetAndStops()
+        {
+            const float window = 2f / 30f;
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                10f, 0f, 100f, 0f, 5000f, 2000f, 1000f, 500f,
+                window * 0.5f, window, isImpacting: true, hasMultipleSamples: true,
+                out float midPx, out float _);
+            Assert.That(midPx, Is.EqualTo(55f).Within(1e-4f),
+                "An impacting round eases toward the impact point during its window.");
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                10f, 0f, 100f, 0f, 5000f, 2000f, 1000f, 500f,
+                window, window, isImpacting: true, hasMultipleSamples: true,
+                out float endPx, out float endPy);
+            Assert.That(endPx, Is.EqualTo(100f).Within(1e-4f));
+            Assert.That(endPy, Is.EqualTo(0f).Within(1e-4f));
+
+            PfeRemoteProjectileRules.EvaluatePosition(
+                10f, 0f, 100f, 0f, 5000f, 2000f, 1000f, 500f,
+                5f, window, isImpacting: true, hasMultipleSamples: true,
+                out float heldPx, out float heldPy);
+            Assert.That(heldPx, Is.EqualTo(100f).Within(1e-4f),
+                "An impacting round must never extrapolate past its impact point.");
+            Assert.That(heldPy, Is.EqualTo(0f).Within(1e-4f));
+        }
+
+        [Test]
+        public void EvaluatePosition_FirstSampleImpactingStopsAtTarget()
+        {
+            PfeRemoteProjectileRules.EvaluatePosition(
+                100f, 50f, 100f, 50f, 5000f, 2000f, 1000f, 500f,
+                1f, PfeRemoteProjectileRules.DefaultSampleWindowSeconds,
+                isImpacting: true, hasMultipleSamples: false,
+                out float px, out float py);
+
+            Assert.That(px, Is.EqualTo(100f).Within(1e-4f));
+            Assert.That(py, Is.EqualTo(50f).Within(1e-4f));
+        }
+    }
 }
