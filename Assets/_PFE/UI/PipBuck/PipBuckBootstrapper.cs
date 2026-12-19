@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
 using MessagePipe;
@@ -9,6 +9,7 @@ using PFE.Core.Messages;
 using PFE.Data.Definitions;
 using PFE.Data.Localisation;
 using PFE.Entities.Player;
+using PFE.Entities.Units;
 using PFE.Systems.Campaign;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map;
@@ -597,6 +598,10 @@ namespace PFE.UI.PipBuck
                 // `pip.noAct` (:719) — nothing in the port opens the device during a cutscene yet, so
                 // the gate reads false; landing one changes this line and nothing else.
                 ActionsBlocked = () => false,
+
+                // `Unit.initIco(id)` — the bestiary's portrait, resolved from the unit's own sheet
+                // cell or its standalone sprite. Only cat="3" units carry one (Unit.as:881-906).
+                UnitIconProvider = ResolveUnitIcon,
             };
 
             infoPage.Configure(_composition, _font, _text);
@@ -1103,6 +1108,43 @@ namespace PFE.UI.PipBuck
             // both. The device has already closed itself (RequestMainMenu → OnOff(-1)), so the world
             // gate is free by the time this runs.
             SceneTransition.ReturnToMainMenu();
+        }
+
+        /// <summary>
+        /// The bestiary's portrait for a unit id — the port of <c>Unit.initIco</c>
+        /// (<c>Unit.as:910-948</c>).
+        ///
+        /// <para><b>Only <c>cat="3"</c> (spawnable) units carry a portrait.</b> <c>Unit.initIcos</c>
+        /// gates on <c>_loc1_.@cat == "3"</c> (<c>Unit.as:881-906</c>), so a template or faction row
+        /// resolves to null and the detail pane keeps its no-icon layout.</para>
+        ///
+        /// <para>The sheet path prefers the cell the row declares
+        /// (<c>spriteSheet[iconCell.y * spriteSheetColumns + iconCell.x]</c>). The imported assets
+        /// mostly store <c>(-1, -1)</c> for "not declared" (AS3 would default that to cell 0,0), so an
+        /// undeclared or out-of-range cell falls back to the unit's standalone
+        /// <see cref="UnitDefinition.sprite"/>.</para>
+        /// </summary>
+        private static Sprite ResolveUnitIcon(string unitId)
+        {
+            if (!ResourcesUnitDefinitionProvider.Shared.TryGetUnit(unitId, out UnitDefinition definition) ||
+                definition == null)
+            {
+                return null;
+            }
+
+            if (definition.category != UnitCategory.Spawnable) return null;
+
+            Sprite[] sheet = definition.spriteSheet;
+            Vector2Int cell = definition.iconCell;
+            int columns = definition.spriteSheetColumns;
+            if (sheet != null && columns > 0 && cell.x >= 0 && cell.y >= 0)
+            {
+                int index = cell.y * columns + cell.x;
+                if (index >= 0 && index < sheet.Length && sheet[index] != null) return sheet[index];
+            }
+
+            if (definition.sprite != null) return definition.sprite;
+            return sheet != null && sheet.Length > 0 ? sheet[0] : null;
         }
 
         /// <summary>

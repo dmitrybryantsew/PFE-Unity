@@ -61,18 +61,10 @@ namespace PFE.UI.PipBuck.Pages
         //
         // The row ORIGIN and pitch are the Oracle's own (PipPage.as:112-113, through
         // PipBuckLayout.PageRowPosition), and so is every column x below — they are the values
-        // setStatItem assigns per sub-page (PipPageInfo.as:312, :329, :338). What is the port's is the
-        // WIDTH of each cell: the Oracle's fields live inside the un-imported row clip, so their own
-        // widths cannot be read.
-
-        /// <summary>The name cell's width on the quest and note lists.</summary>
-        private const float NameWidthText = 250f;
-
-        /// <summary>The name cell's width on the bestiary, where the column starts at x = 5.</summary>
-        private const float NameWidthEnemy = 270f;
-
-        /// <summary>The count cell's width — the bestiary's kill count and the note's full title.</summary>
-        private const float CountWidth = 110f;
+        // setStatItem assigns per sub-page (PipPageInfo.as:312, :329, :338). The cell BOXES (width,
+        // visible top and height) are the row clip's own text-field bounds (sprite 999): `nazv` 991
+        // is 338.9 wide, `kol` 998 is 152.9 wide and starts 66.9 px left of its placement, and both
+        // fields start at visible y 1 with height 21.9 — see PipInfoFrame.
 
         /// <summary>The <c>mq</c> marker's box. The Oracle scales clip 997 by 0.626; the port's tint
         /// square is sized to sit between the row's left edge and the name column.</summary>
@@ -81,17 +73,27 @@ namespace PFE.UI.PipBuck.Pages
         /// <summary>How many rows the list shows at once — <c>PipPage.maxrows = 18</c>.</summary>
         private const int VisibleRows = PipInfoFrame.RowCount;
 
-        /// <summary>The body pane's height. Sized so a full bestiary stat block fits without a
-        /// scrollbar; see the class remarks for why there is none.</summary>
-        private const float BodyHeight = 500f;
+        /// <summary>The body pane's height — <c>info</c> (1000) is 548.85 tall in sprite 1012. Sized
+        /// so a full bestiary stat block fits without a scrollbar; see the class remarks for why there
+        /// is none.</summary>
+        private const float BodyHeight = PipInfoFrame.PrologueBodyHeight;
 
-        /// <summary>The title field's height.</summary>
-        private const float TitleHeight = 30f;
+        /// <summary>The title field's height — <c>nazv</c> (1001) is 63 tall in sprite 1012,
+        /// leaving room for a wrapped 20 px title above <see cref="PipInfoFrame.IconY"/> (160.1).</summary>
+        private const float TitleHeight = 63f;
 
-        private const int RowFontSize = 14;
-        private const int TitleFontSize = 16;
+        private const int RowFontSize = 16;
+        private const int TitleFontSize = 20;
         private const int BodyFontSize = 14;
-        private const int HeaderFontSize = 15;
+        private const int HeaderFontSize = 16;
+
+        /// <summary>The <c>emptytext</c> notice's size — not the detail title; kept at the value the
+        /// title used before it became field 1001's 20 px.</summary>
+        private const int EmptyTextFontSize = 16;
+
+        /// <summary>The footer and confirm caption's size — not a row cell; the port's previous
+        /// chrome size, kept so the row font change does not move them.</summary>
+        private const int ChromeFontSize = 14;
 
         /// <summary>The marker's tint per <c>mq</c> frame. Frame 1 is a main quest; 2/3/4 are note
         /// importance 1/2/3. A port choice, because the frames are not imported.</summary>
@@ -357,7 +359,8 @@ namespace PFE.UI.PipBuck.Pages
             BuildWorldPanel();
             BuildHeader();
             BuildRows();
-            _scrollbar.Build(_root, _composition);
+            _scrollbar.Build(_root, _composition, PipInfoFrame.ListScrollbarX,
+                PipInfoFrame.ListScrollbarY);
             BuildTextFields();
             BuildIcon();
             BuildConfirmButton();
@@ -387,14 +390,19 @@ namespace PFE.UI.PipBuck.Pages
             _headerRect = CreateRowRect("statHead", PipBuckLayout.PageHeaderPosition());
 
             // The header is a caption, not a row: it must not swallow the hover meant for the row under
-            // it. The Oracle's own header hides its `back` clip for the same reason (PipPage.as:123-127).
+            // it, and its own Image stays fully transparent just like a row's (the Oracle's header
+            // hides its `back` clip, PipPage.as:123-127) so no white bar is drawn behind the captions.
             var headerHit = _headerRect.GetComponent<Image>();
-            if (headerHit != null) headerHit.raycastTarget = false;
+            if (headerHit != null)
+            {
+                headerHit.color = new Color(1f, 1f, 1f, 0f);
+                headerHit.raycastTarget = false;
+            }
 
-            _headerName = CreateCell(_headerRect, "nazv", PipInfoFrame.EnemyNameX, NameWidthEnemy,
-                HeaderFontSize);
-            _headerCount = CreateCell(_headerRect, "kol", PipInfoFrame.RowCountX, CountWidth,
-                HeaderFontSize);
+            _headerName = CreateCell(_headerRect, "nazv", PipInfoFrame.EnemyNameX,
+                PipInfoFrame.RowNameWidth, HeaderFontSize, TextAnchor.MiddleLeft);
+            _headerCount = CreateCell(_headerRect, "kol", PipInfoFrame.RowCountBoxX,
+                PipInfoFrame.RowCountWidth, HeaderFontSize, TextAnchor.MiddleRight);
         }
 
         private void BuildRows()
@@ -419,11 +427,11 @@ namespace PFE.UI.PipBuck.Pages
 
                 // The name cell's x is per sub-page (PipPageInfo.as:312/329/338) and is written by
                 // RefreshRows, because the same row clips are reused when the sub-page changes.
-                _nameCells[row] = CreateCell(rect, "nazv", PipInfoFrame.RowNameX, NameWidthText,
-                    RowFontSize);
+                _nameCells[row] = CreateCell(rect, "nazv", PipInfoFrame.RowNameX,
+                    PipInfoFrame.RowNameWidth, RowFontSize, TextAnchor.MiddleLeft);
 
-                _countCells[row] = CreateCell(rect, "kol", PipInfoFrame.RowCountX, CountWidth,
-                    RowFontSize);
+                _countCells[row] = CreateCell(rect, "kol", PipInfoFrame.RowCountBoxX,
+                    PipInfoFrame.RowCountWidth, RowFontSize, TextAnchor.MiddleRight);
             }
         }
 
@@ -500,10 +508,14 @@ namespace PFE.UI.PipBuck.Pages
 
         private void BuildTextFields()
         {
+            // `nazv` (1001) — the detail title. Green PageR0, 20 px, centred (`PipPageInfo.as:444`
+            // assigns `.text`; the symbol's job is the style, and the field is the same one every
+            // sub-page writes).
             _titleRect = CreateTextRect("nazv", PipInfoFrame.PrologueTextX, PipInfoFrame.TitleY,
-                PipInfoFrame.PrologueTitleWidth, TitleHeight, TitleFontSize, PfeUiColors.PageYellow,
+                PipInfoFrame.PrologueTitleWidth, TitleHeight, TitleFontSize, PfeUiColors.PageR0,
                 out _titleText);
             _titleText.supportRichText = true;
+            _titleText.alignment = TextAnchor.UpperCenter;
 
             _bodyRect = CreateTextRect("info", PipInfoFrame.PrologueTextX, PipInfoFrame.BodyY,
                 PipInfoFrame.PrologueBodyWidth, BodyHeight, BodyFontSize, PfeUiColors.PageR0,
@@ -513,7 +525,7 @@ namespace PFE.UI.PipBuck.Pages
 
             // `emptytext` (1003) — sub-tab 1's `emptymap` notice. Authored at (19.5, 86.2).
             CreateTextRect("emptytext", PipInfoFrame.EmptyTextX, PipInfoFrame.EmptyTextY,
-                PipInfoFrame.MapPanelWidth, 60f, TitleFontSize, PfeUiColors.PageOrange, out _emptyText);
+                PipInfoFrame.MapPanelWidth, 60f, EmptyTextFontSize, PfeUiColors.PageOrange, out _emptyText);
             _emptyText.alignment = TextAnchor.UpperLeft;
 
             // `bottext` (1002). Built because the page frame has it and the base constructor builds it
@@ -521,20 +533,21 @@ namespace PFE.UI.PipBuck.Pages
             // hidden here and stays hidden. A later work item that needs a footer finds it rather than
             // building a second one.
             CreateTextRect("bottext", PipInfoFrame.BottomTextX, PipInfoFrame.BottomTextY,
-                PipInfoFrame.PrologueBodyWidth, 30f, RowFontSize, PfeUiColors.PageR0, out _bottomText);
+                PipInfoFrame.PrologueBodyWidth, 30f, ChromeFontSize, PfeUiColors.PageR0, out _bottomText);
             _bottomText.gameObject.SetActive(false);
         }
 
         private void BuildIcon()
         {
-            // `ico` (240) — the bestiary's icon holder. It has no placements of its own, so its size is
-            // the port's own (PipInfoFrame.BestiaryIconSize).
+            // `ico` (240) — the bestiary's icon holder. It has no placements of its own: the portrait
+            // is added at its native size (Unit.initIco's bitmap, 1:1), so the rect is sized and
+            // centred by RefreshIcon once a sprite is resolved.
             var go = new GameObject("ico", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
             _iconRect = (RectTransform)go.transform;
             _iconRect.SetParent(_root, false);
             AnchorTopLeft(_iconRect);
-            _iconRect.sizeDelta = new Vector2(PipInfoFrame.BestiaryIconSize, PipInfoFrame.BestiaryIconSize);
-            Place(_iconRect, PipInfoFrame.IconX, PipInfoFrame.IconY);
+            _iconRect.sizeDelta = Vector2.zero;
+            Place(_iconRect, PipInfoFrame.BestiaryIconCentreX, PipInfoFrame.IconY);
 
             _iconImage = go.GetComponent<Image>();
             _iconImage.raycastTarget = false;
@@ -579,7 +592,7 @@ namespace PFE.UI.PipBuck.Pages
 
             _confirmLabel = labelGo.GetComponent<Text>();
             _confirmLabel.font = _font;
-            _confirmLabel.fontSize = RowFontSize;
+            _confirmLabel.fontSize = ChromeFontSize;
             _confirmLabel.color = PfeUiColors.PageR0;
             _confirmLabel.alignment = TextAnchor.MiddleCenter;
             _confirmLabel.raycastTarget = false;
@@ -608,16 +621,20 @@ namespace PFE.UI.PipBuck.Pages
 
             // PipPage.as:922-923 — `setStatus` clears both text columns before `setSubPages` runs, so the
             // detail pane starts empty on every entry and is filled by the first hover. That is the
-            // Oracle's behaviour: there is no "selected row" notion on this page.
+            // Oracle's behaviour: there is no "selected row" notion on this page. The per-sub-page hover
+            // keys are cleared with it so no stale detail or portrait survives into the new list.
             _hoveredRow = -1;
             _hoveredLand = "";
+            _hoveredUnitId = "";
+            _hoveredQuestId = "";
+            _hoveredNoteId = "";
             _targetLand = "";
 
             RefreshSubTabs();
             RefreshHeader();
             RefreshRows();
-            RefreshTextColumns();
             RefreshIcon();
+            RefreshTextColumns();
             RefreshPanels();
             RefreshConfirmButton();
             RefreshHelp();
@@ -689,7 +706,6 @@ namespace PFE.UI.PipBuck.Pages
         private void RefreshRows()
         {
             float nameX = PipInfoFrame.NameXFor(_subPage);
-            float nameWidth = _subPage == PipInfoFrame.EnemySubPage ? NameWidthEnemy : NameWidthText;
 
             for (int row = 0; row < VisibleRows; row++)
             {
@@ -722,9 +738,9 @@ namespace PFE.UI.PipBuck.Pages
                     _nameCells[row].text = string.Empty;
                     _nameCells[row].color = PfeUiColors.PageR0;
                     ((RectTransform)_nameCells[row].transform).sizeDelta =
-                        new Vector2(nameWidth, PipBuckLayout.PageRowPitch);
+                        new Vector2(PipInfoFrame.RowNameWidth, PipInfoFrame.RowCellHeight);
                     ((RectTransform)_nameCells[row].transform).anchoredPosition =
-                        new Vector2(nameX, 0f);
+                        new Vector2(nameX, -PipInfoFrame.RowCellTop);
                 }
 
                 switch (_subPage)
@@ -827,7 +843,7 @@ namespace PFE.UI.PipBuck.Pages
         private void RefreshTextColumns()
         {
             // The two columns' x/width are per sub-page (PipPageInfo.as:84-87, :145-147) and the body's
-            // y is per sub-page too — see RefreshDetail.
+            // y is per sub-page too — see RefreshBodyPlacement.
             float x = PipInfoFrame.TextXFor(_subPage);
 
             if (_titleRect != null)
@@ -839,7 +855,7 @@ namespace PFE.UI.PipBuck.Pages
             if (_bodyRect != null)
             {
                 _bodyRect.sizeDelta = new Vector2(PipInfoFrame.BodyWidthFor(_subPage), BodyHeight);
-                Place(_bodyRect, x, BodyYFor(_subPage));
+                RefreshBodyPlacement(x);
             }
 
             if (_titleText != null) _titleText.text = string.Empty;
@@ -855,11 +871,23 @@ namespace PFE.UI.PipBuck.Pages
             }
         }
 
+        /// <summary>Re-places the body under the current icon — called whenever the portrait changes.</summary>
+        private void RefreshBodyPlacement()
+        {
+            RefreshBodyPlacement(PipInfoFrame.TextXFor(_subPage));
+        }
+
+        private void RefreshBodyPlacement(float x)
+        {
+            if (_bodyRect == null) return;
+            Place(_bodyRect, x, BodyYFor(_subPage));
+        }
+
         /// <summary>
         /// Where the body starts on a sub-page — the Oracle's three assignments
-        /// (<c>PipPageInfo.as:368</c>, <c>:427</c>, <c>:446</c>).
+        /// (<c>PipPageInfo.as:364</c>, <c>:426</c>, <c>:446</c>).
         /// </summary>
-        private static float BodyYFor(int subPage)
+        private float BodyYFor(int subPage)
         {
             switch (subPage)
             {
@@ -871,13 +899,21 @@ namespace PFE.UI.PipBuck.Pages
                 case PipInfoFrame.NoteSubPage:
                     return PipInfoFrame.TitleY;
 
-                // `vis.info.y = vis.ico.y + vis.ico.height + 20` — under the icon.
+                // `vis.info.y = vis.ico.y + vis.ico.height + 20` — under the icon, whose native
+                // height is zero when no portrait is shown.
                 case PipInfoFrame.EnemySubPage:
-                    return PipInfoFrame.BestiaryBodyY;
+                    return PipInfoFrame.BestiaryBodyY + CurrentIconHeight();
 
                 default:
                     return PipInfoFrame.BodyY;
             }
+        }
+
+        /// <summary>The portrait's native height in Flash px, or 0 when no sprite is shown.</summary>
+        private float CurrentIconHeight()
+        {
+            Sprite icon = _iconImage != null && _iconImage.enabled ? _iconImage.sprite : null;
+            return icon != null ? icon.rect.height : 0f;
         }
 
         private void RefreshIcon()
@@ -889,13 +925,28 @@ namespace PFE.UI.PipBuck.Pages
             if (_iconRect.gameObject.activeSelf != visible) _iconRect.gameObject.SetActive(visible);
             if (!visible) return;
 
-            // `vis.ico.x = 685 - vis.ico.width / 2` (:448) — the icon is centred on x = 685.
-            Place(_iconRect, 685f - PipInfoFrame.BestiaryIconSize * 0.5f, PipInfoFrame.IconY);
-
             Sprite icon = string.IsNullOrEmpty(_hoveredUnitId) ? null : UnitIconProvider?.Invoke(_hoveredUnitId);
+
+            if (icon != null)
+            {
+                // `vis.ico` holds Unit.initIco's bitmap at its native size, centred on x = 685:
+                // `vis.ico.x = 685 - vis.ico.width / 2` (:447).
+                Vector2 size = icon.rect.size;
+                _iconRect.sizeDelta = size;
+                Place(_iconRect, PipInfoFrame.BestiaryIconCentreX - size.x * 0.5f, PipInfoFrame.IconY);
+            }
+            else
+            {
+                _iconRect.sizeDelta = Vector2.zero;
+                Place(_iconRect, PipInfoFrame.BestiaryIconCentreX, PipInfoFrame.IconY);
+            }
 
             _iconImage.enabled = icon != null;
             _iconImage.sprite = icon;
+
+            // The body starts under the icon (`vis.info.y = vis.ico.y + vis.ico.height + 20`), so it
+            // follows every portrait change — including the hover that adds or removes one.
+            RefreshBodyPlacement();
         }
 
         private void RefreshPanels()
@@ -1124,14 +1175,21 @@ namespace PFE.UI.PipBuck.Pages
         {
             if (string.IsNullOrEmpty(_hoveredUnitId))
             {
+                RefreshIcon();
                 _titleText.text = string.Empty;
                 _bodyText.text = string.Empty;
                 return;
             }
 
-            // `vis.nazv.text = param1.currentTarget.nazv.text` — the row's own caption, bold tags and
-            // indent included (:444).
-            _titleText.text = PipBestiary.Caption(FindEnemyRow(_hoveredUnitId));
+            // `Unit.initIco(id)` — the portrait is added (or cleared) on the hover path itself, and
+            // the body's y follows its native height (:439-447).
+            RefreshIcon();
+
+            // `vis.nazv.text = param1.currentTarget.nazv.text` — the row caption's PLAIN text (:444):
+            // assigning `.text` strips the `<b>` tags and the indent that `htmlText` carried in
+            // setStatItem, so the title shows the bare row name, not PipBestiary.Caption.
+            PipBestiaryRow row = FindEnemyRow(_hoveredUnitId);
+            _titleText.text = row != null ? row.Name : string.Empty;
             _bodyText.text = FormatBody(PipBestiary.BuildDetail(
                 _snapshot.AllDataRoot, TextTable, _hoveredUnitId, KillsFor(_hoveredUnitId)));
         }
@@ -1493,20 +1551,21 @@ namespace PFE.UI.PipBuck.Pages
             return rect;
         }
 
-        private Text CreateCell(RectTransform parent, string name, float x, float width, int fontSize)
+        private Text CreateCell(RectTransform parent, string name, float x, float width, int fontSize,
+            TextAnchor alignment)
         {
             var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
             var rect = (RectTransform)go.transform;
             rect.SetParent(parent, false);
             AnchorTopLeft(rect);
-            rect.sizeDelta = new Vector2(width, PipBuckLayout.PageRowPitch);
-            rect.anchoredPosition = new Vector2(x, 0f);
+            rect.sizeDelta = new Vector2(width, PipInfoFrame.RowCellHeight);
+            rect.anchoredPosition = new Vector2(x, -PipInfoFrame.RowCellTop);
 
             Text text = go.GetComponent<Text>();
             text.font = _font;
             text.fontSize = fontSize;
             text.color = PfeUiColors.PageR0;
-            text.alignment = TextAnchor.MiddleLeft;
+            text.alignment = alignment;
             text.horizontalOverflow = HorizontalWrapMode.Overflow;
             text.verticalOverflow = VerticalWrapMode.Truncate;
             text.raycastTarget = false;

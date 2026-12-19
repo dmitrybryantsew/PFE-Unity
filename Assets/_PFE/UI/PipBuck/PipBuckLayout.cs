@@ -531,8 +531,13 @@ namespace PFE.UI.PipBuck
             /// Builds the track and its thumb under <paramref name="parent"/>, at the Oracle's
             /// placement. <paramref name="composition"/> supplies the two skin sprites; a null
             /// composition still builds the rects, so the show/hide logic stays exercisable.
+            ///
+            /// <para><paramref name="x"/> and <paramref name="y"/> default to the inventory page's
+            /// placement (600, 100). The info page's own <c>scBar</c> sits at (420, 100), so it passes
+            /// both rather than inheriting a position inside its detail pane.</para>
             /// </summary>
-            public void Build(RectTransform parent, PipBuckCompositionDefinition composition)
+            public void Build(RectTransform parent, PipBuckCompositionDefinition composition,
+                float x = ListScrollbarX, float y = ListScrollbarY)
             {
                 if (parent == null || _track != null) return;
 
@@ -542,7 +547,7 @@ namespace PFE.UI.PipBuck
                 _track.anchorMin = _track.anchorMax = new Vector2(0f, 1f);
                 _track.pivot = new Vector2(0f, 1f);
                 _track.sizeDelta = new Vector2(ListScrollbarWidth, ListScrollbarHeight);
-                _track.anchoredPosition = new Vector2(ListScrollbarX, -ListScrollbarY);
+                _track.anchoredPosition = new Vector2(x, -y);
 
                 Image track = go.GetComponent<Image>();
                 track.sprite = composition != null ? composition.scrollBarTrack : null;

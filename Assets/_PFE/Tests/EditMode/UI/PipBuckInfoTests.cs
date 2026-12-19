@@ -8,6 +8,10 @@ using PFE.Systems.Campaign;
 using PFE.Tests.Editor.Common;
 using PFE.UI.Common;
 using PFE.UI.PipBuck;
+using PFE.UI.PipBuck.Pages;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
 
 namespace PFE.Tests.EditMode.UI
 {
@@ -16,22 +20,22 @@ namespace PFE.Tests.EditMode.UI
     /// minimap state machine, the two journals, the bestiary roll-up, the campaign note store and the
     /// one formatter seam the page consumes.
     ///
-    /// <para><b>Everything here runs without Unity.</b> The page's models were written Unity-free for
+    /// <para><b>The model fixtures run without Unity.</b> The page's models were written Unity-free for
     /// exactly this reason (the same split <see cref="PipSubTabsTests"/> documents): the page's
     /// decision surface is a set of functions of their arguments, and a play-test that has to open the
     /// device, reach the right sub-tab and hover the right node to discover a rule regression is a
     /// play-test that reports one number out of the dozens these fixtures pin.</para>
+    ///
+    /// <para><b>The view fixtures at the end build GameObjects.</b> They pin what the models cannot
+    /// state — the bestiary header's transparency, the count/name cell boxes, the detail title's style
+    /// and plain text, the portrait's native size and the body's placement under it, the hover reset
+    /// on rebuild and the info page's own scrollbar position (see <see cref="PipPageInfoView"/>).</para>
     ///
     /// <para><b>Two document halves, as in <see cref="PipTextTableTests"/>.</b> The branch tests run
     /// against inline documents so each assertion names the entry it depends on; the data tests run
     /// against the shipped <c>text_en.xml</c> so the localisation author's own statement is checked
     /// against the code's — the seeded notes' importance, and <c>helpWorld</c>'s existence with
     /// brackets that the help path must render literally.</para>
-    ///
-    /// <para><b>Deliberately no view tests.</b> <see cref="PipPageInfoView"/> builds GameObjects; a
-    /// fixture for it would need an engine, and everything it derives is already stated by the models
-    /// it reads. What the view adds is placement, and the Oracle's numbers for those are pinned in
-    /// <see cref="PipInfoFrame"/> itself, cited line by line.</para>
     /// </summary>
     [TestFixture]
     public class PipBuckInfoTests
@@ -785,6 +789,300 @@ namespace PFE.Tests.EditMode.UI
         {
             Assert.That(PfeTextFormatter.FormatSpans(null, FlashStyleSheet.Page, null), Is.Empty);
             Assert.That(PfeTextFormatter.FormatSpans("", FlashStyleSheet.Page, null), Is.Empty);
+        }
+
+        // ── The info page's view (page 3, PipPageInfoView) ───────────────────
+        //
+        // Everything above runs without Unity. These build the page's GameObjects in the editor
+        // (the same way HudLayoutTests does) and assert the placement and hover rules the models
+        // cannot state. The page is built with a null composition and font: the geometry and the
+        // text values do not need either.
+
+        /// <summary>Text for the view fixtures: the `frag` header caption and a plain name per unit.</summary>
+        private const string ViewXml = @"<all>
+  <pip id='frag'><n>killed</n></pip>
+  <unit id='wolf'><n>Wolf</n></unit>
+  <unit id='raider'><n>Raiders</n></unit>
+  <unit id='raiderA'><n>Raider Grunt</n></unit>
+  <unit id='raiderB'><n>Raider Veteran</n></unit>
+  <unit id='zebra'><n>Zebras</n></unit>
+  <unit id='zebraA'><n>Zebra Foal</n></unit>
+</all>";
+
+        private static PipTextTable _viewTable;
+
+        private static PipTextTable ViewTable => _viewTable ??= PipTextTable.Parse(ViewXml);
+
+        private readonly List<GameObject> _viewObjects = new List<GameObject>();
+        private readonly List<Sprite> _sprites = new List<Sprite>();
+        private readonly List<Texture2D> _textures = new List<Texture2D>();
+
+        [TearDown]
+        public void DestroyViewObjects()
+        {
+            foreach (GameObject go in _viewObjects)
+            {
+                if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
+            _viewObjects.Clear();
+
+            foreach (Sprite sprite in _sprites)
+            {
+                if (sprite != null) UnityEngine.Object.DestroyImmediate(sprite);
+            }
+            _sprites.Clear();
+
+            foreach (Texture2D texture in _textures)
+            {
+                if (texture != null) UnityEngine.Object.DestroyImmediate(texture);
+            }
+            _textures.Clear();
+        }
+
+        private sealed class ViewInfoSource : IPipInfoSource
+        {
+            public PipInfoSnapshot Snapshot = new PipInfoSnapshot();
+            public PipInfoSnapshot Read() => Snapshot;
+        }
+
+        /// <summary>
+        /// Builds the info page on a fresh root with the bestiary fixture. The page's root child is
+        /// named "PipInfo Page" (PipPageInfoView.Build), so tests reach its children by name.
+        /// </summary>
+        private PipPageInfoView BuildInfoView(out Transform page)
+        {
+            var rootGo = new GameObject("PipBuckInfoViewTestRoot", typeof(RectTransform));
+            _viewObjects.Add(rootGo);
+
+            var source = new ViewInfoSource
+            {
+                Snapshot = new PipInfoSnapshot
+                {
+                    AllDataRoot = XElement.Parse(BestiaryXml),
+                    FragCountOf = FragCount,
+                },
+            };
+
+            var view = new PipPageInfoView(source);
+            view.Configure(null, null, ViewTable);
+            view.Build((RectTransform)rootGo.transform);
+
+            page = rootGo.transform.Find("PipInfo Page");
+            Assert.That(page, Is.Not.Null, "The page root was not built.");
+            return view;
+        }
+
+        private static void HoverRow(Transform page, int row)
+        {
+            Transform rowTransform = page.Find("Row" + row);
+            Assert.That(rowTransform, Is.Not.Null, "Row" + row + " was not built.");
+
+            var relay = rowTransform.GetComponent<IPointerEnterHandler>();
+            Assert.That(relay, Is.Not.Null, "The row's hover relay is missing.");
+            relay.OnPointerEnter(null);
+        }
+
+        private static Text TextNamed(Transform parent, string path)
+        {
+            Transform found = parent.Find(path);
+            Assert.That(found, Is.Not.Null, "Child '" + path + "' was not built.");
+            var text = found.GetComponent<Text>();
+            Assert.That(text, Is.Not.Null, "Child '" + path + "' has no Text.");
+            return text;
+        }
+
+        private static Sprite MakeSprite(int width, int height, List<Texture2D> textures, List<Sprite> sprites)
+        {
+            var texture = new Texture2D(width, height);
+            textures.Add(texture);
+            Sprite sprite = Sprite.Create(texture, new Rect(0f, 0f, width, height), new Vector2(0.5f, 0.5f));
+            sprites.Add(sprite);
+            return sprite;
+        }
+
+        [Test]
+        public void InfoView_HeaderRowIsFullyTransparent_AndNotARaycastTarget()
+        {
+            // PipPage.as:123-127 — `statHead` hides its `back`; the port's row Image must therefore
+            // carry alpha 0 (BuildRows does the same) and never swallow the hover for row 0.
+            PipPageInfoView view = BuildInfoView(out Transform page);
+            view.SetStatus(PipInfoFrame.EnemySubPage);
+
+            Transform header = page.Find("statHead");
+            Assert.That(header, Is.Not.Null);
+            Image image = header.GetComponent<Image>();
+            Assert.That(image, Is.Not.Null);
+            Assert.That(image.color.a, Is.EqualTo(0f), "The header's Image is still an opaque white bar.");
+            Assert.That(image.raycastTarget, Is.False);
+        }
+
+        [Test]
+        public void InfoView_CountCellHasTheVisibleBoxGeometry_AndHeaderShowsFrag()
+        {
+            // Field 998 (`kol`) is placed at 284.9 with bounds Xmin -66.9 / Xmax 86.0, so the visible
+            // box is x 218.0..370.9 (width 152.9), top 1, height 21.9, right-aligned, 16 px.
+            PipPageInfoView view = BuildInfoView(out Transform page);
+            view.SetStatus(PipInfoFrame.EnemySubPage);
+
+            Text headerCount = TextNamed(page, "statHead/kol");
+            RectTransform headerCountRect = (RectTransform)headerCount.transform;
+            Assert.That(headerCount.text, Is.EqualTo(ViewTable.Pip("frag")));
+            Assert.That(headerCount.text, Does.Not.StartWith("*"),
+                "The `frag` caption fell back to the missing-key marker.");
+            Assert.That(headerCountRect.anchoredPosition.x, Is.EqualTo(218f).Within(0.001f));
+            Assert.That(headerCountRect.sizeDelta.x, Is.EqualTo(152.9f).Within(0.001f));
+            Assert.That(headerCountRect.anchoredPosition.y, Is.EqualTo(-1f).Within(0.001f));
+            Assert.That(headerCountRect.sizeDelta.y, Is.EqualTo(21.9f).Within(0.001f));
+            Assert.That(headerCount.alignment, Is.EqualTo(TextAnchor.MiddleRight));
+            Assert.That(headerCount.fontSize, Is.EqualTo(16));
+
+            Transform row0 = page.Find("Row0");
+            Assert.That(row0, Is.Not.Null);
+            Text rowCount = TextNamed(row0, "kol");
+            RectTransform rowCountRect = (RectTransform)rowCount.transform;
+            Assert.That(rowCountRect.anchoredPosition.x, Is.EqualTo(218f).Within(0.001f));
+            Assert.That(rowCountRect.sizeDelta.x, Is.EqualTo(152.9f).Within(0.001f));
+            Assert.That(rowCountRect.anchoredPosition.y, Is.EqualTo(-1f).Within(0.001f));
+            Assert.That(rowCountRect.sizeDelta.y, Is.EqualTo(21.9f).Within(0.001f));
+            Assert.That(rowCount.alignment, Is.EqualTo(TextAnchor.MiddleRight));
+            Assert.That(rowCount.fontSize, Is.EqualTo(16));
+
+            Text rowName = TextNamed(row0, "nazv");
+            RectTransform rowNameRect = (RectTransform)rowName.transform;
+            Assert.That(rowNameRect.sizeDelta.x, Is.EqualTo(338.9f).Within(0.001f));
+            Assert.That(rowNameRect.anchoredPosition.y, Is.EqualTo(-1f).Within(0.001f));
+            Assert.That(rowName.fontSize, Is.EqualTo(16));
+            Assert.That(rowName.alignment, Is.EqualTo(TextAnchor.MiddleLeft));
+        }
+
+        [Test]
+        public void InfoView_EnemyHover_ShowsTheTitleInPageR0_PlainAndCentred()
+        {
+            // Field 1001: #00FF99, 20 px, UpperCenter, placed at x 458 / width 413.2 / visible top 85
+            // (87 authored minus the 2 px gutter). Row 0 is `wolf`, a bold (`cat="1"`) row, so the
+            // title proves the markup and indent were stripped (PipPageInfo.as:444 assigns `.text`).
+            PipPageInfoView view = BuildInfoView(out Transform page);
+            view.SetStatus(PipInfoFrame.EnemySubPage);
+
+            Transform titleTransform = page.Find("nazv");
+            Assert.That(titleTransform, Is.Not.Null);
+            Text title = titleTransform.GetComponent<Text>();
+            RectTransform titleRect = (RectTransform)titleTransform;
+
+            Assert.That(titleRect.anchoredPosition.x, Is.EqualTo(458f).Within(0.001f));
+            Assert.That(titleRect.anchoredPosition.y, Is.EqualTo(-85f).Within(0.001f));
+            Assert.That(titleRect.sizeDelta.x, Is.EqualTo(413.2f).Within(0.001f));
+            Assert.That(title.fontSize, Is.EqualTo(20));
+            Assert.That(title.color, Is.EqualTo(PfeUiColors.PageR0));
+            Assert.That(title.alignment, Is.EqualTo(TextAnchor.UpperCenter));
+
+            HoverRow(page, 0);
+
+            Assert.That(title.text, Is.EqualTo("Wolf"));
+            Assert.That(title.text, Does.Not.Contain("<b>"));
+            Assert.That(title.text, Does.Not.StartWith(" "));
+        }
+
+        [Test]
+        public void InfoView_BestiaryHoverWithoutAnIconProvider_PlacesTheBodyAt180Point1()
+        {
+            // `vis.info.y = vis.ico.y + vis.ico.height + 20` with no icon (height 0) -> 160.1 + 20.
+            // Field 1000 is 458 wide and 548.85 tall.
+            PipPageInfoView view = BuildInfoView(out Transform page);
+            view.SetStatus(PipInfoFrame.EnemySubPage);
+
+            HoverRow(page, 0);
+
+            Transform bodyTransform = page.Find("info");
+            Assert.That(bodyTransform, Is.Not.Null);
+            var bodyRect = (RectTransform)bodyTransform;
+            Assert.That(bodyRect.anchoredPosition.x, Is.EqualTo(458f).Within(0.001f));
+            Assert.That(bodyRect.anchoredPosition.y, Is.EqualTo(-180.1f).Within(0.01f));
+            Assert.That(bodyRect.sizeDelta.x, Is.EqualTo(458f).Within(0.001f));
+            Assert.That(bodyRect.sizeDelta.y, Is.EqualTo(548.85f).Within(0.01f));
+
+            Transform iconTransform = page.Find("ico");
+            Assert.That(iconTransform, Is.Not.Null);
+            Image icon = iconTransform.GetComponent<Image>();
+            Assert.That(icon, Is.Not.Null);
+            Assert.That(icon.enabled, Is.False, "No provider is set, so the icon slot must stay disabled.");
+        }
+
+        [Test]
+        public void InfoView_Cat3HoverWithProvider_UsesNativeIconSize_AndPushesTheBodyDown()
+        {
+            // Row 2 is `raiderA` (`cat="3"`). Unit.initIco adds the bitmap at its native size, centred
+            // on x = 685 (`vis.ico.x = 685 - vis.ico.width / 2`, :447), and places the body at
+            // `ico.y + ico.height + 20` (:446).
+            PipPageInfoView view = BuildInfoView(out Transform page);
+            view.SetStatus(PipInfoFrame.EnemySubPage);
+
+            Sprite sprite = MakeSprite(40, 30, _textures, _sprites);
+            view.UnitIconProvider = unitId => unitId == "raiderA" ? sprite : null;
+
+            HoverRow(page, 2);
+
+            Transform iconTransform = page.Find("ico");
+            Assert.That(iconTransform, Is.Not.Null);
+            var iconRect = (RectTransform)iconTransform;
+            Image icon = iconTransform.GetComponent<Image>();
+            Assert.That(icon.enabled, Is.True);
+            Assert.That(icon.sprite, Is.SameAs(sprite));
+            Assert.That(iconRect.sizeDelta.x, Is.EqualTo(40f).Within(0.001f));
+            Assert.That(iconRect.sizeDelta.y, Is.EqualTo(30f).Within(0.001f));
+            Assert.That(iconRect.anchoredPosition.x, Is.EqualTo(685f - 20f).Within(0.001f));
+            Assert.That(iconRect.anchoredPosition.y, Is.EqualTo(-160.1f).Within(0.001f));
+
+            var bodyRect = (RectTransform)page.Find("info");
+            Assert.That(bodyRect.anchoredPosition.y, Is.EqualTo(-(160.1f + 30f + 20f)).Within(0.01f));
+            Assert.That(TextNamed(page, "nazv").text, Is.EqualTo("Raider Grunt"));
+        }
+
+        [Test]
+        public void InfoView_Rebuild_ClearsTheHoveredUnit_AndThePortrait()
+        {
+            // `setStatus` clears the detail pane; the port must also drop the hover keys, or the
+            // portrait resolved by the last hover would survive into the rebuilt list.
+            PipPageInfoView view = BuildInfoView(out Transform page);
+            view.SetStatus(PipInfoFrame.EnemySubPage);
+
+            Sprite sprite = MakeSprite(40, 30, _textures, _sprites);
+            view.UnitIconProvider = _ => sprite;
+
+            HoverRow(page, 2);
+            Text title = TextNamed(page, "nazv");
+            Text body = TextNamed(page, "info");
+            Image icon = page.Find("ico").GetComponent<Image>();
+            Assert.That(title.text, Is.EqualTo("Raider Grunt"));
+            Assert.That(icon.enabled, Is.True);
+
+            view.Rebuild();
+
+            Assert.That(title.text, Is.Empty);
+            Assert.That(body.text, Is.Empty);
+            Assert.That(icon.enabled, Is.False);
+            Assert.That(icon.sprite, Is.Null);
+            Assert.That(((RectTransform)page.Find("info")).anchoredPosition.y,
+                Is.EqualTo(-180.1f).Within(0.01f));
+
+            // The reset must also let the same row be hovered again rather than short-circuit on the
+            // stale hovered index.
+            HoverRow(page, 2);
+            Assert.That(title.text, Is.EqualTo("Raider Grunt"));
+            Assert.That(icon.enabled, Is.True);
+        }
+
+        [Test]
+        public void InfoView_Scrollbar_IsPlacedAt420_100()
+        {
+            // `vis.scBar` sits at (420, 100) on sprite 1012, not the inventory's (600, 100).
+            BuildInfoView(out Transform page);
+
+            Transform bar = page.Find("scBar");
+            Assert.That(bar, Is.Not.Null);
+            var rect = (RectTransform)bar;
+            Assert.That(rect.anchoredPosition.x, Is.EqualTo(420f).Within(0.001f));
+            Assert.That(rect.anchoredPosition.y, Is.EqualTo(-100f).Within(0.001f));
         }
     }
 }

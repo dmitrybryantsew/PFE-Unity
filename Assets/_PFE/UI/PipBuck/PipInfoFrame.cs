@@ -47,16 +47,24 @@ namespace PFE.UI.PipBuck
         //   visPipInfo (1012) frame 1:  nazv 1001 @ (632.0, 87.0)   info 1000 @ (626.0, 162.1)
         //
         // Both are overwritten on every sub-page before anything is drawn, so the authored pair is
-        // never observable. Use these, and take only y/width/font from the symbol.
+        // never observable. Use these, and take only y/width/font from the symbol. The y values below
+        // are the text fields' VISIBLE tops: the authored placement minus the 2 px text-field gutter
+        // (87.0 -> 85, 162.1 -> 160.1).
 
         /// <summary><c>vis.nazv.x = vis.info.x = 458</c> — <c>PipPageInfo.as:84-85</c>.</summary>
         public const float PrologueTextX = 458f;
 
-        /// <summary><c>vis.nazv.width = 413</c> — <c>PipPageInfo.as:86</c>.</summary>
-        public const float PrologueTitleWidth = 413f;
+        /// <summary>
+        /// <c>vis.nazv.width</c> — <c>PipPageInfo.as:86</c> writes 413; the field's visible bounds
+        /// are 413.2 wide.
+        /// </summary>
+        public const float PrologueTitleWidth = 413.2f;
 
         /// <summary><c>vis.info.width = 458</c> — <c>PipPageInfo.as:87</c>.</summary>
         public const float PrologueBodyWidth = 458f;
+
+        /// <summary>The <c>info</c> (1000) field's visible box height in sprite 1012 — 548.85.</summary>
+        public const float PrologueBodyHeight = 548.85f;
 
         /// <summary>
         /// The travel map's narrower columns — <c>PipPageInfo.as:145-147</c>.
@@ -232,6 +240,12 @@ namespace PFE.UI.PipBuck
         /// <summary><c>nazv</c> (991) authored x. The Oracle overwrites it per sub-page — see below.</summary>
         public const float RowNameX = 75.5f;
 
+        /// <summary>
+        /// <c>nazv</c> (991) visible box width — 338.9 on every sub-page (the field's bounds in
+        /// sprite 999, unchanged by the per-sub-page x assignments).
+        /// </summary>
+        public const float RowNameWidth = 338.9f;
+
         /// <summary><c>id</c> (992) x — the hidden identifier field, the Oracle's click payload.</summary>
         public const float RowIdX = -48.5f;
 
@@ -244,11 +258,29 @@ namespace PFE.UI.PipBuck
         /// <summary><c>mq</c>'s scale — 0.626 on both axes.</summary>
         public const float RowMarkerScale = 0.626f;
 
-        /// <summary><c>kol</c> (998) x — the right-hand count column.</summary>
+        /// <summary><c>kol</c> (998) placement x.</summary>
         public const float RowCountX = 284.9f;
+
+        /// <summary>
+        /// <c>kol</c> (998) visible box row-local x — the field is placed at 284.9 with bounds
+        /// Xmin -66.9 / Xmax 86.0, so the visible box spans 218.0..370.9.
+        /// </summary>
+        public const float RowCountBoxX = 218f;
+
+        /// <summary><c>kol</c> (998) visible box width — Xmax − Xmin = 86.0 − (−66.9) = 152.9.</summary>
+        public const float RowCountWidth = 152.9f;
 
         /// <summary>The y both text columns and the id share.</summary>
         public const float RowCellY = 3.0f;
+
+        /// <summary>
+        /// The visible top of the row text fields — the authored y 3.0 minus the 2 px text-field
+        /// gutter (3.0 - 2 = 1).
+        /// </summary>
+        public const float RowCellTop = 1f;
+
+        /// <summary>The visible height of the row text fields — 21.9.</summary>
+        public const float RowCellHeight = 21.9f;
 
         /// <summary>
         /// The y the row's PANEL children share — the dump puts <c>back</c> at (188.3, <b>12.0</b>,
@@ -300,37 +332,32 @@ namespace PFE.UI.PipBuck
         public const float IconY = 160.1f;
 
         /// <summary>
-        /// The two text columns' y — the symbol's own placements for <c>nazv</c> (1001) and <c>info</c>
-        /// (1000). Only the x is overwritten by <c>setSubPages</c>; the y is authored and stays.
+        /// The two text columns' visible y — the symbol places <c>nazv</c> (1001) at 87.0 and
+        /// <c>info</c> (1000) at 162.1, and the 2 px text-field gutter lifts both by two:
+        /// 87.0 -> 85, 162.1 -> 160.1. Only the x is overwritten by <c>setSubPages</c>; the y is
+        /// authored and stays.
         /// </summary>
-        public const float TitleY = 87f;
+        public const float TitleY = 85f;
 
         /// <inheritdoc cref="TitleY"/>
-        public const float BodyY = 162.1f;
+        public const float BodyY = 160.1f;
 
         /// <summary>
-        /// The bestiary icon's box in the port.
-        ///
-        /// <para><b>A port choice, and the one thing on this page that has no Oracle size.</b> The
-        /// Oracle's icon is <c>Unit.initIco</c>'s own display object, added into <c>vis.ico</c> (240) —
-        /// which has <i>no placements at all</i>, so the symbol contributes no size. <c>statInfo</c>
-        /// then reads <c>vis.ico.height</c> back to place the body under it
-        /// (<c>PipPageInfo.as:446</c>), which is why the port needs a number here: without one, the body
-        /// would be placed at the same y as the title.</para>
+        /// The bestiary icon's horizontal centre — <c>vis.ico.x = 685 - vis.ico.width / 2</c>
+        /// (<c>PipPageInfo.as:447</c>).
         /// </summary>
-        public const float BestiaryIconSize = 64f;
+        public const float BestiaryIconCentreX = 685f;
 
         /// <summary>
-        /// Where the bestiary's body starts — <c>vis.info.y = vis.ico.y + vis.ico.height + 20</c>
-        /// (<c>PipPageInfo.as:446</c>), with the port's own icon size standing in for
-        /// <c>vis.ico.height</c>.
+        /// Where the bestiary's body starts when no icon is shown — <c>vis.info.y = vis.ico.y +
+        /// vis.ico.height + 20</c> (<c>PipPageInfo.as:446</c>) with the icon's native height taken
+        /// from the sprite: 160.1 + 0 + 20 = 180.1. When a portrait is shown, the page adds that
+        /// sprite's <c>rect.height</c> to this baseline.
         /// </summary>
-        public const float BestiaryBodyY = IconY + BestiaryIconSize + IconBodyGap;
+        public const float BestiaryBodyY = IconY + IconBodyGap;
 
         /// <summary>
-        /// Where the bestiary body starts — <c>vis.info.y = vis.ico.y + vis.ico.height + 20</c>
-        /// (<c>PipPageInfo.as:446</c>). The height is the icon's, which the port knows once it has
-        /// placed the sprite; this is the gap the Oracle adds below it.
+        /// The gap the Oracle adds below the icon — <c>PipPageInfo.as:446</c>'s <c>+ 20</c>.
         /// </summary>
         public const float IconBodyGap = 20f;
 
@@ -459,5 +486,17 @@ namespace PFE.UI.PipBuck
         // UnityEngine.Vector2, and copying it would drag UnityEngine into a type whose whole purpose is
         // to be readable from a plain shell. This page is only special in that it turns the header
         // *on* — every other page leaves it hidden.
+
+        // ── The list scrollbar — `vis.scBar` on `visPipInfo` (sprite 1012) ────
+        //
+        // The shared chrome hard-codes the inventory page's placement, (600, 100)
+        // (PipRowChrome.ListScrollbarX). On the info page the bar sits at (420, 100), just right of the
+        // 426-wide row clip; without the override it landed inside the detail pane.
+
+        /// <summary><c>vis.scBar.x = 420</c> in sprite 1012 (<c>visPipInfo</c>), not the inventory's 600.</summary>
+        public const float ListScrollbarX = 420f;
+
+        /// <summary><c>vis.scBar.y = 100</c> — the same top as the inventory's.</summary>
+        public const float ListScrollbarY = 100f;
     }
 }
