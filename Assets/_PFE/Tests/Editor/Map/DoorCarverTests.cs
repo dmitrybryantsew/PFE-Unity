@@ -370,6 +370,111 @@ namespace PFE.Tests.Editor.Map
                 "Unequal canvases put the two halves of a door at different world rows");
         }
 
+        // ── Water placement (AS3 Location.as:586 `j >= waterLevel` → Unity Y-up bottom band) ────────
+
+        [TestCase(17, 8, Description = "random_sewer (conf 2) row 1: bottom 8 rows wet (y=0..7)")]
+        [TestCase(21, 4, Description = "random_canter (conf 5) row 2: bottom 4 rows wet (y=0..3)")]
+        [TestCase(13, 12, Description = "authored wlevel=13: bottom 12 rows wet (y=0..11)")]
+        [TestCase(7, 18, Description = "authored wlevel=7: bottom 18 rows wet (y=0..17)")]
+        [TestCase(22, 3, Description = "authored wlevel=22: bottom 3 rows wet (y=0..2)")]
+        [TestCase(0, 25, Description = "full flood (sewer row 2 / wlevel=0): all 25 rows wet")]
+        [TestCase(-1, 25, Description = "negative waterLevel clamps to full flood without OOB")]
+        [TestCase(25, 0, Description = "waterLevel == height: no water")]
+        [TestCase(100, 0, Description = "default unset waterLevel=100: no water")]
+        public void ApplyWaterLevel_MapsAs3TopDownRowToUnityBottomRows(int as3WaterLevel, int expectedWetRows)
+        {
+            RoomInstance room = CreateAirRoom();
+
+            DoorCarver.ApplyWaterLevel(room, as3WaterLevel);
+
+            for (int y = 0; y < room.height; y++)
+            {
+                bool expectedWet = y < expectedWetRows;
+                Assert.AreEqual(expectedWet, room.tiles[0, y].hasWater,
+                    $"waterLevel={as3WaterLevel}, unity y={y} (AS3 j={room.height - 1 - y})");
+                Assert.AreEqual(expectedWet, room.tiles[room.width - 1, y].hasWater,
+                    $"right edge: waterLevel={as3WaterLevel}, unity y={y}");
+            }
+        }
+
+        [Test]
+        public void ApplyWaterLevel_IsAdditiveAndPreservesIntrinsicWaterTilesAboveWaterline()
+        {
+            RoomInstance room = CreateAirRoom();
+            // Simulate an authored '*' water tile near the ceiling (y = 20, above waterLevel=21 -> y=0..3)
+            room.tiles[10, 20].hasWater = true;
+
+            DoorCarver.ApplyWaterLevel(room, 21);
+
+            Assert.IsTrue(room.tiles[10, 20].hasWater, "intrinsic '*' water tile above waterline must survive");
+            Assert.IsTrue(room.tiles[10, 0].hasWater, "floor row must be flooded");
+            Assert.IsTrue(room.tiles[10, 3].hasWater, "top of Canterlot water band (y=3) must be flooded");
+            Assert.IsFalse(room.tiles[10, 4].hasWater, "row above Canterlot water band (y=4) must stay dry");
+            Assert.IsFalse(room.tiles[10, 24].hasWater, "ceiling row must stay dry");
+        }
+
+        [Test]
+        public void ApplyWaterLevel_ZoomedRoom_AppliesBandWithinCeilingAnchoredAuthoredGrid()
+        {
+            RoomInstance room = CreateAirRoom(144, 75, new Vector3Int(0, 0, 0));
+            room.environment.worldScale = 3f; // authoredHeight = 25, yOffset = 50
+
+            DoorCarver.ApplyWaterLevel(room, 17);
+
+            Assert.IsFalse(room.tiles[0, 49].hasWater, "extra zoomed rows below authored grid stay dry");
+            for (int y = 50; y <= 57; y++)
+            {
+                Assert.IsTrue(room.tiles[0, y].hasWater, $"authored bottom band row y={y} must be wet");
+            }
+            Assert.IsFalse(room.tiles[0, 58].hasWater, "authored row above waterline must be dry");
+            Assert.IsFalse(room.tiles[0, 74].hasWater, "ceiling row must be dry");
+        }
+
+        [Test]
+        public void ResolveEffectiveWaterLevel_RoomWlevelOverridesCellWater_AndCellWaterAppliesWhenUnset()
+        {
+            Assert.AreEqual(17, RoomSetup.ResolveEffectiveWaterLevel(RoomEnvironment.DefaultNoWaterLevel, 17),
+                "sewer cell water=17 applies when room has no authored wlevel");
+            Assert.AreEqual(21, RoomSetup.ResolveEffectiveWaterLevel(RoomEnvironment.DefaultNoWaterLevel, 21),
+                "canterlot cell water=21 applies when room has no authored wlevel");
+            Assert.AreEqual(0, RoomSetup.ResolveEffectiveWaterLevel(RoomEnvironment.DefaultNoWaterLevel, 0),
+                "sewer row 2 full flood (0) applies when room has no authored wlevel");
+            Assert.AreEqual(13, RoomSetup.ResolveEffectiveWaterLevel(13, 21),
+                "authored room wlevel overrides land cell water (AS3 Location.as:299-302 then :434-437)");
+            Assert.AreEqual(RoomEnvironment.DefaultNoWaterLevel, RoomSetup.ResolveEffectiveWaterLevel(RoomEnvironment.DefaultNoWaterLevel, -1),
+                "unset cell (-1) and unset room (100) stay dry");
+        }
+
+        [Test]
+        public void FinalizeRoom_AppliesCellWaterToBottomRowsAndUpdatesRoomEnvironment()
+        {
+            RoomInstance room = CreateAirRoom();
+            var template = ScriptableObject.CreateInstance<RoomTemplate>();
+            template.environment.waterLevel = RoomEnvironment.DefaultNoWaterLevel;
+
+            RoomSetup.FinalizeRoom(room, template, cellWaterLevel: 21);
+
+            Assert.AreEqual(21, room.environment.waterLevel, "effective cell waterLevel should be recorded on room.environment");
+            Assert.IsTrue(room.tiles[10, 0].hasWater, "floor row must be flooded");
+            Assert.IsTrue(room.tiles[10, 3].hasWater, "top of Canterlot water band (y=3) must be flooded");
+            Assert.IsFalse(room.tiles[10, 4].hasWater, "row above waterline must stay dry");
+            Assert.IsFalse(room.tiles[10, 24].hasWater, "ceiling row must NOT be flooded");
+
+            Object.DestroyImmediate(template);
+        }
+
+        [Test]
+        public void WaterOverlayHelpers_MatchAs3TipWaterFramesAndAlpha()
+        {
+            Assert.AreEqual(0, PFE.Systems.Map.Rendering.RoomBackdropRenderer.ResolveWaterFrameIndex(0, 4), "wtip 0 -> frame 1 (blue)");
+            Assert.AreEqual(1, PFE.Systems.Map.Rendering.RoomBackdropRenderer.ResolveWaterFrameIndex(1, 4), "wtip 1 -> frame 2 (sewer green)");
+            Assert.AreEqual(2, PFE.Systems.Map.Rendering.RoomBackdropRenderer.ResolveWaterFrameIndex(2, 4), "wtip 2 -> frame 3 (dark)");
+            Assert.AreEqual(3, PFE.Systems.Map.Rendering.RoomBackdropRenderer.ResolveWaterFrameIndex(3, 4), "wtip 3 -> frame 4 (canterlot pink)");
+            Assert.AreEqual(3, PFE.Systems.Map.Rendering.RoomBackdropRenderer.ResolveWaterFrameIndex(99, 4), "out-of-range clamps to last frame");
+            Assert.AreEqual(0, PFE.Systems.Map.Rendering.RoomBackdropRenderer.ResolveWaterFrameIndex(-1, 4), "negative clamps to 0");
+            Assert.AreEqual(0.6f, PFE.Systems.Map.Rendering.RoomBackdropRenderer.WaterOverlayAlpha, 0.0001f, "AS3 Grafon.as:178 visVoda.alpha");
+        }
+
         private static RoomInstance CreateAirRoom()
         {
             return CreateAirRoom(WorldConstants.ROOM_WIDTH, WorldConstants.ROOM_HEIGHT, new Vector3Int(0, 0, 0));

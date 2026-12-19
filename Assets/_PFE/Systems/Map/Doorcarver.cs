@@ -411,16 +411,34 @@ namespace PFE.Systems.Map
 
         /// <summary>
         /// Apply water level to room tiles.
-        /// From AS3: if (j >= waterLevel) space[i][j].water = 1
+        /// AS3 <c>Location.as:586</c>: <c>if (j &gt;= this.waterLevel) space[i][j].water = 1</c>
+        /// where <c>j = 0</c> is the ceiling and <c>j = spaceY - 1</c> is the floor.
         /// </summary>
+        /// <remarks>
+        /// <para>Unity stores <see cref="RoomInstance.tiles"/> Y-up (<c>y = 0</c> at the floor,
+        /// <c>y = height - 1</c> at the ceiling). Under the shared row mirror
+        /// (<see cref="WorldCoordinates.As3RowToUnityRow"/>), AS3 <c>j &gt;= waterLevel</c> maps to
+        /// <c>y &lt;= authoredHeight - 1 - waterLevel</c>, i.e. the bottom
+        /// <c>authoredHeight - waterLevel</c> rows of the authored tile grid.</para>
+        /// <para>For zoomed rooms (<c>worldScale &gt; 1</c>), <see cref="RoomGenerator"/> anchors
+        /// the authored grid to the ceiling at <c>yOffset = room.height - authoredHeight</c>, so the
+        /// wet band spans <c>[yOffset, yOffset + wetRowCount)</c>.</para>
+        /// <para>Additive only: preserves intrinsic <c>*</c>-token water tiles decoded earlier.</para>
+        /// </remarks>
         public static void ApplyWaterLevel(RoomInstance room, int waterLevel)
         {
             if (room == null || room.tiles == null) return;
-            if (waterLevel >= room.height) return; // No water
 
+            float worldScale = room.environment != null ? Mathf.Max(1f, room.environment.worldScale) : 1f;
+            int authoredHeight = Mathf.Max(1, Mathf.RoundToInt(room.height / worldScale));
+            int yOffset = Mathf.Max(0, room.height - authoredHeight);
+            int wetRowCount = Mathf.Clamp(authoredHeight - waterLevel, 0, authoredHeight);
+            if (wetRowCount <= 0) return;
+
+            int yEnd = Mathf.Min(room.height, yOffset + wetRowCount);
             for (int x = 0; x < room.width; x++)
             {
-                for (int y = waterLevel; y < room.height; y++)
+                for (int y = yOffset; y < yEnd; y++)
                 {
                     var tile = room.tiles[x, y];
                     if (tile != null)

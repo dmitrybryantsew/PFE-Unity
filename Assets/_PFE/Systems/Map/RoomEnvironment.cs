@@ -134,9 +134,17 @@ namespace PFE.Systems.Map
         public bool bezdna = false;
 
         // Water/Lava
-        public int waterLevel = 100;        // Pixel Y position (from bottom)
-        public int waterType = 0;           // 0=none, 1=water, 2=lava
-        public float waterOpacity = 0f;     // 0-1
+        /// <summary>AS3 <c>Location.waterLevel</c> default (<c>Location.as:169</c>) meaning "no water band".</summary>
+        public const int DefaultNoWaterLevel = 100;
+
+        /// <summary>
+        /// AS3 <c>Location.waterLevel</c> (<c>Location.as:169</c>, <c>:586</c>) — top-down tile-row
+        /// index counted from the ceiling (0 = full-room water, 24 = bottom row only, 100 = no water).
+        /// Converted into Unity's Y-up tile grid by <see cref="DoorCarver.ApplyWaterLevel"/>.
+        /// </summary>
+        public int waterLevel = DefaultNoWaterLevel;
+        public int waterType = 0;           // AS3 tipWater: 0=blue, 1=green(sewer), 2=dark, 3=pink(canterlot)
+        public float waterOpacity = 0f;     // AS3 opacWater (wopac): fog-of-war light occlusion (0-1)
 
         /// <summary>
         /// AS3 <c>Location.wdam</c> (<c>Location.as:161</c>, <c>:381</c>, <c>:422-424</c>) — damage

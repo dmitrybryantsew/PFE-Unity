@@ -1193,14 +1193,13 @@ namespace PFE.Systems.Map
                 LandCellPlan cell = cells[kv.Key];
                 RoomInstance room = kv.Value;
 
-                // The conf's ramka must reach ApplyBorder, or the wrong edge cells become walls and the
-                // carved doors land in the wrong place (or against solid rock).
+                // The conf's ramka and cell water (conf 2 sewer row 1=17 / row 2=0, conf 5 Canterlot
+                // row 2=21) must reach FinalizeRoom so water is resolved with AS3 precedence and applied
+                // BEFORE RoomPopulator.PopulateRoom (which tests tile.hasWater for sewer/Canterlot fish).
                 RoomSetup.FinalizeRoom(room, templatesByCell[kv.Key],
                     borderTypeOverride: cell.Ramka > 0 ? cell.Ramka : -1,
-                    debugSettings: _debugSettings);
-
-                // AS3 sets `water` per cell (conf 2 row 1, conf 5 row 2), independent of the template.
-                if (cell.Water >= 0) DoorCarver.ApplyWaterLevel(room, cell.Water);
+                    debugSettings: _debugSettings,
+                    cellWaterLevel: cell.Water);
 
                 // AS3 `Land.as:568-571` — a conf-2 land forbids pets on every cell below the top two
                 // rows. Per CELL, not per template, so it cannot live on RoomEnvironmentData: the same

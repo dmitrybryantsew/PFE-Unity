@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using Profiler = PFE.Core.Profiling.PfeProfiler;
@@ -1710,10 +1710,10 @@ namespace PFE.Systems.Map.Rendering
                 return;
             }
 
-            // Check if any tile actually has water.
-            // Don't rely solely on environment.HasWater() — tiles may have hasWater=true
-            // from ApplyWaterLevel even when waterType wasn't explicitly set on the template.
-            if (!_room.environment.HasWater() && !RoomHasAnyWaterTile())
+            // Skip allocating a room-sized overlay when no tile actually has water.
+            // Dry rooms in sewer/canterlot still inherit wtip > 0 from the land, so checking
+            // environment.HasWater() alone would allocate a 1920x1000 fully-transparent texture.
+            if (!RoomHasAnyWaterTile())
             {
                 return;
             }
@@ -1725,11 +1725,10 @@ namespace PFE.Systems.Map.Rendering
                 return;
             }
 
-            // AS3: tileVoda is a MovieClip with N frames, one per water type.
-            // tipWater (waterType) selects the frame: gotoAndStop(tipWater + 1).
-            // waterType 0 = default water (blue), 1 = toxic/green, 2 = dark, 3 = pink/lava, etc.
-            int waterType = _room.environment.waterType;
-            int frameIndex = Mathf.Clamp(waterType > 0 ? waterType - 1 : 0, 0, waterFrames.Count - 1);
+            // AS3 Grafon.as:502-503: `tile = new tileVoda(); tile.gotoAndStop(this.loc.tipWater + 1);`
+            // Flash frames are 1-based, so tipWater 0..3 map directly to 0-based indices 0..3:
+            // 0 = blue (default), 1 = green (sewer), 2 = dark gray, 3 = pink (Canterlot).
+            int frameIndex = ResolveWaterFrameIndex(_room.environment.waterType, waterFrames.Count);
             Sprite waterSprite = waterFrames[frameIndex];
             if (waterSprite == null)
             {
@@ -1807,11 +1806,30 @@ namespace PFE.Systems.Map.Rendering
             renderer.sortingLayerName = MapSortingLayers.Water;
             renderer.sortingOrder = 0;
 
-            float opacity = _room.environment.waterOpacity > 0f ? _room.environment.waterOpacity : 0.45f;
-            Color tint = ResolveEnvironmentTint(_room.environment.colorScheme, opacityOverride: opacity);
+            // AS3 Grafon.as:178 sets `this.visVoda.alpha = 0.6` unconditionally and applies
+            // `nloc.cTransform` at Grafon.as:618. `waterOpacity` (`wopac`) is light-occlusion
+            // opacity only (Location.as:3217), handled by FogOcclusionMath.
+            Color tint = ResolveEnvironmentTint(_room.environment.colorScheme, opacityOverride: WaterOverlayAlpha);
             renderer.color = tint;
 
             _waterRenderers.Add(renderer);
+        }
+
+        /// <summary>AS3 <c>Grafon.as:178</c> — constant visual alpha of <c>visVoda</c>.</summary>
+        public const float WaterOverlayAlpha = 0.6f;
+
+        /// <summary>
+        /// Maps AS3 <c>Location.tipWater</c> (<c>Grafon.as:503</c>: 1-based <c>gotoAndStop(tipWater + 1)</c>)
+        /// to a 0-based index into the imported <c>tileVoda</c> frame list (0=blue, 1=green, 2=dark, 3=pink).
+        /// </summary>
+        public static int ResolveWaterFrameIndex(int waterType, int frameCount)
+        {
+            if (frameCount <= 0)
+            {
+                return 0;
+            }
+
+            return Mathf.Clamp(waterType, 0, frameCount - 1);
         }
 
         private void CreateBackgroundSprite(

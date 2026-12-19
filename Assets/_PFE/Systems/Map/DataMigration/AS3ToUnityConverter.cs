@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -597,7 +597,9 @@ namespace PFE.Systems.Map.DataMigration
             // marked by `Land.as:254` on the generated Location, so it arrives through WorldBuilder's
             // per-cell pass and not through this line.
             env.bezdna = ResolveFlag(as3Room, null, "bezdna");
-            if (int.TryParse(ResolveOption(as3Room, inheritedOptions, "wlevel", "100"), out int wl))
+            // `wlevel` is room-only in AS3 (`Location.as:376-386` does not seed `waterLevel` from
+            // `land.act`; only `Location.as:434-437` reads `nroom.options.@wlevel`).
+            if (int.TryParse(ResolveOption(as3Room, null, "wlevel", "100"), out int wl))
                 env.waterLevel = wl;
             if (int.TryParse(ResolveOption(as3Room, inheritedOptions, "wtip", "0"), out int wt))
                 env.waterType = wt;

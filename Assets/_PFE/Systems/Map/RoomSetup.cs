@@ -26,10 +26,16 @@ namespace PFE.Systems.Map
     public static class RoomSetup
     {
         /// <summary>
-        /// Finalize a single room (carve doors, apply borders, populate).
+        /// Finalize a single room (carve doors, apply borders, apply water, populate).
         /// Call this after door connections have been built by WorldBuilder.
         /// </summary>
-        public static void FinalizeRoom(RoomInstance room, RoomTemplate template, int borderTypeOverride = -1, PfeDebugSettings debugSettings = null, PFE.Core.Rng.IRngService rng = null)
+        /// <param name="cellWaterLevel">
+        /// Optional AS3 land-cell <c>param4.water</c> override (e.g. conf 2 sewer row 1 = 17,
+        /// conf 5 Canterlot row 2 = 21); pass <c>-1</c> when unset. Resolved with AS3 precedence
+        /// (<c>Location.as:299-302</c> then <c>:434-437</c>) before <see cref="RoomPopulator.PopulateRoom"/>
+        /// so water-gated enemy spawns see the flooded tiles.
+        /// </param>
+        public static void FinalizeRoom(RoomInstance room, RoomTemplate template, int borderTypeOverride = -1, PfeDebugSettings debugSettings = null, PFE.Core.Rng.IRngService rng = null, int cellWaterLevel = -1)
         {
             if (room == null || template == null) return;
 
@@ -47,11 +53,13 @@ namespace PFE.Systems.Map
             // AS3: setDoor() called for each connected door by Land
             DoorCarver.CarveAllDoors(room);
 
-            // Step 3: Apply water level
-            if (template.environment.waterLevel < room.height)
+            // Step 3: Resolve and apply water level BEFORE population (Location.as:299-302, :434-437, :586)
+            int effectiveWaterLevel = ResolveEffectiveWaterLevel(template.environment.waterLevel, cellWaterLevel);
+            if (room.environment != null)
             {
-                DoorCarver.ApplyWaterLevel(room, template.environment.waterLevel);
+                room.environment.waterLevel = effectiveWaterLevel;
             }
+            DoorCarver.ApplyWaterLevel(room, effectiveWaterLevel);
 
             // Step 4: Populate with entities.
             //
@@ -202,16 +210,30 @@ namespace PFE.Systems.Map
             }
         }
 
+        /// <summary>
+        /// Resolves a room's effective AS3 <c>waterLevel</c> using AS3 precedence:
+        /// land cell <c>param4.water</c> (<c>Location.as:299-302</c>) applies first, then an authored
+        /// room XML <c>&lt;options wlevel&gt;</c> (<c>Location.as:434-437</c>, i.e. value below
+        /// <see cref="RoomEnvironment.DefaultNoWaterLevel"/>) overrides it.
+        /// </summary>
+        public static int ResolveEffectiveWaterLevel(int templateWaterLevel, int cellWaterLevel)
+        {
+            bool templateAuthored = templateWaterLevel < RoomEnvironment.DefaultNoWaterLevel;
+            if (templateAuthored)
+            {
+                return templateWaterLevel;
+            }
+
+            return cellWaterLevel >= 0 ? cellWaterLevel : templateWaterLevel;
+        }
+
         public static void FinalizeSpecificRoom(RoomInstance room, RoomTemplate template, PfeDebugSettings debugSettings = null, PFE.Core.Rng.IRngService rng = null)
         {
             if (room == null || template == null) return;
 
             RoomEdgeSnapshot before = MapIntegrityDiagnostics.Capture(room);
 
-            if (template.environment.waterLevel < room.height)
-            {
-                DoorCarver.ApplyWaterLevel(room, template.environment.waterLevel);
-            }
+            DoorCarver.ApplyWaterLevel(room, template.environment.waterLevel);
 
             RoomPopulator.PopulateRoom(room, template, room.difficulty, rng);
 
