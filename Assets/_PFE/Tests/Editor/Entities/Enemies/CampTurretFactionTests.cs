@@ -151,6 +151,54 @@ namespace PFE.Tests.Editor.Entities.Enemies
             Assert.IsFalse(EnemyBrain.FactionPermitsTargeting(FactionType.Player, turretFaction));
             Assert.IsTrue(EnemyBrain.FactionPermitsTargeting(FactionType.Raider, turretFaction));
         }
+
+        [Test]
+        public void ShouldAdmitTargetCandidate_HostileTurretAndRoomEnemies_DoNotProactivelyTargetEachOther()
+        {
+            // AS3 UnitTurret.as:534-537 & Unit.as:4643-4663: unhacked turrets (F_ROBOT=4) and room
+            // enemies (slavers/griffins F_RAIDER=2, monsters F_MONSTER=1) do not proactively scan
+            // loc.units for other non-player factions — they target only the player (and priorUnit).
+            Assert.IsFalse(EnemyBrain.ShouldAdmitTargetCandidate(
+                candidateFaction: FactionType.Raider, ownFaction: FactionType.Robot,
+                candidateIsPlayer: false, scansAllRoomUnits: false),
+                "unhacked turret (Robot) must not proactively shoot slavers/griffins/raiders in its room");
+            Assert.IsFalse(EnemyBrain.ShouldAdmitTargetCandidate(
+                candidateFaction: FactionType.Monster, ownFaction: FactionType.Robot,
+                candidateIsPlayer: false, scansAllRoomUnits: false),
+                "unhacked turret (Robot) must not proactively shoot room monsters");
+            Assert.IsFalse(EnemyBrain.ShouldAdmitTargetCandidate(
+                candidateFaction: FactionType.Robot, ownFaction: FactionType.Raider,
+                candidateIsPlayer: false, scansAllRoomUnits: false),
+                "slavers/griffins (Raider) must not proactively shoot room turrets/robots");
+
+            Assert.IsTrue(EnemyBrain.ShouldAdmitTargetCandidate(
+                candidateFaction: FactionType.Player, ownFaction: FactionType.Robot,
+                candidateIsPlayer: true, scansAllRoomUnits: false),
+                "unhacked turret must still target the player");
+            Assert.IsTrue(EnemyBrain.ShouldAdmitTargetCandidate(
+                candidateFaction: FactionType.Player, ownFaction: FactionType.Raider,
+                candidateIsPlayer: false, scansAllRoomUnits: false, candidateIsRetaliationTarget: true),
+                "an enemy damaged by a hacked turret/ally/pet (priorUnit) can retaliate against it");
+        }
+
+        [Test]
+        public void ShouldAdmitTargetCandidate_HackedOrCampTurretAndAllies_ScanAllNonSameFactionUnits()
+        {
+            // Reprogrammed/camp turrets (F_PLAYER) and UnitNPC/UnitPet (scansAllRoomUnits = true)
+            // scan every live unit in the room whose faction differs from their own.
+            Assert.IsFalse(EnemyBrain.ShouldAdmitTargetCandidate(
+                candidateFaction: FactionType.Player, ownFaction: FactionType.Player,
+                candidateIsPlayer: true, scansAllRoomUnits: true));
+            Assert.IsTrue(EnemyBrain.ShouldAdmitTargetCandidate(
+                candidateFaction: FactionType.Raider, ownFaction: FactionType.Player,
+                candidateIsPlayer: false, scansAllRoomUnits: true));
+            Assert.IsTrue(EnemyBrain.ShouldAdmitTargetCandidate(
+                candidateFaction: FactionType.Robot, ownFaction: FactionType.Player,
+                candidateIsPlayer: false, scansAllRoomUnits: true));
+            Assert.IsTrue(EnemyBrain.ShouldAdmitTargetCandidate(
+                candidateFaction: FactionType.Monster, ownFaction: FactionType.Player,
+                candidateIsPlayer: false, scansAllRoomUnits: true));
+        }
     }
 
     /// <summary>

@@ -693,7 +693,18 @@ namespace PFE.Entities.Enemies
         /// </summary>
         bool PFE.Systems.Combat.IDamageContextSink.OnDamageContext(in PFE.Systems.Weapons.DamageContext context)
         {
-            return _brain != null && _brain.OnDamageContext(in context);
+            if (_brain == null)
+            {
+                return false;
+            }
+
+            if (_brain.OnDamageContext(in context))
+            {
+                return true;
+            }
+
+            _brain.RecordDamageAttacker(in context);
+            return false;
         }
 
         /// <summary>

@@ -240,6 +240,25 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
+        /// Locate a live controller by its <see cref="PFE.Core.Ids.EntityId"/>, or null if absent.
+        /// Used by attacker lookups (AS3 <c>param1.owner</c> / <c>param3.weap</c>) on hit resolution.
+        /// </summary>
+        public UnitController FindByEntityId(PFE.Core.Ids.EntityId entityId)
+        {
+            if (!entityId.IsValid) return null;
+            for (int i = 0; i < _live.Count; i++)
+            {
+                UnitController unit = _live[i];
+                if (unit != null && unit.HasEntityId && unit.EntityId == entityId)
+                {
+                    return unit;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
         /// Drop entries Unity destroyed without reaching <see cref="Unregister"/>. A destroyed
         /// <c>MonoBehaviour</c> compares equal to null through the engine's overload, which is why this
         /// cannot be a plain reference check.

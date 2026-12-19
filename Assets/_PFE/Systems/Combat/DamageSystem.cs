@@ -530,6 +530,15 @@ namespace PFE.Systems.Combat
             // shield answers `0`/`0`, the gate opens, and nothing about the unshielded path changes.
             float shieldHp = target.ShieldHp;
             float shieldArmor = target.ShieldArmor;
+            bool persistShieldDrain = true;
+            if (target is IDirectionalShieldProvider directionalShield
+                && directionalShield.TryGetHitShield(
+                    in hit, out float hitShieldHp, out float hitShieldArmor, out bool persist))
+            {
+                shieldHp = hitShieldHp;
+                shieldArmor = hitShieldArmor;
+                persistShieldDrain = persist;
+            }
 
             DamageOutcome outcome = _calculator.ResolveDamage(
                 incomingDamage: incoming,
@@ -603,6 +612,14 @@ namespace PFE.Systems.Combat
                 // `UnitStats.ApplyDamage` writes it down; this call never touches the field.
                 shieldHp: shieldHp,
                 shieldArmour: shieldArmor);
+
+            if (!persistShieldDrain)
+            {
+                // Transient per-hit directional shields (AS3 `UnitTurret.damage():517-521` resets
+                // `shithp = 0; shitArmor = 0;` right after `super.damage()`) must not persist a
+                // residual pool onto UnitStats.ShitHp.
+                outcome = outcome.WithShieldHpAfter(DamageOutcome.NoShield);
+            }
 
             target.ApplyDamage(outcome);
             ResolvedCount++;

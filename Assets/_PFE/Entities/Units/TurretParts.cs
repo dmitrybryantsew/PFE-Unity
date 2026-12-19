@@ -114,6 +114,54 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
+        /// Whether this turret mount mirrors its body/shield art with the unit's facing
+        /// (<c>storona</c>).
+        ///
+        /// <para>AS3 <c>UnitTurret.putLoc()</c> (<c>UnitTurret.as:233-251</c>) keeps
+        /// <c>vis.scaleX = 1</c> on every mount, EXCEPT the armoured wall-bracket mount
+        /// (<c>turret3</c>, <c>turrettip == 3</c>), which explicitly mirrors its chassis and
+        /// shield pieces by <c>storona</c>:
+        /// <c>vis.osn.t1.scaleX = vis.osn.t2.scaleX = vis.osn.t3.scaleX = storona;</c> (<c>:250</c>).
+        /// Its barrel (<c>puha</c>) and lamp (<c>light</c>) stay unmirrored because
+        /// <c>puha.rotation</c> already encodes the left/right aim angle.</para>
+        /// </summary>
+        public static bool MirrorsBodyWithFacing(string unitId)
+        {
+            return !string.IsNullOrEmpty(unitId)
+                && string.Equals(unitId, "turret3", System.StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Local X scale for the turret body renderer under a unit root carrying
+        /// <paramref name="parentScaleSign"/> (<c>+1</c> right, <c>-1</c> left).
+        ///
+        /// <para>Non-armoured mounts cancel the parent flip (<c>localScale.x = parentScaleSign</c>,
+        /// world scale <c>+1</c>); <c>turret3</c> preserves the parent flip (<c>localScale.x = 1</c>,
+        /// world scale <c>parentScaleSign</c>) so its armoured shield faces into the room rather
+        /// than into the wall it is mounted on.</para>
+        /// </summary>
+        public static float BodyLocalScaleX(bool mirrorsBodyWithFacing, float parentScaleSign)
+        {
+            return mirrorsBodyWithFacing ? 1f : parentScaleSign;
+        }
+
+        /// <summary>
+        /// Local anchor offset (in room pixels) for the turret body renderer so its registration
+        /// pixel lands on the unit's world origin under <paramref name="parentScaleSign"/>.
+        ///
+        /// <para>A sprite point <c>p</c> lands at world X
+        /// <c>parentScaleSign * (localPos.x + bodyLocalScaleX * p)</c>. For the registration pixel
+        /// (<c>p = -anchorPixels.x</c>) to land at world X <c>0</c>,
+        /// <c>localPos.x = bodyLocalScaleX * anchorPixels.x</c>.</para>
+        /// </summary>
+        public static Vector2 BodyLocalAnchorPixels(Vector2 anchorPixels, bool mirrorsBodyWithFacing,
+                                                    float parentScaleSign)
+        {
+            float bodyScaleX = BodyLocalScaleX(mirrorsBodyWithFacing, parentScaleSign);
+            return new Vector2(bodyScaleX * anchorPixels.x, anchorPixels.y);
+        }
+
+        /// <summary>
         /// The local offset, in room pixels, that puts <paramref name="desiredPxFromTopLeft"/> of a
         /// sprite on the node's own origin.
         ///

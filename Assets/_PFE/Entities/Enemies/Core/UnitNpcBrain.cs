@@ -51,6 +51,9 @@ namespace PFE.Entities.Enemies
     /// </summary>
     public sealed class UnitNpcBrain : EnemyBrain
     {
+        /// <summary>AS3 <c>UnitNPC.findCel()</c> (<c>UnitNPC.as:444-460</c>) scans all <c>loc.units</c>.</summary>
+        protected override bool ScansAllRoomUnits => true;
+
         /// <summary>Whether <c>aiTip == "agro"</c> — the one state this brain has.</summary>
         public bool IsAgro { get; private set; }
 

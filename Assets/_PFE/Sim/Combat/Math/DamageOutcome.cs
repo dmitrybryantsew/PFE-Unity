@@ -138,6 +138,20 @@ namespace PFE.Systems.Combat
             DamageType = damageType;
         }
 
+        /// <summary>Returns a copy of this outcome with <see cref="ShieldHpAfter"/> replaced.</summary>
+        public DamageOutcome WithShieldHpAfter(float shieldHpAfter)
+        {
+            return new DamageOutcome(
+                hpDamage: HpDamage,
+                armourIntegrityDamage: ArmourIntegrityDamage,
+                armourBroke: ArmourBroke,
+                armourReduced: ArmourReduced,
+                isCritical: IsCritical,
+                isStealthCritical: IsStealthCritical,
+                shieldHpAfter: shieldHpAfter,
+                damageType: DamageType);
+        }
+
         /// <summary>True when armour ate the whole hit — useful for feedback and for tests.</summary>
         public bool WasFullyAbsorbed => HpDamage <= 0f && ArmourIntegrityDamage > 0f;
 

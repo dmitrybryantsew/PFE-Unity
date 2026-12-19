@@ -65,6 +65,31 @@ namespace PFE.Systems.Map.Rendering
         private bool _recoveryWarned;
 
         /// <summary>
+        /// Sorting-order band base for units on <see cref="MapSortingLayers.BackgroundPhysicalObjects"/>.
+        ///
+        /// <para>AS3 places every unit — including turrets (<c>UnitTurret</c> inherits <c>Unit.sloy</c>)
+        /// — on <c>visObjs[2]</c> (<c>Unit.as:592</c>), strictly in front of every room box/locker on
+        /// <c>visObjs[0..1]</c> (<c>Box.as:394-472</c>). In Unity both physical props and units share
+        /// <see cref="MapSortingLayers.BackgroundPhysicalObjects"/>; props compute
+        /// <c>visual.sortingOrder - row</c> (<c>&lt;= 1</c>), whereas bare <c>-row</c> caused turret
+        /// bases (and units generally) to tie or lose to same-row/lower-row props while turret gun/lamp
+        /// parts (<c>+1/+2</c>) rendered in front. Shifting units into a dedicated positive band keeps
+        /// unit-vs-unit Y depth ordering intact while ensuring every unit body renders above room
+        /// props.</para>
+        /// </summary>
+        public const int UnitSortingOrderBase = 200;
+
+        /// <summary>
+        /// Computes a unit's <c>SpriteRenderer.sortingOrder</c> on
+        /// <see cref="MapSortingLayers.BackgroundPhysicalObjects"/> from its room-local Y coordinate in
+        /// pixels (lower on screen draws in front, strictly above room props).
+        /// </summary>
+        public static int ComputeUnitSortingOrder(float yPixels)
+        {
+            return UnitSortingOrderBase - Mathf.FloorToInt(yPixels / Mathf.Max(1f, WorldConstants.TILE_SIZE));
+        }
+
+        /// <summary>
         /// The AS3 controller class → port type map. Keyed on the <c>cl=</c> attribute of the
         /// <b>definition</b> row, which is what AS3 reads: <c>Unit.as:702</c> reassigns its local
         /// <c>node</c> to <c>AllData.d.obj.(@id == id)[0]</c> and <c>:708</c> then reads
@@ -1525,8 +1550,10 @@ namespace PFE.Systems.Map.Rendering
             // when one is attached (and released back on teardown), built inline otherwise. The
             // hierarchy is identical either way: a "Visual" child holding the renderer and the
             // animator, parent-posed by the unit root exactly as the inline build was.
-            // Same depth convention as props: lower on screen draws in front.
-            int sortingOrder = -Mathf.FloorToInt(unit.position.y / Mathf.Max(1f, WorldConstants.TILE_SIZE));
+            // Same depth convention as props: lower on screen draws in front, within a dedicated
+            // unit band strictly above all room props on BackgroundPhysicalObjects (AS3 puts all
+            // units on visObjs[2], Unit.as:592, above every Box on visObjs[0..1], Box.as:394-472).
+            int sortingOrder = ComputeUnitSortingOrder(unit.position.y);
             UnitView view;
             if (_viewPool != null)
             {

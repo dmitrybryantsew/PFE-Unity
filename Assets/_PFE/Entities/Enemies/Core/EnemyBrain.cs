@@ -77,6 +77,14 @@ namespace PFE.Entities.Enemies
         // Candidate cache to avoid per-tick allocation
         protected readonly List<UnitController> _targetCandidates = new List<UnitController>(4);
 
+        /// <summary>
+        /// AS3 <c>Unit.priorUnit</c> (<c>Unit.as:4092-4095, 4652</c>) — the unit that most recently
+        /// damaged this unit from a non-zero, different faction. Allows standard hostile enemies and
+        /// unhacked turrets (which do not proactively scan non-player room units) to retaliate when
+        /// attacked by a hacked turret, allied NPC, or pet.
+        /// </summary>
+        private UnitController _retaliationTarget;
+
         public EnemyAIState CurrentState => _currentState;
         public EnemyBlackboard Blackboard => _blackboard;
         public EnemySensors Sensors => _sensors;
@@ -827,6 +835,27 @@ namespace PFE.Entities.Enemies
         /// </summary>
         /// <returns><c>true</c> to refuse the hit entirely (AS3's <c>return 0</c>).</returns>
         public virtual bool OnDamageContext(in PFE.Systems.Weapons.DamageContext context) => false;
+
+        /// <summary>
+        /// AS3 <c>Unit.udarBullet()</c> (<c>Unit.as:4092-4095</c>):
+        /// <c>if (param1.owner &amp;&amp; param1.owner.fraction != 0) this.priorUnit = param1.owner;</c>.
+        /// Records a live, non-neutral attacker of a different faction so this unit can retaliate
+        /// even when <see cref="ScansAllRoomUnits"/> is <c>false</c>.
+        /// </summary>
+        public void RecordDamageAttacker(in PFE.Systems.Weapons.DamageContext context)
+        {
+            if (_controller == null || !_controller.IsAlive) return;
+            if (context.OwnerFaction == FactionType.Neutral || !context.OwnerId.IsValid) return;
+
+            UnitViewRegistry registry = _controller.ViewRegistry;
+            if (registry == null) return;
+
+            UnitController attacker = registry.FindByEntityId(context.OwnerId);
+            if (attacker == null || ReferenceEquals(attacker, _controller) || !attacker.IsAlive) return;
+            if (!FactionPermitsTargeting(attacker.Faction, _controller.Faction)) return;
+
+            _retaliationTarget = attacker;
+        }
 
         /// <summary>
         /// How hard an incoming shot lands, as a multiplier — AS3's per-unit
@@ -2380,29 +2409,68 @@ namespace PFE.Entities.Enemies
             return candidate != null && FactionPermitsTargeting(candidate.Faction, ownFaction);
         }
 
+        /// <summary>
+        /// Whether this brain proactively scans every live unit in the room (<c>for each in loc.units</c>)
+        /// rather than only the player (and any provoked <c>priorUnit</c> retaliation target).
+        ///
+        /// <para>AS3's exact split:
+        /// <list type="bullet">
+        ///   <item><c>Unit.findCel()</c> (<c>Unit.as:4643-4663</c>) — standard hostile enemies and
+        ///     non-reprogrammed turrets (<c>UnitTurret.as:534-537</c>, <c>if (!this.reprog) return
+        ///     super.findCel(param1)</c>) only look for <c>loc.gg</c> (the player) plus
+        ///     <c>priorUnit</c> (a unit that damaged them). They never proactively scan <c>loc.units</c>
+        ///     for other enemy factions — which is why <c>F_ROBOT</c> (4) turrets do not attack
+        ///     <c>F_RAIDER</c> (2) slavers/griffins or <c>F_MONSTER</c> (1) creatures in the same room,
+        ///     and vice versa.</item>
+        ///   <item><c>UnitNPC.findCel()</c> (<c>UnitNPC.as:444-460</c>), <c>UnitPet.findCel()</c>
+        ///     (<c>UnitPet.as:375-410</c>), and reprogrammed/player-side <c>UnitTurret.findCel()</c>
+        ///     (<c>UnitTurret.as:547-557</c>, <c>Location.as:1231-1233</c>) scan all <c>loc.units</c>
+        ///     with <c>candidate.fraction != ownFaction</c>.</item>
+        /// </list></para>
+        /// </summary>
+        protected virtual bool ScansAllRoomUnits =>
+            _controller != null && _controller.Faction == FactionType.Player;
+
+        /// <summary>
+        /// Pure target-pool admission rule matching AS3's <c>Unit.findCel</c> vs
+        /// <c>UnitTurret</c>/<c>UnitNPC</c>/<c>UnitPet.findCel</c> split.
+        /// </summary>
+        public static bool ShouldAdmitTargetCandidate(
+            FactionType candidateFaction,
+            FactionType ownFaction,
+            bool candidateIsPlayer,
+            bool scansAllRoomUnits,
+            bool candidateIsRetaliationTarget = false)
+        {
+            if (!FactionPermitsTargeting(candidateFaction, ownFaction))
+            {
+                return false;
+            }
+
+            return scansAllRoomUnits || candidateIsPlayer || candidateIsRetaliationTarget;
+        }
+
         protected virtual void RefreshTargetCandidates(int tickIndex = -1)
         {
             _targetCandidates.Clear();
 
             FactionType ownFaction = _controller != null ? _controller.Faction : FactionType.Neutral;
+            bool scansAllRoomUnits = ScansAllRoomUnits;
 
-            // ── Every unit in the room, not just the player. ───────────────────────────────────────
+            if (_retaliationTarget != null
+                && (!_retaliationTarget.IsAlive || !FactionPermitsTargeting(_retaliationTarget.Faction, ownFaction)))
+            {
+                _retaliationTarget = null;
+            }
+
+            // ── Target candidate sweep (AS3 Unit.findCel vs UnitNPC/UnitPet/reprogrammed UnitTurret) ─
             //
-            // AS3's `findCel` walks `loc.units` and admits a unit that is alive, not `doop` and of a
-            // DIFFERENT faction — `UnitNPC.as:444-460` and `UnitTurret.as:541-559` spell the filter out,
-            // and the base `Unit.findCel` (`Unit.as:4643-4655`) reaches the same predicate from the other
-            // side by gating the player on `this.fraction != F_PLAYER`.
-            //
-            // The port searched `PlayerController` alone, which made "a unit may target another unit"
-            // unreachable for every unit in the game. The symptom that exposed it is Calamity: he is
-            // `<unit id='npc' fraction='100'>` (F_PLAYER), `surfStory` sets `ai agro`, and the ONE thing
-            // `agro` means is "shoot the raiders" — so with a player-only pool the faction gate correctly
-            // refused the only candidate he was ever offered, and he stood still through the whole fight
-            // with a sniper equipped. The camp turrets are the same shape from the other end.
-            //
-            // The three `continue`s are the oracle's own skip list, in its order: itself (AS3 never
-            // considers `this`, since `findCel` compares factions and a unit's own faction always
-            // matches), `sost > 1` (dead — `IsAlive`), and `doop` (`IsNonLiving`).
+            // Player-side units (`F_PLAYER`, e.g. camp turrets and hacked turrets), `UnitNpcBrain`
+            // (Calamity / combat NPCs) and `PetBrain` scan every live unit in `UnitViewRegistry` whose
+            // faction differs from `ownFaction`. Standard hostile units and non-reprogrammed turrets
+            // only admit the player (`loc.gg`) and an explicit retaliation target (`priorUnit`) — so
+            // `F_ROBOT` turrets never proactively open fire on `F_RAIDER` slavers/griffins or
+            // `F_MONSTER` enemies sharing their room, and vice versa.
             //
             // The candidate pool is this controller's attached UnitViewRegistry instance, not
             // FindObjectsByType: the registry is the
@@ -2471,7 +2539,12 @@ namespace PFE.Entities.Enemies
 
                 // `entry.Faction` rather than `candidate.Faction`: the whole point of the projection is
                 // that the faction was read once, at sample time.
-                if (FactionPermitsTargeting(entry.Faction, ownFaction))
+                if (ShouldAdmitTargetCandidate(
+                    entry.Faction,
+                    ownFaction,
+                    entry.IsPlayer,
+                    scansAllRoomUnits,
+                    candidateIsRetaliationTarget: ReferenceEquals(candidate, _retaliationTarget)))
                 {
                     _targetCandidates.Add(candidate);
                 }
@@ -2483,7 +2556,12 @@ namespace PFE.Entities.Enemies
             // `hack()` path, `UnitTurret.as:397-410`, sets `F_PLAYER` and drops `celUnit` — stops
             // shooting what it was shooting rather than finishing the engagement.
             if (_blackboard.TargetUnit != null && _blackboard.TargetUnit.IsAlive &&
-                IsValidTarget(_blackboard.TargetUnit, ownFaction) &&
+                ShouldAdmitTargetCandidate(
+                    _blackboard.TargetUnit.Faction,
+                    ownFaction,
+                    _blackboard.TargetUnit.IsPlayer,
+                    scansAllRoomUnits,
+                    candidateIsRetaliationTarget: ReferenceEquals(_blackboard.TargetUnit, _retaliationTarget)) &&
                 // ...and the same invulnerable-player refusal as the sweep above, for the same reason:
                 // a cutscene that starts while a unit is mid-engagement must break that engagement, not
                 // let the remembered target ride through the new admission test on a technicality.

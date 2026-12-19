@@ -133,5 +133,61 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             return IdPrefix + tr.ToString(CultureInfo.InvariantCulture);
         }
+
+        /// <summary>AS3 <c>UnitTurret.damage():498</c> — transient shield pool raised on <c>turret3</c>.</summary>
+        public const float ArmoredTurretShieldHp = 1000f;
+
+        /// <summary>AS3 <c>UnitTurret.damage():499</c> — flat shield armour added on frontal hits to <c>turret3</c>.</summary>
+        public const float ArmoredTurretShieldArmor = 25f;
+
+        /// <summary>AS3 <c>UnitTurret.damage():505</c> — melee rear-flank threshold in room pixels.</summary>
+        public const float ArmoredTurretMeleeBehindThresholdPx = 25f;
+
+        /// <summary>
+        /// AS3 <c>UnitTurret.damage()</c> (<c>UnitTurret.as:496-515</c>): computes the armoured turret's
+        /// (<c>turret3</c>) directional shield armour rating for an incoming hit.
+        ///
+        /// <list type="bullet">
+        ///   <item>Non-bullet / blast hits (<paramref name="hasBullet"/> false and not melee): shield
+        ///     stays at <see cref="ArmoredTurretShieldArmor"/> (<c>25</c>).</item>
+        ///   <item>Melee hits (<paramref name="isMeleeWeapon"/> true): bypassed (<c>0</c>) when the
+        ///     attacker is more than <c>25 px</c> behind the shielded front
+        ///     (<c>(turretX - attackerX) * storona &gt; 25</c>), or when attacker position is unknown
+        ///     and the swing travels in the facing direction (<c>incomingDirX * storona &gt; 0</c>).</item>
+        ///   <item>Ranged bullet hits: bypassed (<c>0</c>) when the projectile travels in the same
+        ///     horizontal direction as the turret's facing (<c>incomingDirX * storona &gt; 0</c>, i.e.
+        ///     hitting from behind the mount), otherwise <c>25</c>.</item>
+        /// </list>
+        /// </summary>
+        public static float ResolveArmoredTurretShieldArmor(
+            int facingSign,
+            bool hasBullet,
+            bool isMeleeWeapon,
+            float turretXPx,
+            bool hasAttackerX,
+            float attackerXPx,
+            float incomingDirX)
+        {
+            int storona = facingSign < 0 ? -1 : 1;
+
+            if (isMeleeWeapon)
+            {
+                if (hasAttackerX)
+                {
+                    return (turretXPx - attackerXPx) * storona > ArmoredTurretMeleeBehindThresholdPx
+                        ? 0f
+                        : ArmoredTurretShieldArmor;
+                }
+
+                return incomingDirX * storona > 0f ? 0f : ArmoredTurretShieldArmor;
+            }
+
+            if (!hasBullet)
+            {
+                return ArmoredTurretShieldArmor;
+            }
+
+            return incomingDirX * storona > 0f ? 0f : ArmoredTurretShieldArmor;
+        }
     }
 }

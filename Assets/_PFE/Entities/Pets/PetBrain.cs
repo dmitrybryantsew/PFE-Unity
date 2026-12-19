@@ -42,6 +42,9 @@ namespace PFE.Entities.Pets
     /// </summary>
     public class PetBrain : EnemyBrain
     {
+        /// <summary>AS3 <c>UnitPet.findCel()</c> (<c>UnitPet.as:375-410</c>) scans all <c>loc.units</c>.</summary>
+        protected override bool ScansAllRoomUnits => true;
+
         private PetKind _kind = PetKind.Phoenix;
 
         /// <summary>AS3 <c>aiState</c> — see the class remarks for what each value means.</summary>

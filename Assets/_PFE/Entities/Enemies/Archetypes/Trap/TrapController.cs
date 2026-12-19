@@ -210,7 +210,7 @@ namespace PFE.Entities.Enemies.Archetypes
     /// <c>EnemyBrain.TickWeapons</c> advances the mount at the end of the tick.</para>
     /// </summary>
     [RequireComponent(typeof(TrapBrain))]
-    public class TurretController : TrapController
+    public class TurretController : TrapController, IDirectionalShieldProvider
     {
         public new const string ControllerId = "UnitTurret";
         public new const string ControllerAlias = "turret";
@@ -228,6 +228,51 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             base.Awake();
             if (Brain != null) Brain.Kind = TrapKind.Turret;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitTurret.damage()</c> (<c>UnitTurret.as:493-523</c>): the armoured turret
+        /// (<c>turret3</c>, <c>turrettip == 3</c>) raises a transient frontal shield
+        /// (<c>shithp = 1000</c>, <c>shitArmor = 25</c>) that is bypassed (<c>shitArmor = 0</c>) on
+        /// flanking/rear hits and cleared right after <c>super.damage()</c> returns.
+        /// </summary>
+        bool IDirectionalShieldProvider.TryGetHitShield(
+            in PendingDamage hit, out float shieldHp, out float shieldArmor, out bool persistShieldDrain)
+        {
+            string unitId = Definition != null ? Definition.id : null;
+            if (TurretMountMath.TipOfDefinitionId(unitId) != 3)
+            {
+                shieldHp = 0f;
+                shieldArmor = 0f;
+                persistShieldDrain = true;
+                return false;
+            }
+
+            bool isMelee = hit.Context.Weapon != null && hit.Context.Weapon.weaponType == WeaponType.Melee;
+            float turretXPx = transform.position.x * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel;
+            bool hasAttackerX = false;
+            float attackerXPx = 0f;
+            if (isMelee && ViewRegistry != null && hit.Context.OwnerId.IsValid)
+            {
+                UnitController attacker = ViewRegistry.FindByEntityId(hit.Context.OwnerId);
+                if (attacker != null)
+                {
+                    hasAttackerX = true;
+                    attackerXPx = attacker.transform.position.x * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel;
+                }
+            }
+
+            shieldHp = TurretMountMath.ArmoredTurretShieldHp;
+            shieldArmor = TurretMountMath.ResolveArmoredTurretShieldArmor(
+                facingSign: FacingDirection,
+                hasBullet: hit.HasBullet,
+                isMeleeWeapon: isMelee,
+                turretXPx: turretXPx,
+                hasAttackerX: hasAttackerX,
+                attackerXPx: attackerXPx,
+                incomingDirX: hit.Context.KnockbackDir.x);
+            persistShieldDrain = false;
+            return true;
         }
 
         /// <summary>

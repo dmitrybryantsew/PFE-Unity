@@ -77,6 +77,7 @@ namespace PFE.Entities.Units
         Sprite[] _lampFrames;
         Sprite _bodySprite;
         Vector2Int _bodyOrigin;
+        bool _mirrorsBodyWithFacing;
 
         WeaponRuntimeState _weapon;
         EnemyBrain _brain;
@@ -95,6 +96,9 @@ namespace PFE.Entities.Units
 
         /// <summary>True when the barrel art was found — i.e. the bake has been run.</summary>
         public bool HasParts => _gunFrames != null && _gunFrames.Length > 0;
+
+        /// <summary>True when this mount mirrors its body/shield with the unit's facing (<c>turret3</c>).</summary>
+        public bool MirrorsBodyWithFacing => _mirrorsBodyWithFacing;
 
         /// <summary>The sibling container under the unit root holding the gun and lamp pivots.</summary>
         public Transform PartsRoot => _partsRoot;
@@ -130,6 +134,7 @@ namespace PFE.Entities.Units
 
             presenter._body = body;
             presenter._bodyOrigin = TurretSpriteOrigin.Resolve(unitId, new Vector2Int(-1, -1));
+            presenter._mirrorsBodyWithFacing = TurretParts.MirrorsBodyWithFacing(unitId);
             presenter._bodySprite = Resources.Load<Sprite>(TurretParts.BodyResourcePath(unitId));
             presenter._gunFrames = LoadFrames(TurretParts.GunFrameCount, TurretParts.GunResourcePath);
             presenter._lampFrames = LoadFrames(TurretParts.LampFrameCount, TurretParts.LampResourcePath);
@@ -143,6 +148,8 @@ namespace PFE.Entities.Units
             }
 
             presenter.BuildParts(gunPlace, lampPlace, sortingOrder, sortingLayer);
+            presenter.ApplyMountMirror();
+            presenter.SyncFromBody();
             return presenter;
         }
 
@@ -299,6 +306,20 @@ namespace PFE.Entities.Units
 
             if (!bodyVisible) return;
 
+            string bodySortingLayer = _body.sortingLayerName;
+            int bodySortingOrder = _body.sortingOrder;
+            if (_gun != null)
+            {
+                if (_gun.sortingLayerName != bodySortingLayer) _gun.sortingLayerName = bodySortingLayer;
+                if (_gun.sortingOrder != bodySortingOrder + 1) _gun.sortingOrder = bodySortingOrder + 1;
+            }
+
+            if (_lamp != null)
+            {
+                if (_lamp.sortingLayerName != bodySortingLayer) _lamp.sortingLayerName = bodySortingLayer;
+                if (_lamp.sortingOrder != bodySortingOrder + 2) _lamp.sortingOrder = bodySortingOrder + 2;
+            }
+
             Material bodyMaterial = _body.sharedMaterial;
             Color bodyColor = _body.color;
             if (!_hasMirroredVisualState || _mirroredMaterial != bodyMaterial || _mirroredColor != bodyColor)
@@ -389,16 +410,24 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
-        /// Cancel the unit root's facing mirror — see the class note. Also re-applies the anchor's x so
-        /// the body does not slide when the two scales cancel.
+        /// Reconcile the unit root's facing mirror with the oracle's mount geometry.
+        ///
+        /// <para>Non-armoured mounts (<c>turret0/1/2/4/5</c>) cancel the unit root's facing mirror on
+        /// both the body and <see cref="_partsRoot"/>. The armoured mount (<c>turret3</c>) preserves
+        /// the unit root's facing mirror on its body/shield (<c>UnitTurret.as:250</c>:
+        /// <c>vis.osn.t1.scaleX = vis.osn.t2.scaleX = vis.osn.t3.scaleX = storona</c>) so its shield
+        /// faces into the room on both left- and right-wall mounts, while <see cref="_partsRoot"/>
+        /// (gun + lamp) still cancels the mirror because <c>puha.rotation</c> already encodes the aim
+        /// direction.</para>
         /// </summary>
-        void ApplyMountMirror()
+        public void ApplyMountMirror()
         {
             float sign = WeaponVisMath.ParentScaleSign(transform.parent);
+            float bodyScaleX = TurretParts.BodyLocalScaleX(_mirrorsBodyWithFacing, sign);
 
-            if (!Mathf.Approximately(transform.localScale.x, sign))
+            if (!Mathf.Approximately(transform.localScale.x, bodyScaleX))
             {
-                transform.localScale = new Vector3(sign, 1f, 1f);
+                transform.localScale = new Vector3(bodyScaleX, 1f, 1f);
             }
 
             // The parts cancel the same mirror, independently: they are siblings of this renderer, so
@@ -415,7 +444,8 @@ namespace PFE.Entities.Units
                 // PixelOffset answers in room pixels already -- it is the anchor's own unit, not a
                 // Unity distance, so it must not be scaled again on the way in.
                 Vector2 anchor = UnitSpriteAnchor.PixelOffset(_body.sprite, _bodyOrigin);
-                Vector3 desired = WorldCoordinates.PixelToUnity(new Vector2(sign * anchor.x, anchor.y));
+                Vector3 desired = WorldCoordinates.PixelToUnity(
+                    TurretParts.BodyLocalAnchorPixels(anchor, _mirrorsBodyWithFacing, sign));
                 if (!Mathf.Approximately(transform.localPosition.x, desired.x) ||
                     !Mathf.Approximately(transform.localPosition.y, desired.y))
                 {

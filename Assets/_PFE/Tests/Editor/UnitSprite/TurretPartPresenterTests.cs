@@ -181,6 +181,44 @@ namespace PFE.Tests.Editor.UnitSprite
                 "destroying the Visual child (e.g. UnitViewPool.Release) must not orphan turretParts");
         }
 
+        [Test]
+        public void Turret3_PreservesFacingMirrorOnBody_WhileKeepingBarrelUnmirrored()
+        {
+            _unit.transform.localScale = new Vector3(-1f, 1f, 1f);
+            TurretPartPresenter presenter = AttachToVisual("turret3");
+            if (presenter.GunPivot == null) Assert.Ignore(MissingParts);
+
+            Assert.That(presenter.MirrorsBodyWithFacing, Is.True,
+                "turret3 (armturret) mirrors its chassis/shield with storona (UnitTurret.as:250)");
+            Assert.That(_visual.transform.localScale.x, Is.EqualTo(1f).Within(Tolerance),
+                "body keeps localScale.x = +1 so parent facing (-1) mirrors the shield to face left into the room");
+            Assert.That(_visual.transform.lossyScale.x, Is.EqualTo(-1f).Within(Tolerance),
+                "world X scale of turret3 body must match parent facing (-1)");
+            Assert.That(presenter.PartsRoot.localScale.x, Is.EqualTo(-1f).Within(Tolerance),
+                "gun/lamp root still cancels the parent mirror because puha.rotation is a world aim angle");
+            Assert.That(presenter.PartsRoot.lossyScale.x, Is.EqualTo(1f).Within(Tolerance));
+        }
+
+        [Test]
+        public void SyncFromBody_KeepsGunAndLampSortingOrdersLockedAboveBody()
+        {
+            TurretPartPresenter presenter = AttachToVisual("turret0");
+            if (presenter.GunPivot == null || presenter.LampPivot == null) Assert.Ignore(MissingParts);
+
+            var body = _visual.GetComponent<SpriteRenderer>();
+            var gunRenderer = presenter.GunPivot.GetComponentInChildren<SpriteRenderer>(true);
+            var lampRenderer = presenter.LampPivot.GetComponentInChildren<SpriteRenderer>(true);
+
+            body.sortingLayerName = PFE.Systems.Map.Rendering.MapSortingLayers.BackgroundPhysicalObjects;
+            body.sortingOrder = 185;
+            presenter.SyncFromBody();
+
+            Assert.That(gunRenderer.sortingLayerName, Is.EqualTo(body.sortingLayerName));
+            Assert.That(lampRenderer.sortingLayerName, Is.EqualTo(body.sortingLayerName));
+            Assert.That(gunRenderer.sortingOrder, Is.EqualTo(186));
+            Assert.That(lampRenderer.sortingOrder, Is.EqualTo(187));
+        }
+
         const string MissingParts =
             "Resources/TurretParts is absent -- run docs/Diagnostics/scripts/bake_turret_parts.py. " +
             "The presenter is then a no-op and this test cannot check the hierarchy it exists for.";
@@ -191,6 +229,116 @@ namespace PFE.Tests.Editor.UnitSprite
             TurretPartPresenter presenter = TurretPartPresenter.Attach(body, unitId, 0, "Default");
             Assert.That(presenter, Is.Not.Null, $"{unitId}: Attach returned null for a mount");
             return presenter;
+        }
+    }
+
+    /// <summary>
+    /// Pure offline arithmetic guards for turret base sorting, armoured turret (<c>turret3</c>)
+    /// body mirroring, and directional shield blocking (<c>UnitTurret.as:250, 493-523</c>).
+    /// </summary>
+    [TestFixture]
+    public sealed class TurretSortingAndShieldMathTests
+    {
+        [Test]
+        public void ComputeUnitSortingOrder_AlwaysSitsStrictlyAboveRoomProps_AndOrdersLowerYInFront()
+        {
+            // Props on BackgroundPhysicalObjects have visual.sortingOrder in {0, 1} and compute
+            // `visual.sortingOrder - floor(y / TILE_SIZE)` (at most 1 at row 0).
+            const int maxPropSortingOrderAtRow0 = 1;
+            int topOfRoomUnitOrder = PFE.Systems.Map.Rendering.RoomUnitSpawner.ComputeUnitSortingOrder(27f * WorldConstants.TILE_SIZE);
+            int floorUnitOrder = PFE.Systems.Map.Rendering.RoomUnitSpawner.ComputeUnitSortingOrder(40f);
+
+            Assert.That(topOfRoomUnitOrder, Is.GreaterThan(maxPropSortingOrderAtRow0),
+                "even a ceiling/upper-row turret base must render strictly in front of every room locker/prop");
+            Assert.That(floorUnitOrder, Is.GreaterThan(topOfRoomUnitOrder),
+                "lower-Y units must still sort in front of higher-Y units");
+        }
+
+        [Test]
+        public void MirrorsBodyWithFacing_IsTrueOnlyForTurret3()
+        {
+            Assert.That(TurretParts.MirrorsBodyWithFacing("turret3"), Is.True);
+            Assert.That(TurretParts.MirrorsBodyWithFacing("TURRET3"), Is.True);
+            Assert.That(TurretParts.MirrorsBodyWithFacing("turret0"), Is.False);
+            Assert.That(TurretParts.MirrorsBodyWithFacing("turret1"), Is.False);
+            Assert.That(TurretParts.MirrorsBodyWithFacing("turret2"), Is.False);
+            Assert.That(TurretParts.MirrorsBodyWithFacing("turret4"), Is.False);
+            Assert.That(TurretParts.MirrorsBodyWithFacing("turret5"), Is.False);
+        }
+
+        [Test]
+        public void BodyLocalAnchorPixels_KeepsRegistrationPixelAtWorldOrigin_ForBothFacings()
+        {
+            var anchor = new Vector2(28.5f, 49.5f); // turret3: 105x97 sprite, origin (24, 98)
+
+            foreach (float parentSign in new[] { 1f, -1f })
+            {
+                foreach (bool mirrorsBody in new[] { false, true })
+                {
+                    float bodyScaleX = TurretParts.BodyLocalScaleX(mirrorsBody, parentSign);
+                    Vector2 localAnchor = TurretParts.BodyLocalAnchorPixels(anchor, mirrorsBody, parentSign);
+
+                    // Registration pixel sits at p = -anchor.x in sprite-local space.
+                    float regWorldX = parentSign * (localAnchor.x + bodyScaleX * (-anchor.x));
+                    Assert.That(regWorldX, Is.EqualTo(0f).Within(1e-4f),
+                        $"registration pixel must land at world x=0 (mirrorsBody={mirrorsBody}, parentSign={parentSign})");
+
+                    float worldScaleX = parentSign * bodyScaleX;
+                    float expectedWorldScaleX = mirrorsBody ? parentSign : 1f;
+                    Assert.That(worldScaleX, Is.EqualTo(expectedWorldScaleX).Within(1e-4f));
+                }
+            }
+        }
+
+        [Test]
+        public void ResolveArmoredTurretShieldArmor_BlocksFrontalAndBypassesRear_ForBothFacings()
+        {
+            // Right-wall armored turret facing LEFT (storona = -1):
+            // Shot from room (left -> right, dx > 0) hits the front shield -> 25.
+            Assert.That(
+                PFE.Entities.Enemies.Archetypes.TurretMountMath.ResolveArmoredTurretShieldArmor(
+                    facingSign: -1, hasBullet: true, isMeleeWeapon: false,
+                    turretXPx: 400f, hasAttackerX: false, attackerXPx: 0f, incomingDirX: 1f),
+                Is.EqualTo(25f));
+            // Shot from behind (right -> left, dx < 0) bypasses shield -> 0.
+            Assert.That(
+                PFE.Entities.Enemies.Archetypes.TurretMountMath.ResolveArmoredTurretShieldArmor(
+                    facingSign: -1, hasBullet: true, isMeleeWeapon: false,
+                    turretXPx: 400f, hasAttackerX: false, attackerXPx: 0f, incomingDirX: -1f),
+                Is.EqualTo(0f));
+
+            // Left-wall armored turret facing RIGHT (storona = +1):
+            // Shot from room (right -> left, dx < 0) hits the front shield -> 25.
+            Assert.That(
+                PFE.Entities.Enemies.Archetypes.TurretMountMath.ResolveArmoredTurretShieldArmor(
+                    facingSign: 1, hasBullet: true, isMeleeWeapon: false,
+                    turretXPx: 100f, hasAttackerX: false, attackerXPx: 0f, incomingDirX: -1f),
+                Is.EqualTo(25f));
+            // Shot from behind (left -> right, dx > 0) bypasses shield -> 0.
+            Assert.That(
+                PFE.Entities.Enemies.Archetypes.TurretMountMath.ResolveArmoredTurretShieldArmor(
+                    facingSign: 1, hasBullet: true, isMeleeWeapon: false,
+                    turretXPx: 100f, hasAttackerX: false, attackerXPx: 0f, incomingDirX: 1f),
+                Is.EqualTo(0f));
+
+            // Melee behind threshold: (turretX - attackerX) * storona > 25 bypasses shield.
+            Assert.That(
+                PFE.Entities.Enemies.Archetypes.TurretMountMath.ResolveArmoredTurretShieldArmor(
+                    facingSign: -1, hasBullet: false, isMeleeWeapon: true,
+                    turretXPx: 400f, hasAttackerX: true, attackerXPx: 430f, incomingDirX: -1f),
+                Is.EqualTo(0f), "melee attacker 30px behind left-facing turret bypasses shield");
+            Assert.That(
+                PFE.Entities.Enemies.Archetypes.TurretMountMath.ResolveArmoredTurretShieldArmor(
+                    facingSign: -1, hasBullet: false, isMeleeWeapon: true,
+                    turretXPx: 400f, hasAttackerX: true, attackerXPx: 360f, incomingDirX: 1f),
+                Is.EqualTo(25f), "melee attacker in front of left-facing turret hits shield");
+
+            // Non-bullet blast (param3 == null in AS3) keeps full 25 shield armor.
+            Assert.That(
+                PFE.Entities.Enemies.Archetypes.TurretMountMath.ResolveArmoredTurretShieldArmor(
+                    facingSign: -1, hasBullet: false, isMeleeWeapon: false,
+                    turretXPx: 400f, hasAttackerX: false, attackerXPx: 0f, incomingDirX: -1f),
+                Is.EqualTo(25f));
         }
     }
 

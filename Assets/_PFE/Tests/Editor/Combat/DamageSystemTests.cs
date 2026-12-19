@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Reflection;
 using MessagePipe;
@@ -1764,6 +1764,53 @@ namespace PFE.Tests.Editor.Combat
             Assert.AreEqual(velocityBased, applied, 1e-4f);
             Assert.Greater(Mathf.Abs(applied - accelerationBased), 1f,
                 "a per-frame velocity needs x fps / px-scale (0.3); the x fps^2 factor (9) is 30x too strong");
+        }
+
+        private sealed class DirectionalShieldTarget : FakeTarget, IDirectionalShieldProvider
+        {
+            public int FacingSign = -1; // right-wall armored turret facing left
+
+            public bool TryGetHitShield(
+                in PendingDamage hit, out float shieldHp, out float shieldArmor, out bool persistShieldDrain)
+            {
+                shieldHp = 1000f;
+                shieldArmor = PFE.Entities.Enemies.Archetypes.TurretMountMath.ResolveArmoredTurretShieldArmor(
+                    facingSign: FacingSign,
+                    hasBullet: hit.HasBullet,
+                    isMeleeWeapon: false,
+                    turretXPx: 0f,
+                    hasAttackerX: false,
+                    attackerXPx: 0f,
+                    incomingDirX: hit.Context.KnockbackDir.x);
+                persistShieldDrain = false;
+                return true;
+            }
+        }
+
+        [Test]
+        public void DirectionalShieldProvider_ReducesFrontalHitBy25_BypassesRear_AndDoesNotPersistTransientPool()
+        {
+            var system = MakeImmediate(new ScriptedRng(0f), testDamage: true);
+            var target = new DirectionalShieldTarget { Health = 200f, FacingSign = -1 };
+
+            // Frontal bullet: moving right (+1) into left-facing (-1) armored turret -> blocked by 25 shield armor.
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 40f, knockbackDir: Vector2.right),
+                target, Vector3.zero, bulletPosition: Vector3.zero));
+
+            Assert.AreEqual(15f, target.LastOutcome.HpDamage, 1e-4f,
+                "frontal 40-damage shot against armored turret shield (25) deals 15");
+            Assert.AreEqual(DamageOutcome.NoShield, target.LastOutcome.ShieldHpAfter,
+                "transient turret3 shield must not persist a drained shithp value onto UnitStats");
+
+            // Rear bullet: moving left (-1) into left-facing (-1) armored turret -> bypasses shield (0).
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 40f, knockbackDir: Vector2.left),
+                target, Vector3.zero, bulletPosition: Vector3.zero));
+
+            Assert.AreEqual(40f, target.LastOutcome.HpDamage, 1e-4f,
+                "rear 40-damage shot bypasses the armored turret shield and deals full 40");
+            Assert.AreEqual(DamageOutcome.NoShield, target.LastOutcome.ShieldHpAfter);
         }
     }
 }

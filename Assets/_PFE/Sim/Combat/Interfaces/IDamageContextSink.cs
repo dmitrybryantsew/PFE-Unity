@@ -67,4 +67,28 @@ namespace PFE.Systems.Combat
         /// </summary>
         float IncomingDamageScale(in DamageContext context);
     }
+
+    /// <summary>
+    /// A target whose shield pool and flat armour rating depend on the incoming hit's direction —
+    /// AS3 <c>UnitTurret.damage()</c> (<c>UnitTurret.as:493-523</c>), where the armoured turret
+    /// (<c>turret3</c>) raises a transient <c>shithp = 1000</c> / <c>shitArmor = 25</c> shield on
+    /// frontal hits, drops <c>shitArmor</c> to <c>0</c> on rear/flanking hits, and clears both
+    /// fields immediately after <c>super.damage()</c> returns.
+    /// </summary>
+    public interface IDirectionalShieldProvider
+    {
+        /// <summary>
+        /// Compute the shield pool and flat rating for this specific hit.
+        /// </summary>
+        /// <param name="hit">The incoming hit payload (bullet flag, knockback direction, weapon, owner).</param>
+        /// <param name="shieldHp">Effective <c>shithp</c> for this hit.</param>
+        /// <param name="shieldArmor">Effective <c>shitArmor</c> for this hit.</param>
+        /// <param name="persistShieldDrain">
+        /// <c>true</c> to write <see cref="DamageOutcome.ShieldHpAfter"/> back to the target's live
+        /// pool; <c>false</c> for a transient per-hit shield like <c>turret3</c> that AS3 resets to
+        /// <c>0</c> after <c>super.damage()</c>.
+        /// </param>
+        /// <returns><c>true</c> to override the target's static <c>ShieldHp</c>/<c>ShieldArmor</c> for this hit.</returns>
+        bool TryGetHitShield(in PendingDamage hit, out float shieldHp, out float shieldArmor, out bool persistShieldDrain);
+    }
 }
