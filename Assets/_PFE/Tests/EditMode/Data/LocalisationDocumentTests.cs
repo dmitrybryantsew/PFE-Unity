@@ -205,8 +205,16 @@ namespace PFE.Tests.EditMode.Data
             Assert.That(links[0], Is.EqualTo("Game website"));
             Assert.That(links[1], Is.EqualTo("The latest version"));
 
+            var entries = table.InfoLinkEntries("gui", "inform");
+            Assert.That(entries.Count, Is.EqualTo(2));
+            Assert.That(entries[0].Label, Is.EqualTo("Game website"));
+            Assert.That(entries[0].Href, Is.EqualTo("http://a"));
+            Assert.That(entries[1].Label, Is.EqualTo("The latest version"));
+            Assert.That(entries[1].Href, Is.EqualTo("http://b"));
+
             Assert.That(table.InfoLinks("gui", "nope").Count, Is.Zero, "a missing entry is an empty list");
             Assert.That(table.InfoLinks("gui", "a").Count, Is.Zero, "an entry without anchors is empty too");
+            Assert.That(table.InfoLinkEntries("gui", "nope").Count, Is.Zero, "a missing entry has no link entries");
         }
 
         // ── The malformed pack ────────────────────────────────────────────────

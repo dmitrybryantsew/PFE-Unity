@@ -345,6 +345,27 @@ namespace PFE.UI.PipBuck
             /// one.</para>
             /// </summary>
             public List<string> InfoLinks;
+
+            /// <summary>
+            /// The <c>&lt;a href="..."&gt;label&lt;/a&gt;</c> entries under an entry's <c>&lt;info&gt;</c>
+            /// child, in document order, preserving each link's target URL alongside its display label.
+            /// </summary>
+            public List<InfoLink> InfoLinkEntries;
+        }
+
+        /// <summary>
+        /// One anchored hyperlink from an <c>&lt;info&gt;</c> block (<c>&lt;a href="..."&gt;Label&lt;/a&gt;</c>).
+        /// </summary>
+        public readonly struct InfoLink
+        {
+            public readonly string Label;
+            public readonly string Href;
+
+            public InfoLink(string label, string href)
+            {
+                Label = label ?? string.Empty;
+                Href = href ?? string.Empty;
+            }
         }
 
         /// <summary>
@@ -634,7 +655,15 @@ namespace PFE.UI.PipBuck
                     // The anchored link list — see Entry.InfoLinks for why InnerText cannot serve.
                     if (child.Name == "info")
                     {
-                        entry.InfoLinks = ReadAnchors(child);
+                        entry.InfoLinkEntries = ReadAnchorEntries(child);
+                        if (entry.InfoLinkEntries != null)
+                        {
+                            entry.InfoLinks = new List<string>(entry.InfoLinkEntries.Count);
+                            for (int i = 0; i < entry.InfoLinkEntries.Count; i++)
+                            {
+                                entry.InfoLinks.Add(entry.InfoLinkEntries[i].Label);
+                            }
+                        }
                     }
                 }
 
@@ -705,27 +734,25 @@ namespace PFE.UI.PipBuck
         }
 
         /// <summary>
-        /// Reads the <c>&lt;a&gt;</c> labels under an <c>&lt;info&gt;</c> child, or <c>null</c> when
-        /// there are none.
-        ///
-        /// <para><c>&lt;info&gt;</c> is usually plain prose; the one anchored block in the shipped
-        /// document is the main menu's link list. The href is dropped on purpose — the port draws text,
-        /// and a URL that cannot be clicked is noise on screen. A build that adds clickable links
-        /// should read the attribute here rather than re-parsing the document.</para>
+        /// Reads the <c>&lt;a href="..."&gt;label&lt;/a&gt;</c> entries under an <c>&lt;info&gt;</c>
+        /// child, or <c>null</c> when there are none.
         /// </summary>
-        private static List<string> ReadAnchors(XmlNode infoNode)
+        private static List<InfoLink> ReadAnchorEntries(XmlNode infoNode)
         {
-            List<string> labels = null;
+            List<InfoLink> entries = null;
 
             foreach (XmlNode child in infoNode.ChildNodes)
             {
                 if (child.NodeType != XmlNodeType.Element || child.Name != "a") continue;
 
-                labels ??= new List<string>();
-                labels.Add(CleanText(child.InnerText));
+                var anchor = (XmlElement)child;
+                entries ??= new List<InfoLink>();
+                entries.Add(new InfoLink(
+                    label: CleanText(anchor.InnerText),
+                    href: anchor.GetAttribute("href")?.Trim()));
             }
 
-            return labels;
+            return entries;
         }
 
         /// <summary>Reads an <c>&lt;n&gt;</c> child's <c>&lt;r&gt;</c> rows, or <c>null</c> when the
@@ -1130,6 +1157,16 @@ namespace PFE.UI.PipBuck
         public IReadOnlyList<string> InfoLinks(string table, string id)
         {
             return FindEntry(table, id)?.InfoLinks ?? (IReadOnlyList<string>)Array.Empty<string>();
+        }
+
+        /// <summary>
+        /// The <c>&lt;a href="..."&gt;label&lt;/a&gt;</c> entries of an entry's <c>&lt;info&gt;</c>
+        /// block, or an empty list — preserves both localized labels and target URLs for clickable
+        /// main-menu links (<c>MainMenu.as:305</c>).
+        /// </summary>
+        public IReadOnlyList<InfoLink> InfoLinkEntries(string table, string id)
+        {
+            return FindEntry(table, id)?.InfoLinkEntries ?? (IReadOnlyList<InfoLink>)Array.Empty<InfoLink>();
         }
 
         /// <summary>

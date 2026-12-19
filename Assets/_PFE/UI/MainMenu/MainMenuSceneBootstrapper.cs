@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -29,10 +29,15 @@ namespace PFE.UI.MainMenu
         static readonly Color Accent = new(0.1f, 1f, 0.72f, 1f);
         static readonly Color AccentDim = new(0.08f, 0.65f, 0.48f, 1f);
         static readonly Color PanelText = new(0.18f, 1f, 0.76f, 1f);
+        static readonly Color LinkGreen = new(0.4f, 1f, 0.4f, 1f);     // MainMenu.as:108 (#66FF66)
         static readonly Color Hint = new(0.16f, 0.95f, 0.7f, 1f);
-        static readonly Color Version = new(1f, 0.9f, 0.2f, 1f);
+        static readonly Color Version = new(1f, 1f, 0f, 1f);           // SWF TXT 473 (#FFFF00)
         static readonly Vector2 Center = new(0.5f, 0.5f);
-        static readonly Vector2 BackgroundCameraOffset = new(8f, -4f);
+        static readonly Vector2 BackgroundCameraOffset = new(6.4f, -4f);
+
+        const string FooterWebsiteUrl = "http://foe.ucoz.org/main.html";
+        const string FooterDeviantArtUrl = "https://www.deviantart.com/empalu";
+        const string MusicLicenseUrl = "https://creativecommons.org/licenses/by-nc/4.0/legalcode";
 
         /// <summary>The build's version, appended to the translated <c>version</c> word
         /// (<c>MainMenu.as:276</c>).</summary>
@@ -48,9 +53,16 @@ namespace PFE.UI.MainMenu
         const string DefaultHint =
             "You can throw a grenade or plant a mine at any moment using [G] key,\neven if you are currently using another weapon.";
 
-        /// <summary>The link list when the document has no anchored <c>inform</c> entry.</summary>
-        const string DefaultInfoLinks =
-            "Game website\nThe latest version of the game\nGame Wiki in Russian\nGame Wiki in English\nDiscord Server\nAuthor DeviantArt page";
+        /// <summary>Fallback link entries when the document has no anchored <c>inform</c> entry.</summary>
+        static readonly PipTextTable.InfoLink[] DefaultInfoLinkEntries =
+        {
+            new("Game website", "http://foe.ucoz.org/main.html"),
+            new("The latest version of the game", "http://foe.ucoz.org/remains.html"),
+            new("Game Wiki in Russian", "https://fallout-equestria-remains.fandom.com/ru/wiki/Fallout_Equestria:_Remains_%D0%B2%D0%B8%D0%BA%D0%B8"),
+            new("Game Wiki in English", "https://fallout-equestria-remains.fandom.com/wiki/Fallout_Equestria:_Remains_Wiki"),
+            new("Discord Server", "https://discord.gg/qWYAbsp"),
+            new("Author DeviantArt page", "https://www.deviantart.com/empalu")
+        };
         static readonly NewGameDifficulty[] DifficultyOrder =
         {
             NewGameDifficulty.VeryEasy, NewGameDifficulty.Easy, NewGameDifficulty.Normal, NewGameDifficulty.Hard, NewGameDifficulty.SuperHard
@@ -98,6 +110,7 @@ namespace PFE.UI.MainMenu
         string _openSettingsModId;
         int _renderedModSettingRows;
         Text _summaryText;
+        Text _hintText;
         CharacterQuadPreviewPresenter _newGamePreviewPresenter;
         CharacterQuadPreviewPresenter _customizationPreviewPresenter;
         CanvasGroup _newGameContentGroup;
@@ -274,7 +287,9 @@ namespace PFE.UI.MainMenu
                 difficultyOn = Resources.Load<Sprite>("MainMenuUI/Dialogs/dialNew_butVid_fon_f02"),
                 checkboxOff = Resources.Load<Sprite>("MainMenuUI/Controls/checkbox_up"),
                 checkboxOn = Resources.Load<Sprite>("MainMenuUI/Controls/checkbox_selected_up"),
-                inputBackground = Resources.Load<Sprite>("MainMenuUI/Controls/textinput_up")
+                inputBackground = Resources.Load<Sprite>("MainMenuUI/Controls/textinput_up"),
+                websiteIcon = Resources.Load<Sprite>("MainMenuUI/Icons/icon_website"),
+                deviantArtIcon = Resources.Load<Sprite>("MainMenuUI/Icons/icon_deviantart")
             };
 
             return _composition != null && _sprites.IsValid;
@@ -313,9 +328,6 @@ namespace PFE.UI.MainMenu
             RectTransform root = MakeRect("GeneratedMainMenu", transform, Vector2.zero, Vector2.one, Center, Vector2.zero, Vector2.zero);
             BuildBackground(root);
             BuildStaticChrome(root);
-            // The tip has been read by BuildStaticChrome; move the cursor on so the next visit shows
-            // the next one (MainMenu.as:558-560).
-            AdvanceAdvice();
 
             RectTransform overlayRoot = MakeRect("OverlayRoot", root, Vector2.zero, Vector2.one, Center, Vector2.zero, Vector2.zero);
             CanvasGroup newGamePanel = BuildNewGamePanel(overlayRoot);
@@ -347,6 +359,7 @@ namespace PFE.UI.MainMenu
             // Populate the character labels/rows once the panels exist. Before this the picker's rows
             // are empty and the two "Character" lines are blank, which reads as "no characters".
             RefreshCharacterSelection();
+            LayoutRebuilder.ForceRebuildLayoutImmediate(root);
         }
 
         void BuildBackground(RectTransform parent)
@@ -358,29 +371,184 @@ namespace PFE.UI.MainMenu
 
         void BuildStaticChrome(RectTransform parent)
         {
-            RectTransform nav = MakeRect("Navigation", parent, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(320f, 360f), new Vector2(84f, -76f));
-            MakeMenuButton(nav, "Continue", new Vector2(0f, 0f), new Vector2(232f, 48f), 22, OnContinuePressed, "contgame");
-            MakeMenuButton(nav, "Load game", new Vector2(0f, -58f), new Vector2(196f, 32f), 16, OnLoadPressed, "loadgame");
-            MakeMenuButton(nav, "New game", new Vector2(0f, -104f), new Vector2(196f, 32f), 16, () => _menuManager.ShowNewGame(), "newgame");
-            MakeMenuButton(nav, "Options", new Vector2(0f, -150f), new Vector2(196f, 32f), 16, () => _menuManager.ShowOptions(), "options");
-            MakeMenuButton(nav, "Mods", new Vector2(0f, -196f), new Vector2(196f, 32f), 16, OnModsPressed);
-            MakeMenuButton(nav, "Authors", new Vector2(0f, -242f), new Vector2(196f, 32f), 16, () => _menuManager.ShowAbout(), "about");
-            MakeMenuButton(nav, "Connect (LAN)", new Vector2(0f, -288f), new Vector2(196f, 32f), 16, () => _menuManager.ShowConnect());
+            // Full-height left column: Navigation (top), InfoBlock (middle), Footer (bottom).
+            // Driven by VerticalLayoutGroup + flexible spacers so no block can overlap another on
+            // wide/short viewports or when a translation wraps onto extra lines.
+            RectTransform leftColumn = MakeRect("LeftColumn", parent, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), Vector2.zero, Vector2.zero);
+            leftColumn.offsetMin = new Vector2(64f, 20f);
+            leftColumn.offsetMax = new Vector2(404f, -48f);
+            VerticalLayoutGroup columnLayout = leftColumn.gameObject.AddComponent<VerticalLayoutGroup>();
+            columnLayout.childAlignment = TextAnchor.UpperLeft;
+            columnLayout.spacing = 0f;
+            columnLayout.childControlWidth = true;
+            columnLayout.childControlHeight = true;
+            columnLayout.childForceExpandWidth = true;
+            columnLayout.childForceExpandHeight = false;
 
-            RectTransform info = MakeRect("InfoBlock", parent, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(280f, 180f), new Vector2(84f, 242f));
-            MakeText("InfoHeader", info, Gui("inform", "Useful information and links:"), 16, Accent, TextAnchor.UpperLeft, new Vector2(0f, 152f), new Vector2(270f, 24f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
-            MakeText("InfoLinks", info, InfoLinksText(), 15, PanelText, TextAnchor.UpperLeft, new Vector2(0f, 126f), new Vector2(270f, 140f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
+            RectTransform nav = MakeRect("Navigation", leftColumn, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), Vector2.zero, Vector2.zero);
+            VerticalLayoutGroup navLayout = nav.gameObject.AddComponent<VerticalLayoutGroup>();
+            navLayout.padding = new RectOffset(20, 0, 0, 0);
+            navLayout.childAlignment = TextAnchor.UpperLeft;
+            navLayout.spacing = 10f;
+            navLayout.childControlWidth = false;
+            navLayout.childControlHeight = false;
+            navLayout.childForceExpandWidth = false;
+            navLayout.childForceExpandHeight = false;
 
-            RectTransform footer = MakeRect("Footer", parent, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(320f, 80f), new Vector2(64f, 20f));
-            MakeText("Site", footer, "foe.ucoz.org", 20, Accent, TextAnchor.UpperLeft, new Vector2(0f, 42f), new Vector2(260f, 24f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
-            MakeText("DA", footer, "deviantart.com/empalu", 18, Accent, TextAnchor.UpperLeft, new Vector2(0f, 18f), new Vector2(300f, 24f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
-            MakeText("Version", footer, VersionText(), 16, Version, TextAnchor.UpperLeft, new Vector2(24f, -10f), new Vector2(220f, 22f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f));
+            MakeMenuButton(nav, "Continue", Vector2.zero, new Vector2(232f, 48f), 22, OnContinuePressed, "contgame");
+            MakeMenuButton(nav, "Load game", Vector2.zero, new Vector2(196f, 32f), 16, OnLoadPressed, "loadgame");
+            MakeMenuButton(nav, "New game", Vector2.zero, new Vector2(196f, 32f), 16, () => _menuManager.ShowNewGame(), "newgame");
+            MakeMenuButton(nav, "Options", Vector2.zero, new Vector2(196f, 32f), 16, () => _menuManager.ShowOptions(), "options");
+            MakeMenuButton(nav, "Mods", Vector2.zero, new Vector2(196f, 32f), 16, OnModsPressed);
+            MakeMenuButton(nav, "Authors", Vector2.zero, new Vector2(196f, 32f), 16, () => _menuManager.ShowAbout(), "about");
+            MakeMenuButton(nav, "Connect (LAN)", Vector2.zero, new Vector2(196f, 32f), 16, () => _menuManager.ShowConnect());
 
-            // `mm.adv.text = Res.advText(world.nadv)` (MainMenu.as:303) — one tip from the document's
-            // positional <advice> list, rotating once per menu visit.
-            MakeText("Hint", parent, AdviceText(), 16, Hint, TextAnchor.UpperLeft, new Vector2(-34f, -332f), new Vector2(560f, 48f), Center, Center, Center);
+            AddFlexibleSpacer("LeftSpacerTop", leftColumn, 16f);
+
+            // `mm.info.txt.htmlText = Res.txt("g","inform") + "<br>" + Res.txt("g","inform",1)`
+            // (MainMenu.as:305-306) — clickable #66FF66 anchors with underline on hover.
+            string infoHeaderText = Gui("inform", "Useful information and links:");
+            IReadOnlyList<PipTextTable.InfoLink> infoLinks = InfoLinkEntries();
+            if (!string.IsNullOrEmpty(infoHeaderText) || infoLinks.Count > 0)
+            {
+                RectTransform info = MakeRect("InfoBlock", leftColumn, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), Vector2.zero, Vector2.zero);
+                VerticalLayoutGroup infoLayout = info.gameObject.AddComponent<VerticalLayoutGroup>();
+                infoLayout.padding = new RectOffset(20, 0, 0, 0);
+                infoLayout.childAlignment = TextAnchor.UpperLeft;
+                infoLayout.spacing = 2f;
+                infoLayout.childControlWidth = true;
+                infoLayout.childControlHeight = true;
+                infoLayout.childForceExpandWidth = true;
+                infoLayout.childForceExpandHeight = false;
+
+                MakeText("InfoHeader", info, infoHeaderText, 15, Accent, TextAnchor.UpperLeft, Vector2.zero, Vector2.zero, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f));
+
+                RectTransform headerGap = MakeRect("InfoHeaderGap", info, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), Vector2.zero, Vector2.zero);
+                LayoutElement gapElement = headerGap.gameObject.AddComponent<LayoutElement>();
+                gapElement.minHeight = 10f;
+                gapElement.preferredHeight = 10f;
+
+                for (int i = 0; i < infoLinks.Count; i++)
+                {
+                    PipTextTable.InfoLink entry = infoLinks[i];
+                    MakeHyperlinkRow($"InfoLink_{i}", info, entry.Label, entry.Href, 15, null, Vector2.zero);
+                }
+            }
+
+            AddFlexibleSpacer("LeftSpacerBottom", leftColumn, 12f);
+
+            // SWF `link` MovieClip (SPR 487: globe icon + foe.ucoz.org, DA icon + deviantart.com/empalu)
+            // followed by bold yellow `version` (MainMenu.as:114-115, 276).
+            RectTransform footer = MakeRect("Footer", leftColumn, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), Vector2.zero, Vector2.zero);
+            VerticalLayoutGroup footerLayout = footer.gameObject.AddComponent<VerticalLayoutGroup>();
+            footerLayout.childAlignment = TextAnchor.UpperLeft;
+            footerLayout.spacing = 4f;
+            footerLayout.childControlWidth = true;
+            footerLayout.childControlHeight = true;
+            footerLayout.childForceExpandWidth = true;
+            footerLayout.childForceExpandHeight = false;
+
+            MakeHyperlinkRow("Site", footer, "foe.ucoz.org", FooterWebsiteUrl, 18, _sprites.websiteIcon, new Vector2(17f, 17f));
+            MakeHyperlinkRow("DA", footer, "deviantart.com/empalu", FooterDeviantArtUrl, 18, _sprites.deviantArtIcon, new Vector2(18f, 18f));
+
+            RectTransform versionGap = MakeRect("VersionGap", footer, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), Vector2.zero, Vector2.zero);
+            LayoutElement versionGapElem = versionGap.gameObject.AddComponent<LayoutElement>();
+            versionGapElem.minHeight = 6f;
+            versionGapElem.preferredHeight = 6f;
+
+            Text versionText = MakeText("Version", footer, VersionText(), 16, Version, TextAnchor.UpperLeft, Vector2.zero, Vector2.zero, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f));
+            versionText.fontStyle = FontStyle.Bold;
+
+            // `mm.adv` (MainMenu.as:136-137, 303-304, 556-576) — left-click cycles forward,
+            // right-click cycles backward; stretched between left column and language column.
+            _hintText = MakeText("Hint", parent, AdviceText(), 16, Hint, TextAnchor.UpperLeft, Vector2.zero, Vector2.zero, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f));
+            _hintText.raycastTarget = true;
+            RectTransform hintRect = _hintText.rectTransform;
+            hintRect.offsetMin = new Vector2(416f, 22f);
+            hintRect.offsetMax = new Vector2(-196f, 22f);
+            ContentSizeFitter hintFitter = hintRect.gameObject.AddComponent<ContentSizeFitter>();
+            hintFitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            hintFitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            hintRect.gameObject.AddComponent<MainMenuAdviceClicker>().Initialize(() => StepAdvice(1), () => StepAdvice(-1));
 
             BuildLanguageButtons(parent);
+        }
+
+        void AddFlexibleSpacer(string name, RectTransform parent, float minHeight)
+        {
+            RectTransform spacer = MakeRect(name, parent, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), Vector2.zero, Vector2.zero);
+            LayoutElement element = spacer.gameObject.AddComponent<LayoutElement>();
+            element.minHeight = minHeight;
+            element.flexibleHeight = 1f;
+        }
+
+        Button MakeHyperlinkRow(string name, RectTransform parent, string label, string url, int fontSize, Sprite icon, Vector2 iconSize)
+        {
+            RectTransform row = MakeRect(name, parent, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), Vector2.zero, Vector2.zero);
+            HorizontalLayoutGroup rowLayout = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+            rowLayout.childAlignment = TextAnchor.MiddleLeft;
+            rowLayout.spacing = 8f;
+            rowLayout.childControlWidth = true;
+            rowLayout.childControlHeight = true;
+            rowLayout.childForceExpandWidth = false;
+            rowLayout.childForceExpandHeight = false;
+
+            // Transparent raycast target so the full link line is easy to click.
+            Image hitArea = row.gameObject.AddComponent<Image>();
+            hitArea.color = new Color(0f, 0f, 0f, 0f);
+            hitArea.raycastTarget = true;
+
+            Button button = row.gameObject.AddComponent<Button>();
+            button.transition = Selectable.Transition.None;
+            button.targetGraphic = hitArea;
+
+            if (icon != null)
+            {
+                Image iconImage = MakeImage("Icon", row, icon, Color.white, Center, Center, Center, Vector2.zero, iconSize);
+                iconImage.preserveAspect = true;
+                LayoutElement iconLayout = iconImage.gameObject.AddComponent<LayoutElement>();
+                iconLayout.minWidth = iconSize.x;
+                iconLayout.preferredWidth = iconSize.x;
+                iconLayout.minHeight = iconSize.y;
+                iconLayout.preferredHeight = iconSize.y;
+                iconLayout.flexibleWidth = 0f;
+            }
+
+            RectTransform textHolder = MakeRect("LabelHolder", row, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), Vector2.zero, Vector2.zero);
+            VerticalLayoutGroup holderLayout = textHolder.gameObject.AddComponent<VerticalLayoutGroup>();
+            holderLayout.childAlignment = TextAnchor.UpperLeft;
+            holderLayout.spacing = 0f;
+            holderLayout.childControlWidth = true;
+            holderLayout.childControlHeight = true;
+            holderLayout.childForceExpandWidth = true;
+            holderLayout.childForceExpandHeight = false;
+
+            Text text = MakeText("Label", textHolder, label, fontSize, LinkGreen, TextAnchor.MiddleLeft, Vector2.zero, Vector2.zero, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f));
+            text.raycastTarget = false;
+            text.horizontalOverflow = HorizontalWrapMode.Wrap;
+
+            // 1px hover underline reproducing Flash StyleSheet `a:hover { textDecoration: "underline" }`.
+            Image underline = MakeImage("Underline", textHolder, null, LinkGreen, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0f, 0f), Vector2.zero, Vector2.zero);
+            LayoutElement underlineLayout = underline.gameObject.AddComponent<LayoutElement>();
+            underlineLayout.minHeight = 1f;
+            underlineLayout.preferredHeight = 1f;
+            underline.enabled = false;
+
+            row.gameObject.AddComponent<HyperlinkHover>().Initialize(text, underline, LinkGreen, Color.white);
+
+            string targetUrl = url;
+            button.onClick.AddListener(() => OpenExternalUrl(targetUrl));
+            return button;
+        }
+
+        static void OpenExternalUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                return;
+            }
+
+            Application.OpenURL(url);
         }
 
         /// <summary>
@@ -401,14 +569,26 @@ namespace PFE.UI.MainMenu
             IReadOnlyList<LocalisationCatalog.Pack> packs = LocalisationCatalog.Available;
             if (packs.Count <= 1) return;
 
-            RectTransform languages = MakeRect("Languages", parent, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(160f, 360f), new Vector2(-24f, 46f));
-            float y = 0f;
+            // MainMenu.as:249-256 decrements _loc1_ from kolLangs-1 down to 0 and places each button
+            // at y = -_loc1_ * 40, putting pack[0] (Русский) at the TOP and pack[last] (日本語) at the BOTTOM.
+            RectTransform languages = MakeRect("Languages", parent, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), Vector2.zero, new Vector2(-24f, 24f));
+            VerticalLayoutGroup layout = languages.gameObject.AddComponent<VerticalLayoutGroup>();
+            layout.childAlignment = TextAnchor.LowerRight;
+            layout.spacing = 4f;
+            layout.childControlWidth = false;
+            layout.childControlHeight = false;
+            layout.childForceExpandWidth = false;
+            layout.childForceExpandHeight = false;
+
+            ContentSizeFitter fitter = languages.gameObject.AddComponent<ContentSizeFitter>();
+            fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
             for (int i = 0; i < packs.Count; i++)
             {
                 string id = packs[i].Id;
-                MakeLanguageButton(languages, packs[i].NativeName, new Vector2(0f, y), new Vector2(140f, 34f),
+                MakeLanguageButton(languages, packs[i].NativeName, Vector2.zero, new Vector2(140f, 34f),
                     () => OnLanguagePressed(id));
-                y += 38f;
             }
         }
 
@@ -455,26 +635,17 @@ namespace PFE.UI.MainMenu
         }
 
         /// <summary>
-        /// The link list — <c>Res.txt("g","inform",1)</c>'s six anchored labels, one per line.
-        ///
-        /// <para>The hrefs are dropped: the port draws plain text, so a URL that cannot be clicked
-        /// would be noise. The labels are translated, which is what the Oracle shows.</para>
+        /// The anchored link list — <c>Res.txt("g","inform",1)</c>'s six <c>&lt;a href&gt;</c>
+        /// entries with localized labels and target URLs.
         /// </summary>
-        string InfoLinksText()
+        IReadOnlyList<PipTextTable.InfoLink> InfoLinkEntries()
         {
-            IReadOnlyList<string> links = PfeTextTableProvider.Shared.InfoLinks("gui", "inform");
-            if (links.Count == 0) return DefaultInfoLinks;
-            return string.Join("\n", links);
+            IReadOnlyList<PipTextTable.InfoLink> links = PfeTextTableProvider.Shared.InfoLinkEntries("gui", "inform");
+            return links.Count > 0 ? links : DefaultInfoLinkEntries;
         }
 
         /// <summary>
-        /// The rotating tip — <c>Res.advText(nadv)</c>, where <c>nadv</c> is persisted and advanced
-        /// once per menu visit (<c>World.as:659-670</c>, <c>MainMenu.as:558-560</c>).
-        ///
-        /// <para><b>Read, then advance.</b> The tip on screen is the stored index; the stored index
-        /// then moves on, so the next visit shows the next one. Wrapping uses the <i>current</i>
-        /// document's count, because a translation may have a different number of tips than
-        /// English.</para>
+        /// The rotating tip — <c>Res.advText(nadv)</c> (<c>MainMenu.as:303, 556-576</c>).
         /// </summary>
         string AdviceText()
         {
@@ -482,25 +653,31 @@ namespace PFE.UI.MainMenu
             int count = text.AdviceCount;
             if (count <= 0) return DefaultHint;
 
-            int index = _gameSettings != null ? _gameSettings.AdviceIndex % count : 0;
+            int rawIndex = _gameSettings != null ? _gameSettings.AdviceIndex : 0;
+            int index = ((rawIndex % count) + count) % count;
             string advice = text.Advice(index);
             return string.IsNullOrEmpty(advice) ? DefaultHint : advice;
         }
 
         /// <summary>
-        /// Moves the tip cursor on, once per menu build — <c>++world.nadv</c> with its wrap
-        /// (<c>MainMenu.as:558-560</c>). Persisted immediately: the Oracle writes its config object at
-        /// the same point, and a tip that reset every launch would repeat the first one for ever.
+        /// Steps the tip cursor forward (+1, <c>funAdv</c>) or backward (-1, <c>funAdvR</c>) on
+        /// pointer click (<c>MainMenu.as:556-576</c>) and updates the label in place.
         /// </summary>
-        void AdvanceAdvice()
+        void StepAdvice(int delta)
         {
-            if (_gameSettings == null) return;
-
             int count = PfeTextTableProvider.Shared.AdviceCount;
             if (count <= 0) return;
 
-            _gameSettings.AdviceIndex = (_gameSettings.AdviceIndex + 1) % count;
-            SettingsRuntime.Save(_gameSettings);
+            if (_gameSettings != null)
+            {
+                _gameSettings.AdviceIndex = ((_gameSettings.AdviceIndex + delta) % count + count) % count;
+                SettingsRuntime.Save(_gameSettings);
+            }
+
+            if (_hintText != null)
+            {
+                _hintText.text = AdviceText();
+            }
         }
 
         CanvasGroup BuildNewGamePanel(RectTransform parent)
@@ -1189,8 +1366,39 @@ namespace PFE.UI.MainMenu
             CanvasGroup panel = MakePanel("AboutPanel", parent, new Vector2(824f, 610f));
             RectTransform rect = (RectTransform)panel.transform;
             MakeText("Title", rect, Gui("about", "Authors"), 20, Accent, TextAnchor.MiddleCenter, new Vector2(0f, 250f), new Vector2(320f, 24f), Center, Center, Center);
-            MakeText("Body", rect, AboutBody(), 17, PanelText, TextAnchor.UpperLeft, new Vector2(0f, 26f), new Vector2(660f, 320f), Center, Center, Center);
-            MakeActionButton(rect, "OK", new Vector2(0f, -286f), new Vector2(180f, 44f), () => _menuManager.ShowTitle());
+
+            // Scrollable body matching `dialAbout.txt` + `dialAbout.scroll` (MainMenu.as:713-733).
+            RectTransform viewport = MakeRect("AboutScrollViewport", rect, Center, Center, Center, new Vector2(680f, 420f), new Vector2(0f, 10f));
+            Image viewportBg = viewport.gameObject.AddComponent<Image>();
+            viewportBg.color = new Color(0f, 0f, 0f, 0.22f);
+            viewport.gameObject.AddComponent<RectMask2D>();
+            ScrollRect scrollRect = viewport.gameObject.AddComponent<ScrollRect>();
+            scrollRect.horizontal = false;
+            scrollRect.vertical = true;
+            scrollRect.scrollSensitivity = 24f;
+
+            RectTransform content = MakeRect("AboutScrollContent", viewport, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, Vector2.zero);
+            VerticalLayoutGroup contentLayout = content.gameObject.AddComponent<VerticalLayoutGroup>();
+            contentLayout.padding = new RectOffset(12, 12, 8, 12);
+            contentLayout.childAlignment = TextAnchor.UpperLeft;
+            contentLayout.spacing = 12f;
+            contentLayout.childControlWidth = true;
+            contentLayout.childControlHeight = true;
+            contentLayout.childForceExpandWidth = true;
+            contentLayout.childForceExpandHeight = false;
+            ContentSizeFitter contentFitter = content.gameObject.AddComponent<ContentSizeFitter>();
+            contentFitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            contentFitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            scrollRect.content = content;
+            scrollRect.viewport = viewport;
+
+            Text bodyText = MakeText("Body", content, AboutBody(), 16, PanelText, TextAnchor.UpperLeft, Vector2.zero, Vector2.zero, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f));
+            bodyText.raycastTarget = false;
+
+            MakeHyperlinkRow("MusicLicenseLink", content, "Music CC-BY License", MusicLicenseUrl, 15, null, Vector2.zero);
+
+            MakeActionButton(rect, "OK", new Vector2(0f, -244f), new Vector2(180f, 44f), () => _menuManager.ShowTitle());
             return panel;
         }
 
@@ -1221,7 +1429,8 @@ namespace PFE.UI.MainMenu
             if (string.IsNullOrEmpty(authors) && string.IsNullOrEmpty(music)) return string.Empty;
             if (string.IsNullOrEmpty(music)) return authors;
 
-            return authors + "\n\n" + heading + "\n" + music;
+            // MainMenu.as:103-106, 721 — `.music` stylesheet rule (#00FF99, 12px).
+            return authors + "\n\n" + heading + "\n\n<color=#00FF99><size=13>" + music + "</size></color>";
         }
 
         /// <summary>
@@ -2356,6 +2565,7 @@ namespace PFE.UI.MainMenu
 
         void HandleScreenChanged(MainMenuScreen screen)
         {
+            _backgroundRenderer?.SetAnimationPaused(screen != MainMenuScreen.Title);
             _newGamePreviewPresenter?.SetActive(screen == MainMenuScreen.NewGame && _customizationSession == null);
             _customizationPreviewPresenter?.SetActive(screen == MainMenuScreen.NewGame && _customizationSession != null);
 
@@ -2450,7 +2660,34 @@ namespace PFE.UI.MainMenu
             // The GameObject is named from the ENGLISH label on purpose: the hierarchy names are what
             // tests and the editor overlay look up, and a name that changes with the language would
             // make a menu button impossible to find after a switch.
-            Button button = MakeButton(parent, label, anchoredPosition, size, fontSize, _sprites.menuButton, onClick, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), TextAnchor.MiddleLeft, new Vector2(16f, 0f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f));
+            RectTransform rect = MakeRect(label.Replace(" ", string.Empty) + "Button", parent,
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), size, anchoredPosition);
+
+            // Transparent hit area covers full button width so hover does not flicker when `Fon` is at 0.7x.
+            Image hitArea = rect.gameObject.AddComponent<Image>();
+            hitArea.color = new Color(0f, 0f, 0f, 0f);
+            hitArea.raycastTarget = true;
+
+            // SWF `but*` child `fon`: left-pivoted, starts at scaleX = 0.7, expands to 1.0 on hover (MainMenu.as:229-239).
+            RectTransform fonRect = MakeRect("Fon", rect, Vector2.zero, Vector2.one, new Vector2(0f, 0.5f), Vector2.zero, Vector2.zero);
+            fonRect.localScale = new Vector3(0.7f, 1f, 1f);
+            Image fonImage = fonRect.gameObject.AddComponent<Image>();
+            fonImage.sprite = _sprites.menuButton;
+            fonImage.color = new Color(1f, 1f, 1f, 0.92f);
+            fonImage.raycastTarget = false;
+
+            Button button = rect.gameObject.AddComponent<Button>();
+            button.transition = Selectable.Transition.None;
+            button.targetGraphic = hitArea;
+
+            Text text = MakeText("Label", rect, label, fontSize, Accent, TextAnchor.MiddleLeft,
+                new Vector2(16f, 0f), new Vector2(Mathf.Max(12f, size.x - 24f), size.y),
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f));
+            text.raycastTarget = false;
+
+            rect.gameObject.AddComponent<MainMenuButtonHover>().Initialize(fonRect, fonImage, text, Accent, Color.white);
+            button.onClick.AddListener(() => onClick?.Invoke());
+
             if (localisationKey != null) SetButtonCaption(button, Gui(localisationKey, label));
             return button;
         }
@@ -2737,6 +2974,8 @@ namespace PFE.UI.MainMenu
             public Sprite checkboxOff;
             public Sprite checkboxOn;
             public Sprite inputBackground;
+            public Sprite websiteIcon;
+            public Sprite deviantArtIcon;
 
             public bool IsValid => menuButton != null && languageButton != null && dialogBackground != null &&
                                    actionButton != null && difficultyOff != null && difficultyOn != null &&
@@ -2775,6 +3014,113 @@ namespace PFE.UI.MainMenu
         public void OnPointerUp(PointerEventData eventData)
         {
             if (_text != null) _text.color = _hover;
+        }
+    }
+
+    /// <summary>
+    /// Reproduces <c>MainMenu.as:229-239</c> (<c>funOver</c>/<c>funOut</c>): main-menu buttons rest
+    /// at <c>fon.scaleX = 0.7</c> and expand to <c>1.0</c> with brighter alpha on hover.
+    /// </summary>
+    internal sealed class MainMenuButtonHover : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler, IPointerDownHandler, IPointerUpHandler
+    {
+        RectTransform _fonRect;
+        Image _fonImage;
+        Text _text;
+        Color _normalText;
+        Color _hoverText;
+
+        public void Initialize(RectTransform fonRect, Image fonImage, Text text, Color normalText, Color hoverText)
+        {
+            _fonRect = fonRect;
+            _fonImage = fonImage;
+            _text = text;
+            _normalText = normalText;
+            _hoverText = hoverText;
+        }
+
+        public void OnPointerEnter(PointerEventData eventData)
+        {
+            if (_fonRect != null) _fonRect.localScale = Vector3.one;
+            if (_fonImage != null) _fonImage.color = Color.white;
+            if (_text != null) _text.color = _hoverText;
+        }
+
+        public void OnPointerExit(PointerEventData eventData)
+        {
+            if (_fonRect != null) _fonRect.localScale = new Vector3(0.7f, 1f, 1f);
+            if (_fonImage != null) _fonImage.color = new Color(1f, 1f, 1f, 0.92f);
+            if (_text != null) _text.color = _normalText;
+        }
+
+        public void OnPointerDown(PointerEventData eventData)
+        {
+            if (_text != null) _text.color = Color.white;
+        }
+
+        public void OnPointerUp(PointerEventData eventData)
+        {
+            if (_text != null) _text.color = _hoverText;
+        }
+    }
+
+    /// <summary>
+    /// Reproduces Flash <c>StyleSheet</c> <c>a:hover { textDecoration: "underline" }</c>
+    /// (<c>MainMenu.as:111-112</c>) for clickable info and footer links.
+    /// </summary>
+    internal sealed class HyperlinkHover : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
+    {
+        Text _text;
+        Image _underline;
+        Color _normal;
+        Color _hover;
+
+        public void Initialize(Text text, Image underline, Color normal, Color hover)
+        {
+            _text = text;
+            _underline = underline;
+            _normal = normal;
+            _hover = hover;
+        }
+
+        public void OnPointerEnter(PointerEventData eventData)
+        {
+            if (_underline != null) _underline.enabled = true;
+            if (_text != null) _text.color = _hover;
+        }
+
+        public void OnPointerExit(PointerEventData eventData)
+        {
+            if (_underline != null) _underline.enabled = false;
+            if (_text != null) _text.color = _normal;
+        }
+    }
+
+    /// <summary>
+    /// Reproduces <c>MainMenu.as:136-137, 556-576</c>: left-click advances advice (<c>funAdv</c>)
+    /// and right-click steps backward (<c>funAdvR</c>).
+    /// </summary>
+    internal sealed class MainMenuAdviceClicker : MonoBehaviour, IPointerClickHandler
+    {
+        Action _onLeftClick;
+        Action _onRightClick;
+
+        public void Initialize(Action onLeftClick, Action onRightClick)
+        {
+            _onLeftClick = onLeftClick;
+            _onRightClick = onRightClick;
+        }
+
+        public void OnPointerClick(PointerEventData eventData)
+        {
+            if (eventData == null) return;
+            if (eventData.button == PointerEventData.InputButton.Right)
+            {
+                _onRightClick?.Invoke();
+            }
+            else if (eventData.button == PointerEventData.InputButton.Left)
+            {
+                _onLeftClick?.Invoke();
+            }
         }
     }
 }
