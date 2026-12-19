@@ -181,6 +181,17 @@ namespace PFE.Entities.Enemies.Archetypes
                 _brain = GetComponent<TrapBrain>();
             }
         }
+
+        /// <summary>
+        /// Hide any held weapon visual owned by a damager trap on death — AS3 <c>Unit.remVisual()</c> /
+        /// <c>initBurn()</c> (<c>Unit.as:2916-2934, 4469-4481</c>) removes every <c>childObjs</c> weapon
+        /// display object when the unit is exterminated or starts dissolving.
+        /// </summary>
+        protected override void OnDeath()
+        {
+            DamagerWeaponMount?.SetHeldVisualVisible(false);
+            base.OnDeath();
+        }
     }
 
     /// <summary>
@@ -419,6 +430,46 @@ namespace PFE.Entities.Enemies.Archetypes
             if (parts == null) return;
 
             parts.Bind(mount.Controller != null ? mount.Controller.State : null, Brain, Tr);
+        }
+
+        private const int TurretMetalPartsOnDeath = 4;
+
+        /// <summary>
+        /// AS3 <c>UnitTurret.expl()</c> (<c>UnitTurret.as:416-420</c>) and <c>Unit.remVisual()</c> /
+        /// <c>initBurn()</c> (<c>Unit.as:2916-2934, 4469-4481</c>): hide the mount's weapon visuals,
+        /// emit the non-dissolving metal + miniexpl burst, and immediately sync
+        /// <see cref="TurretPartPresenter"/> with the body renderer so the barrel and state lamp vanish
+        /// on the death tick instead of remaining floating in mid-air.
+        /// </summary>
+        protected override void OnDeath()
+        {
+            TurretWeaponMount?.SetHeldVisualVisible(false);
+
+            base.OnDeath();
+
+            // AS3 `Unit.die()` (`Unit.as:4324-4368`) only calls `expl()` on the non-dissolving
+            // `expl(); exterminate()` arm (`IsCorpseRemoved`), never when elemental damage takes the
+            // `initBurn` dissolve arm (`CorpseState.Dissolving`). `Unit.newPart()` (`Unit.as:2961-2967`)
+            // emits at `(X, Y - scY / 2)` in AS3 y-down space, which is `(x, y + height * 0.5)` in Unity
+            // y-up pixels.
+            if (IsCorpseRemoved)
+            {
+                Vector2 centrePixels =
+                    (Vector2)transform.position * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel
+                    + new Vector2(0f, SpriteSizePixels.y * 0.5f);
+                for (int i = 0; i < TurretMetalPartsOnDeath; i++)
+                {
+                    EmitParticle("metal", centrePixels);
+                }
+
+                EmitParticle("miniexpl", centrePixels);
+            }
+
+            TurretPartPresenter parts = GetComponentInChildren<TurretPartPresenter>(true);
+            if (parts != null)
+            {
+                parts.SyncFromBody();
+            }
         }
 
         /// <summary>

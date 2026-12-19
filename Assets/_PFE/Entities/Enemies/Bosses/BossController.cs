@@ -1955,6 +1955,11 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         protected override void OnDeath()
         {
+            if (!string.IsNullOrEmpty(_weaponId))
+            {
+                GetWeaponMount(_weaponId)?.SetHeldVisualVisible(false);
+            }
+
             _head?.OnTurretDied();
 
             // `expl()` (:102-108): `newPart("metal",4); newPart("expl");` — debris, then the blast. Both

@@ -85,6 +85,9 @@ namespace PFE.Entities.Units
         int _drawnGunFrame = -1;
         int _drawnLampFrame = -1;
         float _drawnRotation = float.NaN;
+        Material _mirroredMaterial;
+        Color _mirroredColor = Color.white;
+        bool _hasMirroredVisualState;
 
         /// <summary>Session-wide, because a room can hold a dozen mounts and the warning is the same
         /// sentence for all of them.</summary>
@@ -92,6 +95,9 @@ namespace PFE.Entities.Units
 
         /// <summary>True when the barrel art was found — i.e. the bake has been run.</summary>
         public bool HasParts => _gunFrames != null && _gunFrames.Length > 0;
+
+        /// <summary>The sibling container under the unit root holding the gun and lamp pivots.</summary>
+        public Transform PartsRoot => _partsRoot;
 
         /// <summary>The node the barrel turns about. Null until the parts exist; exposed so a test can
         /// assert <i>where</i> it hangs rather than only what angle it holds.</summary>
@@ -194,6 +200,9 @@ namespace PFE.Entities.Units
             _lampPivot = BuildPart("lamp", lampPlace, TurretParts.LampPivotPx, _lampFrames[0],
                                    sortingOrder + 2, sortingLayer, out _lamp);
             _lamp.enabled = _lampFrames[0] != null;
+
+            bool bodyVisible = _body != null && _body.enabled && _body.gameObject.activeInHierarchy;
+            _partsRoot.gameObject.SetActive(bodyVisible);
         }
 
         /// <summary>
@@ -258,6 +267,94 @@ namespace PFE.Entities.Units
             _tr = tr;
         }
 
+        /// <summary>
+        /// Mirror the body renderer's visibility, material and colour onto the sibling gun and lamp
+        /// renderers.
+        ///
+        /// <para><b>Why visibility must be mirrored explicitly.</b> <see cref="_partsRoot"/> is a sibling
+        /// of <c>Visual</c> under the unit root (see the class note), so
+        /// <c>UnitController.ApplyVisualVisibility</c> disabling <see cref="_body"/> on extermination
+        /// (<c>leavesCorpse == false</c>, AS3 <c>trup='0'</c>) or on a mirrored client snapshot
+        /// (<c>SetVisible(!state.IsHidden)</c>) leaves the gun barrel and state lamp enabled and floating
+        /// in mid-air. Tracking <see cref="_body"/>'s enabled/active state keeps all three pieces locked
+        /// together across death, dissolve completion, script hides, mirror sync and revive.</para>
+        ///
+        /// <para><b>Why material and colour are mirrored too.</b> In AS3, <c>initBurn</c>/<c>Desintegr</c>
+        /// snapshots the entire <c>visualTurret</c> MovieClip (body + <c>osn.puha</c> + <c>osn.light</c>)
+        /// into one dissolving bitmap. Here, <c>UnitController.BeginDissolve</c> swaps the dissolve shader
+        /// (or alpha fallback) onto <see cref="_body"/> alone; forwarding <see cref="_body"/>'s
+        /// <c>sharedMaterial</c> and <c>color</c> lets the barrel and lamp erode and glow in lockstep
+        /// with the mount, then revert cleanly when <c>ReleaseDesintegrMaterial</c> restores the shared
+        /// presenter material.</para>
+        /// </summary>
+        public void SyncFromBody()
+        {
+            if (_partsRoot == null) return;
+
+            bool bodyVisible = _body != null && _body.enabled && _body.gameObject.activeInHierarchy;
+            if (_partsRoot.gameObject.activeSelf != bodyVisible)
+            {
+                _partsRoot.gameObject.SetActive(bodyVisible);
+            }
+
+            if (!bodyVisible) return;
+
+            Material bodyMaterial = _body.sharedMaterial;
+            Color bodyColor = _body.color;
+            if (!_hasMirroredVisualState || _mirroredMaterial != bodyMaterial || _mirroredColor != bodyColor)
+            {
+                _hasMirroredVisualState = true;
+                _mirroredMaterial = bodyMaterial;
+                _mirroredColor = bodyColor;
+
+                if (_gun != null)
+                {
+                    if (bodyMaterial != null) _gun.sharedMaterial = bodyMaterial;
+                    _gun.color = bodyColor;
+                }
+
+                if (_lamp != null)
+                {
+                    if (bodyMaterial != null) _lamp.sharedMaterial = bodyMaterial;
+                    _lamp.color = bodyColor;
+                }
+            }
+        }
+
+        void OnEnable()
+        {
+            SyncFromBody();
+        }
+
+        void OnDisable()
+        {
+            if (_partsRoot != null)
+            {
+                _partsRoot.gameObject.SetActive(false);
+            }
+        }
+
+        void OnDestroy()
+        {
+            if (_partsRoot == null) return;
+
+            GameObject partsObj = _partsRoot.gameObject;
+            _partsRoot = null;
+            _gunPivot = null;
+            _lampPivot = null;
+            _gun = null;
+            _lamp = null;
+
+            if (Application.isPlaying)
+            {
+                Destroy(partsObj);
+            }
+            else
+            {
+                DestroyImmediate(partsObj);
+            }
+        }
+
         void LateUpdate()
         {
             ApplyMountMirror();
@@ -266,6 +363,9 @@ namespace PFE.Entities.Units
             // `HasParts` says the art was found; `_gunPivot` says the nodes were built. They differ
             // when the renderer had no parent, and driving a null pivot would throw every frame.
             if (_gunPivot == null) return;
+
+            SyncFromBody();
+            if (_partsRoot == null || !_partsRoot.gameObject.activeSelf) return;
 
             ApplyGun();
             ApplyLamp();

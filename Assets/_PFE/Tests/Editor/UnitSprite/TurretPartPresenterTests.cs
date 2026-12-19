@@ -1,6 +1,7 @@
 using NUnit.Framework;
 using PFE.Entities.Units;
 using PFE.Systems.Map;
+using PFE.Tests.Editor.Common;
 using UnityEngine;
 
 namespace PFE.Tests.Editor.UnitSprite
@@ -105,6 +106,81 @@ namespace PFE.Tests.Editor.UnitSprite
                 "a non-mount must not even get the component, or every unit pays for a LateUpdate");
         }
 
+        [Test]
+        public void HidingTheBodyRenderer_HidesTheSiblingParts_AndShowingRestoresThem()
+        {
+            TurretPartPresenter presenter = AttachToVisual("turret0");
+            if (presenter.PartsRoot == null) Assert.Ignore(MissingParts);
+
+            var body = _visual.GetComponent<SpriteRenderer>();
+            Assert.That(presenter.PartsRoot.gameObject.activeSelf, Is.True,
+                "precondition: live turret parts start active alongside the enabled body renderer");
+
+            // Mirrors `ExterminateCorpse` -> `SetVisible(false)` (`_visualRenderer.enabled = false`)
+            // and multiplayer `ApplyMirroredState` (`SetVisible(!state.IsHidden)`).
+            body.enabled = false;
+            presenter.SyncFromBody();
+            Assert.That(presenter.PartsRoot.gameObject.activeSelf, Is.False,
+                "the barrel and lamp must hide when the body renderer is disabled, or they float after death");
+
+            body.enabled = true;
+            presenter.SyncFromBody();
+            Assert.That(presenter.PartsRoot.gameObject.activeSelf, Is.True,
+                "re-enabling the body renderer (e.g. revive/show) must restore the turret parts");
+        }
+
+        [Test]
+        public void BodyMaterialAndColor_AreMirroredToBarrelAndLamp()
+        {
+            TurretPartPresenter presenter = AttachToVisual("turret0");
+            if (presenter.GunPivot == null || presenter.LampPivot == null) Assert.Ignore(MissingParts);
+
+            var body = _visual.GetComponent<SpriteRenderer>();
+            var gunRenderer = presenter.GunPivot.GetComponentInChildren<SpriteRenderer>(true);
+            var lampRenderer = presenter.LampPivot.GetComponentInChildren<SpriteRenderer>(true);
+            Assert.That(gunRenderer, Is.Not.Null);
+            Assert.That(lampRenderer, Is.Not.Null);
+
+            Shader shader = Shader.Find("Sprites/Default");
+            var dissolveLikeMat = new Material(shader);
+            try
+            {
+                var faded = new Color(0.8f, 0.4f, 0.2f, 0.35f);
+                body.sharedMaterial = dissolveLikeMat;
+                body.color = faded;
+                presenter.SyncFromBody();
+
+                Assert.That(gunRenderer.sharedMaterial, Is.SameAs(dissolveLikeMat),
+                    "gun must share the body's dissolve material during elemental death");
+                Assert.That(lampRenderer.sharedMaterial, Is.SameAs(dissolveLikeMat),
+                    "lamp must share the body's dissolve material during elemental death");
+                Assert.That(gunRenderer.color, Is.EqualTo(faded),
+                    "gun must follow the body's alpha/tint during dissolve fallback");
+                Assert.That(lampRenderer.color, Is.EqualTo(faded),
+                    "lamp must follow the body's alpha/tint during dissolve fallback");
+            }
+            finally
+            {
+                Object.DestroyImmediate(dissolveLikeMat);
+            }
+        }
+
+        [Test]
+        public void DestroyingTheVisual_CleansUpTheSiblingTurretParts()
+        {
+            TurretPartPresenter presenter = AttachToVisual("turret0");
+            if (presenter.PartsRoot == null) Assert.Ignore(MissingParts);
+
+            Assert.That(_unit.transform.Find("turretParts"), Is.Not.Null,
+                "precondition: turretParts sits under the unit root");
+
+            Object.DestroyImmediate(_visual);
+            _visual = null;
+
+            Assert.That(_unit.transform.Find("turretParts"), Is.Null,
+                "destroying the Visual child (e.g. UnitViewPool.Release) must not orphan turretParts");
+        }
+
         const string MissingParts =
             "Resources/TurretParts is absent -- run docs/Diagnostics/scripts/bake_turret_parts.py. " +
             "The presenter is then a no-op and this test cannot check the hierarchy it exists for.";
@@ -115,6 +191,41 @@ namespace PFE.Tests.Editor.UnitSprite
             TurretPartPresenter presenter = TurretPartPresenter.Attach(body, unitId, 0, "Default");
             Assert.That(presenter, Is.Not.Null, $"{unitId}: Attach returned null for a mount");
             return presenter;
+        }
+    }
+
+    /// <summary>
+    /// Pure source-wiring guard for turret death visuals — runs in both Unity EditMode and the
+    /// standalone offline CLI runner without needing GameObject construction.
+    /// </summary>
+    [TestFixture]
+    public sealed class TurretDeathWiringLintTests
+    {
+        [Test]
+        public void TurretDeathWiring_HidesWeapons_EmitsExplBurst_AndSyncsParts()
+        {
+            string trapSource = SourceLint.ReadStripped("Entities/Enemies/Archetypes/Trap/TrapController.cs");
+            string bossSource = SourceLint.ReadStripped("Entities/Enemies/Bosses/BossController.cs");
+            string presenterSource = SourceLint.ReadStripped("Entities/Units/TurretPartPresenter.cs");
+
+            Assert.That(trapSource, Does.Contain("TurretWeaponMount?.SetHeldVisualVisible(false);"),
+                "TurretController.OnDeath must hide its held weapon visual");
+            Assert.That(trapSource, Does.Contain("DamagerWeaponMount?.SetHeldVisualVisible(false);"),
+                "TrapController.OnDeath must hide any damager held weapon visual");
+            Assert.That(trapSource, Does.Contain("if (IsCorpseRemoved)"),
+                "TurretController.OnDeath must gate AS3 UnitTurret.expl() debris on non-dissolving death");
+            Assert.That(trapSource, Does.Contain("TurretMetalPartsOnDeath"),
+                "TurretController.OnDeath must emit the 4 AS3 UnitTurret.expl() metal debris particles");
+            Assert.That(trapSource, Does.Contain("EmitParticle("),
+                "TurretController.OnDeath must emit metal and miniexpl particles on non-dissolving death");
+            Assert.That(trapSource, Does.Contain("parts.SyncFromBody();"),
+                "TurretController.OnDeath must synchronously hide TurretPartPresenter parts on the death tick");
+
+            Assert.That(bossSource, Does.Contain("GetWeaponMount(_weaponId)?.SetHeldVisualVisible(false);"),
+                "ThunderTurretController.OnDeath must hide its visible ttweap held weapon");
+
+            Assert.That(presenterSource, Does.Contain("SyncFromBody();"),
+                "TurretPartPresenter.LateUpdate must continuously mirror body visibility and dissolve state");
         }
     }
 }
