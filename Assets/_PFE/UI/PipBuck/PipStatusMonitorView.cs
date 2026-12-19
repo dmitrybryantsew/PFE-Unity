@@ -61,7 +61,10 @@ namespace PFE.UI.PipBuck
             var rowRect = (RectTransform)rowGo.transform;
             rowRect.SetParent(parent, false);
             rowRect.anchorMin = rowRect.anchorMax = new Vector2(0f, 1f);
-            rowRect.pivot = new Vector2(0f, 1f);
+            // visPipRItem (Steam 1287 / Oracle 1129) registers its 151x25 background shape (1272) at
+            // x=[0..151], y=[-12.5..+12.5], so PipBuck.as:139 (`y = 40 + i*30`) places the row's
+            // vertical centre — left-middle pivot (0, 0.5) matches Flash directly.
+            rowRect.pivot = new Vector2(0f, 0.5f);
             rowRect.sizeDelta = PipBuckLayout.MonitorRowSize;
             rowRect.anchoredPosition = new Vector2(flash.x, -flash.y);
 
@@ -70,19 +73,19 @@ namespace PFE.UI.PipBuck
             background.color = Color.white;
             background.raycastTarget = false;
 
-            // The icon: `trol.gotoAndStop(i + 1)`. The composition stores trol frames 1..15 as a
-            // zero-based array, so frame i+1 is index i — off by one here would shift every row's
-            // glyph, which is exactly the sort of thing the row ORDER test pins.
+            // The icon: `trol.gotoAndStop(i + 1)` — visPipRItem.trol (Steam 1285 / Oracle 1127, 15
+            // frames, 18x20 px), placed centre-registered at (11.4, 0.1) in Flash coordinates.
             var iconGo = new GameObject("Icon", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
             var iconRect = (RectTransform)iconGo.transform;
             iconRect.SetParent(rowRect, false);
             iconRect.anchorMin = iconRect.anchorMax = new Vector2(0f, 0.5f);
-            iconRect.pivot = new Vector2(0f, 0.5f);
-            iconRect.anchoredPosition = new Vector2(2f, 0f);
-            iconRect.sizeDelta = new Vector2(24f, 24f);
+            iconRect.pivot = new Vector2(0.5f, 0.5f);
+            iconRect.anchoredPosition = new Vector2(11.4f, -0.1f);
+            iconRect.sizeDelta = new Vector2(18f, 20f);
 
             _icons[index] = iconGo.GetComponent<Image>();
             _icons[index].sprite = IconFor(index);
+            _icons[index].enabled = _icons[index].sprite != null;
             _icons[index].preserveAspect = true;
             _icons[index].raycastTarget = false;
 
@@ -91,7 +94,8 @@ namespace PFE.UI.PipBuck
             textRect.SetParent(rowRect, false);
             textRect.anchorMin = Vector2.zero;
             textRect.anchorMax = Vector2.one;
-            textRect.offsetMin = new Vector2(30f, 0f);
+            // visPipRItem.txt (DefineEditText 1273) starts at x = 24.9 inside the 151-wide row.
+            textRect.offsetMin = new Vector2(25f, 0f);
             textRect.offsetMax = new Vector2(-4f, 0f);
 
             _texts[index] = textGo.GetComponent<Text>();
@@ -157,18 +161,20 @@ namespace PFE.UI.PipBuck
 
                 if (!visible || _texts[i] == null) continue;
 
-                _texts[i].text = Label(i) + "  " + rows[i].Format();
+                string label = Label(i);
+                _texts[i].text = string.IsNullOrEmpty(label)
+                    ? rows[i].Format()
+                    : label + "  " + rows[i].Format();
             }
         }
 
         /// <summary>
-        /// The Oracle's row label. Not drawn by the Oracle — its rows are icon + number only, because
-        /// the icons are unmistakable once you know them. The port draws the label too, because the
-        /// imported <c>trol</c> frames are the only thing that distinguishes a head from a torso and
-        /// a mis-mapped frame would otherwise be invisible. Set <see cref="ShowLabels"/> false for a
-        /// pixel-faithful panel.
+        /// Optional diagnostic row label. The Oracle draws icon + value only (<c>PipBuck.as:501-565</c>)
+        /// inside the 151 px wide row box; with the authentic <c>visPipRItem.trol</c> icons (Steam 1285 /
+        /// Oracle 1127) restored, labels default to <c>false</c> to match the original and prevent
+        /// overflow inside the 151x25 box.
         /// </summary>
-        public static bool ShowLabels = true;
+        public static bool ShowLabels = false;
 
         private static string Label(int index)
         {

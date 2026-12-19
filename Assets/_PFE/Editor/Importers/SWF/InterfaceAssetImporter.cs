@@ -132,7 +132,6 @@ namespace PFE.Editor.Importers.SWF
             new(4360, "HUD_BossBar.png",         "hpBarBoss — top-centre boss bar"),
             new(4168, "SATS_Reticle.png",        "satsRadius — S.A.T.S. targeting circle"),
             new(4162, "SATS_Cell.png",           "satsCel — S.A.T.S. per-unit target cell"),
-            new(1129, "PipBuck_MonitorRow.png",  "visPipRItem — right-side monitor row template"),
             new(392,  "LoadScreen_Plate.png",    "visualWait — the live wait/load plate (vwait)"),
             new(391,  "LoadScreen_StoryCard.png","vwait.story — numbered story card; DEAD in AS3, art only"),
             new(990,  "PipBuck_InfoMap.png",     "visPipMap — information page map window (page 3)"),
@@ -141,25 +140,27 @@ namespace PFE.Editor.Importers.SWF
             new(508,  "PipBuck_InfoConfirm.png", "butOk — information page confirm button (page 3)"),
         };
 
-        // ── Hand-authored inventory-page chrome ───────────────────────────────
+        // ── Hand-authored / shape-extracted chrome ──────────────────────────────
         //
-        // These four PNGs are NOT exported by Import(). They exist only because the exported art for
-        // their symbols is unusable (see the long comment in GenerateComposition). They are named as
-        // consts so GenerateComposition (which must ASSIGN them, or a re-import nulls the composition
-        // fields) and Verify (which must CHECK them, or a re-import that loses them goes unnoticed)
-        // cannot drift apart.
-        public const string InventoryRowBackFile  = "PipBuck_InvRowBack.png";
-        public const string InventoryRowFrameFile = "PipBuck_InvRowFrame.png";
-        public const string ScrollBarTrackFile    = "PipBuck_ScrollBarTrack.png";
-        public const string ScrollBarThumbFile    = "PipBuck_ScrollBarThumb.png";
+        // These PNGs are NOT copied from FFDec sprite composites by Import(). They exist because the
+        // composite sprite exports are unusable (see GenerateComposition): for example, visPipRItem
+        // (1129 / Steam 1287) composites both the hidden `nazv` text field (adding 215 px of empty
+        // left margin for a 369x25 image) and `trol` frame 1 (`+`), whereas the live row background
+        // is Shape 1272 (151x25). Named as consts so GenerateComposition and Verify cannot drift.
+        public const string MonitorRowTemplateFile = "PipBuck_MonitorRow.png";
+        public const string InventoryRowBackFile   = "PipBuck_InvRowBack.png";
+        public const string InventoryRowFrameFile  = "PipBuck_InvRowFrame.png";
+        public const string ScrollBarTrackFile     = "PipBuck_ScrollBarTrack.png";
+        public const string ScrollBarThumbFile     = "PipBuck_ScrollBarThumb.png";
 
-        /// <summary>The four hand-authored inventory-page sprites, in composition-field order.</summary>
+        /// <summary>The hand-authored / shape-extracted PipBuck chrome sprites, in composition-field order.</summary>
         public static readonly (string FileName, string What)[] HandAuthoredSprites =
         {
-            (InventoryRowBackFile,  "inventoryRowBack — visPipInvItem.back (498)"),
-            (InventoryRowFrameFile, "inventoryRowFrame — visPipInvItem.ramka (897)"),
-            (ScrollBarTrackFile,    "scrollBarTrack — UIScrollBar (492) track"),
-            (ScrollBarThumbFile,    "scrollBarThumb — UIScrollBar (492) thumb"),
+            (MonitorRowTemplateFile, "monitorRowTemplate — visPipRItem background shape (Steam 1272 / Oracle 1114, 151x25)"),
+            (InventoryRowBackFile,   "inventoryRowBack — visPipInvItem.back (498)"),
+            (InventoryRowFrameFile,  "inventoryRowFrame — visPipInvItem.ramka (897)"),
+            (ScrollBarTrackFile,     "scrollBarTrack — UIScrollBar (492) track"),
+            (ScrollBarThumbFile,     "scrollBarThumb — UIScrollBar (492) thumb"),
         };
 
         /// <summary>
@@ -199,8 +200,9 @@ namespace PFE.Editor.Importers.SWF
 
         /// <summary>
         /// Frame sequences. <b>Frame counts are the on-disk counts, not the specification's</b>:
-        /// <c>trol</c> is 39 frames (the spec did not state one) and only its first 15 are used, because
-        /// <c>PipBuck.kolRItems = 15</c> and the clip is stepped with <c>gotoAndStop(i+1)</c>.
+        /// <c>visPipRItem.trol</c> (Oracle 1127 / Steam 1285) has exactly 15 frames matching
+        /// <c>PipBuck.kolRItems = 15</c> (<c>trol.gotoAndStop(i+1)</c>), and is a distinct symbol from
+        /// <c>visPipInvItem.trol</c> (symbol 876, 39 frames, used by inventory rows).
         ///
         /// <para><b><c>vskill</c> appears twice, deliberately.</b> It is one symbol holding two
         /// unrelated id spaces — frames 1..16 are the skills, 17..95 the perks — so it is split into two
@@ -237,7 +239,7 @@ namespace PFE.Editor.Importers.SWF
             // `pfe/sprites/DefineSprite_4638`. Recovery: run
             // `.workbuddy-ai/tmp/restore_ui_art.py` (or build_104_atlas.py --apply).
             new(4638, "Icons/DialoguePortraits", 70, 0, "portret — the dialogue speaker portraits (60 named frame labels)"),
-            new(876,  "Icons/Monitor",    15, 15, "trol — right-side monitor row icons (first 15 of 39)"),
+            new(1127, "Icons/Monitor",    15,  0, "visPipRItem.trol — right-side monitor row icons (15 frames; Steam symbol 1285)"),
             new(383,  "Icons/Skills",     16, 16, "vskill frames 1..16 — the 16 skill icons", skipFrames: 0),
             new(383,  "Icons/Perks",      79,  0, "vskill frames 17..95 — the 79 perk icons", skipFrames: 16),
             new(4166, "Interface/ReloadBar", 12, 0, "reloadBar — weapon reload / charge indicator"),
@@ -410,7 +412,7 @@ namespace PFE.Editor.Importers.SWF
             def.tabButtonNormal = Load($"{InterfaceRoot}/PipBuck_TabButton_1.png", "tabButtonNormal");
             def.tabButtonActive = Load($"{InterfaceRoot}/PipBuck_TabButton_2.png", "tabButtonActive");
             def.subCategoryButton = Load($"{InterfaceRoot}/PipBuck_SubCatButton_1.png", "subCategoryButton");
-            def.monitorRowTemplate = Load($"{InterfaceRoot}/PipBuck_MonitorRow.png", "monitorRowTemplate");
+            def.monitorRowTemplate = Load($"{InterfaceRoot}/{MonitorRowTemplateFile}", "monitorRowTemplate");
             def.hudMasterLayout = Load($"{InterfaceRoot}/HUD_MasterLayout.png", "hudMasterLayout");
             def.healthBar = Load($"{InterfaceRoot}/HUD_HPBar.png", "healthBar");
             def.bossBar = Load($"{InterfaceRoot}/HUD_BossBar.png", "bossBar");

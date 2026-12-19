@@ -50,8 +50,9 @@ namespace PFE.Data.Definitions
         [Tooltip("pfe_fla.butCatFon_1551 (symbol 1019) — sub-category tab background (frame 1 of 2).")]
         public Sprite subCategoryButton;
 
-        [Tooltip("visPipRItem (symbol 1129) — the right-side monitor ROW template. ONE frame: the " +
-                 "per-row icon is a child clip (trol, symbol 876), not a frame of this timeline.")]
+        [Tooltip("visPipRItem background shape (Steam 1272 / Oracle 1114), 151x25 — clean #000000 box " +
+                 "with 1px #004127 border, without FFDec's hidden `nazv` left margin or baked `trol` " +
+                 "frame 1. The per-row icon is a separate child clip (visPipRItem.trol, Oracle 1127 / Steam 1285).")]
         public Sprite monitorRowTemplate;
 
         // ── Load screen ───────────────────────────────────────────────────────
@@ -153,11 +154,13 @@ namespace PFE.Data.Definitions
 
         // ── Right-side status monitor ─────────────────────────────────────────
         // 15 rows, PipBuck.kolRItems = 15 (PipBuck.as:79). The icons are frames 1..15 of the child
-        // clip `trol` (symbol 876, 39 frames) — NOT frames of DefineSprite_1129, which has only one.
+        // clip `visPipRItem.trol` (Oracle symbol 1127 / Steam symbol 1285, 15 frames, 18x20 px) —
+        // NOT `visPipInvItem.trol` (symbol 876, 39 frames, which holds inventory item-type icons).
 
         [Header("Status Monitor (15 rows)")]
-        [Tooltip("trol (symbol 876) frames 1..15: HP, head, torso, legs, blood, mana-organ, pet, " +
-                 "weapon condition, armour condition, caps, weapon mass, magic mass, mass 1-3.")]
+        [Tooltip("visPipRItem.trol (Oracle 1127 / Steam 1285) frames 1..15: HP, head, torso, legs, " +
+                 "blood, mana-organ, pet, weapon condition, armour condition, caps, weapon mass, " +
+                 "magic mass, mass 1-3.")]
         public Sprite[] monitorIcons = Array.Empty<Sprite>();
 
         // ── HUD chrome ────────────────────────────────────────────────────────
@@ -193,11 +196,10 @@ namespace PFE.Data.Definitions
         [Tooltip("itemIco (symbol 1112), 47 frames. Index = the Oracle's icon id.")]
         public Sprite[] itemCategoryIcons = Array.Empty<Sprite>();
 
-        [Tooltip("trol (symbol 876) frames 1..39 — the inventory ROW's per-item icon, driven by " +
-                 "`item.trol.gotoAndStop(obj.trol)` (PipPageInv.as:383). Index = frame - 1, so frame 1 " +
-                 "(empty) is index 0. Shares the symbol with monitorIcons but NOT the index space: the " +
-                 "monitor uses frames 1..15 of it and this uses 1..39, so the two catalogs must not be " +
-                 "confused for one another.")]
+        [Tooltip("visPipInvItem.trol (symbol 876) frames 1..39 — the inventory ROW's per-item icon, " +
+                 "driven by `item.trol.gotoAndStop(obj.trol)` (PipPageInv.as:383). Index = frame - 1, " +
+                 "so frame 1 (empty) is index 0. Distinct from monitorIcons (visPipRItem.trol, Oracle " +
+                 "1127 / Steam 1285, 15 frames), which happens to share the instance name `trol`.")]
         public Sprite[] inventoryRowIcons = Array.Empty<Sprite>();
 
         [Tooltip("pfe_fla._effectIco_174 (symbol 4453), 56 frames. Index = status-effect icon id.")]
@@ -512,8 +514,8 @@ namespace PFE.Data.Definitions
             Required(cursorMagic, "cursorMagic (346)");
             Required(terminalFont, "terminalFont (Lucida Console)");
 
-            Sized(monitorIcons, MonitorIconCount, "monitorIcons (trol 876 frames 1..15)");
-            Sized(inventoryRowIcons, InventoryRowIconCount, "inventoryRowIcons (trol 876 frames 1..39)");
+            Sized(monitorIcons, MonitorIconCount, "monitorIcons (visPipRItem.trol 1127 / Steam 1285 frames 1..15)");
+            Sized(inventoryRowIcons, InventoryRowIconCount, "inventoryRowIcons (visPipInvItem.trol 876 frames 1..39)");
             Sized(itemCategoryIcons, ItemIconCount, "itemCategoryIcons (itemIco 1112)");
             Sized(statusEffectIcons, StatusEffectIconCount, "statusEffectIcons (_effectIco_174 4453)");
             Sized(npcPortraits, NpcPortraitCount, "npcPortraits (visNPCIco 4844)");

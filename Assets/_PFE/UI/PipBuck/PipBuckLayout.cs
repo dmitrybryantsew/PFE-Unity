@@ -226,8 +226,8 @@ namespace PFE.UI.PipBuck
                             r.width - 2f * TabArtInteriorInset, r.height - 2f * TabArtInteriorInset);
         }
 
-        /// <summary><c>visPipRItem</c> symbol 1129, exported 369x25. One row of the status panel.</summary>
-        public static readonly Vector2 MonitorRowSize = new Vector2(369f, 25f);
+        /// <summary><c>visPipRItem</c> background shape (Steam 1272 / Oracle 1114), 151x25. One row of the status panel (fits inside the 161-wide <c>pr</c> panel at x=5 with 5 px margins on both sides).</summary>
+        public static readonly Vector2 MonitorRowSize = new Vector2(151f, 25f);
 
         // Status panel rows: PipBuck.as:131-144.
         public const int MonitorRowCount = 15;          // kolRItems = 15
