@@ -175,6 +175,7 @@ namespace PFE.Core
             if (roomTemplates == null || roomTemplates.Count == 0)
             {
                 Debug.LogError("[GameManager] No room templates loaded! Cannot build world.");
+                PFE.UI.Loading.LoadingScreenController.ClearSceneLoadWait();
                 return;
             }
 
@@ -262,38 +263,49 @@ namespace PFE.Core
             // request standing would reopen the same save on every later boot in this process.
             if (GameBootData.HasPendingLoad)
             {
-                string pendingSaveId = GameBootData.ConsumePendingLoad();
-
-                // The load restores the PLAYER as well as the map, and `RestorePlayerState` finds the
-                // player by type. `MapBridge` spawns it from its own `Start` — a plain MonoBehaviour
-                // Start, which races this IStartable Start with no defined order. Without this wait a
-                // menu load could restore the map and the campaign, find no player, silently skip the
-                // whole snapshot (`RestorePlayerState` returns on `player == null`), and drop the
-                // player at the spawn point wearing the save's quests and none of its health.
-                bool playerReady = await WaitForPlayerAsync();
-
-                bool loaded = SaveManager.Instance.LoadGame(pendingSaveId, landMap);
-
-                if (loaded && !playerReady)
+                try
                 {
-                    // Map and campaign are in, the body is not. Named, because the symptom — a player
-                    // at the spawn point with the right quests and the wrong health — reads as a
-                    // save-corruption bug rather than an ordering one.
-                    Debug.LogWarning("[GameManager] loaded the save before a player existed, so the " +
-                                     "player snapshot was not applied. The map and campaign state did load.");
-                }
+                    string pendingSaveId = GameBootData.ConsumePendingLoad();
 
-                if (loaded)
-                {
-                    Debug.Log($"[GameManager] Booted into save '{pendingSaveId}'.");
+                    // The load restores the PLAYER as well as the map, and `RestorePlayerState` finds the
+                    // player by type. `MapBridge` spawns it from its own `Start` — a plain MonoBehaviour
+                    // Start, which races this IStartable Start with no defined order. Without this wait a
+                    // menu load could restore the map and the campaign, find no player, silently skip the
+                    // whole snapshot (`RestorePlayerState` returns on `player == null`), and drop the
+                    // player at the spawn point wearing the save's quests and none of its health.
+                    bool playerReady = await WaitForPlayerAsync();
+
+                    bool loaded = SaveManager.Instance.LoadGame(pendingSaveId, landMap);
+
+                    if (loaded && !playerReady)
+                    {
+                        // Map and campaign are in, the body is not. Named, because the symptom — a player
+                        // at the spawn point with the right quests and the wrong health — reads as a
+                        // save-corruption bug rather than an ordering one.
+                        Debug.LogWarning("[GameManager] loaded the save before a player existed, so the " +
+                                         "player snapshot was not applied. The map and campaign state did load.");
+                    }
+
+                    if (loaded)
+                    {
+                        Debug.Log($"[GameManager] Booted into save '{pendingSaveId}'.");
+                    }
+                    else
+                    {
+                        // Named, and loud: the player picked a save and got a fresh world instead. Silent
+                        // fallback here is the failure that reads as "the save was deleted".
+                        Debug.LogError($"[GameManager] the menu asked to load save '{pendingSaveId}', but " +
+                                       "the load failed. The world was built fresh; the save is still on disk.");
+                    }
                 }
-                else
+                finally
                 {
-                    // Named, and loud: the player picked a save and got a fresh world instead. Silent
-                    // fallback here is the failure that reads as "the save was deleted".
-                    Debug.LogError($"[GameManager] the menu asked to load save '{pendingSaveId}', but " +
-                                   "the load failed. The world was built fresh; the save is still on disk.");
+                    PFE.UI.Loading.LoadingScreenController.NotifyPendingSaveLoadComplete();
                 }
+            }
+            else
+            {
+                PFE.UI.Loading.LoadingScreenController.NotifyPendingSaveLoadComplete();
             }
 
             if (debugSettings.LogGameManagerLifecycle)

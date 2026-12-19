@@ -1,14 +1,16 @@
 using System;
 using Cysharp.Threading.Tasks;
+using PFE.UI.Loading;
 using UnityEngine;
 using UnityEngine.SceneManagement;
-using UnityEngine.UI;
 
 namespace PFE.Core
 {
     /// <summary>
-    /// Small helper for async scene loading.
-    /// Creates a temporary fullscreen fade overlay when requested.
+    /// Helper for async scene loading.
+    /// When <c>useFade</c> is enabled, drives the Oracle's <c>visualWait</c> loading screen
+    /// (random skill/perk icon + localized "Loading...", or the New Game story card with click prompt)
+    /// and <c>visBlack</c> fade transitions via <see cref="LoadingScreenController"/>.
     /// </summary>
     public static class SceneLoader
     {
@@ -28,9 +30,12 @@ namespace PFE.Core
                 throw new ArgumentException("Scene name cannot be null or empty.", nameof(sceneName));
             }
 
+            bool isGameScene = string.Equals(sceneName, GameBootData.GameSceneName, StringComparison.OrdinalIgnoreCase);
+
             return LoadSceneInternalAsync(
                 () => SceneManager.LoadSceneAsync(sceneName, loadMode),
                 sceneName,
+                isGameScene,
                 useFade,
                 fadeDuration,
                 fadeColor ?? Color.black);
@@ -46,6 +51,7 @@ namespace PFE.Core
             return LoadSceneInternalAsync(
                 () => SceneManager.LoadSceneAsync(buildIndex, loadMode),
                 $"build index {buildIndex}",
+                isGameScene: false,
                 useFade,
                 fadeDuration,
                 fadeColor ?? Color.black);
@@ -54,6 +60,7 @@ namespace PFE.Core
         private static async UniTask LoadSceneInternalAsync(
             Func<AsyncOperation> loadOperationFactory,
             string sceneLabel,
+            bool isGameScene,
             bool useFade,
             float fadeDuration,
             Color fadeColor)
@@ -65,14 +72,18 @@ namespace PFE.Core
             }
 
             _isLoading = true;
-            SceneLoaderFadeOverlay fadeOverlay = null;
 
             try
             {
                 if (useFade)
                 {
-                    fadeOverlay = SceneLoaderFadeOverlay.Create(fadeColor);
-                    await fadeOverlay.FadeToAsync(1f, fadeDuration);
+                    await LoadingScreenController.RunSceneLoadAsync(
+                        loadOperationFactory,
+                        sceneLabel,
+                        isGameScene,
+                        fadeDuration,
+                        fadeColor);
+                    return;
                 }
 
                 AsyncOperation operation = loadOperationFactory();
@@ -85,126 +96,11 @@ namespace PFE.Core
                 {
                     await UniTask.Yield(PlayerLoopTiming.Update);
                 }
-
-                if (fadeOverlay != null)
-                {
-                    await UniTask.Yield(PlayerLoopTiming.LastPostLateUpdate);
-                    await fadeOverlay.FadeToAsync(0f, fadeDuration);
-                    fadeOverlay.DestroySelf();
-                    fadeOverlay = null;
-                }
             }
             finally
             {
-                if (fadeOverlay != null)
-                {
-                    fadeOverlay.DestroySelf();
-                }
-
                 _isLoading = false;
             }
-        }
-    }
-
-    internal sealed class SceneLoaderFadeOverlay : MonoBehaviour
-    {
-        private const string RootObjectName = "__SceneLoaderFadeOverlay";
-
-        private CanvasGroup _canvasGroup;
-        private Image _image;
-
-        public static SceneLoaderFadeOverlay Create(Color fadeColor)
-        {
-            // FindFirstObjectByType is the non-obsolete replacement for FindObjectOfType.
-            // Both exclude inactive objects by default, so behaviour is unchanged.
-            var existing = UnityEngine.Object.FindFirstObjectByType<SceneLoaderFadeOverlay>();
-            if (existing != null)
-            {
-                existing.SetupIfNeeded(fadeColor);
-                existing._canvasGroup.alpha = 0f;
-                return existing;
-            }
-
-            var root = new GameObject(RootObjectName);
-            UnityEngine.Object.DontDestroyOnLoad(root);
-
-            var overlay = root.AddComponent<SceneLoaderFadeOverlay>();
-            overlay.SetupIfNeeded(fadeColor);
-            overlay._canvasGroup.alpha = 0f;
-            return overlay;
-        }
-
-        public async UniTask FadeToAsync(float targetAlpha, float duration)
-        {
-            SetupIfNeeded(_image != null ? _image.color : Color.black);
-
-            float startAlpha = _canvasGroup.alpha;
-            if (Mathf.Approximately(duration, 0f))
-            {
-                _canvasGroup.alpha = targetAlpha;
-                return;
-            }
-
-            float elapsed = 0f;
-            while (elapsed < duration)
-            {
-                elapsed += UnityEngine.Time.unscaledDeltaTime;
-                _canvasGroup.alpha = Mathf.Lerp(startAlpha, targetAlpha, elapsed / duration);
-                await UniTask.Yield(PlayerLoopTiming.Update);
-            }
-
-            _canvasGroup.alpha = targetAlpha;
-        }
-
-        public void DestroySelf()
-        {
-            if (this != null)
-            {
-                Destroy(gameObject);
-            }
-        }
-
-        private void SetupIfNeeded(Color fadeColor)
-        {
-            var canvas = gameObject.GetComponent<Canvas>();
-            if (canvas == null)
-            {
-                canvas = gameObject.AddComponent<Canvas>();
-            }
-
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.sortingOrder = short.MaxValue;
-
-            if (gameObject.GetComponent<GraphicRaycaster>() == null)
-            {
-                gameObject.AddComponent<GraphicRaycaster>();
-            }
-
-            _canvasGroup ??= gameObject.GetComponent<CanvasGroup>();
-            if (_canvasGroup == null)
-            {
-                _canvasGroup = gameObject.AddComponent<CanvasGroup>();
-            }
-
-            _canvasGroup.blocksRaycasts = true;
-            _canvasGroup.interactable = false;
-
-            if (_image == null)
-            {
-                var imageRoot = new GameObject("Fade", typeof(RectTransform), typeof(Image));
-                imageRoot.transform.SetParent(transform, false);
-
-                var rectTransform = imageRoot.GetComponent<RectTransform>();
-                rectTransform.anchorMin = Vector2.zero;
-                rectTransform.anchorMax = Vector2.one;
-                rectTransform.offsetMin = Vector2.zero;
-                rectTransform.offsetMax = Vector2.zero;
-
-                _image = imageRoot.GetComponent<Image>();
-                _image.raycastTarget = false;
-            }
-
-            _image.color = fadeColor;
         }
     }
 }

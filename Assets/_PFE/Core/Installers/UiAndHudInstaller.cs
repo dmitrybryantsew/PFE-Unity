@@ -98,6 +98,8 @@ internal static class UiAndHudInstaller
         // shares ONE holder set — the whole reason the gate counts holders instead of holding a bool.
         // PipBuckManager acquires it; SimLoop reads it.
         builder.Register<InterfacePauseGate>(Lifetime.Singleton);
+        builder.RegisterBuildCallback(container =>
+            PFE.UI.Loading.LoadingScreenController.BindPauseGate(container.Resolve<InterfacePauseGate>()));
 
         // UiSoundService's constructor takes ISoundService, and SoundService is an OPTIONAL scene
         // reference (see the Audio System block above). VContainer resolves every constructor parameter

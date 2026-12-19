@@ -315,6 +315,7 @@ public class MapBridge : MonoBehaviour
         if (_gameManager == null)
         {
             Debug.LogError("[MapBridge] GameManager was never injected! Check VContainer setup.");
+            PFE.UI.Loading.LoadingScreenController.NotifyMapBridgeReady();
             yield break;
         }
 
@@ -343,6 +344,7 @@ public class MapBridge : MonoBehaviour
             catch (System.Exception ex)
             {
                 Debug.LogError($"[MapBridge] Exception calling IsInitialized(): {ex.Message}");
+                PFE.UI.Loading.LoadingScreenController.NotifyMapBridgeReady();
                 yield break;
             }
 
@@ -354,6 +356,7 @@ public class MapBridge : MonoBehaviour
         {
             bool finalCheck = _gameManager.IsInitialized();
             Debug.LogError($"[MapBridge] TIMEOUT after {checkCount} checks! GameManager.IsInitialized()={finalCheck}, Instance={_gameManager.GetHashCode()}");
+            PFE.UI.Loading.LoadingScreenController.NotifyMapBridgeReady();
             yield break;
         }
 
@@ -489,6 +492,8 @@ public class MapBridge : MonoBehaviour
         {
             CurrentLandId = bootCampaign.CurrentLandId.CurrentValue ?? string.Empty;
         }
+
+        PFE.UI.Loading.LoadingScreenController.NotifyMapBridgeReady();
     }
 
     private bool TryApplyRoomOverride(LandMap landMap)
@@ -1421,6 +1426,10 @@ public class MapBridge : MonoBehaviour
         // iterator with a `catch`, and would need the whole body re-indented here).
         yield return RunLandTransition(targetLand, targetPosition, hostRunDifficulty);
 
+        // If RunLandTransition exited early on a build error before EndLandTransitionCoroutine ran,
+        // guarantee the overlay is dismissed and InterfacePauseGate is released.
+        PFE.UI.Loading.LoadingScreenController.CancelLandTransitionImmediate();
+
         _transitionInFlight = false;
     }
 
@@ -1460,6 +1469,10 @@ public class MapBridge : MonoBehaviour
 
         // Yield a frame so physics callbacks finish cleanly
         yield return null;
+
+        // Port of World.exitLand → setLoadScreen(-1): fade to black and show a random skill/perk icon
+        // + localized "Loading..." before tearing down the old land and building the destination.
+        yield return PFE.UI.Loading.LoadingScreenController.BeginLandTransitionCoroutine();
 
         // Clear visuals (including any host background-simulated rooms from the previous land)
         if (_visualController != null)
@@ -1770,6 +1783,9 @@ public class MapBridge : MonoBehaviour
 
         CurrentLandId = targetLand;
         OnLandTransitionCompleted?.Invoke(targetLand);
+
+        // Port of World.exitStep (t_exit == 16): offLoadScreen() + black fade-in (cam.dblack = -10).
+        yield return PFE.UI.Loading.LoadingScreenController.EndLandTransitionCoroutine();
 
         Debug.Log($"[MapBridge] Successfully transitioned to land '{targetLand}' ({collectionName}), current room: {currentRoom?.id}");
     }
