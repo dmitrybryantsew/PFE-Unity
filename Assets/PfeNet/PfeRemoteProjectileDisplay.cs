@@ -3,6 +3,7 @@ using PFE.Core;
 using PFE.Core.Scripting;
 using PFE.Data.Definitions;
 using PFE.Sim.State;
+using PFE.Systems.Map;
 using UnityEngine;
 
 namespace PFE.Net
@@ -87,6 +88,14 @@ namespace PFE.Net
 
         /// <summary>How many views are alive right now.</summary>
         public int LiveCount => _live.Count;
+
+        /// <summary>
+        /// The room this display is currently drawing into, set by the session before each accepted
+        /// snapshot. A replicated impact resolves its decal against <see cref="RoomInstance.Decals"/>
+        /// of this room; null means the room is not being drawn (or no room is bound), and views
+        /// still track motion without stamping a mark.
+        /// </summary>
+        public RoomInstance LocalRoom { get; set; }
 
         /// <summary>Reconcile one accepted snapshot against the live view set.</summary>
         public void Apply(in SimSnapshot snapshot, ulong localRoomHash)
@@ -181,7 +190,8 @@ namespace PFE.Net
             // Creation carries the first sample: a view that exists but never had a state applied
             // would draw at the origin for a frame, which is exactly the kind of wrong a screenshot
             // catches and a counter never would.
-            view = PfeRemoteProjectileView.Create(state.EntityHash, state.Kind, weapon, in state);
+            view = PfeRemoteProjectileView.Create(
+                state.EntityHash, state.Kind, weapon, in state, LocalRoom);
             _live.Add(state.EntityHash, view);
             Spawned++;
 

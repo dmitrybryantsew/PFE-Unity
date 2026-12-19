@@ -2366,7 +2366,9 @@ namespace PFE.Net
 
                 // Rounds, thrown objects and mines ride the same room deltas. The room gate inside
                 // is the same hash comparison the body pass uses: positions are host pixels, only
-                // meaningful in the room the record arrived in.
+                // meaningful in the room the record arrived in. The room instance is the target
+                // for a replicated wall mark — its Decals layer is the one being drawn here.
+                _projectiles.LocalRoom = CurrentRoomInstance();
                 _projectiles.Apply(snapshot, CurrentRoomHash());
 
                 // One verbatim sample, once per process. "The peer's rounds draw at the origin" has

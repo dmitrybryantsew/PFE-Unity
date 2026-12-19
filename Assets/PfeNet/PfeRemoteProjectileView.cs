@@ -2,6 +2,7 @@
 using PFE.Sim.State;
 using PFE.Systems.Combat;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Rendering;
 using UnityEngine;
 
 namespace PFE.Net
@@ -30,8 +31,17 @@ namespace PFE.Net
     /// <para><b>What it deliberately does not draw.</b> Beam stretch (<c>vis.@spring</c>) — that needs
     /// the live muzzle, which is not on the wire, so a laser draws as its round sprite. Thrown spin
     /// (<c>PhisBullet.dr</c>) — the spin rate is not captured, so a grenade does not tumble. Explosion
-    /// particles and decals — impact visuals are host-side truth this build does not replicate. These
-    /// are presentation gaps, not desyncs: position, facing and lifetime are the host's.</para>
+    /// particles remain host-side truth. These are presentation gaps, not desyncs: position, facing
+    /// and lifetime are the host's.</para>
+    ///
+    /// <para><b>The one impact visual that IS replicated: the wall mark.</b> A round's
+    /// <see cref="SimProjectileState.IsImpacting"/> / <c>HasDetonated</c> latch is the host's own
+    /// arrival event, so a client can stamp one cosmetic decal at the replicated position without a
+    /// second event on the wire. The weapon's <c>decalType</c> picks the art, and
+    /// <see cref="PfeRemoteProjectileRules.DecalFrameRoll"/> picks the frame from the entity hash so
+    /// every client shows the same crack. Material and the host's blocked/damage verdict are not
+    /// replicated, so the mark resolves against a neutral concrete wall with the full (unblocked)
+    /// variant. <c>_decalStamped</c> keeps it to at most one mark per round.</para>
     ///
     /// <para><b>Built disabled, then activated</b> — the same convention as <see cref="PfeRemoteBody"/>:
     /// every <c>Awake</c> in this repo resolves siblings with one non-retrying <c>GetComponent</c>, so
@@ -39,6 +49,13 @@ namespace PFE.Net
     /// </summary>
     public sealed class PfeRemoteProjectileView : MonoBehaviour
     {
+        /// <summary>
+        /// The AS3 raw <c>mat</c> used to resolve a remote impact. The host's struck material is not
+        /// on the wire; concrete (2) is the neutral wall, because every decal-type arm in
+        /// <see cref="TileDecalRules.Resolve"/> has something to draw for it.
+        /// </summary>
+        private const int RemoteDecalMaterial = 2;
+
         private SpriteRenderer _renderer;
         private Sprite[] _frames;
         private float _frameRate;
@@ -48,6 +65,11 @@ namespace PFE.Net
         private uint _lastSequence;
         private float _frameTimer;
         private int _frameIndex;
+
+        private byte _kind;
+        private DecalType _decalType;
+        private bool _decalStamped;
+        private RoomInstance _localRoom;
 
         // Display-only interpolation buffer (F-12 Wave 2A): same discipline as PfeRemoteBody —
         // samples re-aim the buffer, Update() eases toward the target and owns the transform
@@ -86,7 +108,8 @@ namespace PFE.Net
         /// </list>
         /// </summary>
         public static PfeRemoteProjectileView Create(
-            ulong entityHash, byte kind, WeaponDefinition weapon, in SimProjectileState firstState)
+            ulong entityHash, byte kind, WeaponDefinition weapon, in SimProjectileState firstState,
+            RoomInstance localRoom = null)
         {
             var go = new GameObject("PfeRemote" + SimTransientKind.NameOf(kind));
             go.SetActive(false);
@@ -98,6 +121,7 @@ namespace PFE.Net
 
             var view = go.AddComponent<PfeRemoteProjectileView>();
             view.EntityHash = entityHash;
+            view._localRoom = localRoom;
             view.Bind(renderer, kind, weapon);
             view.PlaceFromFirstSample(in firstState);
 
@@ -109,6 +133,8 @@ namespace PFE.Net
         private void Bind(SpriteRenderer renderer, byte kind, WeaponDefinition weapon)
         {
             _renderer = renderer;
+            _kind = kind;
+            _decalType = weapon != null ? weapon.decalType : DecalType.None;
 
             if (kind == SimTransientKind.Projectile)
             {
@@ -239,7 +265,36 @@ namespace PFE.Net
                 }
             }
 
+            if (PfeRemoteProjectileRules.ShouldStampImpactDecal(
+                    _kind, state.IsImpacting, state.HasDetonated, _decalStamped))
+            {
+                _decalStamped = true;
+                StampImpactDecal(in state);
+            }
+
             SampledStates++;
+        }
+
+        private void StampImpactDecal(in SimProjectileState state)
+        {
+            if (_localRoom == null || _decalType == DecalType.None) return;
+            TileDecalLayer decals = _localRoom.Decals;
+            if (decals == null) return;
+
+            float roll = PfeRemoteProjectileRules.DecalFrameRoll(EntityHash);
+            TileDecalResult decal = TileDecalRules.Resolve(
+                (int)_decalType,
+                RemoteDecalMaterial,
+                blocked: false,
+                damageRatio: 1f,
+                scaleRoll: roll,
+                rotationRoll: roll,
+                gateRoll: roll);
+
+            decals.Stamp(
+                decal,
+                WorldCoordinates.PixelToUnity(new Vector2(state.Px, state.Py)),
+                roll);
         }
 
         /// <summary>

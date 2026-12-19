@@ -116,5 +116,56 @@ namespace PFE.Net
 
             return false;
         }
+
+        /// <summary>
+        /// Whether one replicated transient sample is the moment a client should stamp an impact mark
+        /// into the room it is drawing.
+        ///
+        /// <para><b>The latch is the host's own arrival event; a position test is not.</b> The host
+        /// stamps its decal where the round actually struck a tile (or where a fuse resolved) and
+        /// encodes that fact as <see cref="SimProjectileState.IsImpacting"/> /
+        /// <see cref="SimProjectileState.HasDetonated"/>. A client that inferred arrival from a
+        /// position change would scatter marks along the whole flight, and one that stamped on every
+        /// sample of an impact animation would paint a stripe. <paramref name="alreadyStamped"/> is the
+        /// per-view one-shot: the host repeats the latch for as long as the record lives.</para>
+        ///
+        /// <para><b>Which latch per kind.</b> A fired round has both impact frames and an AoE
+        /// detonation, so either one is an arrival. A thrown object and a mine have no impact frames
+        /// — <c>MineObject.CaptureSimState</c> leaves <c>IsImpacting</c> false by contract — so only
+        /// their detonation is an arrival. An unknown kind is a record from a newer build and stamps
+        /// nothing.</para>
+        /// </summary>
+        public static bool ShouldStampImpactDecal(
+            byte kind, bool isImpacting, bool hasDetonated, bool alreadyStamped)
+        {
+            if (alreadyStamped || !SimTransientKind.IsKnown(kind)) return false;
+            if (kind == SimTransientKind.Projectile) return isImpacting || hasDetonated;
+            return hasDetonated;
+        }
+
+        /// <summary>
+        /// A stable frame pick in <c>[0, 1)</c> for one entity, for
+        /// <c>TileDecalLayer.Stamp</c>'s frame roll. The host picks with <c>Random.value</c>; a client
+        /// cannot, because two machines would then show different crack frames for the same hole and
+        /// neither would be wrong. <see cref="SimProjectileState.EntityHash"/> is the only value both
+        /// machines share, so it seeds the pick.
+        ///
+        /// <para>The SplitMix64 finalizer avalanches the runtime id (tick in the high half, counter in
+        /// the low), so consecutive rounds do not walk through consecutive frames. The top 24 bits are
+        /// used because every integer below <c>2^24</c> is exact in a float: the result is strictly
+        /// below 1 even at <c>ulong.MaxValue</c>, which a 53-bit double intermediate is not once cast
+        /// back down.</para>
+        /// </summary>
+        public static float DecalFrameRoll(ulong entityHash)
+        {
+            unchecked
+            {
+                ulong z = entityHash + 0x9E3779B97F4A7C15UL;
+                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+                z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+                z ^= z >> 31;
+                return (z >> 40) / 16777216f;
+            }
+        }
     }
 }
