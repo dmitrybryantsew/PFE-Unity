@@ -93,6 +93,7 @@ namespace PFE.Net
         {
             _seen.Clear();
 
+            long snapshotTick = snapshot.TickIndex;
             SimRoomDelta[] rooms = snapshot.Rooms;
             if (rooms != null)
             {
@@ -109,7 +110,7 @@ namespace PFE.Net
 
                     for (int p = 0; p < records.Length; p++)
                     {
-                        ApplyOne(in records[p]);
+                        ApplyOne(in records[p], snapshotTick);
                     }
                 }
             }
@@ -149,7 +150,7 @@ namespace PFE.Net
             _misses.Clear();
         }
 
-        private void ApplyOne(in SimProjectileState state)
+        private void ApplyOne(in SimProjectileState state, long snapshotTick)
         {
             if (!PfeRemoteProjectileRules.IsDisplayableRecord(in state))
             {
@@ -163,7 +164,7 @@ namespace PFE.Net
             PfeRemoteProjectileView view;
             if (_live.TryGetValue(state.EntityHash, out view))
             {
-                if (view.ApplyState(in state))
+                if (view.ApplyState(in state, snapshotTick))
                 {
                     Updated++;
                     NetForensics.Bump(NetForensicsLink.ProjectileAccepted);
@@ -181,7 +182,7 @@ namespace PFE.Net
             // Creation carries the first sample: a view that exists but never had a state applied
             // would draw at the origin for a frame, which is exactly the kind of wrong a screenshot
             // catches and a counter never would.
-            view = PfeRemoteProjectileView.Create(state.EntityHash, state.Kind, weapon, in state);
+            view = PfeRemoteProjectileView.Create(state.EntityHash, state.Kind, weapon, in state, snapshotTick);
             _live.Add(state.EntityHash, view);
             Spawned++;
 

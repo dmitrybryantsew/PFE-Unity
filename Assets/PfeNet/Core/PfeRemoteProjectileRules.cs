@@ -26,6 +26,72 @@ namespace PFE.Net
     /// </summary>
     public static class PfeRemoteProjectileRules
     {
+        public const float DefaultSampleWindowSeconds = 2f / 30f;
+        public const float MinSampleWindowSeconds = 1f / 30f;
+        public const float MaxSampleWindowSeconds = 0.20f;
+        public const float MaxExtrapolationSeconds = 0.12f;
+
+        public static float ComputeSampleWindowSeconds(long previousTick, long currentTick, float simDt)
+        {
+            if (previousTick > 0L && currentTick > previousTick && simDt > 0f)
+            {
+                float seconds = (currentTick - previousTick) * simDt;
+                if (seconds < MinSampleWindowSeconds) return MinSampleWindowSeconds;
+                if (seconds > MaxSampleWindowSeconds) return MaxSampleWindowSeconds;
+                return seconds;
+            }
+            return DefaultSampleWindowSeconds;
+        }
+
+        public static void EvaluatePosition(
+            float prevPx, float prevPy,
+            float targetPx, float targetPy,
+            float vx, float vy,
+            float ax, float ay,
+            float elapsedSeconds, float windowSeconds,
+            bool isImpacting, bool hasMultipleSamples,
+            out float px, out float py)
+        {
+            if (elapsedSeconds < 0f) elapsedSeconds = 0f;
+
+            if (isImpacting)
+            {
+                PfeRemoteInterpolationRules.Sample(
+                    prevPx, prevPy, targetPx, targetPy,
+                    elapsedSeconds, windowSeconds,
+                    out px, out py);
+                return;
+            }
+
+            if (!hasMultipleSamples)
+            {
+                float t = elapsedSeconds > MaxExtrapolationSeconds ? MaxExtrapolationSeconds : elapsedSeconds;
+                px = targetPx + vx * t + 0.5f * ax * t * t;
+                py = targetPy + vy * t + 0.5f * ay * t * t;
+                return;
+            }
+
+            float window = windowSeconds > 0.0001f ? windowSeconds : 0f;
+            if (window > 0f && elapsedSeconds <= window)
+            {
+                float t = elapsedSeconds > 0f ? elapsedSeconds / window : 0f;
+                if (t > 1f) t = 1f;
+                float errorWeight = 1f - t;
+                px = targetPx + vx * elapsedSeconds + 0.5f * ax * elapsedSeconds * elapsedSeconds
+                    + (prevPx - targetPx) * errorWeight;
+                py = targetPy + vy * elapsedSeconds + 0.5f * ay * elapsedSeconds * elapsedSeconds
+                    + (prevPy - targetPy) * errorWeight;
+                return;
+            }
+
+            float extra = elapsedSeconds - window;
+            if (extra < 0f) extra = 0f;
+            if (extra > MaxExtrapolationSeconds) extra = MaxExtrapolationSeconds;
+            float total = window + extra;
+            px = targetPx + vx * total + 0.5f * ax * total * total;
+            py = targetPy + vy * total + 0.5f * ay * total * total;
+        }
+
         /// <summary>
         /// Whether a replicated transient record may have a display view at all. Hash 0 is an
         /// unidentified entity (the projector skips those, so one arriving is a malformed payload);
