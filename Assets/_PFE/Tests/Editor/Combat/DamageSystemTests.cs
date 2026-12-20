@@ -259,6 +259,75 @@ namespace PFE.Tests.Editor.Combat
         }
 
 
+        /// <summary>
+        /// A target that also answers <see cref="IEffectReceiver"/> so the on-hit effect producers run
+        /// against it — specifically the post-mitigation stun roll (M6).
+        /// </summary>
+        private sealed class EffectReceiverTarget : FakeTarget, IEffectReceiver
+        {
+            public int StunSetCount;
+            public int LastStunFrames;
+            public bool Mechanical = false;
+
+            public PFE.Systems.Effects.ActiveEffectSet Effects => null;
+
+            public bool IsSusceptibleTo(DamageType type) => true;
+
+            public PFE.Sim.Status.UnitStatusData Status { get; private set; }
+                = PFE.Sim.Status.UnitStatusData.Default;
+
+            public bool IsMechanical => Mechanical;
+
+            public void AccumulateWound(PFE.Sim.Status.UnitStatusKind kind, float amount)
+            {
+            }
+
+            public void SetStun(int frames)
+            {
+                StunSetCount++;
+                LastStunFrames = frames;
+                Status = new PFE.Sim.Status.UnitStatusData
+                {
+                    Cut = Status.Cut,
+                    Poison = Status.Poison,
+                    Stun = frames,
+                };
+            }
+
+            public void RaiseStun(int frames)
+            {
+                if (frames <= Status.Stun)
+                {
+                    return;
+                }
+
+                SetStun(frames);
+            }
+        }
+
+        /// <summary>
+        /// A target that also answers <see cref="IContactRetaliator"/> — the <c>retDamage</c> target
+        /// of <c>Unit.as:4081-4084</c>.
+        /// </summary>
+        private sealed class RetaliatorTarget : FakeTarget, IContactRetaliator
+        {
+            public bool RetaliatesOnContact { get; set; } = true;
+            public ScriptedRng Rng;
+            public int RetaliationCalls;
+            public object LastAttacker;
+            public float HealthWhenRetaliated = float.NaN;
+            public int RollsConsumedWhenRetaliated = -1;
+
+            public bool TryRetaliateContactAttack(object attacker)
+            {
+                RetaliationCalls++;
+                LastAttacker = attacker;
+                HealthWhenRetaliated = Health;
+                RollsConsumedWhenRetaliated = Rng != null ? Rng.RollsConsumed : -1;
+                return true;
+            }
+        }
+
         private static DamageContext Context(
             float baseDamage = 10f,
             float explosionDamage = 0f,
@@ -273,6 +342,7 @@ namespace PFE.Tests.Editor.Combat
             float knockback = 0f,
             Vector2 knockbackDir = default,
             string dopEffect = null,
+            float dopDamage = 0f,
             FactionType ownerFaction = FactionType.Neutral,
             FamilyDamageMultipliers familyDamage = default)
             => new DamageContext(
@@ -290,7 +360,7 @@ namespace PFE.Tests.Editor.Combat
                 destroyTiles: 0f,
                 penetrationChance: 0f,
                 dopEffect: dopEffect,
-                dopDamage: 0f,
+                dopDamage: dopDamage,
                 dopChance: 1f,
                 missChance: missChance,
                 precision: precision,
@@ -1932,6 +2002,142 @@ namespace PFE.Tests.Editor.Combat
 
             Assert.AreEqual(100f, target.LastOutcome.HpDamage, 1e-3f,
                 "Without a bullet (PendingDamage.HasBullet false) the family block must not run.");
+        }
+
+        // ── M6: post-mitigation stun roll (Unit.as:3752, 3760, 3816) ───────────
+
+        /// <summary>
+        /// AS3 rolls <c>Math.random() &lt; param1 / this.maxhp</c> AFTER <c>Unit.damage()</c> has reduced
+        /// <c>param1</c> in place — armour, skin, crit and <c>allVulnerMult</c> all run before the
+        /// stun gate. A 60-damage hit against 100 maxhp has a raw ratio of 0.6, but with 30 points of
+        /// skin only 30 HP lands, so the ratio is 0.3 and a 0.3 roll fails the strict <c>&lt;</c>.
+        /// </summary>
+        [Test]
+        public void StunRoll_UsesPostMitigationDamage_NotRawBaseDamage()
+        {
+            var rng = new ScriptedRng(0f, 0.3f);
+            var system = MakeImmediate(rng, testDamage: true);
+            var target = new EffectReceiverTarget
+            {
+                Health = 100f,
+                MaxHealth = 100f,
+                SkinResistance = 30f,
+            };
+
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 60f, dopEffect: "stun", dopDamage: 30f),
+                target, Vector3.zero));
+
+            Assert.AreEqual(30f, target.LastOutcome.HpDamage, 1e-4f, "control: 60 - 30 skin = 30.");
+            Assert.AreEqual(0, target.StunSetCount,
+                "0.3 is not < 30/100 — the stun roll must test outcome.HpDamage / maxhp, not raw " +
+                "60/100 (which would have landed a stun the oracle never applies).");
+        }
+
+        /// <summary>
+        /// Pair of the test above: a roll BELOW the post-mitigation ratio does stun, so the first
+        /// failure cannot be dismissed as "stun never fires at all".
+        /// </summary>
+        [Test]
+        public void StunRoll_StunsWithARollBelowThePostMitigationRatio()
+        {
+            var rng = new ScriptedRng(0f, 0.2f);
+            var system = MakeImmediate(rng, testDamage: true);
+            var target = new EffectReceiverTarget
+            {
+                Health = 100f,
+                MaxHealth = 100f,
+                SkinResistance = 30f,
+            };
+
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 60f, dopEffect: "stun", dopDamage: 30f),
+                target, Vector3.zero));
+
+            Assert.AreEqual(30f, target.LastOutcome.HpDamage, 1e-4f);
+            Assert.AreEqual(1, target.StunSetCount, "0.2 < 30/100 — the post-mitigation ratio passes.");
+            Assert.AreEqual(30, target.LastStunFrames, "stun frames = trunc(dopDamage) (Unit.as:3822).");
+        }
+
+        // ── H6: `b.retDam` contact retaliation (Unit.as:4081-4084) ─────────────
+
+        [Test]
+        public void RetDamDirectHit_InvokesRetaliation_BeforeVarianceAndDamage()
+        {
+            var rng = new ScriptedRng(0f, 0f);
+            var system = MakeImmediate(rng, testDamage: false);
+            var target = new RetaliatorTarget { Health = 100f, Rng = rng };
+            object attacker = new object();
+
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 20f).WithRetDam(true),
+                target, Vector3.zero, attacker: attacker));
+
+            Assert.AreEqual(1, target.RetaliationCalls,
+                "AS3 Unit.as:4081-4084 — a retDamage target retaliates against a retDam hit.");
+            Assert.AreSame(attacker, target.LastAttacker,
+                "param1.owner is the attacker the hit carried.");
+            Assert.AreEqual(100f, target.HealthWhenRetaliated, 1e-4f,
+                "the retaliation runs before damage() writes the HP loss.");
+            Assert.AreEqual(0, target.RollsConsumedWhenRetaliated,
+                "the retaliation runs before the udarBullet damage-spread draw (Unit.as:4085).");
+            Assert.AreEqual(86f, target.Health, 1e-4f, "control: the 20 hit still lands (20 * 0.7 = 14).");
+        }
+
+        [Test]
+        public void RetDamHit_DoesNotRetaliate_WhenTheShotLacksTheFlag()
+        {
+            var system = MakeImmediate(new ScriptedRng(0f), testDamage: true);
+            var target = new RetaliatorTarget();
+
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 20f), target, Vector3.zero, attacker: new object()));
+
+            Assert.AreEqual(0, target.RetaliationCalls,
+                "param1.retDam is false, so Unit.as:4081's conjunction is false.");
+        }
+
+        [Test]
+        public void RetDamHit_DoesNotRetaliate_WhenTheTargetIsNotARetaliator()
+        {
+            var system = MakeImmediate(new ScriptedRng(0f), testDamage: true);
+            var target = new RetaliatorTarget { RetaliatesOnContact = false };
+
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 20f).WithRetDam(true), target, Vector3.zero, attacker: new object()));
+
+            Assert.AreEqual(0, target.RetaliationCalls,
+                "this.retDamage is false, so the target must not hit back.");
+        }
+
+        [Test]
+        public void RetDamHit_DoesNotRetaliate_WhenIncomingDamageIsZero()
+        {
+            var system = MakeImmediate(new ScriptedRng(0f), testDamage: true);
+            var target = new RetaliatorTarget();
+
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 0f).WithRetDam(true), target, Vector3.zero, attacker: new object()));
+
+            Assert.AreEqual(0, target.RetaliationCalls,
+                "Unit.as:4079 gates the retaliation block on `param1.damage > 0`.");
+        }
+
+        [Test]
+        public void RetDamHit_DoesNotRetaliate_WhenTheTargetEvades()
+        {
+            var rng = new ScriptedRng(0.1f);
+            var system = MakeImmediate(rng, testDamage: true);
+            var target = new RetaliatorTarget();
+
+            DamageVerdict verdict = system.Report(PendingDamage.Direct(
+                Context(baseDamage: 20f, missChance: 0.4f).WithRetDam(true),
+                target, Vector3.zero, attacker: new object()));
+
+            Assert.AreEqual(DamageVerdict.Evaded, verdict, "control: 0.1 <= 0.4 misses.");
+            Assert.AreEqual(0, target.RetaliationCalls,
+                "the retaliation sits inside udarBullet AFTER the avoidance conjunction (Unit.as:4072).");
+            Assert.AreEqual(100f, target.Health, 1e-4f);
         }
 
         [Test]

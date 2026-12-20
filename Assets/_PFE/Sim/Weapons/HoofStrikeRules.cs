@@ -92,14 +92,31 @@ namespace PFE.Systems.Weapons
 
         /// <summary>
         /// <c>dopDamage</c> the two modes carry for the stun proc — 60 for the kick, 30 for the punch
-        /// (<c>WKick.as:70</c>, <c>:55</c>). Recorded here because the value is part of the branch even
-        /// though the port has no consumer for it yet (<c>DopChance</c>/<c>DopDamage</c> are written by
-        /// nobody and read by nobody).
+        /// (<c>WKick.as:70</c>, <c>:55</c>). <c>UnarmedWeaponController.Shoot</c> stamps
+        /// <c>DopEffect = "stun"</c>, <c>DopChance = PunchDamMult - 1</c> and
+        /// <c>DopDamage = HoofStrikeRules.StunDamage(_kick)</c> onto the <see cref="DamageContext"/>
+        /// (<c>WKick.as:52-56, 70</c>); <c>DamageSystem.ApplyOnHitEffects</c> consumes those fields
+        /// through <c>OnHitEffectProducers.ApplyWeaponDop</c>.
         /// </summary>
         public const float KickStunDamage = 60f;
 
         /// <summary>See <see cref="KickStunDamage"/> — the front strike's value.</summary>
         public const float PunchStunDamage = 30f;
+
+        /// <summary>
+        /// The stun chance the punch/kick family carries — AS3 <c>WKick.as:52-54</c>:
+        /// <c>if(punchDamMult &gt; 1) dopCh = punchDamMult - 1;</c>. At or below 1 the chance is zero
+        /// (<c>WKick.as:19</c> starts <c>dopCh = 0</c> and the branch never runs).
+        /// </summary>
+        public static float StunChance(float punchDamMult)
+            => punchDamMult > 1f ? punchDamMult - 1f : 0f;
+
+        /// <summary>
+        /// The stun payload for one strike — 30 on the front punch (<c>WKick.as:55</c>), 60 on the back
+        /// kick (<c>WKick.as:70</c>).
+        /// </summary>
+        public static float StunDamage(bool kick)
+            => kick ? KickStunDamage : PunchStunDamage;
 
         /// <summary><c>b.knocky = -0.1</c> (<c>WKick.as:43</c>) — the strikes knock almost flat.</summary>
         public const float KnockY = -0.1f;

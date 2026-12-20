@@ -44,7 +44,7 @@ namespace PFE.Entities.Units
     /// - grav for gravity
     /// </summary>
     [RequireComponent(typeof(Rigidbody2D))]
-    public class UnitController : MonoBehaviour, IDamageable, PFE.Core.ISimTickable, IEffectReceiver, IBloodSpraySource, IEffectVisualSink, PFE.Sim.Units.ICorpseDissolveEffects
+    public class UnitController : MonoBehaviour, IDamageable, PFE.Core.ISimTickable, IEffectReceiver, IBloodSpraySource, IEffectVisualSink, PFE.Sim.Units.ICorpseDissolveEffects, IContactRetaliator
     {
         [Header("Configuration")]
         [SerializeField]
@@ -2224,6 +2224,41 @@ namespace PFE.Entities.Units
                 return false;
             }
 
+            return ExecuteContactAttack(target, damageScale);
+        }
+
+        /// <summary>
+        /// Retaliate against a <c>retDam</c> shot that struck this unit — AS3 <c>Unit.as:4081-4084</c>,
+        /// inside <c>udarBullet</c>: <c>if(this.retDamage &amp;&amp; param1.retDam &amp;&amp;
+        /// Boolean(param1.owner)) param1.owner.udarUnit(this);</c>.
+        ///
+        /// <para><b>No AABB overlap test.</b> The oracle calls <c>param1.owner.udarUnit(this)</c>
+        /// directly rather than through <c>attKorp</c>, because a hoof kick or scorpion punch can land
+        /// from 0.6-0.7 m away without the body boxes overlapping. The same <c>IsContactInvulnerable</c>
+        /// check, invulnerability grant, contact variance, momentum exchange and
+        /// <see cref="PendingDamage.Contact"/> report still apply.</para>
+        /// </summary>
+        public virtual bool TryRetaliationContactAttack(UnitController attacker, float damageScale = 1f)
+        {
+            if (!IsAlive || attacker == null || attacker == this || damageScale <= 0f)
+            {
+                return false;
+            }
+
+            return ExecuteContactAttack(attacker, damageScale);
+        }
+
+        bool IContactRetaliator.TryRetaliateContactAttack(object attacker)
+            => attacker is UnitController unit && TryRetaliationContactAttack(unit);
+
+        /// <summary>
+        /// AS3 <c>Unit.retDamage</c> (<c>Unit.as:190</c>, <c>:1367-1369</c>) — whether this unit
+        /// retaliates against a <c>retDam</c> bullet.
+        /// </summary>
+        public bool RetaliatesOnContact => _stats != null && _stats.retDamage;
+
+        private bool ExecuteContactAttack(UnitController target, float damageScale)
+        {
             // AS3 attKorp:3273 — `|| param1.neujaz > 0`. Read on the TARGET.
             if (target.IsContactInvulnerable)
             {

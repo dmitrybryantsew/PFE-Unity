@@ -331,6 +331,18 @@ namespace PFE.Data.Definitions
             => ReadInt(ParamAttributes(unitContent), "acttrap");
 
         /// <summary>
+        /// The unit's <c>&lt;param retdam='…'&gt;</c> — AS3 <c>Unit.retDamage</c>
+        /// (<c>Unit.as:190</c> declares <c>false</c>; <c>:1367-1369</c> reads <c>node.@retdam</c> and
+        /// assigns <c>node.@retdam &gt; 0</c>). Returns <c>null</c> when the attribute is absent so the
+        /// caller can leave the field at its AS3 default; otherwise <c>true</c> for a positive value.
+        /// </summary>
+        public static bool? ParseRetDamage(string unitContent)
+        {
+            int? value = ReadInt(ParamAttributes(unitContent), "retdam");
+            return value.HasValue ? value.Value > 0 : (bool?)null;
+        }
+
+        /// <summary>
         /// The unit's <c>&lt;un res='…'&gt;</c> — AS3 <c>UnitTrigger.res</c>
         /// (<c>UnitTrigger.as:117-119</c>), the id of the <c>UnitDamager</c> the trigger builds for
         /// itself at <c>putLoc</c>.

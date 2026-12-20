@@ -46,10 +46,11 @@ namespace PFE.Systems.Weapons.Controllers
     ///
     /// <para><b>Owner multipliers (WKick.as:47-54, :69).</b> WIRED: <c>punchDamMult</c> scales both
     /// <c>b.damage</c> and <c>b.otbros</c>; <c>kickDestroy</c> replaces the weapon's <c>destroy</c> on
-    /// the kick. NOT WIRED, deliberately: the stun proc (<c>dopCh = punchDamMult - 1</c>,
-    /// <c>dopDamage = 30/60</c>) — <c>DopChance</c>/<c>DopDamage</c> have no reader anywhere in the
-    /// port, so writing them would change nothing observable. The constants are recorded in
-    /// <see cref="HoofStrikeRules.KickStunDamage"/> for whoever lands the consumer.</para>
+    /// the kick; the stun proc (<c>dopEffect = "stun"</c>, <c>dopCh = punchDamMult - 1</c>,
+    /// <c>dopDamage = 30/60</c>) is stamped onto the damage context and consumed by
+    /// <c>DamageSystem.ApplyOnHitEffects</c> → <c>OnHitEffectProducers.ApplyWeaponDop</c>; and
+    /// <c>b.retDam = true</c> (<c>WKick.as:39</c>) is carried on the context for a <c>retDamage</c>
+    /// target's contact retaliation (<c>Unit.as:4081-4084</c>).</para>
     /// </summary>
     public sealed class UnarmedWeaponController : IWeaponController
     {
@@ -394,6 +395,18 @@ namespace PFE.Systems.Weapons.Controllers
             if (_kick && _statSource != null)
                 dmgCtx = dmgCtx.WithDestroyTiles(KickDestroy);
 
+            // `b.retDam = true` (WKick.as:39) — carried on the shot so a `retDamage` target hits back
+            // (Unit.as:4081-4084).
+            dmgCtx = dmgCtx.WithRetDam(true);
+
+            // AS3 `WKick.as:52-56, 70` — `if(punchDamMult > 1) { dopCh = punchDamMult - 1;
+            // dopDamage = 30; }`, with the kick overwriting `dopDamage = 60`. Below 1 the oracle leaves
+            // `dopCh` at its constructor value of 0 (WKick.as:19), so no effect is stamped.
+            float stunChance = HoofStrikeRules.StunChance(punchMult);
+            dmgCtx = stunChance > 0f
+                ? dmgCtx.WithDop("stun", stunChance, HoofStrikeRules.StunDamage(_kick))
+                : dmgCtx.WithDop(null, 0f, 0f);
+
             // ── Arm the volume ──────────────────────────────────────────────────────────────
             // AS3 sets `b.tilehit = false`, `b.off = false` and `b.parr = null` here; the port's
             // equivalents are cleared by SetActive(true) (see MeleeHitVolume).
@@ -624,8 +637,8 @@ namespace PFE.Systems.Weapons.Controllers
 
         private void FirePunch(Vector2 holdPoint)
         {
-            // AS3 `b.retDam = true` (WPunch.as:63) — returning damage is wired onto DamageContext
-            // in HOOF-03; the punch's flag is recorded here so it is not lost in the meantime.
+            // AS3 `b.retDam = true` (WPunch.as:63) — carried on the shot so a `retDamage` target
+            // retaliates (Unit.as:4081-4084).
             DamageContext dmgCtx = DamageContext.FromWeapon(
                 _def,
                 State.OwnerFaction,
@@ -636,7 +649,7 @@ namespace PFE.Systems.Weapons.Controllers
                 ownerCritChance: _statSource != null ? _statSource.CritCh : 0f,
                 ownerCritMultiplier: _statSource != null ? _statSource.CritDamMult : (float?)null,
                 ownerStats: _statSource,
-                perkFamily: State.PerkFamily);
+                perkFamily: State.PerkFamily).WithRetDam(true);
 
             _plans.Add(new ShotPlan(
                 origin:        ShotOrigin.HoldPoint,

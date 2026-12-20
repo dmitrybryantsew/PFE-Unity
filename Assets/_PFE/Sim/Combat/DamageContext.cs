@@ -187,6 +187,14 @@ namespace PFE.Systems.Weapons
         /// <summary>Probability 0–1 that dop effect triggers on hit.</summary>
         public readonly float DopChance;
 
+        /// <summary>
+        /// Whether a target carrying <c>retDamage</c> (<c>&lt;param retdam='1'/&gt;</c>, <c>Unit.as:190</c>)
+        /// may retaliate on this hit — AS3 <c>Bullet.retDam</c> (<c>Unit.as:4081</c>). Set by the hoof
+        /// strikes (<c>WKick.as:39</c>) and the scorpion punch (<c>WPunch.as:63</c>); every other shot
+        /// leaves this false.
+        /// </summary>
+        public readonly bool RetDam;
+
         // ── Hit avoidance (AS3 Bullet.miss / .precision / .antiprec / .tipBullet) ─────────────
         //
         // These four decide whether the hit happens at all, before any damage term runs. They live
@@ -307,7 +315,8 @@ namespace PFE.Systems.Weapons
             float precisionMultiplier = 1f,
             IAmmoStats ammo = null,
             float autoExplosionMultiplier = 1f,
-            FamilyDamageMultipliers familyDamage = default)
+            FamilyDamageMultipliers familyDamage = default,
+            bool retDam = false)
         {
             OwnerId           = ownerId;
             OwnerFaction      = ownerFaction;
@@ -335,6 +344,7 @@ namespace PFE.Systems.Weapons
             PrecisionMultiplier = precisionMultiplier;
             AutoExplosionMultiplier = autoExplosionMultiplier;
             FamilyDamage = familyDamage;
+            RetDam            = retDam;
             Ammo              = ammo;
         }
 
@@ -383,6 +393,7 @@ namespace PFE.Systems.Weapons
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
                 familyDamage: FamilyDamage,
+                retDam:            RetDam,
                 ammo:              Ammo);
         }
 
@@ -423,6 +434,7 @@ namespace PFE.Systems.Weapons
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
                 familyDamage: FamilyDamage,
+                retDam:            RetDam,
                 ammo:              Ammo);
         }
 
@@ -468,6 +480,7 @@ namespace PFE.Systems.Weapons
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
                 familyDamage: FamilyDamage,
+                retDam:            RetDam,
                 ammo:              Ammo);
         }
 
@@ -511,7 +524,8 @@ namespace PFE.Systems.Weapons
                 precisionMultiplier: PrecisionMultiplier,
                 ammo:              Ammo,
                 autoExplosionMultiplier: AutoExplosionMultiplier,
-                familyDamage: FamilyDamage);
+                familyDamage: FamilyDamage,
+                retDam:            RetDam);
         }
 
         /// <summary>
@@ -560,7 +574,8 @@ namespace PFE.Systems.Weapons
                 precisionMultiplier: PrecisionMultiplier,
                 ammo:              Ammo,
                 autoExplosionMultiplier: autoExplosionMultiplier,
-                familyDamage: FamilyDamage);
+                familyDamage: FamilyDamage,
+                retDam:            RetDam);
         }
 
         /// <summary>
@@ -604,6 +619,92 @@ namespace PFE.Systems.Weapons
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
                 familyDamage: FamilyDamage,
+                retDam:            RetDam,
+                ammo:              Ammo);
+        }
+
+        /// <summary>
+        /// This context with its <see cref="DopEffect"/> / <see cref="DopChance"/> /
+        /// <see cref="DopDamage"/> replaced, every other field carried over.
+        ///
+        /// <para><b>Why this exists.</b> AS3 <c>WKick.actions()</c> stamps the stun proc on the bullet
+        /// at fire time (<c>WKick.as:52-56, 70</c>): <c>dopEffect = 'stun'</c>, <c>dopCh = punchDamMult
+        /// - 1</c>, <c>dopDamage = 30</c> (punch) or <c>60</c> (kick). <see cref="FromWeapon"/> can only
+        /// read the weapon row's own <c>&lt;dop&gt;</c> node — the punch row authors none — so the
+        /// unarmed controller has to stamp these three afterwards. Rebuilding the struct positionally
+        /// would be the same silent-drop trap <see cref="WithScaledDamage"/> documents.</para>
+        /// </summary>
+        public DamageContext WithDop(string dopEffect, float dopChance, float dopDamage)
+        {
+            return new DamageContext(
+                ownerId:           OwnerId,
+                weapon:            Weapon,
+                baseDamage:        BaseDamage,
+                explosionDamage:   ExplosionDamage,
+                armorMultiplier:   ArmorMultiplier,
+                piercing:          Piercing,
+                knockback:         Knockback,
+                knockbackDir:      KnockbackDir,
+                critChance:        CritChance,
+                critMultiplier:    CritMultiplier,
+                damageType:        DamageType,
+                destroyTiles:      DestroyTiles,
+                penetrationChance: PenetrationChance,
+                dopEffect:         dopEffect,
+                dopDamage:         dopDamage,
+                dopChance:         dopChance,
+                ownerFaction:      OwnerFaction,
+                missChance:        MissChance,
+                precision:         Precision,
+                antiPrecision:     AntiPrecision,
+                isMelee:           IsMelee,
+                critInvis:         CritInvis,
+                desintegr:         Desintegr,
+                precisionMultiplier: PrecisionMultiplier,
+                autoExplosionMultiplier: AutoExplosionMultiplier,
+                familyDamage:      FamilyDamage,
+                retDam:            RetDam,
+                ammo:              Ammo);
+        }
+
+        /// <summary>
+        /// This context with its <see cref="RetDam"/> flag replaced, every other field carried over.
+        ///
+        /// <para><b>Why this exists.</b> AS3 <c>WKick.as:39</c> and <c>WPunch.as:63</c> set
+        /// <c>b.retDam = true</c> — the hoof strikes and the scorpion punch ask a <c>retDamage</c> target
+        /// to hit back (<c>Unit.as:4081-4084</c>). That is a per-shot stamp, not a row property, so it is
+        /// carried on the context rather than in the weapon definition.</para>
+        /// </summary>
+        public DamageContext WithRetDam(bool retDam = true)
+        {
+            return new DamageContext(
+                ownerId:           OwnerId,
+                weapon:            Weapon,
+                baseDamage:        BaseDamage,
+                explosionDamage:   ExplosionDamage,
+                armorMultiplier:   ArmorMultiplier,
+                piercing:          Piercing,
+                knockback:         Knockback,
+                knockbackDir:      KnockbackDir,
+                critChance:        CritChance,
+                critMultiplier:    CritMultiplier,
+                damageType:        DamageType,
+                destroyTiles:      DestroyTiles,
+                penetrationChance: PenetrationChance,
+                dopEffect:         DopEffect,
+                dopDamage:         DopDamage,
+                dopChance:         DopChance,
+                ownerFaction:      OwnerFaction,
+                missChance:        MissChance,
+                precision:         Precision,
+                antiPrecision:     AntiPrecision,
+                isMelee:           IsMelee,
+                critInvis:         CritInvis,
+                desintegr:         Desintegr,
+                precisionMultiplier: PrecisionMultiplier,
+                autoExplosionMultiplier: AutoExplosionMultiplier,
+                familyDamage:      FamilyDamage,
+                retDam:            retDam,
                 ammo:              Ammo);
         }
 

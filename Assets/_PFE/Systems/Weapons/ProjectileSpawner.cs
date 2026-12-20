@@ -609,6 +609,7 @@ namespace PFE.Systems.Weapons
             }
 
             proj.SetDamageContext(StampOwner(plan.Damage));
+            proj.SetOwnerUnit(ResolveOwnerUnit());
 
             // `vis.@spring`, for the stretched-beam view — read off the definition here for the same
             // reason the rest of the shot is (see ShotPlan's "Where projectile physics went"): the

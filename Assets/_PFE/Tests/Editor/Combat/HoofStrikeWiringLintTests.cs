@@ -1272,6 +1272,152 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(tick, Does.Contain("_sound.Play(strikeSound, bodyPosition"),
                 "the strike sound plays at the owner body position (Snd.ps(\"m_med\", X, Y)).");
         }
+
+        // ── 14. HOOF-03: stun proc, post-mitigation roll, b.retDam retaliation ──
+
+        /// <summary>
+        /// AS3 <c>Unit.as:1367-1369</c>: <c>if(node.@retdam.length()) this.retDamage = node.@retdam &gt; 0;</c>.
+        /// The parser must distinguish the attribute's value from its absence, or the default cannot be
+        /// preserved.
+        /// </summary>
+        [Test]
+        public void UnitExtrasParser_ParseRetDamage_ReadsTheValue_AndReportsAbsentAsNull()
+        {
+            const string withOne  = "<unit id='slime'><param retdam='1' trup='0'/></unit>";
+            const string withZero = "<unit id='raider1'><param retdam='0'/></unit>";
+            const string absent   = "<unit id='raider1'><param trup='1'/></unit>";
+            const string noParam  = "<unit id='raider1'/>";
+
+            Assert.AreEqual((bool?)true,
+                PFE.Data.Definitions.UnitExtrasParser.ParseRetDamage(withOne),
+                "retdam='1' means this.retDamage = node.@retdam > 0.");
+            Assert.AreEqual((bool?)false,
+                PFE.Data.Definitions.UnitExtrasParser.ParseRetDamage(withZero),
+                "retdam='0' is explicitly false, not absent.");
+            Assert.IsNull(PFE.Data.Definitions.UnitExtrasParser.ParseRetDamage(absent),
+                "an absent attribute leaves the field at its false default.");
+            Assert.IsNull(PFE.Data.Definitions.UnitExtrasParser.ParseRetDamage(noParam),
+                "no <param> node is absence, not false.");
+        }
+
+        /// <summary>
+        /// The exact nine units in <c>AllData.as</c> that author <c>&lt;param retdam='1'/&gt;</c>
+        /// (<c>ebloat</c>, <c>slime</c>, <c>cryoslime</c>, <c>pinkslime</c>, <c>necros</c>,
+        /// <c>vortex</c>, <c>roller</c>, <c>roller2</c>, <c>turret3</c>) must serialize
+        /// <c>retDamage: 1</c>, and a non-retdam unit must not.
+        /// </summary>
+        [Test]
+        public void TheNineRetdamUnitAssets_AreMarkedRetDamage_AndRaider1IsNot()
+        {
+            string unitsDir = System.IO.Path.Combine(
+                SourceLint.ProjectRoot(), "Assets", "_PFE", "Data", "Resources", "Units");
+
+            foreach (string id in new[]
+                     {
+                         "ebloat", "slime", "cryoslime", "pinkslime", "necros",
+                         "vortex", "roller", "roller2", "turret3",
+                     })
+            {
+                string path = System.IO.Path.Combine(unitsDir, id + ".asset");
+                Assert.IsTrue(System.IO.File.Exists(path), "unit asset missing: " + path);
+                string text = System.IO.File.ReadAllText(path);
+                Assert.That(text, Does.Contain("retDamage: 1"),
+                    id + " authors <param retdam='1'/> in AllData.as and must carry retDamage: 1.");
+            }
+
+            string raider1Path = System.IO.Path.Combine(unitsDir, "raider1.asset");
+            Assert.IsTrue(System.IO.File.Exists(raider1Path), "control asset missing: " + raider1Path);
+            string raider1 = System.IO.File.ReadAllText(raider1Path);
+            Assert.That(raider1, Does.Not.Contain("retDamage: 1"),
+                "raider1 authors no retdam and must not be marked as a retaliating target.");
+        }
+
+        /// <summary>
+        /// <c>UnitController</c> must implement <see cref="IContactRetaliator"/> and
+        /// <c>TryRetaliationContactAttack</c> must skip the AABB test that <c>attKorp</c>/<c>TryContactAttack</c>
+        /// applies — AS3 <c>Unit.as:4083</c> calls <c>param1.owner.udarUnit(this)</c> directly because a
+        /// hoof kick or scorpion punch can land without the body boxes overlapping.
+        /// </summary>
+        [Test]
+        public void UnitController_ImplementsContactRetaliator_WithoutAnOverlapTestInRetaliation()
+        {
+            string source = SourceLint.ReadStripped(UnitControllerPath);
+
+            Assert.That(source, Does.Contain("IContactRetaliator"),
+                "UnitController must implement IContactRetaliator so DamageSystem can call it back.");
+            Assert.That(source, Does.Contain("RetaliatesOnContact => _stats != null && _stats.retDamage"),
+                "RetaliatesOnContact must read UnitDefinition.retDamage (Unit.as:190, 1367-1369).");
+
+            string retaliation = SourceLint.MethodBody(
+                source, "public virtual bool TryRetaliationContactAttack(");
+            Assert.That(retaliation, Does.Contain("ExecuteContactAttack("),
+                "the retaliation must reuse the shared contact attack body (variance, grant, report).");
+            Assert.That(retaliation, Does.Not.Contain("CollisionBoxesOverlap"),
+                "AS3 Unit.as:4083 calls udarUnit directly without attKorp's AABB overlap test.");
+
+            string normal = SourceLint.MethodBody(
+                source, "public virtual bool TryContactAttack(UnitController target, float damageScale = 1f)");
+            Assert.That(normal, Does.Contain("CollisionBoxesOverlap"),
+                "positive control: the ordinary contact attack still requires overlapping boxes.");
+            Assert.That(normal, Does.Contain("ExecuteContactAttack("),
+                "positive control: the ordinary path shares the same body.");
+        }
+
+        /// <summary>
+        /// Both hit reporters must hand the firing unit along as the <c>PendingDamage.Attacker</c>, and
+        /// the projectile's owner reference must clear on pool reset (a pooled round must not keep the
+        /// previous shot's shooter).
+        /// </summary>
+        [Test]
+        public void MeleeHitVolume_And_Projectile_PassTheOwnerUnitAsTheAttacker()
+        {
+            string hitVolume = SourceLint.ReadStripped(HitVolumePath);
+            string hitBody = SourceLint.MethodBody(hitVolume, "private void TryApplyUnitHit(Collider2D other)");
+            Assert.That(hitBody, Does.Contain("PendingDamage.Direct("),
+                "positive control: the melee path still reports a Direct hit.");
+            Assert.That(hitBody, Does.Contain("attacker: _ownerUnit"),
+                "MeleeHitVolume must pass the swinging unit so a retDamage target can retaliate.");
+
+            string projectile = SourceLint.ReadStripped(ProjectilePath);
+            string directBody = SourceLint.MethodBody(
+                projectile, "private DamageVerdict ApplyDirectDamage(IDamageable target, Vector3 targetPos,");
+            Assert.That(directBody, Does.Contain("PendingDamage.Direct("),
+                "positive control: the projectile path still reports a Direct hit.");
+            Assert.That(directBody, Does.Contain("attacker: _ownerUnit"),
+                "Projectile must pass the firing unit on its direct hits.");
+
+            string resetBody = SourceLint.MethodBody(projectile, "public void ResetProjectile()");
+            Assert.That(resetBody, Does.Contain("_ownerUnit"),
+                "a pooled round must clear _ownerUnit so the next shot cannot inherit the previous shooter.");
+            Assert.That(resetBody, Does.Contain("= null;"),
+                "the reset must null _ownerUnit.");
+
+            string spawner = SourceLint.ReadStripped(ProjectileSpawnerPath);
+            string spawnBody = SourceLint.MethodBody(spawner, "private void SpawnProjectile(ShotPlan plan)");
+            Assert.That(spawnBody, Does.Contain("SetOwnerUnit("),
+                "ProjectileSpawner must stamp the firing unit onto every spawned round.");
+        }
+
+        /// <summary>
+        /// M6: AS3 rolls stun/contusion against <c>param1 / this.maxhp</c> after <c>Unit.damage()</c> has
+        /// already reduced <c>param1</c> in place. The port must use <c>outcome.HpDamage</c>, not the raw
+        /// <c>ctx.BaseDamage</c>.
+        /// </summary>
+        [Test]
+        public void DamageSystem_ApplyOnHitEffects_UsesThePostMitigationOutcomeDamage()
+        {
+            string source = SourceLint.ReadStripped("Systems/Combat/DamageSystem.cs");
+            string body = SourceLint.MethodBody(source, "private void ApplyOnHitEffects(");
+
+            Assert.That(source, Does.Contain("private void ApplyOnHitEffects(in PendingDamage hit, IDamageable target, in DamageOutcome outcome, IRngService rng)"),
+                "ApplyOnHitEffects must receive the resolved outcome (the same value EmitBloodSpray reads).");
+            Assert.That(body, Does.Contain("float appliedDamage = outcome.HpDamage;"),
+                "the stun/contusion rolls must read the post-mitigation HpDamage.");
+            Assert.That(body, Does.Contain("appliedDamage / MaxHealthOf(target)"),
+                "the rolls must divide the post-mitigation figure by maxhp (Unit.as:3752, 3760, 3816).");
+            Assert.That(body, Does.Not.Contain("ctx.BaseDamage"),
+                "a roll against raw ctx.BaseDamage would let high armour prevent damage but not stun.");
+        }
     }
 
     /// <summary>

@@ -489,6 +489,92 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             controller.Dispose();
         }
 
+        // ── HOOF-03: stun proc, RetDam, WPunch retDam ──────────────────────────
+
+        /// <summary>
+        /// <c>WKick.as:52-54</c> — the stun chance is <c>punchDamMult - 1</c> only when the multiplier
+        /// exceeds 1; at or below 1 the constructor's <c>dopCh = 0</c> stands.
+        /// </summary>
+        [Test]
+        public void StunChance_IsZeroAtOrBelowOne_AndPunchMultMinusOneAbove()
+        {
+            Assert.AreEqual(0f, HoofStrikeRules.StunChance(1f), 1e-6f);
+            Assert.AreEqual(0f, HoofStrikeRules.StunChance(0.5f), 1e-6f);
+            Assert.AreEqual(1f, HoofStrikeRules.StunChance(2f), 1e-6f);
+            Assert.AreEqual(0.5f, HoofStrikeRules.StunChance(1.5f), 1e-6f);
+        }
+
+        [Test]
+        public void StunDamage_IsThirtyOnThePunch_AndSixtyOnTheKick()
+        {
+            Assert.AreEqual(30f, HoofStrikeRules.StunDamage(kick: false), 1e-6f, "WKick.as:55 — punch dopDamage = 30.");
+            Assert.AreEqual(60f, HoofStrikeRules.StunDamage(kick: true), 1e-6f, "WKick.as:70 — kick dopDamage = 60.");
+        }
+
+        /// <summary>
+        /// Without a <c>powerkick</c>/<c>buck</c> perk (<c>punchDamMult &lt;= 1</c>) the strike still
+        /// carries <c>b.retDam = true</c> (<c>WKick.as:39</c>) but stamps no stun effect: the oracle's
+        /// <c>dopCh</c> stays at its constructor value of 0 (<c>WKick.as:19, 52-56</c>).
+        /// </summary>
+        [Test]
+        public void UnarmedStrike_StampsRetDam_AndNoStunProc_WhenPunchDamMultIsOne()
+        {
+            RunSingleStrike(kick: false, out ShotPlan punch);
+            Assert.IsTrue(punch.Damage.RetDam, "WKick.as:39 — b.retDam = true on the front punch.");
+            Assert.IsNull(punch.Damage.DopEffect, "WKick.as:52 — punchDamMult <= 1 stamps no stun effect.");
+            Assert.AreEqual(0f, punch.Damage.DopChance, 1e-6f);
+            Assert.AreEqual(0f, punch.Damage.DopDamage, 1e-6f);
+
+            RunSingleStrike(kick: true, out ShotPlan kick);
+            Assert.IsTrue(kick.Damage.RetDam, "WKick.as:39 — b.retDam = true on the back kick too.");
+            Assert.IsNull(kick.Damage.DopEffect);
+            Assert.AreEqual(0f, kick.Damage.DopChance, 1e-6f);
+            Assert.AreEqual(0f, kick.Damage.DopDamage, 1e-6f);
+        }
+
+        /// <summary>
+        /// With <c>powerkick</c>/<c>buck</c> (<c>punchDamMult &gt; 1</c>) the strike stamps
+        /// <c>dopEffect = "stun"</c>, <c>dopCh = punchDamMult - 1</c> and <c>dopDamage = 30</c> on the
+        /// punch / <c>60</c> on the kick (<c>WKick.as:52-56, 70</c>).
+        /// </summary>
+        [Test]
+        public void UnarmedStrike_WithPowerkick_StampsTheStunProc()
+        {
+            var stats = new PunchStats { PunchDamMult = 1.6f };
+
+            RunSingleStrike(kick: false, out ShotPlan punch, stats);
+            Assert.IsTrue(punch.Damage.RetDam);
+            Assert.AreEqual("stun", punch.Damage.DopEffect, "WKick.as:20, 54 — the front strike stuns.");
+            Assert.AreEqual(0.6f, punch.Damage.DopChance, 1e-5f, "dopCh = punchDamMult - 1 (WKick.as:54).");
+            Assert.AreEqual(30f, punch.Damage.DopDamage, 1e-5f, "WKick.as:55 — punch dopDamage = 30.");
+
+            RunSingleStrike(kick: true, out ShotPlan kick, stats);
+            Assert.IsTrue(kick.Damage.RetDam);
+            Assert.AreEqual("stun", kick.Damage.DopEffect);
+            Assert.AreEqual(0.6f, kick.Damage.DopChance, 1e-5f);
+            Assert.AreEqual(60f, kick.Damage.DopDamage, 1e-5f, "WKick.as:70 — the kick overwrites dopDamage = 60.");
+        }
+
+        /// <summary>
+        /// <c>WPunch.as:63</c> — the scorpion punch stamps <c>b.retDam = true</c> on its bullet.
+        /// </summary>
+        [Test]
+        public void PunchWeaponController_StampsRetDam()
+        {
+            WeaponRuntimeState state = NewScorpPunchState(15f);
+            var ctrl = new PunchWeaponController(state);
+            Vector2 hold = Vector2.zero;
+
+            ctrl.BeginAttack();
+            for (int i = 0; i < 6 && state.ShotsFired == 0; i++)
+                ctrl.Tick(1f / 30f, hold, hold, Vector2.right);
+
+            Assert.AreEqual(1, state.ShotsFired);
+            ShotPlan plan = ctrl.FlushShotPlans()[0];
+            Assert.IsTrue(plan.Damage.RetDam, "WPunch.as:63 — b.retDam = true.");
+            ctrl.Dispose();
+        }
+
         // ── Helpers ───────────────────────────────────────────────────────────
 
         /// <summary>
@@ -513,6 +599,52 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         }
 
         private static UnarmedWeaponController NewController() => new UnarmedWeaponController(NewState());
+
+        /// <summary>
+        /// Minimal <see cref="IWeaponStatSource"/> for the HOOF-03 stun tests — every multiplier is
+        /// the AS3 <c>Pers</c> declaration default except <see cref="PunchDamMult"/>.
+        /// </summary>
+        private sealed class PunchStats : IWeaponStatSource
+        {
+            public float PunchDamMult { get; set; } = 1f;
+
+            float IWeaponStatSource.ReloadMult => 1f;
+            float IWeaponStatSource.RecoilMult => 1f;
+            float IWeaponStatSource.JammedMult => 1f;
+            float IWeaponStatSource.Recyc => 0f;
+            bool IWeaponStatSource.AlicornForm => false;
+            float IWeaponStatSource.MeleeDamMult => 1f;
+            float IWeaponStatSource.MeleeSpdMult => 1f;
+            float IWeaponStatSource.PunchDamMult => PunchDamMult;
+            float IWeaponStatSource.KickDestroy => 30f;
+            float IWeaponStatSource.MeleeRun => 10f;
+            float IWeaponStatSource.MeleeR => 100f;
+            float IWeaponStatSource.CritInvis => 0f;
+            float IWeaponStatSource.Desintegr => 0f;
+            float IWeaponStatSource.AllPrecMult => 1f;
+            float IWeaponStatSource.RunPenalty => 0.5f;
+            float IWeaponStatSource.JumpPenalty => 0.3f;
+            float IWeaponStatSource.BackPenalty => 0.4f;
+            float IWeaponStatSource.StayBonus => 0.3f;
+            float IWeaponStatSource.MazilAdd => 0f;
+            float IWeaponStatSource.WeaponRotationMultiplier => 1f;
+            float IWeaponStatSource.PrecisionMultiplier => 1f;
+            float IWeaponStatSource.PrecMultCont => 1f;
+            float IWeaponStatSource.WeaponSkillMultiplier(int skillCode) => 1f;
+            int IWeaponStatSource.OwnerWeaponSkillLevel(int skillCode) => HitAvoidance.UnknownOwnerSkillLevel;
+            float IWeaponStatSource.AllDamMult => 1f;
+            float IWeaponStatSource.GunsDamMult => 1f;
+            float IWeaponStatSource.SpellsDamMult => 1f;
+            float IWeaponStatSource.CritCh => 0f;
+            float IWeaponStatSource.CritDamMult => 2f;
+            float IWeaponStatSource.DamPony => 1f;
+            float IWeaponStatSource.DamZombie => 1f;
+            float IWeaponStatSource.DamRobot => 1f;
+            float IWeaponStatSource.DamInsect => 1f;
+            float IWeaponStatSource.DamMonster => 1f;
+            float IWeaponStatSource.DamAlicorn => 1f;
+            float IWeaponStatSource.WeaponPerkStat(string family, string stat, float fallback) => fallback;
+        }
 
         private static WeaponRuntimeState NewScorpPunchState(float rapid)
         {
@@ -576,11 +708,12 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         /// Drive one press until the strike fires, capture the plan, then keep ticking with the
         /// trigger released to prove nothing was deferred to a later flash frame.
         /// </summary>
-        private static RecordingHitVolume RunSingleStrike(bool kick, out ShotPlan plan)
+        private static RecordingHitVolume RunSingleStrike(bool kick, out ShotPlan plan,
+                                                         IWeaponStatSource stats = null)
         {
             plan = default;
 
-            UnarmedWeaponController ctrl = NewController();
+            UnarmedWeaponController ctrl = new UnarmedWeaponController(NewState(), stats);
             var vol = new RecordingHitVolume();
             ctrl.HitVolume = vol;
 

@@ -831,6 +831,55 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "ammoMod == 8 (D_EMP) also zeroes destroy.");
         }
 
+        // ── HOOF-03: WithDop / WithRetDam and RetDam preservation ────────────────
+
+        [Test]
+        public void WithRetDam_SetsTheFlag_AndLeavesEveryOtherFieldAlone()
+        {
+            DamageContext baseCtx = DamageContext.FromWeapon(MakeGun(), ownerWeaponSkillLevel: 4);
+            Assert.IsFalse(baseCtx.RetDam, "control: FromWeapon leaves RetDam at false.");
+
+            DamageContext flagged = baseCtx.WithRetDam();
+            Assert.IsTrue(flagged.RetDam, "WithRetDam() defaults to true (WKick.as:39 / WPunch.as:63).");
+            Assert.AreEqual(baseCtx.BaseDamage, flagged.BaseDamage, 1e-4f);
+            Assert.AreEqual(baseCtx.Knockback, flagged.Knockback, 1e-4f);
+            Assert.AreEqual(baseCtx.OwnerFaction, flagged.OwnerFaction);
+            Assert.IsFalse(flagged.WithRetDam(false).RetDam, "WithRetDam(false) clears it.");
+        }
+
+        [Test]
+        public void WithDop_ReplacesTheThreeDopFields_AndPreservesRetDam()
+        {
+            DamageContext ctx = DamageContext.FromWeapon(MakeGun())
+                .WithRetDam(true)
+                .WithDop("stun", 0.5f, 30f);
+
+            Assert.AreEqual("stun", ctx.DopEffect);
+            Assert.AreEqual(0.5f, ctx.DopChance, 1e-6f);
+            Assert.AreEqual(30f, ctx.DopDamage, 1e-6f);
+            Assert.IsTrue(ctx.RetDam, "WithDop must carry RetDam through.");
+
+            DamageContext cleared = ctx.WithDop(null, 0f, 0f);
+            Assert.IsNull(cleared.DopEffect);
+            Assert.AreEqual(0f, cleared.DopChance, 1e-6f);
+            Assert.AreEqual(0f, cleared.DopDamage, 1e-6f);
+            Assert.IsTrue(cleared.RetDam);
+        }
+
+        [Test]
+        public void EveryWithBuilder_PreservesRetDam()
+        {
+            DamageContext ctx = DamageContext.FromWeapon(MakeGun()).WithRetDam(true);
+
+            Assert.IsTrue(ctx.WithScaledDamage(2f, 1.5f).RetDam, "WithScaledDamage");
+            Assert.IsTrue(ctx.WithOwner(default).RetDam, "WithOwner");
+            Assert.IsTrue(ctx.WithOwnerFaction(FactionType.Raider).RetDam, "WithOwnerFaction");
+            Assert.IsTrue(ctx.WithScaledExplosionDamage(0.5f).RetDam, "WithScaledExplosionDamage");
+            Assert.IsTrue(ctx.WithAutoExplosionMultiplier(0.25f).RetDam, "WithAutoExplosionMultiplier");
+            Assert.IsTrue(ctx.WithDestroyTiles(30f).RetDam, "WithDestroyTiles");
+            Assert.IsTrue(ctx.WithDop("stun", 1f, 60f).RetDam, "WithDop");
+        }
+
         // ── The content contract ─────────────────────────────────────────────────
 
         [Test]

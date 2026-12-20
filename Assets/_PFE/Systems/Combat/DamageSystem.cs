@@ -414,6 +414,37 @@ namespace PFE.Systems.Combat
             if (incoming <= 0f)
                 return DamageVerdict.Landed;
 
+            // ── Contact retaliation — AS3 `Unit.as:4079-4085` ────────────────────────────────────
+            // Inside `udarBullet`, AFTER the hit-avoidance roll passed and `param1.damage > 0`, and
+            // BEFORE the damage-spread roll:
+            //     if(this.retDamage && param1.retDam && Boolean(param1.owner))
+            //        param1.owner.udarUnit(this);
+            // `param1.owner.udarUnit(this)` is called directly, without `attKorp`'s AABB overlap test:
+            // a hoof kick or scorpion punch can land from 0.6-0.7 m away with the body boxes apart.
+            // The target's `TryRetaliateContactAttack` still applies its own `neujaz > 0` gate, grants
+            // the contact window, rolls the 0.8..1.2 contact variance, exchanges momentum and reports a
+            // `PendingDamage.Contact` hit back through this system.
+            if (!hit.ReachedDamageWithoutUdarBullet
+                && ctx.RetDam
+                && target is IContactRetaliator retaliator
+                && retaliator.RetaliatesOnContact)
+            {
+                object attacker = hit.Attacker;
+                if (attacker == null && ctx.OwnerId.IsValid)
+                {
+                    PFE.Core.Ids.IEntityRegistry registry = PFE.Core.RuntimeEntityIdContext.Registry;
+                    if (registry != null)
+                    {
+                        registry.TryGetEntity<object>(ctx.OwnerId, out attacker);
+                    }
+                }
+
+                if (attacker != null && !ReferenceEquals(attacker, target))
+                {
+                    retaliator.TryRetaliateContactAttack(attacker);
+                }
+            }
+
             // ── Damage spread ───────────────────────────────────────────────────────────────────
             // AS3 `Unit.as:4085` — `_loc4_ = param1.damage * (Math.random() * 0.6 + 0.7)`, inside the
             // `if (param1.damage > 0)` block, so it sits AFTER that gate (hence below, not above) and
@@ -654,7 +685,7 @@ namespace PFE.Systems.Combat
             // Short-circuiting matters as much as order: `dopCh >= 1` (62 of the 80 data rows) spends
             // NO draw, and a contusion roll happens only for an explosive hit on a living, non-robot
             // target. Both are expressed by only drawing when the guard passes.
-            ApplyOnHitEffects(hit, target, rng);
+            ApplyOnHitEffects(hit, target, outcome, rng);
 
             // ── The blood spray — AS3 `Unit.damage():3844-3901` ────────────────────────────────────
             //
@@ -1031,7 +1062,7 @@ namespace PFE.Systems.Combat
         /// hit on a living non-robot target. Rolling unconditionally would desynchronise the stream
         /// for every later hit in the tick while looking completely correct.</para>
         /// </remarks>
-        private void ApplyOnHitEffects(in PendingDamage hit, IDamageable target, IRngService rng)
+        private void ApplyOnHitEffects(in PendingDamage hit, IDamageable target, in DamageOutcome outcome, IRngService rng)
         {
             if (target is not IEffectReceiver receiver)
             {
@@ -1039,6 +1070,13 @@ namespace PFE.Systems.Combat
             }
 
             DamageContext ctx = hit.Context;
+
+            // AS3's stun / contusion rolls test `param1 / this.maxhp` AFTER `Unit.damage()` has already
+            // reduced `param1` in place — vulnerability, family multipliers, spark airborne halving,
+            // flat armour, skin, shield rating, crit, stealth crit, disintegration and allVulnerMult
+            // (`Unit.as:3527-3700`). The port's equivalent is `outcome.HpDamage` (the same post-armour
+            // figure `EmitBloodSpray` reads), not the raw pre-mitigation `ctx.BaseDamage` / blast value.
+            float appliedDamage = outcome.HpDamage;
 
             // The electrical stun draw — AS3 `:3751`, and it is the FIRST of the three rolls this
             // method takes. Gated on the electrical pair, the target being a machine, alive, and a draw
@@ -1051,22 +1089,21 @@ namespace PFE.Systems.Combat
                 && target.IsAlive
                 && MaxHealthOf(target) > 0f)
             {
-                robotStunRolled = rng.NextFloat() < ctx.BaseDamage / MaxHealthOf(target);
+                robotStunRolled = rng.NextFloat() < appliedDamage / MaxHealthOf(target);
             }
 
             // The contusion draw — AS3 `:3763`. Gated on an explosive hit, the target being alive and
             // susceptible, and a draw against `param1 / maxhp`. A blast does reach this: `Bullet.explRun`
             // calls `unit.damage()` directly and so does take it, which is why the gate is on the
-            // damage type rather than on the call path.
+            // damage type rather than on the call path. `appliedDamage` is already the resolved blast
+            // damage for an explosion, since `ResolveDamage` ran on the falloff-scaled `incoming`.
             bool contusionRolled = false;
             if (ctx.DamageType == DamageType.Explosive
                 && !ContusionImmune(target)
                 && target.IsAlive
                 && MaxHealthOf(target) > 0f)
             {
-                float chance = hit.IsExplosion
-                    ? ExplosionDamageFor(ctx, hit, target) / MaxHealthOf(target)
-                    : ctx.BaseDamage / MaxHealthOf(target);
+                float chance = appliedDamage / MaxHealthOf(target);
                 contusionRolled = rng.NextFloat() < chance;
             }
 
@@ -1090,7 +1127,7 @@ namespace PFE.Systems.Combat
                                    && (ctx.DopChance >= 1f || dopChancePassed);
             if (dopBlockEntered && ctx.DopEffect == "stun" && !receiver.IsMechanical)
             {
-                stunRolled = rng.NextFloat() < ctx.BaseDamage / MaxHealthOf(target);
+                stunRolled = rng.NextFloat() < appliedDamage / MaxHealthOf(target);
             }
 
             OnHitEffectProducers.Apply(

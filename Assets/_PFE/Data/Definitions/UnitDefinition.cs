@@ -614,6 +614,9 @@ namespace PFE.Data.Definitions
                  "Only the 3 units that author it (rat, tarakan, ant) are false.")]
         public bool leavesCorpse = true;
 
+        [Tooltip("AS3 `retDamage` (`<param retdam='1'/>`, Unit.as:190, 1367-1369): when true, a unit striking this target with a `retDam` hit (`WKick` hooves or `WPunch` scorpion punch) suffers this target's contact attack (`param1.owner.udarUnit(this)`, Unit.as:4081-4084).")]
+        public bool retDamage = false;
+
         [Tooltip("Is invulnerable")]
         public bool isInvulnerable = false;
 

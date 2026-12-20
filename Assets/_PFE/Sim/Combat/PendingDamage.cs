@@ -204,6 +204,20 @@ namespace PFE.Systems.Combat
         /// </remarks>
         public readonly Vector3 BulletPosition;
 
+        /// <summary>
+        /// The entity that caused this hit, when one exists — AS3 <c>param1.owner</c> in
+        /// <c>Unit.udarBullet</c>'s retaliation block (<c>Unit.as:4081</c>):
+        /// <c>if(this.retDamage &amp;&amp; param1.retDam &amp;&amp; Boolean(param1.owner))
+        /// param1.owner.udarUnit(this);</c>.
+        /// </summary>
+        /// <remarks>
+        /// A live reference rather than an <see cref="PFE.Core.Ids.EntityId"/> because the source
+        /// (projectile or melee volume) already holds the shooter and the target is asked to call back
+        /// into it directly. When this is null the resolver falls back to
+        /// <see cref="DamageContext.OwnerId"/> through the entity registry.
+        /// </remarks>
+        public readonly object Attacker;
+
         private PendingDamage(
             in DamageContext context,
             IDamageable target,
@@ -217,7 +231,8 @@ namespace PFE.Systems.Combat
             float travelDistancePixels,
             bool reachedDamageWithoutUdarBullet,
             bool skipsDamageVariance,
-            Vector3? bulletPosition)
+            Vector3? bulletPosition,
+            object attacker)
         {
             Context                       = context;
             Target                        = target;
@@ -233,6 +248,7 @@ namespace PFE.Systems.Combat
             SkipsDamageVariance           = skipsDamageVariance;
             HasBullet                     = bulletPosition.HasValue;
             BulletPosition                = bulletPosition ?? impactPosition;
+            Attacker                      = attacker;
         }
 
         /// <summary>A single-target hit — a bullet, a melee sweep, anything that reads <c>BaseDamage</c>.</summary>
@@ -248,7 +264,8 @@ namespace PFE.Systems.Combat
         /// </param>
         public static PendingDamage Direct(
             in DamageContext context, IDamageable target, Vector3 impactPosition,
-            float travelDistancePixels = 0f, Vector3? bulletPosition = null)
+            float travelDistancePixels = 0f, Vector3? bulletPosition = null,
+            object attacker = null)
             => new PendingDamage(context, target, impactPosition,
                                  isExplosion: false,
                                  explosionCentre: impactPosition,
@@ -259,7 +276,8 @@ namespace PFE.Systems.Combat
                                  travelDistancePixels: travelDistancePixels,
                                  reachedDamageWithoutUdarBullet: false,
                                  skipsDamageVariance: false,
-                                 bulletPosition: bulletPosition);
+                                 bulletPosition: bulletPosition,
+                                 attacker: attacker);
 
         /// <summary>
         /// A prop impact or any other hit that reaches <c>Unit.damage()</c> without a bullet — AS3
@@ -285,7 +303,8 @@ namespace PFE.Systems.Combat
                                  travelDistancePixels: 0f,
                                  reachedDamageWithoutUdarBullet: true,
                                  skipsDamageVariance: true,
-                                 bulletPosition: null);
+                                 bulletPosition: null,
+                                 attacker: null);
 
         /// <summary>
         /// An AoE blast against one target in range. The caller has already enumerated the overlap and
@@ -345,6 +364,7 @@ namespace PFE.Systems.Combat
                                  // A blast reaches damage() through explRun with no bullet object, and
                                  // AS3's blood block reads that same absence — a grenade spatters, its
                                  // shrapnel sprays.
-                                 bulletPosition: null);
+                                 bulletPosition: null,
+                                 attacker: null);
     }
 }

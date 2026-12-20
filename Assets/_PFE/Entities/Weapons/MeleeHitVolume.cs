@@ -619,7 +619,8 @@ namespace PFE.Entities.Weapons
                 // straight into `sound()` (`weapon/Bullet.as:531-532`), and a miss returns `-1`,
                 // which matches none of that method's material cases.
                 DamageVerdict verdict = _damageSystem.Report(PendingDamage.Direct(
-                    _damageContext, damageable, other.transform.position));
+                    _damageContext, damageable, other.transform.position,
+                    attacker: _ownerUnit));
 
                 // AS3's sound fires on the miss too — only the <b>material</b> half is suppressed by
                 // the `-1`, and the weapon's own `<snd hit>` is above that test in `Bullet.sound()`

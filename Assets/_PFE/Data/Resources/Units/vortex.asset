@@ -60,6 +60,7 @@ MonoBehaviour:
   weaponKrep: 1
   bloodType: 0
   leavesCorpse: 0
+  retDamage: 1
   isInvulnerable: 0
   canActivateTraps: 1
   usesSpecialStats: 0

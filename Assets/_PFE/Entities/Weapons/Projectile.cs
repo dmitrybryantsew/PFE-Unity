@@ -401,6 +401,14 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private Func<Vector2?> _muzzleSource;
 
+        /// <summary>
+        /// The unit that fired this shot — AS3 <c>param1.owner</c> for the <c>retDamage</c> retaliation
+        /// (<c>Unit.as:4081-4084</c>). Set per shot by <see cref="PFE.Systems.Weapons.ProjectileSpawner"/>,
+        /// cleared on pool reset.
+        /// </summary>
+        [LocalOnly]
+        private PFE.Entities.Units.UnitController _ownerUnit;
+
         // ── Unit collision — the sim's sub-stepped probe (Stage C) ──────────────────────────────
         // AS3's bullet keeps `parr`: the units it has already struck (`Bullet.as:69`, and `udar()` at
         // `:392-409` refuses a unit already in it), so one bullet hits each unit at most once. The port
@@ -2233,6 +2241,12 @@ namespace PFE.Entities.Weapons
         /// </summary>
         public void SetMuzzleSource(Func<Vector2?> source) => _muzzleSource = source;
 
+        /// <summary>
+        /// The firing unit, carried so a <c>retDamage</c> target can retaliate against it — AS3
+        /// <c>param1.owner.udarUnit(this)</c> (<c>Unit.as:4081-4084</c>). Cleared on pool reset.
+        /// </summary>
+        public void SetOwnerUnit(PFE.Entities.Units.UnitController ownerUnit) => _ownerUnit = ownerUnit;
+
         private int _springMode = 1;
 
         /// <summary>
@@ -3451,7 +3465,7 @@ namespace PFE.Entities.Weapons
                 // through one target hits the next one for less — AS3 spends `Bullet.damage` in place.
                 return _damageSystem.Report(PendingDamage.Direct(
                     EffectiveDamageContext(), target, targetPos, _traveledDistancePixels,
-                    bulletPosition));
+                    bulletPosition, attacker: _ownerUnit));
             }
 
             if (_hasDamageContext && overrideDamage < 0f)
@@ -3519,6 +3533,7 @@ namespace PFE.Entities.Weapons
             // when it is reused, and a test that spawns through the low-level factory overload would
             // silently inherit a live one. The spawner re-sets it on every shot.
             _muzzleSource       = null;
+            _ownerUnit          = null;
 
             // Stage C: a pooled instance must not stay registered after release. SimLoop.Register
             // de-duplicates, so leaving it registered would not double-register — it would keep the

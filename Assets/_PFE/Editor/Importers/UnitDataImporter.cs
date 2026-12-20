@@ -591,6 +591,15 @@ namespace PFE.Editor.Importers
                     unit.leavesCorpse = int.Parse(trupMatch.Groups[1].Value) > 0;
                 }
 
+                // AS3 `Unit.as:1367-1369`:
+                //     if(node.@retdam.length()) { this.retDamage = node.@retdam > 0; }
+                // Presence-tested like `trup`: an absent attribute leaves the field at its false default.
+                var retdamMatch = Regex.Match(attrs, @"\bretdam='(\d+)'");
+                if (retdamMatch.Success)
+                {
+                    unit.retDamage = int.Parse(retdamMatch.Groups[1].Value) > 0;
+                }
+
                 // AS3 `Unit.as:1371-1375`:
                 //     if(node.@hero.length()) { this.mHero = true; this.id_name = node.@hero; }
                 //

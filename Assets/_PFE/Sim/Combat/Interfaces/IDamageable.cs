@@ -398,4 +398,23 @@ namespace PFE.Systems.Combat
         /// </remarks>
         bool CanBeHit { get; }
     }
+
+    /// <summary>
+    /// A unit that answers AS3's <c>retDamage</c> flag — a <c>&lt;param retdam='1'/&gt;</c> target that
+    /// retaliates when struck by a shot carrying <c>Bullet.retDam</c> (<c>Unit.as:4081-4084</c>).
+    ///
+    /// <para>A separate optional interface rather than members on <see cref="IDamageable"/> for the
+    /// same reason <c>IEffectReceiver</c> is one: crates, mines and the existing test doubles must not
+    /// grow stubs for a behaviour only a unit has.</para>
+    /// </summary>
+    public interface IContactRetaliator
+    {
+        /// <summary><c>this.retDamage</c> — whether this target retaliates at all.</summary>
+        bool RetaliatesOnContact { get; }
+
+        /// <summary>
+        /// <c>param1.owner.udarUnit(this)</c> — hit the attacker with this target's contact attack.
+        /// </summary>
+        bool TryRetaliateContactAttack(object attacker);
+    }
 }
