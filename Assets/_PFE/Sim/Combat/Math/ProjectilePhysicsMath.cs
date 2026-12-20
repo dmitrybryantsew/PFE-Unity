@@ -908,5 +908,96 @@ namespace PFE.Systems.Weapons
             return new SmartBulletStepResult(pPx * VelocityScale, speedPx * VelocityScale);
         }
 
+        // ── In-wall spawn latch (Weapon.as:1479-1491, Bullet.as:476-497) ─────────────────────
+
+        /// <summary>
+        /// Whether a shot starts latched as inside its spawn wall — AS3 <c>Weapon.as:1479-1491</c>:
+        /// <code>
+        /// if(this.fromWall)
+        /// {
+        ///    try { if(loc.getAbsTile(this.bulX, this.bulY).phis) this.b.inWall = true; }
+        ///    catch(err:*)
+        ///    {
+        ///    }
+        /// }
+        /// </code>
+        /// <para>Only a <c>fromWall</c> weapon whose spawn cell is solid arms the latch; every other
+        /// shot starts outside it. <paramref name="spawnCellSolid"/> is the port's <c>phis</c>
+        /// truthiness answer, narrowed to <c>ProjectileOcclusionRule.BlocksProjectile</c> so it matches
+        /// the geometry the swept tile seam actually collides with.</para>
+        /// </summary>
+        public static bool ShouldArmInWall(bool fromWall, bool spawnCellSolid)
+            => fromWall && spawnCellSolid;
+
+        /// <summary>
+        /// One tick of the <c>inWall</c> state machine — AS3 <c>weapon/Bullet.as:478-496</c>:
+        /// <code>
+        /// if(tileCondition)
+        /// {
+        ///    if(!this.inWall)
+        ///    {
+        ///       this.popadalo(_loc3_.mat);
+        ///       ...
+        ///       this.tilehit = true;
+        ///    }
+        /// }
+        /// else
+        /// {
+        ///    this.inWall = false;
+        /// }
+        /// </code>
+        /// <para><b>Returns true when the tile hit should be reported</b> (a solid cell and the round
+        /// is not already inside its spawn wall). A solid cell while <paramref name="inWall"/> is
+        /// already true suppresses the hit and keeps the latch; a non-solid cell clears the latch so
+        /// the round collides normally with the next wall it enters.</para>
+        /// </summary>
+        public static bool StepInWallTileGate(ref bool inWall, bool cellIsSolid)
+        {
+            if (!cellIsSolid)
+            {
+                inWall = false;
+                return false;
+            }
+
+            return !inWall;
+        }
+
+        // ── Initial-overlap classification (Bullet.as:476 point test vs 93 px capsule) ─────────
+
+        /// <summary>
+        /// Step between forward probes when the initial-overlap branch locates the solid cell the
+        /// 93 px capsule's leading tip reached while the round's centre is still in air.
+        /// </summary>
+        public const float InitialOverlapProbeStepPx = 2f;
+
+        /// <summary>What an initial-overlap sweep contact means for a round whose centre is in hand.</summary>
+        public enum InitialOverlapOutcome
+        {
+            /// <summary>Only the rear cap behind the muzzle overlaps a wall behind the shooter — fly on.</summary>
+            Ignore,
+
+            /// <summary>The centre itself is in a solid cell — resolve that wall, as AS3's point test does.</summary>
+            HitCentre,
+
+            /// <summary>The centre is in air but the leading cap reached a solid cell ahead — resolve that wall.</summary>
+            HitForward,
+        }
+
+        /// <summary>
+        /// Classifies a <c>TrySweep</c> initial overlap (contact point = <c>fromPx</c>, normal zero).
+        ///
+        /// <para><b>AS3's bullet is a point at X,Y</b> (<c>weapon/Bullet.as:476</c>), while the
+        /// port's capsule is 93 px long and reaches 46.5 px behind and ahead of <c>fromPx</c>. A centre
+        /// in air with nothing solid along the forward half can only be the rear cap touching a wall
+        /// the shooter is standing against and firing away from — AS3 does not hit there, so the shot
+        /// must not detonate at the muzzle. A centre in air with a solid cell ahead is the leading cap
+        /// touching that wall early; the hit belongs to the forward wall tile, never the air cell at
+        /// the centre.</para>
+        /// </summary>
+        public static InitialOverlapOutcome ClassifyInitialOverlap(bool centreIsSolid, bool forwardHalfHasSolid)
+        {
+            if (centreIsSolid) return InitialOverlapOutcome.HitCentre;
+            return forwardHalfHasSolid ? InitialOverlapOutcome.HitForward : InitialOverlapOutcome.Ignore;
+        }
     }
 }

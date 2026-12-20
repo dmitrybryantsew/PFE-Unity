@@ -528,7 +528,10 @@ namespace PFE.Systems.Weapons.Controllers
                     damage:        damCtx,
                     pelletIndex:   i,
                     totalPellets:  pellets,
-                    cues:          i == 0 ? cues : ShotCues.None
+                    cues:          i == 0 ? cues : ShotCues.None,
+                    // AS3 `Weapon.as:1479-1491` — `fromWall` rides on the base Weapon too (WMagic
+                    // inherits Weapon.shoot through super.shoot), so carry it on the plan.
+                    fromWall:      State.FromWall
                 ));
             }
 

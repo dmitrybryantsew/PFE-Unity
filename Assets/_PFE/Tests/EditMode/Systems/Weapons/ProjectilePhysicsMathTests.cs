@@ -1652,6 +1652,236 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.That(tt6, Does.Contain("bulletAccel: 0.2"), "ttweap6 accel = 0.2 px/frame².");
         }
 
+        // ── In-wall spawn latch & initial-overlap classification ──────────────────────────────
+
+        [Test]
+        public void ShouldArmInWall_IsTrueOnlyWhenFromWallAndSpawnCellIsSolid()
+        {
+            Assert.IsTrue(ProjectilePhysicsMath.ShouldArmInWall(fromWall: true, spawnCellSolid: true),
+                "Weapon.as:1479-1491 arms Bullet.inWall only when `fromWall` is set and the spawn " +
+                "cell's phis is truthy.");
+            Assert.IsFalse(ProjectilePhysicsMath.ShouldArmInWall(fromWall: true, spawnCellSolid: false),
+                "A fromWall shot spawned in air must not arm inWall — otherwise its first real wall " +
+                "would be ignored.");
+            Assert.IsFalse(ProjectilePhysicsMath.ShouldArmInWall(fromWall: false, spawnCellSolid: true),
+                "An ordinary shot spawned in a wall resolves that wall normally; inWall is " +
+                "fromWall-only (Weapon.as:1479).");
+            Assert.IsFalse(ProjectilePhysicsMath.ShouldArmInWall(fromWall: false, spawnCellSolid: false));
+        }
+
+        [Test]
+        public void StepInWallTileGate_SuppressesHitsInsideTheSpawnWall_AndClearsOnEnteringAir()
+        {
+            // AS3 Weapon.as:1483-1485: `if(loc.getAbsTile(bulX,bulY).phis) b.inWall = true`.
+            bool inWall = ProjectilePhysicsMath.ShouldArmInWall(fromWall: true, spawnCellSolid: true);
+            Assert.IsTrue(inWall, "Precondition: the spawn latch is armed inside a solid cell.");
+
+            // Bullet.as:476-492 — the tile condition holds, but `if(!this.inWall)` is false: no hit.
+            Assert.IsFalse(ProjectilePhysicsMath.StepInWallTileGate(ref inWall, cellIsSolid: true),
+                "While inWall is true, a solid cell must suppress the tile hit (Bullet.as:478).");
+            Assert.IsTrue(inWall, "The latch stays armed while the round remains inside the spawn wall.");
+
+            // A second solid tick still suppresses.
+            Assert.IsFalse(ProjectilePhysicsMath.StepInWallTileGate(ref inWall, cellIsSolid: true));
+            Assert.IsTrue(inWall);
+
+            // Bullet.as:494-496 — the tile condition fails in air, so the else branch clears inWall.
+            Assert.IsFalse(ProjectilePhysicsMath.StepInWallTileGate(ref inWall, cellIsSolid: false),
+                "An air cell reports no hit; it clears inWall (Bullet.as:496).");
+            Assert.IsFalse(inWall, "After exiting the spawn wall the latch is cleared.");
+
+            // Bullet.as:478 — the next wall now satisfies `!this.inWall` and reports the hit.
+            Assert.IsTrue(ProjectilePhysicsMath.StepInWallTileGate(ref inWall, cellIsSolid: true),
+                "Once in open air, the next wall must report a normal tile hit.");
+            Assert.IsFalse(inWall, "The hit does not re-arm the latch.");
+
+            // Control: an ordinary round (never armed) hits its first solid cell immediately.
+            bool ordinary = false;
+            Assert.IsTrue(ProjectilePhysicsMath.StepInWallTileGate(ref ordinary, cellIsSolid: true));
+            Assert.IsFalse(ordinary);
+            Assert.IsFalse(ProjectilePhysicsMath.StepInWallTileGate(ref ordinary, cellIsSolid: false),
+                "Air never reports a hit for an ordinary round.");
+        }
+
+        [Test]
+        public void StepInWallTileGate_FromWallSpawnedInAir_NeverArms_SoFirstSolidHits()
+        {
+            bool inWall = ProjectilePhysicsMath.ShouldArmInWall(fromWall: true, spawnCellSolid: false);
+            Assert.IsFalse(inWall, "Precondition: a fromWall shot in an air spawn cell does not arm inWall.");
+
+            Assert.IsTrue(ProjectilePhysicsMath.StepInWallTileGate(ref inWall, cellIsSolid: true),
+                "A fromWall weapon not spawned inside a wall must still hit the first wall it enters.");
+        }
+
+        [Test]
+        public void InitialOverlap_CentreInAir_NoForwardSolid_IsRearTailOnly_AndMustBeIgnored()
+        {
+            // Firing away from a wall behind the shooter: only the 46.5 px rear cap overlaps that
+            // wall while the centre is in air and nothing solid lies along the forward half. AS3's
+            // point bullet at fromPx is moving away and must not detonate at the muzzle.
+            Assert.AreEqual(ProjectilePhysicsMath.InitialOverlapOutcome.Ignore,
+                ProjectilePhysicsMath.ClassifyInitialOverlap(centreIsSolid: false, forwardHalfHasSolid: false));
+        }
+
+        [Test]
+        public void InitialOverlap_CentreInAir_ForwardSolid_ResolvesTheForwardWall()
+        {
+            // Leading tip of the 93 px capsule reached a wall ahead while fromPx is in air. The hit
+            // must resolve to that wall, never the air cell at the centre.
+            Assert.AreEqual(ProjectilePhysicsMath.InitialOverlapOutcome.HitForward,
+                ProjectilePhysicsMath.ClassifyInitialOverlap(centreIsSolid: false, forwardHalfHasSolid: true));
+        }
+
+        [Test]
+        public void InitialOverlap_CentreInSolid_ResolvesTheCentreTile()
+        {
+            Assert.AreEqual(ProjectilePhysicsMath.InitialOverlapOutcome.HitCentre,
+                ProjectilePhysicsMath.ClassifyInitialOverlap(centreIsSolid: true, forwardHalfHasSolid: false));
+            Assert.AreEqual(ProjectilePhysicsMath.InitialOverlapOutcome.HitCentre,
+                ProjectilePhysicsMath.ClassifyInitialOverlap(centreIsSolid: true, forwardHalfHasSolid: true),
+                "A solid centre always wins over the forward probe — the spawn tile is the first contact.");
+        }
+
+        [Test]
+        public void InitialOverlap_ProbeStep_SamplesTheForwardHalfFinelyEnough()
+        {
+            // The capsule's forward half is 46.5 px (93/2); a probe step coarser than a tile could
+            // step over a wall cell entirely. 2 px gives >20 samples across that reach.
+            Assert.That(ProjectilePhysicsMath.InitialOverlapProbeStepPx, Is.GreaterThan(0f));
+            Assert.That(ProjectilePhysicsMath.InitialOverlapProbeStepPx, Is.LessThan(10f),
+                "the forward probe must not skip a 40 px tile cell.");
+        }
+
+        // ── fromWall / inWall wiring lints (Weapon.as:1479-1491, Bullet.as:478-496) ──────────
+
+        private const string WeaponRuntimeStatePath    = "Sim/Weapons/WeaponRuntimeState.cs";
+        private const string MagicControllerPath       = "Sim/Weapons/Controllers/MagicWeaponController.cs";
+        private const string ProjectileFactoryContract = "Systems/Combat/IProjectileFactory.cs";
+        private const string EnemyWeaponMountPath      = "Systems/Weapons/EnemyWeaponMount.cs";
+        private const string AlicornControllerPath     = "Entities/Enemies/Archetypes/Alicorn/AlicornController.cs";
+
+        [Test]
+        public void Projectile_Initialize_AcceptsFromWall_AndArmsInWallAtSpawn()
+        {
+            string source = SourceLint.ReadStripped(ProjectilePath);
+            Assert.That(source, Does.Contain("bool  fromWall     = false"),
+                "Initialize must accept an optional fromWall flag (Weapon.as:1479-1491), default " +
+                "false so every existing caller stays source-compatible.");
+
+            string init = SourceLint.MethodBody(
+                source, "public void Initialize(float damage, float speed, Vector2 direction,");
+            Assert.That(init, Does.Contain("ProjectilePhysicsMath.ShouldArmInWall("),
+                "the spawn latch must come from the pure Weapon.as:1479-1491 rule.");
+            Assert.That(init, Does.Contain("ProjectileOcclusionRule.BlocksProjectile(spawnTile)"),
+                "the spawn cell test is the projectile occluder predicate, matching the chain mirror.");
+            Assert.That(init, Does.Contain("_inWall        = false;"),
+                "Initialize clears the latch before the pure rule may arm it.");
+        }
+
+        [Test]
+        public void Projectile_ResetProjectile_ClearsInWall()
+        {
+            string reset = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath), "public void ResetProjectile()");
+            Assert.That(reset, Does.Contain("_inWall              = false;"),
+                "a pooled round must not inherit the previous shot's in-wall latch.");
+
+            string source = SourceLint.ReadStripped(ProjectilePath);
+            Assert.That(HasMarkerAbove(source, "private bool _inWall;", "[Authoritative]"),
+                "_inWall is tick-mutated flight state that suppresses tile hits — it must carry " +
+                "[Authoritative].");
+        }
+
+        [Test]
+        public void Projectile_TryTileContact_UsesTheInWallGate_AndInitialOverlapClassifier()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath),
+                "private bool TryTileContact(Vector2 fromPx, Vector2 deltaPx, out Vector2 contactPx)");
+
+            Assert.That(body, Does.Contain("ProjectilePhysicsMath.StepInWallTileGate(ref _inWall, centreSolid)"),
+                "the inWall state machine must come from the pure Bullet.as:478-496 gate.");
+            Assert.That(body, Does.Contain("ProjectilePhysicsMath.ClassifyInitialOverlap(centreSolid, forwardSolid)"),
+                "an initial overlap must be classified by the pure rear-cap/forward-wall rule.");
+            Assert.That(body, Does.Contain("ProjectilePhysicsMath.InitialOverlapOutcome.Ignore"),
+                "a rear-cap-only overlap must not stop the shot.");
+            Assert.That(body, Does.Contain("TryFindSolidTileAlongForwardHalf("),
+                "a leading-tip overlap in air must resolve to the forward solid tile.");
+        }
+
+        [Test]
+        public void Projectile_TryGridTileAt_ForwardProbesAir_AndGridImpactNeverDamagesAir()
+        {
+            string source = SourceLint.ReadStripped(ProjectilePath);
+
+            string grid = SourceLint.MethodBody(
+                source,
+                "private bool TryGridTileAt(Vector2 contactPx, out TileData tile, out RoomInstance room)");
+            Assert.That(grid, Does.Contain("TryFindSolidTileAlongForwardHalf("),
+                "an initial overlap whose centre is in Air must probe the forward half for the real wall.");
+            Assert.That(grid, Does.Contain("!ProjectileOcclusionRule.BlocksProjectile(tile)"),
+                "the forward probe only runs when the centre cell is not a projectile occluder.");
+
+            string gridImpact = SourceLint.MethodBody(
+                source,
+                "private void HandleGridTileImpact(TileData tile, RoomInstance room, Vector3 impactWorld)");
+            Assert.That(gridImpact, Does.Contain("!ProjectileOcclusionRule.BlocksProjectile(tile)"),
+                "HandleGridTileImpact must never damage an Air/Platform/Stair cell.");
+
+            string resolve = SourceLint.MethodBody(source, "private void ResolveTileImpact(Vector2 contactPx)");
+            Assert.That(resolve, Does.Contain("!ProjectileOcclusionRule.BlocksProjectile(tile)"),
+                "ResolveTileImpact must reject non-blocking cells before damage.");
+        }
+
+        [Test]
+        public void FromWall_IsPlumbedFromTheAlicornWeaponToTheProjectile()
+        {
+            string state = SourceLint.ReadStripped(WeaponRuntimeStatePath);
+            Assert.That(state, Does.Contain("public bool FromWall;"),
+                "WeaponRuntimeState must carry the per-instance AS3 Weapon.fromWall flag.");
+
+            string plan = SourceLint.ReadStripped(ShotPlanPath);
+            Assert.That(plan, Does.Contain("public readonly bool FromWall;"));
+            Assert.That(plan, Does.Contain("bool fromWall         = false"),
+                "the plan constructor takes fromWall optionally so existing callers stay unchanged.");
+            Assert.That(plan, Does.Contain("FromWall       = fromWall;"));
+
+            string shoot = SourceLint.MethodBody(
+                SourceLint.ReadStripped(RangedControllerPath), "private void Shoot()");
+            Assert.That(shoot, Does.Contain("fromWall:       State.FromWall"),
+                "the ranged shot plan must carry the weapon's fromWall flag.");
+
+            string magicShoot = SourceLint.MethodBody(
+                SourceLint.ReadStripped(MagicControllerPath), "private void Shoot()");
+            Assert.That(magicShoot, Does.Contain("fromWall:      State.FromWall"),
+                "WMagic inherits Weapon.shoot, so its plan carries fromWall too.");
+
+            string spawn = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectileSpawnerPath), "private void SpawnProjectile(ShotPlan plan)");
+            Assert.That(spawn, Does.Contain("fromWall: plan.FromWall"),
+                "the spawner must hand the plan's fromWall flag to the factory.");
+
+            string factorySource = SourceLint.ReadStripped(ProjectileFactoryPath);
+            Assert.That(factorySource, Does.Contain("bool fromWall = false"));
+            string create = SourceLint.MethodBody(factorySource, "public Projectile Create(WeaponDefinition weapon");
+            Assert.That(create, Does.Contain("fromWall:       fromWall"),
+                "ProjectileFactory passes fromWall into Initialize (Weapon.as:1479-1491).");
+
+            string contract = SourceLint.ReadStripped(ProjectileFactoryContract);
+            Assert.That(contract, Does.Contain("bool fromWall = false"));
+
+            string mount = SourceLint.ReadStripped(EnemyWeaponMountPath);
+            Assert.That(mount, Does.Contain("public void MarkFromWall()"),
+                "EnemyWeaponMount mirrors MarkAutomaticTrigger with MarkFromWall for the alicorn's alilight.");
+            Assert.That(mount, Does.Contain("_controller.State.FromWall = true;"));
+
+            string alicorn = SourceLint.StripCommentsKeepStrings(
+                File.ReadAllText(Path.Combine(SourceLint.ProjectRoot(), "Assets", "_PFE", AlicornControllerPath)));
+            string equip = SourceLint.MethodBody(alicorn, "private void EquipAlicornWeapons()");
+            Assert.That(equip, Does.Contain("EquipWeapon(\"alilight\")?.MarkFromWall();"),
+                "AS3 UnitAlicorn.as:150 sets currentWeapon.fromWall = true on alilight.");
+        }
+
         private static bool HasMarkerAbove(string source, string fieldDeclaration, string marker)
         {
             string[] lines = source.Split('\n');

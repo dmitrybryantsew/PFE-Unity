@@ -205,6 +205,45 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             AssertVector(SimPosition, ExpectedEndUnits, "the sim still advances in units.");
         }
 
+        [Test]
+        public void SimTick_InitialOverlapWithZeroNormalInAir_DoesNotStopAndClearsInWall()
+        {
+            // A fromWall shot that has just left its spawn wall: the latch is still armed, the
+            // centre is in air, and TrySweep reports an initial overlap (contact = fromPx, normal
+            // zero) — e.g. only the capsule's rear cap grazing the wall behind the muzzle. AS3's
+            // point bullet at fromPx flies away, so the tick must advance and clear the latch.
+            SetField("_registeredOnSimLoop", true);
+            SetField("_inWall", true);
+            _world.ReportsContact = true;
+            _world.ContactPointPx = StartPx;
+            _world.ContactNormal  = Vector2.zero;
+
+            _projectile.SimTick(0);
+
+            Assert.IsFalse((bool)GetField("_pendingReturnToPool"),
+                "a rear-cap-only initial overlap must not detonate the shot at the muzzle.");
+            Assert.IsFalse((bool)GetField("_inWall"),
+                "the first air tick clears the spawn-wall latch (Bullet.as:496).");
+            AssertVector(SimPosition, ExpectedEndUnits,
+                "the round keeps flying along the same segment.");
+        }
+
+        [Test]
+        public void SimTick_SweptWallContactWithNonZeroNormal_StillStopsTheRound()
+        {
+            // Control for the test above: the same scripted world reporting a real swept face
+            // (unit normal) must still be adopted as the stopping contact.
+            SetField("_registeredOnSimLoop", true);
+            _world.ContactPointPx = new Vector2(450f, 40f);
+            _world.ContactNormal  = Vector2.up;
+            _world.ReportsContact = true;
+
+            _projectile.SimTick(0);
+
+            AssertVector(SimPosition, new Vector2(4.5f, 0.4f),
+                "a genuine swept tile contact still resolves (existing behaviour).");
+        }
+
         // ── helpers ──────────────────────────────────────────────────────────────────────────
 
         private Vector2 SimPosition => (Vector2)GetField("_simPosition");

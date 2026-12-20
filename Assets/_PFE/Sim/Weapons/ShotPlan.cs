@@ -139,6 +139,14 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public readonly bool Sticky;
 
+        /// <summary>
+        /// AS3 <c>Weapon.fromWall</c> (<c>Weapon.as:232</c>, <c>:1479-1491</c>) — the per-weapon flag
+        /// an owner sets on a weapon that may fire from inside a wall (<c>UnitAlicorn.as:150</c> on
+        /// <c>alilight</c>). Carried on the plan so the factory can arm <c>Bullet.inWall</c> at
+        /// spawn and suppress the spawn tile's hit (<c>Bullet.as:478-496</c>).
+        /// </summary>
+        public readonly bool FromWall;
+
         // ── Constructor ───────────────────────────────────────────────────────
 
         public ShotPlan(
@@ -157,7 +165,8 @@ namespace PFE.Systems.Weapons
             bool isMine           = false,
             bool sticky           = false,
             bool distExpl         = false,
-            Vector2 distExplTarget = default)
+            Vector2 distExplTarget = default,
+            bool fromWall         = false)
         {
             Origin         = origin;
             WorldPosition  = worldPosition;
@@ -175,6 +184,7 @@ namespace PFE.Systems.Weapons
             Sticky         = sticky;
             DistExpl       = distExpl;
             DistExplTarget = distExplTarget;
+            FromWall       = fromWall;
         }
     }
 

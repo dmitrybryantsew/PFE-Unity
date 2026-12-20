@@ -127,6 +127,16 @@ namespace PFE.Systems.Weapons
         /// </remarks>
         public bool AutomaticTrigger;
 
+        /// <summary>
+        /// AS3 <c>Weapon.fromWall</c> (<c>Weapon.as:232</c>), set by the owning unit rather than the
+        /// weapon row: <c>UnitAlicorn.as:150</c> writes <c>currentWeapon.fromWall = true</c> on its
+        /// <c>alilight</c>. When set, <c>Weapon.shoot()</c> arms <c>Bullet.inWall</c> at spawn when
+        /// the muzzle is inside a solid tile (<c>Weapon.as:1479-1491</c>), so that wall does not
+        /// detonate the round (<c>Bullet.as:478-496</c>). Per-instance, like
+        /// <see cref="AutomaticTrigger"/>, because a definition is shared by every wielder.
+        /// </summary>
+        public bool FromWall;
+
         // ── Magazine / durability ──────────────────────────────────────────────
         public int CurrentAmmo;         // hold in AS3 — bullets in current magazine
         public int CurrentDurability;   // hp in AS3

@@ -51,7 +51,8 @@ namespace PFE.Systems.Combat
         public Projectile Create(WeaponDefinition weapon, Vector3 position, Vector2 direction,
                                  float? penetrationOverride = null,
                                  float explRadiusMultiplier = 1f,
-                                 Vector2? distExplTarget = null)
+                                 Vector2? distExplTarget = null,
+                                 bool fromWall = false)
         {
             if (weapon == null)
             {
@@ -132,7 +133,10 @@ namespace PFE.Systems.Combat
                 // `setBullet():1676`). One of the three values the blast's *shape* owns — the
                 // per-target radius and the throw — and therefore a fact about the round, not about
                 // the definition the resolver could read back later.
-                explTip:        weapon.explTip);
+                explTip:        weapon.explTip,
+                // AS3 `Weapon.as:1479-1491` — the per-weapon `fromWall` flag (set by its owner on
+                // `alilight`, `UnitAlicorn.as:150`) arms `Bullet.inWall` when the spawn cell is solid.
+                fromWall:       fromWall);
 
             // AS3 gives every weapon with no `vbul` the `visualBullet` default (Weapon.as:521-525) —
             // see ProjectileVisualDefaults. Without this a null definition reaches ApplyVisual, which

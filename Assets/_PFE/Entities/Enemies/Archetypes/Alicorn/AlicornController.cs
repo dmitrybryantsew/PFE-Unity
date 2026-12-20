@@ -193,7 +193,8 @@ namespace PFE.Entities.Enemies.Archetypes
             if (Stats == null || !HasWeaponServices) return;
 
             // AS3 UnitAlicorn.as:146 — unconditional, on every tier.
-            EquipWeapon("alilight");
+            // UnitAlicorn.as:150 sets `currentWeapon.fromWall = true` on this weapon only.
+            EquipWeapon("alilight")?.MarkFromWall();
 
             // AS3 UnitAlicorn.as:174 — the psy weapon exists only on tr3.
             if (Tier == 3) EquipWeapon("alipsy");

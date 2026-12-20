@@ -415,6 +415,15 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private Vector2 _lastContactNormal;
 
+        /// <summary>
+        /// AS3 <c>Bullet.inWall</c> (<c>weapon/Bullet.as:129</c>) — true while a <c>fromWall</c> round
+        /// (<c>Weapon.as:1479-1491</c>) is still inside the solid cell it spawned in. While latched,
+        /// the spawn wall must not detonate it (<c>Bullet.as:478-496</c>); the first tick whose centre
+        /// is open air clears the latch so the next wall stops the round normally.
+        /// </summary>
+        [Authoritative]
+        private bool _inWall;
+
         // ── Visual ───────────────────────────────────────────────────────────
 
         private ProjectileVisualDefinition _currentVisual;
@@ -969,6 +978,20 @@ namespace PFE.Entities.Weapons
 
             Vector2 facing = _velocity.sqrMagnitude > 0.0001f ? _velocity.normalized : Vector2.right;
 
+            bool centreSolid = TryRoomTileAt(fromPx, out TileData centreTile, out _)
+                               && ProjectileOcclusionRule.BlocksProjectile(centreTile);
+
+            // AS3 weapon/Bullet.as:478-496 — a `fromWall` round spawned inside a solid tile keeps
+            // `inWall` true and suppresses the tile hit while its centre remains inside that wall.
+            // The first tick whose centre is open air clears the latch; the round then collides
+            // normally with the next wall it enters.
+            bool gateRejectsHit = !ProjectilePhysicsMath.StepInWallTileGate(ref _inWall, centreSolid);
+            if (gateRejectsHit && centreSolid)
+            {
+                _tileContactActive = false;
+                return false;
+            }
+
             bool touching = _physicsWorld.TrySweepTiles(
                 fromPx, deltaPx, _shapeSizePx, facing, out Vector2 point, out Vector2 normal);
 
@@ -980,10 +1003,105 @@ namespace PFE.Entities.Weapons
 
             if (_tileContactActive) return false;
 
+            if (normal.sqrMagnitude <= 0f)
+            {
+                // Initial overlap: TrySweep reports the start position with a degenerate normal
+                // (CastResult's contract). The 93 px capsule extends 46.5 px behind AND ahead of
+                // `fromPx`, while AS3's bullet is a point at `fromPx`. Classify which end is at fault.
+                bool forwardSolid = false;
+                Vector2 forwardPx = default;
+                if (!centreSolid)
+                {
+                    forwardSolid = TryFindSolidTileAlongForwardHalf(
+                        fromPx, facing, out forwardPx, out _, out _);
+                }
+
+                ProjectilePhysicsMath.InitialOverlapOutcome outcome =
+                    ProjectilePhysicsMath.ClassifyInitialOverlap(centreSolid, forwardSolid);
+
+                if (outcome == ProjectilePhysicsMath.InitialOverlapOutcome.Ignore)
+                {
+                    // Rear-cap overlap only — the centre is in air and nothing solid lies along the
+                    // forward half. The wall behind the muzzle must not detonate the shot at spawn.
+                    _tileContactActive = false;
+                    return false;
+                }
+
+                if (outcome == ProjectilePhysicsMath.InitialOverlapOutcome.HitForward)
+                {
+                    // The leading tip already reached a wall ahead; resolve that real wall tile.
+                    point = forwardPx;
+                }
+
+                _tileContactActive = true;
+                _lastContactNormal = normal;
+                contactPx          = point;
+                return true;
+            }
+
             _tileContactActive = true;
             _lastContactNormal = normal;
             contactPx          = point;
             return true;
+        }
+
+        // ── Tile-grid lookups for the initial-overlap / in-wall cases ─────────────────────────
+
+        // The grid tile at a world-pixel point, with the room that owns it. False when the point is
+        // outside every mirrored room (no tile semantics to consult) or the cell is unbuilt.
+        private bool TryRoomTileAt(Vector2 probePx, out TileData tile, out RoomInstance room)
+        {
+            tile = null;
+            room = null;
+
+            if (_physicsWorld == null ||
+                !_physicsWorld.TryGetRoomTileQueryAt(
+                    probePx, out PFE.Systems.Physics.RoomTileQuery roomQuery) ||
+                roomQuery.Service == null || roomQuery.Service.Room == null)
+            {
+                return false;
+            }
+
+            ITileQueryService query = roomQuery.Service;
+            room = query.Room;
+            Vector2 localPx = probePx - query.OriginPixel;
+            tile = room.GetTileAtCoord(WorldCoordinates.PixelToTile(localPx));
+            return tile != null;
+        }
+
+        // Walks the forward half of the capsule from `fromPx` to `fromPx + facing * halfLength`,
+        // returning the first projectile-occluding tile the leading tip reached. Used when the
+        // capsule reports an initial overlap while its centre is in an Air cell: the hit must
+        // resolve to the real wall ahead, never to the air cell at the centre.
+        private bool TryFindSolidTileAlongForwardHalf(
+            Vector2 fromPx, Vector2 facing, out Vector2 solidPx,
+            out TileData solidTile, out RoomInstance solidRoom)
+        {
+            solidPx   = default;
+            solidTile = null;
+            solidRoom = null;
+
+            float halfLengthPx = _shapeSizePx.x * 0.5f;
+            if (halfLengthPx <= 0f) return false;
+
+            Vector2 dir = facing.sqrMagnitude > 0.0001f ? facing.normalized : Vector2.right;
+            float stepPx = ProjectilePhysicsMath.InitialOverlapProbeStepPx;
+            int steps = Mathf.Max(1, Mathf.CeilToInt(halfLengthPx / stepPx));
+
+            for (int i = 1; i <= steps; i++)
+            {
+                float distancePx = Mathf.Min(halfLengthPx, i * stepPx);
+                Vector2 probePx  = fromPx + dir * distancePx;
+                if (!TryRoomTileAt(probePx, out TileData tile, out RoomInstance room)) continue;
+                if (!ProjectileOcclusionRule.BlocksProjectile(tile)) continue;
+
+                solidPx   = probePx;
+                solidTile = tile;
+                solidRoom = room;
+                return true;
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -1208,6 +1326,16 @@ namespace PFE.Entities.Weapons
             {
                 if (tile.doorOcclusion == TileData.NoDoorOcclusion)
                 {
+                    // Only a projectile-occluding cell may be damaged. An Air / Platform / Stair
+                    // cell is not a wall — AS3 tests phis == 1 (Bullet.as:476) — so it must never
+                    // reach HandleGridTileImpact (which would stop the round on nothing and damage
+                    // nothing). TryGridTileAt's forward probe resolves an air-centre initial overlap
+                    // to the real solid wall ahead instead.
+                    if (!ProjectileOcclusionRule.BlocksProjectile(tile))
+                    {
+                        return;
+                    }
+
                     // A plain wall cell: damaged straight from its TileData — the same priority the
                     // TileCollider probe used to have, so an overlapping door collider can never
                     // move a wall hit.
@@ -1288,18 +1416,27 @@ namespace PFE.Entities.Weapons
                 ? contactPx - _lastContactNormal * 2f
                 : contactPx;
 
-            if (_physicsWorld == null ||
-                !_physicsWorld.TryGetRoomTileQueryAt(
-                    probePx, out PFE.Systems.Physics.RoomTileQuery roomQuery) ||
-                roomQuery.Service.Room == null)
+            if (!TryRoomTileAt(probePx, out tile, out room))
             {
                 return false;
             }
 
-            ITileQueryService query = roomQuery.Service;
-            room = query.Room;
-            Vector2 localPx = probePx - query.OriginPixel;
-            tile = room.GetTileAtCoord(WorldCoordinates.PixelToTile(localPx));
+            // An initial overlap reports the centre with a zero normal. If that cell is not a
+            // projectile occluder (Air / Platform / Stair / level-2 grate), the 93 px capsule's
+            // leading tip reached a solid tile ahead of the centre — probe the forward half so the
+            // impact resolves to that real wall instead of the air cell at the centre.
+            if (_lastContactNormal.sqrMagnitude <= 0f &&
+                !ProjectileOcclusionRule.BlocksProjectile(tile))
+            {
+                Vector2 facing = _velocity.sqrMagnitude > 0.0001f ? _velocity.normalized : Vector2.right;
+                if (TryFindSolidTileAlongForwardHalf(
+                        probePx, facing, out _, out TileData forwardTile, out RoomInstance forwardRoom))
+                {
+                    tile = forwardTile;
+                    room = forwardRoom;
+                }
+            }
+
             return tile != null;
         }
 
@@ -1310,6 +1447,11 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private void HandleGridTileImpact(TileData tile, RoomInstance room, Vector3 impactWorld)
         {
+            if (tile == null || !ProjectileOcclusionRule.BlocksProjectile(tile))
+            {
+                return;
+            }
+
             // AS3 Bullet.sound()'s tile arm passes the tile's own `mat` — the raw AS3 index stored
             // on TileData, converted exactly as the retired TileSurface component did.
             PlayImpactSound(TileSurface.FromAs3Material((int)tile.material), impactWorld, surfaceSound: true);
@@ -1409,6 +1551,9 @@ namespace PFE.Entities.Weapons
         ///   distExpl     → AS3 `weap.distExpl` (`Weapon.as:172`, `:767-770`): enables the proximity fuse.
         ///   distExplTarget → the owner's aim target at fire time (`owner.celX/celY`,
         ///                  `Weapon.as:1509-1513`), in Unity world units. Null = no target.
+        ///   fromWall     → AS3 `Weapon.fromWall` (`Weapon.as:232`, `:1479-1491`): when true and the
+        ///                  spawn cell is solid, start with `Bullet.inWall` armed (`Bullet.as:478-496`).
+        ///                  Default false keeps every existing caller source-compatible.
         /// </summary>
         public void Initialize(float damage, float speed, Vector2 direction,
                                float gravityScale = 0f,
@@ -1424,7 +1569,8 @@ namespace PFE.Entities.Weapons
                                DecalType decal    = DecalType.None,
                                bool distExpl      = false,
                                Vector2? distExplTarget = null,
-                               int   explTip      = 1)
+                               int   explTip      = 1,
+                               bool  fromWall     = false)
         {
             _damage       = damage;
             _destroyTiles = destroyTiles;
@@ -1561,6 +1707,7 @@ namespace PFE.Entities.Weapons
             // outside every mirrored room (an isolated test rig), leaves the round unbounded.
             _hasRoomBounds = false;
             _roomBoundsPx  = default;
+            _inWall        = false;
             if (_physicsWorld != null)
             {
                 Vector2 spawnPx = (Vector2)_spawnPosition * TileQueryConstants.UnitToPixel;
@@ -1568,6 +1715,21 @@ namespace PFE.Entities.Weapons
                 {
                     _hasRoomBounds = true;
                     _roomBoundsPx  = room.WorldBoundsPx;
+
+                    // AS3 Weapon.as:1479-1491 — `if(this.fromWall) { if(loc.getAbsTile(bulX,bulY).phis)
+                    // this.b.inWall = true; }`. A round spawned inside solid geometry starts latched
+                    // inside that wall and is not detonated by it (Bullet.as:478-496).
+                    TileData spawnTile = null;
+                    ITileQueryService spawnQuery = room.Service;
+                    if (spawnQuery != null && spawnQuery.Room != null)
+                    {
+                        Vector2 localSpawnPx = spawnPx - spawnQuery.OriginPixel;
+                        spawnTile = spawnQuery.Room.GetTileAtCoord(
+                            WorldCoordinates.PixelToTile(localSpawnPx));
+                    }
+
+                    _inWall = ProjectilePhysicsMath.ShouldArmInWall(
+                        fromWall, ProjectileOcclusionRule.BlocksProjectile(spawnTile));
                 }
             }
 
@@ -3004,6 +3166,7 @@ namespace PFE.Entities.Weapons
             // its already-spent splash.
             _inWater             = -1;
             _partEmit            = true;
+            _inWall              = false;
 
             if (_triggerCollider != null) _triggerCollider.enabled = true;
             _lifetimeTimer    = DefaultLifetime;

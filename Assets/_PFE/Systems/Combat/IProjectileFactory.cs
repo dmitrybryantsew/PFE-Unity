@@ -37,10 +37,17 @@ namespace PFE.Systems.Combat
         /// definition has <c>distExpl</c> set (<c>phis@distexpl</c>); <c>null</c> leaves the fuse
         /// disarmed (AS3's <c>celX = -100000</c> sentinel, <c>Bullet.as:47-49</c>).
         /// </param>
+        /// <param name="fromWall">
+        /// The weapon's <c>fromWall</c> flag (<c>Weapon.as:232</c>, <c>:1479-1491</c>) — when true and
+        /// the round spawns inside a solid tile, the projectile starts with <c>inWall</c> armed and
+        /// does not detonate on that wall (<c>Bullet.as:478-496</c>). Default <c>false</c> keeps every
+        /// other caller source-compatible.
+        /// </param>
         Projectile Create(WeaponDefinition weapon, Vector3 position, Vector2 direction,
                           float? penetrationOverride = null,
                           float explRadiusMultiplier = 1f,
-                          Vector2? distExplTarget = null);
+                          Vector2? distExplTarget = null,
+                          bool fromWall = false);
 
         /// <summary>
         /// Low-level overload: explicit template, for editor tooling and tests. Prefer the

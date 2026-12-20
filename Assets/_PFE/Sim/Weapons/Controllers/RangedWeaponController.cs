@@ -868,7 +868,11 @@ namespace PFE.Systems.Weapons.Controllers
                     // weapon leaves the plan's defaults (`false`, zero), which is AS3's `-100000`
                     // sentinel and never triggers the fuse.
                     distExpl:       _def.distExpl,
-                    distExplTarget: _lastAimTarget));
+                    distExplTarget: _lastAimTarget,
+                    // AS3 `Weapon.as:1479-1491` — `fromWall` is a per-weapon flag the owner sets
+                    // (`UnitAlicorn.as:150` on `alilight`), carried per shot so the projectile can
+                    // arm `Bullet.inWall` when spawned inside a solid tile.
+                    fromWall:       State.FromWall));
 
                 if (_debugSettings?.LogWeaponControllerDiagnostics == true)
                 {

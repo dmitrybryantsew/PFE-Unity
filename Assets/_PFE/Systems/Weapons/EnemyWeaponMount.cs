@@ -562,6 +562,21 @@ namespace PFE.Systems.Weapons
         }
 
         /// <summary>
+        /// Mark this weapon as <c>fromWall</c> — AS3 <c>Weapon.fromWall</c> (<c>Weapon.as:232</c>),
+        /// which <c>UnitAlicorn.as:150</c> sets on its <c>alilight</c>. A round fired from this
+        /// weapon that spawns inside a solid tile starts with <c>Bullet.inWall</c> armed and does
+        /// not detonate on the wall it spawned in (<c>Weapon.as:1479-1491</c>,
+        /// <c>Bullet.as:478-496</c>). Idempotent.
+        /// </summary>
+        public void MarkFromWall()
+        {
+            if (_controller != null)
+            {
+                _controller.State.FromWall = true;
+            }
+        }
+
+        /// <summary>
         /// The world point the weapon should point at while the unit is <b>not</b> firing.
         ///
         /// <para><b>Why the idle case needs an explicit answer.</b> A brain that only publishes an aim

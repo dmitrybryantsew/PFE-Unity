@@ -546,7 +546,10 @@ namespace PFE.Systems.Weapons
                 // AS3 `Weapon.as:1509-1513` — only a `distExpl` weapon snapshots the owner's aim
                 // target onto the bullet (`celX/celY`). The plan carries the controller's aim
                 // target; any other shot passes null (the sentinel) so its fuse stays disarmed.
-                distExplTarget: plan.DistExpl ? plan.DistExplTarget : (Vector2?)null);
+                distExplTarget: plan.DistExpl ? plan.DistExplTarget : (Vector2?)null,
+                // AS3 `Weapon.as:1479-1491` — a `fromWall` weapon (`UnitAlicorn.as:150`) arms
+                // `Bullet.inWall` when its round spawns inside solid geometry.
+                fromWall: plan.FromWall);
             if (proj == null)
             {
                 if (_debugSettings?.LogProjectileSpawning == true)
