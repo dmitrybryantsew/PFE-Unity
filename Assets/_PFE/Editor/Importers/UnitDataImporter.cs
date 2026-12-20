@@ -884,6 +884,20 @@ namespace PFE.Editor.Importers
                 float brake = ParseFloat(brakeMatch.Groups[1].Value);
                 SetPrivateField(unit, "braking", brake);
             }
+
+            // `<move levit='0'>` clears Obj.levitPoss (Unit.as:1094-1097); `levit_max` is the hold
+            // budget in ticks (Unit.as:1098-1101). Both default to "liftable / unlimited" in the asset.
+            var levitMatch = Regex.Match(attrs, @"\blevit='(-?\d+\.?\d*)'");
+            if (levitMatch.Success)
+            {
+                SetPrivateField(unit, "levitPoss", ParseFloat(levitMatch.Groups[1].Value) > 0f);
+            }
+
+            var levitMaxMatch = Regex.Match(attrs, @"\blevit_max='(-?\d+\.?\d*)'");
+            if (levitMaxMatch.Success)
+            {
+                SetPrivateField(unit, "levitMax", ParseFloat(levitMaxMatch.Groups[1].Value));
+            }
         }
 
         private static void ParseCombat(UnitDefinition unit, string content)

@@ -84,6 +84,20 @@ namespace PFE.Entities.Player
         /// </summary>
         public void ArmTakeWindow() => _takeWindow = AutoPickupRule.TakeWindowTicks;
 
+        /// <summary>
+        /// AS3 <c>UnitPlayer.as:1243-1246</c>: while telekinesis holds something,
+        /// <c>if(this.isTake &lt; 10) this.isTake = 40;</c> — the take window is pinned open so
+        /// auto-collection keeps working while carrying a prop. Called every hold tick by
+        /// <see cref="PlayerTelekinesisController"/>.
+        /// </summary>
+        public void RefreshTakeWindowWhileHolding()
+        {
+            if (_takeWindow < 10)
+            {
+                _takeWindow = AutoPickupRule.TakeWindowTicks;
+            }
+        }
+
         /// <summary>Puts the collector on the sim clock. Safe to call twice.</summary>
         public void Attach(SimClock clock, SimLoop loop)
         {
@@ -206,6 +220,12 @@ namespace PFE.Entities.Player
                          && AutoPickupRule.WithinMagnetBand(dx, dy))
                 {
                     pickup.MagnetToward(magnetTarget);
+                }
+                else
+                {
+                    // AS3 `Loot.take()` else-branch (`Loot.as:323-329`) — outside the magnet/take band
+                    // the temporary `levitPoss = false` is undone so the item is liftable again.
+                    pickup.EndMagnetToward();
                 }
             }
 

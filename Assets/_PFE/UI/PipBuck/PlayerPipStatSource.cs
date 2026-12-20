@@ -514,8 +514,7 @@ namespace PFE.UI.PipBuck
                 PerkDef def = database != null ? database.GetPerk(pair.Key) : null;
 
                 // `maxlvl = 1` unless the perk's own row says otherwise — the Oracle's default
-                // (:329-336). The held list does not print it (only the picker does), but the row's
-                // model carries it so a later renderer need not re-derive it.
+                // (:329-336). `setStatItem` appends "/maxlvl" for multi-rank perks (:502-505).
                 int maxRank = def != null && def.MaxRank > 0 ? def.MaxRank : 1;
 
                 // :342 — `sort: (AllData.d.perk.(@id==pid).@tip == "0") ? 2 : 1`. The port has no `tip`

@@ -706,14 +706,77 @@ namespace PFE.Tests.EditMode.UI
         }
 
         [Test]
-        public void Perks_ValueIsTheRank()
+        public void Perks_MultiRankValueIncludesMaxRank()
         {
+            // PipPageStat.as:502-505 — `if(maxlvl > 1 && maxlvl < 1000)` appends "/maxlvl", so the
+            // Perks tab shows the held rank over the ceiling exactly like the picker does.
             var snapshot = Snapshot();
             snapshot.Perks = new[] { new PipStatPerk("dexter", 3, 3, 1, false) };
 
             var rows = Rows(snapshot, PipStatList.PerksSubPage);
 
-            Assert.That(ValueOf(rows, "dexter"), Is.EqualTo("3"));
+            Assert.That(ValueOf(rows, "dexter"), Is.EqualTo("3/3"));
+        }
+
+        [Test]
+        public void Perks_SingleRankValueHasNoMaxSuffix()
+        {
+            // maxlvl == 1 is excluded by the Oracle's `maxlvl > 1` guard.
+            var snapshot = Snapshot();
+            snapshot.Perks = new[] { new PipStatPerk("oak", 1, 1, 1, false) };
+
+            Assert.That(ValueOf(Rows(snapshot, PipStatList.PerksSubPage), "oak"), Is.EqualTo("1"));
+        }
+
+        [Test]
+        public void Perks_SentinelMaxRankIsNotPrinted()
+        {
+            // The upper bound `maxlvl < 1000` is the Oracle's guard against a sentinel ceiling.
+            var snapshot = Snapshot();
+            snapshot.Perks = new[] { new PipStatPerk("weird", 1, 1000, 1, false) };
+
+            Assert.That(ValueOf(Rows(snapshot, PipStatList.PerksSubPage), "weird"), Is.EqualTo("1"));
+        }
+
+        [Test]
+        public void FormatPerkRank_MatchesTheOracleSetStatItemRule()
+        {
+            Assert.That(PipStatList.FormatPerkRank(2, 3, previewNext: false), Is.EqualTo("2/3"));
+            Assert.That(PipStatList.FormatPerkRank(0, 3, previewNext: true), Is.EqualTo("1/3"));
+            Assert.That(PipStatList.FormatPerkRank(1, 1, previewNext: false), Is.EqualTo("1"));
+            Assert.That(PipStatList.FormatPerkRank(1, 1000, previewNext: false), Is.EqualTo("1"));
+        }
+
+        [Test]
+        public void IconCondition_MatchesSteamStatInfo()
+        {
+            // Steam `PipPageStat.statInfo`: page2 == 2 || page2 == 3 || page2 == 6 calls setIco(5,id)
+            // (PipPage.as:1096-1109). The Oracle's copy only had page2 == 2.
+            Assert.That(PipStatList.UsesVskillIcon(PipStatList.SkillsSubPage), Is.True);
+            Assert.That(PipStatList.UsesVskillIcon(PipStatList.PerksSubPage), Is.True);
+            Assert.That(PipStatList.UsesVskillIcon(PipStatList.PerkPickSubPage), Is.True);
+            Assert.That(PipStatList.UsesVskillIcon(PipStatList.MainSubPage), Is.False);
+            Assert.That(PipStatList.UsesVskillIcon(PipStatList.EffectsSubPage), Is.False);
+            Assert.That(PipStatList.UsesVskillIcon(PipStatList.HealthSubPage), Is.False);
+        }
+
+        [Test]
+        public void PickerDescription_UsesNextRankDlvl()
+        {
+            // PipPageStat.as:728-735 — page 2==6 calls effStr("perk", id, 1); page 2==3 uses 0.
+            Assert.That(PipStatList.DescriptionDlvlFor(PipStatList.PerkPickSubPage), Is.EqualTo(1));
+            Assert.That(PipStatList.DescriptionDlvlFor(PipStatList.PerksSubPage), Is.EqualTo(0));
+            Assert.That(PipStatList.DescriptionDlvlFor(PipStatList.SkillsSubPage), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void Header_Visibility_MatchesTheOraclePerSubPage()
+        {
+            // :354/:403 hide an empty list's header; :411-449 never hides the picker's.
+            Assert.That(PipStatList.HeaderVisibleFor(PipStatList.PerksSubPage, hasList: false), Is.False);
+            Assert.That(PipStatList.HeaderVisibleFor(PipStatList.EffectsSubPage, hasList: false), Is.False);
+            Assert.That(PipStatList.HeaderVisibleFor(PipStatList.PerkPickSubPage, hasList: false), Is.True);
+            Assert.That(PipStatList.HeaderVisibleFor(PipStatList.PerksSubPage, hasList: true), Is.True);
         }
 
         // ── Sub-page 4: effects (PipPageStat.as:363-410) ─────────────────────
@@ -1973,6 +2036,353 @@ namespace PFE.Tests.EditMode.UI
             Assert.That(sounds, Is.EqualTo(new[] { 1, 1, 3 }),
                 "Two clicks plus the accept's pip.snd(3).");
             Assert.That(view.SkillAcceptShown, Is.False);
+        }
+    }
+
+    /// <summary>
+    /// Pins the Perks tab and level-up picker view against the Oracle/Steam rules: the perk image
+    /// in the row and right pane, the picker's next-rank description (dlvl = 1), whole-row dimming,
+    /// the picker's unconditional return to Perks on Accept, and the quiet Perks-tab click.
+    /// </summary>
+    [TestFixture]
+    public sealed class PipStatViewPerksTests
+    {
+        private sealed class FakeSource : IPipStatSource
+        {
+            public PipStatSnapshot Snapshot = new PipStatSnapshot();
+            public readonly List<string> CommittedPerks = new List<string>();
+
+            public PipStatSnapshot Read() => Snapshot;
+
+            public bool TryCommitPerk(string perkId)
+            {
+                if (string.IsNullOrEmpty(perkId)) return false;
+                if (Snapshot.PerkPoints <= 0) return false;
+
+                CommittedPerks.Add(perkId);
+                Snapshot.PerkPoints--;
+                return true;
+            }
+
+            public bool TrySpendSkillPoints(IReadOnlyList<PipSkillSpend> spends) => false;
+        }
+
+        private const string PerksTableXml = @"<all>
+  <eff id='action'><n>Action Boy</n></eff>
+  <eff id='acute'><n>Acute</n></eff>
+  <eff id='trauma_head'><n>Head trauma</n></eff>
+  <pip id='is5'><n>perk</n></pip>
+  <pip id='is2'><n>level</n></pip>
+  <pip id='perkpoint'><n>Perk points</n></pip>
+  <pip id='chooseperk'><n>Choose a perk</n></pip>
+  <pip id='emptyperk'><n>No perks</n></pip>
+  <pip id='accept'><n>Accept</n></pip>
+  <pip id='choose'><n>Choose</n></pip>
+  <gui id='cancel'><n>Cancel</n></gui>
+</all>";
+
+        private readonly List<GameObject> _objects = new List<GameObject>();
+        private readonly List<UnityEngine.Object> _assets = new List<UnityEngine.Object>();
+
+        [TearDown]
+        public void TearDown()
+        {
+            foreach (GameObject go in _objects) if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            foreach (UnityEngine.Object asset in _assets) if (asset != null) UnityEngine.Object.DestroyImmediate(asset);
+            _objects.Clear();
+            _assets.Clear();
+        }
+
+        private Sprite MakeSprite(int width, int height)
+        {
+            var texture = new Texture2D(width, height);
+            _assets.Add(texture);
+            Sprite sprite = Sprite.Create(texture, new Rect(0f, 0f, width, height),
+                new Vector2(0.5f, 0.5f));
+            _assets.Add(sprite);
+            return sprite;
+        }
+
+        private PipPageStatView Build(FakeSource source, out Transform page,
+            out PipBuckCompositionDefinition composition)
+        {
+            var rootGo = new GameObject("PipStatPerksTestRoot", typeof(RectTransform));
+            _objects.Add(rootGo);
+
+            composition = ScriptableObject.CreateInstance<PipBuckCompositionDefinition>();
+            _assets.Add(composition);
+            composition.skillIcons = new[] { MakeSprite(254, 200) };
+            composition.perkIcons = new[]
+            {
+                MakeSprite(254, 200),   // PerkLabels[0] = action
+                MakeSprite(254, 200),   // PerkLabels[1] = acute
+            };
+
+            var view = new PipPageStatView(source)
+            {
+                TextTable = PipTextTable.Parse(PerksTableXml),
+            };
+            view.Configure(composition, null);
+            view.Build((RectTransform)rootGo.transform);
+
+            page = rootGo.transform.Find("PipStat Page");
+            Assert.That(page, Is.Not.Null, "PipStat Page was not built.");
+            return view;
+        }
+
+        private EventSystem MakeEventSystem()
+        {
+            var go = new GameObject("PipStatPerksTestEventSystem", typeof(EventSystem));
+            _objects.Add(go);
+            return go.GetComponent<EventSystem>();
+        }
+
+        private static void HoverRow(Transform page, int row)
+        {
+            var relay = page.Find("Row" + row).GetComponent<IPointerEnterHandler>();
+            Assert.That(relay, Is.Not.Null, "Row" + row + " has no hover relay.");
+            relay.OnPointerEnter(null);
+        }
+
+        private static void ClickRow(Transform page, int row, bool right, EventSystem eventSystem)
+        {
+            var relay = page.Find("Row" + row).GetComponent<IPointerClickHandler>();
+            Assert.That(relay, Is.Not.Null, "Row" + row + " has no click relay.");
+            var data = new PointerEventData(eventSystem)
+            {
+                button = right ? PointerEventData.InputButton.Right : PointerEventData.InputButton.Left,
+            };
+            relay.OnPointerClick(data);
+        }
+
+        [Test]
+        public void PerksView_RowShowsRankOverMax_AndPerkIcon_WithoutOverlappingTheValue()
+        {
+            var source = new FakeSource
+            {
+                Snapshot = new PipStatSnapshot
+                {
+                    PerkPoints = 1,
+                    Perks = new[] { new PipStatPerk("action", 2, 3, 1, false) },
+                },
+            };
+            var view = Build(source, out Transform page, out PipBuckCompositionDefinition composition);
+            view.SetStatus(PipStatList.PerksSubPage);
+
+            Transform row0 = page.Find("Row0");
+            Assert.That(row0, Is.Not.Null);
+
+            Assert.That(row0.Find("Value").GetComponent<Text>().text, Is.EqualTo("2/3"),
+                "The Perks tab shows rank/maxRank (PipPageStat.as:502-505).");
+            Assert.That(row0.Find("Name").GetComponent<Text>().text, Is.EqualTo("Action Boy"));
+
+            Image icon = row0.Find("trol").GetComponent<Image>();
+            Assert.That(icon.enabled, Is.True, "A held perk must draw its Steam vskill icon.");
+            Assert.That(icon.sprite, Is.SameAs(composition.perkIcons[0]));
+
+            RectTransform nameRect = (RectTransform)row0.Find("Name");
+            Assert.That(nameRect.anchoredPosition.x, Is.EqualTo(58.5f).Within(0.001f),
+                "An icon-bearing row moves its name to the inventory's 58.5.");
+            Assert.That(nameRect.sizeDelta.x, Is.LessThanOrEqualTo(335f - 58.5f),
+                "The name field must stop before the value column at x=335.");
+        }
+
+        [Test]
+        public void PerksView_HoverShowsThePerkArt_AndMovesTheInfoPane_AndSurvivesRebuild()
+        {
+            var source = new FakeSource
+            {
+                Snapshot = new PipStatSnapshot
+                {
+                    Perks = new[]
+                    {
+                        new PipStatPerk("action", 2, 3, 1, false),
+                        new PipStatPerk("trauma_head", 1, 1, 2, false),
+                    },
+                },
+            };
+            var view = Build(source, out Transform page, out PipBuckCompositionDefinition composition);
+            view.SetStatus(PipStatList.PerksSubPage);
+
+            Image skill = page.Find("skill").GetComponent<Image>();
+            Text title = page.Find("nazv").GetComponent<Text>();
+            RectTransform info = (RectTransform)page.Find("info");
+
+            HoverRow(page, 0);
+            Assert.That(skill.enabled, Is.True, "The right pane must show the vskill perk frame.");
+            Assert.That(skill.sprite, Is.SameAs(composition.perkIcons[0]));
+            Assert.That(title.text, Is.EqualTo("Action Boy"));
+            Assert.That(info.anchoredPosition.y, Is.EqualTo(-380.05f).Within(0.001f),
+                "setIco(5, id) moves info to ico.y + 220 (PipPage.as:1102).");
+
+            // Rebuild while the pointer is still over the row must keep the pane filled.
+            view.Rebuild();
+            Assert.That(skill.enabled, Is.True, "The hovered pane must survive a rebuild.");
+            Assert.That(info.anchoredPosition.y, Is.EqualTo(-380.05f).Within(0.001f));
+
+            // trauma_head has no vskill frame: setIco's catch hides the art and resets info.y.
+            HoverRow(page, 1);
+            Assert.That(title.text, Is.EqualTo("Head trauma"));
+            Assert.That(skill.enabled, Is.False, "A perk with no frame hides the skill clip.");
+            Assert.That(info.anchoredPosition.y, Is.EqualTo(-162.05f).Within(0.001f));
+        }
+
+        [Test]
+        public void PerksView_RowClickDoesNothing()
+        {
+            var source = new FakeSource
+            {
+                Snapshot = new PipStatSnapshot
+                {
+                    PerkPoints = 1,
+                    Perks = new[] { new PipStatPerk("action", 1, 3, 1, false) },
+                },
+            };
+            var view = Build(source, out Transform page, out _);
+            int activated = 0;
+            var sounds = new List<int>();
+            view.RowActivated = _ => { activated++; return true; };
+            view.SoundRequested = id => sounds.Add(id);
+            view.SetStatus(PipStatList.PerksSubPage);
+
+            EventSystem eventSystem = MakeEventSystem();
+            ClickRow(page, 0, right: false, eventSystem);
+            ClickRow(page, 0, right: true, eventSystem);
+
+            Assert.That(activated, Is.EqualTo(0),
+                "itemClick has no page2 == 3 arm; it must not reach RowActivated.");
+            Assert.That(view.SelectedPerk, Is.Empty);
+            Assert.That(sounds, Is.Empty, "A Perks-tab row click plays no sound (PipPageStat.as:872-957).");
+        }
+
+        [Test]
+        public void PickerView_DimsTheWholeRow_AndClickPlaysSoundEvenOnADimmedRow()
+        {
+            var source = new FakeSource
+            {
+                Snapshot = new PipStatSnapshot
+                {
+                    PerkPoints = 1,
+                    PerkChoices = new[]
+                    {
+                        new PipStatPerk("action", 0, 1, 0, true),
+                        new PipStatPerk("acute", 0, 1, 1, false),
+                    },
+                },
+            };
+            var view = Build(source, out Transform page, out _);
+            var sounds = new List<int>();
+            view.SoundRequested = id => sounds.Add(id);
+            EventSystem eventSystem = MakeEventSystem();
+            view.SetStatus(PipStatList.PerkPickSubPage);
+
+            Transform row0 = page.Find("Row0");
+            Transform row1 = page.Find("Row1");
+
+            Assert.That(row0.GetComponent<CanvasGroup>().alpha, Is.EqualTo(1f).Within(0.001f));
+            Assert.That(row1.GetComponent<CanvasGroup>().alpha, Is.EqualTo(0.4f).Within(0.001f),
+                "PipPageStat.as:548-554 — alpha = 0.4 dims the whole row clip, not just its text.");
+
+            RectTransform nameRect = (RectTransform)row1.Find("Name");
+            Assert.That(nameRect.sizeDelta.x, Is.LessThanOrEqualTo(335f - 58.5f),
+                "An icon-bearing picker row must keep its name clear of the value column.");
+
+            ClickRow(page, 1, right: false, eventSystem);
+            Assert.That(view.SelectedPerk, Is.Empty, "A dimmed row cannot be selected (:887-888).");
+            Assert.That(sounds, Is.EqualTo(new[] { 1 }),
+                "pip.snd(1) plays even on a dimmed click (:886-894).");
+            Assert.That(page.Find("butOk").gameObject.activeSelf, Is.False);
+
+            ClickRow(page, 0, right: false, eventSystem);
+            Assert.That(view.SelectedPerk, Is.EqualTo("action"));
+            Assert.That(page.Find("butOk").gameObject.activeSelf, Is.True);
+            Assert.That(sounds, Is.EqualTo(new[] { 1, 1 }));
+        }
+
+        [Test]
+        public void PickerView_EmptyChoices_StillShowsTheHeader()
+        {
+            var source = new FakeSource
+            {
+                Snapshot = new PipStatSnapshot
+                {
+                    PerkPoints = 1,
+                    PerkChoices = System.Array.Empty<PipStatPerk>(),
+                },
+            };
+            var view = Build(source, out Transform page, out _);
+            view.SetStatus(PipStatList.PerkPickSubPage);
+
+            Transform header = page.Find("HeaderRow");
+            Text headerName = header.Find("HeaderName").GetComponent<Text>();
+            Text headerValue = header.Find("HeaderValue").GetComponent<Text>();
+
+            Assert.That(headerName.gameObject.activeSelf, Is.True,
+                "The picker assigns its header captions and never hides the header (:411-449).");
+            Assert.That(headerName.text, Is.EqualTo("perk"));
+            Assert.That(headerValue.gameObject.activeSelf, Is.True);
+            Assert.That(headerValue.text, Is.EqualTo("level"));
+        }
+
+        [Test]
+        public void PickerView_AcceptWithNoSelection_LeavesThePickerAndRaisesPerkCommitted()
+        {
+            var source = new FakeSource
+            {
+                Snapshot = new PipStatSnapshot
+                {
+                    PerkPoints = 1,
+                    PerkChoices = new[] { new PipStatPerk("action", 0, 1, 0, true) },
+                },
+            };
+            var view = Build(source, out _, out _);
+            var committedCalls = new List<string>();
+            view.PerkCommitted = id => committedCalls.Add(id);
+            view.SetStatus(PipStatList.PerkPickSubPage);
+
+            Assert.That(view.SubPage, Is.EqualTo(PipStatList.PerkPickSubPage));
+            bool committed = view.CommitSelectedPerk();
+
+            Assert.That(committed, Is.False, "Nothing was selected, so no perk is spent.");
+            Assert.That(view.SubPage, Is.EqualTo(PipStatList.PerksSubPage),
+                "The Oracle sets page2 = 3 unconditionally, even with an empty selection (:1018-1019).");
+            Assert.That(source.CommittedPerks, Is.Empty);
+            Assert.That(source.Snapshot.PerkPoints, Is.EqualTo(1), "No point may be spent.");
+            Assert.That(committedCalls.Count, Is.EqualTo(1),
+                "setRPanel/saveGame run unconditionally after the page switch (:1020-1022).");
+        }
+
+        [Test]
+        public void PickerView_AcceptWithSelection_CommitsLeavesThePickerAndRaisesPerkCommitted()
+        {
+            var source = new FakeSource
+            {
+                Snapshot = new PipStatSnapshot
+                {
+                    PerkPoints = 1,
+                    PerkChoices = new[] { new PipStatPerk("action", 0, 1, 0, true) },
+                },
+            };
+            var view = Build(source, out Transform page, out _);
+            var sounds = new List<int>();
+            var committedCalls = new List<string>();
+            view.SoundRequested = id => sounds.Add(id);
+            view.PerkCommitted = id => committedCalls.Add(id);
+            view.SetStatus(PipStatList.PerkPickSubPage);
+
+            EventSystem eventSystem = MakeEventSystem();
+            ClickRow(page, 0, right: false, eventSystem);
+            Assert.That(view.SelectedPerk, Is.EqualTo("action"));
+
+            bool committed = view.TransOk();
+
+            Assert.That(committed, Is.True);
+            Assert.That(source.CommittedPerks, Is.EqualTo(new[] { "action" }));
+            Assert.That(source.Snapshot.PerkPoints, Is.EqualTo(0));
+            Assert.That(committedCalls, Is.EqualTo(new[] { "action" }));
+            Assert.That(view.SubPage, Is.EqualTo(PipStatList.PerksSubPage));
+            Assert.That(sounds, Is.EqualTo(new[] { 1, 3 }),
+                "The pick plays pip.snd(1) and the accept plays pip.snd(3).");
         }
     }
 }

@@ -305,6 +305,14 @@ namespace PFE.Entities.Enemies.Archetypes
                 return;
             }
 
+            // The player may steal a unit out of the boss's grip; the changed holder faction is the
+            // signal (UnitBossAlicorn / UnitAlicorn drop check at :1079-1083).
+            if (unit.FracLevit != (int)self.Faction)
+            {
+                _heldUnit = null;
+                return;
+            }
+
             if (!unit.IsLevitated || !unit.IsHeldLevitated)
             {
                 StampUnitHold(unit);
@@ -363,6 +371,11 @@ namespace PFE.Entities.Enemies.Archetypes
             // Re-asserted every tick: both `TryApplyImpulse` and `TryReleaseTelekineticHold` clear
             // `hasTelekineticTarget`, and a stale false makes the prop chase its own position.
             MapObjectDynamicStateData state = prop.runtimeState.dynamicState;
+            if (state.fracLevit != (int)self.Faction)
+            {
+                _heldProp = null;
+                return;
+            }
             state.isHeldByTelekinesis = true;
             state.hasTelekineticTarget = true;
             state.telekineticTarget = HoldTargetFor(self, prop);

@@ -546,6 +546,45 @@ namespace PFE.UI.PipBuck
         /// <summary>How many rows the page shows at once — <c>PipPage.maxrows = 18</c>.</summary>
         public const int VisibleRows = PipBuckLayout.PageRowCount;
 
+        /// <summary>
+        /// The Steam <c>PipPageStat.statInfo</c> icon condition — <c>page2 == 2 || page2 == 3 ||
+        /// page2 == 6</c> (Skills, Perks, picker). The Oracle's copy only checked <c>page2 == 2</c>;
+        /// the Steam build added the 79 perk frames to <c>vskill</c> (symbol 541) and widened the
+        /// condition to show them.
+        /// </summary>
+        public static bool UsesVskillIcon(int subPage) =>
+            subPage == SkillsSubPage || subPage == PerksSubPage || subPage == PerkPickSubPage;
+
+        /// <summary>
+        /// <c>PipPageStat.as:728-735</c> — the picker previews the <b>next</b> rank (<c>effStr("perk",
+        /// id, 1)</c>), while the Perks tab describes the held rank (<c>effStr("perk", id)</c>).
+        /// </summary>
+        public static int DescriptionDlvlFor(int subPage) =>
+            subPage == PerkPickSubPage ? 1 : 0;
+
+        /// <summary>
+        /// Whether the header row is visible. The Oracle hides it for an empty Perks list
+        /// (<c>:354</c>), an empty Effects list (<c>:403</c>) and a disabled Health page (<c>:182</c>),
+        /// but the picker (<c>:411-449</c>) assigns its captions and never hides the header, even
+        /// when the candidate list is empty.
+        /// </summary>
+        public static bool HeaderVisibleFor(int subPage, bool hasList) =>
+            subPage == PerkPickSubPage || hasList;
+
+        /// <summary>
+        /// <c>PipPageStat.as:502-505</c> — a perk row's value is its shown rank, plus
+        /// <c>"/maxlvl"</c> when the maximum is a real authored limit (<c>&gt; 1</c> and
+        /// <c>&lt; 1000</c>). The picker passes the previewed rank (<c>numb + 1</c>); the Perks tab
+        /// passes the held rank.
+        /// </summary>
+        public static string FormatPerkRank(int rank, int maxRank, bool previewNext)
+        {
+            int shown = previewNext ? rank + 1 : rank;
+            string s = shown.ToString();
+            if (maxRank > 1 && maxRank < 1000) s += "/" + maxRank;
+            return s;
+        }
+
         /// <summary><c>Pers.maxSkLvl</c> — the pip bar's length for a regular skill (<c>Pers.as:11</c>).</summary>
         public const int MaxSkillLevel = 20;
 
@@ -960,8 +999,10 @@ namespace PFE.UI.PipBuck
             var rows = new List<PipStatRow>(sorted.Count);
             foreach (PipStatPerk perk in sorted)
             {
-                // :328-345 — `nazv: Res.txt("e", pid)`, `lvl: rank`, and a max from the perk table.
-                rows.Add(new PipStatRow(perk.Id, Localise("e", perk.Id, text), perk.Rank.ToString()));
+                // :328-345 and :502-505 — `nazv: Res.txt("e", pid)`, `lvl: rank` plus "/maxlvl"
+                // when the perk is multi-rank.
+                rows.Add(new PipStatRow(perk.Id, Localise("e", perk.Id, text),
+                    FormatPerkRank(perk.Rank, perk.MaxRank, previewNext: false)));
             }
 
             return rows;
@@ -1122,14 +1163,9 @@ namespace PFE.UI.PipBuck
 
             foreach (PipStatPerk choice in sorted)
             {
-                // :436 — `lvl: numb + 1` — the picker previews the rank the perk WOULD be, so a perk
-                // the player has never taken reads "1", not "0".
-                string value = (choice.Rank + 1).ToString();
-                if (choice.MaxRank > 1 && choice.MaxRank < 1000)
-                {
-                    // :502-505 — the "/max" suffix, which the Oracle's own `maxlvl` range check bounds.
-                    value += "/" + choice.MaxRank;
-                }
+                // :436 and :502-505 — `lvl: numb + 1` — the picker previews the rank the perk WOULD
+                // be, so a perk the player has never taken reads "1", not "0" (and "1/3", not "0/3").
+                string value = FormatPerkRank(choice.Rank, choice.MaxRank, previewNext: true);
 
                 // :550-553 — a perk the player cannot take is dimmed rather than hidden.
                 float alpha = choice.Selectable ? 1f : 0.4f;

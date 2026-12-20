@@ -1,6 +1,7 @@
 using UnityEngine;
 using System;
 using System.Collections.Generic;
+using PFE.Entities.Player;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
 using PFE.Systems.Physics;
@@ -157,6 +158,11 @@ namespace PFE.Systems.Map.Streaming
                 return;
             }
 
+            if (RefuseWhileHoldingTelekineticObject(player, "door"))
+            {
+                return;
+            }
+
             if (!door.isActive)
             {
                 Debug.LogWarning($"RoomTransitionManager: Door {door.doorIndex} is not active");
@@ -214,6 +220,7 @@ namespace PFE.Systems.Map.Streaming
         public bool TransitionThroughEdge(int direction, GameObject player)
         {
             if (isTransitioning || player == null || landMap == null) return false;
+            if (RefuseWhileHoldingTelekineticObject(player, "edge")) return false;
 
             RoomInstance current = landMap.currentRoom;
             if (current == null) return false;
@@ -427,6 +434,10 @@ namespace PFE.Systems.Map.Streaming
             {
                 return false;
             }
+            if (RefuseWhileHoldingTelekineticObject(player, "layer toggle"))
+            {
+                return false;
+            }
 
             RoomInstance current = landMap.currentRoom;
             if (current == null)
@@ -469,6 +480,10 @@ namespace PFE.Systems.Map.Streaming
         public bool StepLayer(GameObject player, Vector3 worldPosition, int delta)
         {
             if (delta == 0 || isTransitioning || player == null || landMap == null)
+            {
+                return false;
+            }
+            if (RefuseWhileHoldingTelekineticObject(player, "layer step"))
             {
                 return false;
             }
@@ -524,6 +539,16 @@ namespace PFE.Systems.Map.Streaming
                 Debug.LogWarning("RoomTransitionManager: Cannot apply a null room (or no LandMap is wired)");
                 return;
             }
+
+            // A restored room is a forced switch: release anything the player was telekinetically
+            // carrying before the room layers change, so the owning layer is still the old room's.
+            GameObject holder = player;
+            if (holder == null)
+            {
+                PlayerController pc = FindFirstObjectByType<PlayerController>();
+                holder = pc != null ? pc.gameObject : null;
+            }
+            DropHeldTelekineticObject(holder);
 
             // Read the streaming manager's idea of the current room BEFORE activating it, so the
             // room being left is what gets recorded as previous/buffered rather than the new one.
@@ -859,6 +884,10 @@ namespace PFE.Systems.Map.Streaming
                 Debug.LogWarning("[RoomTransitionManager] Cannot enter a prob room: no PlayerController in the scene.");
                 return false;
             }
+            if (RefuseWhileHoldingTelekineticObject(player, "prob entry"))
+            {
+                return false;
+            }
 
             RoomInstance from = landMap.currentRoom;
 
@@ -912,6 +941,10 @@ namespace PFE.Systems.Map.Streaming
             if (player == null)
             {
                 Debug.LogWarning("[RoomTransitionManager] Cannot leave a prob room: no PlayerController in the scene.");
+                return false;
+            }
+            if (RefuseWhileHoldingTelekineticObject(player, "prob exit"))
+            {
                 return false;
             }
 
@@ -1036,6 +1069,37 @@ namespace PFE.Systems.Map.Streaming
             return pc != null ? pc.gameObject : null;
         }
 
+        private static PlayerTelekinesisController ResolveTelekinesis(GameObject player)
+        {
+            return player != null ? player.GetComponent<PlayerTelekinesisController>() : null;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.outLoc</c> (`:540-545`) refuses a manual room change while <c>teleObj</c>
+        /// is held. Forced/scripted transitions drop the object instead (see <see cref="PerformTransition"/>).
+        /// </summary>
+        private static bool RefuseWhileHoldingTelekineticObject(GameObject player, string transitionKind)
+        {
+            PlayerTelekinesisController telekinesis = ResolveTelekinesis(player);
+            if (telekinesis == null || !telekinesis.IsHoldingObject)
+            {
+                return false;
+            }
+
+            Debug.Log($"[RoomTransitionManager] {transitionKind} transition refused: the player is " +
+                      "telekinetically holding an object (UnitPlayer.outLoc:540-545).");
+            return true;
+        }
+
+        private static void DropHeldTelekineticObject(GameObject player)
+        {
+            PlayerTelekinesisController telekinesis = ResolveTelekinesis(player);
+            if (telekinesis != null && telekinesis.IsHoldingObject)
+            {
+                telekinesis.Drop("room transition");
+            }
+        }
+
         #endregion
 
         #region Private Methods
@@ -1047,6 +1111,10 @@ namespace PFE.Systems.Map.Streaming
             GameObject player,
             Vector3? customSpawnPos = null)
         {
+            // Forced / scripted / debug transitions drop any held telekinetic object before the room
+            // swap, so the release happens through the owning layer while the old room is still current.
+            DropHeldTelekineticObject(player);
+
             isTransitioning = true;
             transitionStartTime = Time.time;
 

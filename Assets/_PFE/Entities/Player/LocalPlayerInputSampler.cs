@@ -55,7 +55,7 @@ namespace PFE.Entities.Player
             void PunchPressed(bool kicked);
             /// <summary>Q edge — telekinesis grab/drop and the teleport charge latch.</summary>
             void TeleportEdge(bool started);
-            /// <summary>E / right-click edge — <c>true</c> press, <c>false</c> release (release abandons a hold).</summary>
+            /// <summary>E edge — <c>true</c> press, <c>false</c> release (release abandons a hold).</summary>
             void InteractEdge(bool pressed);
             /// <summary>T — the magic-weapon key press.</summary>
             void MagicWeaponPressed();
@@ -477,32 +477,32 @@ namespace PFE.Entities.Player
         }
 
         /// <summary>
-        /// The direct interact poll (E key or right mouse button) that backs the Interact message
-        /// stream. Both edges are read because acting is a hold: the press begins it, the release
-        /// abandons it. The press is gated on the cutscene lock — `control off` must also stop the
-        /// player opening a door mid-script — while the release is deliberately NOT gated, so a lock
-        /// that lands while the key is held still delivers the abandon and the interactor cannot stay
-        /// stuck in its "acting" state. The executor dedups this stream against the message stream by
-        /// frame, so the redundancy cannot double-fire.
+        /// The direct interact poll (E key) that backs the Interact message stream. Both edges are read
+        /// because acting is a hold: the press begins it, the release abandons it. The press is gated
+        /// on the cutscene lock — `control off` must also stop the player opening a door mid-script —
+        /// while the release is deliberately NOT gated, so a lock that lands while the key is held
+        /// still delivers the abandon and the interactor cannot stay stuck in its "acting" state. The
+        /// executor dedups this stream against the message stream by frame, so the redundancy cannot
+        /// double-fire.
+        ///
+        /// <para><b>Right click is NOT polled here.</b> AS3 <c>Ctr.as:31</c> binds <c>rmb</c> to
+        /// <c>keyTele</c>, so the right mouse button drives <see cref="InputAction"/>/Teleport through
+        /// InputReader's action map and arrives as a TeleportMessage — not as an Interact press.</para>
         /// </summary>
         public void PollLegacyInteractEdges(bool controlActive)
         {
             bool ePressed = UnityEngine.Input.GetKeyDown(KeyCode.E) ||
                 (Keyboard.current != null && Keyboard.current.eKey.wasPressedThisFrame);
-            bool rightClick = UnityEngine.Input.GetMouseButtonDown(1) ||
-                (Mouse.current != null && Mouse.current.rightButton.wasPressedThisFrame);
 
-            if (controlActive && (ePressed || rightClick))
+            if (controlActive && ePressed)
             {
                 _sink?.InteractEdge(true);
             }
 
             bool eReleased = UnityEngine.Input.GetKeyUp(KeyCode.E) ||
                 (Keyboard.current != null && Keyboard.current.eKey.wasReleasedThisFrame);
-            bool rightReleased = UnityEngine.Input.GetMouseButtonUp(1) ||
-                (Mouse.current != null && Mouse.current.rightButton.wasReleasedThisFrame);
 
-            if (eReleased || rightReleased)
+            if (eReleased)
             {
                 _sink?.InteractEdge(false);
             }

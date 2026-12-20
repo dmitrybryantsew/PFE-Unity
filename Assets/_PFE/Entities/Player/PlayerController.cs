@@ -109,7 +109,21 @@ namespace PFE.Entities.Player
         /// <c>ScriptPresentationHost.ReportUnconsumed</c>'s siblings rather than guessed at here.</para>
         /// </summary>
         [Authoritative(Note = "AS3 ggControl cutscene lock; host-owned Sim truth (F-02)")]
-        public bool ScriptControlEnabled { get; set; } = true;
+        public bool ScriptControlEnabled
+        {
+            get => _scriptControlEnabled;
+            set
+            {
+                // AS3 `controlOff()` (`UnitPlayer.as:2037-2051`) drops the held telekinetic target.
+                if (_scriptControlEnabled && !value)
+                {
+                    _telekinesis?.Drop("controlOff");
+                }
+                _scriptControlEnabled = value;
+            }
+        }
+
+        private bool _scriptControlEnabled = true;
 
         /// <summary>
         /// Set while a modal HUD message is on screen — the port's <c>guiPause</c> (<c>GUI.as:120</c>),
@@ -1949,6 +1963,13 @@ namespace PFE.Entities.Player
 
             public bool IsDowned => _owner.IsDowned;
 
+            public bool ControlActive => _owner.ControlActive;
+
+            public bool WorldPaused => _owner.WorldPaused;
+
+            public bool ActionHeld =>
+                _owner._input != null && _owner._input.Interact != null && _owner._input.Interact.IsPressed();
+
             public bool SatsHasQueuedShots => _owner._sats != null && _owner._sats.HasQueuedShots;
 
             public bool SatsIsActive => _owner._sats != null && _owner._sats.IsActive;
@@ -2963,6 +2984,7 @@ namespace PFE.Entities.Player
         /// <summary>Puts the body on the floor with the bleedout running.</summary>
         private void EnterDowned()
         {
+            _telekinesis?.Drop("downed");
             _coopPhase = CoopDownedPhase.Downed;
             _bleedoutTicksLeft = CoopDeathRules.BleedoutTicks;
             IsDownedState = true;
@@ -3155,6 +3177,7 @@ namespace PFE.Entities.Player
             // A cheat invulnerable player cannot be killed by an organ reaching zero either.
             if (_cheatInvulnerable) return;
 
+            _telekinesis?.Drop("death");
             _pendingOrganEvacuation = true;
             if (_characterDeathHandled) return;
 
@@ -3231,6 +3254,7 @@ namespace PFE.Entities.Player
         /// </summary>
         private void ResolveDeath()
         {
+            _telekinesis?.Drop("death");
             base.OnDeath();
 
             Debug.Log("[PlayerController] LittlePip has died!");

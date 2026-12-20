@@ -25,6 +25,12 @@ namespace PFE.Entities.Enemies
 
         public EnemyBrain Brain => _brain;
 
+        /// <summary>Forward the AS3 <c>alarma</c> call to the brain (see <see cref="UnitController.Alarma"/>).</summary>
+        public override void Alarma(float sourceX = -1f, float sourceY = -1f)
+        {
+            _brain?.Alarma(sourceX, sourceY);
+        }
+
         /// <summary>
         /// The room's sound service, or <c>null</c> for a rig with no audio.
         ///

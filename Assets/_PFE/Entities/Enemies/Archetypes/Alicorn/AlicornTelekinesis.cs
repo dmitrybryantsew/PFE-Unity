@@ -369,6 +369,15 @@ namespace PFE.Entities.Enemies.Archetypes
                 return;
             }
 
+            // The player may steal a unit the alicorn is holding (AS3 actTele has no levit==0 guard;
+            // the alicorn notices the target left its grip, UnitAlicorn.as:1079-1083). The holder faction
+            // stamp changing to the player is how this port detects that steal.
+            if (unit.FracLevit != (int)self.Faction)
+            {
+                _heldUnit = null;
+                return;
+            }
+
             // `upTeleObj`'s `levit` stamp is re-asserted every tick, exactly as the zombie's pull does
             // (`UnitZombie.as:1176-1180`): a victim that was cleared by something else mid-pull would
             // otherwise sink out of the grip.
@@ -430,6 +439,13 @@ namespace PFE.Entities.Enemies.Archetypes
             // `TryReleaseTelekineticHold` both clear `hasTelekineticTarget`, and a stale false makes the
             // prop chase its own position — motionless, with nothing in the log to explain it.
             MapObjectDynamicStateData state = prop.runtimeState.dynamicState;
+            if (state.fracLevit != (int)self.Faction)
+            {
+                // A player grab stole the prop (holder faction changed). Forget it without releasing
+                // the new holder's hold.
+                _heldProp = null;
+                return;
+            }
             state.isHeldByTelekinesis = true;
             state.hasTelekineticTarget = true;
             state.telekineticTarget = HoldTargetFor(self, prop);

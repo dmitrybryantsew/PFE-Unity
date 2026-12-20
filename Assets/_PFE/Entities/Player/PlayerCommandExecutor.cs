@@ -80,6 +80,15 @@ namespace PFE.Entities.Player
             /// <summary>Whether the player is currently downed — every discrete action is suppressed.</summary>
             bool IsDowned { get; }
 
+            /// <summary>Whether player control is active (cutscene lock off, no modal block).</summary>
+            bool ControlActive { get; }
+
+            /// <summary>Whether the world is frozen by an interface (PipBuck/S.A.T.S. modal).</summary>
+            bool WorldPaused { get; }
+
+            /// <summary>AS3 <c>ctr.keyAction</c> — the action/interact key is currently held.</summary>
+            bool ActionHeld { get; }
+
             /// <summary>The interactable under the cursor within reach, if any (no nearest-target fallback).</summary>
             IInteractable FindCursorTarget();
 
@@ -390,7 +399,13 @@ namespace PFE.Entities.Player
         /// <summary>Q edge: telekinesis grab/drop and the locomotion's teleport charge latch.</summary>
         public void TeleportEdge(bool started)
         {
-            if (started && _context.IsDowned) return;
+            if (started && (_context.IsDowned || !_context.ControlActive || _context.WorldPaused || _context.ActionHeld))
+            {
+                // AS3's `keyTele` handler requires `!keyAction`, `!loc.base`, `rat == 0` and an active
+                // control block (UnitPlayer.as:2081-2090, :2141).
+                return;
+            }
+
             TelekinesisTrace.Log(
                 $"PlayerCommandExecutor got TeleportEdge started={started}  " +
                 $"telekinesis={(_telekinesis != null ? "present" : "NULL")}  " +
@@ -404,21 +419,32 @@ namespace PFE.Entities.Player
                 _context.InvalidateSats(SatsInvalidationReason.Teleport);
             }
 
+            bool grabbed = false;
             if (_telekinesis != null)
             {
-                _telekinesis.OnTeleportKeyPressed(started);
+                _telekinesis.OnTeleportKeyPressed(started, out grabbed);
             }
 
             if (_locomotion != null)
             {
-                _locomotion.SetTeleportHeld(started);
+                if (started && grabbed)
+                {
+                    // AS3 `UnitPlayer.as:1832` clears `ctr.keyTele = false` on a successful grab, so
+                    // the rest of this held press does not charge the teleport; only a fresh keydown
+                    // re-arms it. A Q-DROP leaves `keyTele` set (`:1749-1753`) and still charges.
+                    _locomotion.CancelTeleportCharge();
+                }
+                else
+                {
+                    _locomotion.SetTeleportHeld(started);
+                }
             }
         }
 
-        /// <summary>E / right-click edge — the moved <c>HandleInteract</c>/<c>EndInteract</c>.</summary>
+        /// <summary>E edge — the moved <c>HandleInteract</c>/<c>EndInteract</c>.</summary>
         public void InteractEdge(bool pressed)
         {
-            if (pressed && _context.IsDowned) return;
+            if (pressed && (_context.IsDowned || !_context.ControlActive || _context.WorldPaused)) return;
             if (pressed)
             {
                 HandleInteract();

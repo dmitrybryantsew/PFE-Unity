@@ -69,6 +69,21 @@ namespace PFE.Systems.Telekinesis
         /// <summary><c>UnitPlayer.as:1274</c> — the hold is released once the cursor is this far past <c>teleDist</c>.</summary>
         public const float DropDistanceMultiplier = 1.2f;
 
+        /// <summary>AS3 <c>littlepip</c> <c>sY = 70</c> (<c>AllData.as:20-21</c>) — the player's body height in pixels.</summary>
+        public const float PlayerBodyHeightPixels = 70f;
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.as:1765,1792</c> — the eye is <c>Y - scY * 0.75</c>, i.e. 52.5 px above the feet
+        /// for <c>littlepip</c> (<c>scY = 70</c>). Used by every line-of-sight ray.
+        /// </summary>
+        public const float PlayerEyeHeightPixels = PlayerBodyHeightPixels * 0.75f;
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.as:1847-1850</c> — the throw vector is measured from the player's vertical
+        /// middle, <c>scY / 2</c> = 35 px above the feet for <c>littlepip</c>.
+        /// </summary>
+        public const float PlayerThrowCenterHeightPixels = PlayerBodyHeightPixels * 0.5f;
+
         /// <summary>
         /// AS3's frame rate. <c>SimClock.CanonicalTicksPerSecond</c> is the same 30, and
         /// <c>RoomInstance.Update(SimClock.SimDt)</c> is documented as "exactly one AS3 frame at
@@ -237,14 +252,15 @@ namespace PFE.Systems.Telekinesis
         /// <c>UnitPlayer.as:1274</c> — the hold is dropped when the cursor strays past
         /// <c>teleDist * 1.2</c>, when mana runs out, or when the object stops being liftable.
         /// </summary>
-        public static bool MustDrop(float distanceSquared, float teleDistSquared, float mana, bool levitPoss)
+        public static bool MustDrop(float distanceSquared, float teleDistSquared, float mana, bool levitPoss,
+                                    bool infiniteMana = false)
         {
             if (!levitPoss)
             {
                 return true;
             }
 
-            if (mana <= 0f)
+            if (!infiniteMana && mana <= 0f)
             {
                 return true;
             }

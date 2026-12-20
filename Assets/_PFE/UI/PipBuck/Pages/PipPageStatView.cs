@@ -130,7 +130,7 @@ namespace PFE.UI.PipBuck.Pages
         private const float InfoTextDefaultY = 162.05f;
         private const float InfoTextSkillY = 380.05f;
         private const float InfoTextWidth = 288f;
-        private const float InfoTextHeight = 474.9f;
+        private const float InfoTextBottom = 680f;
         private const int   InfoTextFontSize = 14;
 
         private const float InfoSkillX = 657.7f;
@@ -148,6 +148,9 @@ namespace PFE.UI.PipBuck.Pages
 
         /// <summary>The name column's x on a row that carries an icon — the inventory's <c>nazv</c> (58.5).</summary>
         private const float NameXWithIcon = 58.5f;
+
+        /// <summary>Gap left between the icon-bearing name field and the value column.</summary>
+        private const float NameIconGap = 4f;
 
         // ── Wiring ────────────────────────────────────────────────────────────
 
@@ -277,6 +280,7 @@ namespace PFE.UI.PipBuck.Pages
         private readonly PipRowChrome.Scrollbar _scrollbar = new PipRowChrome.Scrollbar();
 
         private readonly RectTransform[] _rowRects = new RectTransform[PipStatList.VisibleRows];
+        private readonly CanvasGroup[] _rowGroups = new CanvasGroup[PipStatList.VisibleRows];
         private readonly Text[] _nameCells = new Text[PipStatList.VisibleRows];
         private readonly Text[] _valueCells = new Text[PipStatList.VisibleRows];
         private readonly Image[] _rowBars = new Image[PipStatList.VisibleRows];
@@ -562,6 +566,7 @@ namespace PFE.UI.PipBuck.Pages
             {
                 RectTransform rect = CreateRowRect("Row" + row, PipBuckLayout.PageRowPosition(row), true);
                 _rowRects[row] = rect;
+                _rowGroups[row] = rect.gameObject.AddComponent<CanvasGroup>();
 
                 // The Oracle's row `back` (498), behind everything else in the row. `visPipStatItem`
                 // (930) uses the same shared 498 panel as the inventory/quest rows, so the imported
@@ -800,7 +805,7 @@ namespace PFE.UI.PipBuck.Pages
             _infoSkill.enabled = false;
 
             _infoText = CreatePaneText("info", InfoTextX, InfoTextDefaultY, InfoTextWidth,
-                InfoTextHeight, InfoTextFontSize, TextAnchor.UpperLeft);
+                InfoTextBottom - InfoTextDefaultY, InfoTextFontSize, TextAnchor.UpperLeft);
             _infoText.supportRichText = true;   // the stat block arrives with <color> spans
         }
 
@@ -856,31 +861,31 @@ namespace PFE.UI.PipBuck.Pages
             }
 
             string id = row.Value.Id;
-            _infoName.text = row.Value.Name;
-            _infoText.text = Describe(tip, id);
-            _infoPaneId = id;
 
-            if (_subPage == PipStatList.SkillsSubPage)
+            // `PipPageStat.as:569` (Steam): page2 == 2 || 3 || 6 calls setIco(5, id), which shows
+            // the matching vskill frame and pushes `info` down to ico.y + 220. A perk without a
+            // frame (the five trauma_* perks) takes setIco's catch path: no icon, info at the top.
+            Sprite art = PipStatList.UsesVskillIcon(_subPage) ? IconFor(id) : null;
+            if (_infoSkill != null)
             {
-                Sprite art = SkillArtFor(id);
-                if (art != null && _infoSkill != null)
-                {
-                    _infoSkill.sprite = art;
-                    _infoSkill.enabled = true;
-                    MoveInfoText(InfoTextSkillY);
-                    return;
-                }
+                _infoSkill.sprite = art;
+                _infoSkill.enabled = art != null;
             }
 
-            if (_infoSkill != null) _infoSkill.enabled = false;
-            MoveInfoText(InfoTextDefaultY);
+            MoveInfoText(art != null ? InfoTextSkillY : InfoTextDefaultY);
+
+            _infoName.text = row.Value.Name;
+            _infoText.text = Describe(tip, id, PipStatList.DescriptionDlvlFor(_subPage));
+            _infoPaneId = id;
         }
 
         private void MoveInfoText(float flashY)
         {
             if (_infoText == null) return;
+
+            // PipPage.as:1238 — `vis.info.height = 680 - this.vis.info.y`.
             _infoText.rectTransform.anchoredPosition = new Vector2(InfoTextX, -flashY);
-            _infoText.rectTransform.sizeDelta = new Vector2(InfoTextWidth, InfoTextHeight);
+            _infoText.rectTransform.sizeDelta = new Vector2(InfoTextWidth, InfoTextBottom - flashY);
         }
 
         private void ClearInfoPane()
@@ -907,7 +912,7 @@ namespace PFE.UI.PipBuck.Pages
         /// <c>PipPageInvView.EffStr</c> makes, which is what keeps the two pages from describing the
         /// same perk differently.
         /// </summary>
-        private string Describe(string tip, string id)
+        private string Describe(string tip, string id, int dlvl = 0)
         {
             var formatter = new PipEffectDescriptionFormatter(
                 stats:         PlayerStatsProvider != null ? PlayerStatsProvider() : null,
@@ -921,7 +926,7 @@ namespace PFE.UI.PipBuck.Pages
                 alicorn:       AlicornProvider,
                 rainbow:       text => PipSharedText.Rainbow(text));
 
-            return formatter.Describe(tip, id);
+            return formatter.Describe(tip, id, dlvl);
         }
 
         private void BuildEmptyText()
@@ -1069,8 +1074,10 @@ namespace PFE.UI.PipBuck.Pages
         {
             (string name, string value) = PipStatList.HeaderFor(_subPage, TextTable);
 
-            // PipPageStat.as:60-63 — the header row is hidden when the page has nothing to list.
-            bool visible = hasList && (name.Length > 0 || value.Length > 0);
+            // PipPageStat.as:60-63 — the header row is hidden when the page has nothing to list,
+            // except the picker, whose captions are assigned unconditionally (:411-449).
+            bool visible = (name.Length > 0 || value.Length > 0) &&
+                           PipStatList.HeaderVisibleFor(_subPage, hasList);
             if (_headerName != null)
             {
                 _headerName.text = visible ? name : string.Empty;
@@ -1112,8 +1119,16 @@ namespace PFE.UI.PipBuck.Pages
         {
             // A skill row carries NO icon in the Oracle (`visPipStatItem` has only back/nazv/numb/
             // progress/hpbar): the illustration belongs in the info pane's `skill` clip. The perk
-            // picker's dimmed rows are the one place the port still shows a row icon.
-            Sprite icon = _subPage == PipStatList.PerkPickSubPage ? IconFor(entry.Id) : null;
+            // surfaces (Perks and the picker) show the Steam vskill frames.
+            bool showsIcon = _subPage == PipStatList.PerksSubPage ||
+                             _subPage == PipStatList.PerkPickSubPage;
+            Sprite icon = showsIcon ? IconFor(entry.Id) : null;
+
+            float valueX = ValueColumnX(entry);
+
+            // PipPageStat.as:548-554 — `param1.alpha = 0.4` dims the WHOLE row clip for an
+            // ineligible picker candidate. A CanvasGroup covers back, icon, text and bars at once.
+            if (_rowGroups[row] != null) _rowGroups[row].alpha = entry.Alpha;
 
             if (_rowIcons[row] != null)
             {
@@ -1123,25 +1138,30 @@ namespace PFE.UI.PipBuck.Pages
 
             if (_nameCells[row] != null)
             {
-                ((RectTransform)_nameCells[row].transform).anchoredPosition =
+                RectTransform nameRect = (RectTransform)_nameCells[row].transform;
+                nameRect.anchoredPosition =
                     new Vector2(icon != null ? NameXWithIcon : NameX, -RowTextY);
 
+                // Keep an icon-bearing name clear of the value column.
+                float nameWidth = icon != null
+                    ? Mathf.Max(0f, valueX - NameXWithIcon - NameIconGap)
+                    : NameWidth;
+                nameRect.sizeDelta = new Vector2(nameWidth, RowTextHeight);
+
                 _nameCells[row].text = entry.Name;
-                _nameCells[row].color = new Color(PfeUiColors.PageR0.r, PfeUiColors.PageR0.g,
-                    PfeUiColors.PageR0.b, entry.Alpha);
+                _nameCells[row].color = PfeUiColors.PageR0;
             }
 
             if (_valueCells[row] != null)
             {
                 _valueCells[row].text = entry.Value;
-                _valueCells[row].color = new Color(PfeUiColors.PageR0.r, PfeUiColors.PageR0.g,
-                    PfeUiColors.PageR0.b, entry.Alpha);
+                _valueCells[row].color = PfeUiColors.PageR0;
 
                 // PipPageStat.as:499/509/522/545 — the Oracle moves the value column per sub-page,
                 // and on the Skills page per *row* (a post-game skill's value carries a longer
                 // string, so it starts further left). The numbers are on the row model.
                 ((RectTransform)_valueCells[row].transform).anchoredPosition =
-                    new Vector2(ValueColumnX(entry), -RowTextY);
+                    new Vector2(valueX, -RowTextY);
             }
 
             RefreshPips(row, entry);
@@ -1246,31 +1266,28 @@ namespace PFE.UI.PipBuck.Pages
         /// <summary>
         /// The row's icon, or null when this sub-page has none for it.
         ///
-        /// <para><b>Two id spaces, one clip.</b> <c>vskill</c> (symbol 383) holds the sixteen skill
-        /// frames and, in the Steam build only, the seventy-nine perk frames after them; the composition
-        /// splits them into two arrays and keeps their frame labels so the index is a lookup rather than
-        /// a number. The Oracle stops that clip at a <b>skill</b> id on hover
-        /// (<c>PipPageStat.as:571</c>) and never at a perk one, which is why the perk list stays
-        /// text-only and only the picker — the port's one surface where seventy-nine names are listed
-        /// without a value to tell them apart — draws them.</para>
+        /// <para><b>Steam's <c>vskill</c> carries both id spaces.</b> The Oracle's clip (symbol 383)
+        /// has the sixteen skill frames; the Steam build's (541) has 95 — the same sixteen plus the
+        /// seventy-nine perk frames after them. The Steam
+        /// <c>PipPageStat.statInfo</c> condition is <c>page2 == 2 || page2 == 3 || page2 == 6</c>
+        /// (Skills, Perks, picker), so all three sub-pages show a frame when the id has one. The five
+        /// <c>trauma_*</c> perks have no frame; the caller hides the icon for them.</para>
         /// </summary>
         private Sprite IconFor(string id)
         {
             if (_composition == null || string.IsNullOrEmpty(id)) return null;
+            if (!PipStatList.UsesVskillIcon(_subPage)) return null;
 
-            if (_subPage == PipStatList.PerkPickSubPage)
-            {
-                Sprite[] icons = _composition.perkIcons;
-                int index = PipBuckCompositionDefinition.PerkIconIndexFor(id);
-                return icons != null && index >= 0 && index < icons.Length ? icons[index] : null;
-            }
+            if (_subPage == PipStatList.SkillsSubPage) return SkillArtFor(id);
 
-            return null;
+            Sprite[] icons = _composition.perkIcons;
+            int index = PipBuckCompositionDefinition.PerkIconIndexFor(id);
+            return icons != null && index >= 0 && index < icons.Length ? icons[index] : null;
         }
 
         /// <summary>
-        /// The 254x200 skill illustration from <c>vskill</c> (symbol 383) for the info pane's
-        /// <c>skill</c> clip (<c>PipPageStat.as:571</c> / <c>PipPage.as:1096-1109</c>).
+        /// The 254x200 skill illustration from <c>vskill</c> (symbol 383 / Steam 541) for the info
+        /// pane's <c>skill</c> clip (<c>PipPageStat.as:571</c> / <c>PipPage.as:1096-1109</c>).
         /// </summary>
         private Sprite SkillArtFor(string id)
         {
@@ -1402,6 +1419,10 @@ namespace PFE.UI.PipBuck.Pages
                 InfoTextRequested?.Invoke("noAct");
                 return;
             }
+
+            // PipPageStat.as:872-957 — itemClick has no `page2 == 3` arm: a Perks row is
+            // informational only, so a click (or right-click) changes nothing.
+            if (_subPage == PipStatList.PerksSubPage) return;
 
             // The Skills page's click is page state, so the page handles it before consulting any
             // command hook: `selSkill`/`unselSkill` move the page's own copy of the level and nothing
@@ -1667,7 +1688,10 @@ namespace PFE.UI.PipBuck.Pages
         /// </summary>
         private bool SelectPerk(PipStatRow row)
         {
-            // :887 — a dimmed row cannot be picked. Silent, exactly as the Oracle is.
+            // :883 / :893 — `pip.snd(1)` plays on every picker click, including a dimmed row.
+            SoundRequested?.Invoke(1);
+
+            // :887-888 — a dimmed row cannot be picked. Silent, exactly as the Oracle is.
             if (row.Alpha < 1f) return true;
 
             _selectedPerk = row.Id;
@@ -1677,8 +1701,6 @@ namespace PFE.UI.PipBuck.Pages
             // cannot disagree about whether the page is in a committable state.
             RefreshBottomText();
             RefreshButtons();
-
-            SoundRequested?.Invoke(1);
 
             Debug.Log($"[PipPageStatView] Perk '{row.Id}' picked (PipPageStat.as:886-894). " +
                       "The accept button commits it.");
@@ -1709,28 +1731,31 @@ namespace PFE.UI.PipBuck.Pages
         public bool CommitSelectedPerk()
         {
             string picked = _selectedPerk;
+            bool committed = !string.IsNullOrEmpty(picked) && _source != null && _source.TryCommitPerk(picked);
 
-            if (string.IsNullOrEmpty(picked))
-            {
-                Debug.Log("[PipPageStatView] Commit with no perk selected — nothing to spend " +
-                          "(PipPageStat.as:1016 requires `selectedPerk != \"\"`).");
-                return false;
-            }
-
-            bool committed = _source != null && _source.TryCommitPerk(picked);
-
-            // `page2 = 3` runs either way (:1018) — a refused pick still leaves the picker.
+            // `page2 = 3` runs either way (:1018-1019) — an empty selection or a refused pick still
+            // leaves the picker.
             _selectedPerk = string.Empty;
             _subPage = PipStatList.PerksSubPage;
             _scroll = 0;
             _hoveredId = string.Empty;
+            _infoPaneId = string.Empty;
             Rebuild();
+
+            // `pip.setRPanel(); World.w.saveGame();` run unconditionally after the page switch
+            // (:1020-1022), even when nothing was committed; the device hangs the monitor refresh
+            // and the save off this callback.
+            PerkCommitted?.Invoke(picked);
 
             if (committed)
             {
-                PerkCommitted?.Invoke(picked);
                 Debug.Log($"[PipPageStatView] Spent a perk point on '{picked}' " +
                           "(PipPageStat.as:1016-1018).");
+            }
+            else if (string.IsNullOrEmpty(picked))
+            {
+                Debug.Log("[PipPageStatView] Accept with no perk selected — leaving the picker " +
+                          "(PipPageStat.as:1015-1019).");
             }
             else
             {

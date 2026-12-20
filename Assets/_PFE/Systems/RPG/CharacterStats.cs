@@ -5090,6 +5090,18 @@ namespace PFE.Systems.RPG
             public bool LevitatingUp;
             /// <summary>AS3's alicorn branch: flying, running, and turning (<c>UnitPlayer.as:1333</c>).</summary>
             public bool AlicornRunning;
+
+            /// <summary>
+            /// AS3 <c>cryst</c> (<c>UnitPlayer.as:1302</c>) — the crystal state suppresses the
+            /// regen path in the same upkeep branch as holding/levitating.
+            /// </summary>
+            public bool Crystal;
+
+            /// <summary>
+            /// Debug infinite-mana switch. When set, the upkeep branch neither drains the budget nor
+            /// wounds the mana organ, so a held object is never dropped for want of mana.
+            /// </summary>
+            public bool InfiniteMana;
         }
 
         /// <summary>
@@ -5149,34 +5161,37 @@ namespace PFE.Systems.RPG
         {
             float dmana = _manaDelta;
 
-            if (state.TelekinesisActive || state.Levitating)
+            if (state.TelekinesisActive || state.Levitating || state.Crystal)
             {
                 dmana = 0f;
 
-                if (state.TelekinesisActive)
+                if (!state.InfiniteMana)
                 {
-                    dmana -= state.TelekinesisSqrtMass * teleMult;
-                }
+                    if (state.TelekinesisActive)
+                    {
+                        dmana -= state.TelekinesisSqrtMass * teleMult;
+                    }
 
-                if (state.Levitating)
-                {
-                    // AS3: `dmana -= pers.levitDManaUp * grav + pers.levitDMana` while ascending.
-                    dmana -= state.LevitatingUp
-                        ? levitDManaUp + levitDMana
-                        : levitDMana;
-                }
+                    if (state.Levitating)
+                    {
+                        // AS3: `dmana -= pers.levitDManaUp * grav + pers.levitDMana` while ascending.
+                        dmana -= state.LevitatingUp
+                            ? levitDManaUp + levitDMana
+                            : levitDMana;
+                    }
 
-                dmana *= allDManaMult;
+                    dmana *= allDManaMult;
 
-                if (teleMana > 0f)
-                {
-                    // The organ wound. AS3:1325 uses the full drain while levitating;
-                    // AS3:1329 uses a third of it when only a prop is held.
-                    float wound = state.Levitating
-                        ? -dmana * teleMana * teleManaMult
-                        : -dmana / 3f * teleMana * teleManaMult;
+                    if (teleMana > 0f)
+                    {
+                        // The organ wound. AS3:1325 uses the full drain while levitating;
+                        // AS3:1329 uses a third of it when only a prop is held.
+                        float wound = state.Levitating
+                            ? -dmana * teleMana * teleManaMult
+                            : -dmana / 3f * teleMana * teleManaMult;
 
-                    ApplyManaDamage(wound);
+                        ApplyManaDamage(wound);
+                    }
                 }
             }
             else if (state.AlicornRunning)
@@ -5553,6 +5568,42 @@ namespace PFE.Systems.RPG
                 case "defense":
                     for (int i = 0; i < level; i++) allVulnerMult *= 0.97f;
                     break;
+                case "tele":
+                {
+                    // AS3 AllData.as:5209-5224 — the `tele` skill rows. Rows without dop are indexed
+                    // by the post-skill tier (0..5); dop='1' rows are linear in raw skill points.
+                    teleMult = 2.2f - 0.1f * level;
+                    maxTeleMassa = TeleTier(tier, 0.6f, 1.6f, 3f, 6f, 12f, 25f);
+                    telePorog = TeleTier(tier, 0.1f, 0.2f, 0.3f, 0.5f, 0.8f, 1.2f);
+                    teleAccel = TeleTier(tier, 1f, 1.1f, 1.2f, 1.35f, 1.6f, 2f);
+                    teleSpeed = 8f + 1.5f * tier;
+                    unitLevitMult = TeleTier(tier, 0.5f, 1f, 1.3f, 1.6f, 2f, 2.5f);
+                    teleEnemy = TeleTier(tier, 90f, 60f, 40f, 30f, 20f, 10f);
+                    throwDmana = TeleTier(tier, 250f, 250f, 250f, 200f, 150f, 100f);
+                    telePower = 1f + 0.1f * tier;
+                    alicornRunMana = TeleTier(tier, 5f, 4f, 3.2f, 2.5f, 2f, 1.6f);
+                    alicornFlyMult = 1f + 0.1f * tier;
+
+                    // Baseline perk-owned telekinesis stats; ApplyPerkEffectsFallback overrides these
+                    // when telemaster/telethrow are present.
+                    teleDist = 360000f;
+                    throwForce = 0f;
+                    throwDmagic = 200f;
+                    break;
+                }
+            }
+        }
+
+        private static float TeleTier(int tier, float v0, float v1, float v2, float v3, float v4, float v5)
+        {
+            switch (Mathf.Clamp(tier, 0, 5))
+            {
+                case 0: return v0;
+                case 1: return v1;
+                case 2: return v2;
+                case 3: return v3;
+                case 4: return v4;
+                default: return v5;
             }
         }
 
@@ -5568,6 +5619,11 @@ namespace PFE.Systems.RPG
                     break;
                 case "telemaster":
                     telemaster = 1;
+                    teleDist = 640000f;
+                    break;
+                case "telethrow":
+                    throwForce = rank >= 2 ? 35f : 25f;
+                    throwDmagic = rank >= 2 ? 150f : 200f;
                     break;
             }
         }

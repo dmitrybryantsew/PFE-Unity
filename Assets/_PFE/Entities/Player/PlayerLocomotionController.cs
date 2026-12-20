@@ -164,6 +164,10 @@ namespace PFE.Entities.Player
         /// </summary>
         private TeleportDestinationView _teleportMarker;
         private bool _teleportMarkerResolved;
+        private PlayerTelekinesisController _telekinesis;
+
+        private PlayerTelekinesisController Telekinesis =>
+            _telekinesis != null ? _telekinesis : (_telekinesis = GetComponent<PlayerTelekinesisController>());
 
         // Telekinesis/teleport trace bookkeeping. Both exist only to keep the trace from flooding the
         // console: `TryConsumeTeleport` runs EVERY frame, so a per-frame line for the whole hold would
@@ -375,6 +379,20 @@ namespace PFE.Entities.Player
         public void SetTeleportHeld(bool held)
         {
             _teleportHeld = held;
+        }
+
+        /// <summary>
+        /// Cancel any in-progress teleport charge and disarm the hold latch, without teleporting.
+        /// Used when a successful telekinesis grab steals the shared Q key (AS3 clears
+        /// <c>ctr.keyTele</c> on grab, <c>UnitPlayer.as:1832</c>), which drops the charge to zero
+        /// for the rest of that held press until the key is released.
+        /// </summary>
+        public void CancelTeleportCharge()
+        {
+            _teleportHeld = false;
+            _teleportChargeTimer = 0f;
+            _teleportChargeLoggedReady = false;
+            HideTeleportMarker();
         }
 
         /// <summary>
@@ -1715,8 +1733,15 @@ namespace PFE.Entities.Player
                 return;
             }
 
+            // `manaSpell` drops the held telekinetic target (`UnitPlayer.as:1710-1719`, reached from
+            // `UnitPlayer.as:1646`), so teleporting always releases what is being carried.
+            // (The Q-charge itself is only suppressed on a successful GRAB, not while holding — AS3
+            // clears `keyTele` at grab time, `:1832`, and leaves it set on the drop branch `:1749-1753`.)
+
             // Execute teleport
             _motor.TeleportTo(targetX, targetY);
+
+            Telekinesis?.Drop("teleport");
 
             TelekinesisTrace.Log($"teleport EXECUTED to ({targetX:F0},{targetY:F0})");
 

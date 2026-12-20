@@ -181,6 +181,51 @@ namespace PFE.Tests.EditMode.UI
             StringAssert.DoesNotContain("+50%", s, "rank 2 must not fall back to n1.");
         }
 
+        /// <summary>
+        /// The picker's <c>dlvl = 1</c> makes a rank-0 perk read as rank 1, so its <c>&lt;eff&gt;</c>
+        /// block is rendered with <c>n1</c>; the default <c>dlvl = 0</c> keeps the rank-0 behaviour
+        /// (no effect lines). PipPageStat.as:728-735.
+        /// </summary>
+        [Test]
+        public void PickerDlvlOne_ShowsTheNextRanksEffectsForAnUnownedPerk()
+        {
+            _stats.Perks.Remove("oak");   // rank 0
+            string all = "<perk id='oak'><eff id='damage' n1='+10%' n2='+20%'/></perk>";
+
+            string picker = Make(all).Describe("perk", "oak", 1);
+            StringAssert.Contains("DAMAGE: " + Y + "+10%", picker,
+                "lvl = 0 + 1 = 1, so the <eff> block renders n1.");
+            StringAssert.DoesNotContain("+20%", picker, "The picker previews the NEXT rank only.");
+
+            string held = Make(all).Describe("perk", "oak");
+            StringAssert.DoesNotContain("DAMAGE", held,
+                "dlvl 0 on rank 0 must omit the whole <eff> block (existing behaviour).");
+        }
+
+        /// <summary>
+        /// <c>dlvl = 1</c> also advances the requirement math: <c>lvl--</c> leaves the current held
+        /// rank, and a <c>dlvl</c> attribute multiplies that rank. For rank 1 → preview rank 2, the
+        /// requirement is one tier above the held-rank listing.
+        /// </summary>
+        [Test]
+        public void PickerDlvlOne_AdvancesEffectValuesAndRequirementMath()
+        {
+            _stats.Perks["oak"] = 1;
+            _stats.Skills["melee"] = 5;   // tier 2
+            string all = "<perk id='oak'><eff id='damage' n1='+10%' n2='+20%'/>" +
+                         "<req id='melee' lvl='2' dlvl='1'/></perk>";
+
+            string picker = Make(all).Describe("perk", "oak", 1);
+            StringAssert.Contains("DAMAGE: " + Y + "+20%", picker, "rank 1 + dlvl 1 reads n2.");
+            StringAssert.Contains(R + "\nNAME:melee: 3", picker,
+                "lvl-- leaves 1, and 1 * dlvl 1 adds 1 to the base 2 — tier 2 is therefore short.");
+
+            string held = Make(all).Describe("perk", "oak");
+            StringAssert.Contains("DAMAGE: " + Y + "+10%", held, "The held-rank listing reads n1.");
+            StringAssert.Contains(Y + "\nNAME:melee: 2", held,
+                "lvl-- leaves 0, so the requirement stays at its base 2 — tier 2 meets it.");
+        }
+
         // ── `<textvar>` and the #1 substitution ───────────────────────────────────────────────────
 
         /// <summary>

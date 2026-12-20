@@ -40,6 +40,8 @@ namespace PFE.Entities.Player
         private CharacterStats _stats;
         private PlayerLocomotionController _locomotion;
         private PlayerTelekinesisController _telekinesis;
+        private PlayerLocomotionAbilities _abilities;
+        private PFE.Systems.Magic.PlayerSpellCaster _spellCaster;
 
         private SimLoop _loop;
         private bool _registered;
@@ -126,6 +128,19 @@ namespace PFE.Entities.Player
 
             var state = new CharacterStats.ManaTickState();
 
+            if (_abilities == null)
+            {
+                _abilities = GetComponent<PlayerLocomotionAbilities>()
+                             ?? GetComponentInParent<PlayerLocomotionAbilities>();
+            }
+            state.InfiniteMana = _abilities != null && _abilities.InfiniteMana;
+
+            if (_spellCaster == null)
+            {
+                _spellCaster = GetComponent<PFE.Systems.Magic.PlayerSpellCaster>();
+            }
+            state.Crystal = _spellCaster != null && _spellCaster.IsCrystalActive;
+
             // A hold is ONE `teleObj` in AS3, and its cost is `sqrt(massa)` above `telePorog` whatever
             // the target happens to be (UnitPlayer.as:1807-1813). This block used to read `HeldObject`
             // only, so a carried pickup was never charged at all -- invisible today purely because
@@ -149,6 +164,13 @@ namespace PFE.Entities.Player
                     // controller clears it, and Unity's `!= null` is false for a destroyed object --
                     // so this arm correctly skips a hold that has nothing left to charge for.
                     massa = _telekinesis.HeldLoot.GetAs3Massa();
+                    hasSubject = true;
+                }
+                else if (_telekinesis.HeldUnit != null)
+                {
+                    // AS3 one `teleObj` covers units too (`Unit extends Obj`); `Unit.massa` is the
+                    // AS3-scale Mass (already ÷50).
+                    massa = _telekinesis.HeldUnit.Mass;
                     hasSubject = true;
                 }
 

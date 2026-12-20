@@ -491,6 +491,88 @@ namespace PFE.Tests.EditMode.UI
                 "`choose` button on a page with nothing to spend is a dead control.");
         }
 
+        // ── The Perks tab and picker icons / description / layout ─────────────
+
+        /// <summary>
+        /// The Steam <c>PipPageStat.statInfo</c> condition (page2 == 2 || 3 || 6) is shared through
+        /// <see cref="PipStatList.UsesVskillIcon"/>. If the view stops consulting it, the Perks tab
+        /// loses its right-pane icon again — the user-reported bug this task fixes.
+        /// </summary>
+        [Test]
+        public void ThePerkIconPath_UsesTheSteamStatInfoCondition()
+        {
+            string iconBody = SourceLint.MethodBody(SourceLint.ReadStripped(StatViewPath),
+                "private Sprite IconFor(string id)");
+
+            Assert.That(iconBody, Does.Contain("UsesVskillIcon"),
+                "IconFor must gate on the Steam page2 == 2 || 3 || 6 condition.");
+            Assert.That(iconBody, Does.Contain("perkIcons"),
+                "IconFor must resolve the perk icon array for Perks and the picker.");
+        }
+
+        /// <summary>
+        /// The right pane must toggle the vskill image and pass the sub-page's dlvl into the shared
+        /// formatter: the picker previews the next rank (dlvl 1), the Perks tab the held rank (0).
+        /// </summary>
+        [Test]
+        public void TheInfoPane_TogglesTheSkillArt_AndForwardsDlvl()
+        {
+            string source = SourceLint.ReadStripped(StatViewPath);
+
+            string build = SourceLint.MethodBody(source, "private void BuildInfoPane()");
+            Assert.That(build, Does.Contain("_infoSkill"),
+                "The info pane must build the vskill Image child (visPipInv.skill).");
+
+            string refresh = SourceLint.MethodBody(source, "private void RefreshInfoPane(PipStatRow? row)");
+            Assert.That(refresh, Does.Contain("_infoSkill"),
+                "Hovering a row must show/hide the vskill illustration.");
+            Assert.That(refresh, Does.Contain("MoveInfoText"),
+                "Showing the icon must move the description down (PipPage.as:1102).");
+            Assert.That(refresh, Does.Contain("DescriptionDlvlFor"),
+                "RefreshInfoPane must pass the picker's dlvl = 1 into the description (PipPageStat.as:728-735).");
+
+            string describe = SourceLint.MethodBody(source, "private string Describe(string tip, string id, int dlvl = 0)");
+            Assert.That(describe, Does.Contain("formatter.Describe(tip, id, dlvl)"),
+                "Describe must forward dlvl to PipEffectDescriptionFormatter.");
+
+            string move = SourceLint.MethodBody(source, "private void MoveInfoText(float flashY)");
+            Assert.That(move, Does.Contain("InfoTextBottom"),
+                "PipPage.as:1238 — the info field's height must run to the page's bottom edge.");
+        }
+
+        /// <summary>
+        /// The picker's dimming covers the whole row clip, not just its text fields, and the Perks
+        /// rows show the Steam perk icon. Both live in <c>RefreshRow</c>.
+        /// </summary>
+        [Test]
+        public void ThePerksRows_ShowIcons_AndDimViaACanvasGroup()
+        {
+            string body = SourceLint.MethodBody(SourceLint.ReadStripped(StatViewPath),
+                "private void RefreshRow(int row, PipStatRow entry)");
+
+            Assert.That(body, Does.Contain("PerksSubPage"),
+                "The Perks tab must resolve perk row icons like the picker.");
+            Assert.That(body, Does.Contain("_rowGroups"),
+                "Row alpha must cover the whole row clip (CanvasGroup), not just the text cells.");
+            Assert.That(body, Does.Contain("entry.Alpha"),
+                "The row dimming must still read the model's alpha.");
+        }
+
+        /// <summary>
+        /// <c>butDef</c> sits at the attested <c>PipInfoFrame.CancelButtonX</c> (448.7), not
+        /// 34 px to its right.
+        /// </summary>
+        [Test]
+        public void TheCancelButton_UsesTheAttestedX()
+        {
+            string body = SourceLint.MethodBody(SourceLint.ReadStripped(StatViewPath), "private void BuildButtons()");
+
+            Assert.That(body, Does.Contain("CancelButtonX"),
+                "butDef must be placed at PipInfoFrame.CancelButtonX (448.7).");
+            Assert.That(body, Does.Not.Contain("- 10f"),
+                "The old guessed 482.7 offset must not come back.");
+        }
+
         // ── The skill allocation's order of operations ────────────────────────
 
         /// <summary>

@@ -127,6 +127,22 @@ namespace PFE.Systems.Map
         }
 
         /// <summary>
+        /// World pixels → a room's local pixels. Uses the room's actual origin
+        /// (<see cref="RoomOriginPixel"/>), not the fixed modulo <see cref="WorldToLocal"/> derives from
+        /// the live land cell, so non-standard room sizes and border offsets resolve correctly.
+        /// </summary>
+        public static Vector2 WorldToRoomLocal(Vector2 worldPos, RoomInstance room)
+        {
+            return worldPos - RoomOriginPixel(room);
+        }
+
+        /// <summary>Room-local pixels → world pixels. The inverse of <see cref="WorldToRoomLocal"/>.</summary>
+        public static Vector2 RoomLocalToWorld(Vector2 roomLocalPos, RoomInstance room)
+        {
+            return roomLocalPos + RoomOriginPixel(room);
+        }
+
+        /// <summary>
         /// Convert land grid position to world space (pixels)
         /// worldX = (landX * roomWidth * tileSize) + localX
         /// worldY = -(landY * roomHeight * tileSize) + localY   — see the land-Y section above.

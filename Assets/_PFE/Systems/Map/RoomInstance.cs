@@ -2198,22 +2198,11 @@ namespace PFE.Systems.Map
 
         public bool SupportsTelekinesis()
         {
-            if (GetResolvedPhysicalCapability() == MapObjectPhysicalCapability.DynamicTelekinetic)
-            {
-                return true;
-            }
-
-            // The debug "grab anything" switch widens this to EVERY dynamic prop, and it is widened here,
-            // at the one predicate, deliberately. Four gates read this method — the candidate filter
-            // (RoomObjectPhysicsLayer:254), TrySetTelekineticHold (:326), StepDynamicObject (:452) and
-            // IsLiftable below — and widening only some of them produces the worst failure mode this
-            // project has: a grab that is accepted and then never stepped, i.e. a prop that is held and
-            // motionless with nothing in any log. One predicate, one answer.
-            //
-            // Only a DYNAMIC prop is eligible. A StaticWall carries no dynamic state, so admitting one
-            // would hand StepHeldObject an object with nothing to integrate.
-            return IsDynamicPhysicalProp() &&
-                   PFE.Core.DebugOverlays.Settings?.TelekinesisGrabAnything == true;
+            // AS3's gate is `levitPoss` (default true, cleared only for wall > 0 — Box.as:390-395) and
+            // the runtime `massa <= maxTeleMassa` (UnitPlayer.as:1769-1790). Every non-wall dynamic prop
+            // is therefore eligible regardless of the classifier's DynamicThrowable/DynamicPassive tier;
+            // Static (wall > 0) has no dynamic state and stays unliftable.
+            return IsDynamicPhysicalProp();
         }
 
         public bool CanBeThrown()
@@ -2349,9 +2338,11 @@ namespace PFE.Systems.Map
                 return explicitMass / 50f;
             }
 
+            // Box.as:280 — `scX * scY * scY / 250000 * massaMult`, using the already-resolved footprint
+            // (authored scx/scy → imported art → tile fallback). Same helper as the definition side.
             Vector2 sizePixels = GetApproximatePixelSize();
-            float derivedMass = Mathf.Max(1f, (sizePixels.x / WorldConstants.TILE_SIZE) * (sizePixels.y / WorldConstants.TILE_SIZE) * 50f);
-            return derivedMass * Mathf.Max(0.01f, TryParseFloatAttribute("massaMult", 1f)) / 50f;
+            return MapObjectDefinition.ComputeDerivedAs3Massa(
+                sizePixels.x, sizePixels.y, TryParseFloatAttribute("massaMult", 1f));
         }
 
         public float GetResolvedBuoyancyFactor()
@@ -2571,17 +2562,12 @@ namespace PFE.Systems.Map
                 return 0f;
             }
 
-            float normalizedMass = Mathf.Max(1f, GetResolvedMass()) / 100f;
-            float normalizedSpeed = impactSpeed / 220f;
-            float capabilityMultiplier = GetResolvedPhysicalCapability() switch
-            {
-                MapObjectPhysicalCapability.DynamicPassive => 0.45f,
-                MapObjectPhysicalCapability.DynamicThrowable => 0.8f,
-                MapObjectPhysicalCapability.DynamicTelekinetic => 0.65f,
-                _ => 0f
-            };
-
-            return Mathf.Max(0f, normalizedMass * normalizedSpeed * capabilityMultiplier);
+            // AS3 `Unit.as:4237` — `massa * (vel2 - 50) * World.boxDamage`. The speed comes in as
+            // px/second (the port's native unit), so convert it once to AS3's px/frame squared and hand
+            // the same AS3-scale mass the real impact path uses (`PropImpactMath`).
+            float velocitySquaredPerFrame =
+                PropImpactMath.VelocitySquaredPixelsPerFrame(new Vector2(impactSpeed, 0f));
+            return PropImpactMath.ImpactDamage(GetAs3Massa(), velocitySquaredPerFrame);
         }
 
         public bool HasEnabledLightFlag()

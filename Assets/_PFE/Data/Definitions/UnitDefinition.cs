@@ -318,6 +318,23 @@ namespace PFE.Data.Definitions
         [Range(0, 200)]
         public int wallDamage = 0;
 
+        /// <summary>
+        /// AS3 <c>Obj.levitPoss</c> — default <c>true</c>; a unit clears it from
+        /// <c>&lt;move levit='0'&gt;</c> (<c>Unit.as:1094-1097</c>). A player can only telekinetically
+        /// grab a unit with <c>levitPoss</c> set.
+        /// </summary>
+        [Tooltip("Can be lifted by telekinesis (AS3 levitPoss; false only for <move levit='0'>)")]
+        public bool levitPoss = true;
+
+        /// <summary>
+        /// AS3 <c>Unit.levit_max</c> (<c>Unit.as:1098-1101</c>) — the hold budget in ticks; when positive
+        /// the player drops the unit once <c>levit_r &gt; levit_max * Pers.unitLevitMult</c>
+        /// (<c>UnitPlayer.as:1265-1269</c>). <c>0</c> means no limit.
+        /// </summary>
+        [Tooltip("AS3 levit_max — telekinetic hold budget in ticks; 0 = unlimited")]
+        [Range(0f, 600f)]
+        public float levitMax = 0f;
+
         [Tooltip("Step threshold (for detecting drops)")]
         [Range(0, 50)]
         public int stepThreshold = 0;

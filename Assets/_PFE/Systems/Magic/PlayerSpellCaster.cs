@@ -7,6 +7,7 @@ using PFE.Core.Input;
 using PFE.Core.Messages;
 using PFE.Data;
 using PFE.Data.Definitions;
+using PFE.Entities.Player;
 using PFE.Entities.Units;
 using PFE.ModAPI;
 using PFE.Systems.Audio;
@@ -129,6 +130,13 @@ namespace PFE.Systems.Magic
         /// inside the window is the one that downgrades to <c>est = 2</c>.
         /// </summary>
         private int _crystCooldown;
+
+        /// <summary>
+        /// AS3 <c>gg.cryst</c> (<c>UnitPlayer.as:149, 1446-1466</c>) — the crystal state is active for
+        /// the <c>t_cryst</c> window. Exposed so <c>PlayerManaTicker</c> can pass it to
+        /// <c>CharacterStats.TickMana</c>, where AS3 suppresses regen in the same branch as holding.
+        /// </summary>
+        public bool IsCrystalActive => _crystCooldown > 0;
 
         // ── Room-derived line-of-sight query ─────────────────────────────────────────────────────────
 
@@ -594,9 +602,22 @@ namespace PFE.Systems.Magic
         /// </summary>
         void ISpellCaster.SpendMana(float poolCost, float organCost)
         {
-            if (_stats == null) return;
-            ((IManaSource)_stats).SpendMana(poolCost, organCost);
+            if (_stats != null)
+            {
+                ((IManaSource)_stats).SpendMana(poolCost, organCost);
+            }
+
+            // AS3 `UnitPlayer.manaSpell` (`:1710-1719`): every successful player spell cast drops the
+            // held telekinesis target. `Spell.as:283` reaches it after the effect succeeds; magic
+            // weapons use the same spend path.
+            Telekinesis?.Drop("manaSpell");
         }
+
+        private PlayerTelekinesisController _telekinesis;
+
+        /// <summary>The player's telekinesis controller on this GameObject, or null in a bare fixture.</summary>
+        private PlayerTelekinesisController Telekinesis =>
+            _telekinesis != null ? _telekinesis : (_telekinesis = GetComponent<PlayerTelekinesisController>());
 
         /// <summary>
         /// AS3 <c>owner.magicX</c> (<c>Unit.as:340</c>) — the horn/magic mount point, in <b>Unity
@@ -852,7 +873,12 @@ namespace PFE.Systems.Magic
         // oracle reads. These are the hooks slices 5 (atkPoss) and the rat-potion effect will call.
 
         /// <summary>Sets AS3 <c>gg.rat</c>. Producer owed — see the field's remarks.</summary>
-        public void SetRat(int rat) => _rat = rat;
+        public void SetRat(int rat)
+        {
+            _rat = rat;
+            // AS3 `UnitPlayer.ratOn` (`:4008`) drops the held telekinetic target.
+            if (rat > 0) Telekinesis?.Drop("ratOn");
+        }
 
         /// <summary>Sets AS3 <c>gg.atkPoss</c>. Producer owed — see the field's remarks.</summary>
         public void SetAtkPossible(bool possible) => _atkPoss = possible;

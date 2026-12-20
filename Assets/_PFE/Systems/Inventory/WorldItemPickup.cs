@@ -308,6 +308,12 @@ namespace PFE.Systems.Inventory
         private bool _levitPoss = true;
 
         /// <summary>
+        /// Set when <see cref="MagnetToward"/> suppressed the fall this tick, so leaving the magnet band
+        /// can resume the ordinary fall when the pickup drops out of magnet range.
+        /// </summary>
+        private bool _magnetSuppressedFall;
+
+        /// <summary>
         /// The loot's drawn height in <b>px</b> — AS3 <c>scY</c>, measured off the sprite so the bottom
         /// edge is what rests on the floor rather than an invented box.
         /// </summary>
@@ -1557,16 +1563,17 @@ namespace PFE.Systems.Inventory
             if (Replicated) return;
 
             // AS3 `Loot.take()` clears `levitPoss` as it magnetises (`Loot.as:316`), which is what makes
-            // the caster's hold tick release it (`UnitPlayer.as:1274`). Reproduced rather than special-
-            // cased: the two mechanisms would otherwise fight for the position and the pickup would
-            // stutter between the magnet's fifth-of-the-gap step and the hold's acceleration.
+            // the caster's hold tick release it (`UnitPlayer.as:1274`). The oracle restores it in the
+            // `else` branch once the pickup leaves the take/magnet band (`Loot.as:323-329`), so this is a
+            // temporary state — see EndMagnetToward.
             _levitPoss = false;
 
             // AS3 `Loot.vsos` — a magnetised loot has gravity suppressed (`Loot.as:352`), so the fall has
             // to stop or the two would fight for the position every tick and the pickup would stutter.
+            _magnetized = true;
             if (_falling)
             {
-                _magnetized = true;
+                _magnetSuppressedFall = true;
                 _falling = false;
             }
 
@@ -1577,6 +1584,27 @@ namespace PFE.Systems.Inventory
 
             transform.position = new Vector3(
                 current.x + step.x, current.y + step.y, transform.position.z);
+        }
+
+        /// <summary>
+        /// AS3 <c>Loot.take()</c> else-branch (<c>Loot.as:323-329</c>) — the pickup is outside the
+        /// take/magnet band, so the temporary <c>levitPoss = false</c> is undone and <c>vsos</c> ends.
+        /// Without this, brushing near any auto-collectible pickup permanently disqualified it from
+        /// telekinesis.
+        /// </summary>
+        public void EndMagnetToward()
+        {
+            if (Replicated) return;
+            if (!_magnetized && _levitPoss) return;
+
+            _magnetized = false;
+            if (_magnetSuppressedFall)
+            {
+                _magnetSuppressedFall = false;
+                if (!_levitating) _falling = true;
+            }
+
+            if (!_levitating) _levitPoss = true;
         }
 
         // ── Telekinesis ──────────────────────────────────────────────────────────────────────────
@@ -1634,6 +1662,23 @@ namespace PFE.Systems.Inventory
         }
 
         /// <summary>
+        /// This pickup's AABB in <b>room-local pixels</b> — AS3 <c>Loot.onCursor</c>'s box
+        /// (<c>X - scX/2 &lt; celX &lt; X + scX/2</c>, <c>Y - scY &lt; celY &lt; Y</c>, <c>Loot.as:391</c>).
+        /// </summary>
+        public Rect RoomLocalBounds
+        {
+            get
+            {
+                Vector2 bottom = BottomRoomLocalPixels;
+                return new Rect(
+                    bottom.x - _halfWidthPx,
+                    bottom.y,
+                    _halfWidthPx * 2f,
+                    _heightPx);
+            }
+        }
+
+        /// <summary>
         /// Start carrying this pickup — the object half of <c>UnitPlayer.actTele</c>'s tail
         /// (<c>UnitPlayer.as:1825-1832</c>: <c>levit = 1</c>, <c>stay = false</c>).
         ///
@@ -1659,6 +1704,7 @@ namespace PFE.Systems.Inventory
 
             _levitating = true;
             _magnetized = false;
+            _magnetSuppressedFall = false;
             _levTargetRoomLocalPixels = targetRoomLocalPixels;
 
             // AS3 `actTele` only sets `levit`; the pickup's existing dx/dy are preserved across the grab.

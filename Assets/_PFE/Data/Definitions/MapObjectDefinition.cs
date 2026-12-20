@@ -4,6 +4,7 @@ using System.Globalization;
 using UnityEngine;
 using PFE.ModAPI;
 using PFE.Systems.Map;
+using PFE.Systems.Physics;
 
 namespace PFE.Data.Definitions
 {
@@ -200,6 +201,17 @@ namespace PFE.Data.Definitions
                 : defaultValue;
         }
 
+        float ParseFloatAttribute(string key, float defaultValue)
+        {
+            return float.TryParse(
+                GetAttribute(key),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out float parsed)
+                ? parsed
+                : defaultValue;
+        }
+
         /// <summary>
         /// AS3 <c>rem</c> — the row's <c>@rem</c>, which decides whether this object is subject to the
         /// doorway test at all.
@@ -356,9 +368,16 @@ namespace PFE.Data.Definitions
                    capability == MapObjectPhysicalCapability.DynamicTelekinetic;
         }
 
+        /// <summary>
+        /// Whether the object can be lifted by telekinesis at all. AS3 gates only on
+        /// <c>levitPoss</c> (default true) and the runtime <c>massa &lt;= maxTeleMassa</c>
+        /// (<c>Box.as:390-395</c>, <c>UnitPlayer.as:1769-1790</c>): every non-wall dynamic prop is
+        /// eligible, including the heavy crates/barrels the classifier labels <c>DynamicThrowable</c>
+        /// or <c>DynamicPassive</c>. Wall &gt; 0 resolves to <c>Static</c> and stays unliftable.
+        /// </summary>
         public bool SupportsTelekinesis()
         {
-            return GetResolvedPhysicalCapability() == MapObjectPhysicalCapability.DynamicTelekinetic;
+            return IsDynamicPhysicalProp();
         }
 
         public bool CanCauseImpactDamage()
@@ -453,6 +472,15 @@ namespace PFE.Data.Definitions
         /// (1000) is never liftable. The same rows under <see cref="GetResolvedMass"/> read 15..50000
         /// against a 25 cap, i.e. nothing would ever be liftable at any skill.</para>
         /// </summary>
+        /// <summary>
+        /// AS3's derived mass formula (<c>Box.as:280</c>): <c>scX * scY * scY / 250000 * massaMult</c>.
+        /// Shared by definitions and definition-less instances so the two cannot drift.
+        /// </summary>
+        public static float ComputeDerivedAs3Massa(float scX, float scY, float massMultiplier)
+        {
+            return scX * scY * scY / 250000f * massMultiplier;
+        }
+
         public float GetAs3Massa()
         {
             if (mass > 0f)
@@ -463,8 +491,24 @@ namespace PFE.Data.Definitions
                 return mass / 50f;
             }
 
-            float derivedMass = Mathf.Max(1f, size * width * 50f);
-            return derivedMass * Mathf.Max(0.01f, massMultiplier) / 50f;
+            // Box.as:280 — derived from the resolved sprite dimensions (`scX`/`scY`), with the same
+            // precedence as the physical footprint: authored scx/scy, then the imported art bounds,
+            // then the tile footprint.
+            float authoredScx = ParseFloatAttribute("scx", 0f);
+            float authoredScy = ParseFloatAttribute("scy", 0f);
+            Vector2 artPixels = Vector2.zero;
+            if (visual != null)
+            {
+                Vector2Int art = visual.ArtBoundsPixels;
+                if (art.x > 0 && art.y > 0)
+                {
+                    artPixels = new Vector2(art.x, art.y);
+                }
+            }
+
+            Vector2 pixelSize = PropFootprintMath.ResolvePixelSize(
+                authoredScx, authoredScy, artPixels, Mathf.Max(1, size), Mathf.Max(1, width));
+            return ComputeDerivedAs3Massa(pixelSize.x, pixelSize.y, massMultiplier);
         }
 
         public float GetResolvedBuoyancyFactor()

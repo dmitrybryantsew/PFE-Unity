@@ -228,17 +228,19 @@ namespace PFE.Data.Definitions
         // ── Skill / perk icons ────────────────────────────────────────────────
         // ONE SWF symbol (`vskill`) split into its two id spaces. The Oracle's export of this symbol
         // holds only the 16 skill frames; the 79 perk frames exist **only in the Steam build** and
-        // were extracted from it (the Oracle never had them). Frames 1..16 are byte-identical between
-        // the two builds, so the skills are the same art in both — the Steam export is a strict
-        // superset. Both arrays are POSITIONAL: index = frame - 1.
+        // were extracted from it (the Oracle never had them): Oracle `vskill` = symbol 383 (16
+        // frames), Steam `vskill` = symbol 541 (95 frames = 16 skills + 79 perks). Frames 1..16 are
+        // byte-identical between the two builds, so the skills are the same art in both — the Steam
+        // export is a strict superset. Both arrays are POSITIONAL: index = frame - 1.
 
         [Header("Skill & Perk Icons")]
-        [Tooltip("vskill (symbol 383) frames 1..16. Index = the skill id the Oracle passes to " +
-                 "`vis.skill.gotoAndStop(id)` (PipPageStat.as:571), which is 1-based. See SkillLabels.")]
+        [Tooltip("vskill frames 1..16 (Oracle 383 / Steam 541). Index = the skill id passed to " +
+                 "`vis.skill.gotoAndStop(id)`; Steam's `PipPageStat.statInfo` calls `setIco(5, id)` " +
+                 "for page2 == 2, 3 and 6. See SkillLabels.")]
         public Sprite[] skillIcons = Array.Empty<Sprite>();
 
-        [Tooltip("vskill (symbol 383) frames 17..95. Index = the perk's position in the clip. " +
-                 "See PerkLabels.")]
+        [Tooltip("vskill frames 17..95 (Steam 541 only, 16 skills + 79 perks). Index = the perk's " +
+                 "position in the clip; the five trauma_* perks have no frame. See PerkLabels.")]
         public Sprite[] perkIcons = Array.Empty<Sprite>();
 
         // ── Cursors ───────────────────────────────────────────────────────────
@@ -410,10 +412,11 @@ namespace PFE.Data.Definitions
         /// The <c>vskill</c> frame labels for <see cref="perkIcons"/>, in frame order — i.e.
         /// <c>perkIcons[n]</c> is the icon for perk id <c>PerkLabels[n]</c>.
         ///
-        /// <para>These ids are the perks the Oracle's <c>AllData.as</c> declares; the icons that go
-        /// with them are Steam-only art. The Oracle shows a perk as a name and a level with no icon at
-        /// all (<c>PipPageStat.as</c> lists perks text-only; <c>setIco</c> resolves skills, not perks),
-        /// so this is newly available art rather than a porting gap.</para>
+        /// <para>These are the 79 Steam perk frames (Steam <c>vskill</c>, symbol 541, frames 17..95);
+        /// the Oracle's <c>vskill</c> (383) has only the 16 skill frames. The Steam
+        /// <c>PipPageStat.statInfo</c> calls <c>setIco(5, id)</c> for <c>page2 == 2 || 3 || 6</c>
+        /// (Skills, Perks, picker), so both perk surfaces show these icons. The five
+        /// <c>trauma_*</c> perks have no frame and simply hide the icon.</para>
         /// </summary>
         public static readonly string[] PerkLabels =
         {

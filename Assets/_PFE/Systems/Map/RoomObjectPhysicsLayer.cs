@@ -948,8 +948,17 @@ namespace PFE.Systems.Map
                     candidate.IsDestroyed() ||
                     !candidate.isActive ||
                     !candidate.IsLiftable() ||
-                    candidate.IsHeldByTelekinesis() ||
                     candidate.GetAs3Massa() > maxMassa)
+                {
+                    continue;
+                }
+
+                // Held by the player (or unowned) is not re-grabbable; an enemy-held prop (a
+                // non-player fracLevit stamp) CAN be stolen, matching AS3's cursor scan having no
+                // levit==0 check (UnitPlayer.as:1769-1790).
+                MapObjectDynamicStateData state = candidate.runtimeState?.dynamicState;
+                if (candidate.IsHeldByTelekinesis() && state != null &&
+                    (state.fracLevit == 0 || state.fracLevit == (int)PFE.Data.Definitions.FactionType.Player))
                 {
                     continue;
                 }

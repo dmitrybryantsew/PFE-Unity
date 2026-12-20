@@ -227,8 +227,10 @@ namespace PFE.Core.Input
             Dash = BuildButtonAction("Dash", s?.dash,
                 "<Keyboard>/leftShift", "", "<Gamepad>/buttonEast");
 
+            // AS3 `Ctr.as:31` — `<key id='keyTele' def={Keyboard.Q} alt='rmb'/>`. The right mouse
+            // button is the alternate telekinesis/teleport key; it is NOT an Interact binding.
             Teleport = BuildButtonAction("Teleport", s?.teleport,
-                "<Keyboard>/q", "", "<Gamepad>/leftShoulder");
+                "<Keyboard>/q", "<Mouse>/rightButton", "<Gamepad>/leftShoulder");
 
             // R — AS3's own keyReload default (inter/Ctr.as:24). See ReloadMessage for what it drives.
             Reload = BuildButtonAction("Reload", s?.reload,

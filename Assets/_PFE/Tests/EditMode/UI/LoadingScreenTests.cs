@@ -160,6 +160,12 @@ namespace PFE.Tests.EditMode.UI
             Assert.That(composition.skillIcons?.Length ?? 0, Is.EqualTo(16));
             Assert.That(composition.perkIcons?.Length ?? 0, Is.EqualTo(79));
 
+            // The arrays are positional contracts; a re-import that nulled an entry would silently
+            // draw a blank icon on one skill/perk. Pin the first and last perk frame too.
+            Assert.That(composition.skillIcons[0], Is.Not.Null, "skillIcons[0] (tele) is null.");
+            Assert.That(composition.perkIcons[0], Is.Not.Null, "perkIcons[0] (action) is null.");
+            Assert.That(composition.perkIcons[78], Is.Not.Null, "perkIcons[78] (spirit) is null.");
+
             Sprite storyBg = Resources.Load<Sprite>("UI/LoadingScreen/StoryBackground");
             Assert.That(storyBg, Is.Not.Null, "StoryBackground.png must import as a Single Sprite.");
             Assert.That(storyBg.rect.width, Is.EqualTo(1350f));

@@ -2,6 +2,8 @@ using System.Collections.Generic;
 using System.Text;
 using UnityEngine;
 using VContainer;
+using PFE.Data.Definitions;
+using PFE.Entities.Units;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
@@ -28,10 +30,11 @@ namespace PFE.Entities.Player
     /// </list>
     /// </para>
     ///
-    /// <para><b>Q is shared with the teleport and the two are not exclusive.</b> Holding Q runs the
-    /// grab once on the press edge and charges the teleport on every frame; releasing fires the
-    /// teleport if the charge is long enough (<c>UnitPlayer.as:2141-2176</c>). This class must not be
-    /// used to suppress the charge — see <see cref="OnTeleportKeyPressed"/>.</para>
+    /// <para><b>Q is shared with the teleport, and a successful grab steals the key.</b> AS3 runs
+    /// <c>actTele()</c> once on the press edge while holding Q charges the teleport; a grab clears
+    /// <c>ctr.keyTele = false</c> (<c>UnitPlayer.as:1832</c>) so the rest of that press does not
+    /// charge until the key is released. A Q-DROP (<c>:1749-1753</c>) does not clear the key and the
+    /// charge proceeds. See <see cref="OnTeleportKeyPressed(bool, out bool)"/>.</para>
     ///
     /// <para><b>The room comes from the <c>LandMap</c>, not from <see cref="SetRoom"/>.</b>
     /// <c>SetRoom</c> is a fixture seam; gameplay gets its room via <see cref="SetLandMap"/>, wired in
@@ -94,6 +97,28 @@ namespace PFE.Entities.Player
         /// object as null, which would silently look like "not holding" and leave a stale reference.</para>
         /// </summary>
         private WorldItemPickup _heldLoot;
+
+        /// <summary>
+        /// The <b>unit</b> being carried — AS3's <c>teleObj</c> when it is a <c>Unit</c>
+        /// (<c>UnitPlayer.as:1263-1269, 1821-1824, 1873-1876</c>). Held through
+        /// <see cref="UnitController.SetTelekineticHoldState"/> and moved with
+        /// <see cref="UnitController.AddVelocityPixelsPerFrame"/>.
+        /// </summary>
+        private UnitController _heldUnit;
+
+        /// <summary>AS3 <c>levit_r</c> for the held unit (<c>Unit.as:3102-3138</c>).</summary>
+        private int _heldUnitLevitR;
+
+        /// <summary>
+        /// The physics layer that accepted the held prop's grab. Drop/release always go through THIS
+        /// layer, never <c>CurrentRoom</c>, so a room change cannot cross-register an old prop into a
+        /// new room's layer (<c>L-01</c>).
+        /// </summary>
+        private RoomObjectPhysicsLayer _heldObjectLayer;
+
+        private bool _lastHoldWasUnit;
+        private PlayerAutoPickup _autoPickup;
+        private bool _autoPickupResolved;
 
         private Vector2 _cursorRoomLocalPixels;
         private bool _cursorSetExternally;
@@ -180,6 +205,9 @@ namespace PFE.Entities.Player
         /// <summary>The floor loot being carried, or <c>null</c>.</summary>
         public WorldItemPickup HeldLoot => _heldLoot;
 
+        /// <summary>The unit being carried, or <c>null</c>.</summary>
+        public UnitController HeldUnit => _heldUnit;
+
         /// <summary>
         /// Whether a hold is in progress — AS3's <c>if(this.teleObj)</c>. True for a prop <b>or</b> for
         /// loot, because the oracle has one <c>teleObj</c> and every caller of this
@@ -187,7 +215,7 @@ namespace PFE.Entities.Player
         /// question the oracle asks. A caller that needs the prop specifically reads
         /// <see cref="HeldObject"/>.
         /// </summary>
-        public bool IsHoldingObject => _heldObject != null || LootHeld;
+        public bool IsHoldingObject => _heldObject != null || LootHeld || _heldUnit != null;
 
         /// <summary>
         /// "A loot hold is registered", including the frame in which the pickup was destroyed. See
@@ -352,8 +380,45 @@ namespace PFE.Entities.Player
         /// </summary>
         public void SetCursorWorldPixels(Vector2 cursorPixels)
         {
-            _cursorRoomLocalPixels = WorldCoordinates.WorldToLocal(cursorPixels);
+            _cursorRoomLocalPixels = WorldToRoomLocal(cursorPixels);
             _cursorSetExternally = true;
+        }
+
+        /// <summary>
+        /// The room's origin in world pixels. Uses the room's actual origin (<see cref="WorldCoordinates.RoomOriginPixel"/>)
+        /// rather than the fixed cell modulo <see cref="WorldCoordinates.WorldToLocal"/> uses, so
+        /// non-standard room dimensions and border offsets resolve correctly (<c>M-09</c>).
+        /// </summary>
+        private Vector2 CurrentRoomOriginPixels()
+        {
+            RoomInstance room = CurrentRoom;
+            if (room != null)
+            {
+                return WorldCoordinates.RoomOriginPixel(room);
+            }
+
+            return _tileQueryService != null ? _tileQueryService.OriginPixel : Vector2.zero;
+        }
+
+        private Vector2 WorldToRoomLocal(Vector2 worldPixels)
+        {
+            return worldPixels - CurrentRoomOriginPixels();
+        }
+
+        private Vector2 RoomLocalToWorld(Vector2 roomLocalPixels)
+        {
+            return roomLocalPixels + CurrentRoomOriginPixels();
+        }
+
+        private void RefreshTakeWindowWhileHolding()
+        {
+            if (!_autoPickupResolved)
+            {
+                _autoPickupResolved = true;
+                _autoPickup = GetComponent<PlayerAutoPickup>() ?? GetComponentInParent<PlayerAutoPickup>();
+            }
+
+            _autoPickup?.RefreshTakeWindowWhileHolding();
         }
 
         public void SetPlayerPositionPixels(Vector2 playerPixels)
@@ -408,6 +473,26 @@ namespace PFE.Entities.Player
         /// <returns>True if telekinesis acted on this edge (grabbed or dropped). Informational only.</returns>
         public bool OnTeleportKeyPressed(bool isStarted)
         {
+            return OnTeleportKeyPressed(isStarted, out _);
+        }
+
+        /// <summary>
+        /// Handles the teleport key (Q) state transition and reports whether this press was a
+        /// successful GRAB.
+        ///
+        /// <para><b>AS3's grab clears the shared key; a Q-drop does not.</b> A successful
+        /// <c>actTele</c> grab sets <c>ctr.keyTele = false</c> (<c>UnitPlayer.as:1832</c>), so the
+        /// rest of that physical press does not charge the teleport until a fresh keydown (the caller
+        /// cancels the charge, <c>H-02</c>). The Q-drop branch (<c>:1749-1753</c>) leaves the key set,
+        /// so releasing still teleports as normal.</para>
+        /// </summary>
+        /// <param name="isStarted">True on press edge, false on release.</param>
+        /// <param name="grabbed">True only when the press edge actually grabbed an object.</param>
+        /// <returns>True if telekinesis acted on this edge (grabbed or dropped).</returns>
+        public bool OnTeleportKeyPressed(bool isStarted, out bool grabbed)
+        {
+            grabbed = false;
+
             if (!isStarted)
             {
                 // AS3 clears the latch in the else branch (UnitPlayer.as:2172), which is what re-arms
@@ -461,14 +546,342 @@ namespace PFE.Entities.Player
                 return true;
             }
 
-            bool grabbed = TryGrab();
+            bool didGrab = TryGrab();
+            grabbed = didGrab;
             _qPressCount++;
-            _lastKeyPress = $"#{_qPressCount} holdingBefore={heldBefore} -> grabbed={grabbed}, " +
-                            $"holdingAfter={(_heldObject != null ? _heldObject.objectId : "NOTHING")}";
-            _lastGrabOutcome = grabbed
-                ? $"SUCCEEDED -- holding {_heldObject?.objectId}"
+            _lastKeyPress = $"#{_qPressCount} holdingBefore={heldBefore} -> grabbed={didGrab}, " +
+                            $"holdingAfter={(_heldObject != null ? _heldObject.objectId : (_heldUnit != null ? "UNIT" : (_heldLoot != null ? "LOOT" : "NOTHING")))}";
+            _lastGrabOutcome = didGrab
+                ? $"SUCCEEDED -- holding {_heldObject?.objectId ?? _heldUnit?.name ?? _heldLoot?.ItemId}"
                 : "REFUSED or FAILED -- see the [tele] trace for the named reason";
-            return grabbed;
+            return didGrab;
+        }
+
+        private enum TeleTargetKind
+        {
+            None,
+            Prop,
+            Loot,
+            Unit
+        }
+
+        private struct TeleTarget
+        {
+            public TeleTargetKind Kind;
+            public ObjectInstance Prop;
+            public WorldItemPickup Loot;
+            public UnitController Unit;
+            public Rect Bounds;
+            public Vector2 Centre;
+            public Vector2 Bottom;
+            public float Prior;
+        }
+
+        private static bool ContainsStrict(Rect rect, Vector2 point)
+        {
+            return point.x > rect.xMin && point.x < rect.xMax
+                && point.y > rect.yMin && point.y < rect.yMax;
+        }
+
+        private static Vector2 UnitPixelSize(UnitController unit)
+        {
+            Vector2 size = unit != null ? unit.SpriteSizePixels : Vector2.zero;
+            if (size.x <= 0f || size.y <= 0f)
+            {
+                size = new Vector2(50f, TelekinesisMath.PlayerBodyHeightPixels);
+            }
+            return size;
+        }
+
+        private static bool TryGetUnitTarget(UnitController unit, RoomInstance room, Vector2 roomOrigin,
+                                             out TeleTarget target)
+        {
+            target = default;
+            if (unit == null || !unit.IsAlive || unit.IsPlayer || !unit.LevitPoss)
+            {
+                return false;
+            }
+
+            Vector2 worldPx = (Vector2)unit.transform.position * TileQueryConstants.UnitToPixel;
+            Vector2 bottom = worldPx - roomOrigin;
+            Vector2 size = UnitPixelSize(unit);
+            Rect bounds = new Rect(bottom.x - size.x * 0.5f, bottom.y, size.x, size.y);
+
+            float maxX = room.width * WorldConstants.TILE_SIZE;
+            float maxY = room.height * WorldConstants.TILE_SIZE;
+            if (bounds.xMax < 0f || bounds.xMin > maxX || bounds.yMax < 0f || bounds.yMin > maxY)
+            {
+                return false;
+            }
+
+            target.Kind = TeleTargetKind.Unit;
+            target.Unit = unit;
+            target.Bottom = bottom;
+            target.Bounds = bounds;
+            target.Centre = bounds.center;
+            target.Prior = 1f; // AS3 Unit.as:593 — prior = 1
+            return true;
+        }
+
+        private static bool HeldByPlayerOrUnowned(ObjectInstance prop)
+        {
+            if (prop == null || !prop.IsHeldByTelekinesis())
+            {
+                return false;
+            }
+
+            MapObjectDynamicStateData state = prop.runtimeState != null ? prop.runtimeState.dynamicState : null;
+            return state == null || state.fracLevit == 0 || state.fracLevit == (int)FactionType.Player;
+        }
+
+        /// <summary>
+        /// AS3 <c>Location.step</c> (<c>:3371-3374</c>): among every object whose AABB contains the
+        /// cursor, the highest <c>prior</c> wins — Loot 3, Box <c>1 + 1/(scX*scY)</c>, Unit 1. This is
+        /// the PRIMARY selection; the 50 px scan is only a fallback when there is no cursor object at
+        /// all (<c>H-09</c>).
+        /// </summary>
+        private TeleTarget FindCursorTarget(RoomInstance room, Vector2 cursorPx, Vector2 roomOrigin)
+        {
+            TeleTarget best = default;
+            bool found = false;
+            float bestGap = float.MaxValue;
+
+            void Consider(in TeleTarget candidate)
+            {
+                if (!ContainsStrict(candidate.Bounds, cursorPx))
+                {
+                    return;
+                }
+
+                float gap = (candidate.Centre - cursorPx).sqrMagnitude;
+                if (!found || candidate.Prior > best.Prior + 1e-6f ||
+                    (Mathf.Abs(candidate.Prior - best.Prior) <= 1e-6f && gap < bestGap))
+                {
+                    found = true;
+                    best = candidate;
+                    bestGap = gap;
+                }
+            }
+
+            IReadOnlyList<ObjectInstance> props = room.ObjectPhysicsLayer.DynamicObjects;
+            for (int i = 0; i < props.Count; i++)
+            {
+                ObjectInstance prop = props[i];
+                if (prop == null || prop.IsDestroyed() || !prop.isActive || HeldByPlayerOrUnowned(prop))
+                {
+                    continue;
+                }
+
+                Rect bounds = prop.GetApproximateBounds();
+                Vector2 size = bounds.size;
+                float area = size.x * size.y;
+                var target = new TeleTarget
+                {
+                    Kind = TeleTargetKind.Prop,
+                    Prop = prop,
+                    Bounds = bounds,
+                    Centre = bounds.center,
+                    Bottom = prop.position,
+                    // AS3 Box.as:409 — `prior = 1; prior += 1 / (scX * scY)`.
+                    Prior = 1f + (area > 0f ? 1f / area : 0f)
+                };
+                Consider(target);
+            }
+
+            var allLoot = WorldItemPickup.All;
+            for (int i = 0; i < allLoot.Count; i++)
+            {
+                WorldItemPickup loot = allLoot[i];
+                if (loot == null || loot.Room != room || loot.IsHeldByTelekinesis)
+                {
+                    continue;
+                }
+
+                var target = new TeleTarget
+                {
+                    Kind = TeleTargetKind.Loot,
+                    Loot = loot,
+                    Bounds = loot.RoomLocalBounds,
+                    Centre = loot.CentreRoomLocalPixels,
+                    Bottom = loot.BottomRoomLocalPixels,
+                    Prior = 3f // AS3 Loot.as:65 — prior = 3
+                };
+                Consider(target);
+            }
+
+            UnitController[] units = Object.FindObjectsByType<UnitController>(FindObjectsSortMode.None);
+            for (int i = 0; i < units.Length; i++)
+            {
+                UnitController unit = units[i];
+                if (unit == null || unit.IsPlayer || !unit.IsAlive || !unit.LevitPoss)
+                {
+                    continue;
+                }
+
+                if (unit.IsHeldLevitated &&
+                    (unit.FracLevit == 0 || unit.FracLevit == (int)FactionType.Player))
+                {
+                    continue;
+                }
+
+                if (TryGetUnitTarget(unit, room, roomOrigin, out TeleTarget target))
+                {
+                    Consider(target);
+                }
+            }
+
+            return best;
+        }
+
+        private static bool IsFallbackCandidateProp(ObjectInstance prop, float maxMassa)
+        {
+            return prop != null && !prop.IsDestroyed() && prop.isActive && prop.IsLiftable()
+                && !HeldByPlayerOrUnowned(prop) && prop.GetAs3Massa() <= maxMassa;
+        }
+
+        private static bool IsFallbackCandidateLoot(WorldItemPickup loot, RoomInstance room, float maxMassa)
+        {
+            return loot != null && loot.Room == room && loot.IsLiftable && !loot.IsHeldByTelekinesis
+                && loot.GetAs3Massa() <= maxMassa;
+        }
+
+        private static bool IsFallbackCandidateUnit(UnitController unit, float maxMassa)
+        {
+            if (unit == null || !unit.IsAlive || unit.IsPlayer || !unit.LevitPoss || unit.Mass > maxMassa)
+            {
+                return false;
+            }
+
+            if (unit.IsHeldLevitated &&
+                (unit.FracLevit == 0 || unit.FracLevit == (int)FactionType.Player))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.as:1758-1788</c> fallback — only when no object is under the cursor.
+        /// It first requires the cursor-to-player-centre distance within <c>teleDist</c> and an
+        /// eye→cursor line of sight, then selects the nearest eligible object centre strictly inside
+        /// <c>50 * 50</c> px.
+        /// </summary>
+        private TeleTarget FindFallbackTarget(RoomInstance room, Vector2 cursorPx,
+                                              float maxCursorDistancePixels, float maxMassa, Vector2 roomOrigin)
+        {
+            TeleTarget best = default;
+            float bestGap = maxCursorDistancePixels * maxCursorDistancePixels;
+
+            void Consider(in TeleTarget candidate, bool eligible)
+            {
+                if (!eligible)
+                {
+                    return;
+                }
+
+                float gap = (candidate.Centre - cursorPx).sqrMagnitude;
+                if (gap < bestGap)
+                {
+                    bestGap = gap;
+                    best = candidate;
+                }
+            }
+
+            IReadOnlyList<ObjectInstance> props = room.ObjectPhysicsLayer.DynamicObjects;
+            for (int i = 0; i < props.Count; i++)
+            {
+                ObjectInstance prop = props[i];
+                if (!IsFallbackCandidateProp(prop, maxMassa))
+                {
+                    continue;
+                }
+
+                Rect bounds = prop.GetApproximateBounds();
+                Vector2 size = bounds.size;
+                float area = size.x * size.y;
+                Consider(new TeleTarget
+                {
+                    Kind = TeleTargetKind.Prop,
+                    Prop = prop,
+                    Bounds = bounds,
+                    Centre = bounds.center,
+                    Bottom = prop.position,
+                    Prior = 1f + (area > 0f ? 1f / area : 0f)
+                }, true);
+            }
+
+            var allLoot = WorldItemPickup.All;
+            for (int i = 0; i < allLoot.Count; i++)
+            {
+                WorldItemPickup loot = allLoot[i];
+                Consider(new TeleTarget
+                {
+                    Kind = TeleTargetKind.Loot,
+                    Loot = loot,
+                    Bounds = loot != null ? loot.RoomLocalBounds : default,
+                    Centre = loot != null ? loot.CentreRoomLocalPixels : Vector2.zero,
+                    Bottom = loot != null ? loot.BottomRoomLocalPixels : Vector2.zero,
+                    Prior = 3f
+                }, IsFallbackCandidateLoot(loot, room, maxMassa));
+            }
+
+            UnitController[] units = Object.FindObjectsByType<UnitController>(FindObjectsSortMode.None);
+            for (int i = 0; i < units.Length; i++)
+            {
+                UnitController unit = units[i];
+                if (!IsFallbackCandidateUnit(unit, maxMassa))
+                {
+                    continue;
+                }
+
+                if (TryGetUnitTarget(unit, room, roomOrigin, out TeleTarget target))
+                {
+                    Consider(target, true);
+                }
+            }
+
+            return best;
+        }
+
+        private bool FallbackSearchAllowed(RoomInstance room, Vector2 cursorPx, Vector2 playerFeetPx,
+                                           float teleDist, out string blocked)
+        {
+            blocked = null;
+
+            Vector2 playerCentre = playerFeetPx + new Vector2(0f, TelekinesisMath.PlayerThrowCenterHeightPixels);
+            float cursorDistanceSq = (cursorPx - playerCentre).sqrMagnitude;
+            if (cursorDistanceSq > teleDist)
+            {
+                blocked = $"cursor-to-player-centre distSq {cursorDistanceSq:F0} > teleDist {teleDist:F0}";
+                return false;
+            }
+
+            ITileQueryService tileQuery = ResolveTileQuery();
+            if (tileQuery == null)
+            {
+                return true;
+            }
+
+            Vector2 roomOrigin = CurrentRoomOriginPixels();
+            Vector2 eyeWorld = playerFeetPx + roomOrigin
+                + new Vector2(0f, TelekinesisMath.PlayerEyeHeightPixels);
+            Vector2 cursorWorld = cursorPx + roomOrigin;
+            Vector2 delta = cursorWorld - eyeWorld;
+            float length = delta.magnitude;
+            if (length <= 1e-4f)
+            {
+                return true;
+            }
+
+            var hit = tileQuery.Raycast(eyeWorld, delta / length, length);
+            if (hit.HasValue && hit.Value.Tile != null)
+            {
+                blocked = $"eye→cursor ray hit {hit.Value.Tile.physicsType}";
+                return false;
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -500,9 +913,11 @@ namespace PFE.Entities.Player
 
             UpdateCursorPositionIfNeeded();
 
+            Vector2 roomOriginPx = CurrentRoomOriginPixels();
             Vector2 cursorPx = _cursorRoomLocalPixels;
             Vector2 playerFeetPx = GetPlayerPositionPixels();
-            Vector2 playerEyePx = playerFeetPx + new Vector2(0f, 35f);
+            Vector2 playerEyeWorldPx = playerFeetPx + roomOriginPx
+                + new Vector2(0f, TelekinesisMath.PlayerEyeHeightPixels);
 
             float maxTeleMassa = stats.MaxTeleMassa;
             float teleDist = stats.TeleDist;
@@ -536,33 +951,27 @@ namespace PFE.Entities.Player
                 $"maxTeleMassa={maxTeleMassa:F3} teleDist={teleDist:F0}({Mathf.Sqrt(teleDist):F1}px) " +
                 $"budgetMana={mana:F1} infiniteMana={infiniteMana} grabAnything={grabAnything} telemaster={stats.Telemaster}");
 
-            // Find candidate within 50 px radius of cursor (AS3: 50 * 50)
+            // AS3 `UnitPlayer.as:1758-1790`: an object whose AABB contains the cursor (`onCursor`,
+            // ranked by `prior`) IS `celObj` and is grabbed-or-refused — no fallback scan is allowed
+            // when one exists. Only with no cursor object at all does the 50 px centre scan run.
             const float MaxCursorDistancePixels = 50f;
-            bool hasProp = room.ObjectPhysicsLayer.TryFindTelekineticCandidate(
-                cursorPx, MaxCursorDistancePixels, maxTeleMassa, out ObjectInstance candidate);
-            WorldItemPickup loot = FindLootCandidate(room, cursorPx, MaxCursorDistancePixels, maxTeleMassa);
+            TeleTarget selection = FindCursorTarget(room, cursorPx, roomOriginPx);
+            bool primary = selection.Kind != TeleTargetKind.None;
 
-            // AS3 scans ONE list — `loc.firstObj`, which holds boxes, loot and units together
-            // (`UnitPlayer.as:1769-1783`) — and takes the nearest match. The port splits that list across
-            // two owners, so the tie has to be broken here by the same rule the oracle uses: the closer
-            // of the two wins. Without this, a cogwheel lying on a crate could never be picked up,
-            // because the crate would always answer first.
-            if (hasProp && loot != null)
+            if (!primary)
             {
-                float propGap = (ReferencePoint(candidate) - cursorPx).sqrMagnitude;
-                float lootGap = (loot.CentreRoomLocalPixels - cursorPx).sqrMagnitude;
-                if (lootGap < propGap)
+                if (!FallbackSearchAllowed(room, cursorPx, playerFeetPx, teleDist, out string fallbackBlocked))
                 {
-                    hasProp = false;
-                    candidate = null;
+                    TelekinesisTrace.Log(
+                        $"TryGrab REFUSED: no object under the cursor and the 50px fallback is not allowed " +
+                        $"({fallbackBlocked})");
+                    return false;
                 }
-                else
-                {
-                    loot = null;
-                }
+
+                selection = FindFallbackTarget(room, cursorPx, MaxCursorDistancePixels, maxTeleMassa, roomOriginPx);
             }
 
-            if (!hasProp && loot == null)
+            if (selection.Kind == TeleTargetKind.None)
             {
                 TelekinesisTrace.Log(
                     $"TryGrab REFUSED: no candidate within {MaxCursorDistancePixels:F0}px of the cursor that is " +
@@ -572,13 +981,22 @@ namespace PFE.Entities.Player
                 return false;
             }
 
-            if (loot != null)
+            if (selection.Kind == TeleTargetKind.Loot)
             {
-                return TryGrabLoot(loot, cursorPx, playerFeetPx, playerEyePx, maxTeleMassa, teleDist, manaForGate);
+                return TryGrabLoot(selection.Loot, cursorPx, playerFeetPx, playerEyeWorldPx, roomOriginPx,
+                    maxTeleMassa, teleDist, manaForGate);
             }
 
+            if (selection.Kind == TeleTargetKind.Unit)
+            {
+                return TryGrabUnit(selection.Unit, cursorPx, playerFeetPx, playerEyeWorldPx, roomOriginPx,
+                    maxTeleMassa, teleDist, manaForGate);
+            }
+
+            ObjectInstance candidate = selection.Prop;
             TelekinesisTrace.Log(
-                $"TryGrab: candidate={candidate.objectId} at ({candidate.position.x:F1},{candidate.position.y:F1})");
+                $"TryGrab: candidate={candidate.objectId} at ({candidate.position.x:F1},{candidate.position.y:F1}) " +
+                $"(primaryUnderCursor={primary})");
 
             // Distance check to player eye/feet
             float distSq = (candidate.position - playerFeetPx).sqrMagnitude;
@@ -623,16 +1041,17 @@ namespace PFE.Entities.Player
                 else
                 {
                     Vector2 candidateCenter = candidate.GetApproximateBounds().center;
-                    Vector2 rayDelta = candidateCenter - playerEyePx;
+                    Vector2 candidateCenterWorld = candidateCenter + roomOriginPx;
+                    Vector2 rayDelta = candidateCenterWorld - playerEyeWorldPx;
                     float rayDist = rayDelta.magnitude;
                     if (rayDist > 1e-4f)
                     {
-                        var hit = tileQuery.Raycast(playerEyePx, rayDelta / rayDist, rayDist);
+                        var hit = tileQuery.Raycast(playerEyeWorldPx, rayDelta / rayDist, rayDist);
                         if (hit.HasValue && hit.Value.Tile != null)
                         {
                             TelekinesisTrace.Log(
-                                $"TryGrab REFUSED by line of sight: ray eye({playerEyePx.x:F1},{playerEyePx.y:F1}) -> " +
-                                $"({candidateCenter.x:F1},{candidateCenter.y:F1}) hit {hit.Value.Tile.physicsType} " +
+                                $"TryGrab REFUSED by line of sight: ray eye({playerEyeWorldPx.x:F1},{playerEyeWorldPx.y:F1}) -> " +
+                                $"({candidateCenterWorld.x:F1},{candidateCenterWorld.y:F1}) hit {hit.Value.Tile.physicsType} " +
                                 $"(telemaster={stats.Telemaster})");
                             return false;
                         }
@@ -668,14 +1087,18 @@ namespace PFE.Entities.Player
                     $"layerObjects={room.ObjectPhysicsLayer.DynamicObjectCount}. " +
                     "The grab was abandoned rather than reported as a success.");
                 _heldObject = null;
+                _heldObjectLayer = null;
                 return false;
             }
+
+            _heldObjectLayer = room.ObjectPhysicsLayer;
 
             // Start a fresh hold post-mortem. `_lastHeldObject` deliberately keeps the reference after a
             // drop so `tele probe` can still report on it -- see the field block.
             _lastHeldObject = candidate;
             _lastHeldLoot = null;
             _lastHoldWasLoot = false;
+            _lastHoldWasUnit = false;
             _lastHeldObjectId = candidate.objectId;
             _holdEntryTicks = 0;
             _holdUpdateTicks = 0;
@@ -739,7 +1162,7 @@ namespace PFE.Entities.Player
                 if (pickup.GetAs3Massa() > maxMassa) continue;
 
                 float gap = (pickup.CentreRoomLocalPixels - cursorPx).sqrMagnitude;
-                if (gap > bestGap) continue;
+                if (gap >= bestGap) continue;
 
                 bestGap = gap;
                 best = pickup;
@@ -789,7 +1212,8 @@ namespace PFE.Entities.Player
         /// (<see cref="WorldItemPickup.TryBeginTelekineticHold"/>).</para>
         /// </summary>
         private bool TryGrabLoot(WorldItemPickup loot, Vector2 cursorPx, Vector2 playerFeetPx,
-                                 Vector2 playerEyePx, float maxTeleMassa, float teleDist, float manaForGate)
+                                 Vector2 playerEyeWorldPx, Vector2 roomOriginPx, float maxTeleMassa,
+                                 float teleDist, float manaForGate)
         {
             // `celDist` is player-to-object and measured to the object's ORIGIN (`Location.as:3494`),
             // which is the loot's bottom — not its centre. Same reference as the prop arm's
@@ -823,7 +1247,7 @@ namespace PFE.Entities.Player
                                            lootRoom.environment.teleportOff;
 
             if (stats != null && (stats.Telemaster == 0 || lootRoomForbidsTeleport) &&
-                !LootLineOfSightClear(loot, playerEyePx, out string blocked))
+                !LootLineOfSightClear(loot, playerEyeWorldPx, roomOriginPx, out string blocked))
             {
                 TelekinesisTrace.Log($"TryGrab REFUSED by line of sight (loot {loot.ItemId}): {blocked}");
                 return false;
@@ -839,6 +1263,8 @@ namespace PFE.Entities.Player
             }
 
             _heldObject = null;
+            _heldUnit = null;
+            _heldObjectLayer = null;
             _heldLoot = loot;
 
             // The post-mortem is shared with the prop arm — `tele probe` reports one hold, and which
@@ -846,6 +1272,7 @@ namespace PFE.Entities.Player
             _lastHeldObject = null;
             _lastHeldLoot = loot;
             _lastHoldWasLoot = true;
+            _lastHoldWasUnit = false;
             _lastHeldObjectId = loot.ItemId;
             _holdEntryTicks = 0;
             _holdUpdateTicks = 0;
@@ -866,12 +1293,121 @@ namespace PFE.Entities.Player
             return true;
         }
 
+        // ── Units as telekinesis targets ─────────────────────────────────────────────────────────
+        //
+        // AS3 `Unit extends Obj`, so the player's single `loc.firstObj` scan reaches enemy units too
+        // (`UnitPlayer.as:1769-1783`). Grab sets `levit`/`fracLevit` and calls `alarma` (`:1821-1830`);
+        // the hold tick accelerates the unit and tracks `levit_r` against `levit_max * unitLevitMult`
+        // (`:1263-1269`); a throw sets `t_throw = 45` (`:1873-1876`).
+
+        private static Vector2 UnitRoomLocalBottom(UnitController unit, Vector2 roomOriginPx)
+        {
+            Vector2 worldPx = (Vector2)unit.transform.position * TileQueryConstants.UnitToPixel;
+            return worldPx - roomOriginPx;
+        }
+
+        private static Vector2 UnitRoomLocalCentre(UnitController unit, Vector2 roomOriginPx)
+        {
+            Vector2 bottom = UnitRoomLocalBottom(unit, roomOriginPx);
+            return bottom + new Vector2(0f, UnitPixelSize(unit).y * 0.5f);
+        }
+
+        private bool TryGrabUnit(UnitController unit, Vector2 cursorPx, Vector2 playerFeetPx,
+                                 Vector2 playerEyeWorldPx, Vector2 roomOriginPx, float maxTeleMassa,
+                                 float teleDist, float manaForGate)
+        {
+            RoomInstance room = CurrentRoom;
+            Vector2 unitBottom = UnitRoomLocalBottom(unit, roomOriginPx);
+            float distSq = (unitBottom - playerFeetPx).sqrMagnitude;
+            bool liftable = unit.LevitPoss;
+            float massa = unit.Mass;
+
+            if (!TelekinesisMath.CanGrab(hasTarget: true,
+                                        levitPoss: liftable,
+                                        distanceSquared: distSq,
+                                        teleDistSquared: teleDist,
+                                        massa: massa,
+                                        maxTeleMassa: maxTeleMassa,
+                                        mana: manaForGate))
+            {
+                TelekinesisTrace.Log(
+                    $"TryGrab REFUSED by the gate (unit {unit.name}): levitPoss={liftable} | " +
+                    $"distSq {distSq:F0} <= teleDist {teleDist:F0} ? {distSq <= teleDist} | " +
+                    $"massa {massa:F3} <= maxTeleMassa {maxTeleMassa:F3} ? {massa <= maxTeleMassa} | " +
+                    $"budgetMana {manaForGate:F1} >= {TelekinesisMath.MinManaToGrab:F0}");
+                return false;
+            }
+
+            CharacterStats stats = Stats;
+            bool roomForbidsTeleport = room != null && room.environment != null && room.environment.teleportOff;
+            if (stats != null && (stats.Telemaster == 0 || roomForbidsTeleport))
+            {
+                ITileQueryService tileQuery = ResolveTileQuery();
+                if (tileQuery == null)
+                {
+                    TelekinesisTrace.Log(
+                        "TryGrab (unit): WARNING line-of-sight test SHOULD run but no tile query could be " +
+                        "derived from the room -- the test is being SKIPPED.");
+                }
+                else
+                {
+                    Vector2 centreWorld = UnitRoomLocalCentre(unit, roomOriginPx) + roomOriginPx;
+                    Vector2 delta = centreWorld - playerEyeWorldPx;
+                    float length = delta.magnitude;
+                    if (length > 1e-4f)
+                    {
+                        var hit = tileQuery.Raycast(playerEyeWorldPx, delta / length, length);
+                        if (hit.HasValue && hit.Value.Tile != null)
+                        {
+                            TelekinesisTrace.Log(
+                                $"TryGrab REFUSED by line of sight (unit {unit.name}): eye->centre hit " +
+                                $"{hit.Value.Tile.physicsType}");
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            Vector2 playerWorldPx = playerFeetPx + roomOriginPx;
+            unit.Alarma(playerWorldPx.x, playerWorldPx.y);
+            unit.SetTelekineticHoldState(2, FactionType.Player, showAura: true);
+
+            _heldObject = null;
+            _heldLoot = null;
+            _heldObjectLayer = null;
+            _heldUnit = unit;
+            _heldUnitLevitR = 0;
+
+            _lastHeldObject = null;
+            _lastHeldLoot = null;
+            _lastHoldWasLoot = false;
+            _lastHoldWasUnit = true;
+            _lastHeldObjectId = unit.Definition != null && !string.IsNullOrEmpty(unit.Definition.id)
+                ? unit.Definition.id
+                : unit.name;
+            _holdEntryTicks = 0;
+            _holdUpdateTicks = 0;
+            _holdTargetWrites = 0;
+            _holdManaDrained = 0f;
+            _holdFirstTarget = cursorPx;
+            _holdLastTarget = cursorPx;
+
+            TelekinesisTrace.Log(
+                $"TryGrab SUCCEEDED: holding UNIT {_lastHeldObjectId} (massa={massa:F3}) | " +
+                $"room.isActive={room?.isActive}");
+            TelekinesisRecorder.Write(
+                $"[GRAB]  UNIT {_lastHeldObjectId} massa={massa:F3} cursor=({cursorPx.x:F1},{cursorPx.y:F1}) " +
+                $"bottom=({unitBottom.x:F1},{unitBottom.y:F1})");
+            return true;
+        }
+
         /// <summary>
         /// The <c>telemaster == 0</c> line-of-sight ray, to a pickup's centre
         /// (<c>UnitPlayer.as:1792</c>). Split out because the loot arm and the prop arm must ask the same
         /// question — two copies of this ray is how one of them ends up testing a different point.
         /// </summary>
-        private bool LootLineOfSightClear(WorldItemPickup loot, Vector2 playerEyePx, out string blocked)
+        private bool LootLineOfSightClear(WorldItemPickup loot, Vector2 playerEyeWorldPx,
+                                          Vector2 roomOriginPx, out string blocked)
         {
             blocked = null;
 
@@ -887,15 +1423,16 @@ namespace PFE.Entities.Player
                 return true;
             }
 
-            Vector2 target = loot.CentreRoomLocalPixels;
-            Vector2 rayDelta = target - playerEyePx;
+            // Raycast takes WORLD pixels; the loot's centre is room-local.
+            Vector2 target = loot.CentreRoomLocalPixels + roomOriginPx;
+            Vector2 rayDelta = target - playerEyeWorldPx;
             float rayDist = rayDelta.magnitude;
             if (rayDist <= 1e-4f) return true;
 
-            var hit = tileQuery.Raycast(playerEyePx, rayDelta / rayDist, rayDist);
+            var hit = tileQuery.Raycast(playerEyeWorldPx, rayDelta / rayDist, rayDist);
             if (hit.HasValue && hit.Value.Tile != null)
             {
-                blocked = $"ray eye({playerEyePx.x:F1},{playerEyePx.y:F1}) -> ({target.x:F1},{target.y:F1}) " +
+                blocked = $"ray eye({playerEyeWorldPx.x:F1},{playerEyeWorldPx.y:F1}) -> ({target.x:F1},{target.y:F1}) " +
                           $"hit {hit.Value.Tile.physicsType}";
                 return false;
             }
@@ -1144,13 +1681,12 @@ namespace PFE.Entities.Player
             UpdateCursorPositionIfNeeded();
             Vector2 cursor = _cursorRoomLocalPixels;
             Vector2 feet = GetPlayerPositionPixels();
-            Vector2 eye = feet + new Vector2(0f, 35f);
+            Vector2 eye = feet + new Vector2(0f, TelekinesisMath.PlayerEyeHeightPixels);
             // Label the space explicitly. The cursor and the feet are ROOM-LOCAL (that is the space the
             // props live in), and printing them without saying so is how a 1920 px room-origin offset
             // went unnoticed for a whole debugging session: the numbers looked like a range problem.
-            Vector2 roomOriginPx = room != null
-                ? WorldCoordinates.LandToWorld(room.landPosition, Vector2.zero)
-                : Vector2.zero;
+            Vector2 roomOriginPx = CurrentRoomOriginPixels();
+            Vector2 eyeWorld = eye + roomOriginPx;
             sb.AppendLine($"[3] cursor   : ({cursor.x:F1},{cursor.y:F1}) px  ROOM-LOCAL  " +
                           $"(world ({cursor.x + roomOriginPx.x:F1},{cursor.y + roomOriginPx.y:F1}))   source=" +
                           $"{(_cursorSetExternally ? "external (PlayerController.HandleMovementInput)" : "camera fallback inside this component")}");
@@ -1212,7 +1748,7 @@ namespace PFE.Entities.Player
                     // camera where this prop is on screen. Skipping that would make this diagnostic
                     // itself lie by exactly the offset it exists to detect.
                     Vector3 worldPos = WorldCoordinates.PixelToUnity(
-                        WorldCoordinates.LandToWorld(room.landPosition, probeObj.position));
+                        WorldCoordinates.RoomLocalToWorld(probeObj.position, room));
                     Vector3 screenPos = cam.WorldToScreenPoint(worldPos);
                     sb.AppendLine(
                         $"      {probeObj.objectId,-14} localPx=({probeObj.position.x,7:F1},{probeObj.position.y,7:F1})" +
@@ -1296,7 +1832,7 @@ namespace PFE.Entities.Player
 
                 if (stats.Telemaster == 0)
                 {
-                    if (!LootLineOfSightClear(lootCandidate, eye, out string lootBlocked))
+                    if (!LootLineOfSightClear(lootCandidate, eyeWorld, roomOriginPx, out string lootBlocked))
                     {
                         sb.AppendLine($"[6] LOS      : BLOCKED -- {lootBlocked}");
                         sb.AppendLine("VERDICT: TryGrab would REFUSE at line of sight.");
@@ -1304,8 +1840,7 @@ namespace PFE.Entities.Player
                     }
 
                     sb.AppendLine($"[6] LOS      : telemaster=0 so the ray runs: eye -> loot centre over " +
-                                  $"{(lootCentre - eye).magnitude:F1}px : clear");
-                }
+                                  $"{(lootCentre - eye).magnitude:F1}px : clear");                }
                 else
                 {
                     sb.AppendLine($"[6] LOS      : not tested (telemaster={stats.Telemaster} bypasses it, UnitPlayer.as:1792)");
@@ -1339,19 +1874,20 @@ namespace PFE.Entities.Player
                     else
                     {
                         Vector2 center = candidate.GetApproximateBounds().center;
-                        Vector2 delta = center - eye;
+                        Vector2 centerWorld = center + roomOriginPx;
+                        Vector2 delta = centerWorld - eyeWorld;
                         float len = delta.magnitude;
                         string blockedBy = null;
                         if (len > 1e-4f)
                         {
-                            var hit = query.Raycast(eye, delta / len, len);
+                            var hit = query.Raycast(eyeWorld, delta / len, len);
                             if (hit.HasValue && hit.Value.Tile != null)
                             {
                                 blockedBy = hit.Value.Tile.physicsType.ToString();
                             }
                         }
 
-                        sb.AppendLine($"[6] LOS      : telemaster=0 so the ray runs: eye -> ({center.x:F1},{center.y:F1}) over {len:F1}px : " +
+                        sb.AppendLine($"[6] LOS      : telemaster=0 so the ray runs: eye -> ({centerWorld.x:F1},{centerWorld.y:F1}) over {len:F1}px : " +
                                       (blockedBy != null ? $"BLOCKED by {blockedBy}" : "clear"));
                         if (blockedBy != null)
                         {
@@ -1606,6 +2142,19 @@ namespace PFE.Entities.Player
                 return false;
             }
 
+            // AS3 `UnitPlayer.as:1842-1846`: `if(pers.spellsPoss <= 0) { dropTeleObj(); return; }`.
+            // A player whose mana organ is destroyed (trauma stage 4) drops rather than throws.
+            if (Stats != null && Stats.spellsPoss <= 0)
+            {
+                Drop("spellsPoss <= 0");
+                return true;
+            }
+
+            if (_heldUnit != null)
+            {
+                return TryThrowUnit();
+            }
+
             // ── The loot arm ────────────────────────────────────────────────────────────────────────
             //
             // `throwTele` is written over `teleObj` and never asks what it is (`UnitPlayer.as:1836-1887`):
@@ -1629,20 +2178,9 @@ namespace PFE.Entities.Player
             float massa = _heldObject.GetAs3Massa();
             float throwForce = stats.ThrowForce;
 
-            // If player has no throw force unlocked (unskilled), drop instead
-            if (throwForce <= 0f)
-            {
-                // Named as a THROW-KEY press, not just "a drop": the Q key also drops, and without the
-                // distinction a reader cannot tell "the player tried to throw" from "the player toggled
-                // the grab off". AS3 reaches the same no-op through the force, not through a branch:
-                // `throwTele` computes the cost as 0 when `pers.throwForce == 0` and then calls
-                // `norma(_loc1_, this.pers.throwForce)` with 0 (UnitPlayer.as:1852-1868), so the object
-                // is released with no impulse -- a drop in place.
-                Drop($"THROW KEY pressed while holding, but throwForce is {throwForce:F2} " +
-                     $"(unskilled -- AS3 Pers.as:237 default 0), so the throw is a drop in place");
-                return true;
-            }
-
+            // With throwForce <= 0 (rank-0 default) AS3's ThrowCost is 0 and `norma(vec, 0)` emits a
+            // zero vector, but the release STILL runs through throwTele's Box branch: `isThrow = true;
+            // t_throw = 2;` and the existing momentum is preserved (`M-10`). No early Drop here.
             float cost = TelekinesisMath.ThrowCost(massa, throwForce, stats.ThrowDmagic, stats.AllDManaMult);
 
             // The BUDGET pool. AS3's throw spends `mana` (Unit.mana, 1000), not the mana organ —
@@ -1651,7 +2189,7 @@ namespace PFE.Entities.Player
 
             Vector2 playerFeetPx = GetPlayerPositionPixels();
             Vector2 objCenterPx = _heldObject.GetApproximateBounds().center;
-            Vector2 playerCenterPx = playerFeetPx + new Vector2(0f, 25f);
+            Vector2 playerCenterPx = playerFeetPx + new Vector2(0f, TelekinesisMath.PlayerThrowCenterHeightPixels);
 
             // In AS3 coordinates: +Y is down. In Unity coordinates: +Y is up.
             // Map into AS3 coordinates for ThrowImpulse:
@@ -1705,12 +2243,14 @@ namespace PFE.Entities.Player
             // (`UnitPlayer.as:1870-1871`: `isThrow = true; t_throw = 2;`). Two prop steps, because the
             // crate leaves the player's hands from inside its own bounding box — without them the
             // thrower would damage themselves on release. An enemy throw passes nothing here on
-            // purpose; see `PropThrowGrace`.
-            room.ObjectPhysicsLayer.TryReleaseTelekineticHold(
+            // purpose; see `PropThrowGrace`. Release through the owning layer (L-01).
+            RoomObjectPhysicsLayer owningLayer = _heldObjectLayer ?? room.ObjectPhysicsLayer;
+            owningLayer.TryReleaseTelekineticHold(
                 _heldObject,
                 releaseVelocity,
                 treatAsThrow: true,
                 throwGraceTicks: PropThrowGrace.PlayerThrowTicks);
+            _heldObjectLayer = null;
 
             // Recorded because a throw was the one action on this path with no record at all: a press
             // that reached here left only a `[DROP]`-shaped silence behind, so "I threw it at the wall"
@@ -1724,17 +2264,93 @@ namespace PFE.Entities.Player
                 $"        objCentre=({objCenterPx.x:F1},{objCenterPx.y:F1}) " +
                 $"playerCentre=({playerCenterPx.x:F1},{playerCenterPx.y:F1})");
 
+            _lastHoldWasUnit = false;
             _heldObject = null;
+            return true;
+        }
+
+        /// <summary>
+        /// Throw the carried unit — AS3 <c>UnitPlayer.throwTele</c>'s <c>is Unit</c> branch
+        /// (<c>UnitPlayer.as:1847-1879</c>): same vector/cost as a prop, additive to the unit's
+        /// velocity, and sets <c>t_throw = 45</c> (<c>:1873-1876</c>).
+        /// </summary>
+        private bool TryThrowUnit()
+        {
+            CharacterStats stats = Stats;
+            UnitController unit = _heldUnit;
+            if (stats == null || unit == null)
+            {
+                Drop($"throw could not resolve stats or the unit (stats={stats != null} unit={unit != null})");
+                return true;
+            }
+
+            if (stats.spellsPoss <= 0)
+            {
+                Drop("spellsPoss <= 0");
+                return true;
+            }
+
+            float massa = unit.Mass;
+            float throwForce = stats.ThrowForce;
+            float cost = TelekinesisMath.ThrowCost(massa, throwForce, stats.ThrowDmagic, stats.AllDManaMult);
+            float currentMana = stats.MagicMana;
+
+            Vector2 roomOrigin = CurrentRoomOriginPixels();
+            Vector2 unitCentrePx = UnitRoomLocalCentre(unit, roomOrigin);
+            Vector2 playerFeetPx = GetPlayerPositionPixels();
+            Vector2 playerCenterPx = playerFeetPx + new Vector2(0f, TelekinesisMath.PlayerThrowCenterHeightPixels);
+
+            TelekinesisMath.ThrowImpulse(
+                unitCentrePx.x, -unitCentrePx.y, 0f,
+                playerCenterPx.x, -playerCenterPx.y, 0f,
+                throwForce, currentMana, cost,
+                out float as3ImpulseX, out float as3ImpulseY);
+
+            Vector2 impulsePerFrame = new Vector2(as3ImpulseX, -as3ImpulseY);
+
+            if (!InfiniteMana)
+            {
+                float budgetSpend = Mathf.Min(cost, currentMana);
+                if (cost <= currentMana)
+                {
+                    stats.MagicMana -= cost;
+                }
+                else
+                {
+                    stats.MagicMana = 0f;
+                }
+
+                stats.ApplyManaDamage(budgetSpend * stats.throwDmanaMult);
+            }
+
+            if (impulsePerFrame.sqrMagnitude > 0f)
+            {
+                unit.AddVelocityPixelsPerFrame(impulsePerFrame);
+            }
+
+            string thrownId = _lastHeldObjectId;
+            // `if(teleObj is Unit) { teleObj.t_throw = 45; }` (UnitPlayer.as:1873-1876).
+            unit.SetThrowState(45, unit.WallDamage);
+
+            _heldUnit = null;
+            _heldUnitLevitR = 0;
+            _lastHoldWasUnit = false;
+            unit.ClearTelekineticHoldState();
+
+            TelekinesisRecorder.Write(
+                $"[THROW] UNIT {thrownId} -- impulse=({impulsePerFrame.x:F1},{impulsePerFrame.y:F1})px/frame " +
+                $"throwForce={throwForce:F2} massa={massa:F3} cost={cost:F2} budgetBefore={currentMana:F1} " +
+                $"t_throw=45 infiniteMana={InfiniteMana}");
             return true;
         }
 
         /// <summary>
         /// Throw the carried pickup — the loot arm of <c>throwTele</c> (<c>UnitPlayer.as:1836-1887</c>).
         ///
-        /// <para><b>Same maths as the prop throw, deliberately, including the unskilled no-op.</b> With
+        /// <para><b>Same maths as the prop throw, deliberately, including the unskilled case.</b> With
         /// <c>throwForce = 0</c> (the rank-0 default, <c>Pers.as:237</c>) the oracle normalises by zero and
-        /// releases the object with no impulse — a drop in place — so this drops too rather than inventing
-        /// a minimum throw. See <see cref="TryThrow"/>.</para>
+        /// releases the object with no added impulse, preserving its current momentum — the same path
+        /// this uses, rather than inventing a minimum throw.</para>
         /// </summary>
         private bool TryThrowLoot()
         {
@@ -1746,22 +2362,23 @@ namespace PFE.Entities.Player
                 return true;
             }
 
-            float massa = loot.GetAs3Massa();
-            float throwForce = stats.ThrowForce;
-
-            if (throwForce <= 0f)
+            if (stats.spellsPoss <= 0)
             {
-                Drop($"THROW KEY pressed while holding loot, but throwForce is {throwForce:F2} " +
-                     "(unskilled -- AS3 Pers.as:237 default 0), so the throw is a drop in place");
+                Drop("spellsPoss <= 0");
                 return true;
             }
 
+            float massa = loot.GetAs3Massa();
+            float throwForce = stats.ThrowForce;
+
+            // Unskilled (throwForce 0) still releases through the throw path with a zero impulse, so
+            // the pickup keeps its existing momentum (`M-10`, `UnitPlayer.as:1852-1879`).
             float cost = TelekinesisMath.ThrowCost(massa, throwForce, stats.ThrowDmagic, stats.AllDManaMult);
             float currentMana = stats.MagicMana;
 
             Vector2 playerFeetPx = GetPlayerPositionPixels();
             Vector2 objCenterPx = loot.CentreRoomLocalPixels;
-            Vector2 playerCenterPx = playerFeetPx + new Vector2(0f, 25f);
+            Vector2 playerCenterPx = playerFeetPx + new Vector2(0f, TelekinesisMath.PlayerThrowCenterHeightPixels);
 
             // ThrowImpulse speaks AS3's y-down space; the port is y-up, so both axes are negated on the
             // way in and the y is negated again on the way out. Identical to the prop arm above — the
@@ -1814,6 +2431,24 @@ namespace PFE.Entities.Player
                 return;
             }
 
+            // ── The unit arm ────────────────────────────────────────────────────────────────────────
+            //
+            // AS3 `dropTeleObj` only sets `teleObj.levit = 0` (`UnitPlayer.as:1904-1920`) — the unit's
+            // velocity is untouched (`C-05`). `ClearTelekineticHoldState` clears levit, the holder
+            // faction and the glow together.
+            if (_heldUnit != null)
+            {
+                UnitController unit = _heldUnit;
+                string unitId = _lastHeldObjectId;
+                _heldUnit = null;
+                _heldUnitLevitR = 0;
+                _lastHoldWasUnit = false;
+                unit.ClearTelekineticHoldState();
+                TelekinesisTrace.Log($"DROPPED unit {unitId} -- {reason ?? "unspecified"}");
+                TelekinesisRecorder.Write($"[DROP]  unit {unitId} -- {reason ?? "unspecified"}");
+                return;
+            }
+
             // ── The loot arm ────────────────────────────────────────────────────────────────────────
             //
             // `dropTeleObj` in the oracle is one method over `teleObj`, whatever it is: it clears
@@ -1825,6 +2460,7 @@ namespace PFE.Entities.Player
                 WorldItemPickup loot = _heldLoot;
                 string lootId = loot != null ? loot.ItemId : _lastHeldObjectId;
                 _heldLoot = null;
+                _lastHoldWasLoot = false;
                 if (loot != null) loot.ReleaseTelekineticHold(Vector2.zero);
 
                 TelekinesisTrace.Log($"DROPPED loot {lootId} -- {reason ?? "unspecified"}");
@@ -1832,11 +2468,16 @@ namespace PFE.Entities.Player
                 return;
             }
 
+            // Release through the layer that accepted the grab (L-01): never CurrentRoom, which after a
+            // room transition would cross-register the old prop into the new room.
             RoomInstance room = CurrentRoom;
-            if (room != null && room.ObjectPhysicsLayer != null)
+            RoomObjectPhysicsLayer owningLayer = _heldObjectLayer
+                ?? (room != null ? room.ExistingObjectPhysicsLayer : null);
+            if (owningLayer != null)
             {
-                room.ObjectPhysicsLayer.TryReleaseTelekineticHold(_heldObject, Vector2.zero, treatAsThrow: false);
+                owningLayer.TryReleaseTelekineticHold(_heldObject, Vector2.zero, treatAsThrow: false);
             }
+            _heldObjectLayer = null;
 
             TelekinesisTrace.Log($"DROPPED {_heldObject.objectId} -- {reason ?? "unspecified"}");
 
@@ -1877,10 +2518,17 @@ namespace PFE.Entities.Player
             // would be logging that exception every frame. Both counters at zero with a non-null
             // `_heldObject` means Update never called this at all. Those are different bugs.
             _holdEntryTicks++;
+            RefreshTakeWindowWhileHolding();
 
-            // The two integrators split here and nowhere else: everything below this block is the prop
-            // path, everything in UpdateLootHold is the pickup path. The gate, the drop rule and the
-            // throw stay shared — see _heldLoot.
+            // The three integrators split here and nowhere else: everything below this block is the prop
+            // path, UpdateLootHold is the pickup path, UpdateUnitHold the unit path. The gate, the drop
+            // rule and the throw stay shared.
+            if (_heldUnit != null)
+            {
+                UpdateUnitHold(deltaTime);
+                return;
+            }
+
             if (LootHeld)
             {
                 UpdateLootHold(deltaTime);
@@ -1919,9 +2567,10 @@ namespace PFE.Entities.Player
             // the manaHp organ here, which is the pool that does NOT regenerate, so a spent organ ended
             // the hold for reasons the player could not see or fix.
             float mana = stats.MagicMana;
+            bool infiniteMana = InfiniteMana;
 
             // Check if object must be dropped
-            if (TelekinesisMath.MustDrop(distSq, teleDist, mana, _heldObject.IsLiftable()))
+            if (TelekinesisMath.MustDrop(distSq, teleDist, mana, _heldObject.IsLiftable(), infiniteMana))
             {
                 Drop($"MustDrop -- distSq={distSq:F0} teleDist={teleDist:F0} (drop past x1.2 = {teleDist * TelekinesisMath.DropDistanceMultiplier:F0}) " +
                      $"budgetMana={mana:F1} liftable={_heldObject.IsLiftable()}");
