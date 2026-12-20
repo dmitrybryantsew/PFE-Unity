@@ -67,7 +67,11 @@ namespace PFE.Tests.Editor.Combat
         [Test]
         public void Detonate_GatesOnCanBeHit_NotIsAlive()
         {
-            string body = SourceLint.MethodBody(Projectile(), "private void Detonate(Vector3 centre)");
+            string detonate = SourceLint.MethodBody(Projectile(), "private void Detonate(Vector3 centre)");
+            Assert.That(detonate, Does.Contain("RunExplosionPulse("),
+                "Detonate delegates each pulse's blast loop to RunExplosionPulse.");
+
+            string body = SourceLint.MethodBody(Projectile(), "private void RunExplosionPulse(Vector3 centre, int pulseIndex)");
 
             Assert.That(body, Does.Contain("OverlapCircleAll"), "positive control for the blast loop");
             Assert.That(body, Does.Contain("damageable.CanBeHit"),
