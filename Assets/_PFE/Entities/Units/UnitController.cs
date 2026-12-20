@@ -1528,6 +1528,7 @@ namespace PFE.Entities.Units
             ApplyDefinitionToBody();
             SeedEvasionFromDefinition();
             SeedArmourFromDefinition();
+            SeedVulnerabilitiesFromDefinition();
 
             // AS3 `Location.createObj`'s `setLevel(enemyLevel)` call — after the constructor's health
             // and armour (`Unit.as:1128-1165`) and before `setHero` (`Location.as:1203-1204`). The
@@ -1550,12 +1551,19 @@ namespace PFE.Entities.Units
         /// <c>EnemyController.EquipWeapon</c>, because mounts are built by the archetype after this
         /// class's <c>Initialize</c> returns.</para>
         ///
-        /// <para><b>Three oracle statements have no port destination and are therefore not invented
-        /// here:</b> <c>radDamage *= 1 + 0.1·L</c> (the port's <c>UnitDefinition.radiationDamage</c>
-        /// has no runtime reader), <c>damWall *= 1 + 0.04·L</c> (same — <c>wallDamage</c> is read
-        /// nowhere), and <c>weaponSkill *= 1 + 0.035·L</c> (the port's weapon skill is an integer tier,
-        /// which a 3.5 %-per-level float cannot represent). Each is named rather than silently
-        /// dropped; see <see cref="UnitLevelRules"/> for the literals.</para>
+        /// <para><b><c>damWall *= 1 + 0.04·L</c> is applied now that it has a reader.</b>
+        /// <c>UnitDefinition.wallDamage</c> used to be imported into a field nothing consumed, so this
+        /// term was named as dead rather than invented. <see cref="WallDamage"/> is the consumer
+        /// (<c>ApplyThrowWallImpact</c>), and it is seeded here as an <i>absolute</i> value — authored
+        /// coefficient times the level scale — for the same reason the skin is: a re-entry must not
+        /// compound it, and <see cref="_levelApplied"/> is what makes the pass run once.</para>
+        ///
+        /// <para><b>Two oracle statements still have no port destination and are therefore not
+        /// invented here:</b> <c>radDamage *= 1 + 0.1·L</c> (the port's
+        /// <c>UnitDefinition.radiationDamage</c> has no runtime reader) and
+        /// <c>weaponSkill *= 1 + 0.035·L</c> (the port's weapon skill is an integer tier, which a
+        /// 3.5 %-per-level float cannot represent). Each is named rather than silently dropped; see
+        /// <see cref="UnitLevelRules"/> for the literals.</para>
         ///
         /// <para><b>Virtual for exactly one class today:</b> <see cref="TrainingDummyController"/>
         /// overrides <c>UnitTrain.setLevel</c> to a no-op (<c>UnitTrain.as:78-80</c>) because a dummy
@@ -1572,7 +1580,16 @@ namespace PFE.Entities.Units
             _levelApplied = true;
             UnitLevel = _spawnLevel;
 
-            if (_stats == null || _unitStats == null || _spawnLevel <= 0)
+            if (_stats == null)
+            {
+                return;
+            }
+
+            // `damWall *= 1 + 0.04·L` (:1610) — an absolute re-seed from the definition, not a
+            // multiply of whatever is on the property, so a re-entry cannot compound it.
+            WallDamage = _stats.wallDamage * UnitLevelRules.WallDamageScale(_spawnLevel);
+
+            if (_unitStats == null || _spawnLevel <= 0)
             {
                 return;
             }
@@ -1709,6 +1726,63 @@ namespace PFE.Entities.Units
             }
 
             _unitStats.EquipArmour(pool);
+        }
+
+        /// <summary>
+        /// Project the definition's authored <c>&lt;vulner&gt;</c> table onto the live stats — the
+        /// producer for every vulnerability the damage resolver applies, and the seam that made every
+        /// spawned robot EMP-immune.
+        ///
+        /// <para><b>What was broken.</b> <see cref="Vulnerabilities"/> prefers
+        /// <see cref="UnitStats.Vulnerabilities"/> whenever a stats object exists — which is every
+        /// spawned NPC — but <b>nothing ever seeded that object's baseline</b>. It therefore stayed at
+        /// <see cref="VulnerabilityData.Neutral"/>, whose <c>emp</c> is <b>0</b>, so EMP dealt zero
+        /// damage to almost every robot; and the same neutral table ignored the authored fire/cryo/
+        /// spark/bleed/poison/venom resistances. Only <c>BossEncl</c> and <c>BossUltra</c> called
+        /// <c>SetVulnerabilityBaseline</c> themselves, so those two were the only units whose data was
+        /// live.</para>
+        ///
+        /// <para><b>Order, and why it is after the armour.</b> AS3 assigns <c>begvulner</c> from the
+        /// unit node in the constructor (<c>Unit.as:977-984</c>) and <c>setLevel</c> runs later
+        /// (<c>:1598</c>); the armour pool is constructed from the same constructor block and its
+        /// <c>EquipArmour</c> recomputes the live table. Calling this after
+        /// <see cref="SeedArmourFromDefinition"/> means the recompute sees the finished armour
+        /// projection. For an NPC the projection is <see cref="ArmourModel.UnitPool"/>, which
+        /// <see cref="UnitStats.RecalculateVulnerabilities"/> deliberately does not fold in — the
+        /// oracle's <c>Unit</c> never reads an armour <c>resist</c> array — so the derived table is the
+        /// authored baseline plus effects, exactly as AS3's <c>vulner[i] = begvulner[i]</c> loop
+        /// produces.</para>
+        ///
+        /// <para><b>The player is excluded, for the same reason the armour is.</b>
+        /// <c>CharacterStats</c> owns the player's derived table: <c>RecalculateStats</c> builds it
+        /// from the perk/skill dictionary and the equipped armour (<c>Pers.setParameters</c>) and
+        /// writes it through <see cref="CharacterStats.PushVulnerabilityBaseline"/>
+        /// (<c>CharacterStats.cs:3716-3726</c>). Seeding the definition's row here as well would give
+        /// the player a second writer, and if this ran after a recalculation it would clobber the
+        /// perk-derived baseline until the next one. The <c>fraction == Player</c> guard is the same
+        /// one <see cref="SeedArmourFromDefinition"/> uses.</para>
+        ///
+        /// <para><b><c>isNonLiving</c> rides along because it has the same owner.</b> AS3's <c>doop</c>
+        /// is a class flag, not a stat, but the resolver reads it through
+        /// <see cref="UnitStats.isNonLiving"/>; the importer projects it onto the definition, so this is
+        /// the one place that can hand it over. It is written before the player guard because the
+        /// player's <c>doop</c> is a property of its class, not of <c>CharacterStats</c>.</para>
+        /// </summary>
+        void SeedVulnerabilitiesFromDefinition()
+        {
+            if (_stats == null || _unitStats == null)
+            {
+                return;
+            }
+
+            _unitStats.isNonLiving = _stats.isNonLiving;
+
+            if (_stats.fraction == FactionType.Player)
+            {
+                return;
+            }
+
+            _unitStats.SetVulnerabilityBaseline(_stats.vulnerabilities);
         }
 
         /// <summary>
@@ -2929,14 +3003,37 @@ namespace PFE.Entities.Units
         /// </summary>
         public float VisionPower => _stats != null ? _stats.vision : 1f;
 
-        /// <summary>Whether this unit is mechanical — AS3 <c>opt.robot</c>, the alarm-propagation exception.</summary>
-        public bool IsMechanical => _stats != null && _stats.isMechanical;
+        /// <summary>
+        /// Whether this unit is a machine for the status guards — AS3's
+        /// <c>this.mech || this.opt.robot</c>.
+        ///
+        /// <para><b>One accessor, two oracle flags, and both are needed.</b> Every <c>dopEffect</c>
+        /// guard that refuses a wound uses <c>!this.mech</c> (<c>Unit.as:3780-3827</c>), and the
+        /// contusion/stun comments read <c>!this.opt.robot &amp;&amp; !this.mech</c>
+        /// (<c>:3763</c>, <c>:3810</c>) — so a machine of either kind must answer <c>true</c> here.
+        /// The <b>Robot family</b> question is a different one and is answered by
+        /// <see cref="Family"/>, which reads only <c>opt.robot</c>
+        /// (<see cref="PFE.Data.Definitions.UnitDefinition.isMechanical"/>); the electrical stun and
+        /// the Robot Expert perk use that one.</para>
+        ///
+        /// <para>Folding them the other way — making <c>mech</c>-only units Robot-family — would give
+        /// <c>thunderhead</c>, <c>mwall</c>, <c>scythe</c> and the traps a Robot Expert multiplier the
+        /// oracle never grants, and would let an EMP stun them, which <c>:3751</c>'s
+        /// <c>opt.robot</c> test refuses.</para>
+        /// </summary>
+        public bool IsMechanical => _stats != null && (_stats.isMechanical || _stats.isMech);
 
         /// <summary>
         /// The creature-family projection — AS3 <c>Unit.opt</c>'s <c>pony</c>, <c>zombie</c>,
         /// <c>robot</c>, <c>insect</c>, <c>monster</c> and <c>alicorn</c> flags
         /// (<c>Unit.as:1376-1401</c>), read by <c>Unit.damage()</c> against the attacker's
         /// <c>Pers.dam*</c> terms (<c>:3533-3562</c>).
+        ///
+        /// <para><b><c>Robot</c> is <c>opt.robot</c> only.</b> The nearby <c>mech</c> class flag is
+        /// deliberately not folded in: it has no <c>Pers.dam*</c> term in the oracle, and the Robot
+        /// Expert perk must not apply to <c>thunderhead</c>, <c>mwall</c>, <c>scythe</c> or the traps.
+        /// <see cref="IsMechanical"/> answers the broader status-guard question
+        /// (<c>mech || opt.robot</c>); this property answers the family question.</para>
         /// </summary>
         public UnitFamily Family
         {
@@ -6082,10 +6179,14 @@ namespace PFE.Entities.Units
         /// <c>emp = 0</c> (<c>Unit.as:583-590</c>), and the player has no <c>&lt;unit&gt;</c> in
         /// <c>AllData.as</c> at all, so neutral is exactly right for the player.</para>
         ///
-        /// <para><b>What is live today.</b> <c>_stats</c> is a serialized field that <b>no code
-        /// assigns</b>, so unless a prefab carries a reference an NPC reads
-        /// <see cref="VulnerabilityData.Neutral"/> — correct-but-empty. The imported tables become live
-        /// the moment a spawner (or a prefab) assigns a definition, with no change needed here.</para>
+        /// <para><b>What is live today.</b> A NPC spawned through <see cref="Initialize"/> now has its
+        /// definition's <c>&lt;vulner&gt;</c> table installed as the <see cref="UnitStats"/> baseline
+        /// by <see cref="SeedVulnerabilitiesFromDefinition"/> — the missing half that left every robot
+        /// on <see cref="VulnerabilityData.Neutral"/> and therefore immune to EMP. The player is the
+        /// one exception, deliberately: <c>CharacterStats.RecalculateStats</c> derives its table from
+        /// perks, skills and the equipped armour and writes the same baseline, so seeding the
+        /// definition's row there would be a second writer. A unit with no <see cref="UnitStats"/>
+        /// still falls back to the definition directly.</para>
         /// </remarks>
         public virtual VulnerabilityData Vulnerabilities
         {
@@ -6697,19 +6798,21 @@ namespace PFE.Entities.Units
         /// (<c>Unit.damage():3659</c>, <c>!this.doop</c>).
         /// </summary>
         /// <remarks>
-        /// <para><b>Exposed through <see cref="UnitStats.isNonLiving"/>, and that is the port's one
-        /// honest seam for a value it cannot yet import.</b> AS3 sets <c>doop</c> per <i>class</i> in
-        /// each unit subclass's constructor, selected from the unit node's <c>@cl</c> attribute
+        /// <para><b>Fed from the definition now.</b> AS3 sets <c>doop</c> per <i>class</i> in each
+        /// unit subclass's constructor, selected from the placement's <c>cl</c> attribute
         /// (<c>Unit.as:710-800</c>) — a class name the port's <c>UnitDataImporter</c> does not read.
-        /// So <see cref="UnitStats.isNonLiving"/> is the projection that carries the value up to the
-        /// resolver once a definition can supply it, and <see cref="UnitStats"/> answers
-        /// <c>false</c> (living) for every unit today.</para>
+        /// <see cref="PFE.Data.Definitions.UnitDefinition.isNonLiving"/> is therefore the importer's
+        /// projection: it reads a literal <c>&lt;param doop&gt;</c> when present and otherwise maps the
+        /// measured class rows by id (<c>transmitter</c>, the traps, <c>mwall</c>, <c>scythe</c>,
+        /// <c>slime</c>, <c>spectre</c>, <c>phoenix</c>, <c>necros</c>, …).
+        /// <see cref="Initialize"/> copies it onto <see cref="UnitStats.isNonLiving"/>, which is the
+        /// object the resolver reads, so the value is live for a spawned unit.</para>
         ///
-        /// <para><b>Falling back to <c>false</c> is the safe direction.</b> Supplying the
-        /// definition's own value first would be wrong only if a definition could carry a
-        /// <c>doop</c> flag that the resolver should ignore — and it cannot, because the flag is a
-        /// property of the unit's identity, exactly like <see cref="Faction"/> and
-        /// <see cref="Knocked"/>.</para>
+        /// <para><b>Falling back to <c>false</c> is still the safe direction.</b> A unit with no
+        /// <see cref="UnitStats"/> has no class projection to read, and <c>false</c> (living) only
+        /// means "the stealth crit and contusion arms apply", which is the pre-existing behaviour for
+        /// every such target. The flag is a property of the unit's identity, exactly like
+        /// <see cref="Faction"/> and <see cref="Knocked"/>, so supplying it first is correct.</para>
         /// </remarks>
         public virtual bool IsNonLiving => _unitStats != null && _unitStats.isNonLiving;
 

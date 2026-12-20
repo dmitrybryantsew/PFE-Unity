@@ -1041,13 +1041,18 @@ namespace PFE.Systems.Combat
             DamageContext ctx = hit.Context;
 
             // The electrical stun draw — AS3 `:3751`, and it is the FIRST of the three rolls this
-            // method takes. Gated on the electrical pair, the target being a machine, alive, and a draw
-            // against `param1 / maxhp`. It is the producer that makes `stun` reachable at all: no weapon
-            // in AllData authors `dopEffect="stun"`, so a tesla round is the only path that fires the
-            // counter, the tick and the AI lock.
+            // method takes. Gated on the electrical pair, the target being a **robot** (not merely a
+            // mech), alive, and a draw against `param1 / maxhp`. It is the producer that makes `stun`
+            // reachable at all: no weapon in AllData authors `dopEffect="stun"`, so a tesla round is
+            // the only path that fires the counter, the tick and the AI lock.
+            //
+            // `Family` and not `receiver.IsMechanical`, deliberately: `IsMechanical` answers
+            // `mech || opt.robot`, while the oracle's gate is `this.opt.robot` alone — so a
+            // `mech`-only thunderhead, wall or trap must NOT be knockable by an EMP. See
+            // `UnitStatusMath.CanReceiveElectricalStun`.
             bool robotStunRolled = false;
             if (UnitStatusMath.IsElectrical(ctx.DamageType)
-                && receiver.IsMechanical
+                && (target.Family & UnitFamily.Robot) != 0
                 && target.IsAlive
                 && MaxHealthOf(target) > 0f)
             {
@@ -1111,11 +1116,20 @@ namespace PFE.Systems.Combat
 
         /// <summary>
         /// AS3's <c>!this.opt.robot &amp;&amp; !this.mech &amp;&amp; !this.doop</c> — a robot, mech or
-        /// non-living target cannot be concussed. The port has only the <c>doop</c> flag on
-        /// <see cref="IDamageable"/>; robot and mech are the same class-driven data gap as
-        /// <c>isNonLiving</c>, so a machine currently reads as concussible. Recorded, not invented.
+        /// non-living target cannot be concussed (<c>Unit.as:3763-3766</c>).
+        ///
+        /// <para><b>Two data channels, and both are now live.</b> <see cref="IDamageable.IsNonLiving"/>
+        /// is the <c>doop</c> flag; <see cref="IEffectReceiver.IsMechanical"/> answers
+        /// <c>mech || opt.robot</c>. A target that implements neither is a plain object with no
+        /// effects, which cannot carry <c>contusion</c> anyway — the producer short-circuits on the
+        /// missing receiver — so <c>false</c> is the honest answer rather than a permissive one.</para>
+        ///
+        /// <para><b>Public because the rule is worth testing without a live <c>DamageSystem</c>.</b>
+        /// It is pure (two interface reads), and the arm it gates is one of the three probabilistic
+        /// producers whose draws belong to the combat stream.</para>
         /// </summary>
-        private static bool ContusionImmune(IDamageable target) => target.IsNonLiving;
+        public static bool ContusionImmune(IDamageable target)
+            => target.IsNonLiving || (target is IEffectReceiver receiver && receiver.IsMechanical);
 
         private static float MaxHealthOf(IDamageable target) => target.MaxHealth;
 

@@ -433,6 +433,89 @@ namespace PFE.Data.Definitions
         }
 
         /// <summary>
+        /// True when the unit's <c>&lt;param&gt;</c> element declares <c>mech='N'</c> with a positive
+        /// value — AS3 <c>Unit.mech</c> (<c>Unit.as:1400-1406</c>).
+        ///
+        /// <para><b><c>mech</c> is not <c>robot</c>.</b> <c>robot</c> is <c>opt.robot</c>, the creature
+        /// family that selects the Robot Expert multiplier and the electrical stun; <c>mech</c> is the
+        /// machine-class guard that refuses freezing, blindness, cut, contusion and a weapon stun.
+        /// Thirteen rows author <c>mech='1'</c> and four of them — <c>thunderhead</c>, <c>mwall</c>,
+        /// <c>scythe</c> and <c>destr1</c> — author no <c>robot</c> at all, which is exactly why one
+        /// merged flag cannot express the data.</para>
+        ///
+        /// <para><b>Positive-value read rather than a bare presence test.</b> AS3 tests
+        /// <c>node.@mech.length()</c>, so a literal <c>mech='0'</c> would also set it; no shipped row
+        /// writes anything but <c>'1'</c>, and the family-flag block in <c>UnitDataImporter</c> already
+        /// reads this way. The two must agree or a re-import would disagree with this helper.</para>
+        /// </summary>
+        public static bool ParseMech(string unitContent)
+            => DeclaresPositive(ParamAttributes(unitContent), "mech");
+
+        /// <summary>
+        /// True when the unit is one of AS3's <c>doop</c> (non-living) classes — the projection the
+        /// importer needs because <c>doop</c> is set per <i>class</i> in the constructors, not by an
+        /// XML attribute (<c>Unit.as:436</c>).
+        ///
+        /// <para><b>Also honours <c>&lt;param doop='1'&gt;</c></b> so a future re-export that writes the
+        /// flag explicitly is picked up without another code change.</para>
+        ///
+        /// <para><b>The id list is measured from the constructors, not guessed.</b> <c>mtrap</c>
+        /// (<c>UnitTrap.as:28</c>), <c>trigcans</c>/<c>trigridge</c>/<c>trigplate</c>/<c>triglaser</c>
+        /// (<c>UnitTrigger.as:61</c>), <c>damshot</c>/<c>damgren</c>/<c>damexpl1</c>
+        /// (<c>UnitDamager.as:58</c>), <c>transmitter</c> (<c>UnitTransmitter.as:34</c>),
+        /// <c>mwall</c> (<c>UnitMWall.as:29</c>), <c>scythe</c> (<c>UnitScythe.as:43</c>),
+        /// <c>destr1</c> (<c>UnitDestr.as:55</c>), <c>training</c> (<c>UnitTrain.as:51</c>),
+        /// <c>slime</c>/<c>cryoslime</c>/<c>pinkslime</c> (<c>UnitSlime.as:63</c>), <c>spectre</c>
+        /// (<c>UnitSpectre.as:32</c>), <c>phoenix</c> (<c>UnitPhoenix.as:22</c>) and <c>necros</c>
+        /// (<c>UnitNecros.as:28</c>). <c>UnitPlayer</c> also sets it (<c>UnitPlayer.as:383</c>), but the
+        /// player is deliberately not listed: its definition never passes through the NPC spawn path,
+        /// and marking the player non-living from data would be a second, untested source for a flag
+        /// the player class already owns.</para>
+        /// </summary>
+        public static bool ParseNonLiving(string unitContent, string unitId)
+            => DeclaresPositive(ParamAttributes(unitContent), "doop") || IsNonLivingClassId(unitId);
+
+        /// <summary>
+        /// Whether <paramref name="unitId"/> is one of the class rows whose AS3 constructor sets
+        /// <c>doop = true</c>. See <see cref="ParseNonLiving"/> for the measured list.
+        /// </summary>
+        public static bool IsNonLivingClassId(string unitId)
+        {
+            if (string.IsNullOrEmpty(unitId)) return false;
+
+            switch (unitId)
+            {
+                case "mtrap":
+                case "trigcans":
+                case "trigridge":
+                case "trigplate":
+                case "triglaser":
+                case "trcans":
+                case "trridge":
+                case "trplate":
+                case "trlaser":
+                case "damshot":
+                case "damgren":
+                case "damexpl1":
+                case "transmitter":
+                case "mwall":
+                case "scythe":
+                case "destr":
+                case "destr1":
+                case "training":
+                case "slime":
+                case "cryoslime":
+                case "pinkslime":
+                case "spectre":
+                case "phoenix":
+                case "necros":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
         /// The integer value of <paramref name="name"/> on the <c>&lt;un&gt;</c> attribute run, or
         /// <c>null</c> when the attribute is absent.
         /// </summary>
@@ -531,6 +614,21 @@ namespace PFE.Data.Definitions
             if (unAttributes == null) return false;
 
             return Regex.IsMatch(unAttributes, @"(?:^|\s)" + Regex.Escape(name) + "='");
+        }
+
+        /// <summary>
+        /// True when <paramref name="attributes"/> declares <paramref name="name"/> with a positive
+        /// integer value. The <c>&lt;param&gt;</c> family flags use this shape (see
+        /// <c>UnitDataImporter.ParseParams</c>), and <see cref="ParseMech"/>/<see cref="ParseNonLiving"/>
+        /// must read the same way or a re-import and this helper would disagree.
+        /// </summary>
+        private static bool DeclaresPositive(string attributes, string name)
+        {
+            if (attributes == null) return false;
+
+            Match match = Regex.Match(
+                attributes, @"(?:^|\s)" + Regex.Escape(name) + "='(-?[0-9]+)'");
+            return match.Success && int.TryParse(match.Groups[1].Value, out int value) && value > 0;
         }
     }
 }

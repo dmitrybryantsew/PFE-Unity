@@ -35,12 +35,13 @@ MonoBehaviour:
   jumpForce: 8
   knocked: 1
   levitationMaxHeight: 60
-  levitationAcceleration: 1.6
-  canSwim: 1
+  levitationAcceleration: 1.3
+  canSwim: 0
   canLevitate: 0
   canBeKnockedDown: 1
   isFixed: 0
-  wallDamage: 0
+  wallDamage: 50
+  levitMax: 60
   stepThreshold: 0
   health: 120
   armor: 25
@@ -69,6 +70,8 @@ MonoBehaviour:
   isZombie: 0
   isInsect: 0
   isMechanical: 1
+  isMech: 0
+  isNonLiving: 0
   isAlicorn: 0
   heroType: robot
   hasHeroBonus: 0

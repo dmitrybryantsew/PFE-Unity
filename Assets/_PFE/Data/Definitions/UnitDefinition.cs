@@ -668,6 +668,53 @@ namespace PFE.Data.Definitions
         [Tooltip("Is mechanical (robot)")]
         public bool isMechanical = false;
 
+        /// <summary>
+        /// AS3 <c>Unit.mech</c> — the <b>machine-class</b> flag, from <c>&lt;param mech='1'&gt;</c>
+        /// (<c>Unit.as:1400-1406</c>: <c>this.opt.mech = true; this.mech = true;</c>).
+        ///
+        /// <para><b>Not the same flag as <see cref="isMechanical"/>.</b> <c>opt.robot</c> (this class's
+        /// <c>isMechanical</c>) is the <i>creature family</i> — it selects the Robot Expert damage
+        /// multiplier (<c>Unit.as:3533-3562</c>) and gates the electrical robot-stun
+        /// (<c>:3751</c>). <c>mech</c> is the <i>class</i> guard the status arms test: <c>!this.mech</c>
+        /// refuses freezing, blindness, cut, contusion and a weapon stun (<c>:3763-3827</c>). The two
+        /// overlap for ordinary robots (which author only <c>robot='1'</c>) but not for
+        /// <c>thunderhead</c>, <c>mwall</c>, <c>scythe</c> and the traps, which author <c>mech='1'</c>
+        /// alone. Collapsing them — as the port's single <c>isMechanical</c> did — would either make a
+        /// thunderhead take contusion or make it count as a robot for the Robot Expert perk.</para>
+        ///
+        /// <para><b>13 rows author it</b> (<c>AllData.as</c>): <c>mtrap</c>, <c>trigcans</c>,
+        /// <c>trigridge</c>, <c>trigplate</c>, <c>triglaser</c> (also <c>robot='1'</c>),
+        /// <c>damshot</c>, <c>damgren</c>, <c>damexpl1</c>, <c>transmitter</c> (also <c>robot='1'</c>),
+        /// <c>mwall</c>, <c>scythe</c>, <c>thunderhead</c>, <c>destr1</c>. Written by
+        /// <c>UnitDataImporter.ParseParams</c> and consumed by
+        /// <see cref="PFE.Entities.Units.UnitController.IsMechanical"/>.</para>
+        /// </summary>
+        [Tooltip("AS3 'mech' — the machine-class guard for contusion/freezing/blind/cut/stun. " +
+                 "Distinct from 'robot' (isMechanical): mech units are not Robot-family.")]
+        public bool isMech = false;
+
+        /// <summary>
+        /// AS3 <c>Unit.doop</c> — the <b>non-living</b> class flag (<c>Unit.as:436</c>), set in the
+        /// constructors of the hand-picked classes that are not creatures: <c>UnitDamager</c>,
+        /// <c>UnitDestr</c>, <c>UnitMWall</c>, <c>UnitNecros</c>, <c>UnitPhoenix</c>,
+        /// <c>UnitScythe</c>, <c>UnitSlime</c>, <c>UnitSpectre</c>, <c>UnitTrain</c>,
+        /// <c>UnitTransmitter</c>, <c>UnitTrap</c> and <c>UnitTrigger</c>.
+        ///
+        /// <para><b>What it protects.</b> The hit resolver suppresses the stealth crit
+        /// (<c>Unit.damage():3659</c>, <c>!this.doop</c>), and the explosion contusion arm refuses a
+        /// <c>doop</c> target (<c>:3763</c>, <c>!this.doop</c>). Both rules read the target, so the
+        /// value has to reach <c>UnitStats.isNonLiving</c> — which
+        /// <see cref="PFE.Entities.Units.UnitController.Initialize"/> now seeds from this field.</para>
+        ///
+        /// <para><b>The data has no <c>doop</c> attribute</b> — AS3 selects the class from the
+        /// placement's <c>cl</c>, which the port does not import. <c>UnitExtrasParser</c> therefore
+        /// projects the class rows by id (see <c>IsNonLivingClassId</c>) and also honours a literal
+        /// <c>&lt;param doop='1'&gt;</c> if a future re-export ever writes one.</para>
+        /// </summary>
+        [Tooltip("AS3 'doop' — a non-living class (transmitter, traps, slime, spectre, …). " +
+                 "Suppresses the stealth crit and explosion contusion.")]
+        public bool isNonLiving = false;
+
         [Tooltip("Is alicorn")]
         public bool isAlicorn = false;
 

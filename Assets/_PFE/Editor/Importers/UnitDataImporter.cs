@@ -650,6 +650,17 @@ namespace PFE.Editor.Importers
             if (HasFamilyFlag("insect")) SetPrivateField(unit, "isInsect", true);
             if (HasFamilyFlag("monster")) SetPrivateField(unit, "isMonster", true);
             if (HasFamilyFlag("alicorn")) SetPrivateField(unit, "isAlicorn", true);
+
+            // `mech` is a SEPARATE class flag from `robot` — AS3 sets both `opt.mech` and `this.mech`
+            // from it (`Unit.as:1400-1406`), while `opt.robot` comes only from `robot='1'`. The data
+            // proves the difference: `thunderhead`, `mwall`, `scythe` and `destr1` author `mech='1'`
+            // and no `robot` at all. Folding the two into `isMechanical` would make a thunderhead
+            // count as Robot-family for the Robot Expert perk and would leave its contusion guard
+            // reading the wrong flag. See `UnitDefinition.isMech`.
+            //
+            // Read through the same `HasFamilyFlag` walk as the creature families so a variant that
+            // inherits `mech='1'` from its parent behaves like the oracle's `getXmlParam` chain.
+            if (HasFamilyFlag("mech")) SetPrivateField(unit, "isMech", true);
         }
 
         /// <summary>
@@ -681,6 +692,17 @@ namespace PFE.Editor.Importers
         /// </summary>
         private static void ParseUnitExtras(UnitDefinition unit, string content)
         {
+            // AS3 `doop` — the non-living class flag (`Unit.as:436`). It is NOT an XML attribute in
+            // AllData; each class constructor sets it, and `Unit.as:710-800` picks the class from the
+            // placement's `cl`, which this importer does not read. `UnitExtrasParser` therefore
+            // projects the measured class rows by id and also honours a literal `<param doop='1'>`.
+            // The value reaches combat through `UnitStats.isNonLiving`, seeded by
+            // `UnitController.Initialize`.
+            if (UnitExtrasParser.ParseNonLiving(content, unit.id))
+            {
+                SetPrivateField(unit, "isNonLiving", true);
+            }
+
             if (UnitExtrasParser.ParseCanResurrect(content, unit.parentId))
             {
                 SetPrivateField(unit, "canResurrect", true);
@@ -925,11 +947,22 @@ namespace PFE.Editor.Importers
                 SetPrivateField(unit, "levitPoss", ParseFloat(levitMatch.Groups[1].Value) > 0f);
             }
 
-            var levitMaxMatch = Regex.Match(attrs, @"\blevit_max='(-?\d+\.?\d*)'");
-            if (levitMaxMatch.Success)
-            {
-                SetPrivateField(unit, "levitMax", ParseFloat(levitMaxMatch.Groups[1].Value));
-            }
+            // The four reads below live in `UnitMovementParser` (PFE.Data) so they can be exercised
+            // without Unity. Each returns null for "the row is silent", which is AS3's own
+            // `if(node.@x.length())` shape: an absent attribute must leave the definition's default
+            // alone, because `0` is a legal authored value for three of the four (`plav='0'` is the
+            // whole point, and `levitaccel='0'` is on roller).
+            int? wallDamage = UnitMovementParser.ParseWallDamage(content);
+            if (wallDamage.HasValue) SetPrivateField(unit, "wallDamage", wallDamage.Value);
+
+            bool? canSwim = UnitMovementParser.ParseCanSwim(content);
+            if (canSwim.HasValue) SetPrivateField(unit, "canSwim", canSwim.Value);
+
+            float? levitMax = UnitMovementParser.ParseLevitationMax(content);
+            if (levitMax.HasValue) SetPrivateField(unit, "levitMax", levitMax.Value);
+
+            float? levitAccel = UnitMovementParser.ParseLevitationAcceleration(content);
+            if (levitAccel.HasValue) SetPrivateField(unit, "levitationAcceleration", levitAccel.Value);
         }
 
         private static void ParseCombat(UnitDefinition unit, string content)
@@ -1480,10 +1513,25 @@ namespace PFE.Editor.Importers
             SetPrivateField(unit, "canLevitate", false);
             SetPrivateField(unit, "canBeKnockedDown", true);
             SetPrivateField(unit, "isFixed", false);
+            // AS3's `damWall` (`Unit.as:1114-1116`) and `levit_max`/`levitaccel`
+            // (`:1098-1105`) are all read only when the row authors them, so the "source is silent"
+            // values are the class defaults: 0 wall damage, unlimited hold budget, and the declared
+            // 1.6 levitation acceleration. Written explicitly because an in-place re-import must not
+            // keep the previous row's authored value.
+            SetPrivateField(unit, "wallDamage", 0);
+            SetPrivateField(unit, "levitMax", 0f);
+            SetPrivateField(unit, "levitationAcceleration", 1.6f);
             // AS3's `opt.robot` — see ParseParams, which is the only writer that sets it true. Written
             // here so "the source is silent" is an explicit false rather than whatever the previous row
             // left behind, the same reason `isFixed` above is written.
             SetPrivateField(unit, "isMechanical", false);
+            // `mech` and `doop` are the two class flags that are NOT `opt.robot`. Same explicit-reset
+            // rule: both have live damage-path readers, so a silent row must not inherit them.
+            SetPrivateField(unit, "isMech", false);
+            SetPrivateField(unit, "isNonLiving", false);
+            // AS3 `Unit.vision:Number = 1` (`:484`) — the `<comb>` read only overwrites when the row
+            // authors it, so an in-place re-import needs the neutral written first.
+            SetPrivateField(unit, "vision", 1f);
             // The other five `opt` family flags (`Unit.as:1376-1401`). Same explicit-reset rule: the
             // damage path reads them, so a row that authors nothing must not inherit the previous
             // row's value during an importer run.

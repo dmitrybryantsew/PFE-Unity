@@ -40,7 +40,8 @@ MonoBehaviour:
   canLevitate: 0
   canBeKnockedDown: 1
   isFixed: 0
-  wallDamage: 0
+  wallDamage: 35
+  levitMax: 0
   stepThreshold: 0
   health: 104
   armor: 10
@@ -55,7 +56,7 @@ MonoBehaviour:
   skill: 1
   armourQuality: 1
   ear: 0
-  damageType: 2
+  damageType: 9
   isStable: 0
   weaponKrep: 0
   bloodType: 0
@@ -69,6 +70,8 @@ MonoBehaviour:
   isZombie: 0
   isInsect: 0
   isMechanical: 1
+  isMech: 0
+  isNonLiving: 0
   isAlicorn: 0
   heroType: 
   hasHeroBonus: 0

@@ -153,11 +153,12 @@ namespace PFE.Sim.Status
         /// <c>Unit.as:3810-3827</c> — <c>!this.mech &amp;&amp; this.opt &amp;&amp; !this.opt.robot &amp;&amp;
         /// Math.random() &lt; param1 / this.maxhp &amp;&amp; this.sost == 1</c>.
         ///
-        /// <para><b>Two flags collapse into one, and that is a named data gap.</b> AS3 tests
-        /// <c>mech</c> and <c>opt.robot</c> separately; the port has a single
-        /// <c>UnitDefinition.isMechanical</c>, which its own code already treats as <c>opt.robot</c>
-        /// (<c>UnitController.IsMechanical</c>). Both tests are therefore
-        /// <c>!isMechanical</c>, and a unit that is one but not the other cannot be expressed.</para>
+        /// <para><b>The caller passes the broader <c>mech || opt.robot</c> answer.</b> Both oracle
+        /// terms are <c>!mech</c> and <c>!opt.robot</c>, so either class refuses the stun; the two are
+        /// modelled separately on the definition now (<c>isMech</c> and <c>isMechanical</c>) and
+        /// <c>UnitController.IsMechanical</c> folds them for exactly this kind of guard. The one rule
+        /// that must NOT use the fold is the electrical arm below, which reads <c>opt.robot</c>
+        /// only.</para>
         ///
         /// <para><b>The probability roll is the caller's.</b> <c>Math.random() &lt; param1 / maxhp</c> is
         /// consumed on the same stream as the armour, crit and knockback draws, so it is taken by
@@ -172,13 +173,15 @@ namespace PFE.Sim.Status
         /// The <b>inverse</b> class test for the electrical arm — <c>Unit.as:3751</c>:
         /// <c>this.opt &amp;&amp; this.opt.robot &amp;&amp; this.sost == 1</c>.
         ///
-        /// <para><b>A machine is the only thing an EMP can knock out.</b> The two stun producers have
-        /// opposite class gates — the weapon's <c>dopEffect</c> refuses <c>mech</c>, the electrical hit
-        /// requires <c>robot</c> — and a "unified" guard would either let a spark stun an organic unit or
-        /// make every electrical hit on a robot a no-op.</para>
+        /// <para><b>A <i>robot</i> is the only thing an EMP can knock out — not a <c>mech</c>.</b> The
+        /// two stun producers have opposite class gates: the weapon's <c>dopEffect</c> refuses
+        /// <c>mech || opt.robot</c>, while the electrical hit requires <c>opt.robot</c> alone. The
+        /// parameter is named <paramref name="isRobot"/> for that reason — passing the broader
+        /// <c>IsMechanical</c> would let an EMP stun <c>thunderhead</c>, <c>mwall</c>, <c>scythe</c> and
+        /// the traps, none of which is Robot-family in the data.</para>
         /// </summary>
-        public static bool CanReceiveElectricalStun(bool isMechanical, bool isAlive)
-            => isMechanical && isAlive;
+        public static bool CanReceiveElectricalStun(bool isRobot, bool isAlive)
+            => isRobot && isAlive;
 
         /// <summary>
         /// The third term of the gate at <c>Unit.as:3160</c> — <c>inWater &amp;&amp; loc.wdam &gt; 0</c>

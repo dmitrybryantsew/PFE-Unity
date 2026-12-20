@@ -32,6 +32,7 @@ MonoBehaviour:
   critMultiplier: 2
   projectilesPerShot: 5
   projectileSpeed: 50
+  drot: 10
   burstCount: 0
   explRadius: 0
   explosionDamage: 0
