@@ -3,17 +3,31 @@ using System.Globalization;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
 using PFE.Systems.Combat;
+using PFE.Systems.Interaction;
 using PFE.Systems.Map;
+using PFE.Systems.RPG;
 using PFE.Systems.Weapons;
 using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
 {
     [RequireComponent(typeof(TrapBrain))]
-    public class TrapController : EnemyController
+    public class TrapController : EnemyController, IHoldInteractable, IInteractableName
     {
         public const string ControllerId = "UnitTurret";
         public const string ControllerAlias = "turret";
+
+        /// <summary>AS3 <c>UnitTrap</c> disarm hold duration (<c>UnitTrap.as:42</c>).</summary>
+        public const int BearTrapDisarmHoldFrames = 30;
+
+        /// <summary>AS3 <c>UnitTrap</c> rearm hold duration (<c>UnitTrap.as:102</c>).</summary>
+        public const int BearTrapRearmHoldFrames = 60;
+
+        /// <summary>AS3 <c>UnitTrap</c> disarm repair requirement (<c>UnitTrap.as:44</c>).</summary>
+        public const int BearTrapDisarmRepairLevel = 1;
+
+        /// <summary>AS3 <c>UnitTrap</c> rearm repair requirement (<c>UnitTrap.as:101</c>).</summary>
+        public const int BearTrapRearmRepairLevel = 3;
 
         public new TrapBrain Brain => _brain as TrapBrain;
 
@@ -48,6 +62,122 @@ namespace PFE.Entities.Enemies.Archetypes
             och = _damagerOch;
         }
 
+        // ── IHoldInteractable & IInteractableName (AS3 UnitTrap / UnitTrigger / UnitDamager) ──
+
+        public string DisplayName => Definition != null && !string.IsNullOrEmpty(Definition.displayName)
+            ? Definition.displayName
+            : (Definition != null ? Definition.id : name);
+
+        public string ActionText
+        {
+            get
+            {
+                TrapBrain brain = Brain;
+                if (brain == null) return string.Empty;
+
+                switch (brain.Kind)
+                {
+                    case TrapKind.BearTrap:
+                        return brain.IsArmed ? "Disarm" : "Rearm";
+                    case TrapKind.Trigger:
+                    case TrapKind.Damager:
+                        return "Disarm";
+                    default:
+                        return string.Empty;
+                }
+            }
+        }
+
+        public int HoldFrames
+        {
+            get
+            {
+                TrapBrain brain = Brain;
+                if (brain == null) return 0;
+
+                switch (brain.Kind)
+                {
+                    case TrapKind.BearTrap:
+                        return brain.IsArmed ? BearTrapDisarmHoldFrames : BearTrapRearmHoldFrames;
+                    case TrapKind.Trigger:
+                    case TrapKind.Damager:
+                        return BearTrapDisarmHoldFrames;
+                    default:
+                        return 0;
+                }
+            }
+        }
+
+        Vector3 IHoldInteractable.WorldPosition => transform.position;
+
+        public bool CanInteract(GameObject user)
+        {
+            if (user == null || !IsAlive) return false;
+
+            TrapBrain brain = Brain;
+            if (brain == null) return false;
+
+            switch (brain.Kind)
+            {
+                case TrapKind.BearTrap:
+                    return true;
+                case TrapKind.Trigger:
+                    return !brain.IsTriggerDisarmed;
+                case TrapKind.Damager:
+                    return brain.DamagerStatus != DamagerTrapModule.StatusDisarmed;
+                default:
+                    return false;
+            }
+        }
+
+        public void Interact(GameObject user)
+        {
+            if (!CanInteract(user)) return;
+
+            TrapBrain brain = Brain;
+            if (brain == null) return;
+
+            switch (brain.Kind)
+            {
+                case TrapKind.BearTrap:
+                {
+                    int requiredRepair = brain.IsArmed ? BearTrapDisarmRepairLevel : BearTrapRearmRepairLevel;
+                    if (!HasRequiredRepairSkill(user, requiredRepair))
+                    {
+                        Debug.Log($"[TrapController] '{name}' requires Repair {requiredRepair} to {(brain.IsArmed ? "disarm" : "rearm")}.");
+                        return;
+                    }
+
+                    if (brain.IsArmed)
+                    {
+                        brain.DisarmBearTrap();
+                    }
+                    else
+                    {
+                        brain.RearmBearTrapForPlayer();
+                    }
+                    break;
+                }
+                case TrapKind.Trigger:
+                    brain.DisarmTrigger();
+                    break;
+                case TrapKind.Damager:
+                    brain.DisarmDamager();
+                    break;
+            }
+        }
+
+        private static bool HasRequiredRepairSkill(GameObject user, int requiredLevel)
+        {
+            if (requiredLevel <= 0 || user == null) return true;
+
+            CharacterStats stats = user.GetComponent<CharacterStats>() ?? user.GetComponentInParent<CharacterStats>();
+            if (stats == null) return true;
+
+            int repairLevel = Math.Max(stats.repair, stats.GetSkillTier("repair"));
+            return repairLevel >= requiredLevel;
+        }
+
         /// <summary>
         /// Apply the placement and, for a damager, build its weapon — AS3's constructor order:
         /// <c>tr</c> first (<c>UnitDamager.as:68-82</c>), then <c>setWeapon()</c> (<c>:84</c>), then
@@ -67,7 +197,29 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             base.ApplyPlacement(placement);
 
-            if (Brain == null || Brain.Kind != TrapKind.Damager) return;
+            if (Brain == null) return;
+
+            if (Brain.Kind == TrapKind.BearTrap)
+            {
+                // AS3 `UnitTrap.as:29-34`: a previously rearmed bear trap loads as F_PLAYER; a fresh
+                // room bear trap with no authored fraction stays Neutral (Unit.as:454) so it catches
+                // both the player and raiders/monsters/robots.
+                string rearmAttr = placement != null ? placement.GetAttribute("rearm", string.Empty) : string.Empty;
+                bool isRearmed = string.Equals(rearmAttr, "1", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(rearmAttr, "true", StringComparison.OrdinalIgnoreCase);
+                if (isRearmed)
+                {
+                    SetRuntimeFaction(FactionType.Player);
+                }
+                else if (placement == null || !placement.fraction.HasValue)
+                {
+                    SetRuntimeFaction(FactionType.Neutral);
+                }
+
+                return;
+            }
+
+            if (Brain.Kind != TrapKind.Damager) return;
 
             EquipDamagerWeapon(placement);
         }
@@ -185,10 +337,13 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>
         /// Hide any held weapon visual owned by a damager trap on death — AS3 <c>Unit.remVisual()</c> /
         /// <c>initBurn()</c> (<c>Unit.as:2916-2934, 4469-4481</c>) removes every <c>childObjs</c> weapon
-        /// display object when the unit is exterminated or starts dissolving.
+        /// display object when the unit is exterminated or starts dissolving. Also forwards death to
+        /// <see cref="TrapBrain.OnControllerDeath"/> for AS3 <c>UnitTrigger.die()</c> and
+        /// <c>UnitDamager.dropLoot()</c>.
         /// </summary>
         protected override void OnDeath()
         {
+            Brain?.OnControllerDeath();
             DamagerWeaponMount?.SetHeldVisualVisible(false);
             base.OnDeath();
         }

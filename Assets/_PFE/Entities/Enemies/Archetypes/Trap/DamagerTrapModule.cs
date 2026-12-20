@@ -205,6 +205,13 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>
         /// <c>UnitDamager.disarm()</c> (<c>:300-315</c>) — spent, permanently.
         /// </summary>
+        public bool TryDisarm()
+        {
+            if (_damagerStatus == StatusDisarmed) return false;
+            Disarm();
+            return true;
+        }
+
         private void Disarm()
         {
             _damagerStatus = StatusDisarmed;

@@ -66,6 +66,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
         private int _status = StatusArmed;
 
+
         /// <summary>AS3 <c>UnitTrigger.isAct</c> — whether the previous scan found anything inside.</summary>
         private bool _isAct;
 
@@ -234,6 +235,8 @@ namespace PFE.Entities.Enemies.Archetypes
             IReadOnlyList<UnitController> live = registry != null ? registry.Live : null;
             if (live == null) return false;
 
+            Vector2 selfOrigin = self.TileQuery != null ? self.TileQuery.OriginPixel : Vector2.zero;
+
             for (int i = 0; i < live.Count; i++)
             {
                 UnitController other = live[i];
@@ -250,7 +253,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
                 if (!TrapTriggerRules.IsCandidate(in candidate, _trapLevel)) continue;
 
-                Rect bounds = other.RoomLocalBoundsPixels();
+                Rect bounds = other.RoomLocalBoundsPixels(selfOrigin);
                 if (!AreaPortRules.Overlaps(
                         _ax1, _ax2, _ay1, _ay2,
                         bounds.xMin, bounds.xMax, bounds.yMin, bounds.yMax))
@@ -262,6 +265,32 @@ namespace PFE.Entities.Enemies.Archetypes
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitTrigger.disarm()</c> (<c>UnitTrigger.as:345-356</c>) — permanently disarms the
+        /// trigger (<c>status = 2</c>) and reveals it.
+        /// </summary>
+        public bool Disarm()
+        {
+            if (_status == StatusDisarmed) return false;
+
+            _status = StatusDisarmed;
+            Host.Armed = false;
+            Host.SetVisible(true);
+            return true;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitTrigger.die()</c> (<c>UnitTrigger.as:291-298</c>) — destroying an idle trigger
+        /// fires <c>activate()</c> once before it dies.
+        /// </summary>
+        public void OnUnitDeath()
+        {
+            if (_status == StatusArmed)
+            {
+                Activate();
+            }
         }
 
         /// <summary>

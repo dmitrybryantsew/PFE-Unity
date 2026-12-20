@@ -536,5 +536,80 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.AreEqual(MinePlacement.Pin,
                 MineBodyMath.ResolvePlacement(collidesAtHand: true, canRetry: false, collidesAfterRetry: true));
         }
+
+        // ── 6. Wall-side floating & ledge-edge regressions ────────────────────────────────────
+
+        [Test]
+        public void MineDroppedNextToVerticalWall_DoesNotFloatOrCreep_FallsCleanlyToFloor()
+        {
+            var query = new UnifiedTileQueryService(BuildRoom());
+            // Column 0 is the solid left wall (x = 0..40). Center x = 50 puts the mine's left edge
+            // (xMin = 35) overlapping the wall column while the mine itself is in open air (x = 40..80).
+            var start = new Vector2(50f, 140f);
+
+            MineBodyStep first = MineBodyMath.Step(query, Vector2.zero, start, pinned: false, deltaTime: 0.02f);
+            Assert.IsFalse(first.Grounded,
+                "a vertical wall beside the mine must NOT falsely report the mine as grounded");
+            Assert.Less(first.Velocity.y, 0f, "the mine must accelerate downward under gravity");
+
+            (Vector2 landed, Vector2 velocity, int steps) = FallUntilLanded(query, start, 0.02f, 400);
+            Assert.AreNotEqual(-1, steps, "the mine must reach the floor");
+            Assert.AreEqual(FloorTopPixels, landed.y, 0.001f,
+                "a mine dropped next to a wall must land on the floor at y=40, not float against the wall");
+            Assert.AreEqual(0f, velocity.y, 0.0001f);
+        }
+
+        [Test]
+        public void MineDroppedBesideShortLedgeBelowItsTop_DoesNotTeleportUpOntoLedge()
+        {
+            string[] ledgeRoom =
+            {
+                "################",
+                "#..............#",
+                "#..............#",
+                "#..#...........#",
+                "################",
+            };
+            var query = new UnifiedTileQueryService(SyntheticRoomBuilder.BuildFromAscii(ledgeRoom));
+            // Ledge tile is at column 3 (x = 120..160), row 1 (y = 40..80, top = 80).
+            // Mine dropped at x = 165 (left edge 150 overlaps column 3), y = 65 (below ledge top 80).
+            var start = new Vector2(165f, 65f);
+
+            MineBodyStep first = MineBodyMath.Step(query, Vector2.zero, start, pinned: false, deltaTime: 0.02f);
+            Assert.IsFalse(first.Grounded, "must not ground on a ledge whose top is above the mine's feet");
+            Assert.Less(first.OriginPixels.y, start.y, "must fall rather than snapping upward to y=80");
+
+            (Vector2 landed, _, int steps) = FallUntilLanded(query, start, 0.02f, 400);
+            Assert.AreNotEqual(-1, steps);
+            Assert.AreEqual(FloorTopPixels, landed.y, 0.001f, "must land on the floor at y=40");
+        }
+
+        [Test]
+        public void MineRestingOnLedgeEdgeWithCenterOverAir_StaysGroundedWithoutCreeping()
+        {
+            string[] ledgeRoom =
+            {
+                "################",
+                "#..............#",
+                "#..............#",
+                "#..#...........#",
+                "################",
+            };
+            var query = new UnifiedTileQueryService(SyntheticRoomBuilder.BuildFromAscii(ledgeRoom));
+            // Ledge tile is at column 3 (x = 120..160), row 1 (top = 80).
+            // Mine center at x = 165 (over air column 4), left edge at x = 150 resting on the ledge top (y = 80).
+            Vector2 origin = new Vector2(165f, 80f);
+            Vector2 velocity = Vector2.zero;
+
+            for (int i = 0; i < 20; i++)
+            {
+                MineBodyStep step = MineBodyMath.Step(query, velocity, origin, pinned: false, deltaTime: 0.02f);
+                velocity = step.Velocity;
+                if (step.Moved) origin = step.OriginPixels;
+
+                Assert.IsTrue(step.Grounded, "mine with left edge on ledge top must remain grounded on tick " + i);
+                Assert.AreEqual(80f, origin.y, 0.001f, "must not creep down 2 px/tick on tick " + i);
+            }
+        }
     }
 }

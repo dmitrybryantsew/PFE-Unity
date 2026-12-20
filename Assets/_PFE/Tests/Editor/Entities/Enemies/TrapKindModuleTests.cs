@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using NUnit.Framework;
 using PFE.Data.Definitions;
 using PFE.Entities.Enemies;
@@ -79,31 +79,88 @@ namespace PFE.Tests.Editor.Entities.Enemies
         [Test]
         public void BearTrap_SpringsOnce_AndReportsOneHit()
         {
-            var host = new FakeHost();
-            var module = new BearTrapModule(host);
-            host.Blackboard.TargetUnit = BareTarget();
-            host.Blackboard.TargetDistance = 30f;
+            var registry = new UnitViewRegistry();
+            UnitController trapSelf = BareTarget();
+            trapSelf.transform.position = Vector3.zero;
+            trapSelf.SetRuntimeFaction(FactionType.Neutral);
+            trapSelf.AttachViewRegistries(registry, null);
 
-            module.Tick(0);
+            UnitController victim = BareTarget();
+            victim.transform.position = Vector3.zero;
+            victim.SetRuntimeFaction(FactionType.Player);
+            victim.AttachViewRegistries(registry, null);
+
+            var host = new FakeHost { Controller = trapSelf };
+            var module = new BearTrapModule(host);
+
+            // BearTrapModule scans on every 5th tick (`aiN % 5 == 0`).
+            for (int t = 1; t <= BearTrapModule.ScanIntervalTicks; t++)
+            {
+                module.Tick(t);
+            }
 
             Assert.IsFalse(host.Armed, "the latch must drop when the trap springs");
-            Assert.AreEqual(1, host.Reported.Count);
+            Assert.AreEqual(1, host.ContactAttacks);
+            Assert.AreEqual(1, host.Reported.Count, "springing deals 35 Internal self-damage to the trap");
 
-            module.Tick(1);
+            for (int t = 1; t <= BearTrapModule.ScanIntervalTicks; t++)
+            {
+                module.Tick(t + 10);
+            }
             Assert.AreEqual(1, host.Reported.Count, "a sprung trap does not hit twice");
         }
 
         [Test]
         public void BearTrap_OutOfRange_StaysArmed()
         {
-            var host = new FakeHost();
-            var module = new BearTrapModule(host);
-            host.Blackboard.TargetUnit = BareTarget();
-            host.Blackboard.TargetDistance = 31f;
+            var registry = new UnitViewRegistry();
+            UnitController trapSelf = BareTarget();
+            trapSelf.transform.position = Vector3.zero;
+            trapSelf.SetRuntimeFaction(FactionType.Neutral);
+            trapSelf.AttachViewRegistries(registry, null);
 
-            module.Tick(0);
+            UnitController victim = BareTarget();
+            victim.transform.position = new Vector3(5f, 0f, 0f);
+            victim.SetRuntimeFaction(FactionType.Player);
+            victim.AttachViewRegistries(registry, null);
+
+            var host = new FakeHost { Controller = trapSelf };
+            var module = new BearTrapModule(host);
+
+            for (int t = 1; t <= BearTrapModule.ScanIntervalTicks; t++)
+            {
+                module.Tick(t);
+            }
 
             Assert.IsTrue(host.Armed);
+            Assert.AreEqual(0, host.ContactAttacks);
+            Assert.AreEqual(0, host.Reported.Count);
+        }
+
+        [Test]
+        public void BearTrap_WhenContactAttackRefused_StaysArmed()
+        {
+            var registry = new UnitViewRegistry();
+            UnitController trapSelf = BareTarget();
+            trapSelf.transform.position = Vector3.zero;
+            trapSelf.SetRuntimeFaction(FactionType.Neutral);
+            trapSelf.AttachViewRegistries(registry, null);
+
+            UnitController victim = BareTarget();
+            victim.transform.position = Vector3.zero;
+            victim.SetRuntimeFaction(FactionType.Player);
+            victim.AttachViewRegistries(registry, null);
+
+            var host = new FakeHost { Controller = trapSelf, ContactAttackLands = false };
+            var module = new BearTrapModule(host);
+
+            for (int t = 1; t <= BearTrapModule.ScanIntervalTicks; t++)
+            {
+                module.Tick(t);
+            }
+
+            Assert.IsTrue(host.Armed, "a refused contact attack must leave the bear trap armed");
+            Assert.AreEqual(1, host.ContactAttacks);
             Assert.AreEqual(0, host.Reported.Count);
         }
 

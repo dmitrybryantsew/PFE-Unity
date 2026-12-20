@@ -471,7 +471,7 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private void OnTriggerEnter2D(Collider2D other)
         {
-            if (!_isActive || other.isTrigger) return;
+            if (!_isActive || (other.isTrigger && other.GetComponent<MineObject>() == null)) return;
 
             var damageable = other.GetComponent<IDamageable>();
             // `CanBeHit` — AS3's contact attack reaches `Unit.udarUnit` (`:4125`) with no state test

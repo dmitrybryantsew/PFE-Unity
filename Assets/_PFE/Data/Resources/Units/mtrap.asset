@@ -18,7 +18,7 @@ MonoBehaviour:
   parentId: 
   controllerId: 
   lootTableKey: 
-  fraction: 2
+  fraction: 0
   category: 1
   xpReward: 0
   displayName: "\u041A\u0430\u043F\u043A\u0430\u043D"
@@ -55,7 +55,7 @@ MonoBehaviour:
   skill: 1
   armourQuality: 0
   ear: 1
-  damageType: 2
+  damageType: 14
   isStable: 0
   weaponKrep: 1
   bloodType: 0

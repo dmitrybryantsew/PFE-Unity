@@ -1,5 +1,6 @@
 using UnityEngine;
 using PFE.Entities.Units;
+using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Physics;
 
@@ -225,7 +226,12 @@ namespace PFE.Entities.Weapons
                 return new MineBodyStep(velocity, originPixels, moved: false, grounded: false);
             }
 
-            bool grounded = tileQuery.IsOnGround(GroundProbeRectPixels(originPixels));
+            bool grounded = TryFindSupportSurfacePx(
+                tileQuery,
+                originPixels,
+                maxSurfaceY: originPixels.y + UnitGroundProbe.SeatPixels,
+                minSurfaceY: originPixels.y - UnitGroundProbe.SeatPixels - 2f,
+                out float restingSurfacePx);
 
             velocity = StepVelocity(velocity, grounded, deltaTime);
 
@@ -240,32 +246,151 @@ namespace PFE.Entities.Weapons
             {
                 // AS3 `Unit.run()` — `Y = _loc5_` with `_loc5_ = _loc2_.phY1` (`Unit.as:2343-2356`),
                 // i.e. the ground tile's TOP edge, followed by `Y1 = Y - scY; Y2 = Y` so the box's
-                // bottom lands exactly on it. `GetGroundHeight` returns that same edge for a wall or a
-                // platform (`TileCollisionMath.cs:392-395`) and the interpolated surface for a slope,
-                // so this is the oracle's value rather than a re-derivation of it.
-                //
-                // It is deliberately NOT `surfacePx + UnitGroundProbe.SeatPixels`. The +1 seat is
-                // `RoomPopulator.ResolveLegacyBottomAnchorPixels`'s translation of a legacy room's
-                // bottom anchor (`RoomPopulator.cs:605`) — a PLACEMENT convention, not a physics one.
-                // AS3's landing has no such offset, and `UnitController` has no tile-edge snap at all
-                // (it only snaps onto a crate, `Move()`), so there is no second port convention here
-                // for the mine to agree with. A mine rests with its box bottom on the edge.
-                float surfacePx = tileQuery.GetGroundHeight(GroundProbePoint(originPixels));
-
-                // The x half of the step still applies: the oracle's ground branch moves X and only
-                // pins Y to the surface.
+                // bottom lands exactly on it.
                 nextOrigin = new Vector2(
                     originPixels.x + velocity.x * deltaTime * TileQueryConstants.UnitToPixel,
-                    surfacePx);
+                    restingSurfacePx);
             }
             else
             {
                 nextOrigin = originPixels + velocity * deltaTime * TileQueryConstants.UnitToPixel;
+
+                // Swept landing check: if this falling step crossed a genuine floor/platform/slope
+                // surface between `originPixels.y` and `nextOrigin.y`, snap immediately onto the
+                // highest crossed surface and cancel downward velocity rather than sinking a step
+                // into the floor or snapping onto a vertical wall beside the mine.
+                if (nextOrigin.y < originPixels.y
+                    && TryFindSweptLandingSurfacePx(
+                        tileQuery,
+                        nextOrigin.x,
+                        fromY: originPixels.y,
+                        toY: nextOrigin.y,
+                        out float landingSurfacePx))
+                {
+                    nextOrigin.y = landingSurfacePx;
+                    if (velocity.y < 0f) velocity.y = 0f;
+                    grounded = true;
+                }
             }
 
             bool moved = (nextOrigin - originPixels).sqrMagnitude > 0f;
 
             return new MineBodyStep(velocity, nextOrigin, moved, grounded);
+        }
+
+        /// <summary>
+        /// Finds the highest genuine supporting floor/platform/slope surface directly beneath the
+        /// mine's horizontal footprint whose top edge lies in <c>[minSurfaceY, maxSurfaceY]</c>.
+        /// Rejects adjacent vertical walls (tiles whose top edge sits above the mine's feet or
+        /// whose cell directly above is also solid) so a mine dropped next to a wall never floats
+        /// or creeps downward in mid-air.
+        /// </summary>
+        private static bool TryFindSupportSurfacePx(
+            ITileQueryService tileQuery,
+            Vector2 originPixels,
+            float maxSurfaceY,
+            float minSurfaceY,
+            out float surfacePx)
+        {
+            surfacePx = originPixels.y;
+            RoomInstance room = tileQuery.Room;
+            if (room == null || room.tiles == null)
+            {
+                // Fallback for synthetic/mock ITileQueryService implementations without a Room.
+                if (!tileQuery.IsOnGround(GroundProbeRectPixels(originPixels)))
+                {
+                    return false;
+                }
+
+                Vector2 probePt = GroundProbePoint(originPixels);
+                float h = tileQuery.GetGroundHeight(probePt);
+                if (h <= maxSurfaceY && h >= minSurfaceY && Mathf.Abs(h - probePt.y) > 0.001f)
+                {
+                    surfacePx = h;
+                    return true;
+                }
+                return false;
+            }
+
+            Vector2 roomOrigin = tileQuery.OriginPixel;
+            float halfW = BoxWidthPixels * 0.5f;
+            float leftWorldX = originPixels.x - halfW;
+            float rightWorldX = originPixels.x + halfW;
+
+            int tileLeft = Mathf.FloorToInt((leftWorldX - roomOrigin.x) / WorldConstants.TILE_SIZE);
+            int tileRight = Mathf.FloorToInt((rightWorldX - roomOrigin.x) / WorldConstants.TILE_SIZE);
+            int tyMin = Mathf.FloorToInt((minSurfaceY - roomOrigin.y) / WorldConstants.TILE_SIZE);
+            int tyMax = Mathf.FloorToInt((maxSurfaceY - roomOrigin.y) / WorldConstants.TILE_SIZE);
+
+            bool found = false;
+            float bestSurfaceY = float.NegativeInfinity;
+
+            for (int ty = tyMax; ty >= tyMin; ty--)
+            {
+                for (int tx = tileLeft; tx <= tileRight; tx++)
+                {
+                    TileData tile = room.GetTileAtCoord(new Vector2Int(tx, ty));
+                    if (tile == null) continue;
+
+                    float tileTopWorldY;
+                    if (tile.IsSlopeSurface())
+                    {
+                        float tileLeftWorld = roomOrigin.x + tx * WorldConstants.TILE_SIZE;
+                        float tileRightWorld = tileLeftWorld + WorldConstants.TILE_SIZE;
+                        float sampleWorldX = Mathf.Clamp(originPixels.x, tileLeftWorld, tileRightWorld);
+                        tileTopWorldY = tile.GetGroundHeight(sampleWorldX - roomOrigin.x) + roomOrigin.y;
+                    }
+                    else if (tile.BlocksMovement || tile.physicsType == TilePhysicsType.Platform)
+                    {
+                        // A solid tile capped by another full-height solid tile directly above it is
+                        // the side of a wall column, not an exposed floor surface.
+                        if (tile.BlocksMovement)
+                        {
+                            TileData above = room.GetTileAtCoord(new Vector2Int(tx, ty + 1));
+                            if (above != null && above.BlocksMovement && above.heightLevel == 0)
+                            {
+                                continue;
+                            }
+                        }
+
+                        tileTopWorldY = tile.SolidTopY + roomOrigin.y;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+
+                    if (tileTopWorldY <= maxSurfaceY + 0.001f
+                        && tileTopWorldY >= minSurfaceY - 0.001f
+                        && tileTopWorldY > bestSurfaceY)
+                    {
+                        bestSurfaceY = tileTopWorldY;
+                        found = true;
+                    }
+                }
+            }
+
+            if (found)
+            {
+                surfacePx = bestSurfaceY;
+            }
+
+            return found;
+        }
+
+        private static bool TryFindSweptLandingSurfacePx(
+            ITileQueryService tileQuery,
+            float worldX,
+            float fromY,
+            float toY,
+            out float landingSurfacePx)
+        {
+            return TryFindSupportSurfacePx(
+                tileQuery,
+                new Vector2(worldX, fromY),
+                maxSurfaceY: fromY + UnitGroundProbe.SeatPixels,
+                minSurfaceY: toY - 1f,
+                out landingSurfacePx);
         }
 
         /// <summary>

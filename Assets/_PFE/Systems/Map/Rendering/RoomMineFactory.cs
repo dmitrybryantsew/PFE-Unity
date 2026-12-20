@@ -157,6 +157,16 @@ namespace PFE.Systems.Map.Rendering
             mine.ApplyVisual(weapon.weaponVisual);
             mine.SetTileQuery(tileQuery);
 
+            // AS3 `Mine.as:192-205` — room mines roll `inter.mine` from room difficulty (and 5..7 for tr>=5),
+            // and bind the room's UnitInstance record so detonating/disarming persists across room re-entry.
+            float roomDiff = tileQuery?.Room?.difficulty != null ? tileQuery.Room.difficulty.baseDifficulty : 0f;
+            int variantTr = 0;
+            string rawTr = unit.GetAttribute("tr", string.Empty);
+            if (!string.IsNullOrEmpty(rawTr)) int.TryParse(rawTr, out variantTr);
+            int mineDifficulty = MineObject.ComputeRoomMineDifficulty(roomDiff, variantTr, UnityEngine.Random.value);
+            mine.ConfigureDisarm(mineDifficulty, weapon.displayName);
+            mine.BindSourceRecord(unit);
+
             if (damageSystem != null)
             {
                 mine.SetDamageSystem(damageSystem);

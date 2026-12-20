@@ -7,9 +7,14 @@ using PFE.Data.Definitions;
 using PFE.Entities.Units;
 using PFE.Systems.Audio;
 using PFE.Systems.Combat;
+using PFE.Systems.Interaction;
+using PFE.Systems.Inventory;
+using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Physics;
+using PFE.Systems.RPG;
+using PFE.Systems.Security;
 using PFE.Systems.Weapons;
 using PFE.Sim.State;
 using EntityId = PFE.Core.Ids.EntityId;
@@ -38,28 +43,6 @@ namespace PFE.Entities.Weapons
     /// <c>FixedUpdate</c> would be a different rate. It is therefore an accumulator in seconds, not a
     /// frame counter.</para>
     ///
-    /// <para><b>What this file deliberately does not model, and why.</b>
-    /// <list type="bullet">
-    /// <item><c>Unit.activateTrap</c> (<c>Unit.as:430</c>, default <c>2</c>) is not imported, so the
-    /// two guard branches that read it — the <c>== 0</c> skip and the <c>== 1 &amp;&amp; …</c>
-    /// half-skip (<c>Mine.as:315</c>) — collapse to the oracle's own default value. They are written
-    /// out as named, commented branches below rather than deleted, because the import slot is what is
-    /// missing, not the rule.</item>
-    /// <item><c>otschet</c> (<c>:319</c>, the 10-frame grace a trap-lvl-1 player gets) hangs off the
-    /// same unimported field, so it is likewise unreachable. It is <b>not</b> modelled as a live field
-    /// — an unused counter that reads like an implemented grace period is the "dead code that looks
-    /// wired" failure, and the branch is one line to add once <c>activateTrap</c> is imported. See
-    /// <see cref="MayTrigger"/>.</item>
-    /// <item>The mine's <c>damage1 *= Math.random() * 0.3 + 0.85</c> (<c>Mine.as:171</c>) and the
-    /// <c>sapper</c> perk's bonus (<c>WThrow.as:169-173</c>) are weapon-skill/perk work and belong
-    /// with the plan named in <c>docs/RPG_Skill_Fix_Plan.md</c>; see the audit for the recorded
-    /// gap.</item>
-    /// <item><c>destroy</c> (tile destruction) and the knockback impulse. The port's
-    /// <see cref="PendingDamage.Explosion"/> carries neither, and the mine's blast is the same
-    /// <c>Unit.explosion</c> shape a grenade uses — so both are the blast path's gap, not the mine's,
-    /// and are recorded in <c>docs/AUDIT_throwable_and_explosive_2026-10-03.md</c>.</item>
-    /// </list></para>
-    ///
     /// <para><b>Friendly fire: a mine hits its own side, and that is the oracle.</b> The blast is
     /// built by <c>Unit.explosion()</c> (<c>Unit.as:3328-3349</c>) as
     /// <c>new Bullet(this, X, Y - 3, null, …)</c> — <c>weap</c> is never assigned, and every
@@ -70,7 +53,7 @@ namespace PFE.Entities.Weapons
     /// have.</para>
     /// </summary>
     [RequireComponent(typeof(Collider2D))]
-    public sealed class MineObject : MonoBehaviour, IDamageable, PFE.Systems.Replication.ISimTransientStateSource
+    public sealed class MineObject : MonoBehaviour, IDamageable, IHoldInteractable, IInteractableName, PFE.Systems.Replication.ISimTransientStateSource
     {
         // ── Static registry for radio detonation ─────────────────────────────
 
@@ -78,26 +61,22 @@ namespace PFE.Entities.Weapons
 
         /// <summary>
         /// Radio detonation — AS3 <c>WThrow.detonator()</c> (<c>WThrow.as:297-312</c>), called from the
-        /// RELOAD key (<c>UnitPlayer.as:2358</c>). Iterates every live mine whose id matches and calls
-        /// <c>activate()</c>.
-        ///
-        /// <para><b>No arming filter, and the previous one was an invention.</b> The oracle's loop has
-        /// exactly two conditions — <c>_loc1_ is Mine</c> and <c>_loc1_.id == id</c> — so a mine that
-        /// is still arming is detonated too (it sets <c>aiState = 2</c> and the countdown then waits
-        /// out the remaining arming frames, because <c>control()</c> returns early until
-        /// <c>reloadTime</c> expires). The port used to require <c>_isArmed</c>, which silently
-        /// swallowed a press made within 2.5 s of placing.</para>
-        ///
-        /// <para>Iterates downward because <see cref="Activate"/> can, on a later frame, remove an
-        /// entry — and mutating a list mid-iteration is the classic silent-skip.</para>
+        /// RELOAD key (<c>UnitPlayer.as:2358</c>). Iterates every live mine whose id matches (and whose
+        /// room matches when <paramref name="room"/> is supplied, mirroring AS3's <c>loc.units</c>
+        /// room-local loop) and calls <c>activate()</c>.
         /// </summary>
-        public static void DetonateAll(string weaponId)
+        public static void DetonateAll(string weaponId, RoomInstance room = null)
         {
             for (int i = _allMines.Count - 1; i >= 0; i--)
             {
                 var mine = _allMines[i];
-                if (mine != null && mine._weaponId == weaponId)
-                    mine.Activate();
+                if (mine == null || mine._weaponId != weaponId) continue;
+                if (room != null && mine._tileQuery != null && !ReferenceEquals(mine._tileQuery.Room, room))
+                {
+                    continue;
+                }
+
+                mine.Activate();
             }
         }
 
@@ -459,6 +438,7 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private void OnDestroy()
         {
+            _allMines.Remove(this);
             if (EntityId.IsValid) PFE.Core.RuntimeEntityIdContext.Unregister(this);
             EntityId = PFE.Core.Ids.EntityId.Empty;
             ProgressSequence = 0;
@@ -466,7 +446,11 @@ namespace PFE.Entities.Weapons
 
         // ── Registry lifecycle ────────────────────────────────────────────────
 
-        private void OnEnable()  => _allMines.Add(this);
+        private void OnEnable()
+        {
+            if (!_allMines.Contains(this)) _allMines.Add(this);
+        }
+
         private void OnDisable() => _allMines.Remove(this);
 
         private void Awake() => EnsureBody();
@@ -575,10 +559,24 @@ namespace PFE.Entities.Weapons
             _maxHp = maxHp > 0 ? maxHp : 10f;
             _hp    = _maxHp;
 
-            _aiState        = 1;
-            _senseTimer     = SenseIntervalFrames / SimClock.FramesPerSecond;
-            _detonated      = false;
+            _aiState         = 1;
+            _senseTimer      = SenseIntervalFrames / SimClock.FramesPerSecond;
+            _detonated       = false;
             _pendingDetonate = false;
+
+            // Clear body & Light-Step grace state on every spawn/reuse so a pooled or re-initialized
+            // mine never inherits a previous placement's pin, velocity, or spent grace counter.
+            _velocity        = Vector2.zero;
+            _pinned          = false;
+            _grounded        = false;
+            _otschet         = DefaultLightStepGraceScans;
+            _mineDifficulty  = 1;
+            _mineTip         = 3;
+            _displayName     = null;
+            _sourceRecord    = null;
+            _lastInteractingStats = null;
+
+            if (!_allMines.Contains(this)) _allMines.Add(this);
         }
 
         public void SetDamageContext(DamageContext ctx)
@@ -586,6 +584,72 @@ namespace PFE.Entities.Weapons
             _damageContext    = ctx;
             _hasDamageContext = true;
             _ownerFaction     = ctx.OwnerFaction;
+        }
+
+        // ── Disarm, Light Step & Room Persistence state ───────────────────────
+
+        /// <summary>AS3 <c>Mine.otschet</c> (<c>Mine.as:26</c>) — 10 scan-tick grace for a player with Light Step (<c>activateTrap == 1</c>).</summary>
+        public const int DefaultLightStepGraceScans = 10;
+
+        /// <summary>AS3 <c>Interact</c> base lockpick hold frames (<c>Pers.as:2381-2389</c>).</summary>
+        public const int DefaultDisarmHoldFrames = 30;
+
+        /// <summary>AS3 <c>Mine.as:192-205</c> — room mines cap disarm difficulty at 7.</summary>
+        public const int MaxRoomMineDifficulty = 7;
+
+        private int _otschet = DefaultLightStepGraceScans;
+        private int _mineDifficulty = 1;
+        private int _mineTip = 3;
+        private string _displayName;
+        private UnitInstance _sourceRecord;
+        private CharacterStats _lastInteractingStats;
+
+        /// <summary>Current disarm difficulty (<c>Interact.mine</c>: 1 for thrown mines, 1..7 for room mines).</summary>
+        public int MineDifficulty => _mineDifficulty;
+
+        /// <summary>Remaining Light Step scan grace (<c>Mine.otschet</c>).</summary>
+        public int RemainingLightStepGrace => _otschet;
+
+        /// <summary>True once the mine has been triggered and is counting down to detonate (<c>aiState == 2</c>).</summary>
+        public bool IsActivated => _aiState == 2;
+
+        /// <summary>
+        /// Configure AS3 <c>inter.mine</c> disarm difficulty and display name (<c>Mine.as:192-205</c>,
+        /// <c>WThrow.as:160</c>).
+        /// </summary>
+        public void ConfigureDisarm(int mineDifficulty, string displayName = null, int mineTip = 3)
+        {
+            _mineDifficulty = Mathf.Clamp(mineDifficulty, 1, MaxRoomMineDifficulty);
+            _mineTip = mineTip > 0 ? mineTip : 3;
+            if (!string.IsNullOrEmpty(displayName))
+            {
+                _displayName = displayName;
+            }
+        }
+
+        /// <summary>
+        /// Bind the originating room <see cref="UnitInstance"/> so detonating or disarming a room-placed
+        /// mine marks <c>isDead = true</c> and prevents it from respawning on room re-entry.
+        /// </summary>
+        public void BindSourceRecord(UnitInstance record)
+        {
+            _sourceRecord = record;
+        }
+
+        /// <summary>
+        /// AS3 <c>Mine.as:192-205</c> — compute a room-placed mine's <c>inter.mine</c> difficulty from
+        /// the room difficulty level and optional <c>tr</c> variant (5+ uses 5..7).
+        /// </summary>
+        public static int ComputeRoomMineDifficulty(float roomDifficulty, int variantTr, float randomUnit01)
+        {
+            float clampedRand = Mathf.Clamp01(randomUnit01);
+            if (variantTr >= 5)
+            {
+                return Mathf.Clamp(Mathf.RoundToInt(5f + clampedRand * 2f), 5, MaxRoomMineDifficulty);
+            }
+
+            float raw = 1f + clampedRand * (Mathf.Max(0f, roomDifficulty) + 1f);
+            return Mathf.Clamp(Mathf.RoundToInt(raw), 1, MaxRoomMineDifficulty);
         }
 
         // ── Unity lifecycle ───────────────────────────────────────────────────
@@ -1022,9 +1086,9 @@ namespace PFE.Entities.Weapons
             Collider2D[] hits = Physics2D.OverlapCircleAll(minePos, _sens);
             foreach (var hit in hits)
             {
-                if (hit.isTrigger) continue;
+                if (hit == null || hit.isTrigger) continue;
 
-                var unit = hit.GetComponent<UnitController>();
+                var unit = hit.GetComponent<UnitController>() ?? hit.GetComponentInParent<UnitController>();
                 if (unit == null || !MayTrigger(unit)) continue;
 
                 Vector3 p = unit.transform.position;
@@ -1034,14 +1098,11 @@ namespace PFE.Entities.Weapons
                 // AS3, in its Y-down space: |dx| < sens and dy ∈ (-sens, +0.4·sens) (`Mine.as:317`).
                 // Unity's Y is up, so the band flips to (-0.4·sens, +sens) — `sens` above the mine,
                 // `0.4·sens` below it.
-                //
-                // The two bounds used to be swapped (dy ∈ (-sens, +0.4·sens), the unflipped AS3 pair),
-                // which put the tall side of the sensing volume UNDER the floor and the short side
-                // above it: a mine detected a unit standing on a crate above it at 40 px but not one
-                // walking up to it from a ledge 60 px down. Nothing failed, because the common case —
-                // a unit on the same floor, dy ≈ 0 — is inside both bands.
                 if (!(dx < _sens && dx > -_sens &&
                       dy < _sens && dy > -_sens * SensDownFraction))
+                    continue;
+
+                if (TryConsumeLightStepGrace(unit))
                     continue;
 
                 Activate();
@@ -1050,41 +1111,179 @@ namespace PFE.Entities.Weapons
         }
 
         /// <summary>
-        /// The oracle's guard, transcribed from the single negative conjunction at
-        /// <c>Mine.as:315</c>. Each clause is named; the two that read <c>activateTrap</c> are kept as
-        /// comments because the <i>import</i> is what is missing, not the rule.
+        /// AS3 <c>Mine.as:319-329</c> — a player with Light Step (<c>activateTrap == 1</c>) gets
+        /// <c>otschet</c> (10) scan ticks of grace before triggering the mine. Returns true when
+        /// activation is suppressed for this scan tick.
         /// </summary>
-        private bool MayTrigger(UnitController unit)
+        public bool TryConsumeLightStepGrace(UnitController unit)
         {
             if (unit == null) return false;
 
-            // AS3 `_loc1_.activateTrap == 0` → skip.
-            //   activateTrap is not imported; AS3's declaration default is 2 (Unit.as:430), which is
-            //   not 0, so the clause is false for every unit in the port.
-            //
-            // AS3 `_loc1_.activateTrap == 1 && fraction != F_PLAYER && _loc1_.fraction != F_PLAYER`
-            //   → skip. Same unimported field, same default, so also false.
-            //
-            // Both are recorded gaps, not deleted rules. See the class note.
+            if (unit.ActivateTrap == 1 && unit.Faction == FactionType.Player && _otschet > 0)
+            {
+                _otschet--;
+                return true;
+            }
 
-            // AS3 `isMeet(_loc1_)` (Unit.as:4522-4525): not null, same room, not disabled, not
-            // trigDis, `sost != 4`, and not itself. The port has one room per scene, and a destroyed
-            // or disabled unit is not alive.
+            return false;
+        }
+
+        /// <summary>
+        /// The oracle's guard, transcribed from the single negative conjunction at
+        /// <c>Mine.as:315-317</c>: alive, non-neutral, different faction, <c>activateTrap != 0</c>,
+        /// <c>!(activateTrap == 1 &amp;&amp; fraction != F_PLAYER &amp;&amp; target.fraction != F_PLAYER)</c>,
+        /// and EMP-mine vulnerability gate (<c>tipDamage != D_EMP || vulner[D_EMP] &gt; 0</c>).
+        /// </summary>
+        public bool MayTrigger(UnitController unit)
+        {
+            if (unit == null) return false;
+
+            // AS3 `isMeet(_loc1_)` + `_loc1_.sost == 3` → dead/removed units cannot trip mines.
             if (!unit.IsAlive) return false;
 
-            // AS3 `_loc1_.sost == 3` → skip. `sost` is the oracle's per-unit state machine; the port
-            // models only its terminal outcome, so a dead unit is the reachable case and IsAlive above
-            // already covers it.
+            // AS3 `_loc1_.activateTrap == 0` → skip (pets, NPCs, shadow/rat potions).
+            int activateTrap = unit.ActivateTrap;
+            if (activateTrap == 0) return false;
 
-            // AS3 `_loc1_.fraction == fraction` → skip. This is also what keeps a mine from
-            // triggering on the unit that placed it: `_loc5_.fraction = owner.fraction`
-            // (WThrow.as:149).
+            // AS3 `_loc1_.activateTrap == 1 && fraction != F_PLAYER && _loc1_.fraction != F_PLAYER` → skip.
+            if (activateTrap == 1
+                && _ownerFaction != FactionType.Player
+                && unit.Faction != FactionType.Player)
+            {
+                return false;
+            }
+
+            // AS3 `_loc1_.fraction == fraction` → skip. Keeps a player's own mine from proximity-triggering
+            // on the player or Player-faction allies (`WThrow.as:149`).
             if (unit.Faction == _ownerFaction) return false;
 
             // AS3 `_loc1_.fraction == 0` → skip. A neutral never trips a mine.
             if (unit.Faction == FactionType.Neutral) return false;
 
+            // AS3 `Mine.as:317` — EMP mines (`impmine`, `tipdam == 8`) only trigger on EMP-vulnerable targets.
+            if (_damageType == DamageType.EMP && unit.Vulnerabilities.emp <= 0f)
+            {
+                return false;
+            }
+
             return true;
+        }
+
+        // ── IHoldInteractable & IInteractableName (AS3 Mine.as:206-210, 261-275 & Interact.as:911-979) ─
+
+        public string DisplayName => !string.IsNullOrEmpty(_displayName)
+            ? _displayName
+            : (!string.IsNullOrEmpty(_weaponId) ? _weaponId : name);
+
+        public string ActionText => "Disarm";
+
+        public int HoldFrames
+        {
+            get
+            {
+                if (_lastInteractingStats != null)
+                {
+                    return _lastInteractingStats.GetLockPickTime(_mineDifficulty, _mineTip);
+                }
+                return DefaultDisarmHoldFrames;
+            }
+        }
+
+        public Vector3 WorldPosition => transform.position;
+
+        /// <summary>
+        /// AS3 <c>Mine.as:206, 279</c> — a mine can be disarmed while live and not yet triggered
+        /// (<c>aiState != 2</c>; <c>activate()</c> sets <c>inter.active = 0</c>).
+        /// </summary>
+        public bool CanInteract(GameObject user)
+        {
+            if (user == null || _detonated || _pendingDetonate || _aiState == 2)
+            {
+                return false;
+            }
+
+            _lastInteractingStats = user.GetComponent<CharacterStats>() ?? user.GetComponentInParent<CharacterStats>();
+            return true;
+        }
+
+        /// <summary>
+        /// AS3 <c>Interact.act()</c> (<c>Interact.as:911-979</c>) + <c>Mine.remine()</c> (<c>Mine.as:261-275</c>):
+        /// runs <see cref="SecurityRules.ResolveMine"/> against the player's <c>remine</c> skill:
+        /// disaster → <see cref="Activate"/> (beeps and detonates), plain fail → stays armed,
+        /// success → drops the mine item pickup, marks any room record dead, and removes the mine.
+        /// </summary>
+        public void Interact(GameObject user)
+        {
+            TryDisarm(user, rngOverride: null);
+        }
+
+        public SecurityAttemptResult TryDisarm(GameObject user, PFE.Core.Rng.IRngService rngOverride)
+        {
+            var none = new SecurityAttemptResult { Kind = SecurityAttemptKind.None };
+            if (!CanInteract(user)) return none;
+
+            SecurityActor actor = SecurityRuntime.ReadActor(user);
+            var profile = new SecurityProfile
+            {
+                Mine = _mineDifficulty,
+                MineTip = _mineTip
+            };
+
+            PFE.Core.Rng.IRngService rng = rngOverride
+                ?? (_rng != null ? _rng.GetStream(PFE.Core.Rng.RngStream.Combat) : SecurityRuntime.Rng);
+
+            SecurityAttemptResult result = SecurityRules.ResolveMine(profile, in actor, rng);
+
+            switch (result.Kind)
+            {
+                case SecurityAttemptKind.Jammed:
+                    // AS3 `fiascoRemine = activate` (`Mine.as:209`): the mine triggers and counts down.
+                    Activate();
+                    break;
+
+                case SecurityAttemptKind.Failed:
+                    // Plain failure (`remineFail`): mine remains armed in place.
+                    break;
+
+                case SecurityAttemptKind.Opened:
+                    // AS3 `successRemine = remine` (`Mine.as:208, 261-275`): drop mine item & remove.
+                    CompleteDisarm();
+                    break;
+            }
+
+            return result;
+        }
+
+        private void CompleteDisarm()
+        {
+            if (_detonated) return;
+            _detonated = true;
+
+            if (_sourceRecord != null)
+            {
+                _sourceRecord.isDead = true;
+            }
+
+            DropDisarmedMineItem();
+            ReturnToPool();
+        }
+
+        private void DropDisarmedMineItem()
+        {
+            if (string.IsNullOrEmpty(_weaponId)) return;
+
+            RoomInstance room = _tileQuery?.Room;
+            ItemDefinition itemDef = Resources.Load<ItemDefinition>("Items/" + _weaponId);
+            if (itemDef != null)
+            {
+                WorldItemPickup.Spawn(itemDef, 1, transform.position, autoCollect: false, jump: false, room: room, soundService: _soundService);
+                return;
+            }
+
+            if (ResourcesWeaponDefinitionProvider.Shared.TryGetWeapon(_weaponId, out WeaponDefinition weaponDef) && weaponDef != null)
+            {
+                WorldItemPickup.Spawn(weaponDef, 1, transform.position, autoCollect: false, jump: false, room: room, soundService: _soundService);
+            }
         }
 
         // ── Detonation ────────────────────────────────────────────────────────
@@ -1106,6 +1305,11 @@ namespace PFE.Entities.Weapons
             if (_detonated) return;
             _detonated = true;
 
+            if (_sourceRecord != null)
+            {
+                _sourceRecord.isDead = true;
+            }
+
             Vector3 centre = transform.position;
 
             if (_explRadius > 0f)
@@ -1116,9 +1320,12 @@ namespace PFE.Entities.Weapons
                 Collider2D[] hits = Physics2D.OverlapCircleAll(centre, _explRadius);
                 foreach (var hit in hits)
                 {
-                    if (hit.isTrigger) continue;
+                    if (hit == null) continue;
+                    // Allow chain-detonating neighbouring trigger-bodied MineObjects (`Mine.as:134-137, 285-288`)
+                    // while skipping non-mine trigger volumes.
+                    if (hit.isTrigger && hit.GetComponent<MineObject>() == null) continue;
 
-                    var damageable = hit.GetComponent<IDamageable>();
+                    var damageable = hit.GetComponent<IDamageable>() ?? hit.GetComponentInParent<IDamageable>();
                     // `CanBeHit` — a mine blast damages a corpse, like every other blast: AS3's
                     // `explGas` tests `sost == 4` only (`Bullet.as:756`). Note this is the BLAST
                     // loop, not the trigger check above it, which correctly refuses to arm on a
@@ -1278,6 +1485,13 @@ namespace PFE.Entities.Weapons
             _pinned    = false;
             _grounded  = false;
             _tileQuery = null;
+
+            _otschet              = DefaultLightStepGraceScans;
+            _mineDifficulty       = 1;
+            _mineTip              = 3;
+            _displayName          = null;
+            _sourceRecord         = null;
+            _lastInteractingStats = null;
         }
 
         // ── IDamageable ───────────────────────────────────────────────────────

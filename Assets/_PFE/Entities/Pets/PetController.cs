@@ -155,6 +155,12 @@ namespace PFE.Entities.Pets
             return base.ApplyDamage(outcome);
         }
 
+        /// <summary>
+        /// AS3 <c>UnitPet.as:81</c> / <c>UnitPhoenix.as:20</c> — <c>this.activateTrap = 0</c>, so
+        /// companion pets never trip bear traps, floor spikes, triggers, or mines regardless of faction.
+        /// </summary>
+        public override int ActivateTrap => 0;
+
         protected override void Awake()
         {
             base.Awake();

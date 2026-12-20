@@ -400,13 +400,74 @@ namespace PFE.Entities.Enemies.Archetypes
             return _module.TryShoot();
         }
 
-        /// <summary>The live damager state — 0 dormant, 1 awake. Forwarded from the damager module;
+        /// <summary>The live damager state — 0 dormant, 1 awake, 2 disarmed. Forwarded from the damager module;
         /// 0 for every other family.</summary>
         public int DamagerStatus => (_module as DamagerTrapModule)?.Status ?? 0;
 
         /// <summary>The resolved <c>&lt;un tip&gt;</c> — 1 shooter, 2 thrower, 3 charge. Forwarded from
         /// the damager module.</summary>
         public int DamagerTip => (_module as DamagerTrapModule)?.Tip ?? DamagerTrapRules.DefaultTip;
+
+        /// <summary>Whether a trigger trap has been disarmed (<c>UnitTrigger.status == 2</c>).</summary>
+        public bool IsTriggerDisarmed => (_module as TriggerTrapModule)?.Status == TriggerTrapModule.StatusDisarmed;
+
+        /// <summary>AS3 <c>UnitTrap.disarm()</c> when armed — snaps the jaws without self-damaging.</summary>
+        public bool DisarmBearTrap()
+        {
+            if (_kind != TrapKind.BearTrap) return false;
+            SyncModule();
+            return (_module as BearTrapModule)?.DisarmAndSnap() ?? false;
+        }
+
+        /// <summary>AS3 <c>UnitTrap.disarm()</c> when sprung — re-arms the trap for the player faction.</summary>
+        public bool RearmBearTrapForPlayer()
+        {
+            if (_kind != TrapKind.BearTrap) return false;
+            SyncModule();
+            bool rearmed = (_module as BearTrapModule)?.RearmForPlayer() ?? false;
+            if (rearmed && _placement != null)
+            {
+                _placement.SetAttribute("rearm", "1");
+                _placement.fraction = FactionType.Player;
+            }
+            return rearmed;
+        }
+
+        /// <summary>AS3 <c>UnitTrigger.disarm()</c> — permanently disarms a trigger trap.</summary>
+        public bool DisarmTrigger()
+        {
+            if (_kind != TrapKind.Trigger) return false;
+            SyncModule();
+            return (_module as TriggerTrapModule)?.Disarm() ?? false;
+        }
+
+        /// <summary>AS3 <c>UnitDamager.disarm()</c> — permanently disarms a damager trap.</summary>
+        public bool DisarmDamager()
+        {
+            if (_kind != TrapKind.Damager) return false;
+            SyncModule();
+            return (_module as DamagerTrapModule)?.TryDisarm() ?? false;
+        }
+
+        /// <summary>
+        /// Death hook called by <see cref="TrapController.OnDeath"/> so an armed trigger fires
+        /// <c>activate()</c> on destruction (<c>UnitTrigger.as:291-298</c>) and a live bomb damager
+        /// detonates when destroyed (<c>UnitDamager.as:321-332</c>).
+        /// </summary>
+        public void OnControllerDeath()
+        {
+            SyncModule();
+            if (_module is TriggerTrapModule trigger)
+            {
+                trigger.OnUnitDeath();
+            }
+            else if (_module is DamagerTrapModule damager
+                     && DamagerTrapRules.IsBomb(damager.Tip)
+                     && damager.Status != DamagerTrapModule.StatusDisarmed)
+            {
+                DetonateBomb();
+            }
+        }
 
         /// <summary>
         /// <c>UnitTurret.alarma()</c> (<c>UnitTurret.as:343-362</c>) — a mount that is shot at or hears a

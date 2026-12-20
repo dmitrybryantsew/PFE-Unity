@@ -48,6 +48,9 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary><c>sound("trap_a")</c> — <c>UnitTrap.klac</c> (<c>:91-99</c>).</summary>
         public const string SpringSound = "trap_a";
 
+        /// <summary><c>sound("trap_reload")</c> — <c>UnitTrap.disarm</c> (<c>:72</c>).</summary>
+        public const string RearmSound = "trap_reload";
+
         private int _scanCounter;
 
         public BearTrapModule(ITrapModuleHost host) : base(host) { }
@@ -86,7 +89,12 @@ namespace PFE.Entities.Enemies.Archetypes
             IReadOnlyList<UnitController> live = registry != null ? registry.Live : null;
             if (live == null) return;
 
-            Rect trapBox = self.RoomLocalBoundsPixels();
+            // Project BOTH the trap and every candidate into the trap's own room origin so a candidate
+            // whose `_tileQuery` is null (single-player `PlayerController` prior to TileQuery fallback)
+            // or still bound to an adjacent room during a doorway crossing is compared in the exact
+            // same pixel coordinate frame.
+            Vector2 selfOrigin = self.TileQuery != null ? self.TileQuery.OriginPixel : Vector2.zero;
+            Rect trapBox = self.RoomLocalBoundsPixels(selfOrigin);
 
             for (int i = 0; i < live.Count; i++)
             {
@@ -114,7 +122,7 @@ namespace PFE.Entities.Enemies.Archetypes
                     continue;
                 }
 
-                Rect body = other.RoomLocalBoundsPixels();
+                Rect body = other.RoomLocalBoundsPixels(selfOrigin);
 
                 // `attKorp` uses INCLUSIVE comparisons, unlike `areaTest`'s strict ones — a body
                 // exactly touching the trap's edge is inside it (`Unit.as:3273`).
@@ -135,15 +143,43 @@ namespace PFE.Entities.Enemies.Archetypes
         }
 
         /// <summary>
-        /// <c>UnitTrap.klac</c> (<c>:91-99</c>) — the jaws close, then the trap damages itself.
+        /// AS3 <c>UnitTrap.disarm()</c> when <c>aiState == 1</c> (<c>UnitTrap.as:63-66</c>) — calls
+        /// <c>klac()</c> directly without self-damaging the trap, snapping the jaws shut and switching
+        /// the trap into the sprung (<c>aiState == 2</c>) state so it can be re-armed for the player.
         /// </summary>
-        /// <remarks>
-        /// AS3 also repoints the disarm interaction (<c>needSkillLvl 3</c>, <c>t_action 60</c>,
-        /// <c>userAction "rearm"</c>) and plays the closing animation. The interaction half is not
-        /// reproduced: the port's <c>Interact</c> seam has no <c>rearm</c> verb yet, so a sprung trap is
-        /// spent rather than rearmable. Recorded, not faked — inventing a rearm that no interaction can
-        /// reach would be the "written but never read" shape.
-        /// </remarks>
+        public bool DisarmAndSnap()
+        {
+            if (!Host.Armed) return false;
+
+            Host.Armed = false;
+            Host.PlaySound(SpringSound);
+            Host.SetVisible(true);
+            return true;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitTrap.disarm()</c> when <c>aiState == 2</c> (<c>UnitTrap.as:67-79</c>) — re-arms
+        /// a sprung bear trap under the player's faction (<c>fraction = F_PLAYER</c>, <c>warn = 0</c>),
+        /// plays <c>trap_reload</c>, and leaves it immediately armed (<c>aiState = 1</c>).
+        /// </summary>
+        public bool RearmForPlayer()
+        {
+            if (Host.Armed) return false;
+
+            UnitController self = Host.Controller;
+            if (self == null || !self.IsAlive) return false;
+
+            Host.Armed = true;
+            self.SetRuntimeFaction(FactionType.Player);
+            Host.PlaySound(RearmSound);
+            Host.SetVisible(true);
+            return true;
+        }
+
+        /// <summary>
+        /// <c>UnitTrap.klac</c> (<c>:91-99</c>) + <c>damage(35, D_INSIDE)</c> (<c>:126</c>) — the jaws
+        /// close on a victim, then the trap damages itself.
+        /// </summary>
         private void Spring(UnitController self)
         {
             Host.Armed = false;

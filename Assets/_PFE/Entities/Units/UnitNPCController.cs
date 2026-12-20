@@ -630,7 +630,12 @@ namespace PFE.Entities.Units
             // A persona with no clip is drawn from its single exported frame, and that frame is a
             // DisplayObject render: its anchor is the symbol's origin, which `VisualSpriteOrigins`
             // carries. Falling back to the bitmap rule's 10 px drew it 5.3 px into the floor.
-            if (VisualSpriteOrigins.TryGetFeetGap(persona.visualId, persona.visualSprite.rect.width,
+            string lookupName = !string.IsNullOrEmpty(persona.visualId)
+                && !persona.visualId.StartsWith("visual", System.StringComparison.Ordinal)
+                ? "visual" + persona.visualId
+                : persona.visualId;
+
+            if (VisualSpriteOrigins.TryGetFeetGap(lookupName, persona.visualSprite.rect.width,
                                                   persona.visualSprite.rect.height,
                                                   out float feetGapPixels))
             {

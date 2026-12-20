@@ -430,7 +430,12 @@ namespace PFE.Entities.Units
             var pivot = new Vector2(sprite.pivot.x * sx, sprite.pivot.y * sy);
             var size = new Vector2(sprite.rect.width * sx, sprite.rect.height * sy);
 
-            if (VisualSpriteOrigins.TryGetFeetGap(visualId, sprite.rect.width, sprite.rect.height,
+            string lookupName = !string.IsNullOrEmpty(visualId)
+                && !visualId.StartsWith("visual", System.StringComparison.Ordinal)
+                ? "visual" + visualId
+                : visualId;
+
+            if (VisualSpriteOrigins.TryGetFeetGap(lookupName, sprite.rect.width, sprite.rect.height,
                                                   out float feetGapPixels))
             {
                 return UnitSpriteAnchor.PixelOffsetForFeetGap(pivot, size, feetGapPixels * sy);

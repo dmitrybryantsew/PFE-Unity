@@ -1042,7 +1042,7 @@ namespace PFE.Entities.Weapons
 
         private void OnTriggerEnter2D(Collider2D other)
         {
-            if (!_isInitialized || other.isTrigger) return;
+            if (!_isInitialized || (other.isTrigger && other.GetComponent<MineObject>() == null)) return;
 
             // Damageable — detonate on contact if bumc, otherwise ignore (fuse handles it).
             // A same-faction unit is not a contact at all: no detonation, no bounce (AS3
@@ -1211,7 +1211,7 @@ namespace PFE.Entities.Weapons
                 Collider2D[] hits = Physics2D.OverlapCircleAll(centre, _explRadius);
                 foreach (var hit in hits)
                 {
-                    if (hit.isTrigger) continue;
+                    if (hit.isTrigger && hit.GetComponent<MineObject>() == null) continue;
 
                     var damageable = hit.GetComponent<IDamageable>();
                     // `CanBeHit` — AS3's blast loop tests `sost == 4` only (`Bullet.as:756`, `:809`),

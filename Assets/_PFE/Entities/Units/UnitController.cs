@@ -344,6 +344,7 @@ namespace PFE.Entities.Units
             SimData.EntityHash = id.Hash;
             SimData.Generation = lifetime.Generation;
             SimData.LifecycleSequence = lifetime.LifecycleSequence;
+            SimData.ControllerSlot = EntityId.PlayerSlotOf(id.Hash);
         }
 
         /// <summary>Replace the live record (host correction / snapshot restore). The unit's existing
@@ -2199,12 +2200,12 @@ namespace PFE.Entities.Units
 
             if (_damageSystem != null)
             {
-                _damageSystem.Report(PendingDamage.Contact(
+                DamageVerdict verdict = _damageSystem.Report(PendingDamage.Contact(
                     DamageContext.Contact(damage, type),
                     target,
                     target.transform.position));
 
-                return true;
+                return verdict == DamageVerdict.Landed || verdict == DamageVerdict.Queued;
             }
 
             // Unarmoured fallback. Loud rather than silent, and the same shape ReportPropImpact uses:
@@ -2271,11 +2272,28 @@ namespace PFE.Entities.Units
 
         /// <summary>
         /// This unit's collision box in world space — AS3's <c>X1</c>/<c>X2</c>/<c>Y1</c>/<c>Y2</c>
-        /// (<c>Unit.as:1875-1878</c>). A unit with no collider degenerates to a point at its origin,
-        /// which is the honest answer for "there is no box".
+        /// (<c>Unit.as:1875-1878</c>). When a unit has no collider (e.g. a remote peer body or
+        /// definition-built test unit), falls back to the same feet-anchored <c>_stats</c> dimensions
+        /// as <see cref="RoomLocalFeetBoundsPixels"/> so <c>BearTrapModule</c> and <c>TryContactAttack</c>
+        /// agree on overlap.
         /// </summary>
-        private Bounds CollisionBoxWorld =>
-            _collider != null ? _collider.bounds : new Bounds(transform.position, Vector3.zero);
+        private Bounds CollisionBoxWorld
+        {
+            get
+            {
+                if (_collider != null) return _collider.bounds;
+
+                Vector3 pos = transform.position;
+                if (_stats != null && (_stats.Width > 0f || _stats.Height > 0f))
+                {
+                    return new Bounds(
+                        new Vector3(pos.x, pos.y + _stats.Height * 0.5f, pos.z),
+                        new Vector3(_stats.Width, _stats.Height, 0f));
+                }
+
+                return new Bounds(pos, Vector3.zero);
+            }
+        }
 
         /// <summary>
         /// AS3's collision-box overlap test — <c>attKorp</c>'s
@@ -4095,8 +4113,14 @@ namespace PFE.Entities.Units
         /// </summary>
         protected Rect RoomLocalFeetBoundsPixels()
         {
+            ITileQueryService query = TileQuery;
+            Vector2 origin = query != null ? query.OriginPixel : Vector2.zero;
+            return RoomLocalFeetBoundsPixels(origin);
+        }
+
+        protected Rect RoomLocalFeetBoundsPixels(Vector2 origin)
+        {
             float unitsToPixels = 1f / TileQueryConstants.PixelToUnit;
-            Vector2 origin = _tileQuery != null ? _tileQuery.OriginPixel : Vector2.zero;
 
             if (_collider == null)
             {
@@ -4621,6 +4645,12 @@ namespace PFE.Entities.Units
         /// </summary>
         protected void ApplyFacingToTransform()
         {
+            if (_cachedTilePhysics != null && _facingDirection != 0)
+            {
+                _cachedTilePhysics.SetFacingDirection(_facingDirection);
+                return;
+            }
+
             if (transform.localScale.x != _facingDirection)
             {
                 transform.localScale = new Vector3(_facingDirection, 1, 1);
@@ -5523,6 +5553,13 @@ namespace PFE.Entities.Units
         /// between the two callers.
         /// </remarks>
         public Rect RoomLocalBoundsPixels() => RoomLocalFeetBoundsPixels();
+
+        /// <summary>
+        /// This unit's collision rectangle in pixels relative to an explicit room origin, so a room-bound
+        /// trap or trigger always compares candidates in its own room coordinate frame even if the
+        /// candidate is transitioning rooms or carries no <see cref="TileQuery"/>.
+        /// </summary>
+        public Rect RoomLocalBoundsPixels(Vector2 originPixel) => RoomLocalFeetBoundsPixels(originPixel);
 
         /// <summary>
         /// AS3 <c>Unit.shX1</c> — how much of this unit's body width hangs past the <b>left</b> edge of
@@ -6941,6 +6978,15 @@ namespace PFE.Entities.Units
                 return;
             }
 
+            // AS3 `Trap.step()` (`loc/Trap.as:156`) — `if(_loc1_.activateTrap != 0 && _loc1_.sost != 4)`.
+            // Skips removed/unhittable units, NPCs/pets (`activateTrap == 0`), and a player under
+            // shadow/rat potions (`activateTrap` multiplied to 0). Light Step sets `activateTrap = 1`,
+            // which still triggers spikes in AS3 and here.
+            if (!CanBeHit || ActivateTrap == 0)
+            {
+                return;
+            }
+
             // AS3 `Trap.attKorp:182` — `Boolean(param1.neujaz)` refuses the hit, and every firing arm
             // sets `neujaz = neujazMax` (`:189`/`:194`). Checking before the query means a unit already
             // inside a window never pays for the scan, and — because a prop impact can grant the same
@@ -6950,7 +6996,7 @@ namespace PFE.Entities.Units
                 return;
             }
 
-            float difficulty = _tileQuery?.Room?.difficulty?.enemyLevel ?? 0f;
+            float difficulty = TileQuery?.Room?.difficulty?.enemyLevel ?? 0f;
 
             if (!_objectPhysicsLayer.TryFindImpactingTrapFor(
                     RoomLocalFeetBoundsPixels(),
