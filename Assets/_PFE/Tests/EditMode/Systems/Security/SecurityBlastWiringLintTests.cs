@@ -93,6 +93,22 @@ namespace PFE.Tests.EditMode.Systems.Security
         }
 
         /// <summary>
+        /// <c>iExpl</c> sets <c>otbros = 10</c> and leaves <c>explTip</c> at 1 (a blast shape), so the
+        /// trap blast must carry both onto the pending hit — without them the resolver skips the
+        /// radial throw (<c>ApplyBlastKnockback</c>) for every victim.
+        /// </summary>
+        [Test]
+        public void TheBlast_CarriesTheIExplThrow()
+        {
+            string body = BlastBody();
+
+            Assert.That(body, Does.Contain("blastKnockback: SecurityRules.TrapBlastOtbros"),
+                "`Bullet.iExpl()` sets `otbros = 10` (Bullet.as:697)");
+            Assert.That(body, Does.Contain("isBlastShape: true"),
+                "`iExpl` leaves `explTip` at 1 — the blast shape, not gas");
+        }
+
+        /// <summary>
         /// A mined safe must not destroy tiles: <c>explDestroy</c> is gated on <c>destroy &gt; 0</c>,
         /// <c>Interact.destroy</c> defaults to 0 (<c>:64</c>), and the only assignment is
         /// <c>@destroy</c> inside <c>if(this.expl &gt; 0)</c> — an attribute the mine path never

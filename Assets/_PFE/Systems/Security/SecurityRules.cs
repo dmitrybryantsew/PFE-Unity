@@ -92,6 +92,13 @@ namespace PFE.Systems.Security
         /// </summary>
         public const float TrapBlastRadiusPixels = 260f;
 
+        /// <summary>
+        /// AS3 <c>Bullet.iExpl()</c> sets <c>otbros = 10</c> (<c>Bullet.as:697</c>) and leaves
+        /// <c>explTip</c> at its default 1, so a container trap's blast pushes like a grenade at a
+        /// flat strength of 10 — the same value a mine and a satchel charge get.
+        /// </summary>
+        public const float TrapBlastOtbros = 10f;
+
         /// <summary>AS3's <c>setAct("lock",101)</c> — unlocked.</summary>
         public const int SaveLockOpen = 101;
 

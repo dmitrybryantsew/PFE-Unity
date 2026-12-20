@@ -722,8 +722,9 @@ namespace PFE.Systems.Security
             // own tip — `D_EXPL`. `TakeDamage` is documented as bypassing armour and every modifier,
             // so the old call made a mined safe ignore the victim's explosive vulnerability and its
             // plate: a `vulner[8] = 0` robot took full damage from a blast the oracle says cannot
-            // hurt it. `DamageContext.Blast` is the `iExpl` shape (null weapon, no armour multiplier,
-            // no knockback), and `destroyTiles: 0` keeps the no-tile-sweep rule above.
+            // hurt it. `DamageContext.Blast` is the `iExpl` shape (null weapon, no armour multiplier);
+            // the throw is the `iExpl` constant (<c>otbros = 10</c>, blast shape), and
+            // `destroyTiles: 0` keeps the no-tile-sweep rule above.
             //
             // One hit per TARGET, not per collider. AS3's `explBlast` walks `loc.units`, one entry
             // per unit; `OverlapCircleAll` returns one entry per *collider*, so a body with a separate
@@ -765,7 +766,9 @@ namespace PFE.Systems.Security
                         // `factionMultiplier: 1` — AS3's `iExpl` builds the bullet with `weap = null`,
                         // so the `this.weap && owner.fraction == …` gate short-circuits and a trap
                         // hurts its own side at full strength. Same reasoning as the mine's.
-                        factionMultiplier: 1f));
+                        factionMultiplier: 1f,
+                        blastKnockback: SecurityRules.TrapBlastOtbros,
+                        isBlastShape: true));
                 }
                 else
                 {

@@ -1685,6 +1685,56 @@ namespace PFE.Tests.Editor.Combat
         }
 
         [Test]
+        public void BlastShapedExplosion_ThrowsTargetRadiallyWithFalloffAndOtbros()
+        {
+            // AS3 `explBlast()` spawns a radial child bullet per caught unit; that bullet reaches
+            // `otbros` with `knockx = direction / (1 + 4d/r)` (Bullet.as:848-852). The magnitude is
+            // otbros * KnockScale * knock roll, converted to Unity units/s like any other throw.
+            var rng = new ScriptedRng(0f);
+            var system = MakeImmediate(rng, testDamage: true);
+            var target = new FakeTarget { Health = 100f, Knocked = 1f, Mass = 1f };
+
+            system.Report(PendingDamage.Explosion(
+                Context(explosionDamage: 40f),
+                target,
+                targetPosition: new Vector3(50f, 0f, 0f),
+                explosionCentre: Vector3.zero,
+                explosionRadius: 100f,
+                blastKnockback: 10f,
+                isBlastShape: true));
+
+            Assert.AreEqual(1, target.ApplyKnockbackCalls, "a blast-shaped pulse pushes its victims");
+            float expected = 10f * ExplosionBlastRules.KnockScale(50f, 100f) * 0.8f
+                             * TileQueryConstants.PerFrameVelocityToUnitsPerSecond;
+            Assert.AreEqual(expected, target.LastKnockbackImpulse.x, 1e-4f);
+            Assert.AreEqual(0f, target.LastKnockbackImpulse.y, 1e-4f);
+            Assert.Greater(target.LastKnockbackImpulse.x, 0f,
+                "the push points away from the blast centre");
+        }
+
+        [Test]
+        public void GasExplosion_DoesNotThrow()
+        {
+            // `explGas()` damages through `unit.damage()` and never spawns the child bullet, so a
+            // gas-shaped pulse takes no knockback even when a blastKnockback value is handed over.
+            var rng = new ScriptedRng(0f);
+            var system = MakeImmediate(rng, testDamage: true);
+            var target = new FakeTarget { Health = 100f };
+
+            system.Report(PendingDamage.Explosion(
+                Context(explosionDamage: 40f),
+                target,
+                targetPosition: new Vector3(50f, 0f, 0f),
+                explosionCentre: Vector3.zero,
+                explosionRadius: 100f,
+                blastKnockback: 10f,
+                isBlastShape: false));
+
+            Assert.AreEqual(0, target.ApplyKnockbackCalls, "a gas cloud does not push");
+            Assert.AreEqual(1, rng.RollsConsumed, "the spread draw, and no knockback roll");
+        }
+
+        [Test]
         public void MeleeSwing_IsADirectHit_SoItStillThrows()
         {
             // The other half of that regression guard, and the one a careless fix for the contact case
