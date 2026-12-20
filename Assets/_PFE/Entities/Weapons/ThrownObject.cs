@@ -1490,7 +1490,14 @@ namespace PFE.Entities.Weapons
                     }
                     else
                     {
-                        damageable.TakeDamage(10f);
+                        if (damageable is PFE.Entities.Units.UnitController unit)
+                        {
+                            unit.TakeDamage(10f, _hasDamageContext ? _damageContext.DamageType : DamageType.Explosive);
+                        }
+                        else
+                        {
+                            damageable.TakeDamage(10f);
+                        }
                     }
                 }
             }

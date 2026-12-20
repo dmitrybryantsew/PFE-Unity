@@ -814,6 +814,11 @@ namespace PFE.Entities.Enemies
         {
             if (_soundService == null) return;
 
+            // AS3 `Unit.as:4316-4318` — `if(param1 == 0 && sost == 1 && sndDie) sound(sndDie)`. A death
+            // that began a dissolve (`param1 > 0`) takes the dissolve's own one-shot from
+            // `BeginDissolve` instead of the row's death rattle.
+            if (CorpseTip != DesintegrTip.None) return;
+
             string id = Stats != null ? Stats.deathSoundId : null;
             if (string.IsNullOrEmpty(id)) return;
 

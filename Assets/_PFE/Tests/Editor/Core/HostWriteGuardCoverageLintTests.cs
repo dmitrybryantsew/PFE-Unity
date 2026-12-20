@@ -53,12 +53,17 @@ namespace PFE.Tests.Editor.Core
             UnitController + "::public void SetVelocityX(float velocityX)",
             UnitController + "::public void SetVelocityY(float velocityY)",
             UnitController + "::public void SetLevitated(bool levitated)",
+            UnitController + "::public void SetTelekineticHoldState(int levitationTicks, FactionType holderFaction, bool showAura)",
+            UnitController + "::public void ClearTelekineticHoldState()",
             UnitController + "::public void ApplySpellDash(Vector2 velocityPixelsPerFrame, int frames)",
             UnitController + "::public void ApplySlow(int frames)",
             UnitController + "::public virtual void SetDropThroughPlatforms(bool shouldDropThrough)",
             UnitController + "::public void SetGrounded(bool grounded)",
+            UnitController + "::public void SetThrowState(int throwTicks, float wallDamage)",
             UnitController + "::public void SetRuntimeFaction(FactionType faction)",
             UnitController + "::public virtual void TakeDamage(float damage)",
+            UnitController + "::public void TakeDamage(float damage, DamageType damageType)",
+            UnitController + "::protected void SetLastDamageType(DamageType damageType)",
             UnitController + "::public virtual bool ApplyDamage(in DamageOutcome outcome)",
             UnitController + "::public void SetSubmergedOverride(bool submerged)",
             UnitController + "::public virtual void ApplyKnockback(Vector2 impulse)",
@@ -167,11 +172,14 @@ namespace PFE.Tests.Editor.Core
             // A new guard line added without review, or one silently deleted, must fail here rather
             // than drift the contract. Restore lines are included in the per-file totals.
             //
-            // UnitController = 19 originating + 2 restore. The two spell mutators arrived with the
+            // UnitController = 24 originating + 2 restore. The two spell mutators arrived with the
             // last four cast-from-inventory spells: ApplySpellDash is `sp_kdash`'s impulse (writes the
             // motor velocity, which this file classifies as originating — same as AddForce/SetVelocity),
-            // and ApplySlow is `inhibitor`'s cross-unit slow write.
-            AssertCount(UnitController, 21);
+            // and ApplySlow is `inhibitor`'s cross-unit slow write. SetTelekineticHoldState,
+            // ClearTelekineticHoldState and SetThrowState carried guard lines without list entries, so
+            // they are registered here. The typed TakeDamage overload and SetLastDamageType joined with
+            // the corpse damage-type fix.
+            AssertCount(UnitController, 26);
             // 10, not 9: the reviewed list above already names all ten PlayerController mutators
             // (the last is ApplyDrownDamage); only this constant was left behind, so the count failed
             // on a set that was fully reviewed. Every guard line in the file maps to an entry.

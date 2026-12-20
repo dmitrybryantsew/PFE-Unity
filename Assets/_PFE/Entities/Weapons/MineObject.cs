@@ -1422,7 +1422,14 @@ namespace PFE.Entities.Weapons
                     else
                     {
                         // Headless / no-resolver fallback. Not a rule — the resolver owns the number.
-                        damageable.TakeDamage(10f);
+                        if (damageable is UnitController unit)
+                        {
+                            unit.TakeDamage(10f, _hasDamageContext ? _damageContext.DamageType : DamageType.Explosive);
+                        }
+                        else
+                        {
+                            damageable.TakeDamage(10f);
+                        }
                     }
                 }
 

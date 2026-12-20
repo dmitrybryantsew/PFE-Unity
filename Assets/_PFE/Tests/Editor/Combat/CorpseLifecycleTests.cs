@@ -1,7 +1,10 @@
+using System.Reflection;
 using NUnit.Framework;
 using UnityEngine;
 using PFE.Data.Definitions;
+using PFE.Entities.Enemies.Archetypes;
 using PFE.Entities.Units;
+using PFE.Sim.Units;
 using PFE.Systems.Combat;
 
 namespace PFE.Tests.Editor.Combat
@@ -92,6 +95,18 @@ namespace PFE.Tests.Editor.Combat
         /// case: a body is left behind.
         /// </summary>
         private void KillUnit() => _unit.TakeDamage(_stats.MaxHp.Value);
+
+        /// <summary>
+        /// The corpse record this no-world fixture writes — the unit's local fallback slot, read the
+        /// same way <c>UnitWorldCorpseTests</c> reads it.
+        /// </summary>
+        private static UnitCorpseData CorpseOf(UnitController unit)
+        {
+            FieldInfo field = typeof(UnitController).GetField(
+                "_localCorpse", BindingFlags.NonPublic | BindingFlags.Instance);
+            Assert.IsNotNull(field, "the local fallback corpse record must exist");
+            return (UnitCorpseData)field.GetValue(unit);
+        }
 
         private void TickUntilRemoved()
         {
@@ -290,6 +305,210 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(_stats.Overkill, Is.EqualTo(60f).Within(1e-3f),
                 "only HpDamage reaches a corpse; re-running the wear path would write condition onto " +
                 "an item the body is no longer holding");
+        }
+
+        // ── Post-death hits re-enter die() with the hit's own damage type (Unit.as:3713-3745) ──
+
+        [TestCase(DamageType.Plasma)]
+        [TestCase(DamageType.Acid)]
+        public void CorpseHit_WithPlasmaOrAcid_StartsPlasmaDissolveImmediately(DamageType type)
+        {
+            KillUnit();
+            Assert.That(_stats.Overkill, Is.EqualTo(0f).Within(1e-3f), "precondition: no overkill yet");
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.Corpse));
+
+            _unit.TakeDamage(10f, type);
+
+            UnitCorpseData record = CorpseOf(_unit);
+            Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving),
+                "plasma/acid dissolves unconditionally — no 2x maxhp overkill is needed");
+            Assert.That(record.Tip, Is.EqualTo(DesintegrTip.Plasma));
+            Assert.That(record.LastDamageType, Is.EqualTo(type));
+            Assert.That(_unit.IsCorpse, Is.True);
+            Assert.That(_unit.IsCorpseRemoved, Is.False);
+        }
+
+        [Test]
+        public void CorpseHit_WithCryo_StartsCryoDissolveImmediately()
+        {
+            KillUnit();
+            _unit.TakeDamage(10f, DamageType.Cryo);
+
+            UnitCorpseData record = CorpseOf(_unit);
+            Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving));
+            Assert.That(record.Tip, Is.EqualTo(DesintegrTip.Cryo));
+            Assert.That(record.LastDamageType, Is.EqualTo(DamageType.Cryo));
+        }
+
+        [Test]
+        public void CorpseHit_ThroughResolvedOutcome_CarriesTheOutcomeDamageType()
+        {
+            KillUnit();
+
+            _unit.ApplyDamage(new DamageOutcome(hpDamage: 10f, damageType: DamageType.Plasma));
+
+            UnitCorpseData record = CorpseOf(_unit);
+            Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving));
+            Assert.That(record.Tip, Is.EqualTo(DesintegrTip.Plasma));
+            Assert.That(record.LastDamageType, Is.EqualTo(DamageType.Plasma));
+        }
+
+        [TestCase(DamageType.Plasma, DesintegrTip.Plasma)]
+        [TestCase(DamageType.Acid, DesintegrTip.Plasma)]
+        [TestCase(DamageType.Cryo, DesintegrTip.Cryo)]
+        public void BloodlessCorpse_WithElementalHit_EntersDissolving_NotRemoved(
+            DamageType type, DesintegrTip expectedTip)
+        {
+            _definition.bloodType = BloodType.None;
+            KillUnit();
+
+            _unit.TakeDamage(10f, type);
+
+            UnitCorpseData record = CorpseOf(_unit);
+            Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving),
+                "the damage-type arm outranks the bloodless destroy arm — a plasma/acid/cryo hit " +
+                "starts the dissolve instead of exterminating the body");
+            Assert.That(record.Tip, Is.EqualTo(expectedTip));
+            Assert.That(_unit.IsCorpseRemoved, Is.False);
+        }
+
+        [Test]
+        public void CorpseHit_WithPhysicalBullet_StaysCorpseUntilTwiceMaxHp_ThenUsesBloodPreset()
+        {
+            KillUnit();
+
+            _unit.TakeDamage(100f, DamageType.PhysicalBullet);
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.Corpse),
+                "a bullet has no damage-type tip, so only overkill can destroy the body");
+            Assert.That(CorpseOf(_unit).Tip, Is.EqualTo(DesintegrTip.None));
+            Assert.That(_unit.IsCorpse, Is.True);
+
+            _unit.TakeDamage(100f, DamageType.PhysicalBullet);
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.Dissolving));
+            Assert.That(CorpseOf(_unit).Tip, Is.EqualTo(DesintegrTip.BloodRed),
+                "at 2x maxhp the blood-colour arm picks 4 + blood");
+        }
+
+        [Test]
+        public void CorpseHit_WithFire_StaysCorpseBelowThreeTimesMaxHp()
+        {
+            KillUnit();
+
+            _unit.TakeDamage(100f, DamageType.Fire);
+
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.Corpse),
+                "fire below 3x maxhp does not burn; 100 is also below the 2x destroy threshold");
+            Assert.That(CorpseOf(_unit).Tip, Is.EqualTo(DesintegrTip.None));
+        }
+
+        [Test]
+        public void CorpseHit_WithHeavyFire_CrossingThreeTimesMaxHp_StartsBurnNotBlood()
+        {
+            KillUnit();
+
+            _unit.TakeDamage(300f, DamageType.Fire);
+
+            UnitCorpseData record = CorpseOf(_unit);
+            Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving));
+            Assert.That(record.Tip, Is.EqualTo(DesintegrTip.Burn),
+                "the damage-type arm outranks the blood-colour arm even though 3x maxhp is past 2x");
+        }
+
+        [Test]
+        public void CorpseHit_WithFire_AtTwiceMaxHp_FallsThroughToBloodPreset()
+        {
+            KillUnit();
+
+            _unit.TakeDamage(200f, DamageType.Fire);
+
+            UnitCorpseData record = CorpseOf(_unit);
+            Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving));
+            Assert.That(record.Tip, Is.EqualTo(DesintegrTip.BloodRed),
+                "fire only asks for a burn at 3x; at 2x the overkill blood arm is what destroys the body");
+        }
+
+        [Test]
+        public void DissolvingCorpse_IsNotRestartedOrRetippedByAnotherDamageType()
+        {
+            KillUnit();
+            _unit.TakeDamage(10f, DamageType.Plasma);
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.Dissolving));
+
+            _unit.TickCorpse();
+            _unit.TickCorpse();
+            Assert.That(CorpseOf(_unit).DissolveFrames, Is.EqualTo(2f).Within(1e-3f));
+
+            _unit.TakeDamage(500f, DamageType.Cryo);
+
+            UnitCorpseData record = CorpseOf(_unit);
+            Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving));
+            Assert.That(record.Tip, Is.EqualTo(DesintegrTip.Plasma),
+                "the already-running dissolve keeps its preset — a later weapon type cannot switch it");
+            Assert.That(record.DissolveFrames, Is.EqualTo(2f).Within(1e-3f),
+                "the dissolve must not restart");
+            Assert.That(record.LastDamageType, Is.EqualTo(DamageType.Plasma),
+                "the dissolving guard leaves the record alone");
+            Assert.That(_stats.Overkill, Is.EqualTo(510f).Within(1e-3f),
+                "the hit still banks overkill on the body");
+        }
+
+        [Test]
+        public void LivingPlasmaHit_ThenUntypedLethalBlow_DoesNotInheritPlasma()
+        {
+            _unit.ApplyDamage(new DamageOutcome(hpDamage: 30f, damageType: DamageType.Plasma));
+            Assert.That(CorpseOf(_unit).LastDamageType, Is.EqualTo(DamageType.Plasma),
+                "precondition: the living hit recorded Plasma");
+
+            _unit.TakeDamage(200f);
+
+            UnitCorpseData record = CorpseOf(_unit);
+            Assert.That(_unit.IsAlive, Is.False);
+            Assert.That(record.State, Is.EqualTo(CorpseState.Corpse),
+                "an untyped killing blow is a bullet-equivalent hit and must not inherit the earlier Plasma");
+            Assert.That(record.Tip, Is.EqualTo(DesintegrTip.None));
+            Assert.That(record.LastDamageType, Is.EqualTo(DamageType.PhysicalBullet));
+        }
+
+        [Test]
+        public void TypedKillingBlow_OnALivingUnit_StartsTheTypedDissolveOnDeath()
+        {
+            _unit.TakeDamage(100f, DamageType.Cryo);
+
+            Assert.That(_unit.IsAlive, Is.False);
+            UnitCorpseData record = CorpseOf(_unit);
+            Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving));
+            Assert.That(record.Tip, Is.EqualTo(DesintegrTip.Cryo));
+        }
+
+        [TestCase(DamageType.Plasma, DesintegrTip.Plasma)]
+        [TestCase(DamageType.Cryo, DesintegrTip.Cryo)]
+        public void Phoenix_KilledByTypedApplyDamage_DissolvesWithThatPreset(
+            DamageType damageType, DesintegrTip expectedTip)
+        {
+            var go = new GameObject("CorpseLifecyclePhoenix");
+            UnitDefinition definition = ScriptableObject.CreateInstance<UnitDefinition>();
+            try
+            {
+                var phoenix = go.AddComponent<FlyerController>();
+                definition.id = "phoenix";
+                definition.bloodType = BloodType.Red;
+                definition.leavesCorpse = true;
+                phoenix.Initialize(definition, new UnitStats(500f, 100f));
+
+                bool broke = phoenix.ApplyDamage(new DamageOutcome(hpDamage: 1f, damageType: damageType));
+
+                Assert.That(phoenix.IsAlive, Is.False, "the phoenix still dies to a single typed hit");
+                Assert.That(broke, Is.False, "the one-shot kill breaks no armour");
+                UnitCorpseData record = CorpseOf(phoenix);
+                Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving));
+                Assert.That(record.Tip, Is.EqualTo(expectedTip));
+                Assert.That(record.LastDamageType, Is.EqualTo(damageType));
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(definition);
+            }
         }
 
         // ── Getting back up (boss second life, zombie resurrect) ─────────────────

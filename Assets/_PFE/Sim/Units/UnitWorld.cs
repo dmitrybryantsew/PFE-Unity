@@ -562,8 +562,9 @@ namespace PFE.Sim.Units
         public DesintegrTip Tip;
 
         /// <summary>
-        /// The <c>D_*</c> code of the last hit that landed on a <i>living</i> unit — AS3's
-        /// <c>param2</c>, remembered because the death effect is chosen from it.
+        /// The <c>D_*</c> code of the last hit that landed on this unit — the killing blow on a living
+        /// unit or the hit that started a dissolve on a body, AS3's <c>param2</c>, remembered because
+        /// the death effect is chosen from it.
         /// </summary>
         /// <remarks>
         /// <para><b>Why this has to be stored rather than passed.</b> <c>Unit.damage(param1, param2, …)</c>
@@ -573,10 +574,15 @@ namespace PFE.Sim.Units
         /// time <c>RaiseDeath()</c> reaches <c>EnterCorpse</c> the context is gone — the
         /// <c>DamageOutcome</c> is the only survivor, which is why it carries the type.</para>
         ///
-        /// <para><b>Only written while alive.</b> A hit on a corpse returns early in the controller's
-        /// <c>ApplyDamage</c>, so a body already dissolving cannot have its preset re-decided by
-        /// whoever keeps shooting it — the oracle has the same property, because a dead unit's
-        /// <c>damage()</c> never reaches the <c>hp &lt;= 0</c> block again.</para>
+        /// <para><b>Written while alive and by a hit that starts a dissolve on a body.</b> AS3's
+        /// <c>Unit.damage()</c> has no <c>sost</c> guard, so every hit on a corpse re-enters <c>die()</c>
+        /// (<c>Unit.as:3713-3745</c>; see <c>docs/AUDIT_corpse_damage_and_piercing_2026-10-18.md</c> §3).
+        /// The port re-evaluates <c>DesintegrRules.TipForDamageType</c> on a <c>CorpseState.Corpse</c> hit
+        /// and records the type that selects a preset there. Once the body is
+        /// <c>CorpseState.Dissolving</c>, the non-resetting guard in <c>ApplyCorpseDamage</c> leaves this
+        /// field, the preset and the dissolve countdown untouched, so later shots cannot re-decide the
+        /// burn. An untyped <c>TakeDamage(float)</c> resets the field to
+        /// <see cref="DamageType.PhysicalBullet"/>.</para>
         ///
         /// <para><b><see cref="DamageType.PhysicalBullet"/> is the resting value and the correct one.</b>
         /// It maps to no burn tip, so a unit killed by something that never went through the damage

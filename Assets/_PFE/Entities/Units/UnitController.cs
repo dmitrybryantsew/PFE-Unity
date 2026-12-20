@@ -5942,6 +5942,53 @@ namespace PFE.Entities.Units
 
         // === IDamageable Implementation ===
 
+        [LocalOnly(Note = "Per-call damage type carried by the typed TakeDamage overload; never replicated")]
+        private DamageType _pendingDamageType;
+
+        [LocalOnly(Note = "Whether _pendingDamageType is active for the current TakeDamage call; never replicated")]
+        private bool _hasPendingDamageType;
+
+        /// <summary>
+        /// Apply damage of an explicit type — AS3 <c>Unit.damage(param1, param2, …)</c>'s <c>param2</c>
+        /// on the raw (non-resolver) path.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Carried through the ordinary virtual <see cref="TakeDamage(float)"/> chain</b> so
+        /// every subclass override keeps applying — the player's invulnerability and co-op guards, a
+        /// pet's post-death guard, the phoenix's one-shot kill and the enemy brain's notice.</para>
+        ///
+        /// <para><b>Why the type is not a second copy of the damage path.</b> The raw entry point has
+        /// one body and one set of overrides; a parallel typed body would have to duplicate every one
+        /// of them and would drift. The pending type is read by
+        /// <see cref="IncomingDamageType"/> inside the single virtual body and restored in a
+        /// <c>finally</c>, so a nested call cannot leak its type out.</para>
+        /// </remarks>
+        public void TakeDamage(float damage, DamageType damageType)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+
+            DamageType previousType = _pendingDamageType;
+            bool hadPendingType = _hasPendingDamageType;
+            _pendingDamageType = damageType;
+            _hasPendingDamageType = true;
+            try
+            {
+                TakeDamage(damage);
+            }
+            finally
+            {
+                _pendingDamageType = previousType;
+                _hasPendingDamageType = hadPendingType;
+            }
+        }
+
+        /// <summary>
+        /// The damage type in force for the current hit — the typed overload's argument while it runs,
+        /// otherwise <see cref="DamageType.PhysicalBullet"/>.
+        /// </summary>
+        protected DamageType IncomingDamageType =>
+            _hasPendingDamageType ? _pendingDamageType : DamageType.PhysicalBullet;
+
         /// <summary>
         /// Apply damage to this unit.
         /// Base implementation uses UnitStats if available.
@@ -5976,10 +6023,14 @@ namespace PFE.Entities.Units
 
             if (!IsAlive)
             {
-                ApplyCorpseDamage(damage);
+                ApplyCorpseDamage(damage, IncomingDamageType);
                 return;
             }
 
+            // An untyped hit is a bullet-equivalent hit (`D_BUL`), so it must not inherit the type of an
+            // earlier elemental hit that did not kill — otherwise a scripted or dev-console kill could
+            // dissolve with a stale preset.
+            CorpseData.LastDamageType = IncomingDamageType;
             _unitStats.Damage(damage);
 
             // AS3 `Unit.as:3765-3768` — a hit reveals the target to everyone looking, and it is the one
@@ -6028,7 +6079,7 @@ namespace PFE.Entities.Units
             // applies, which is exactly what is left of AS3's `hp -= param1`.
             if (!IsAlive)
             {
-                ApplyCorpseDamage(outcome.HpDamage);
+                ApplyCorpseDamage(outcome.HpDamage, outcome.DamageType);
                 return false;
             }
 
@@ -6462,6 +6513,22 @@ namespace PFE.Entities.Units
                 EnsureStealthSlot(world);
                 return ref world.AccessCorpse(_stealthHandle);
             }
+        }
+
+        /// <summary>
+        /// The dissolve preset chosen for this unit's body, or <see cref="DesintegrTip.None"/> before a
+        /// dissolve starts (and again once the body has been released).
+        /// </summary>
+        protected DesintegrTip CorpseTip => CorpseData.Tip;
+
+        /// <summary>
+        /// Record the damage type of the hit that is about to kill or dissolve this unit — AS3's
+        /// <c>Unit.damage()</c> remembering <c>param2</c> for <c>die()</c>.
+        /// </summary>
+        protected void SetLastDamageType(DamageType damageType)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            CorpseData.LastDamageType = damageType;
         }
 
         /// <summary>
@@ -7854,13 +7921,16 @@ namespace PFE.Entities.Units
             // state covers.
             if (_unitStats != null)
             {
+                // `TipForDamageType` reads `rnd01` only for `DamageType.Laser`; drawing `Random.value`
+                // for every other death would shift the shared stream for no consumer.
+                float roll = CorpseData.LastDamageType == DamageType.Laser ? Random.value : 0f;
                 DesintegrTip damageTip = DesintegrRules.TipForDamageType(
                     CorpseData.LastDamageType,
                     _unitStats.Overkill,
                     _unitStats.MaxHp.Value,
                     // `trup` — absent definition means a body, which is AS3's own default.
                     _stats == null || _stats.leavesCorpse,
-                    Random.value);
+                    roll);
 
                 if (damageTip != DesintegrTip.None)
                 {
@@ -7894,9 +7964,11 @@ namespace PFE.Entities.Units
         /// <summary>
         /// One hit on a body. AS3's <c>Unit.damage()</c> has no <c>sost</c> guard, so this is the same
         /// <c>hp -= param1</c> as a hit on a living unit — it just has nothing left to spend it on but
-        /// the overkill budget, and that budget is what eventually destroys the body.
+        /// the overkill budget, and that budget is what eventually destroys the body. The hit's own
+        /// damage type is re-evaluated against the dissolution table, as AS3 re-enters <c>die()</c> on
+        /// every corpse hit (<c>Unit.as:3713-3745</c>).
         /// </summary>
-        private void ApplyCorpseDamage(float damage)
+        private void ApplyCorpseDamage(float damage, DamageType damageType = DamageType.PhysicalBullet)
         {
             // `CorpseState.None` means "not alive, but not a body" — the player's game-over path, or a
             // death this peer is not authoritative for. Neither has anything to damage: the player's
@@ -7906,6 +7978,31 @@ namespace PFE.Entities.Units
             if (CorpseData.State != CorpseState.Corpse && CorpseData.State != CorpseState.Dissolving) return;
 
             _unitStats.Damage(damage);
+
+            // A dissolve already running owns the preset and the countdown: later hits bank overkill but
+            // must not restart the burn or switch its tip.
+            if (CorpseData.State == CorpseState.Dissolving)
+            {
+                return;
+            }
+
+            // The damage-type arm outranks the overkill arm, exactly as `param1 > 0` outranks
+            // `hp <= -maxhp * 2` in `Unit.die()`. The roll is Laser-only — `TipForDamageType` reads it
+            // nowhere else — so no other hit consumes from the shared random stream.
+            float roll = damageType == DamageType.Laser ? Random.value : 0f;
+            DesintegrTip damageTip = DesintegrRules.TipForDamageType(
+                damageType,
+                _unitStats.Overkill,
+                _unitStats.MaxHp.Value,
+                _stats == null || _stats.leavesCorpse,
+                roll);
+
+            if (damageTip != DesintegrTip.None)
+            {
+                CorpseData.LastDamageType = damageType;
+                BeginDissolve(damageTip);
+                return;
+            }
 
             if (_unitStats.CorpseDestroyed)
             {

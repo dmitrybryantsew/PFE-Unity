@@ -391,6 +391,56 @@ namespace PFE.Tests.Editor.Combat
                 "duplicated setup path, and `CorpseState.Dissolving` is what makes the dissolve tick");
         }
 
+        [Test]
+        public void ApplyCorpseDamage_TakesDamageType_AndAsksTheTableBeforeTheBloodArm()
+        {
+            // AS3's `Unit.damage()` has no `sost` guard (Unit.as:3713-3745): every hit on a corpse
+            // re-enters `die()` with the hit's own `param2`, so the disintegration table runs again on a
+            // body and its `param1 > 0` arm still outranks the overkill blood arm. Without this a body
+            // could only ever dissolve from accumulated overkill, never from the weapon shooting it.
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped("Entities/Units/UnitController.cs"),
+                "private void ApplyCorpseDamage(float damage, DamageType damageType = DamageType.PhysicalBullet)");
+
+            int damage = body.IndexOf("_unitStats.Damage(damage)", System.StringComparison.Ordinal);
+            int guard = body.IndexOf("CorpseData.State == CorpseState.Dissolving", System.StringComparison.Ordinal);
+            int table = body.IndexOf("TipForDamageType", System.StringComparison.Ordinal);
+            int blood = body.IndexOf("BeginCorpseDestroy()", System.StringComparison.Ordinal);
+            int dissolve = body.IndexOf("BeginDissolve(damageTip)", System.StringComparison.Ordinal);
+
+            Assert.That(damage, Is.GreaterThanOrEqualTo(0),
+                "positive control: this is the corpse damage body and the hit must bank overkill first");
+            Assert.That(guard, Is.GreaterThanOrEqualTo(0),
+                "the non-resetting guard must exist: an already dissolving body keeps its preset and countdown");
+            Assert.That(table, Is.GreaterThanOrEqualTo(0),
+                "a corpse hit has to consult the damage-type table, like the killing blow does");
+            Assert.That(blood, Is.GreaterThanOrEqualTo(0),
+                "control: this is the corpse body's overkill destroy arm");
+
+            Assert.That(damage, Is.LessThan(guard),
+                "the hit banks overkill before the already-dissolving early return");
+            Assert.That(guard, Is.LessThan(table),
+                "a dissolving body returns before the damage-type table can pick a new preset");
+            Assert.That(table, Is.LessThan(blood),
+                "the damage-type arm outranks the overkill destroy, as `param1 > 0` outranks `hp <= -maxhp*2`");
+            Assert.That(dissolve, Is.GreaterThan(table),
+                "the decided tip must go through the one dissolve entry point");
+        }
+
+        [Test]
+        public void EnterCorpse_DrawsTheDisintegrationRollOnlyForLaser()
+        {
+            // `TipForDamageType` reads `rnd01` only for `DamageType.Laser`. Drawing `Random.value` for
+            // every death consumes from the shared stream for no consumer.
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped("Entities/Units/UnitController.cs"),
+                "private void EnterCorpse()");
+
+            Assert.That(body,
+                Does.Contain("CorpseData.LastDamageType == DamageType.Laser ? Random.value : 0f"),
+                "the roll must be conditional on Laser so a non-laser death consumes no random value");
+        }
+
         private static int CountOccurrences(string haystack, string needle)
         {
             int count = 0;

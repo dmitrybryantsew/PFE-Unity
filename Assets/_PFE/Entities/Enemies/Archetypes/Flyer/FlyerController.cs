@@ -116,16 +116,23 @@ namespace PFE.Entities.Enemies.Archetypes
 
         public override void TakeDamage(float damage)
         {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            if (IsReplicatedMirror) return;
+
             // `IsAlive` in the condition, not just `damage > 0`: the phoenix's one-shot kill is the
             // LIVING behaviour. A hit on its corpse has to fall through to the base class, or the
             // body would be immune to damage forever (this arm calls RaiseDeath instead of
             // applying damage, and RaiseDeath is latched once per death).
             if (damage > 0f && IsAlive && IsPhoenix)
             {
-                if (_unitStats != null)
+                if (_unitStats == null)
                 {
-                    _unitStats.Damage(_unitStats.CurrentHp.Value);
+                    Debug.LogWarning($"[{GetType().Name}] TakeDamage called but no UnitStats assigned!");
+                    return;
                 }
+
+                _unitStats.Damage(_unitStats.CurrentHp.Value);
+                SetLastDamageType(IncomingDamageType);
                 RaiseDeath();
                 return;
             }
@@ -134,14 +141,21 @@ namespace PFE.Entities.Enemies.Archetypes
 
         public override bool ApplyDamage(in PFE.Systems.Combat.DamageOutcome outcome)
         {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            if (IsReplicatedMirror) return false;
+
             if (outcome.HpDamage > 0f && IsAlive && IsPhoenix)
             {
-                if (_unitStats != null)
+                if (_unitStats == null)
                 {
-                    _unitStats.Damage(_unitStats.CurrentHp.Value);
+                    Debug.LogWarning($"[{GetType().Name}] ApplyDamage called but no UnitStats assigned!");
+                    return false;
                 }
+
+                _unitStats.Damage(_unitStats.CurrentHp.Value);
+                SetLastDamageType(outcome.DamageType);
                 RaiseDeath();
-                return true;
+                return false;
             }
             return base.ApplyDamage(outcome);
         }

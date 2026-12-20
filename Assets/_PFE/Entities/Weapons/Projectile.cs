@@ -3454,7 +3454,15 @@ namespace PFE.Entities.Weapons
             }
 
             float finalDamage = overrideDamage >= 0f ? overrideDamage : _remainingDamage;
-            target.TakeDamage(finalDamage);
+            if (target is PFE.Entities.Units.UnitController unit)
+            {
+                unit.TakeDamage(finalDamage,
+                    _hasDamageContext ? _damageContext.DamageType : DamageType.PhysicalBullet);
+            }
+            else
+            {
+                target.TakeDamage(finalDamage);
+            }
 
             _damageDealtPublisher?.Publish(new DamageDealtMessage
             {
