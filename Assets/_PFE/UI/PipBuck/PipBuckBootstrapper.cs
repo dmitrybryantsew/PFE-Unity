@@ -899,14 +899,18 @@ namespace PFE.UI.PipBuck
             _vendorSubscription = subscriber.Subscribe(message =>
             {
                 CampaignManager campaign = Campaign;
-                VendorRuntime vendor = campaign?.Vendors.Get(message.VendorId);
+                VendorRuntime vendor = null;
+                if (campaign != null)
+                {
+                    campaign.TryGetVendor(message.VendorId, message.NpcId, out vendor);
+                }
 
                 if (vendor == null)
                 {
                     Debug.LogWarning($"[PipBuckBootstrapper] VendorOpenedMessage names '{message.VendorId}' " +
-                                     "but the campaign has no such vendor. The NPC's `vendor` attribute and " +
-                                     "the imported <vendor> blocks disagree — the shelf would be empty, so " +
-                                     "the page is not opened.");
+                                     "but the campaign has neither that vendor nor the seams to generate one. " +
+                                     "The NPC's `vendor` attribute and the imported <vendor> blocks disagree — " +
+                                     "the shelf would be empty, so the page is not opened.");
                     return;
                 }
 
@@ -972,7 +976,12 @@ namespace PFE.UI.PipBuck
                 // stock, which is `onoff(4)`'s job.
                 if (_vendorPage != null && !string.IsNullOrEmpty(message.VendorId))
                 {
-                    VendorRuntime clinicVendor = Campaign?.Vendors.Get(message.VendorId);
+                    VendorRuntime clinicVendor = null;
+                    CampaignManager campaign = Campaign;
+                    if (campaign != null)
+                    {
+                        campaign.TryGetVendor(message.VendorId, message.NpcId, out clinicVendor);
+                    }
                     if (clinicVendor != null)
                     {
                         _vendorPage.SetContext(clinicVendor, message.NpcId, message.NpcInter);
@@ -981,9 +990,10 @@ namespace PFE.UI.PipBuck
                     {
                         Debug.LogWarning(
                             $"[PipBuckBootstrapper] ClinicOpenedMessage names vendor " +
-                            $"'{message.VendorId}', but the campaign has no such vendor — the doctor's " +
-                            "shelf will not be reachable from the Vendor tab. (The clinic itself still " +
-                            "opens; `vendor='nope'` on the autodoc is the expected case.)");
+                            $"'{message.VendorId}', but the campaign has neither that vendor nor the seams " +
+                            "to generate one — the doctor's shelf will not be reachable from the Vendor " +
+                            "tab. (The clinic itself still opens; `vendor='nope'` on the autodoc is the " +
+                            "expected case.)");
                     }
                 }
 
@@ -1051,9 +1061,13 @@ namespace PFE.UI.PipBuck
                 ClinicVendorProvider = () =>
                 {
                     string vendorId = _medPage?.ClinicVendorId;
-                    return string.IsNullOrEmpty(vendorId)
-                        ? null
-                        : Campaign?.Vendors.Get(vendorId);
+                    if (string.IsNullOrEmpty(vendorId)) return null;
+
+                    CampaignManager campaign = Campaign;
+                    return campaign != null &&
+                           campaign.TryGetVendor(vendorId, _medPage?.Context.NpcId, out VendorRuntime clinicVendor)
+                        ? clinicVendor
+                        : null;
                 },
             };
         }

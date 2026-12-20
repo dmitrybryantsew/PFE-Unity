@@ -179,6 +179,18 @@ internal static class CampaignAndScriptingInstaller
                     : 0;
             };
 
+            // AS3 `UnitNPC` hands its constructor's `ndif` — the room's `locDifLevel` — to a generated
+            // vendor's `setRndBuys` (UnitNPC.as:95, Vendor.as:103). The live room carries that number on
+            // `difficulty.enemyLevel`.
+            campaign.VendorLevelProvider = _ =>
+            {
+                PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+                PFE.Systems.Map.RoomInstance room = player != null ? player.CurrentRoom : null;
+                return room != null && room.difficulty != null
+                    ? (int)room.difficulty.enemyLevel
+                    : 1;
+            };
+
             // AS3 CheckPoint.activate() (:191-201): heal(pers.manaCPres, 6) THEN expa(loc.unXp * 3).
             // A lazy lookup, like the two vendors above — the player is rebuilt on respawn and on
             // room change, so resolving CharacterStats once would pay a destroyed object. The

@@ -168,6 +168,10 @@ namespace PFE.Systems.Trade
         /// <summary>AS3 <c>Vendor.xml</c> — the block this vendor was built from, or null.</summary>
         public VendorDefinition Xml { get; private set; }
 
+        /// <summary>Which construction branch built the shelf — <c>vendor</c>, <c>doctor</c> or
+        /// <c>random</c> (<c>Vendor.as:24, 136-147</c>).</summary>
+        public VendorKind Kind { get; private set; }
+
         private readonly IRngService _rng;
         private readonly IVendorItemSource _items;
 
@@ -181,6 +185,7 @@ namespace PFE.Systems.Trade
             _rng = rng ?? throw new ArgumentNullException(nameof(rng));
             _items = items ?? throw new ArgumentNullException(nameof(items));
             Xml = xml;
+            Kind = xml != null && xml.IsRandom ? VendorKind.Random : VendorKind.Vendor;
 
             if (xml != null && !xml.IsRandom)
             {
@@ -259,6 +264,7 @@ namespace PFE.Systems.Trade
         {
             _rng = rng ?? throw new ArgumentNullException(nameof(rng));
             _items = items ?? throw new ArgumentNullException(nameof(items));
+            Kind = kind;
             SetRndBuys(level, kind, barterLevel);
             RollMoney();
         }

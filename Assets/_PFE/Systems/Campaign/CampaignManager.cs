@@ -104,6 +104,23 @@ namespace PFE.Systems.Campaign
         public VendorRegistry Vendors => _vendors;
 
         /// <summary>
+        /// The XML-less vendors generated for a trader whose vendor id has no <c>&lt;vendor&gt;</c>
+        /// block — <c>NPC.as:82</c> <c>new Vendor(param4, null, null, vid)</c>. Kept out of
+        /// <see cref="_vendors"/> for two reasons: a generated shelf belongs to the NPC instance and
+        /// must survive closing/reopening the page, and <c>Vendor.save()</c> returns null for an
+        /// XML-less vendor so it must be absent from the save payload (<c>Vendor.as:314-320</c>).
+        /// </summary>
+        private readonly Dictionary<string, VendorRuntime> _generatedVendors =
+            new Dictionary<string, VendorRuntime>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// AS3 <c>ndif</c> — the level handed to a generated vendor's <c>setRndBuys</c>
+        /// (<c>UnitNPC.as:95</c>, <c>Vendor.as:103</c>). Null reads as 1. Wired to the live room's
+        /// difficulty by the container.
+        /// </summary>
+        public Func<VendorKind, int> VendorLevelProvider { get; set; }
+
+        /// <summary>
         /// AS3 <c>World.w.pers.limitBuys</c>, read by the refill sweep (<c>Vendor.as:304</c>). A
         /// <see cref="Func{TResult}"/> for the same reason every status provider is one: the player does
         /// not exist when this manager is constructed. Null reads as the field's own default, 1
@@ -221,8 +238,8 @@ namespace PFE.Systems.Campaign
         /// part of the trade subsystem. The container path registers both, so production is never in
         /// the null case — and <see cref="Initialize"/> reports it by name if it ever is.</para>
         /// </summary>
-        private readonly IVendorItemSource _vendorItems;
-        private readonly PFE.Core.Rng.IRngService _vendorRng;
+        private IVendorItemSource _vendorItems;
+        private PFE.Core.Rng.IRngService _vendorRng;
 
         public CampaignManager(
             ISubscriber<LandTransitionMessage> transitionSubscriber = null,
@@ -637,6 +654,10 @@ namespace PFE.Systems.Campaign
                 return;
             }
 
+            _vendorItems = items;
+            _vendorRng = rng;
+            _generatedVendors.Clear();
+
             CampaignCatalog catalog = Catalog;
             IReadOnlyList<VendorDefinition> definitions = catalog?.AllVendors;
 
@@ -826,6 +847,14 @@ namespace PFE.Systems.Campaign
                 return;
             }
 
+            // NPC.as:82 — an id with no imported <vendor> block still gets a generated shelf
+            // (`new Vendor(ndif, null, null, vid)`). Materialise it here so the cache exists even if
+            // the subscriber resolves it lazily, and so reopening the same NPC reuses that shelf.
+            if (_vendors.Get(vendorId) == null)
+            {
+                GetOrCreateGeneratedVendor(vendorId, npcId);
+            }
+
             if (_vendorOpenedPublisher == null)
             {
                 Debug.LogWarning($"[CampaignManager] RequestTrade('{vendorId}') has no publisher — no " +
@@ -835,6 +864,41 @@ namespace PFE.Systems.Campaign
             }
 
             _vendorOpenedPublisher.Publish(new VendorOpenedMessage(npcId, vendorId, npcInter));
+        }
+
+        /// <summary>
+        /// Resolve the live vendor for a trade context: the imported <c>&lt;vendor&gt;</c> block
+        /// first, otherwise the generated shelf cached per <paramref name="npcId"/>
+        /// (<c>NPC.as:82</c>, <c>Vendor.as:99-104</c>).
+        /// </summary>
+        public bool TryGetVendor(string vendorId, string npcId, out VendorRuntime vendor)
+        {
+            vendor = null;
+            if (string.IsNullOrEmpty(vendorId)) return false;
+
+            vendor = _vendors.Get(vendorId);
+            if (vendor != null) return true;
+
+            vendor = GetOrCreateGeneratedVendor(vendorId, npcId);
+            return vendor != null;
+        }
+
+        private VendorRuntime GetOrCreateGeneratedVendor(string vendorId, string npcId)
+        {
+            if (string.IsNullOrEmpty(vendorId)) return null;
+
+            string key = string.IsNullOrEmpty(npcId) ? vendorId : npcId;
+            if (_generatedVendors.TryGetValue(key, out VendorRuntime existing)) return existing;
+            if (_vendorItems == null || _vendorRng == null) return null;
+
+            VendorKind kind = string.Equals(vendorId, "doctor", StringComparison.Ordinal)
+                ? VendorKind.Doctor : VendorKind.Vendor;
+            int level = VendorLevelProvider?.Invoke(kind) ?? 1;
+            int barterLevel = VendorBarterLevelProvider?.Invoke() ?? 0;
+
+            var generated = new VendorRuntime(level, kind, barterLevel, _vendorRng, _vendorItems);
+            _generatedVendors[key] = generated;
+            return generated;
         }
 
         /// <summary>

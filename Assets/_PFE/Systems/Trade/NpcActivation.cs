@@ -49,7 +49,7 @@ namespace PFE.Systems.Trade
     public readonly struct NpcActivationInput
     {
         public NpcActivationInput(string npcInter, bool hasVendor, bool dialogueMatched, int rep,
-            bool hasLegacyDialogue, bool hasOwner)
+            bool hasLegacyDialogue, bool hasOwner, string vendorId = null)
         {
             NpcInter = npcInter ?? string.Empty;
             HasVendor = hasVendor;
@@ -57,6 +57,7 @@ namespace PFE.Systems.Trade
             Rep = rep;
             HasLegacyDialogue = hasLegacyDialogue;
             HasOwner = hasOwner;
+            VendorId = vendorId ?? string.Empty;
         }
 
         /// <summary>AS3 <c>NPC.npcInter</c> — <c>""</c>, <c>travel</c>, <c>v</c>, <c>vr</c>, <c>doc</c>,
@@ -65,6 +66,13 @@ namespace PFE.Systems.Trade
 
         /// <summary>Whether the NPC owns a <c>Vendor</c> (<c>NPC.as:236</c>).</summary>
         public bool HasVendor { get; }
+
+        /// <summary>
+        /// AS3 <c>this.vendor.id</c> — the id the device carries in <c>pip.vendor</c>. For a trader
+        /// with no persona this is the unit id itself (<c>NPC.as:82</c> generates a <c>Vendor</c> for
+        /// a <c>vid</c> with no XML block), otherwise the persona's <c>vendor</c> attribute.
+        /// </summary>
+        public string VendorId { get; }
 
         /// <summary>Whether <c>check(true)</c> found a dialogue branch — and, in the oracle, <i>ran</i> it
         /// (<c>NPC.as:207</c>).</summary>

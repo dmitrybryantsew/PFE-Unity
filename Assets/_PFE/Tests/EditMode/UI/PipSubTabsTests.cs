@@ -667,6 +667,22 @@ namespace PFE.Tests.EditMode.UI
         }
 
         [Test]
+        public void Label_DoctorRepairTabUsesMed1()
+        {
+            // PipPageVend.as:98-101 — npcInter == "doc" relabels the Repair sub-tab with `med1`.
+            var doc = new PipSubTabContext("doctor", "doc", null, false);
+            var table = PipTextTable.Parse(
+                "<all><pip id='med1'><n>Healing</n></pip>" +
+                "<pip id='vend3'><n>Repair</n></pip></all>");
+
+            Assert.That(PipSubTabs.Label(Vend, 3, table, doc), Is.EqualTo("Healing"));
+            Assert.That(PipSubTabs.Label(Vend, 3, table), Is.EqualTo("Repair"));
+
+            var repairable = new PipSubTabContext("vendor", "vr", null, false);
+            Assert.That(PipSubTabs.Label(Vend, 3, table, repairable), Is.EqualTo("Repair"));
+        }
+
+        [Test]
         public void Label_PrefersTheDocumentOverTheFallback()
         {
             // The positive control for the fallback table, and it is not optional. `Label` was built

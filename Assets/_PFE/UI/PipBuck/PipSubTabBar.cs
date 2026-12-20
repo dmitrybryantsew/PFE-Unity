@@ -221,7 +221,7 @@ namespace PFE.UI.PipBuck
                 // PipPage.as:148 — `_loc3_.text.text = Res.pipText(this.pp + _loc4_)`.
                 if (_labels[i] != null)
                 {
-                    _labels[i].text = PipSubTabs.Label(pageId, slot, text);
+                    _labels[i].text = PipSubTabs.Label(pageId, slot, text, context);
                 }
 
                 // PipPage.as:894-915 — frame 2 for the current sub-tab, `signs[n] + 2` for a signed

@@ -382,14 +382,47 @@ namespace PFE.Systems.Trade
         /// Whether a damaged item is listed — weapons exclude tips 0 and 4 and <c>respect == 1</c>
         /// (<c>PipPageVend.as:323-343</c>); armour is listed only for tips below 3 (<c>:344-360</c>).
         /// </summary>
-        public static bool IsRepairable(string tip, float hp, float maxHp, bool respects = false)
+        public static bool IsRepairable(string tip, float hp, float maxHp, bool respects = false,
+            int weaponTip = -1)
         {
             if (maxHp <= 0f || hp >= maxHp) return false;
             if (respects) return false;
 
-            if (tip == "weapon") return true;
+            if (tip == "weapon")
+            {
+                // PipPageVend.as:327 — `w.tip != 0 && w.tip != 4 && w.respect != 1`.
+                if (weaponTip == 0 || weaponTip == 4) return false;
+                return true;
+            }
+
             if (tip == "armor") return true;
             return false;
+        }
+
+        /// <summary>
+        /// PipPageVend.as:997-1011 — <c>sellAll()</c> selects every <c>valuables</c> row up to its held
+        /// count, skipping everything else. Returns the caps added to <c>vend.kolSell</c>.
+        /// </summary>
+        public static float SelectAllValuables(IReadOnlyList<VendorSellRow> rows,
+            IDictionary<string, int> bouByRid)
+        {
+            if (rows == null || bouByRid == null) return 0f;
+
+            float added = 0f;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                VendorSellRow row = rows[i];
+                if (!string.Equals(row.Tip, "valuables", StringComparison.Ordinal)) continue;
+
+                int current = bouByRid.TryGetValue(row.Rid, out int bou) ? bou : 0;
+                int add = row.Kol - current;
+                if (add <= 0) continue;
+
+                bouByRid[row.Rid] = current + add;
+                added += row.Price * add;
+            }
+
+            return added;
         }
 
         // ── Sorting ───────────────────────────────────────────────────────────

@@ -254,6 +254,34 @@ namespace PFE.Tests.Editor.Trade
                 ":323-343 excludes respect == 1");
         }
 
+        [Test]
+        public void IsRepairable_ExcludesWeaponTipsZeroAndFour()
+        {
+            // PipPageVend.as:327 — `w.tip != 0 && w.tip != 4`.
+            Assert.IsFalse(VendorTradeRules.IsRepairable("weapon", 50f, 100f, weaponTip: 0));
+            Assert.IsFalse(VendorTradeRules.IsRepairable("weapon", 50f, 100f, weaponTip: 4));
+            Assert.IsTrue(VendorTradeRules.IsRepairable("weapon", 50f, 100f, weaponTip: 2));
+        }
+
+        [Test]
+        public void SelectAllValuables_SelectsOnlyValuablesUpToHeldCount()
+        {
+            var rows = new List<VendorSellRow>
+            {
+                new VendorSellRow { Rid = "v1", Tip = "valuables", Kol = 3, Price = 10 },
+                new VendorSellRow { Rid = "v2", Tip = "valuables", Kol = 2, Price = 5 },
+                new VendorSellRow { Rid = "o1", Tip = "misc", Kol = 4, Price = 7 },
+            };
+            var bou = new Dictionary<string, int> { ["v1"] = 1 };
+
+            float added = VendorTradeRules.SelectAllValuables(rows, bou);
+
+            Assert.AreEqual(3, bou["v1"]);
+            Assert.AreEqual(2, bou["v2"]);
+            Assert.IsFalse(bou.ContainsKey("o1"), "Non-valuables stay unselected.");
+            Assert.AreEqual(2 * 10f + 2 * 5f, added, 0.001f);
+        }
+
         // ── Sorting (PipPageVend.as:213) ──────────────────────────────────────
 
         [Test]

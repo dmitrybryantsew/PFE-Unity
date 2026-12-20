@@ -397,7 +397,14 @@ namespace PFE.UI.PipBuck
             {
                 GameArmorInstance armor = pair.Value;
                 ItemDefinition definition = armor.Definition;
-                if (definition == null || definition.sellPrice <= 0) continue;
+                if (definition == null) continue;
+
+                // Same row-vs-asset rule as the item and weapon loops: every ItemDefinition asset
+                // carries the placeholder sellPrice: 5, so the sellable gate and the price come from
+                // the item row's @sell (ItemPriceRules).
+                int armorSell = PFE.Systems.Items.ItemPriceRules.SellPrice(
+                    ItemRowAttrsProvider?.Invoke(definition.itemId), definition.sellPrice);
+                if (armorSell <= 0) continue;
 
                 _sellRows.Add(new VendorSellRow
                 {
@@ -406,7 +413,7 @@ namespace PFE.UI.PipBuck
                     Tip = "armor",
                     Name = PipItemNames.Armor(TextTable, definition.itemId, definition.displayName),
                     Kol = 1,
-                    Price = definition.sellPrice,
+                    Price = armorSell,
                     SortName = SortNameFor("armor")
                 });
             }
@@ -426,13 +433,39 @@ namespace PFE.UI.PipBuck
             {
                 GameWeaponInstance weapon = pair.Value;
                 ItemDefinition definition = weapon.Definition ?? _resolveItem?.Invoke(weapon.ItemId);
-                if (!VendorTradeRules.IsRepairable("weapon", weapon.CurrentHealth, weapon.MaxHealth)) continue;
 
-                // PipPageVend.as:829-850 — `mp = 1` for a weapon. The base price is the item row's
-                // `@price`; a weapon with no item row falls back to `com@price` (WeaponDefinition:589).
-                float basePrice = definition != null && definition.basePrice > 0
-                    ? definition.basePrice
-                    : weapon.WeaponDefinition != null ? weapon.WeaponDefinition.comPrice : 0f;
+                // PipPageVend.as:327 — `w.tip != 0 && w.tip != 4 && w.respect != 1 && w.hp < w.maxhp`.
+                int weaponTip = weapon.WeaponDefinition != null
+                    ? (int)weapon.WeaponDefinition.weaponType
+                    : -1;
+                bool hidden = weapon.Respect == WeaponRespect.Hidden;
+                if (!VendorTradeRules.IsRepairable("weapon", weapon.CurrentHealth, weapon.MaxHealth,
+                        hidden, weaponTip)) continue;
+
+                // PipPageVend.as:829-850 — `mp = 1` for a weapon. The repair base is the item row's
+                // price when the mirror has one, then the weapon row's variant price, then comPrice —
+                // the item asset's basePrice is the placeholder 10, not data.
+                string weaponRowAttrs = definition != null
+                    ? ItemRowAttrsProvider?.Invoke(definition.itemId)
+                    : null;
+                float basePrice = 0f;
+                if (PFE.Systems.Items.ItemPriceRules.HasPrice(weaponRowAttrs))
+                {
+                    basePrice = PFE.Systems.Items.ItemPriceRules.BuyBase(weaponRowAttrs, 0);
+                }
+
+                if (basePrice <= 0f && weapon.WeaponDefinition != null)
+                {
+                    float variantPrice = weapon.Variant > 0
+                        ? WeaponVariantStats.VariantPrice(weapon.WeaponDefinition)
+                        : 0f;
+                    basePrice = variantPrice > 0f ? variantPrice : weapon.WeaponDefinition.comPrice;
+                }
+
+                if (basePrice <= 0f && definition != null)
+                {
+                    basePrice = definition.basePrice;
+                }
 
                 if (basePrice <= 0f) continue;
 
@@ -459,7 +492,14 @@ namespace PFE.UI.PipBuck
                 if (definition == null) continue;
                 if (!VendorTradeRules.IsRepairable("armor", armor.CurrentHealth, armor.MaxHealth)) continue;
 
-                int price = VendorTradeRules.RepairPrice(definition.basePrice, armor.CurrentHealth,
+                // Same row-vs-asset rule as the sell loop: the asset's basePrice is the placeholder
+                // 10, while the item row carries the real @price the Oracle repairs against
+                // (PipPageVend.as:327-360, :594).
+                int basePrice = PFE.Systems.Items.ItemPriceRules.BuyBase(
+                    ItemRowAttrsProvider?.Invoke(definition.itemId), definition.basePrice);
+                if (basePrice <= 0) continue;
+
+                int price = VendorTradeRules.RepairPrice(basePrice, armor.CurrentHealth,
                     armor.MaxHealth, vendorMult, armorMult);
 
                 _repairRows.Add(new VendorRepairRow

@@ -108,6 +108,14 @@ namespace PFE.Entities.Units
         /// <summary>AS3 <c>targNPC</c> — the persona. <c>null</c> when the placement named one the catalogue does not have.</summary>
         NpcDefinition _persona;
 
+        /// <summary>
+        /// The class-default art persona used when <see cref="_persona"/> is absent —
+        /// <c>UnitNPC.as:146-155</c>: a unit with id <c>doctor</c> draws <c>visualDoctor</c>, everything
+        /// else <c>visualVendor</c>. Kept separate from <see cref="_persona"/> on purpose: the art
+        /// stand-in must never supply interaction or vendor data.
+        /// </summary>
+        NpcDefinition _artPersona;
+
         /// <summary>AS3 <c>npcId</c> — the persona id, or the unit's own id when the placement named none.</summary>
         string _npcId = string.Empty;
 
@@ -365,6 +373,48 @@ namespace PFE.Entities.Units
         public NpcDefinition Persona => _persona;
 
         /// <summary>
+        /// The class-default art persona (<c>UnitNPC.as:146-155</c>), or <c>null</c> when the real
+        /// persona was found. Separate from <see cref="Persona"/> so a fixture can tell the two apart.
+        /// </summary>
+        public NpcDefinition ArtPersona => _artPersona;
+
+        /// <summary>
+        /// <c>UnitNPC.as:146-155</c> — the class-default art for a trader with no persona: a doctor
+        /// uses <c>visualDoctor</c>, everything else <c>visualVendor</c>. Mapped onto the imported
+        /// persona assets that carry those visuals and their <c>0.3156</c> clip scale.
+        /// </summary>
+        public static string DefaultPersonaIdFor(string unitId) =>
+            string.Equals(unitId, "doctor", StringComparison.Ordinal) ? "vendor_medic" : "vendor_random";
+
+        static bool IsGeneratedTraderUnit(string unitId) =>
+            string.Equals(unitId, "vendor", StringComparison.Ordinal) ||
+            string.Equals(unitId, "doctor", StringComparison.Ordinal);
+
+        string EffectiveNpcId => _persona != null && !string.IsNullOrEmpty(_persona.npcId)
+            ? _persona.npcId : _npcId;
+
+        string EffectiveNpcInter
+        {
+            get
+            {
+                if (_persona != null) return _persona.interactionType;
+                if (!IsGeneratedTraderUnit(_npcId)) return string.Empty;
+                // NPC.as:83-90 — `vid == "doctor"` → "doc", otherwise the generated vendor is "vr".
+                return _npcId == "doctor" ? "doc" : "vr";
+            }
+        }
+
+        string EffectiveVendorId
+        {
+            get
+            {
+                if (_persona != null) return _persona.vendorId;
+                // NPC.as:82 — `new Vendor(ndif, null, null, vid)`, reached when `vid` has no block.
+                return IsGeneratedTraderUnit(_npcId) ? _npcId : string.Empty;
+            }
+        }
+
+        /// <summary>
         /// AS3 <c>UnitNPC.as:125-127</c> — <c>id_replic = this.npcXML.@replic</c>, i.e. the persona's
         /// voice set, not the unit row's.
         ///
@@ -472,13 +522,26 @@ namespace PFE.Entities.Units
             // UnitNPC.as:70-77 — an empty `cid` becomes the literal id "npc"; the persona id then comes
             // from `xml.@npc` at :89, falling back to that id at :94-96.
             string personaId = placement != null ? placement.GetAttribute("npc") : null;
+            if (string.IsNullOrEmpty(personaId) && placement != null)
+            {
+                personaId = placement.unitId;
+            }
             _npcId = string.IsNullOrEmpty(personaId) ? "npc" : personaId;
 
+            _artPersona = null;
             INpcDefinitionProvider provider = _npcProvider ?? ResourcesNpcDefinitionProvider.Shared;
             if (!provider.TryGetNpc(_npcId, out _persona))
             {
                 _persona = null;
-                if (!_reportedMissingPersona)
+
+                // UnitNPC.as:146-155 — no persona still draws the class default. Resolve it through the
+                // catalogue so the sprite carries its scale; never let it stand in for interaction data.
+                if (placement != null && !string.IsNullOrEmpty(placement.unitId))
+                {
+                    provider.TryGetNpc(DefaultPersonaIdFor(placement.unitId), out _artPersona);
+                }
+
+                if (_artPersona == null && !_reportedMissingPersona)
                 {
                     _reportedMissingPersona = true;
                     Debug.LogWarning(
@@ -502,6 +565,10 @@ namespace PFE.Entities.Units
                 {
                     _equippedWeaponIds.Add(_persona.secondaryWeapon);
                 }
+            }
+            else if (_artPersona != null)
+            {
+                ApplyPersonaArt(_artPersona);
             }
 
             if (placement == null)
@@ -640,10 +707,12 @@ namespace PFE.Entities.Units
                                                   out float feetGapPixels))
             {
                 UnitSpriteAnchor.ApplyWithFeetGap(_npcRenderer, persona.visualSprite, feetGapPixels,
-                                                  Vector2.one);
+                                                  persona.VisualScale);
             }
             else
             {
+                Vector2 scale = persona.VisualScale;
+                _npcRenderer.transform.localScale = new Vector3(scale.x, scale.y, 1f);
                 UnitSpriteAnchor.ApplyTo(_npcRenderer, persona.visualSprite, new Vector2Int(-1, -1));
             }
 
@@ -684,7 +753,7 @@ namespace PFE.Entities.Units
         {
             base.SetVisualRenderer(visualRenderer);
             _npcRenderer = visualRenderer;
-            ApplyPersonaArt(_persona);
+            ApplyPersonaArt(_persona ?? _artPersona);
         }
 
         // ── Initialization: the persona's weapon ───────────────────────────────────────────────────
@@ -1702,13 +1771,13 @@ namespace PFE.Entities.Units
         {
             get
             {
-                if (_persona == null)
+                if (_persona == null && !IsGeneratedTraderUnit(_npcId))
                 {
                     return "dial";
                 }
 
                 NpcActivationInput input = BuildActivationInput(out _, out _);
-                return NpcActivation.InteractionVerb(input, _persona.userAction2);
+                return NpcActivation.InteractionVerb(input, _persona?.userAction2);
             }
         }
 
@@ -1786,7 +1855,7 @@ namespace PFE.Entities.Units
                 }
             }
 
-            if (_persona == null)
+            if (_persona == null && !IsGeneratedTraderUnit(_npcId))
             {
                 ReportUnwiredActivation("(no persona)");
                 return;
@@ -1813,7 +1882,7 @@ namespace PFE.Entities.Units
                     return;
                 }
 
-                campaign.ActivateNpc(_persona.interactionType);
+                campaign.ActivateNpc(EffectiveNpcInter);
                 return;
             }
 
@@ -1831,7 +1900,7 @@ namespace PFE.Entities.Units
                     return;
                 }
 
-                campaign.RequestTrade(_persona.npcId, _persona.vendorId, _persona.interactionType);
+                campaign.RequestTrade(EffectiveNpcId, EffectiveVendorId, EffectiveNpcInter);
                 return;
             }
 
@@ -1876,7 +1945,7 @@ namespace PFE.Entities.Units
                 // `pip(6)` writes all three device fields before it opens the page, so the doctor's own
                 // shelf is reachable from the Vendor tab while the clinic is up. Dropping the vendor id
                 // is what made a doctor's trade unreachable (see ClinicOpenedMessage).
-                campaign.RequestClinic(_persona.npcId, _persona.interactionType, _persona.vendorId);
+                campaign.RequestClinic(EffectiveNpcId, EffectiveNpcInter, EffectiveVendorId);
                 return;
             }
 
@@ -1905,14 +1974,18 @@ namespace PFE.Entities.Units
                 }
             }
 
+            string npcInter = EffectiveNpcInter;
+            string vendorId = EffectiveVendorId;
+
             return new NpcActivationInput(
-                npcInter: _persona != null ? _persona.interactionType : string.Empty,
-                hasVendor: _persona != null && !string.IsNullOrEmpty(_persona.vendorId),
+                npcInter: npcInter,
+                hasVendor: !string.IsNullOrEmpty(vendorId),
                 dialogueMatched: dialogueMatched,
                 rep: _rep,
                 hasLegacyDialogue: _persona != null && !string.IsNullOrEmpty(_persona.legacyDialogueId),
                 // UnitNPC.as:98 — `this.targNPC.owner = this;` for every NPC, unconditionally.
-                hasOwner: true);
+                hasOwner: true,
+                vendorId: vendorId);
         }
 
         /// <summary>

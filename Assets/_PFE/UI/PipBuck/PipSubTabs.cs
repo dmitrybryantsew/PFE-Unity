@@ -196,8 +196,21 @@ namespace PFE.UI.PipBuck
         /// shipped document's, so it can never quietly become a different word.</para>
         /// </summary>
         public static string Label(int pageId, int subPage, PipTextTable text)
+            => Label(pageId, subPage, text, PipSubTabContext.Default);
+
+        /// <summary>
+        /// The caption a sub-tab shows, resolving the one context-dependent caption:
+        /// <c>PipPageVend.as:98-101</c> relabels the Repair tab as <c>med1</c> for a doctor
+        /// (<c>npcInter == "doc"</c>).
+        /// </summary>
+        public static string Label(int pageId, int subPage, PipTextTable text, in PipSubTabContext context)
         {
             string key = LabelKey(pageId, subPage);
+            if (pageId == VendPageId && subPage == 3 && context.NpcInter == "doc")
+            {
+                key = "med1";
+            }
+
             if (key == "?") return key;
 
             // Res.pipText(key) — the authoritative source.

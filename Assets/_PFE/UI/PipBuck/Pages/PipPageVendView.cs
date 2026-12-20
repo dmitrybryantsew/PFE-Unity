@@ -134,6 +134,13 @@ namespace PFE.UI.PipBuck.Pages
         /// <c>bou</c> field, so the selection lives here and is cleared on every open.</summary>
         private readonly Dictionary<string, int> _sellBou = new Dictionary<string, int>(StringComparer.Ordinal);
 
+        /// <summary>
+        /// AS3 <c>PipPageVend.selall</c> — the Sell sub-page's "sell all valuables" mode. Armed on
+        /// entry to Sell while inside a base (<c>PipPageVend.as:287-296</c>); a row click disarms it
+        /// (<c>:672-676</c>) and <c>sellAll()</c> clears it after selecting (<c>:1007-1008</c>).
+        /// </summary>
+        private bool _sellAll;
+
         // ── Row state ─────────────────────────────────────────────────────────
 
         private readonly List<VendorBuyRow> _buyRows = new List<VendorBuyRow>();
@@ -215,6 +222,7 @@ namespace PFE.UI.PipBuck.Pages
             _message = null;
             _hoveredRow = -1;
             _sellBou.Clear();
+            _sellAll = _source != null && _source.Context.InBase;
 
             if (_vendor != null)
             {
@@ -267,6 +275,7 @@ namespace PFE.UI.PipBuck.Pages
             _npcInter = string.Empty;
             Context = PipSubTabContext.Default;
             _sellBou.Clear();
+            _sellAll = false;
             _message = null;
         }
 
@@ -278,6 +287,11 @@ namespace PFE.UI.PipBuck.Pages
                 _scroll = 0;
                 _message = null;
             }
+
+            // PipPageVend.as:287-296 — entering Sell inside a base arms selall; outside a base the
+            // button stays hidden until a row is selected.
+            _sellAll = _subPage == (int)VendorSubPage.Sell &&
+                       _source != null && _source.Context.InBase;
 
             Rebuild();
         }
@@ -814,11 +828,23 @@ namespace PFE.UI.PipBuck.Pages
                 case VendorSubPage.Buy:
                 {
                     VendorBuyRow row = _buyRows[index];
+
+                    // PipPageVend.as:546-568 — gear shows condition as a percentage and the stock
+                    // column as est/sel; consumables show the held count, the remaining stock after
+                    // the pending selection, and the unit price.
+                    bool gear = row.Tip == "weapon" || row.Tip == "armor";
+                    string have = gear
+                        ? Mathf.RoundToInt(row.Have * 100f) + "%"
+                        : (row.Have > 0f ? row.Have.ToString("0") : "-");
+                    string stock = gear
+                        ? (row.Bou > 0 ? Key("sel", "selected") : Key("est", "yes"))
+                        : Mathf.Max(0, row.Kol - row.Bou).ToString();
+
                     return new[]
                     {
                         row.Name,
-                        row.Have > 0f ? row.Have.ToString("0") : "-",
-                        row.Kol.ToString(),
+                        have,
+                        stock,
                         row.Price.ToString()
                     };
                 }
@@ -826,7 +852,8 @@ namespace PFE.UI.PipBuck.Pages
                 case VendorSubPage.Sell:
                 {
                     VendorSellRow row = _sellRows[index];
-                    return new[] { row.Name, row.Kol.ToString(), string.Empty, row.Price.ToString() };
+                    return new[] { row.Name, Mathf.Max(0, row.Kol - row.Bou).ToString(), string.Empty,
+                                   row.Price.ToString() };
                 }
 
                 case VendorSubPage.Repair:
@@ -915,20 +942,39 @@ namespace PFE.UI.PipBuck.Pages
             if (_bottomText == null) return;
 
             int caps = _source != null ? _source.Context.Caps : 0;
-            int committed = _vendor != null ? VendorTradeRules.BuyTotal(_vendor.KolBou) : 0;
-            int left = Mathf.Max(0, caps - committed);
 
-            var sb = new StringBuilder();
-            sb.Append(Key("caps", "Caps")).Append(": ").Append(caps);
-            if (committed > 0) sb.Append(" (").Append(left).Append(' ').Append(Key("left", "left")).Append(')');
-
-            if (_vendor != null && _subPage == (int)VendorSubPage.Sell)
+            if (_subPage == (int)VendorSubPage.Buy && _vendor != null)
             {
-                sb.Append("  ·  ").Append(Key("sell", "Sell")).Append(": ")
-                  .Append(VendorTradeRules.SellTotal(_vendor.KolSell));
+                // PipPageVend.as:493-501 — `caps: money (-ceil(kolBou); floor(money-kolBou) ost)`.
+                var sb = new StringBuilder();
+                float committed = _vendor.KolBou;
+                sb.Append(Key("caps", "Caps")).Append(": ").Append(caps).Append(" (");
+                if (committed > 0f)
+                {
+                    sb.Append('-').Append(VendorTradeRules.BuyTotal(committed)).Append("; ");
+                }
+                sb.Append((int)Math.Floor(caps - committed)).Append(' ')
+                  .Append(Key("ost", "left")).Append(')');
+                _bottomText.text = sb.ToString();
             }
-
-            _bottomText.text = sb.ToString();
+            else if (_subPage == (int)VendorSubPage.Sell && _vendor != null)
+            {
+                // PipPageVend.as:502-509 — `caps: money (+floor(kolSell))`, plus the vendor's purse
+                // outside a base.
+                var sb = new StringBuilder();
+                sb.Append(Key("caps", "Caps")).Append(": ").Append(caps)
+                  .Append(" (+").Append(VendorTradeRules.SellTotal(_vendor.KolSell)).Append(')');
+                if (_source == null || !_source.Context.InBase)
+                {
+                    sb.Append("   ").Append(Key("vcaps", "Merchant has caps"))
+                      .Append(": ").Append(_vendor.Money);
+                }
+                _bottomText.text = sb.ToString();
+            }
+            else
+            {
+                _bottomText.text = Key("caps", "Caps") + ": " + caps;
+            }
 
             if (_messageText != null)
             {
@@ -936,22 +982,62 @@ namespace PFE.UI.PipBuck.Pages
             }
         }
 
+        private bool HasAnyBuyBou()
+        {
+            for (int i = 0; i < _buyRows.Count; i++)
+            {
+                if (_buyRows[i].Bou > 0) return true;
+            }
+            return false;
+        }
+
+        private bool AnySellBou()
+        {
+            for (int i = 0; i < _sellRows.Count; i++)
+            {
+                if (_sellRows[i].Bou > 0) return true;
+            }
+            return false;
+        }
+
         private void RefreshConfirmButton()
         {
             if (_confirmRect == null) return;
 
-            // PipPageVend.as:372 — the repair sub-page hides `butOk`: repair is per-click. The Quests
-            // page has no transaction either (`transOk`'s dispatch at :906-925 has no page2 == 4 arm),
-            // so the button would be dead there — hidden rather than left to do nothing.
-            bool visible = _vendor != null && _subPage != (int)VendorSubPage.Repair &&
-                           _subPage != (int)VendorSubPage.Quests;
+            // PipPageVend.as:
+            //   Buy  : hidden at build (:223), shown by selBuy (:700) — the port keys it on a live
+            //          selection.
+            //   Sell : "Sell ‌​valuables" while selall is armed (:287-296); outside a base hidden until a
+            //          row is selected (:295, :700), then "transaction".
+            //   Repair / Quests : no Accept button (:372, transOk :906-925 has no page2 == 4 arm).
+            bool visible;
+            string label;
+
+            if (_vendor == null || _subPage == (int)VendorSubPage.Repair ||
+                _subPage == (int)VendorSubPage.Quests)
+            {
+                visible = false;
+                label = Key("transaction", "Accept the deal");
+            }
+            else if (_subPage == (int)VendorSubPage.Sell)
+            {
+                visible = _sellAll || AnySellBou();
+                label = _sellAll
+                    ? Key("sellall", "Sell all")
+                    : Key("transaction", "Accept the deal");
+            }
+            else
+            {
+                visible = HasAnyBuyBou();
+                label = Key("transaction", "Accept the deal");
+            }
 
             if (_confirmRect.gameObject.activeSelf != visible)
             {
                 _confirmRect.gameObject.SetActive(visible);
             }
 
-            if (_confirmLabel != null) _confirmLabel.text = Key("transaction", "Accept the deal");
+            if (_confirmLabel != null) _confirmLabel.text = label;
         }
 
         private void RefreshInfoPane()
@@ -1130,6 +1216,8 @@ namespace PFE.UI.PipBuck.Pages
                 if (add <= 0) return;
                 if (current + add > row.Kol) add = row.Kol - current;
 
+                // PipPageVend.as:672-676 — any selection disarms the sell-all mode.
+                _sellAll = false;
                 _sellBou[row.Rid] = current + add;
                 _vendor.KolSell += row.Price * add;
             }
@@ -1224,10 +1312,39 @@ namespace PFE.UI.PipBuck.Pages
         {
             if (_vendor == null) return;
 
-            if (_subPage == (int)VendorSubPage.Buy) Buy();
-            else if (_subPage == (int)VendorSubPage.Sell) Sell();
+            if (_subPage == (int)VendorSubPage.Buy)
+            {
+                Buy();
+            }
+            else if (_subPage == (int)VendorSubPage.Sell)
+            {
+                if (_sellAll)
+                {
+                    // PipPageVend.as:914-917 -> 997-1011. sellAll() selects every valuables row,
+                    // relabels the button "transaction" and disarms selall; the next click sells.
+                    SelectAllValuables();
+                    _sellAll = false;
+                    _message = null;
+                    TransactionCommitted?.Invoke();
+                }
+                else
+                {
+                    Sell();
+                }
+            }
 
             Rebuild();
+        }
+
+        /// <summary>
+        /// <c>sellAll()</c>'s selection half (<c>PipPageVend.as:997-1011</c>): every row whose
+        /// <c>wtip</c> is <c>valuables</c> is selected up to its held count, and <c>kolSell</c> is
+        /// updated through <see cref="VendorTradeRules.SelectAllValuables"/>.
+        /// </summary>
+        private void SelectAllValuables()
+        {
+            if (_vendor == null) return;
+            _vendor.KolSell += VendorTradeRules.SelectAllValuables(_sellRows, _sellBou);
         }
 
         /// <summary>
@@ -1317,6 +1434,10 @@ namespace PFE.UI.PipBuck.Pages
             _vendor.KolSell = 0f;
             _sellBou.Clear();
             _message = null;
+
+            // PipPageVend.as:994 — sell() ends in setStatus(), which runs setSubPages and re-arms
+            // selall inside a base.
+            _sellAll = _source != null && _source.Context.InBase;
 
             TransactionCommitted?.Invoke();
         }
