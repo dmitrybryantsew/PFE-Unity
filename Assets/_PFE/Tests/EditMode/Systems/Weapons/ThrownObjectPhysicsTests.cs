@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 using PFE.Core;
+using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Weapons;
 using PFE.Tests.Editor.Common;
@@ -622,6 +623,115 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "ResetThrownObject must reset _frameAccumulator for a recycled throw.");
         }
 
+        // ── Raised tiles (heightLevel / zForm) ───────────────────────────────────────────────
+
+        [Test]
+        public void RaisedTile_HeightLevel2_GrenadeFliesThroughEmptyUpperHalf()
+        {
+            RaisedGridProbe probe = new RaisedGridProbe();
+            probe.SetSolid(1, 0, heightLevel: 2); // solid box x [40..80], y [0..20]
+
+            ThrownObjectState state = At(20f, 30f, 100f, 0f);
+
+            ThrownObjectPhysics.Step(ref state, probe, Skok, Tormoz, Brake, detonateOnContact: false);
+
+            Assert.IsFalse(state.Removed);
+            Assert.AreEqual(0, state.ContactCount,
+                "At y≈30 the grenade is in the empty upper half of a heightLevel=2 tile (solid top 20 px).");
+            Assert.Greater(state.PositionPx.x, 80f,
+                "The grenade must cross the raised tile's whole column.");
+            Assert.Greater(state.PositionPx.y, 20f,
+                "It must stay above the raised solid top.");
+        }
+
+        [Test]
+        public void RaisedTile_HeightLevel2_GrenadeBouncesAt20AndSettlesWithoutFallingThrough()
+        {
+            RaisedGridProbe probe = new RaisedGridProbe();
+            probe.SetSolid(1, 0, heightLevel: 2);
+
+            Assert.AreEqual(20f, probe.CellBoundsAt(new Vector2(60f, 30f)).yMax, 1e-4f,
+                "heightLevel=2 tile (1,0) has its solid top at y=20 px.");
+            Assert.IsFalse(probe.IsSolidAt(new Vector2(60f, 30f)),
+                "The upper half of the raised tile's cell is air.");
+            Assert.IsTrue(probe.IsSolidAt(new Vector2(60f, 20f)),
+                "The raised top is solid at exactly y=20 px (inclusive, AS3 phY1..phY2).");
+            Assert.IsFalse(probe.IsSolidAt(new Vector2(60f, 21f)),
+                "1 px above the raised top is air.");
+
+            ThrownObjectState state = At(60f, 31f, 0f, 0f);
+
+            // Frame 1 moves Y from 31 to 30 and tests the empty upper half — no contact.
+            ThrownObjectPhysics.Step(ref state, probe, Skok, Tormoz, Brake, false);
+            Assert.AreEqual(30f, state.PositionPx.y, 1e-4f);
+            Assert.AreEqual(0, state.ContactCount);
+
+            int frames = 0;
+            while (state.ContactCount == 0 && frames < 20)
+            {
+                ThrownObjectPhysics.Step(ref state, probe, Skok, Tormoz, Brake, false);
+                frames++;
+                Assert.IsFalse(state.Removed, "The grenade must not fall out of the room.");
+                Assert.GreaterOrEqual(state.PositionPx.y, 20f,
+                    "The grenade must never pass below the raised solid top at y=20 px.");
+            }
+
+            Assert.AreEqual(1, state.ContactCount,
+                "The falling grenade must bounce off the raised tile's top at y=20 px.");
+            Assert.AreEqual(21f, state.PositionPx.y, 1e-4f,
+                "Y = phY1 - 1: 1 px above the raised top (PhisBullet.as:325).");
+            Assert.Greater(state.VelocityPxPerFrame.y, 0f,
+                "A fall faster than 2 px/frame bounces upward off the raised top.");
+
+            for (int i = 0; i < 30; i++)
+            {
+                ThrownObjectPhysics.Step(ref state, probe, Skok, Tormoz, Brake, false);
+                Assert.IsFalse(state.Removed);
+                Assert.GreaterOrEqual(state.PositionPx.y, 20f,
+                    "No frame may leave the grenade below the raised solid top.");
+            }
+
+            Assert.IsTrue(state.Stay, "The grenade must settle on the raised tile.");
+            Assert.AreEqual(21f, state.PositionPx.y, 1e-4f,
+                "A settled grenade rests 1 px above the raised top at y=20 px.");
+            Assert.AreEqual(0f, state.VelocityPxPerFrame.y, 1e-5f);
+
+            for (int i = 0; i < 5; i++)
+            {
+                ThrownObjectPhysics.Step(ref state, probe, Skok, Tormoz, Brake, false);
+                Assert.AreEqual(21f, state.PositionPx.y, 1e-4f,
+                    "A resting grenade must re-detect the raised floor every frame, not sink through it.");
+                Assert.IsTrue(state.Stay);
+            }
+        }
+
+        [Test]
+        public void SourceLint_ThrownTileProbe_RespectsRaisedTileBounds()
+        {
+            const string path = "Entities/Weapons/ThrownObject.cs";
+            string stripped = SourceLint.ReadStripped(path);
+
+            string cellBounds = SourceLint.MethodBody(stripped, "public Rect CellBoundsAt(");
+            StringAssert.Contains("GetBounds()", cellBounds,
+                "ThrownTileProbe.CellBoundsAt must return TileData.GetBounds() so a raised tile " +
+                "exposes its actual solid box (phX1..phY2) instead of the whole 40x40 cell.");
+
+            string isSolid = SourceLint.MethodBody(stripped, "public bool IsSolidAt(");
+            StringAssert.Contains("SurfaceKind.Solid", isSolid,
+                "ThrownTileProbe.IsSolidAt must keep the phis == 1 test.");
+            StringAssert.Contains("CellBoundsAt(", isSolid,
+                "ThrownTileProbe.IsSolidAt must test the point against the tile's actual bounds, " +
+                "not only its cell, or grenades collide with the empty upper part of raised tiles.");
+            StringAssert.Contains("bounds.xMin", isSolid,
+                "ThrownTileProbe.IsSolidAt must test the X lower bound (phX1).");
+            StringAssert.Contains("bounds.xMax", isSolid,
+                "ThrownTileProbe.IsSolidAt must test the X upper bound (phX2).");
+            StringAssert.Contains("bounds.yMin", isSolid,
+                "ThrownTileProbe.IsSolidAt must test the Y lower bound (phY2 mirrored).");
+            StringAssert.Contains("bounds.yMax", isSolid,
+                "ThrownTileProbe.IsSolidAt must test the Y upper/solid-top bound (phY1 mirrored).");
+        }
+
         // ── Helpers ──────────────────────────────────────────────────────────────────────────
 
         private sealed class FlightResult
@@ -777,6 +887,62 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             {
                 Vector2Int c = CellAt(worldPx);
                 return new Rect(c.x * TilePx, c.y * TilePx, TilePx, TilePx);
+            }
+
+            private static Vector2Int CellAt(Vector2 worldPx)
+            {
+                return new Vector2Int(
+                    Mathf.FloorToInt(worldPx.x / TilePx),
+                    Mathf.CeilToInt(worldPx.y / TilePx) - 1);
+            }
+        }
+
+        /// <summary>
+        /// A <see cref="IThrownTileProbe"/> whose solid cells can be raised by a
+        /// <c>heightLevel</c> — a miniature of the production <c>ThrownTileProbe</c>, with
+        /// <see cref="CellBoundsAt"/> returning the shortened solid box and
+        /// <see cref="IsSolidAt"/> requiring the point to lie inside it.
+        /// </summary>
+        private sealed class RaisedGridProbe : IThrownTileProbe
+        {
+            private readonly bool[,] _solid = new bool[GridW, GridH];
+            private readonly int[,] _heightLevel = new int[GridW, GridH];
+
+            public Rect RoomBoundsPx { get; } =
+                new Rect(0f, 0f, GridW * TilePx, GridH * TilePx);
+
+            public void SetSolid(int tileX, int tileY, int heightLevel)
+            {
+                Assert.IsTrue(tileX >= 0 && tileX < GridW && tileY >= 0 && tileY < GridH,
+                    $"({tileX},{tileY}) is outside the {GridW}x{GridH} test room.");
+                _solid[tileX, tileY] = true;
+                _heightLevel[tileX, tileY] = heightLevel;
+            }
+
+            public bool IsSolidAt(Vector2 worldPx)
+            {
+                Vector2Int c = CellAt(worldPx);
+                if (c.x < 0 || c.y < 0 || c.x >= GridW || c.y >= GridH) return false;
+                if (!_solid[c.x, c.y]) return false;
+
+                Rect bounds = CellBoundsFor(c);
+                return worldPx.x >= bounds.xMin && worldPx.x <= bounds.xMax &&
+                       worldPx.y >= bounds.yMin && worldPx.y <= bounds.yMax;
+            }
+
+            public Rect CellBoundsAt(Vector2 worldPx)
+            {
+                return CellBoundsFor(CellAt(worldPx));
+            }
+
+            private Rect CellBoundsFor(Vector2Int c)
+            {
+                if (c.x < 0 || c.y < 0 || c.x >= GridW || c.y >= GridH)
+                    return new Rect(c.x * TilePx, c.y * TilePx, TilePx, TilePx);
+
+                int level = _solid[c.x, c.y] ? _heightLevel[c.x, c.y] : 0;
+                float scale = 1f - Mathf.Clamp(level, 0, 3) * TileData.HeightStepFraction;
+                return new Rect(c.x * TilePx, c.y * TilePx, TilePx, TilePx * scale);
             }
 
             private static Vector2Int CellAt(Vector2 worldPx)

@@ -1560,13 +1560,36 @@ namespace PFE.Entities.Weapons
 
             public bool IsSolidAt(Vector2 worldPx)
             {
-                return _query.ClassifySurface(CellAt(worldPx)) == SurfaceKind.Solid;
+                if (_query.ClassifySurface(CellAt(worldPx)) != SurfaceKind.Solid)
+                    return false;
+
+                Rect bounds = CellBoundsAt(worldPx);
+
+                // AS3 PhisBullet.as:242/263/286/315 tests the point against phX1..phX2 / phY1..phY2.
+                // A raised tile (heightLevel / zForm) leaves air in the upper part of its cell, so
+                // the point must be inside the tile's actual bounds, not merely its cell.
+                return worldPx.x >= bounds.xMin && worldPx.x <= bounds.xMax &&
+                       worldPx.y >= bounds.yMin && worldPx.y <= bounds.yMax;
             }
 
             public Rect CellBoundsAt(Vector2 worldPx)
             {
                 Vector2Int coord = CellAt(worldPx);
-                float tileSize   = TileQueryConstants.TileSize;
+                TileData tile = _query.Room != null ? _query.Room.GetTileAtCoord(coord) : null;
+
+                if (tile != null)
+                {
+                    // phX1..phY2, with phY1 lowered for a raised tile by Tile.setZForm
+                    // (loc/Tile.as:292) — mirrored by TileData.GetBounds().
+                    Rect bounds = tile.GetBounds();
+                    return new Rect(
+                        _originPx.x + bounds.x,
+                        _originPx.y + bounds.y,
+                        bounds.width,
+                        bounds.height);
+                }
+
+                float tileSize = TileQueryConstants.TileSize;
 
                 return new Rect(
                     _originPx.x + coord.x * tileSize,

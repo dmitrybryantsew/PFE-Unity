@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.LowLevelPhysics2D;
@@ -338,6 +339,70 @@ namespace PFE.Tests.EditMode.Systems.Physics
         }
 
         /// <summary>
+        /// A raised tile is solid only up to <c>TileData.GetBounds().yMax</c> — AS3
+        /// <c>Tile.setZForm</c> writes <c>phY1 = (Y + zForm/4) * tileY</c> and leaves <c>phY2</c> at
+        /// the cell bottom (<c>loc/Tile.as:281-297</c>). For <c>heightLevel = 2</c>, tile (1,0)'s
+        /// solid box is <c>x ∈ [40, 80] px, y ∈ [0, 20] px</c> and the upper half of its cell is air.
+        /// A bullet through that air must pass; one through the solid half must hit.
+        /// </summary>
+        [Test]
+        public void TrySweep_RaisedTile_UpperEmptyHalfPasses_LowerSolidHalfHits()
+        {
+            PhysicsWorld world = CreateWorld();
+            try
+            {
+                RoomInstance room = BuildEmptyRoom(8, 4);
+                room.tiles[1, 0] = MakeRaisedTile(1, 0, TilePhysicsType.Wall, heightLevel: 2);
+                ITileQueryService query = new UnifiedTileQueryService(room);
+
+                var geometry = new RoomChainGeometry(query, world);
+                geometry.Build();
+
+                bool upperHit = geometry.TrySweep(
+                    fromPx: new Vector2(25f, 32f),
+                    deltaPx: new Vector2(70f, 0f),
+                    sizePx: new Vector2(8f, 8f),
+                    facing: Vector2.right,
+                    out Vector2 upperContact,
+                    out Vector2 upperNormal);
+
+                Assert.IsFalse(upperHit,
+                    $"A bullet crossing the empty upper half of a heightLevel=2 tile (y=32 px; " +
+                    $"solid only up to 20 px) must pass cleanly. Got contact at {upperContact} px " +
+                    $"with normal {upperNormal}.");
+
+                bool lowerHit = geometry.TrySweep(
+                    fromPx: new Vector2(25f, 10f),
+                    deltaPx: new Vector2(70f, 0f),
+                    sizePx: new Vector2(8f, 8f),
+                    facing: Vector2.right,
+                    out _,
+                    out _);
+
+                Assert.IsTrue(lowerHit,
+                    "A bullet through the lower solid half (y=10 px) of the raised tile must hit.");
+
+                bool topHit = geometry.TrySweep(
+                    fromPx: new Vector2(60f, 60f),
+                    deltaPx: new Vector2(0f, -50f),
+                    sizePx: new Vector2(8f, 8f),
+                    facing: Vector2.down,
+                    out Vector2 topContact,
+                    out _);
+
+                Assert.IsTrue(topHit, "A vertical sweep onto the raised tile must hit its top.");
+                Assert.AreEqual(20f, topContact.y, 1.5f,
+                    $"The raised tile's top surface is y=20 px (heightLevel=2 drops a 40 px cell by " +
+                    $"20 px); the contact must be reported there, not at the old cell top 40 px. " +
+                    $"Got y={topContact.y:F2} px.");
+            }
+            finally
+            {
+                world.Destroy(0);
+            }
+        }
+
+        /// <summary>
         /// The same query the Stage B1 dual-run harness uses, so this geometry test and the
         /// projectile comparison cannot drift apart: an 8x8 px box — the AS3 bullet size class —
         /// tested with the exact-geometry polygon query rather than the AABB one, because a chain
@@ -497,6 +562,214 @@ namespace PFE.Tests.EditMode.Systems.Physics
                 physicsType = TilePhysicsType.Stair,
                 slopeType = slopeType
             };
+        }
+
+        private static TileData MakeRaisedTile(int x, int y, TilePhysicsType type, int heightLevel)
+        {
+            TileData tile = MakeTile(x, y, type);
+            tile.heightLevel = heightLevel;
+            return tile;
+        }
+    }
+
+    /// <summary>
+    /// Offline tests for <see cref="RoomChainRunRules"/> — the pure run extraction behind
+    /// <see cref="RoomChainGeometry"/>, including raised tiles (<c>heightLevel</c> / AS3
+    /// <c>zForm</c>). No Box2D types are touched here, so these run in the offline harness.
+    /// </summary>
+    [TestFixture]
+    public class RoomChainRunRulesTests
+    {
+        [Test]
+        public void HeightLevelZero_RunsMatchTheIntegerGrid()
+        {
+            const int w = 5, h = 4;
+            TileData[,] tiles = Grid(w, h);
+            tiles[1, 0] = Wall(1, 0, 0);
+            tiles[1, 1] = Wall(1, 1, 0);
+            tiles[2, 0] = Wall(2, 0, 0);
+
+            List<ChainRun> up = Horizontal(tiles, w, h, facingUp: true);
+            Assert.AreEqual(2, up.Count);
+            AssertRun(up[0], 2f, 1f, 3f, 1f);
+            AssertRun(up[1], 1f, 2f, 2f, 2f);
+
+            List<ChainRun> down = Horizontal(tiles, w, h, facingUp: false);
+            Assert.AreEqual(1, down.Count);
+            AssertRun(down[0], 1f, 0f, 3f, 0f);
+
+            List<ChainRun> left = Vertical(tiles, w, h, leftSide: true);
+            Assert.AreEqual(1, left.Count);
+            AssertRun(left[0], 1f, 0f, 1f, 2f);
+
+            List<ChainRun> right = Vertical(tiles, w, h, leftSide: false);
+            Assert.AreEqual(2, right.Count);
+            AssertRun(right[0], 2f, 1f, 2f, 2f);
+            AssertRun(right[1], 3f, 0f, 3f, 1f);
+        }
+
+        [TestCase(1, 0.75f)]
+        [TestCase(2, 0.5f)]
+        [TestCase(3, 0.25f)]
+        public void SingleRaisedTile_TopAndSidesUseHeightScale(int heightLevel, float expectedScale)
+        {
+            const int w = 3, h = 3;
+            TileData[,] tiles = Grid(w, h);
+            tiles[1, 1] = Wall(1, 1, heightLevel);
+
+            Assert.AreEqual(expectedScale, tiles[1, 1].HeightScale, 1e-6f,
+                "TileData.HeightScale is 1 - heightLevel/4 (Tile.setZForm / 4, loc/Tile.as:292).");
+            Assert.AreEqual(expectedScale, RoomChainRunRules.HeightScale(heightLevel), 1e-6f);
+
+            List<ChainRun> up = Horizontal(tiles, w, h, facingUp: true);
+            Assert.AreEqual(1, up.Count);
+            AssertRun(up[0], 1f, 1f + expectedScale, 2f, 1f + expectedScale);
+
+            List<ChainRun> down = Horizontal(tiles, w, h, facingUp: false);
+            Assert.AreEqual(1, down.Count);
+            AssertRun(down[0], 1f, 1f, 2f, 1f);
+
+            List<ChainRun> left = Vertical(tiles, w, h, leftSide: true);
+            Assert.AreEqual(1, left.Count);
+            AssertRun(left[0], 1f, 1f, 1f, 1f + expectedScale);
+
+            List<ChainRun> right = Vertical(tiles, w, h, leftSide: false);
+            Assert.AreEqual(1, right.Count);
+            AssertRun(right[0], 2f, 1f, 2f, 1f + expectedScale);
+        }
+
+        [Test]
+        public void SolidTileAboveRaisedTile_ExposesUndersideAtCellBoundary()
+        {
+            const int w = 3, h = 4;
+            TileData[,] raised = Grid(w, h);
+            raised[1, 1] = Wall(1, 1, heightLevel: 2); // solid [1, 1.5]
+            raised[1, 2] = Wall(1, 2, heightLevel: 0); // solid [2, 3]
+
+            List<ChainRun> down = Horizontal(raised, w, h, facingUp: false);
+            Assert.AreEqual(2, down.Count,
+                "Both the raised tile's bottom (y=1) and the tile above it's underside (y=2) are exposed.");
+            AssertRun(down[0], 1f, 1f, 2f, 1f);
+            AssertRun(down[1], 1f, 2f, 2f, 2f);
+
+            TileData[,] flush = Grid(w, h);
+            flush[1, 1] = Wall(1, 1, heightLevel: 0);
+            flush[1, 2] = Wall(1, 2, heightLevel: 0);
+
+            List<ChainRun> flushDown = Horizontal(flush, w, h, facingUp: false);
+            Assert.AreEqual(1, flushDown.Count,
+                "With a full-height tile below, the tile above's underside is occluded.");
+            AssertRun(flushDown[0], 1f, 1f, 2f, 1f);
+        }
+
+        [Test]
+        public void AdjacentFullWall_NextToRaisedStep_ExposesUpperHalfOnFullWall()
+        {
+            const int w = 4, h = 3;
+            TileData[,] tiles = Grid(w, h);
+            tiles[1, 1] = Wall(1, 1, heightLevel: 0);
+            tiles[2, 1] = Wall(2, 1, heightLevel: 2); // solid [1, 1.5]
+
+            List<ChainRun> right = Vertical(tiles, w, h, leftSide: false);
+            Assert.AreEqual(2, right.Count);
+            AssertRun(right[0], 2f, 1.5f, 2f, 2f);
+            AssertRun(right[1], 3f, 1f, 3f, 1.5f);
+
+            List<ChainRun> left = Vertical(tiles, w, h, leftSide: true);
+            Assert.AreEqual(1, left.Count,
+                "The step's left face is occluded by the taller wall; only the wall's left face remains.");
+            AssertRun(left[0], 1f, 1f, 1f, 2f);
+        }
+
+        [Test]
+        public void HorizontalRuns_SplitWhenHeightLevelChanges_AndMergeWhenEqual()
+        {
+            const int w = 4, h = 3;
+
+            TileData[,] same = Grid(w, h);
+            same[1, 1] = Wall(1, 1, 2);
+            same[2, 1] = Wall(2, 1, 2);
+            List<ChainRun> sameUp = Horizontal(same, w, h, facingUp: true);
+            Assert.AreEqual(1, sameUp.Count, "Two tiles of equal height merge into one run.");
+            AssertRun(sameUp[0], 1f, 1.5f, 3f, 1.5f);
+
+            TileData[,] stepped = Grid(w, h);
+            stepped[1, 1] = Wall(1, 1, 1); // top 1.75
+            stepped[2, 1] = Wall(2, 1, 2); // top 1.5
+            List<ChainRun> steppedUp = Horizontal(stepped, w, h, facingUp: true);
+            Assert.AreEqual(2, steppedUp.Count, "A height change splits the horizontal run.");
+            AssertRun(steppedUp[0], 1f, 1.75f, 2f, 1.75f);
+            AssertRun(steppedUp[1], 2f, 1.5f, 3f, 1.5f);
+        }
+
+        // ── Helpers ──────────────────────────────────────────────────────────────────────────
+
+        private static TileData[,] Grid(int w, int h)
+        {
+            var tiles = new TileData[w, h];
+            for (int x = 0; x < w; x++)
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    tiles[x, y] = new TileData
+                    {
+                        gridPosition = new Vector2Int(x, y),
+                        physicsType = TilePhysicsType.Air
+                    };
+                }
+            }
+            return tiles;
+        }
+
+        private static TileData Wall(int x, int y, int heightLevel)
+        {
+            return new TileData
+            {
+                gridPosition = new Vector2Int(x, y),
+                physicsType = TilePhysicsType.Wall,
+                heightLevel = heightLevel
+            };
+        }
+
+        private static bool IsSolid(TileData[,] tiles, int w, int h, int x, int y)
+        {
+            if (x < 0 || y < 0 || x >= w || y >= h) return false;
+            TileData tile = tiles[x, y];
+            return tile != null && tile.physicsType == TilePhysicsType.Wall;
+        }
+
+        private static float ScaleOf(TileData[,] tiles, int w, int h, int x, int y)
+        {
+            if (x < 0 || y < 0 || x >= w || y >= h) return 0f;
+            TileData tile = tiles[x, y];
+            return tile != null ? tile.HeightScale : 0f;
+        }
+
+        private static List<ChainRun> Horizontal(TileData[,] tiles, int w, int h, bool facingUp)
+        {
+            return RoomChainRunRules.BuildHorizontalRuns(
+                w, h,
+                (x, y) => IsSolid(tiles, w, h, x, y),
+                (x, y) => ScaleOf(tiles, w, h, x, y),
+                facingUp);
+        }
+
+        private static List<ChainRun> Vertical(TileData[,] tiles, int w, int h, bool leftSide)
+        {
+            return RoomChainRunRules.BuildVerticalRuns(
+                w, h,
+                (x, y) => IsSolid(tiles, w, h, x, y),
+                (x, y) => ScaleOf(tiles, w, h, x, y),
+                leftSide);
+        }
+
+        private static void AssertRun(ChainRun run, float x0, float y0, float x1, float y1)
+        {
+            string label = $"run ({run.X0},{run.Y0})-({run.X1},{run.Y1})";
+            Assert.AreEqual(x0, run.X0, 1e-5f, "X0 of " + label);
+            Assert.AreEqual(y0, run.Y0, 1e-5f, "Y0 of " + label);
+            Assert.AreEqual(x1, run.X1, 1e-5f, "X1 of " + label);
+            Assert.AreEqual(y1, run.Y1, 1e-5f, "Y1 of " + label);
         }
     }
 }

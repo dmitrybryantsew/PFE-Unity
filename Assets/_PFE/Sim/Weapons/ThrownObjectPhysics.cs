@@ -36,11 +36,12 @@ namespace PFE.Systems.Weapons
         bool IsSolidAt(Vector2 worldPx);
 
         /// <summary>
-        /// The world-pixel rect of the tile cell containing <paramref name="worldPx"/> — the port's
+        /// The world-pixel rect of the tile containing <paramref name="worldPx"/> — the port's
         /// stand-in for AS3's <c>phX1/phX2/phY1/phY2</c>. Those are <c>X*40 … (X+1)*40</c>
-        /// (<c>Tile.as:109-112</c>), i.e. exactly the cell, except for a <c>zForm</c> tile which
-        /// raises <c>phY1</c> (<c>Tile.as:292</c>). <c>zForm</c> is not modelled in the port's
-        /// <c>TileData</c>, so the cell is exact here — recorded rather than approximated.
+        /// (<c>Tile.as:109-112</c>), except for a <c>zForm</c> tile which lowers the Unity-mirrored
+        /// <c>phY1</c> (<c>Tile.as:292</c>), i.e. the solid top is <c>TileData.GetBounds().yMax</c>.
+        /// Implementations return the tile's actual bounds (falling back to the full cell when no
+        /// tile exists), so resting objects snap to the real surface.
         /// </summary>
         Rect CellBoundsAt(Vector2 worldPx);
     }

@@ -259,29 +259,13 @@ namespace PFE.Systems.Physics
 
         private void BuildHorizontalRuns(RoomInstance room, bool facingUp)
         {
-            for (int y = 0; y < room.height; y++)
+            List<ChainRun> runs = RoomChainRunRules.BuildHorizontalRuns(
+                room.width, room.height, IsSolidAt, HeightScaleAt, facingUp);
+
+            for (int i = 0; i < runs.Count; i++)
             {
-                int runStart = -1;
-
-                for (int x = 0; x <= room.width; x++)
-                {
-                    bool solid = x < room.width && IsSolidAt(x, y);
-                    bool exposed = solid && !IsSolidAt(x, facingUp ? y + 1 : y - 1);
-
-                    if (exposed && runStart < 0)
-                    {
-                        runStart = x;
-                    }
-                    else if (!exposed && runStart >= 0)
-                    {
-                        // The surface sits at the tile's top when facing up, at its bottom when
-                        // facing down. Row 0 is the TOP row and tile y increases upward, so
-                        // "top of tile y" is y+1 in tile space.
-                        float surfaceY = facingUp ? y + 1 : y;
-                        EmitChain(runStart, surfaceY, x, surfaceY);
-                        runStart = -1;
-                    }
-                }
+                ChainRun run = runs[i];
+                EmitChain(run.X0, run.Y0, run.X1, run.Y1);
             }
         }
 
@@ -289,26 +273,13 @@ namespace PFE.Systems.Physics
 
         private void BuildVerticalRuns(RoomInstance room, bool leftSide)
         {
-            for (int x = 0; x < room.width; x++)
+            List<ChainRun> runs = RoomChainRunRules.BuildVerticalRuns(
+                room.width, room.height, IsSolidAt, HeightScaleAt, leftSide);
+
+            for (int i = 0; i < runs.Count; i++)
             {
-                int runStart = -1;
-
-                for (int y = 0; y <= room.height; y++)
-                {
-                    bool solid = y < room.height && IsSolidAt(x, y);
-                    bool exposed = solid && !IsSolidAt(leftSide ? x - 1 : x + 1, y);
-
-                    if (exposed && runStart < 0)
-                    {
-                        runStart = y;
-                    }
-                    else if (!exposed && runStart >= 0)
-                    {
-                        float faceX = leftSide ? x : x + 1;
-                        EmitChain(faceX, runStart, faceX, y);
-                        runStart = -1;
-                    }
-                }
+                ChainRun run = runs[i];
+                EmitChain(run.X0, run.Y0, run.X1, run.Y1);
             }
         }
 
@@ -682,6 +653,255 @@ namespace PFE.Systems.Physics
             // the AS3 vocabulary the rest of this file's notes use, and it is the same value a
             // non-solid consumer would read (see SurfaceKind).
             return _query.ClassifySurface(new Vector2Int(x, y)) == SurfaceKind.Solid;
+        }
+
+        /// <summary>
+        /// The fraction of tile (x,y) that is solid — <see cref="TileData.HeightScale"/>, i.e. AS3
+        /// <c>setZForm</c> lowering the solid top by a quarter cell per <c>heightLevel</c>
+        /// (<c>loc/Tile.as:292</c>). Zero for out-of-bounds or missing cells; only read where
+        /// <see cref="IsSolidAt"/> is true.
+        /// </summary>
+        private float HeightScaleAt(int x, int y)
+        {
+            if (x < 0 || y < 0) return 0f;
+
+            RoomInstance room = _query.Room;
+            if (room == null || room.tiles == null) return 0f;
+            if (x >= room.width || y >= room.height) return 0f;
+
+            TileData tile = room.GetTileAtCoord(new Vector2Int(x, y));
+            return tile != null ? tile.HeightScale : 0f;
+        }
+    }
+
+    /// <summary>
+    /// One straight run of chain vertices, in room-local tile units. The endpoints are emitted
+    /// verbatim by <see cref="RoomChainGeometry"/>.
+    /// </summary>
+    public readonly struct ChainRun
+    {
+        public readonly float X0;
+        public readonly float Y0;
+        public readonly float X1;
+        public readonly float Y1;
+
+        public ChainRun(float x0, float y0, float x1, float y1)
+        {
+            X0 = x0;
+            Y0 = y0;
+            X1 = x1;
+            Y1 = y1;
+        }
+    }
+
+    /// <summary>
+    /// Pure run-extraction rules for <see cref="RoomChainGeometry"/>, including raised tiles
+    /// (<c>heightLevel</c> / AS3 <c>zForm</c>).
+    ///
+    /// <para><b>AS3 geometry.</b> <c>Tile.setZForm</c> writes only
+    /// <c>phY1 = (Y + zForm / 4) * tileY</c> and leaves <c>phY2</c> at the cell bottom
+    /// (<c>loc/Tile.as:281-297</c>). Mirrored into Unity's Y-up frame, a solid tile (x, y) with
+    /// <c>heightLevel = h</c> occupies <c>[x, x+1] × [y, y + HeightScale]</c> in tile units, where
+    /// <c>HeightScale = 1 - clamp(h, 0, 3) / 4</c>. <c>heightLevel == 0</c> therefore reduces to the
+    /// integer grid <c>[x, x+1] × [y, y+1]</c>, producing exactly the same runs as before.</para>
+    ///
+    /// <para><b>Why extracted.</b> These rules contain no engine calls, so the <c>heightLevel</c>
+    /// geometry can be tested offline without Box2D ECalls; the builder passes
+    /// <c>IsSolidAt</c>/<c>HeightScaleAt</c> as delegates so there is one implementation of the
+    /// shape.</para>
+    /// </summary>
+    public static class RoomChainRunRules
+    {
+        /// <summary>Solid fraction of a tile at <paramref name="heightLevel"/> (0-3): <c>1 - h/4</c>.</summary>
+        public static float HeightScale(int heightLevel)
+        {
+            return 1f - Mathf.Clamp(heightLevel, 0, 3) * TileData.HeightStepFraction;
+        }
+
+        /// <summary>
+        /// Whether a solid tile's top is exposed to air. A raised tile (<c>ownHeightScale &lt; 1</c>)
+        /// always has an air gap above its solid top inside its own cell, even when the cell above is
+        /// solid; a full-height tile is exposed only when the cell above is not solid.
+        /// </summary>
+        public static bool IsTopExposed(bool solidAbove, float ownHeightScale)
+        {
+            return ownHeightScale < 1f || !solidAbove;
+        }
+
+        /// <summary>
+        /// Whether a solid tile's underside at <c>y</c> is exposed. A raised tile below stops short
+        /// of <c>y</c>, leaving an exposed underside even when the cell below is solid.
+        /// </summary>
+        public static bool IsBottomExposed(bool solidBelow, float belowHeightScale)
+        {
+            return !solidBelow || belowHeightScale < 1f;
+        }
+
+        /// <summary>AS3 <c>phY1</c> of a solid tile, in tile units (its top edge).</summary>
+        public static float TopSurfaceTileY(int tileY, float ownHeightScale)
+        {
+            return tileY + ownHeightScale;
+        }
+
+        /// <summary>
+        /// The vertical sub-interval of tile (x,y) exposed toward a side neighbour.
+        /// <paramref name="neighborHeightScale"/> is ignored when <paramref name="neighborSolid"/>
+        /// is false.
+        /// </summary>
+        public static bool TryGetSideInterval(
+            int tileY,
+            float ownHeightScale,
+            bool neighborSolid,
+            float neighborHeightScale,
+            out float segmentStart,
+            out float segmentEnd)
+        {
+            float bottom = tileY;
+            float top = tileY + ownHeightScale;
+
+            if (!neighborSolid)
+            {
+                segmentStart = bottom;
+                segmentEnd = top;
+                return true;
+            }
+
+            if (neighborHeightScale < ownHeightScale)
+            {
+                // The neighbour covers the lower part of this tile's face; the step above it is exposed.
+                segmentStart = tileY + neighborHeightScale;
+                segmentEnd = top;
+                return true;
+            }
+
+            segmentStart = 0f;
+            segmentEnd = 0f;
+            return false;
+        }
+
+        /// <summary>
+        /// Extracts horizontal runs for the whole grid. Consecutive cells merge only while their
+        /// surface Y is identical, so a <c>heightLevel</c> change starts a new run. Row 0 is the
+        /// bottom row and tile y increases upward, so "top of tile y" is <c>y + HeightScale</c>.
+        /// </summary>
+        public static List<ChainRun> BuildHorizontalRuns(
+            int width,
+            int height,
+            System.Func<int, int, bool> isSolid,
+            System.Func<int, int, float> heightScale,
+            bool facingUp)
+        {
+            var runs = new List<ChainRun>();
+
+            for (int y = 0; y < height; y++)
+            {
+                int runStart = -1;
+                float runSurfaceY = 0f;
+
+                for (int x = 0; x <= width; x++)
+                {
+                    bool exposed = false;
+                    float surfaceY = 0f;
+
+                    if (x < width && isSolid(x, y))
+                    {
+                        float ownHeightScale = heightScale(x, y);
+
+                        if (facingUp)
+                        {
+                            exposed = IsTopExposed(isSolid(x, y + 1), ownHeightScale);
+                            surfaceY = TopSurfaceTileY(y, ownHeightScale);
+                        }
+                        else
+                        {
+                            bool solidBelow = isSolid(x, y - 1);
+                            float belowHeightScale = solidBelow ? heightScale(x, y - 1) : 1f;
+                            exposed = IsBottomExposed(solidBelow, belowHeightScale);
+                            surfaceY = y;
+                        }
+                    }
+
+                    bool continues = exposed && runStart >= 0 && surfaceY == runSurfaceY;
+                    if (continues) continue;
+
+                    if (runStart >= 0)
+                    {
+                        runs.Add(new ChainRun(runStart, runSurfaceY, x, runSurfaceY));
+                        runStart = -1;
+                    }
+
+                    if (exposed)
+                    {
+                        runStart = x;
+                        runSurfaceY = surfaceY;
+                    }
+                }
+            }
+
+            return runs;
+        }
+
+        /// <summary>
+        /// Extracts vertical runs for the whole grid. Each exposed per-tile interval is merged into
+        /// a column run only while the next tile's interval starts where the current one ends; a gap
+        /// (air above a raised tile, for example) starts a new run.
+        /// </summary>
+        public static List<ChainRun> BuildVerticalRuns(
+            int width,
+            int height,
+            System.Func<int, int, bool> isSolid,
+            System.Func<int, int, float> heightScale,
+            bool leftSide)
+        {
+            var runs = new List<ChainRun>();
+
+            for (int x = 0; x < width; x++)
+            {
+                bool hasRun = false;
+                float runStart = 0f;
+                float runEnd = 0f;
+                int neighborX = leftSide ? x - 1 : x + 1;
+
+                for (int y = 0; y <= height; y++)
+                {
+                    bool exposed = false;
+                    float segmentStart = 0f;
+                    float segmentEnd = 0f;
+
+                    if (y < height && isSolid(x, y))
+                    {
+                        float ownHeightScale = heightScale(x, y);
+                        bool neighborSolid = isSolid(neighborX, y);
+                        float neighborHeightScale = neighborSolid ? heightScale(neighborX, y) : 0f;
+
+                        exposed = TryGetSideInterval(
+                            y, ownHeightScale, neighborSolid, neighborHeightScale,
+                            out segmentStart, out segmentEnd);
+                    }
+
+                    if (hasRun && exposed && segmentStart == runEnd)
+                    {
+                        runEnd = segmentEnd;
+                        continue;
+                    }
+
+                    if (hasRun)
+                    {
+                        float faceX = leftSide ? x : x + 1;
+                        runs.Add(new ChainRun(faceX, runStart, faceX, runEnd));
+                        hasRun = false;
+                    }
+
+                    if (exposed)
+                    {
+                        hasRun = true;
+                        runStart = segmentStart;
+                        runEnd = segmentEnd;
+                    }
+                }
+            }
+
+            return runs;
         }
     }
 }
