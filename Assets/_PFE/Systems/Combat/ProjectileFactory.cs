@@ -50,7 +50,8 @@ namespace PFE.Systems.Combat
         /// </summary>
         public Projectile Create(WeaponDefinition weapon, Vector3 position, Vector2 direction,
                                  float? penetrationOverride = null,
-                                 float explRadiusMultiplier = 1f)
+                                 float explRadiusMultiplier = 1f,
+                                 Vector2? distExplTarget = null)
         {
             if (weapon == null)
             {
@@ -120,7 +121,13 @@ namespace PFE.Systems.Combat
                 visExpl:   weapon.visExpl,
                 // weapon/vis `tipdec` — AS3 `Bullet.tipDecal`, the fifth argument of `hitTile`. This is
                 // what decides which mark a wall takes; without it every hit would be decal-less.
-                decal:     weapon.decalType);
+                decal:     weapon.decalType,
+                // AS3 `Weapon.as:1509-1513` — `if(owner && this.distExpl) { b.celX = owner.celX;
+                // b.celY = owner.celY; }`. The flag comes off the definition; the target off the
+                // plan (the spawner's aim snapshot), null for every non-distExpl shot so the bullet
+                // keeps the `-100000` sentinel (`Bullet.as:47-49`) and the fuse never fires.
+                distExpl:       weapon.distExpl,
+                distExplTarget: distExplTarget);
 
             // AS3 gives every weapon with no `vbul` the `visualBullet` default (Weapon.as:521-525) —
             // see ProjectileVisualDefaults. Without this a null definition reaches ApplyVisual, which

@@ -317,9 +317,10 @@ namespace PFE.Data.Definitions
     //          come free once the node is read. The second <com> node, which carries a variant's own
     //          price, is held on `variant.ComAttrs`.
     //   <dop>  @shoot / @vision — the on-hit "make the target shoot/see" effects, unimplemented.
-    //   <phis> @drot / @drot2 / @distexpl / @grav2 / @long / @m / @minlong / @volna /
+    //   <phis> @drot / @drot2 / @grav2 / @long / @m / @minlong / @volna /
     //          @massa — AS3's rotation/gravity/range variants; the port's ballistic model reads
-    //          speed/grav/accel/flame/navod plus @recoil (recoilFrames/recoilLift) now.
+    //          speed/grav/accel/flame/navod plus @recoil (recoilFrames/recoilLift) now. (@distexpl
+    //          is imported as distExpl above; it is no longer on this dropped list.)
     //   <vis>  @flare / @grav / @icomult / @lasm / @loot / @vweap — presentation metadata the port
     //          derives elsewhere (icomult is folded into the sprite, flare is a muzzle effect).
     //   <snd>  @dem / @t11 / @t21 — see the note on soundFall/soundSens below.
@@ -454,6 +455,23 @@ namespace PFE.Data.Definitions
         public int bulletFlame;
         [Tooltip("Homing strength (phis.@navod). >0 spawns a SmartBullet that tracks nearest enemy.")]
         public float bulletNavod;
+
+        /// <summary>
+        /// AS3 <c>Weapon.distExpl</c> (<c>Weapon.as:172</c>), a boolean set whenever the row carries
+        /// <c>&lt;phis distexpl&gt;</c> (<c>Weapon.as:767-770</c>). When true <c>Weapon.setBullet</c>
+        /// snapshots the owner's aim target into <c>Bullet.celX/celY</c> (<c>:1509-1513</c>), and
+        /// <c>Bullet.run()</c> detonates the round with 30% chance per step when it passes within
+        /// 50 px horizontally / 200 px vertically of that point (<c>Bullet.as:597-603</c>).
+        ///
+        /// <para><b>One weapon in <c>AllData.as</c> carries it</b> — <c>ttweap4</c> at
+        /// <c>AllData.as:2014</c> (<c>&lt;phis speed='50' deviation='15' distexpl='1' drot='6'/&gt;</c>),
+        /// the turret's salvo rockets. <c>WeaponDataImporter</c> reads it from the same
+        /// <c>&lt;phis&gt;</c> node as the other ballistics attributes.</para>
+        /// </summary>
+        [Tooltip("Proximity fuse (phis.@distexpl). Explosive rounds detonate with 30% chance per step " +
+                 "when within 50 px x 200 px of the aim target. Only ttweap4 carries it.")]
+        public bool distExpl;
+
         [Tooltip("Uses physics bullet (vis.@phisbul). If true: Dynamic Rigidbody2D, real gravity, bounces/sticks.")]
         public bool isPhysBullet;
 
@@ -780,6 +798,7 @@ namespace PFE.Data.Definitions
         float IWeaponStats.bulletAccel => bulletAccel;
         int IWeaponStats.bulletFlame => bulletFlame;
         float IWeaponStats.bulletNavod => bulletNavod;
+        bool IWeaponStats.distExpl => distExpl;
         bool IWeaponStats.isPhysBullet => isPhysBullet;
         bool IWeaponStats.bumc => bumc;
         string IWeaponStats.soundShoot => soundShoot;

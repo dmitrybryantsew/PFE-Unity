@@ -330,7 +330,8 @@ namespace PFE.Tests.Editor.Combat
             public Projectile Create(PFE.Data.Definitions.WeaponDefinition weapon,
                                      Vector3 position, Vector2 direction,
                                      float? penetrationOverride = null,
-                                     float explRadiusMultiplier = 1f) => null;
+                                     float explRadiusMultiplier = 1f,
+                                     Vector2? distExplTarget = null) => null;
 
             /// <summary>Nothing to warm: this wrapper instantiates per call and holds no pool.</summary>
             public void Prewarm() { }

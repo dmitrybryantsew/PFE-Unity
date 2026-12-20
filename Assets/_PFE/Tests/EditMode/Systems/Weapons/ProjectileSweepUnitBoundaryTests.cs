@@ -151,6 +151,60 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "answer is scaled by PixelToUnit before it is adopted.");
         }
 
+        /// <summary>
+        /// AS3 <c>Bullet.as:419-431</c>: a round that leaves its room's bounds is popped
+        /// (<c>popadalo(0)</c>) instead of flying to the end of its lifetime. The bounds come from
+        /// <c>RoomTileQuery.WorldBoundsPx</c>, captured at spawn — set directly here because this
+        /// fixture bypasses the factory.
+        /// </summary>
+        [Test]
+        public void SimTick_LeavingRoomBounds_StopsTheRound_BeforeTheLifetimeDecrement()
+        {
+            SetField("_registeredOnSimLoop", true);
+            SetField("_hasRoomBounds", true);
+            // Start (450, 400) px, end (1450, 400) px: the step crosses xMax = 1000.
+            SetField("_roomBoundsPx", new Rect(0f, 0f, 1000f, 1000f));
+
+            _projectile.SimTick(0);
+
+            Assert.IsTrue((bool)GetField("_pendingReturnToPool"),
+                "leaving the room must stop the round (popadalo(0) → StartImpactAnimation), not " +
+                "let it keep flying past the room edge.");
+            Assert.That((float)GetField("_lifetimeTimer"), Is.EqualTo(30f).Within(1e-4f),
+                "the bounds check sits before step's liv decrement, so a round popped on this tick " +
+                "must not also spend lifetime.");
+        }
+
+        [Test]
+        public void SimTick_InsideRoomBounds_FliesOnAndSpendsLifetime()
+        {
+            SetField("_registeredOnSimLoop", true);
+            SetField("_hasRoomBounds", true);
+            // End (1450, 400) px is inside x ∈ [0, 2000), y ∈ (0, 1000].
+            SetField("_roomBoundsPx", new Rect(0f, 0f, 2000f, 1000f));
+
+            _projectile.SimTick(0);
+
+            Assert.IsFalse((bool)GetField("_pendingReturnToPool"),
+                "a round still inside its room must not be popped.");
+            Assert.That((float)GetField("_lifetimeTimer"), Is.LessThan(30f),
+                "the normal flight path still spends one tick of lifetime.");
+        }
+
+        [Test]
+        public void SimTick_WithoutACapturedRoom_StaysUnbounded()
+        {
+            // The isolated-rig state: no physics world, or a spawn point outside every mirrored room,
+            // leaves `_hasRoomBounds` false. Existing tests without rooms must stay unbounded.
+            SetField("_registeredOnSimLoop", true);
+
+            _projectile.SimTick(0);
+
+            Assert.IsFalse((bool)GetField("_pendingReturnToPool"),
+                "a fixture with no room bounds must keep the pre-existing unbounded behaviour.");
+            AssertVector(SimPosition, ExpectedEndUnits, "the sim still advances in units.");
+        }
+
         // ── helpers ──────────────────────────────────────────────────────────────────────────
 
         private Vector2 SimPosition => (Vector2)GetField("_simPosition");
@@ -252,9 +306,22 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             /// "outside every mirrored room" — which is what a caller would see with no room active,
             /// and is the answer that makes a consumer stay on its legacy path rather than act on a
             /// null seam.
+            ///
+            /// <para>The bounds-exit tests opt in with <see cref="HasRoomQuery"/>, since
+            /// <c>Projectile.Initialize</c> would otherwise leave <c>_hasRoomBounds</c> false and the
+            /// <c>Bullet.as:419-431</c> pop unreachable.</para>
             /// </summary>
+            public bool HasRoomQuery { get; set; }
+            public Rect RoomBoundsPx { get; set; }
+
             public bool TryGetRoomTileQueryAt(Vector2 worldPx, out RoomTileQuery query)
             {
+                if (HasRoomQuery)
+                {
+                    query = new RoomTileQuery(null, RoomBoundsPx);
+                    return true;
+                }
+
                 query = default;
                 return false;
             }

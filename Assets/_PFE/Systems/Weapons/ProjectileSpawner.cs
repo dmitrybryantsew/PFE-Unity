@@ -527,7 +527,11 @@ namespace PFE.Systems.Weapons
             // wielder of that weapon. See DamageContext.PenetrationChance.
             Projectile proj = _factory.Create(_currentDef, spawnPos, dir,
                 penetrationOverride: plan.Damage.PenetrationChance,
-                explRadiusMultiplier: OwnerExplosionRadiusMultiplier());
+                explRadiusMultiplier: OwnerExplosionRadiusMultiplier(),
+                // AS3 `Weapon.as:1509-1513` — only a `distExpl` weapon snapshots the owner's aim
+                // target onto the bullet (`celX/celY`). The plan carries the controller's aim
+                // target; any other shot passes null (the sentinel) so its fuse stays disarmed.
+                distExplTarget: plan.DistExpl ? plan.DistExplTarget : (Vector2?)null);
             if (proj == null)
             {
                 if (_debugSettings?.LogProjectileSpawning == true)
@@ -718,7 +722,7 @@ namespace PFE.Systems.Weapons
                 decalType:    _currentDef.decalType);
 
             // AS3 `WThrow.as:160` — player-placed mines always have `inter.mine = 1`.
-            mine.ConfigureDisarm(1, _currentDef.displayName);
+            mine.ConfigureDisarm(1);
 
             // AS3 `WThrow.as:169-173`, the `sapper` perk, and it is ONE branch with two halves:
             //

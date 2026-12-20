@@ -1,7 +1,9 @@
+using System.IO;
 using NUnit.Framework;
 using UnityEngine;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Weapons;
+using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.EditMode.Systems.Weapons
 {
@@ -548,6 +550,323 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.AreEqual(-18f,
                 ProjectilePhysicsMath.ThrownSpinDeltaDegrees(false, true, 18f, -18f), Tolerance,
                 "…but the resting branch does read it, so the argument is not ignored");
+        }
+
+        // ── Room / sky bounds exit (Bullet.as:419-431) ────────────────────────────────────────
+
+        // x ∈ [100, 500), y ∈ (200, 500] in Unity's Y-up world pixels.
+        private static readonly Rect RoomRectPx = new Rect(100f, 200f, 400f, 300f);
+
+        [Test]
+        public void RoomBounds_XEdgesAreHalfOpen_AsInAs3()
+        {
+            // AS3 `X < 0 || X >= loc.spaceX * Tile.tileX`: the low edge is inside, the high edge
+            // outside — the x axis is not flipped between AS3 and Unity.
+            Assert.IsFalse(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(100f, 300f), RoomRectPx),
+                "x == xMin is inside — AS3's `X < 0` is strict.");
+            Assert.IsTrue(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(99.9f, 300f), RoomRectPx),
+                "x below xMin is outside — AS3's left edge.");
+            Assert.IsFalse(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(499.9f, 300f), RoomRectPx));
+            Assert.IsTrue(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(500f, 300f), RoomRectPx),
+                "x == xMax is outside — AS3's `X >= loc.spaceX * Tile.tileX`.");
+        }
+
+        [Test]
+        public void RoomBounds_YEdgesAreFlippedForUnityYUp_AsInAs3()
+        {
+            // AS3 room-local Y is Y-down: `Y < 0` (above the room) is strict and `Y >= limY` (the
+            // bottom) is outside. Flipped onto Unity's Y-up rect the interval is (yMin, yMax]: the
+            // Unity bottom edge yMin is OUTSIDE, the Unity top edge yMax is INSIDE.
+            Assert.IsTrue(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(300f, 200f), RoomRectPx),
+                "y == yMin is outside — AS3 `Y >= loc.spaceY * Tile.tileY` is inclusive on the bottom edge.");
+            Assert.IsFalse(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(300f, 200.1f), RoomRectPx),
+                "just above yMin is inside.");
+            Assert.IsFalse(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(300f, 500f), RoomRectPx),
+                "y == yMax is inside — AS3 `Y < 0` is strict, so the room's top edge belongs to it.");
+            Assert.IsTrue(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(300f, 500.1f), RoomRectPx),
+                "above yMax is outside — AS3's sky edge.");
+        }
+
+        [Test]
+        public void RoomBounds_MatchesTheAs3SpaceRectWithOrigin()
+        {
+            // A room 1200 x 800 px at world origin (500, 1000) — AS3 `loc.spaceX * Tile.tileX` /
+            // `loc.spaceY * Tile.tileY`, which is `RoomTileQuery.WorldBoundsPx` here.
+            var bounds = new Rect(500f, 1000f, 1200f, 800f);
+
+            Assert.IsFalse(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(500f, 1800f), bounds),
+                "the AS3 top-left corner (X = 0, Y = 0) is inside — yMax here.");
+            Assert.IsTrue(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(1700f, 1200f), bounds),
+                "X >= limX (x == xMax) is outside.");
+            Assert.IsTrue(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(900f, 1000f), bounds),
+                "Y >= limY (the room's bottom, y == yMin here) is outside.");
+            Assert.IsTrue(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(900f, 1800.1f), bounds),
+                "Y < 0 (above the room, y > yMax here) is outside.");
+            Assert.IsFalse(ProjectilePhysicsMath.OutOfRoomBoundsPx(new Vector2(900f, 1799f), bounds),
+                "one pixel below the sky edge is inside.");
+        }
+
+        // ── The `distExpl` proximity fuse (Weapon.as:1509-1513, Bullet.as:597-603) ─────────────
+
+        [Test]
+        public void DistExpl_ConstantsMatchTheOracle()
+        {
+            Assert.AreEqual(50f, ProjectilePhysicsMath.DistExplHalfWidthPx, Tolerance,
+                "Bullet.as:599 `Math.abs(this.celX - X) < 50`.");
+            Assert.AreEqual(200f, ProjectilePhysicsMath.DistExplHalfHeightPx, Tolerance,
+                "Bullet.as:599 `Math.abs(this.celY - Y) < 200`.");
+            Assert.AreEqual(0.3f, ProjectilePhysicsMath.DistExplChance, Tolerance,
+                "Bullet.as:599 `Math.random() < 0.3`.");
+        }
+
+        [Test]
+        public void DistExpl_BoxIsStrictOnBothAxes_InPixels()
+        {
+            var target = new Vector2(1000f, 1000f);
+
+            Assert.IsTrue(ProjectilePhysicsMath.WithinDistExplBoxPx(new Vector2(1000f, 1000f), target),
+                "dead on the target is inside the box.");
+            Assert.IsTrue(ProjectilePhysicsMath.WithinDistExplBoxPx(new Vector2(950.1f, 1000f), target),
+                "49.9 px horizontally is inside the 50 px half-width.");
+            Assert.IsFalse(ProjectilePhysicsMath.WithinDistExplBoxPx(new Vector2(950f, 1000f), target),
+                "50 px is NOT < 50 — the oracle's comparison is strict.");
+            Assert.IsTrue(ProjectilePhysicsMath.WithinDistExplBoxPx(new Vector2(1000f, 1199.9f), target),
+                "199.9 px vertically is inside the 200 px half-height.");
+            Assert.IsFalse(ProjectilePhysicsMath.WithinDistExplBoxPx(new Vector2(1000f, 1200f), target),
+                "200 px is NOT < 200 — strict.");
+            Assert.IsTrue(ProjectilePhysicsMath.WithinDistExplBoxPx(new Vector2(950.1f, 1199.9f), target),
+                "both axes must be inside for the AND to hold.");
+            Assert.IsFalse(ProjectilePhysicsMath.WithinDistExplBoxPx(new Vector2(1000f, 799.9f), target),
+                "the box is symmetric vertically; a 200 px miss below is outside.");
+        }
+
+        [Test]
+        public void DistExpl_Eligibility_RequiresARealTargetAndAnExplosiveRadius()
+        {
+            var pos    = new Vector2(1000f, 1000f);
+            var target = new Vector2(1010f, 1100f);
+
+            Assert.IsTrue(ProjectilePhysicsMath.DistExplFuseEligible(true, 300f, pos, target));
+
+            Assert.IsFalse(ProjectilePhysicsMath.DistExplFuseEligible(false, 300f, pos, target),
+                "no target (AS3's celX/celY = -100000 sentinel, Bullet.as:47-49) disarms the fuse.");
+            Assert.IsFalse(ProjectilePhysicsMath.DistExplFuseEligible(true, 0f, pos, target),
+                "explRadius == 0 means no blast and no fuse — Bullet.as:597 gates on explRadius > 0.");
+            Assert.IsFalse(ProjectilePhysicsMath.DistExplFuseEligible(true, -1f, pos, target));
+            Assert.IsFalse(
+                ProjectilePhysicsMath.DistExplFuseEligible(true, 300f, pos, new Vector2(1050f, 1100f)),
+                "the box gate is part of eligibility so the caller does not draw a roll outside it.");
+        }
+
+        [Test]
+        public void DistExpl_RollTriggersStrictlyBelowPointThree()
+        {
+            Assert.IsTrue(ProjectilePhysicsMath.DistExplFuseRollTriggers(0f), "roll 0 always detonates.");
+            Assert.IsTrue(ProjectilePhysicsMath.DistExplFuseRollTriggers(0.2999f));
+            Assert.IsFalse(ProjectilePhysicsMath.DistExplFuseRollTriggers(0.3f),
+                "0.3 is NOT < 0.3 — AS3's comparison is strict.");
+            Assert.IsFalse(ProjectilePhysicsMath.DistExplFuseRollTriggers(0.3001f));
+            Assert.IsFalse(ProjectilePhysicsMath.DistExplFuseRollTriggers(0.9999f));
+        }
+
+        [Test]
+        public void DistExpl_CompositePredicate_ShortCircuitsLikeTheOracle()
+        {
+            var pos     = new Vector2(1000f, 1000f);
+            var inside  = new Vector2(1020f, 1150f);
+            var outside = new Vector2(1050f, 1000f);   // exactly 50 px away
+
+            Assert.IsTrue(ProjectilePhysicsMath.DistExplFuseTriggers(true, 300f, pos, inside, 0.29f),
+                "inside the box and a roll under 0.3 detonates.");
+            Assert.IsFalse(ProjectilePhysicsMath.DistExplFuseTriggers(true, 300f, pos, inside, 0.31f),
+                "inside the box but a roll over 0.3 does not.");
+            Assert.IsFalse(ProjectilePhysicsMath.DistExplFuseTriggers(true, 300f, pos, outside, 0f),
+                "outside the box never detonates however small the roll.");
+            Assert.IsFalse(ProjectilePhysicsMath.DistExplFuseTriggers(true, 0f, pos, inside, 0f),
+                "no explosion radius never detonates.");
+            Assert.IsFalse(ProjectilePhysicsMath.DistExplFuseTriggers(false, 300f, pos, inside, 0f),
+                "no target never detonates.");
+        }
+
+        // ── Wiring / source lints (these run offline; the Tick path itself needs the engine) ──
+
+        private const string ProjectilePath               = "Entities/Weapons/Projectile.cs";
+        private const string WeaponDefinitionPath         = "Data/Definitions/WeaponDefinition.cs";
+        private const string WeaponStatsPath              = "Sim/Combat/IWeaponStats.cs";
+        private const string ShotPlanPath                 = "Sim/Weapons/ShotPlan.cs";
+        private const string RangedControllerPath         = "Sim/Weapons/Controllers/RangedWeaponController.cs";
+        private const string ProjectileFactoryPath        = "Systems/Combat/ProjectileFactory.cs";
+        private const string ProjectileSpawnerPath        = "Systems/Weapons/ProjectileSpawner.cs";
+
+        [Test]
+        public void Projectile_SimTick_DetonatesOnLifetimeExpiry_BeforeReturningToPool()
+        {
+            string tick = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath), "public void SimTick(int tickIndex)");
+
+            Assert.That(tick, Does.Contain("_lifetimeTimer <= 0f"));
+            Assert.That(tick, Does.Contain("Detonate(expiryImpactWorld);"),
+                "AS3 Bullet.as:252-255: `if(this.liv <= 0 && !this.vse && this.explRadius > 0) this.explosion();` " +
+                "— an explosive round whose lifetime runs out must detonate.");
+            Assert.That(tick, Does.Contain("EmitExplosionVisuals(expiryImpactWorld);"),
+                "explosion() runs explRun() → explVis() (Bullet.as:705-720), so the blast's visuals fire too.");
+            Assert.That(tick, Does.Contain("_explRadius > 0f && !_hasDetonated"),
+                "the oracle gates the blast on explRadius > 0 and explosion() itself on !isExpl.");
+
+            int expiryGate = tick.IndexOf("_lifetimeTimer <= 0f", System.StringComparison.Ordinal);
+            int detonate   = tick.IndexOf("Detonate(expiryImpactWorld);", System.StringComparison.Ordinal);
+            int release    = tick.IndexOf("_pendingReturnToPool = true;", System.StringComparison.Ordinal);
+            Assert.That(detonate, Is.GreaterThan(expiryGate),
+                "the detonation must sit inside the lifetime-expiry branch, not before it.");
+            Assert.That(release, Is.GreaterThan(detonate),
+                "AS3 removes the bullet in the same step (vse → loc.remObj, Bullet.as:256-262), so the " +
+                "blast fires BEFORE the pool release is deferred.");
+        }
+
+        [Test]
+        public void Projectile_SimTick_PopsTheRoundAtRoomBounds_AndRunsTheDistExplFuse()
+        {
+            string tick = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath), "public void SimTick(int tickIndex)");
+
+            // Bullet.as:419-431 — the bounds check runs at the top of run(), right after the move.
+            Assert.That(tick, Does.Contain("_hasRoomBounds &&"));
+            Assert.That(tick, Does.Contain("ProjectilePhysicsMath.OutOfRoomBoundsPx("));
+            Assert.That(tick, Does.Contain("Detonate(boundsImpactWorld);"),
+                "popadalo(0) calls explosion() when explRadius is set (Bullet.as:331-333).");
+            Assert.That(tick, Does.Contain("EmitExplosionVisuals(boundsImpactWorld);"));
+            Assert.That(tick, Does.Contain("StartImpactAnimation();"),
+                "popadalo sets babah and caps liv at 4 (Bullet.as:385-389) — the port's stop path.");
+
+            int lifetimeStep = tick.IndexOf("_lifetimeTimer -= dt;", System.StringComparison.Ordinal);
+            int boundsCheck  = tick.IndexOf("OutOfRoomBoundsPx(", System.StringComparison.Ordinal);
+            Assert.That(boundsCheck, Is.LessThan(lifetimeStep),
+                "AS3 checks bounds inside run() BEFORE step() decrements liv, so a round that leaves the " +
+                "room is popped on the same tick rather than flying its remaining lifetime.");
+
+            // Bullet.as:597-603 — `distExpl` proximity fuse.
+            Assert.That(tick, Does.Contain("ProjectilePhysicsMath.DistExplFuseEligible("),
+                "the box/radius/target gate must go through the pure rule (50 x 200 px, explRadius > 0).");
+            Assert.That(tick, Does.Contain("ProjectilePhysicsMath.DistExplFuseRollTriggers("),
+                "the 30% roll is a pure rule too.");
+            Assert.That(tick, Does.Contain("FuseRng().NextFloat()"),
+                "the roll must come from the deterministic combat stream, not UnityEngine.Random.");
+            Assert.That(tick, Does.Contain("Detonate(fuseImpactWorld);"),
+                "popadalo(100) explodes (Bullet.as:331-333) — the fuse detonates.");
+            Assert.That(tick, Does.Contain("EmitExplosionVisuals(fuseImpactWorld);"));
+
+            int eligible = tick.IndexOf("DistExplFuseEligible(", System.StringComparison.Ordinal);
+            int roll     = tick.IndexOf("FuseRng().NextFloat()", System.StringComparison.Ordinal);
+            Assert.That(roll, Is.GreaterThan(eligible),
+                "AS3's `&&` short-circuits, so the RNG is drawn only after the box test passes — " +
+                "otherwise a round outside the box would advance the combat stream.");
+        }
+
+        [Test]
+        public void Projectile_Initialize_CapturesTheSpawnRoomBounds_AndReceivesDistExpl()
+        {
+            string source = SourceLint.ReadStripped(ProjectilePath);
+            Assert.That(source, Does.Contain("bool distExpl      = false"),
+                "Initialize must accept the distExpl flag (Weapon.as:767-770 → :172).");
+            Assert.That(source, Does.Contain("Vector2? distExplTarget = null"),
+                "Initialize must accept the snapshotted aim target (Weapon.as:1509-1513).");
+
+            string init = SourceLint.MethodBody(
+                source, "public void Initialize(float damage, float speed, Vector2 direction,");
+
+            Assert.That(init, Does.Contain("_hasDistExplTarget = distExpl && distExplTarget.HasValue;"),
+                "the port's stand-in for the -10000 sentinel: no target means the fuse is disarmed.");
+            Assert.That(init, Does.Contain("_distExplTargetWorld = distExplTarget.GetValueOrDefault();"));
+            Assert.That(init, Does.Contain("_physicsWorld.TryGetRoomTileQueryAt("),
+                "the room's WorldBoundsPx must be captured at spawn (Bullet.as:419-431 binds the Location).");
+            Assert.That(init, Does.Contain("room.WorldBoundsPx"));
+            Assert.That(init, Does.Contain("_hasRoomBounds = true;"));
+            Assert.That(init, Does.Contain("_hasRoomBounds = false;"),
+                "no physics world or a spawn outside every room must leave the round unbounded — " +
+                "isolated test rigs have no room and must keep working.");
+        }
+
+        [Test]
+        public void Projectile_ResetProjectile_ClearsFuseAndRoomBoundsState()
+        {
+            string reset = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath), "public void ResetProjectile()");
+
+            Assert.That(reset, Does.Contain("_distExpl            = false;"));
+            Assert.That(reset, Does.Contain("_hasDistExplTarget   = false;"));
+            Assert.That(reset, Does.Contain("_distExplTargetWorld = Vector2.zero;"));
+            Assert.That(reset, Does.Contain("_hasRoomBounds       = false;"));
+            Assert.That(reset, Does.Contain("_roomBoundsPx        = default;"));
+            Assert.That(reset, Does.Contain("_combatRng           = null;"),
+                "a pooled round must not carry the previous shot's fuse target, room or stream cache.");
+        }
+
+        [Test]
+        public void WeaponDefinitionAndStats_CarryDistExpl()
+        {
+            string definition = SourceLint.ReadStripped(WeaponDefinitionPath);
+            Assert.That(definition, Does.Contain("public bool distExpl;"));
+            Assert.That(definition, Does.Contain("bool IWeaponStats.distExpl => distExpl;"));
+
+            string stats = SourceLint.ReadStripped(WeaponStatsPath);
+            Assert.That(stats, Does.Contain("bool distExpl { get; }"));
+            Assert.That(stats, Does.Contain("public bool distExpl { get; set; }"));
+
+            Assert.IsFalse(new PFE.Systems.Combat.WeaponSpec().distExpl,
+                "the pure data container defaults to no fuse; only a distexpl weapon turns it on.");
+        }
+
+        [Test]
+        public void ShotPlanAndRangedController_CarryDistExplAndTheAimTarget()
+        {
+            string plan = SourceLint.ReadStripped(ShotPlanPath);
+            Assert.That(plan, Does.Contain("public readonly bool DistExpl;"));
+            Assert.That(plan, Does.Contain("public readonly Vector2 DistExplTarget;"));
+            Assert.That(plan, Does.Contain("bool distExpl         = false"),
+                "optional with a false default, so every other controller's plan stays fuse-free.");
+
+            string shoot = SourceLint.MethodBody(
+                SourceLint.ReadStripped(RangedControllerPath), "private void Shoot()");
+            Assert.That(shoot, Does.Contain("distExpl:       _def.distExpl"),
+                "Weapon.as:1509-1513 — the weapon's distExpl flag reaches the plan.");
+            Assert.That(shoot, Does.Contain("distExplTarget: _lastAimTarget"),
+                "Weapon.as:1511-1512 — `b.celX = owner.celX; b.celY = owner.celY`; the controller's " +
+                "aim target is the port's owner.celX/celY.");
+        }
+
+        [Test]
+        public void SpawnerAndFactory_PlumbTheDistExplTarget()
+        {
+            string spawn = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectileSpawnerPath), "private void SpawnProjectile(ShotPlan plan)");
+            Assert.That(spawn, Does.Contain("distExplTarget: plan.DistExpl ? plan.DistExplTarget : (Vector2?)null"),
+                "only a distExpl shot may hand the fuse a target — the rest keep AS3's sentinel.");
+
+            string create = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectileFactoryPath), "public Projectile Create(WeaponDefinition weapon");
+            Assert.That(create, Does.Contain("distExpl:       weapon.distExpl"));
+            Assert.That(create, Does.Contain("distExplTarget: distExplTarget"));
+        }
+
+        [Test]
+        public void Ttweap4Asset_IsTheOnlyWeaponCarryingDistExpl()
+        {
+            // The AS3 oracle: exactly one weapon row carries `<phis distexpl>` — ttweap4,
+            // `AllData.as:2014` (`<phis speed='50' deviation='15' distexpl='1' drot='6'/>`).
+            string weaponsDir = Path.Combine(
+                SourceLint.ProjectRoot(), "Assets", "_PFE", "Data", "Resources", "Weapons");
+            Assert.IsTrue(Directory.Exists(weaponsDir), "weapons resource directory missing: " + weaponsDir);
+
+            var carrying = new System.Collections.Generic.List<string>();
+            foreach (string file in Directory.GetFiles(weaponsDir, "*.asset", SearchOption.TopDirectoryOnly))
+            {
+                string text = File.ReadAllText(file);
+                if (text.Contains("distExpl: 1")) carrying.Add(Path.GetFileName(file));
+            }
+
+            CollectionAssert.AreEqual(new[] { "ttweap4.asset" }, carrying,
+                "AS3 AllData.as:2014 is the only `distexpl` row; the imported assets must agree, and " +
+                "ttweap4 must have it set (its asset lacked the field before this change).");
         }
     }
 }

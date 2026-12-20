@@ -89,6 +89,13 @@ namespace PFE.Systems.Combat
         float bulletAccel { get; }
         int bulletFlame { get; }
         float bulletNavod { get; }
+        /// <summary>
+        /// AS3 <c>Weapon.distExpl</c> (<c>Weapon.as:172</c>, set from <c>phis.@distexpl</c> at
+        /// <c>:767-770</c>) — the proximity fuse: the bullet copies the owner's aim target into
+        /// <c>celX/celY</c> (<c>:1509-1513</c>) and detonates with 30% chance per step when it passes
+        /// within 50 px × 200 px of it (<c>Bullet.as:597-603</c>). Only <c>ttweap4</c> carries it.
+        /// </summary>
+        bool distExpl { get; }
         bool isPhysBullet { get; }
         bool bumc { get; }
         string soundShoot { get; }
@@ -185,6 +192,7 @@ namespace PFE.Systems.Combat
         public float bulletAccel { get; set; } = 0f;
         public int bulletFlame { get; set; } = 0;
         public float bulletNavod { get; set; } = 0f;
+        public bool distExpl { get; set; } = false;
         public bool isPhysBullet { get; set; } = false;
         public bool bumc { get; set; } = false;
         public string soundShoot { get; set; } = string.Empty;

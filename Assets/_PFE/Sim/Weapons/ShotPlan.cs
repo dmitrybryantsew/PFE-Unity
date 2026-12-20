@@ -111,6 +111,23 @@ namespace PFE.Systems.Weapons
         public readonly bool IsMine;
 
         /// <summary>
+        /// AS3 <c>Weapon.distExpl</c> — the proximity fuse flag (<c>Weapon.as:172</c>,
+        /// <c>:767-770</c>). Carried on the plan because the spawner wires the shot from the plan
+        /// while the factory reads the definition; only a ranged shot whose weapon authored
+        /// <c>phis@distexpl</c> sets this (<c>ttweap4</c>).
+        /// </summary>
+        public readonly bool DistExpl;
+
+        /// <summary>
+        /// The owner's aim target at fire time — AS3 <c>owner.celX/celY</c>, snapshotted into
+        /// <c>Bullet.celX/celY</c> by <c>Weapon.setBullet</c> (<c>Weapon.as:1509-1513</c>). In Unity
+        /// world units (the space the controller's <c>aimTarget</c> argument arrives in); the
+        /// projectile converts both it and its own position to world pixels before comparing
+        /// (<c>Bullet.as:597-603</c>). Meaningful only when <see cref="DistExpl"/> is true.
+        /// </summary>
+        public readonly Vector2 DistExplTarget;
+
+        /// <summary>
         /// AS3 <c>PhisBullet.lip</c> — the object latches on its first tile contact instead of
         /// bouncing. Set from <c>WThrow.as:193</c> (<c>lip = throwTip == 2</c>), so it is true for the
         /// five <c>throwtip='2'</c> weapons (<c>mercgr</c>, <c>drongr</c>, <c>dbomb</c>, <c>bomb</c>,
@@ -138,7 +155,9 @@ namespace PFE.Systems.Weapons
             Vector2 throwVelocity = default,
             int fuseFrames        = 75,
             bool isMine           = false,
-            bool sticky           = false)
+            bool sticky           = false,
+            bool distExpl         = false,
+            Vector2 distExplTarget = default)
         {
             Origin         = origin;
             WorldPosition  = worldPosition;
@@ -154,6 +173,8 @@ namespace PFE.Systems.Weapons
             FuseFrames     = fuseFrames;
             IsMine         = isMine;
             Sticky         = sticky;
+            DistExpl       = distExpl;
+            DistExplTarget = distExplTarget;
         }
     }
 

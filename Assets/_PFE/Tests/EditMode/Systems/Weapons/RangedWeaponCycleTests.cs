@@ -455,6 +455,46 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                     "With deviation == 0 and no recoil lift, no pellet may be off-axis.");
         }
 
+        // ── `distExpl` aim-target snapshot (Weapon.as:1509-1513) ──────────────
+
+        [Test]
+        public void Shot_CarriesDistExplFlagAndTheAimTarget()
+        {
+            // AS3 `if(Boolean(this.owner) && this.distExpl) { b.celX = owner.celX; b.celY = owner.celY; }`
+            // — the weapon's flag and the owner's aim target must reach the shot plan so the spawner
+            // and projectile can arm the proximity fuse (Bullet.as:597-603).
+            var aim = new Vector2(12f, 3f);
+            using var rig = new Rig(MakeDef(magazineSize: 30, rapid: 10f));
+            rig.Def.distExpl = true;
+
+            rig.Ctrl.BeginAttack();
+            rig.Ctrl.Tick(Dt, Vector2.zero, Vector2.zero, aim);
+            var plans = rig.Ctrl.FlushShotPlans();
+            rig.Ctrl.EndAttack();
+
+            Assert.AreEqual(1, plans.Count);
+            Assert.IsTrue(plans[0].DistExpl, "the weapon's distExpl flag must reach the plan.");
+            Assert.AreEqual(aim.x, plans[0].DistExplTarget.x, 1e-5f, "Weapon.as:1511 `b.celX = owner.celX`.");
+            Assert.AreEqual(aim.y, plans[0].DistExplTarget.y, 1e-5f, "Weapon.as:1512 `b.celY = owner.celY`.");
+        }
+
+        [Test]
+        public void Shot_WithoutDistExpl_LeavesTheFuseDisarmed()
+        {
+            // The absent control: every other weapon's plan keeps the default false (AS3's
+            // `celX/celY = -100000` sentinel never triggers the fuse).
+            var aim = new Vector2(12f, 3f);
+            using var rig = new Rig(MakeDef(magazineSize: 30, rapid: 10f));
+
+            rig.Ctrl.BeginAttack();
+            rig.Ctrl.Tick(Dt, Vector2.zero, Vector2.zero, aim);
+            var plans = rig.Ctrl.FlushShotPlans();
+            rig.Ctrl.EndAttack();
+
+            Assert.AreEqual(1, plans.Count);
+            Assert.IsFalse(plans[0].DistExpl, "an ordinary weapon must not arm the proximity fuse.");
+        }
+
         [Test]
         public void Shot_WithMultiplePellets_SpreadsThemSymmetricallyAboutTheAimAxis()
         {

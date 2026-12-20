@@ -495,6 +495,11 @@ namespace PFE.Editor.Importers
             def.bulletFlame     = AttrI(phis, "flame",     0);
             def.bulletNavod     = AttrF(phis, "navod",     0f);
 
+            // Proximity fuse — `<phis distexpl>`, read by Weapon.as:767-770 into `this.distExpl`
+            // (presence only; the value is ignored) and applied in setBullet at :1509-1513. Exactly
+            // one weapon carries it: ttweap4 (AllData.as:2014, `distexpl='1'`).
+            def.distExpl = AttrBool(phis, "distexpl");
+
             // Contact detonation — `<phis bumc>`, read by WThrow.as:60-63 into `WThrow.bumc` and then
             // stamped on the bullet (:184). Two weapons carry it: acidgr and molotov, both throwables.
             //

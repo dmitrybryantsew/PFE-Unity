@@ -854,15 +854,21 @@ namespace PFE.Systems.Weapons.Controllers
                 float pelletAngle = State.Rot + baseDevRad + State.RotUp * facingSign / 50f + spreadOffset;
 
                 _plans.Add(new ShotPlan(
-                    origin:        ShotOrigin.MuzzlePoint,
-                    worldPosition: muzzleWorld,
-                    angleRad:      pelletAngle,
-                    kind:          ShotKind.Projectile,
-                    damage:        damCtx,
-                    pelletIndex:   i,
-                    totalPellets:  pellets,
-                    cues:          i == 0 ? cues : ShotCues.None  // sound/shell only on first pellet
-                ));
+                    origin:         ShotOrigin.MuzzlePoint,
+                    worldPosition:  muzzleWorld,
+                    angleRad:       pelletAngle,
+                    kind:           ShotKind.Projectile,
+                    damage:         damCtx,
+                    pelletIndex:    i,
+                    totalPellets:   pellets,
+                    cues:           i == 0 ? cues : ShotCues.None,  // sound/shell only on first pellet
+                    // AS3 `Weapon.as:1509-1513` — when the weapon is `distExpl`, `Weapon.setBullet`
+                    // copies the owner's aim target into `b.celX/celY`; `_lastAimTarget` is the
+                    // port's `aimTarget` (the owner's cursor/target in world units). Every other
+                    // weapon leaves the plan's defaults (`false`, zero), which is AS3's `-100000`
+                    // sentinel and never triggers the fuse.
+                    distExpl:       _def.distExpl,
+                    distExplTarget: _lastAimTarget));
 
                 if (_debugSettings?.LogWeaponControllerDiagnostics == true)
                 {

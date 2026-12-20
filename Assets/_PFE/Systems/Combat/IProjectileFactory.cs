@@ -30,9 +30,17 @@ namespace PFE.Systems.Combat
         /// (<c>Weapon.as:1677</c>). The <c>bigsize</c> perk sets it to <c>1.25</c>. Default <c>1</c>
         /// leaves the definition's radius untouched, so an editor or test caller is unchanged.
         /// </param>
+        /// <param name="distExplTarget">
+        /// The shot's aim target for the <c>distExpl</c> proximity fuse — AS3 <c>owner.celX/celY</c>
+        /// snapshotted into <c>Bullet.celX/celY</c> by <c>Weapon.setBullet</c>
+        /// (<c>Weapon.as:1509-1513</c>), in Unity world units. Only consumed when the weapon's
+        /// definition has <c>distExpl</c> set (<c>phis@distexpl</c>); <c>null</c> leaves the fuse
+        /// disarmed (AS3's <c>celX = -100000</c> sentinel, <c>Bullet.as:47-49</c>).
+        /// </param>
         Projectile Create(WeaponDefinition weapon, Vector3 position, Vector2 direction,
                           float? penetrationOverride = null,
-                          float explRadiusMultiplier = 1f);
+                          float explRadiusMultiplier = 1f,
+                          Vector2? distExplTarget = null);
 
         /// <summary>
         /// Low-level overload: explicit template, for editor tooling and tests. Prefer the

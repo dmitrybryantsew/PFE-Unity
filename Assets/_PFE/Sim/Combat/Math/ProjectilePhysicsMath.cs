@@ -476,5 +476,107 @@ namespace PFE.Systems.Weapons
             return dxAtSpawnPxPerFrame;
         }
 
+        // ── Room / sky bounds exit (Bullet.as:419-431) ────────────────────────────────────────
+
+        /// <summary>
+        /// Whether a round has left its room's bounds — AS3 <c>weapon/Bullet.as:419-431</c>, the
+        /// bounds check at the top of <c>Bullet.run()</c> that calls <c>popadalo(0)</c>:
+        ///
+        /// <code>
+        /// if(loc.sky) { if(X &lt; 0 || X &gt;= loc.limX || Y &lt; 0 || Y &gt;= loc.limY) popadalo(0); }
+        /// else        { if(!outspace &amp;&amp; X &lt; 0 || X &gt;= loc.spaceX * Tile.tileX ||
+        ///                                        Y &lt; 0 || Y &gt;= loc.spaceY * Tile.tileY) popadalo(0); }
+        /// </code>
+        ///
+        /// <para><b>Bounds are half-open, flipped on Y.</b> AS3's room-local space is Y-down with the
+        /// oracle testing <c>X &lt; 0 || X &gt;= limX || Y &lt; 0 || Y &gt;= limY</c>: the X edges are
+        /// <c>[xMin, xMax)</c> in Unity, but the Y axis runs the other way there — AS3's top edge
+        /// <c>Y = 0</c> is <i>inside</i> (<c>Y &lt; 0</c> is strict) and its bottom edge
+        /// <c>Y = limY</c> is <i>outside</i> (<c>Y &gt;= limY</c>). Flipped onto Unity's Y-up rect
+        /// that is the interval <c>(yMin, yMax]</c>, so the predicate is <c>y &lt;= yMin ||
+        /// y &gt; yMax</c> — the same bottom-edge convention <c>ThrownObjectPhysics</c> already uses
+        /// for the AS3 floor test at <c>PhisBullet.as:309-313</c>. Both AS3 arms are the same
+        /// rectangle: the <c>sky</c> arm reads <c>limX/limY</c>, which
+        /// <c>RoomChainGeometry.WorldBoundsPx</c> already documents as the port's stand-in, and
+        /// <c>outspace</c> is never set to true anywhere in the shipped scripts.</para>
+        ///
+        /// <para><b>Coordinates are WORLD PIXELS</b> in both arguments, the space the room's
+        /// <c>WorldBoundsPx</c> is expressed in.</para>
+        /// </summary>
+        public static bool OutOfRoomBoundsPx(Vector2 positionPx, Rect roomBoundsPx)
+        {
+            return positionPx.x < roomBoundsPx.xMin || positionPx.x >= roomBoundsPx.xMax
+                || positionPx.y <= roomBoundsPx.yMin || positionPx.y > roomBoundsPx.yMax;
+        }
+
+        // ── The `distExpl` proximity fuse (Bullet.as:597-603, Weapon.as:1509-1513) ─────────────
+
+        /// <summary>
+        /// <c>Bullet.as:599</c> <c>Math.abs(this.celX - X) &lt; 50</c> — horizontal half-width, px.
+        /// </summary>
+        public const float DistExplHalfWidthPx = 50f;
+
+        /// <summary>
+        /// <c>Bullet.as:599</c> <c>Math.abs(this.celY - Y) &lt; 200</c> — vertical half-height, px.
+        /// </summary>
+        public const float DistExplHalfHeightPx = 200f;
+
+        /// <summary>
+        /// <c>Bullet.as:599</c> <c>Math.random() &lt; 0.3</c> — per-step detonation chance.
+        /// </summary>
+        public const float DistExplChance = 0.3f;
+
+        /// <summary>
+        /// Whether a round is inside the proximity fuse box — <c>Bullet.as:599</c>'s first two terms:
+        /// <c>Math.abs(this.celX - X) &lt; 50 &amp;&amp; Math.abs(this.celY - Y) &lt; 200</c>. Strict
+        /// inequalities, in <b>world pixels</b> (the space the AS3 <c>celX/celY</c> and <c>X/Y</c> are
+        /// in). Symmetric on both axes, so Unity's Y-up flip needs no sign term.
+        /// </summary>
+        public static bool WithinDistExplBoxPx(Vector2 positionPx, Vector2 targetPx)
+        {
+            return Mathf.Abs(targetPx.x - positionPx.x) < DistExplHalfWidthPx
+                && Mathf.Abs(targetPx.y - positionPx.y) < DistExplHalfHeightPx;
+        }
+
+        /// <summary>
+        /// Everything <c>Bullet.as:597-599</c> tests <b>before</b> the roll:
+        ///
+        /// <code>
+        /// if(this.celX &gt; -10000 &amp;&amp; this.celY &gt; -10000 &amp;&amp; this.explRadius &gt; 0)
+        ///    if(Math.abs(this.celX - X) &lt; 50 &amp;&amp; Math.abs(this.celY - Y) &lt; 200 &amp;&amp; Math.random() &lt; 0.3)
+        ///       this.popadalo(100);
+        /// </code>
+        ///
+        /// <para><paramref name="hasTarget"/> is the port's stand-in for the <c>-10000</c> sentinel:
+        /// AS3 declares <c>celX/celY = -100000</c> (<c>Bullet.as:47-49</c>) and copies the owner's
+        /// aim target only when the weapon is <c>distExpl</c> (<c>Weapon.as:1509-1513</c>). The caller
+        /// uses this gate to decide whether to draw the RNG roll at all — AS3's third <c>&amp;&amp;</c>
+        /// short-circuits, so a round outside the box must not advance the deterministic stream.</para>
+        /// </summary>
+        public static bool DistExplFuseEligible(bool hasTarget, float explRadius,
+                                                Vector2 positionPx, Vector2 targetPx)
+        {
+            return hasTarget
+                && explRadius > 0f
+                && WithinDistExplBoxPx(positionPx, targetPx);
+        }
+
+        /// <summary>
+        /// The roll arm of <c>Bullet.as:599</c>: <c>Math.random() &lt; 0.3</c>. Strictly less than, so
+        /// a roll of exactly <c>0.3</c> does not detonate.
+        /// </summary>
+        public static bool DistExplFuseRollTriggers(float roll01) => roll01 < DistExplChance;
+
+        /// <summary>
+        /// The whole proximity fuse as one predicate: the <c>Bullet.as:597-601</c> gate and its
+        /// <c>:599</c> box test plus roll, without the <c>popadalo(100)</c> that resolves the blast.
+        /// </summary>
+        public static bool DistExplFuseTriggers(bool hasTarget, float explRadius,
+                                                 Vector2 positionPx, Vector2 targetPx, float roll01)
+        {
+            return DistExplFuseEligible(hasTarget, explRadius, positionPx, targetPx)
+                && DistExplFuseRollTriggers(roll01);
+        }
+
     }
 }

@@ -1012,6 +1012,9 @@ namespace PFE.Systems.Weapons
         // them at the BASE tier either — `WeaponDefinition`'s attribute table records them as
         // ballistic features it does not have. Adding a field here with no consumer would be dead
         // code, not parity; the gap belongs to the base tier and is closed for both at once.
+        // (2026-12-20: `distexpl` has since been imported at the base tier as
+        // `WeaponDefinition.distExpl` — `ttweap4` is the only carrier — but the tier-1 merge here is
+        // still not modelled; no variant row carries `distexpl`.)
 
         /// <summary><c>phis@massa</c>, raw. Always meaningful: absent authors 0, which the oracle writes
         /// unconditionally.</summary>

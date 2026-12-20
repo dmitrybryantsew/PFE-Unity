@@ -126,6 +126,57 @@ namespace PFE.Entities.Weapons
         private float      _lifetimeTimer;
 
         /// <summary>
+        /// AS3 <c>Weapon.distExpl</c> (<c>Weapon.as:172</c>, written from <c>phis.@distexpl</c> at
+        /// <c>:767-770</c>) — the proximity-fuse flag. When true <c>Weapon.setBullet</c> snapshots the
+        /// owner's aim target into <c>Bullet.celX/celY</c> (<c>Weapon.as:1509-1513</c>), and
+        /// <c>Bullet.run()</c> detonates with 30% chance per step when the round passes within
+        /// 50 px horizontally / 200 px vertically of it (<c>Bullet.as:597-603</c>).
+        /// </summary>
+        [Authoritative]
+        private bool       _distExpl;
+
+        /// <summary>
+        /// Whether this shot carries a valid proximity-fuse target — the port's stand-in for AS3's
+        /// <c>celX &gt; -10000 &amp;&amp; celY &gt; -10000</c> sentinel test (<c>Bullet.as:47-49</c>,
+        /// <c>:597</c>). False for every non-<c>distExpl</c> shot.
+        /// </summary>
+        [Authoritative]
+        private bool       _hasDistExplTarget;
+
+        /// <summary>
+        /// The owner's aim target at fire time (<c>owner.celX/celY</c>, <c>Weapon.as:1511-1512</c>),
+        /// in Unity world units — the space the controller's <c>aimTarget</c> arrives in. Compared
+        /// after converting both sides to world pixels.
+        /// </summary>
+        [Authoritative]
+        private Vector2    _distExplTargetWorld;
+
+        /// <summary>
+        /// Whether <see cref="_roomBoundsPx"/> was captured from the room the round spawned in
+        /// (<c>RoomTileQuery.WorldBoundsPx</c>, the port's <c>loc.spaceX * Tile.tileX</c> /
+        /// <c>loc.limX</c>). False when there is no physics world or the spawn point is outside every
+        /// mirrored room — an isolated test rig — in which case the round stays unbounded.
+        /// </summary>
+        [Authoritative]
+        private bool       _hasRoomBounds;
+
+        /// <summary>
+        /// The room's world-pixel bounds, captured once at spawn — AS3 binds a <c>Bullet</c> to its
+        /// <c>Location</c> for its whole life and removes it when it leaves
+        /// (<c>Bullet.as:419-431</c>, <c>:256</c>).
+        /// </summary>
+        [Authoritative]
+        private Rect       _roomBoundsPx;
+
+        /// <summary>
+        /// Cached combat RNG stream for the proximity-fuse roll (<c>Bullet.as:599</c>). Routed
+        /// through <see cref="IRngService"/> rather than <c>UnityEngine.Random</c> so the tick path
+        /// stays deterministic (see <c>RngSimLintTests</c>).
+        /// </summary>
+        [LocalOnly]
+        private PFE.Core.Rng.IRngService _combatRng;
+
+        /// <summary>
         /// AS3 <c>Bullet.probiv</c> — the round's penetration budget, <b>not</b> a probability.
         /// </summary>
         /// <remarks>
@@ -737,9 +788,58 @@ namespace PFE.Entities.Weapons
             _simPosition = fromUnits + deltaUnits;
             _viewDirty   = true;
 
+            // AS3 `Bullet.as:419-431` — the first check in `run()` after the position advance: a round
+            // that leaves its Location's bounds is popped (`popadalo(0)`), i.e. an explosive one
+            // detonates and the round stops. The bounds were captured once at spawn; an isolated
+            // test rig with no room answers `_hasRoomBounds == false` and stays unbounded.
+            if (_hasRoomBounds &&
+                ProjectilePhysicsMath.OutOfRoomBoundsPx(
+                    _simPosition * TileQueryConstants.UnitToPixel, _roomBoundsPx))
+            {
+                // _spawnPosition.z rather than transform.position.z: this runs inside a tick, and a
+                // tick may not read Transform.
+                var boundsImpactWorld = new Vector3(_simPosition.x, _simPosition.y, _spawnPosition.z);
+                if (_explRadius > 0f && !_hasDetonated)
+                {
+                    Detonate(boundsImpactWorld);
+                    EmitExplosionVisuals(boundsImpactWorld);
+                }
+                StartImpactAnimation();
+                return;
+            }
+
+            // AS3 `Bullet.as:597-603` — the `distExpl` proximity fuse: an explosive round within
+            // 50 px horizontally / 200 px vertically of the aim target (`celX/celY`) detonates with
+            // 30% chance per step (`popadalo(100)`). The roll is drawn only once the box test passes,
+            // matching AS3's `&&` short-circuit so a round outside the box does not advance the RNG.
+            if (_distExpl && !_hasDetonated &&
+                ProjectilePhysicsMath.DistExplFuseEligible(
+                    _hasDistExplTarget, _explRadius,
+                    _simPosition * TileQueryConstants.UnitToPixel,
+                    _distExplTargetWorld * TileQueryConstants.UnitToPixel) &&
+                ProjectilePhysicsMath.DistExplFuseRollTriggers(FuseRng().NextFloat()))
+            {
+                var fuseImpactWorld = new Vector3(_simPosition.x, _simPosition.y, _spawnPosition.z);
+                Detonate(fuseImpactWorld);
+                EmitExplosionVisuals(fuseImpactWorld);
+                StartImpactAnimation();
+                return;
+            }
+
             _lifetimeTimer -= dt;
             if (_lifetimeTimer <= 0f)
             {
+                // AS3 `Bullet.as:252-255` — a round whose `liv` reaches zero detonates BEFORE it is
+                // removed (`if(this.liv <= 0 && !this.vse && this.explRadius > 0) this.explosion();`),
+                // and the same step then sets `vse` and removes it (`:256-262`). So an explosive round
+                // that never hit anything still blasts where its timer ran out.
+                if (_explRadius > 0f && !_hasDetonated)
+                {
+                    var expiryImpactWorld = new Vector3(_simPosition.x, _simPosition.y, _spawnPosition.z);
+                    Detonate(expiryImpactWorld);
+                    EmitExplosionVisuals(expiryImpactWorld);
+                }
+
                 // Not ReturnToPool() here: the pool release disables a GameObject, and a tick must not
                 // do that mid-iteration over the tickable list. LateUpdate performs it.
                 _pendingReturnToPool = true;
@@ -1216,6 +1316,9 @@ namespace PFE.Entities.Weapons
         ///                  not stop on a unit. NOT a probability, and not the weapon's `@pier`.
         ///   visExpl      → AS3 `weap.visexpl`: the per-weapon explosion-visual override, passed through
         ///                  untouched. Empty/null is the common case and selects the damage-type table.
+        ///   distExpl     → AS3 `weap.distExpl` (`Weapon.as:172`, `:767-770`): enables the proximity fuse.
+        ///   distExplTarget → the owner's aim target at fire time (`owner.celX/celY`,
+        ///                  `Weapon.as:1509-1513`), in Unity world units. Null = no target.
         /// </summary>
         public void Initialize(float damage, float speed, Vector2 direction,
                                float gravityScale = 0f,
@@ -1228,7 +1331,9 @@ namespace PFE.Entities.Weapons
                                float navod        = 0f,
                                float penetration  = 0f,
                                string visExpl     = null,
-                               DecalType decal    = DecalType.None)
+                               DecalType decal    = DecalType.None,
+                               bool distExpl      = false,
+                               Vector2? distExplTarget = null)
         {
             _damage       = damage;
             _destroyTiles = destroyTiles;
@@ -1240,6 +1345,9 @@ namespace PFE.Entities.Weapons
             _penetration  = Mathf.Clamp01(penetration);
             _remainingDamage = damage;
             _navod        = navod;
+            _distExpl     = distExpl;
+            _hasDistExplTarget = distExpl && distExplTarget.HasValue;
+            _distExplTargetWorld = distExplTarget.GetValueOrDefault();
             _isInitialized = true;
             _hasDetonated  = false;
             _traveledDistancePixels = 0f;
@@ -1333,6 +1441,23 @@ namespace PFE.Entities.Weapons
             _beamFadeFramesLeft  = 0;
             _beamFadeTimer       = 0f;
             _simPosition         = _spawnPosition;   // world units — the sim's origin for this flight
+
+            // AS3 binds a Bullet to its Location for its whole life (`Bullet.as:141-147`) and pops it
+            // when it leaves that room's bounds (`:419-431`). The port captures the same rectangle
+            // once, here, from the room that owns the spawn point — `RoomTileQuery.WorldBoundsPx` is
+            // the port's `loc.spaceX * Tile.tileX` / `loc.limX`. No physics world, or a spawn point
+            // outside every mirrored room (an isolated test rig), leaves the round unbounded.
+            _hasRoomBounds = false;
+            _roomBoundsPx  = default;
+            if (_physicsWorld != null)
+            {
+                Vector2 spawnPx = (Vector2)_spawnPosition * TileQueryConstants.UnitToPixel;
+                if (_physicsWorld.TryGetRoomTileQueryAt(spawnPx, out PFE.Systems.Physics.RoomTileQuery room))
+                {
+                    _hasRoomBounds = true;
+                    _roomBoundsPx  = room.WorldBoundsPx;
+                }
+            }
 
             RegisterOnSimLoop();
 
@@ -2351,6 +2476,24 @@ namespace PFE.Entities.Weapons
         }
 
         /// <summary>
+        /// The seeded combat stream for the <c>distExpl</c> proximity-fuse roll (<c>Bullet.as:599</c>
+        /// <c>Math.random() &lt; 0.3</c>). Unlike <see cref="PresentationRng"/> this is a gameplay
+        /// draw and must be deterministic, so a fixture with no injected
+        /// <see cref="PFE.Core.Rng.IRngService"/> falls back to a fixed-seed
+        /// <see cref="PFE.Core.Rng.PcgRngService"/> rather than to a null stream. Cached, like the
+        /// presentation one.
+        /// </summary>
+        private PFE.Core.Rng.IRngService FuseRng()
+        {
+            if (_combatRng == null)
+            {
+                _combatRng = (_rng ?? new PFE.Core.Rng.PcgRngService())
+                    .GetStream(PFE.Core.Rng.RngStream.Combat);
+            }
+            return _combatRng;
+        }
+
+        /// <summary>
         /// Hands one hit to the damage pipeline and reports what became of it.
         ///
         /// <para><b>The return is the whole point.</b> AS3's bullet reads its fate off
@@ -2474,6 +2617,15 @@ namespace PFE.Entities.Weapons
             _struckUnits.Clear();
             _lastContactNormal   = Vector2.zero;
             _simPosition         = Vector2.zero;
+            // The proximity fuse and the captured room bounds belong to the shot that just ended — a
+            // recycled round must not inherit the previous target (and roll the fuse against it) or
+            // the previous room's rectangle.
+            _distExpl            = false;
+            _hasDistExplTarget   = false;
+            _distExplTargetWorld = Vector2.zero;
+            _hasRoomBounds       = false;
+            _roomBoundsPx        = default;
+            _combatRng           = null;
 
             if (_triggerCollider != null) _triggerCollider.enabled = true;
             _lifetimeTimer    = DefaultLifetime;

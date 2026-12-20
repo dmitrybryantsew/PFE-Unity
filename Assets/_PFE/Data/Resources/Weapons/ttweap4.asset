@@ -64,6 +64,7 @@ MonoBehaviour:
   bulletAccel: 0
   bulletFlame: 0
   bulletNavod: 0
+  distExpl: 1
   isPhysBullet: 0
   bumc: 0
   vbul: ttzalp
