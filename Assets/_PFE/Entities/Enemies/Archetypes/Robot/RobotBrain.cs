@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
@@ -37,6 +38,23 @@ namespace PFE.Entities.Enemies.Archetypes
     }
 
     /// <summary>
+    /// The five AS3 classes that <c>extends UnitAIRobot</c> (<c>UnitRobobrain</c>,
+    /// <c>UnitProtect</c>, <c>UnitGutsy</c>, <c>UnitSentinel</c>, <c>UnitEqd</c>). Each has its own
+    /// speed ratios and its own <c>animate()</c>; the bespoke small robots (<c>UnitDron</c>,
+    /// <c>UnitSpriteBot</c>, <c>UnitVortex</c>, <c>UnitRoller</c>, <c>UnitMsp</c>) extend <c>Unit</c>
+    /// instead and keep their own behaviour.
+    /// </summary>
+    public enum RobotAirFamily
+    {
+        None = 0,
+        Robobrain = 1,  // UnitRobobrain (+ the `robot` alias)
+        Protect = 2,    // UnitProtect
+        Gutsy = 3,      // UnitGutsy
+        Sentinel = 4,   // UnitSentinel
+        Eqd = 5         // UnitEqd
+    }
+
+    /// <summary>
     /// Robot enemy brain — a high-fidelity port of AS3 <c>fe/unit/UnitAIRobot.as</c> and small robot classes
     /// (UnitDron, UnitGutsy, UnitProtect, UnitSentinel, UnitSpriteBot, UnitVortex, UnitRoller, UnitMsp).
     /// </summary>
@@ -66,6 +84,27 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         [SerializeField] protected float _burstCooldownTicks = 100f;
         [SerializeField] protected float _combatRangePixels = 400f;
+
+        /// <summary>
+        /// AS3 <c>UnitAIRobot.aiDist</c> (<c>UnitAIRobot.as:28</c>, declared <c>1000</c>) — the commit
+        /// range that gates the short-chase (aiState 4) roll (<c>:224</c>). It is <b>not</b> a firing
+        /// range: <c>attack()</c> has no range gate at all, and the old code's use of
+        /// <c>detectionDistance</c> (400) as a combat cutoff was invented.
+        /// </summary>
+        [SerializeField] protected float _aiDist = 1000f;
+
+        [SerializeField] protected RobotAirFamily _airFamily = RobotAirFamily.None;
+
+        protected bool _isAirRobotFamily;
+
+        /// <summary>
+        /// Suppresses <see cref="Budilo"/> while an <c>alarma()</c> promotion enters
+        /// <c>CombatChase</c>. AS3's <c>UnitAIRobot.alarma()</c> sets <c>aiState = 3</c> without
+        /// calling <c>budilo()</c> (<c>UnitAIRobot.as:134-143</c>); the shout belongs to the aggro,
+        /// damage and levitation paths. Without this, a robot woken by a neighbour's shout would
+        /// shout back and wake the original shouter — a chain the oracle does not have.
+        /// </summary>
+        private bool _suppressAlarmShout;
 
         protected int _aiTCh;
 
@@ -118,6 +157,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
         public RobotKind Kind { get => _kind; set => _kind = value; }
         public RobotSecondaryKind SecondaryKind { get => _secondaryKind; set => _secondaryKind = value; }
+        public RobotAirFamily AirFamily => _airFamily;
         public int FamilyState => _familyState;
 
         /// <summary>
@@ -127,7 +167,14 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         protected RobotController RobotCtrl => _controller as RobotController;
 
-        protected override bool StopsToAttack => _kind == RobotKind.Standard;
+        /// <summary>
+        /// The port-only stop-and-swing <see cref="EnemyAIState.Attack"/> state is not a robot
+        /// behaviour: AS3's <c>UnitAIRobot</c> walks at <c>celX</c> and fires on the move
+        /// (<c>UnitAIRobot.as:433-493</c>, <c>:490-493</c>). The bespoke small robots keep whatever
+        /// they had; <c>_kind == RobotKind.Standard</c> with no <c>UnitAIRobot</c> definition (a bare
+        /// fixture) keeps the old answer too.
+        /// </summary>
+        protected override bool StopsToAttack => _kind == RobotKind.Standard && !_isAirRobotFamily;
 
         /// <summary>
         /// <c>UnitAIRobot.as:452-461</c> — a robot walks doors open, on the same
@@ -166,14 +213,47 @@ namespace PFE.Entities.Enemies.Archetypes
             _kind = UnitArchetypeRules.RobotKindFor(def.id);
             _secondaryKind = UnitArchetypeRules.RobotSecondaryKindFor(def.id);
 
-            float spd = def.moveSpeed > 0 ? def.moveSpeed : 2f;
-            _patrolSpeed = spd;
-            _chaseSpeed = _kind == RobotKind.Roller ? spd * 2.5f : spd * 1.8f;
-            _alertSpeed = spd * 1.2f;
+            _airFamily = ResolveAirRobotFamily(def.id);
+            _isAirRobotFamily = _airFamily != RobotAirFamily.None;
 
-            if (def.detectionDistance > 0)
+            float spd = def.moveSpeed > 0 ? def.moveSpeed : 2f;
+
+            if (_isAirRobotFamily)
             {
-                _combatRangePixels = def.detectionDistance;
+                // AS3 ratios, read off each `extends UnitAIRobot` constructor:
+                //   UnitRobobrain.as:16-18 — walk = maxSpeed, run = maxSpeed*2, sit = maxSpeed
+                //   UnitProtect.as:21-23   — walk = maxSpeed, sit = maxSpeed,   run = maxSpeed*3
+                //   UnitGutsy.as:23-25     — walk = maxSpeed, run = maxSpeed*2, sit = maxSpeed*0.8
+                //   UnitSentinel.as:23-25  — walk = maxSpeed, sit = maxSpeed,   run = maxSpeed*2
+                //   UnitEqd.as:15-17       — walk = maxSpeed, sit = maxSpeed*0.35, run = maxSpeed*2.5
+                // `control()` (:303-311) picks `sitSpeed` for aiState 0/1, `runSpeed` for aiState 2
+                // (alert/investigate), and walks at `walkSpeed` in the combat states 3/4.
+                float sitRatio;
+                float runRatio;
+                switch (_airFamily)
+                {
+                    case RobotAirFamily.Protect:  sitRatio = 1f;    runRatio = 3f;   break;
+                    case RobotAirFamily.Gutsy:    sitRatio = 0.8f;  runRatio = 2f;   break;
+                    case RobotAirFamily.Sentinel: sitRatio = 1f;    runRatio = 2f;   break;
+                    case RobotAirFamily.Eqd:      sitRatio = 0.35f; runRatio = 2.5f; break;
+                    default: /* Robobrain */      sitRatio = 1f;    runRatio = 2f;   break;
+                }
+
+                _patrolSpeed = spd * sitRatio;  // sitSpeed
+                _chaseSpeed = spd;              // walkSpeed
+                _alertSpeed = spd * runRatio;   // runSpeed
+                _aiDist = def.aiDistance > 0 ? def.aiDistance : 1000f;
+            }
+            else
+            {
+                _patrolSpeed = spd;
+                _chaseSpeed = _kind == RobotKind.Roller ? spd * 2.5f : spd * 1.8f;
+                _alertSpeed = spd * 1.2f;
+
+                if (def.detectionDistance > 0)
+                {
+                    _combatRangePixels = def.detectionDistance;
+                }
             }
 
             if (_kind == RobotKind.Msp)
@@ -182,43 +262,254 @@ namespace PFE.Entities.Enemies.Archetypes
             }
         }
 
-        /// <summary>
-        /// Robot network Budilo: reaches robot brains by pure distance without the receiver ear multiplier,
-        /// ensuring ear=0 robots (spritebot, vortex, roller) receive alarms (02_SHARED_SYSTEMS.md §3).
-        /// </summary>
-        protected override void Budilo(float radius = 500f)
+        private static RobotAirFamily ResolveAirRobotFamily(string id)
         {
+            if (string.IsNullOrEmpty(id) || !UnitArchetypeRules.UsesRobotAiFamily(id))
+            {
+                return RobotAirFamily.None;
+            }
+
+            if (id.StartsWith("protect", StringComparison.Ordinal)) return RobotAirFamily.Protect;
+            if (id.StartsWith("gutsy", StringComparison.Ordinal)) return RobotAirFamily.Gutsy;
+            if (id.StartsWith("sentinel", StringComparison.Ordinal)) return RobotAirFamily.Sentinel;
+            if (id == "eqd") return RobotAirFamily.Eqd;
+            return RobotAirFamily.Robobrain;
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.budilo(param1 = 500)</c> (<c>Unit.as:4271-4296</c>), plus
+        /// <c>UnitAIRobot.budilo</c>'s <c>loc.robocellActivate()</c> (<c>UnitAIRobot.as:128-132</c>).
+        ///
+        /// <para><b>Three rules the old override got wrong.</b> (1) The shouter must never alert
+        /// <i>itself</i> — the loop's first guard is <c>_loc2_ != this</c> (<c>:4279</c>); the old
+        /// version had no such skip and kicked itself out of <c>CombatChase</c> back into
+        /// <c>Alert</c>. (2) Only the shouter's own faction is reached
+        /// (<c>_loc2_.fraction == this.fraction</c>) — the old version woke every robot in the
+        /// radius, including enemy-faction ones. (3) Every same-faction unit is notified, not just
+        /// <c>RobotController</c>s: turrets and other <c>EnemyBrain</c>s hear a robot's shout too.</para>
+        ///
+        /// <para><b>The distance gate has two arms</b> (<c>:4283-4293</c>): when both sides are
+        /// robots the test is a plain <c>dist² &lt; radius²</c> (no <c>ear</c> factor — every small
+        /// robot authors <c>ear='0'</c>, so the ear-scaled arm could never reach them), and
+        /// otherwise it is <c>dist² &lt; radius² × receiver.ear²</c>. The robot arm hands over the
+        /// shouter's <c>celX</c>/<c>celY</c> — the target or last-known point — with no noise; the
+        /// ear-scaled arm hands over the shouter's position with the oracle's ±125 px jitter.</para>
+        /// </summary>
+        protected override void Budilo(float radius = NoiseMath.DefaultAlarmRadius)
+        {
+            if (_suppressAlarmShout)
+            {
+                return;
+            }
+
+            if (_controller == null || radius <= 0f)
+            {
+                return;
+            }
+
             // AS3 `Unit.budilo` first line is `this.makeNoise(this.noiseRun * 1.2)`
             // (Unit.as:4276) — the unit's OWN run noise, not the 200 default. Robots author
             // `<vis noise='500'/>`, so the shout carries 600 px, not 240. Using the default here
             // made a robot's alarm call quieter than its own footsteps.
-            if (_controller != null)
-            {
-                _controller.MakeNoise(Mathf.RoundToInt(_controller.NoiseRun * AlarmNoiseMultiplier), true);
-            }
+            _controller.MakeNoise(Mathf.RoundToInt(_controller.NoiseRun * AlarmNoiseMultiplier), true);
 
-            var hits = Physics2D.OverlapCircleAll(transform.position, radius * TileQueryConstants.PixelToUnit);
-            foreach (var hit in hits)
+            // TODO(ROBOT-06): AS3 `UnitAIRobot.budilo` calls `loc.robocellActivate()` here — the
+            // robot-cell spawn hook is reserved for Task 6.
+
+            FactionType faction = _controller.Faction;
+            bool shouterIsRobot = _controller.IsMechanical;
+            Vector2 selfPx = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel;
+            Vector2 alertPx = GetCelPositionPixels();
+
+            IReadOnlyList<UnitController> units = LiveUnits();
+            for (int i = 0; i < units.Count; i++)
             {
-                if (hit != null && hit.TryGetComponent(out RobotController rc) && rc.Brain != null && rc.IsAlive)
+                UnitController other = units[i];
+                if (other == null || ReferenceEquals(other, _controller)) continue;
+                if (!other.IsAlive || other.Faction != faction) continue;
+
+                Vector2 otherPx = (Vector2)other.transform.position * TileQueryConstants.UnitToPixel;
+                float distSq = (otherPx - selfPx).sqrMagnitude;
+
+                if (shouterIsRobot && other.IsMechanical)
                 {
-                    rc.Brain.RaiseRobotAlarm((Vector2)transform.position * 100f);
+                    if (distSq >= radius * radius) continue;
+
+                    other.Alarma(alertPx.x, alertPx.y);
+                }
+                else
+                {
+                    float reach = radius * other.Ear;
+                    if (reach <= 0f || distSq >= reach * reach) continue;
+
+                    NoiseMath.NoiseOffset jitter = NoiseMath.RandomisedOffset(
+                        NoiseMath.UnitAlarmSpreadPixels,
+                        UnityEngine.Random.value,
+                        UnityEngine.Random.value);
+
+                    other.Alarma(alertPx.x + jitter.X, alertPx.y + jitter.Y);
                 }
             }
         }
 
-        public void RaiseRobotAlarm(Vector2 noisePos)
+        /// <summary>
+        /// AS3 <c>UnitAIRobot.alarma</c> (<c>UnitAIRobot.as:134-143</c>): only a robot caught
+        /// <b>unaware</b> (<c>sost == 1 &amp;&amp; aiState &lt;= 1</c>) is roused — it sets
+        /// <c>aiSpok = maxSpok + 10</c> (400 ticks), enters <c>aiState = 3</c> (<c>CombatChase</c>)
+        /// and rolls <c>shok = floor(random * 15 + 5)</c>. <c>super.alarma</c> (<c>Unit.as:4262-4269</c>)
+        /// writes the alarm point into <c>celX</c>/<c>celY</c> when there is no target.
+        ///
+        /// <para><c>SetState(CombatChase)</c> from <c>Idle</c>/<c>Patrol</c> already assigns the
+        /// 5..19 stagger through <see cref="EnemyBrain.SetState"/>, so the draw is not repeated
+        /// here. The bespoke small robots keep their own <c>alarma</c> overrides (Tasks 4–5).</para>
+        /// </summary>
+        public override void Alarma(float sourceX = -1f, float sourceY = -1f)
         {
-            _isDormant = false;
-            _blackboard.HasHeardNoise = true;
-            _blackboard.LastHeardNoisePosition = noisePos;
-            _blackboard.AlertTimerTicks = 60;
-            SetState(EnemyAIState.Alert);
+            if (!_isAirRobotFamily)
+            {
+                base.Alarma(sourceX, sourceY);
+                return;
+            }
+
+            if (_controller == null || !_controller.IsAlive)
+            {
+                return;
+            }
+
+            if (_currentState != EnemyAIState.Idle && _currentState != EnemyAIState.Patrol)
+            {
+                return;
+            }
+
+            if (sourceX > 0f && sourceY > 0f && _blackboard.TargetUnit == null)
+            {
+                _blackboard.LastKnownTargetPosition = new Vector2(sourceX, sourceY);
+                _blackboard.HasLastKnownTargetPosition = true;
+            }
+
+            _blackboard.AlertTimerTicks = EnemyAwarenessMath.FullAwarenessTicks;
+            EnterCombatChaseWithoutShout();
+        }
+
+        /// <summary>
+        /// AS3 <c>alarma()</c>'s promotion is silent: <c>aiState = 3</c> only, no <c>budilo()</c>.
+        /// The shared <see cref="EnemyBrain.SetState"/> shouts when it promotes from
+        /// <c>Idle</c>/<c>Patrol</c> (and <see cref="SetState"/> adds the <c>Alert</c> arm), so the
+        /// alarm path brackets the call with <see cref="_suppressAlarmShout"/>.
+        /// </summary>
+        private void EnterCombatChaseWithoutShout()
+        {
+            _suppressAlarmShout = true;
+            try
+            {
+                SetState(EnemyAIState.CombatChase);
+            }
+            finally
+            {
+                _suppressAlarmShout = false;
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitAIRobot.damage</c> (<c>UnitAIRobot.as:116-126</c>) followed by
+        /// <c>Unit.damage()</c>'s trailing <c>this.alarma()</c> (<c>Unit.as:3985-3988</c>): a robot
+        /// hit while unaware calls <c>budilo()</c> and then <c>alarma()</c>, which promotes it into
+        /// the chase with a full 400-tick awareness budget and a 5..19 stagger. A robot already
+        /// searching or chasing ignores the hit exactly as <c>alarma()</c>'s <c>aiState &lt;= 1</c>
+        /// gate says.
+        /// </summary>
+        public override void OnDamaged(float amount, Vector2 damageSourcePx)
+        {
+            if (!_isAirRobotFamily)
+            {
+                base.OnDamaged(amount, damageSourcePx);
+                return;
+            }
+
+            if (_controller == null || !_controller.IsAlive || _currentState == EnemyAIState.Dead)
+            {
+                return;
+            }
+
+            if (_currentState != EnemyAIState.Idle && _currentState != EnemyAIState.Patrol)
+            {
+                return;
+            }
+
+            // `UnitAIRobot.damage()`'s own budilo() — one shout, then the silent alarma promotion.
+            Budilo();
+
+            _blackboard.AlertTimerTicks = EnemyAwarenessMath.FullAwarenessTicks;
+            EnterCombatChaseWithoutShout();
+        }
+
+        /// <summary>
+        /// The <c>UnitAIRobot</c> control loop's transition rules that the shared state machine
+        /// cannot express:
+        /// <list type="bullet">
+        /// <item><c>ai="quiet"</c> pins a robot to its post — <see cref="UnitController.PlacementStaysPut"/>
+        /// means <c>UnitAIRobot.as:204-211</c>'s <c>stroll = false</c>, so a Patrol transition is
+        /// redirected to <c>Idle</c>.</item>
+        /// <item><c>UnitAIRobot.as:218-223</c> — entering <c>CombatChase</c> from any non-combat state
+        /// shouts <c>budilo()</c>. The base <see cref="EnemyBrain.SetState"/> only does this from
+        /// <c>Idle</c>/<c>Patrol</c>, and the robot's spotted-pause promotion comes from
+        /// <c>Alert</c>, so that arm is added here.</item>
+        /// <item>Entering combat re-rolls the state 3/4 timer (<c>UnitAIRobot.as:224-244</c>).</item>
+        /// </list>
+        /// </summary>
+        public override void SetState(EnemyAIState newState)
+        {
+            if (newState == EnemyAIState.Patrol && _controller != null && _controller.PlacementStaysPut)
+            {
+                newState = EnemyAIState.Idle;
+            }
+
+            EnemyAIState previous = _currentState;
+            base.SetState(newState);
+
+            if (newState == EnemyAIState.CombatChase && previous != EnemyAIState.CombatChase)
+            {
+                if (_isAirRobotFamily)
+                {
+                    _aiTCh = RerollAirRobotCombatState();
+                }
+
+                if (previous == EnemyAIState.Alert)
+                {
+                    Budilo();
+                }
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>if(World.w.enemyAct &gt; 1)</c> wraps the whole sensing cadence
+        /// (<c>UnitAIRobot.as:246</c>). The port's <see cref="UpdatePerception"/> timers still run
+        /// — they are outside the cadence in the oracle too — but no target is sampled below the
+        /// cadence tier.
+        /// </summary>
+        protected override void UpdateSenses(int tickIndex)
+        {
+            if (!EnemyActivity.RunsCadence)
+            {
+                return;
+            }
+
+            base.UpdateSenses(tickIndex);
         }
 
         public override void SimTick(int tickIndex)
         {
-            if (_aiTCh > 0) _aiTCh--;
+            // AS3 UnitAIRobot.control() (:145-160): the levitation panic sits before the freeze and
+            // stun gates, so a lifted robot is roused even while the rest of the AI is frozen.
+            UpdateLevitationPanic();
+
+            // `if(aiTCh > 0) --aiTCh` sits AFTER the `enemyAct <= 0` freeze gate and the stun block
+            // (:173-182), so a frozen (or stunned) robot's timer does not drain.
+            if (_controller != null && _controller.IsAlive && !IsReplicatedMirror &&
+                !EnemyActivity.IsFrozen && !_controller.IsStunned && _aiTCh > 0)
+            {
+                _aiTCh--;
+            }
 
             // Release last tick's trigger before the state machine runs, exactly as the ArmedShooter
             // brain does and for the same reason: `EnemyWeaponMount` latches `_firing` until it is told
@@ -235,21 +526,139 @@ namespace PFE.Entities.Enemies.Archetypes
                 UpdateDroneHover(tickIndex);
             }
 
-            // SpriteBot and Vortex steer themselves. Guarded on alive and on the same freeze the base
-            // tick honours: both oracle routines open with `if(sost >= 3) return;` and
-            // `if(World.w.enemyAct <= 0) return;`, so a corpse must not drift and a frozen enemy must
-            // not wander.
-            if (_controller != null && _controller.IsAlive && !EnemyActivity.IsFrozen)
+            if (_controller != null && _controller.IsAlive)
             {
-                if (_kind == RobotKind.SpriteBot)
+                // AS3 maintains `celX`/`celY` every control() frame (:289-302, :482-485) and every
+                // Weapon.actions() reads it — so the barrel tracks between bursts, not only on the
+                // ticks the trigger is held. A frozen AI keeps its last published `cel` (:173-178).
+                if (!IsReplicatedMirror && !EnemyActivity.IsFrozen)
                 {
-                    UpdateSpriteBotSteering();
+                    UpdateWeaponAim();
                 }
-                else if (_kind == RobotKind.Vortex)
+
+                // SpriteBot and Vortex steer themselves. Guarded on alive and on the same freeze the base
+                // tick honours: both oracle routines open with `if(sost >= 3) return;` and
+                // `if(World.w.enemyAct <= 0) return;`, so a corpse must not drift and a frozen enemy must
+                // not wander.
+                if (!EnemyActivity.IsFrozen)
                 {
-                    UpdateVortexSteering();
+                    if (_kind == RobotKind.SpriteBot)
+                    {
+                        UpdateSpriteBotSteering();
+                    }
+                    else if (_kind == RobotKind.Vortex)
+                    {
+                        UpdateVortexSteering();
+                    }
                 }
             }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitAIRobot.control()</c> (<c>UnitAIRobot.as:151-160</c>):
+        /// <code>
+        /// if(levit) {
+        ///    if(aiState &lt;= 1) { shok = 15; aiState = 3; this.budilo(); }
+        ///    replic("levit");
+        /// }
+        /// </code>
+        /// The panic is roused through the alarm path so the chase has a budget to run on; the
+        /// explicit 15-tick stagger is the oracle's assignment (not the 5..19 alarm roll).
+        /// </summary>
+        private void UpdateLevitationPanic()
+        {
+            if (!_isAirRobotFamily || IsReplicatedMirror) return;
+            if (_controller == null || !_controller.IsAlive || !_controller.IsLevitated) return;
+
+            if (_currentState == EnemyAIState.Idle || _currentState == EnemyAIState.Patrol)
+            {
+                // AS3 `if(aiState <= 1) { shok = 15; aiState = 3; this.budilo(); }` — note the
+                // stagger is assigned (15) rather than rolled, and the shout happens once.
+                _blackboard.AlertTimerTicks = EnemyAwarenessMath.FullAwarenessTicks;
+                EnterCombatChaseWithoutShout();
+                _blackboard.ShockTimerTicks = StaggerMath.LevitationTicks;
+                Budilo();
+            }
+
+            _controller.TryReplic(ReplicKind.Levit);
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitAIRobot.control()</c>'s combat re-roll (<c>:224-244</c>):
+        /// <code>
+        /// if(aiSpok &gt;= maxSpok + 2 &amp;&amp; celDX² + celDY² &lt; aiDist²)
+        ///    aiState = isrnd(0.3) ? 3 : 4;   // 30% long chase, 70% short chase
+        /// else aiState = 3;
+        /// aiTCh = aiState == 4 ? rand*10 + 10 : rand*100 + 100;
+        /// </code>
+        /// State 4 is the short-chase re-roll — both states are <see cref="EnemyAIState.CombatChase"/>
+        /// in the port, and <c>_familyState</c> carries 3 vs 4.
+        /// </summary>
+        private int RerollAirRobotCombatState()
+        {
+            bool shortChase = false;
+
+            if (_blackboard.AlertTimerTicks >= EnemyAwarenessMath.ShortChaseBandTicks)
+            {
+                Vector2 celPx = GetCelPositionPixels();
+                Vector2 selfCentrePx = EnemySensors.GetUnitCenterPixels(_controller);
+                if ((celPx - selfCentrePx).sqrMagnitude < _aiDist * _aiDist)
+                {
+                    shortChase = UnityEngine.Random.value >= 0.3f;
+                }
+            }
+
+            _familyState = shortChase ? 4 : 3;
+            return shortChase
+                ? UnityEngine.Random.Range(10, 20)
+                : UnityEngine.Random.Range(100, 200);
+        }
+
+        /// <summary>
+        /// The oracle's <c>celX</c>/<c>celY</c> as a pixel point: the live target's aim point
+        /// (<see cref="EnemySensors.GetUnitAimPixels"/>) when there is one, else the last known
+        /// position, else this unit's own feet. Used by <see cref="Budilo"/> for the robot network's
+        /// relayed alarm and by the short-chase distance test.
+        /// </summary>
+        private Vector2 GetCelPositionPixels()
+        {
+            if (_blackboard.TargetUnit != null)
+            {
+                return EnemySensors.GetUnitAimPixels(_blackboard.TargetUnit);
+            }
+
+            // A sighting's last-known point is the newer cel; a sound commit without one sets
+            // `celX`/`celY` to the heard point (`UnitAIRobot.as:271-273`), and an alarm sets it to
+            // the alarm source through `Alarma`. The own feet are the final fallback.
+            if (_blackboard.HasLastKnownTargetPosition)
+            {
+                return _blackboard.LastKnownTargetPosition;
+            }
+
+            if (_blackboard.HasHeardNoise)
+            {
+                return _blackboard.LastHeardNoisePosition;
+            }
+
+            return _controller != null
+                ? (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                : Vector2.zero;
+        }
+
+        /// <summary>The <c>cel</c> aim point in Unity world units, or own position when nothing is known.</summary>
+        private Vector2 ResolveAimWorldPoint()
+        {
+            if (_blackboard.TargetUnit != null)
+            {
+                return EnemySensors.GetUnitAimWorld(_blackboard.TargetUnit);
+            }
+
+            if (_blackboard.HasLastKnownTargetPosition)
+            {
+                return _blackboard.LastKnownTargetPosition * TileQueryConstants.PixelToUnit;
+            }
+
+            return _blackboard.LastHeardNoisePosition * TileQueryConstants.PixelToUnit;
         }
 
         /// <summary>
@@ -606,7 +1015,7 @@ namespace PFE.Entities.Enemies.Archetypes
             if (_aiTCh <= 0)
             {
                 _aiTCh = UnityEngine.Random.Range(40, 90);
-                SetState(EnemyAIState.Patrol);
+                SetState(RollCalmState());
                 return;
             }
 
@@ -654,13 +1063,30 @@ namespace PFE.Entities.Enemies.Archetypes
             if (_aiTCh <= 0)
             {
                 _aiTCh = UnityEngine.Random.Range(40, 90);
-                SetState(EnemyAIState.Idle);
+                SetState(RollCalmState());
                 return;
             }
 
             HandleLedgeAhead(tickIndex);
             float dir = (_controller != null && _controller.FacingDirection < 0) ? -1f : 1f;
             MoveHorizontal(dir * _patrolSpeed);
+        }
+
+        /// <summary>
+        /// AS3 <c>if(this.stroll) aiState = Math.floor(Math.random() * 2); else aiState = 0;</c>
+        /// (<c>UnitAIRobot.as:204-211</c>) — each calm cycle picks Idle or Patrol with an even coin,
+        /// and a placement with <c>stroll = false</c> (the port's
+        /// <see cref="UnitController.PlacementStaysPut"/>, i.e. <c>ai="quiet"</c>) stays in Idle and
+        /// never wanders.
+        /// </summary>
+        private EnemyAIState RollCalmState()
+        {
+            if (_controller != null && _controller.PlacementStaysPut)
+            {
+                return EnemyAIState.Idle;
+            }
+
+            return UnityEngine.Random.value < 0.5f ? EnemyAIState.Idle : EnemyAIState.Patrol;
         }
 
         protected override void TickAlert(int tickIndex)
@@ -686,12 +1112,11 @@ namespace PFE.Entities.Enemies.Archetypes
                         // aiState = 3; }`.
                         _controller.TryReplic(ReplicKind.Attack);
 
-                        _familyState = 3;
+                        _blackboard.AlertTimerTicks = EnemyAwarenessMath.FullAwarenessTicks;
                         SetState(EnemyAIState.CombatChase);
                     }
                     else
                     {
-                        _familyState = 1;
                         SetState(EnemyAIState.Patrol);
                     }
                 }
@@ -704,8 +1129,6 @@ namespace PFE.Entities.Enemies.Archetypes
 
         protected override void TickCombatChase(int tickIndex)
         {
-            _familyState = 3;
-
             // The hunt ends on the awareness budget, not on the sighting — see
             // `EnemyBrain.ChaseBudgetExhausted`. Exiting on `TargetUnit == null` made every archetype
             // forget the player on the first obscured tick.
@@ -717,6 +1140,14 @@ namespace PFE.Entities.Enemies.Archetypes
                 SetState(EnemyAIState.Alert);
                 return;
             }
+
+            if (_isAirRobotFamily)
+            {
+                TickAirRobotCombatChase(tickIndex);
+                return;
+            }
+
+            _familyState = 3;
 
             if (_blackboard.TargetUnit == null)
             {
@@ -783,9 +1214,52 @@ namespace PFE.Entities.Enemies.Archetypes
             }
         }
 
+        /// <summary>
+        /// AS3 <c>UnitAIRobot.control()</c> states 3/4 (<c>UnitAIRobot.as:224-244, 297-311,
+        /// 433-493</c>): the robot walks straight at <c>celX</c> at <c>walkSpeed</c> and calls
+        /// <c>attack()</c> every tick while <c>enemyAct &gt;= 3</c>. There is no stand-off band, no
+        /// back-off, and losing <c>celUnit</c> does not skip the attack — <c>celX</c>/<c>celY</c>
+        /// survive the sighting.
+        /// </summary>
+        private void TickAirRobotCombatChase(int tickIndex)
+        {
+            // State 3 (long chase) vs 4 (short chase) is re-rolled each `aiTCh` cycle (:224-244).
+            if (_aiTCh <= 0)
+            {
+                _aiTCh = RerollAirRobotCombatState();
+            }
+
+            if (_blackboard.TargetUnit == null)
+            {
+                ChaseLastKnownPosition(tickIndex);
+            }
+            else
+            {
+                // `storona = celX > X ? 1 : -1` (:484). `TargetDeltaX` is target centre minus the
+                // eye, which has the same X as the unit's feet.
+                int dir = _blackboard.TargetDeltaX > 0f ? 1 : -1;
+                ApplyFacing(dir);
+                MoveHorizontal(dir * _chaseSpeed);   // walkSpeed (:303)
+            }
+
+            // `if((aiState == 3 || aiState == 4) && World.w.enemyAct >= 3) attack();` (:490-493) —
+            // no range gate: the subclass `attack()` applies its own boxes.
+            if (EnemyActivity.Value >= EnemyActivity.Full)
+            {
+                ExecuteAttackAction();
+            }
+        }
+
         protected override bool IsTargetInAttackRange()
         {
             if (_blackboard.TargetUnit == null) return false;
+
+            if (_isAirRobotFamily)
+            {
+                // UnitAIRobot.attack() carries its own ranges and never gates on detectionDistance.
+                return true;
+            }
+
             float dist = _blackboard.TargetDistance;
 
             if (_kind == RobotKind.Roller)
@@ -895,6 +1369,10 @@ namespace PFE.Entities.Enemies.Archetypes
             }
 
             // ── Unarmed fallback ────────────────────────────────────────────────────────────────────
+            // A chase of the last-known `cel` calls attack() even with `celUnit == null`
+            // (`UnitAIRobot.as:490-493`), and an unarmed robot has nothing to fire at a position.
+            if (_blackboard.TargetUnit == null) return;
+
             float baseDamage = _controller.Definition != null ? _controller.MeleeDamage : 12f;
             DamageType dType = _controller.Definition != null ? _controller.Definition.damageType : DamageType.Laser;
 
@@ -931,15 +1409,55 @@ namespace PFE.Entities.Enemies.Archetypes
             EnemyWeaponMount mount = robot.WeaponMount;
             if (mount == null) return;
 
-            if (firing && _blackboard.TargetUnit != null)
+            if (firing)
             {
-                // `setCel`'s point, not the target's origin: `celY = Y - scY/2` (`Unit.as:4708`) is the
-                // middle of her body, and `transform.position` is her feet. The old form fired the
-                // flamethrower and the plasma bolt into the floor tile she stands on.
-                mount.SetAimTarget(EnemySensors.GetUnitAimWorld(_blackboard.TargetUnit));
+                if (_blackboard.TargetUnit != null)
+                {
+                    // `setCel`'s point, not the target's origin: `celY = Y - scY/2` (`Unit.as:4708`) is the
+                    // middle of her body, and `transform.position` is her feet. The old form fired the
+                    // flamethrower and the plasma bolt into the floor tile she stands on.
+                    mount.SetAimTarget(EnemySensors.GetUnitAimWorld(_blackboard.TargetUnit));
+                }
+                else if (_blackboard.HasLastKnownTargetPosition)
+                {
+                    mount.SetAimTarget(ResolveAimWorldPoint());
+                }
             }
 
             mount.SetFiring(firing);
+        }
+
+        /// <summary>
+        /// Maintain <c>celX</c>/<c>celY</c> on the gun mounts every engaged tick — AS3 rewrites the
+        /// unit's <c>cel</c> each <c>control()</c> frame (<c>UnitAIRobot.as:289-302, 482-485</c>) and
+        /// every <c>Weapon.actions()</c> reads it. The port used to call <c>SetAimTarget</c> only on
+        /// the ticks the trigger was held, so the barrel stopped tracking between bursts.
+        /// </summary>
+        private void UpdateWeaponAim()
+        {
+            RobotController robot = RobotCtrl;
+            if (robot == null) return;
+
+            if (_currentState != EnemyAIState.Alert &&
+                _currentState != EnemyAIState.CombatChase &&
+                _currentState != EnemyAIState.Attack)
+            {
+                return;
+            }
+
+            if (_blackboard.TargetUnit == null && !_blackboard.HasLastKnownTargetPosition &&
+                !_blackboard.HasHeardNoise)
+            {
+                return;
+            }
+
+            Vector2 aimWorld = ResolveAimWorldPoint();
+
+            EnemyWeaponMount primary = robot.WeaponMount;
+            if (primary != null) primary.SetAimTarget(aimWorld);
+
+            EnemyWeaponMount secondary = robot.SecondaryMount;
+            if (secondary != null) secondary.SetAimTarget(aimWorld);
         }
 
         /// <summary>
@@ -1036,11 +1554,26 @@ namespace PFE.Entities.Enemies.Archetypes
             }
         }
 
-        /// <summary>Target delta in pixels, or zero when there is no target.</summary>
+        /// <summary>
+        /// AS3 <c>celX - X, celY - Y</c> in pixels: the live target's delta when there is one, else
+        /// the delta to the last-known point — <c>cel</c> survives a lost sighting
+        /// (<c>UnitAIRobot.as:289-290</c>), so the range boxes in <c>attack()</c> keep working.
+        /// </summary>
         private Vector2 TargetDelta()
-            => _blackboard.TargetUnit != null
-                ? new Vector2(_blackboard.TargetDeltaX, _blackboard.TargetDeltaY)
-                : Vector2.zero;
+        {
+            if (_blackboard.TargetUnit != null)
+            {
+                return new Vector2(_blackboard.TargetDeltaX, _blackboard.TargetDeltaY);
+            }
+
+            if (_blackboard.HasLastKnownTargetPosition && _controller != null)
+            {
+                Vector2 selfPx = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel;
+                return _blackboard.LastKnownTargetPosition - selfPx;
+            }
+
+            return Vector2.zero;
+        }
 
         /// <summary>Hold or release the secondary weapon's trigger, aiming it while it fires.</summary>
         protected virtual void SetSecondaryTrigger(bool firing)
@@ -1051,11 +1584,18 @@ namespace PFE.Entities.Enemies.Archetypes
             EnemyWeaponMount mount = robot.SecondaryMount;
             if (mount == null) return;
 
-            if (firing && _blackboard.TargetUnit != null)
+            if (firing)
             {
-                // Same point as the primary — the oracle's `celX`/`celY` is one field per unit, so
-                // `dopWeapon` and `currentWeapon` always read the same aim (`Unit.as:364`).
-                mount.SetAimTarget(EnemySensors.GetUnitAimWorld(_blackboard.TargetUnit));
+                if (_blackboard.TargetUnit != null)
+                {
+                    // Same point as the primary — the oracle's `celX`/`celY` is one field per unit, so
+                    // `dopWeapon` and `currentWeapon` always read the same aim (`Unit.as:364`).
+                    mount.SetAimTarget(EnemySensors.GetUnitAimWorld(_blackboard.TargetUnit));
+                }
+                else if (_blackboard.HasLastKnownTargetPosition)
+                {
+                    mount.SetAimTarget(ResolveAimWorldPoint());
+                }
             }
 
             mount.SetFiring(firing);
@@ -1076,7 +1616,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
             if (!_controller.IsAlive)
             {
-                return _controller.IsGrounded ? "fall" : "die";
+                return ResolveDeadAnimState();
             }
 
             if (_isDormant)
@@ -1094,14 +1634,109 @@ namespace PFE.Entities.Enemies.Archetypes
                 return "stay";
             }
 
+            if (_isAirRobotFamily)
+            {
+                return ResolveAirRobotAnimState();
+            }
+
             if (_controller.IsGrounded)
             {
-                float spd = Mathf.Abs(_motor != null ? _motor.State.Velocity.x : 0f);
+                float spd = CurrentHorizontalSpeedPixels();
                 if (spd < 0.1f) return "stay";
-                return _currentState == EnemyAIState.CombatChase ? "run" : "walk";
+                return _currentState == EnemyAIState.CombatChase && HasAnimState("run")
+                    ? "run"
+                    : "walk";
             }
 
             return "stay";
+        }
+
+        /// <summary>
+        /// The robot family's death rows: dead &amp; grounded plays <c>"die"</c>; once that
+        /// non-replaying clip stops, an archetype with a <c>"fall"</c> row steps to <c>"fall"</c>.
+        /// Dead &amp; airborne plays <c>"death"</c> where the archetype authors that row, otherwise
+        /// <c>"die"</c> (<c>UnitProtect.as:51-71</c>, <c>UnitEqd.as:37-57</c>,
+        /// <c>UnitGutsy.as:77-87</c>, <c>UnitSentinel.as:74-80</c>, <c>UnitRobobrain.as:28-35</c>).
+        /// </summary>
+        private string ResolveDeadAnimState()
+        {
+            if (_controller.IsGrounded)
+            {
+                if (ShowingAnimState("fall")) return "fall";
+
+                if (HasAnimState("fall") && ShowingAnimState("die") &&
+                    _animator != null && _animator.IsStopped)
+                {
+                    return "fall";
+                }
+
+                return "die";
+            }
+
+            return HasAnimState("death") ? "death" : "die";
+        }
+
+        /// <summary>
+        /// The five <c>extends UnitAIRobot</c> <c>animate()</c> bodies, ported per subclass:
+        /// <list type="bullet">
+        /// <item><c>UnitRobobrain.as:26-49</c> — aiState 0/4 "stay", else "walk".</item>
+        /// <item><c>UnitProtect.as:47-122</c> — |dx| 0 stay, &lt;3 walk, else trot; airborne jump.</item>
+        /// <item><c>UnitGutsy.as:74-102</c> — "stay" while alive.</item>
+        /// <item><c>UnitSentinel.as:72-95</c> — grounded stay, airborne jump.</item>
+        /// <item><c>UnitEqd.as:33-114</c> — |dx| 0 stay, &lt;4 walk, &gt;9 run, else trot; airborne jump.</item>
+        /// </list>
+        /// </summary>
+        private string ResolveAirRobotAnimState()
+        {
+            switch (_airFamily)
+            {
+                case RobotAirFamily.Robobrain:
+                    return (_familyState == 0 || _familyState == 4) ? "stay" : "walk";
+
+                case RobotAirFamily.Gutsy:
+                    return "stay";
+
+                case RobotAirFamily.Sentinel:
+                    if (_controller.IsGrounded) return "stay";
+                    return HasAnimState("jump") ? "jump" : "stay";
+
+                case RobotAirFamily.Protect:
+                    if (!_controller.IsGrounded)
+                    {
+                        return HasAnimState("jump") ? "jump" : "stay";
+                    }
+
+                    float protectSpeed = CurrentHorizontalSpeedPixels();
+                    if (protectSpeed <= StillSpeedEpsilon) return "stay";
+                    return protectSpeed < 3f ? "walk" : "trot";
+
+                case RobotAirFamily.Eqd:
+                    if (!_controller.IsGrounded)
+                    {
+                        return HasAnimState("jump") ? "jump" : "stay";
+                    }
+
+                    float eqdSpeed = CurrentHorizontalSpeedPixels();
+                    if (eqdSpeed <= StillSpeedEpsilon) return "stay";
+                    if (eqdSpeed < 4f) return "walk";
+                    return eqdSpeed > 9f && HasAnimState("run") ? "run" : "trot";
+            }
+
+            return "stay";
+        }
+
+        /// <summary>Below this the horizontal speed reads as AS3's <c>dx == 0</c> (standing).</summary>
+        private const float StillSpeedEpsilon = 0.01f;
+
+        private float CurrentHorizontalSpeedPixels()
+        {
+            return _controller != null ? Mathf.Abs(_controller.VelocityPixelsPerFrame.x) : 0f;
+        }
+
+        private bool HasAnimState(string as3Id)
+        {
+            UnitDefinition def = _controller != null ? _controller.Definition : null;
+            return def != null && def.animations != null && def.animations.Get(as3Id).HasFrames;
         }
     }
 }

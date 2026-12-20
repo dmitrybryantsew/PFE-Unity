@@ -1280,7 +1280,16 @@ namespace PFE.Systems.Security
                 if (unit.Room != room) continue;
 
                 Vector2 delta = (Vector2)unit.transform.position * 100f - originPixels;
-                float ear = unit.Ear > 0f ? unit.Ear : 1f;
+
+                // AS3 `Location.budilo` (:2879): `dist² < radius² × earMult² × receiver.ear²` — a
+                // deaf listener (`ear <= 0`) has a radius of zero and hears nothing. This used to
+                // treat `ear <= 0` as 1, handing deaf robots the full radius.
+                float ear = unit.Ear;
+                if (ear <= 0f)
+                {
+                    continue;
+                }
+
                 if (delta.sqrMagnitude > radius * radius * ear * ear)
                 {
                     continue;

@@ -70,6 +70,13 @@ namespace PFE.Entities.Enemies
         public const int ChaseThresholdTicks = MaxSpok * AiCheckIntervalTicks;
 
         /// <summary>
+        /// <c>UnitAIRobot.as:224</c> — <c>if(aiSpok &gt;= maxSpok + 2 &amp;&amp; celDX² + celDY² &lt; aiDist²)</c>,
+        /// the gate for the short-chase (aiState 4) roll. In ticks that is
+        /// <c>(maxSpok + 2) · 10 = 320</c>.
+        /// </summary>
+        public const int ShortChaseBandTicks = (MaxSpok + 2) * AiCheckIntervalTicks;
+
+        /// <summary>
         /// <c>aiState = 3</c> — full-speed pursuit. AS3's <c>aiSpok &gt;= maxSpok</c>, and the reason a
         /// unit keeps <i>running</i> at a target it can no longer see.
         /// </summary>

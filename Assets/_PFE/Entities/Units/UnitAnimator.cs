@@ -117,6 +117,14 @@ namespace PFE.Entities.Units
             _renderer != null && _definition != null && _state.HasFrames;
 
         /// <summary>
+        /// True once the current state has reached its last cell and does not replay — AS3
+        /// <c>BlitAnim.st</c>. A row authored <c>replay=false</c> (the death rows) holds its final
+        /// frame here; the robot family uses this to step from <c>die</c> to <c>fall</c> when the
+        /// corpse clip has finished.
+        /// </summary>
+        public bool IsStopped => _stopped;
+
+        /// <summary>
         /// Whether this unit's sheet carries frames for <paramref name="as3Id"/> — AS3's
         /// <c>Boolean(anims["pre"])</c> (<c>UnitZombie.as:256, 261</c>).
         ///
