@@ -1,4 +1,5 @@
 using UnityEngine;
+using PFE.Data.Definitions;
 using PFE.Systems.Map.TileQuery;
 
 namespace PFE.Systems.Weapons
@@ -576,6 +577,204 @@ namespace PFE.Systems.Weapons
         {
             return DistExplFuseEligible(hasTarget, explRadius, positionPx, targetPx)
                 && DistExplFuseRollTriggers(roll01);
+        }
+
+        // ── Water entry / exit (weapon/Bullet.as:432-475) ──────────────────────────────────────
+        //
+        // Inside Bullet.run(), after the bounds check and BEFORE the tile/unit collision, AS3
+        // samples `loc.getAbsTile(X, Y).water`:
+        //
+        //   if(tile.water > 0) {
+        //      if(this.inWater == 0 && this.partEmit && (tipDamage == D_BUL || D_PHIS || D_BLADE)) {
+        //         Emitter.emit("kap", loc, X, Y, {"dx": -dx/vel*10, "dy": -dy/vel*10,
+        //                                          "kol": floor(random*5 + damage/5)});
+        //         this.sound(11);  this.partEmit = false;
+        //      }
+        //      if(tipDamage == D_FIRE || tipDamage == D_LASER || tipDamage == D_PLASMA
+        //                         || tipDamage == D_SPARK || tipDamage == D_ACID) {
+        //         if(this.partEmit) { Emitter.emit("steam", loc, X, Y); this.partEmit = false; }
+        //         this.popadalo(0);
+        //      }
+        //      this.inWater = 1;
+        //   } else {
+        //      if(this.inWater == 1 && this.partEmit && (tipDamage == D_BUL || D_PHIS || D_BLADE)) {
+        //         Emitter.emit("kap", loc, X, Y, {"dx": dx/vel*10, "dy": dy/vel*10,
+        //                                          "kol": floor(random*5 + damage/5)});
+        //         this.sound(11);  this.partEmit = false;
+        //      }
+        //      this.inWater = 0;
+        //   }
+        //
+        // Notes that are easy to miss:
+        //  * inWater is a THREE-state int, declared `-1` at Bullet.as:51. A fresh round spawned
+        //    already inside water is still `-1` on its first step, so `inWater == 0` is FALSE and
+        //    a ballistic round emits NO entry splash there — energy rounds still extinguish (that
+        //    test is not gated on inWater). The exit splash checks `inWater == 1`, so it does fire
+        //    when that spawned-in-water round later leaves water.
+        //  * The entry splash velocity is NEGATED (`-dx/vel*10`) and the exit splash is not.
+        //  * partEmit is a per-shot one-way latch: the first splash or steam clears it and AS3
+        //    never sets it back until the next shot (WClub.as:598 re-arms it at spawn).
+        //  * `popadalo(0)` runs BEFORE `inWater = 1` (Bullet.as:455 vs :457), so an explosive
+        //    energy round's explVis reads the PREVIOUS water state.
+
+        /// <summary>
+        /// <c>Bullet.as:442/468</c> — the constant multiplied by the normalised travel direction
+        /// for the splash's particle velocity override (<c>-dx / this.vel * 10</c>).
+        /// </summary>
+        public const float WaterSplashSpeedPxPerFrame = 10f;
+
+        /// <summary><c>Bullet.as:442/468</c> — the <c>Math.random() * 5</c> span of the splash's <c>kol</c>.</summary>
+        public const float WaterSplashKolSpan = 5f;
+
+        /// <summary><c>Bullet.as:442/468</c> — the <c>this.damage / 5</c> base of the splash's <c>kol</c>.</summary>
+        public const float WaterSplashDamageDivisor = 5f;
+
+        /// <summary>
+        /// AS3 <c>Bullet.as:448</c> — the damage types a water tile kills outright
+        /// (<c>D_FIRE</c>, <c>D_LASER</c>, <c>D_PLASMA</c>, <c>D_SPARK</c>, <c>D_ACID</c>).
+        /// Steam + <c>popadalo(0)</c> applies to exactly these five and no others.
+        /// </summary>
+        public static bool IsExtinguishedByWater(DamageType damageType)
+        {
+            return damageType == DamageType.Fire
+                || damageType == DamageType.Laser
+                || damageType == DamageType.Plasma
+                || damageType == DamageType.Spark
+                || damageType == DamageType.Acid;
+        }
+
+        /// <summary>
+        /// AS3 <c>Bullet.as:437</c> / <c>:463</c> — the three damage types that make the <c>kap</c>
+        /// water splash (<c>D_BUL</c>, <c>D_PHIS</c>, <c>D_BLADE</c>). Everything else crosses water
+        /// without a splash (and energy types die there instead).
+        /// </summary>
+        public static bool EmitsWaterSplash(DamageType damageType)
+        {
+            return damageType == DamageType.PhysicalBullet
+                || damageType == DamageType.PhysicalMelee
+                || damageType == DamageType.Blade;
+        }
+
+        /// <summary>Which <c>kap</c> splash edge a water sample produces.</summary>
+        public enum WaterSplashEdge
+        {
+            /// <summary>No splash.</summary>
+            None,
+
+            /// <summary><c>Bullet.as:437-446</c> — entered water from <c>inWater == 0</c>; spray negated.</summary>
+            Entry,
+
+            /// <summary><c>Bullet.as:463-472</c> — left water from <c>inWater == 1</c>; spray along travel.</summary>
+            Exit,
+        }
+
+        /// <summary>
+        /// The complete outcome of one water sample — what <c>Bullet.as:433-475</c> does to the
+        /// bullet and its presentation, without touching a particle emitter or a player.
+        /// </summary>
+        public readonly struct WaterStepResult
+        {
+            /// <summary>The new <c>inWater</c> latch: <c>1</c> in water, <c>0</c> dry.</summary>
+            public readonly int NextInWater;
+
+            /// <summary>Which <c>kap</c> splash edge fired, if any.</summary>
+            public readonly WaterSplashEdge Splash;
+
+            /// <summary>Emit the <c>steam</c> particle (energy/fire entering water, while latched).</summary>
+            public readonly bool EmitSteam;
+
+            /// <summary>AS3 <c>popadalo(0)</c>: detonate if explosive, otherwise stop the round.</summary>
+            public readonly bool Extinguish;
+
+            /// <summary>The sample clears <c>partEmit</c> (the one-shot splash/steam latch).</summary>
+            public readonly bool ConsumePartEmit;
+
+            public WaterStepResult(int nextInWater, WaterSplashEdge splash,
+                                   bool emitSteam, bool extinguish, bool consumePartEmit)
+            {
+                NextInWater   = nextInWater;
+                Splash        = splash;
+                EmitSteam     = emitSteam;
+                Extinguish    = extinguish;
+                ConsumePartEmit = consumePartEmit;
+            }
+        }
+
+        /// <summary>
+        /// Transcribes <c>Bullet.as:433-475</c> for one sample of a tile's water flag.
+        /// </summary>
+        /// <param name="previousInWater">
+        /// AS3 <c>this.inWater</c> before the sample: <b>-1</b> before any tile has been sampled,
+        /// <b>0</b> dry, <b>1</b> wet. The <c>-1</c> state matters: the entry splash requires
+        /// <c>previousInWater == 0</c>, so a round whose first sample is already in water does not
+        /// splash.
+        /// </param>
+        /// <param name="water">AS3 <c>tile.water &gt; 0</c>.</param>
+        /// <param name="partEmit">AS3 <c>this.partEmit</c> — the once-per-shot latch.</param>
+        /// <param name="damageType">AS3 <c>this.tipDamage</c>.</param>
+        public static WaterStepResult StepWater(int previousInWater, bool water, bool partEmit,
+                                                DamageType damageType)
+        {
+            if (water)
+            {
+                // `if(this.inWater == 0 && this.partEmit && ballistic)` — only an actual dry→wet
+                // edge splashes; a fresh (-1) round entering water does not.
+                bool entrySplash = previousInWater == 0 && partEmit && EmitsWaterSplash(damageType);
+
+                // `if(tipDamage == D_FIRE || D_LASER || D_PLASMA || D_SPARK || D_ACID)` — not
+                // gated on previousInWater: any sample in water kills it.
+                bool extinguish = IsExtinguishedByWater(damageType);
+
+                // `if(this.partEmit) { Emitter.emit("steam", loc, X, Y); this.partEmit = false; }`
+                bool steam = extinguish && partEmit;
+
+                return new WaterStepResult(
+                    nextInWater:    1,
+                    splash:         entrySplash ? WaterSplashEdge.Entry : WaterSplashEdge.None,
+                    emitSteam:      steam,
+                    extinguish:     extinguish,
+                    consumePartEmit: entrySplash || steam);
+            }
+
+            // `else { if(this.inWater == 1 && this.partEmit && ballistic) { kap; sound(11); } inWater = 0; }`
+            bool exitSplash = previousInWater == 1 && partEmit && EmitsWaterSplash(damageType);
+
+            return new WaterStepResult(
+                nextInWater:    0,
+                splash:         exitSplash ? WaterSplashEdge.Exit : WaterSplashEdge.None,
+                emitSteam:      false,
+                extinguish:     false,
+                consumePartEmit: exitSplash);
+        }
+
+        /// <summary>
+        /// <c>Bullet.as:442/468</c> — <c>Math.floor(Math.random() * 5 + this.damage / 5)</c>, the
+        /// splash's particle count. AS3 tests <c>param4.kol</c> for truthiness, so a result of 0
+        /// means the emitter's default of 1; that is the oracle's own behaviour, preserved here.
+        /// </summary>
+        public static int WaterSplashParticleCount(float roll01, float damage)
+            => Mathf.FloorToInt(roll01 * WaterSplashKolSpan + damage / WaterSplashDamageDivisor);
+
+        /// <summary>
+        /// The splash's <c>{"dx":…, "dy":…}</c> override, in <b>AS3 particle space</b> (room-local
+        /// pixels per frame, <b>Y DOWN</b> — the space <c>ParticleRules</c> integrates in).
+        ///
+        /// <para>AS3 writes <c>-dx / this.vel * 10</c> on entry and <c>+dx / this.vel * 10</c> on
+        /// exit, i.e. ±10 × the normalised travel vector. <paramref name="unityVelocity"/> is Unity
+        /// units/s with Y <b>up</b>, so its Y component is negated before it becomes the AS3
+        /// direction; the X component is already in the right sense.</para>
+        /// </summary>
+        public static Vector2 WaterSplashVelocityOverride(WaterSplashEdge edge, Vector2 unityVelocity)
+        {
+            if (edge == WaterSplashEdge.None) return Vector2.zero;
+
+            float speed = unityVelocity.magnitude;
+            if (speed <= 0.0001f) return Vector2.zero;
+
+            Vector2 direction = unityVelocity / speed;
+            Vector2 as3Direction = new Vector2(direction.x, -direction.y);
+            float sign = edge == WaterSplashEdge.Entry ? -1f : 1f;
+            return as3Direction * (sign * WaterSplashSpeedPxPerFrame);
         }
 
     }

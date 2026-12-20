@@ -105,6 +105,25 @@ namespace PFE.Entities.Weapons
         private DamageType _damageType;
 
         /// <summary>
+        /// AS3 <c>Bullet.inWater</c> (<c>weapon/Bullet.as:51</c>) — <b>-1</b> until the first flight
+        /// step samples a tile (the AS3 declaration value), then <b>0</b> dry or <b>1</b> wet. Kept
+        /// as the three-state int the oracle uses because the ballistics entry splash is gated on
+        /// <c>== 0</c> rather than on "not wet", so a round whose first sample is already in water
+        /// must not splash — see <see cref="ProjectilePhysicsMath.StepWater"/>.
+        /// </summary>
+        [Authoritative]
+        private int        _inWater = -1;
+
+        /// <summary>
+        /// AS3 <c>Bullet.partEmit</c> (<c>weapon/Bullet.as:55</c>) — the one-shot latch that makes
+        /// a round throw its water splash / steam at most once (<c>:445</c>, <c>:453</c>,
+        /// <c>:471</c>). Presentation-only: clearing it changes no damage, trajectory or stop, so
+        /// it is not replicated.
+        /// </summary>
+        [LocalOnly]
+        private bool       _partEmit = true;
+
+        /// <summary>
         /// AS3 <c>Bullet.tipDecal</c> — copied off the weapon by <c>setBullet</c>
         /// (<c>Weapon.as:1669-1670</c>) and handed to <c>Location.hitTile</c> as its fifth argument
         /// (<c>Bullet.as:489</c>). It is what decides <i>which</i> mark a wall takes, and it is
@@ -708,6 +727,14 @@ namespace PFE.Entities.Weapons
             bool  tileHit        = TryTileContact(fromPx, deltaPx, out Vector2 contactPx);
             float tileDistancePx = tileHit ? (contactPx - fromPx).magnitude : float.PositiveInfinity;
 
+            // AS3 `Bullet.as:432-475` — the water check sits inside run() right after the bounds
+            // check and BEFORE the tile/unit collision at the same point, once per `World.maxdelta`
+            // (9 px) sub-step. The port takes field contact from swept segments rather than
+            // sub-steps, so the same sub-step grid is walked here and interleaved before each
+            // contact: a round that crosses water before the obstacle is extinguished at the water
+            // surface, and one that hits an obstacle first never samples the water behind it.
+            float waterSampledPx = -1f;
+
             // Unit contacts are a LOOP, not a single test. AS3's sub-step loop carries on after a unit
             // it did not stop on: `udarBullet` returning -1 falls through to the next unit in
             // `loc.units` (`weapon/Bullet.as:535-553`), and the unit it just tested is already in
@@ -722,6 +749,10 @@ namespace PFE.Entities.Weapons
                                   out Vector2 unitHitPx, out float unitDistancePx)
                    && unitDistancePx < tileDistancePx)
             {
+                if (StepWaterAlongSegment(fromPx, deltaPx, unitDistancePx,
+                                          ref waterSampledPx, lastUnitDistancePx))
+                    return;
+
                 unitHit = true;
 
                 // Accumulated up to each event, so the hit-avoidance distance term (AS3 Bullet.dist)
@@ -762,6 +793,14 @@ namespace PFE.Entities.Weapons
             // Note this is NOT the "re-run the tile sweep inside one tick" concern the old comment
             // raised: `contactPx` was computed once, at the head of this tick, from the segment
             // start. Nothing is re-asked, so the latch cannot suppress it.
+            // AS3 checks water at the sub-step point before the tile collision at that same point,
+            // so the walk covers the segment up to and including the nearest tile contact (or the
+            // whole segment when nothing was hit).
+            float waterLimitPx = tileHit ? tileDistancePx : deltaPx.magnitude;
+            if (StepWaterAlongSegment(fromPx, deltaPx, waterLimitPx,
+                                      ref waterSampledPx, lastUnitDistancePx))
+                return;
+
             if (tileHit)
             {
                 // contactPx comes back in world pixels; the sim's own position is in units.
@@ -1351,6 +1390,12 @@ namespace PFE.Entities.Weapons
             _isInitialized = true;
             _hasDetonated  = false;
             _traveledDistancePixels = 0f;
+
+            // AS3 `Bullet.as:51` / `:55` — a fresh Bullet starts with inWater = -1 (unsampled, so a
+            // round spawned already in water does not take the inWater == 0 entry-splash branch on
+            // its first step) and partEmit = true.
+            _inWater  = -1;
+            _partEmit = true;
 
             if (_rb == null) _rb = GetComponent<Rigidbody2D>();
 
@@ -2152,6 +2197,188 @@ namespace PFE.Entities.Weapons
                 : null;
         }
 
+        // ── Water entry / exit (Bullet.as:432-475) ──────────────────────────────────────────
+
+        /// <summary>AS3 <see cref="PFE.Entities.Weapons.Projectile"/> water splash particle id (<c>Bullet.as:439/465</c>).</summary>
+        private const string WaterSplashParticleId = "kap";
+
+        /// <summary>AS3 steam particle emitted when an energy/fire round enters water (<c>Bullet.as:452</c>).</summary>
+        private const string WaterSteamParticleId = "steam";
+
+        /// <summary>
+        /// AS3 <c>loc.getAbsTile(X, Y).water &gt; 0</c> — whether the room tile under a world-pixel
+        /// point carries the water flag. <b>0</b> (dry) outside every mirrored room or with no
+        /// physics world, which is the same honest "no tile to consult" answer the bounds capture
+        /// uses. Coordinates go through the same world→room-local→tile conversion as
+        /// <see cref="TryGridTileAt"/>: world pixels minus the room origin, then
+        /// <see cref="WorldCoordinates.PixelToTile"/> (the port's Y-up room-local space).
+        /// </summary>
+        private int WaterAtPx(Vector2 worldPx)
+        {
+            if (_physicsWorld == null || !_physicsWorld.IsWorldValid) return 0;
+            if (!_physicsWorld.TryGetRoomTileQueryAt(worldPx, out PFE.Systems.Physics.RoomTileQuery roomQuery))
+                return 0;
+
+            ITileQueryService query = roomQuery.Service;
+            if (query == null || query.Room == null) return 0;
+
+            Vector2 localPx  = worldPx - query.OriginPixel;
+            Vector2Int coord = WorldCoordinates.PixelToTile(localPx);
+            return (query.Classify(coord) & TileQueryFlags.Water) != 0 ? 1 : 0;
+        }
+
+        /// <summary>
+        /// Walks this tick's flight segment in AS3's <c>World.maxdelta</c> sub-steps up to
+        /// <paramref name="limitDistancePx"/>, applying <c>weapon/Bullet.as:432-475</c>'s water rule
+        /// at every point not yet sampled this tick.
+        /// </summary>
+        /// <param name="sampledThroughPx">
+        /// Distance along the segment already tested — starts at <c>-1</c> each tick and advances
+        /// monotonically as the unit loop and the final tile/segment limit extend the reach.
+        /// </param>
+        /// <param name="distanceAccountedPx">
+        /// Distance already added to <see cref="_traveledDistancePixels"/> (the last resolved unit
+        /// contact), so an extinguish mid-segment adds only the travel past it.
+        /// </param>
+        /// <returns><c>true</c> when the round was extinguished in water and stopped.</returns>
+        private bool StepWaterAlongSegment(Vector2 fromPx, Vector2 deltaPx, float limitDistancePx,
+                                           ref float sampledThroughPx, float distanceAccountedPx)
+        {
+            float totalPx   = deltaPx.magnitude;
+            float clampedPx = Mathf.Min(limitDistancePx, totalPx);
+
+            if (totalPx <= 0.0001f)
+            {
+                // A stationary bullet still runs run() once per tick in AS3, so its current cell is
+                // sampled once.
+                if (sampledThroughPx >= 0f) return false;
+                sampledThroughPx = 0f;
+                return ApplyWaterSample(fromPx, 0f, distanceAccountedPx);
+            }
+
+            int steps = UnitSweepMath.StepsFor(deltaPx.x, deltaPx.y);
+            for (int step = 1; step <= steps; step++)
+            {
+                float distancePx = totalPx * step / steps;
+                if (distancePx > clampedPx + 0.001f) break;
+                if (distancePx <= sampledThroughPx + 0.001f) continue;
+
+                sampledThroughPx = distancePx;
+                Vector2 samplePx = fromPx + deltaPx * step / (float)steps;
+                if (ApplyWaterSample(samplePx, distancePx, distanceAccountedPx)) return true;
+            }
+
+            // Swept contacts can land between two sub-step samples (a wall face, a unit box edge).
+            // AS3 tests the point it actually reached, so the limit point itself is sampled too.
+            if (clampedPx > sampledThroughPx + 0.001f)
+            {
+                sampledThroughPx = clampedPx;
+                Vector2 endPx = fromPx + deltaPx * (clampedPx / totalPx);
+                if (ApplyWaterSample(endPx, clampedPx, distanceAccountedPx)) return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// One water sample: runs the pure <see cref="ProjectilePhysicsMath.StepWater"/> rule and
+        /// applies its side effects — splash/sound, steam, the one-shot latch, and for energy/fire
+        /// the oracle's <c>popadalo(0)</c> (detonate when explosive, otherwise stop the round).
+        /// </summary>
+        private bool ApplyWaterSample(Vector2 samplePx, float distancePx, float distanceAccountedPx)
+        {
+            int water = WaterAtPx(samplePx);
+            ProjectilePhysicsMath.WaterStepResult outcome =
+                ProjectilePhysicsMath.StepWater(_inWater, water > 0, _partEmit, _damageType);
+
+            int previousInWater = _inWater;
+
+            if (outcome.Splash != ProjectilePhysicsMath.WaterSplashEdge.None)
+                EmitWaterSplash(samplePx, outcome.Splash);
+
+            if (outcome.EmitSteam)
+                EmitWaterSteam(samplePx);
+
+            if (outcome.ConsumePartEmit)
+                _partEmit = false;
+
+            _inWater = outcome.NextInWater;
+
+            if (!outcome.Extinguish) return false;
+
+            Vector2 stopUnits = samplePx * TileQueryConstants.PixelToUnit;
+            _simPosition = stopUnits;
+            _viewDirty   = true;
+            _traveledDistancePixels += Mathf.Max(0f, distancePx - distanceAccountedPx);
+
+            var impactWorld = new Vector3(stopUnits.x, stopUnits.y, _spawnPosition.z);
+
+            // AS3 `Bullet.as:455` calls `popadalo(0)`: an explosive round detonates (`explosion()`
+            // → `explRun` / `explVis`), every other round takes the stop path (`babah` + `liv`
+            // capped at 4, i.e. the port's impact stop). The blast's visuals read the water latch
+            // as it stood BEFORE this entry, because AS3 assigns `inWater = 1` at `:457` after
+            // `popadalo` returns.
+            if (_explRadius > 0f && !_hasDetonated)
+            {
+                Detonate(impactWorld);
+                EmitExplosionVisuals(impactWorld, previousInWater > 0);
+            }
+
+            StartImpactAnimation();
+            return true;
+        }
+
+        /// <summary>
+        /// <c>Bullet.as:439-444</c> / <c>:465-470</c> — the ballistic <c>kap</c> splash and
+        /// <c>sound(11)</c> (<c>hit_water</c>) on a water edge. Null-safe: with no particle emitter
+        /// or sound table injected the round still flies/stop exactly the same.
+        /// </summary>
+        private void EmitWaterSplash(Vector2 samplePx, ProjectilePhysicsMath.WaterSplashEdge edge)
+        {
+            var worldPos = new Vector3(
+                samplePx.x * TileQueryConstants.PixelToUnit,
+                samplePx.y * TileQueryConstants.PixelToUnit,
+                _spawnPosition.z);
+
+            if (_particles != null && _particles.TryToAs3Local(worldPos, out Vector2 as3Local))
+            {
+                // `{"dx": ±dx/vel*10, "dy": ±dy/vel*10, "kol": Math.floor(random*5 + damage/5)}`
+                PFE.Core.Rng.IRngService rng = PresentationRng();
+                float roll = rng != null ? rng.NextFloat() : 0f;
+                Vector2 velocityOverride =
+                    ProjectilePhysicsMath.WaterSplashVelocityOverride(edge, _velocity);
+
+                _particles.EmitAt(WaterSplashParticleId, as3Local, new PFE.Systems.Particles.ParticleSpec
+                {
+                    DX  = velocityOverride.x,
+                    DY  = velocityOverride.y,
+                    Kol = ProjectilePhysicsMath.WaterSplashParticleCount(roll, _remainingDamage),
+                });
+            }
+
+            // `this.sound(11)` → the `hit_water` surface entry (SurfaceMaterial.Water / material 7),
+            // through the same resolver the tile arm uses so the weapon's own hit sound and the
+            // Snd.t_hit anti-spam cooldown stay identical.
+            PlayImpactSound(PFE.Systems.Audio.SurfaceMaterial.Water, worldPos, surfaceSound: true);
+        }
+
+        /// <summary>
+        /// <c>Bullet.as:452</c> — <c>Emitter.emit("steam", loc, X, Y)</c>, no overrides, when an
+        /// energy/fire round meets water with <c>partEmit</c> still set.
+        /// </summary>
+        private void EmitWaterSteam(Vector2 samplePx)
+        {
+            if (_particles == null) return;
+
+            var worldPos = new Vector3(
+                samplePx.x * TileQueryConstants.PixelToUnit,
+                samplePx.y * TileQueryConstants.PixelToUnit,
+                _spawnPosition.z);
+
+            if (_particles.TryToAs3Local(worldPos, out Vector2 as3Local))
+                _particles.EmitAt(WaterSteamParticleId, as3Local);
+        }
+
         /// <summary>
         /// The damage context carrying this round's <b>current</b> damage rather than its listed damage.
         /// </summary>
@@ -2425,7 +2652,7 @@ namespace PFE.Entities.Weapons
         /// already produced, so no further conversion happens here — only the per-emit offsets the
         /// table carries. Converting per emit is how the mirror gets applied twice.</para>
         /// </summary>
-        private void EmitExplosionVisuals(Vector3 centre)
+        private void EmitExplosionVisuals(Vector3 centre, bool? inWaterOverride = null)
         {
             if (_particles == null) return;
 
@@ -2438,8 +2665,14 @@ namespace PFE.Entities.Weapons
                 ? _particleTileWater.WaterAt(as3Local.x, as3Local.y)
                 : 0;
 
+            // AS3's `explVis` reads `this.inWater` as it stands at the moment of the blast. For
+            // every ordinary impact that is the current tile's flag, queried above; the water
+            // entry extinguish is the one exception because `popadalo(0)` runs BEFORE `inWater = 1`
+            // (`Bullet.as:455` vs `:457`), so the caller passes the pre-entry latch explicitly.
+            bool inWater = inWaterOverride ?? (water > 0);
+
             if (!PFE.Systems.Particles.ExplosionVisualRules.Plan(
-                    _visExpl, _damageType, water > 0,
+                    _visExpl, _damageType, inWater,
                     // Always the initial pulse — see the class note on the projectile pulse-train gap:
                     // a round that has detonated is released by StartImpactAnimation in the same call
                     // stack, so it cannot host the sustained train that would make a later pulse
@@ -2626,6 +2859,11 @@ namespace PFE.Entities.Weapons
             _hasRoomBounds       = false;
             _roomBoundsPx        = default;
             _combatRng           = null;
+            // AS3 allocates a fresh Bullet per shot, so the water latch and the one-shot splash
+            // latch start clean. A pooled instance must not carry the previous shot's wet state or
+            // its already-spent splash.
+            _inWater             = -1;
+            _partEmit            = true;
 
             if (_triggerCollider != null) _triggerCollider.enabled = true;
             _lifetimeTimer    = DefaultLifetime;
