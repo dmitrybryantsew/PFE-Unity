@@ -64,9 +64,24 @@ namespace PFE.Entities.Enemies.Archetypes
 
         // ── IHoldInteractable & IInteractableName (AS3 UnitTrap / UnitTrigger / UnitDamager) ──
 
-        public string DisplayName => Definition != null && !string.IsNullOrEmpty(Definition.displayName)
-            ? Definition.displayName
-            : (Definition != null ? Definition.id : name);
+        public string DisplayName => ResolveDisplayName(
+            Definition != null ? Definition.id : null,
+            Definition != null ? Definition.displayName : name,
+            PFE.UI.Common.PfeTextTableProvider.Shared);
+
+        public static string ResolveDisplayName(
+            string unitId,
+            string fallback,
+            PFE.UI.PipBuck.PipTextTable text)
+        {
+            if (string.IsNullOrEmpty(unitId)) return fallback ?? string.Empty;
+            if (text == null || text.IsEmpty)
+            {
+                return !string.IsNullOrEmpty(fallback) ? fallback : unitId;
+            }
+
+            return text.Text("u", unitId);
+        }
 
         public string ActionText
         {

@@ -164,6 +164,142 @@ namespace PFE.Tests.Editor.Entities.Enemies
             Assert.AreEqual(0, host.Reported.Count);
         }
 
+        // ── Bear trap vismtrap timeline (UnitTrap.as:23, :71, :100 + vismtrap.as) ─
+
+        [Test]
+        public void BearTrapVisualTimeline_MatchesVismtrapFrameScripts()
+        {
+            // vismtrap.as: addFrameScript(0, frame1, 3, frame4) — 0-based indices 0 and 3, so the
+            // 1-based Flash frames are 1 and 4, and both scripts call stop(). The 20 exported
+            // frames f001..f020 sit at sprite-sheet indices 0..19.
+            Assert.AreEqual(20, BearTrapVisualTimeline.FrameCount);
+            Assert.AreEqual(0, BearTrapVisualTimeline.ArmedFrameIndex);
+            Assert.AreEqual(3, BearTrapVisualTimeline.ClosedFrameIndex);
+            Assert.AreEqual(4, BearTrapVisualTimeline.OpeningStartFrameIndex);
+
+            BearTrapVisualState initial = BearTrapVisualTimeline.Initial;
+            Assert.AreEqual(BearTrapVisualPhase.Armed, initial.Phase);
+            Assert.AreEqual(0, initial.FrameIndex);
+            Assert.IsFalse(BearTrapVisualTimeline.IsPlaying(initial));
+
+            // klac() -> gotoAndPlay(1): frame 1 is already up, the playhead runs 2, 3, 4 and
+            // frame4() stops it there.
+            BearTrapVisualState closing = BearTrapVisualTimeline.PlayClosing(initial);
+            Assert.AreEqual(BearTrapVisualPhase.Closing, closing.Phase);
+            Assert.AreEqual(0, closing.FrameIndex);
+
+            var closingFrames = new List<int> { closing.FrameIndex };
+            for (int tick = 0; tick < 5; tick++)
+            {
+                closing = BearTrapVisualTimeline.Advance(closing);
+                closingFrames.Add(closing.FrameIndex);
+            }
+
+            CollectionAssert.AreEqual(new[] { 0, 1, 2, 3, 3, 3 }, closingFrames,
+                "closing plays Flash frames 1..4 (indices 0..3) and holds on frame 4");
+            Assert.AreEqual(BearTrapVisualPhase.Closed, closing.Phase);
+
+            // disarm() rearm -> gotoAndPlay(5): frames 5..20 (indices 4..19), then the clip loops
+            // to frame 1 where frame1() stop() halts it.
+            BearTrapVisualState opening = BearTrapVisualTimeline.PlayOpening(closing);
+            Assert.AreEqual(BearTrapVisualPhase.Opening, opening.Phase);
+            Assert.AreEqual(4, opening.FrameIndex);
+
+            var openingFrames = new List<int> { opening.FrameIndex };
+            for (int tick = 0; tick < 18; tick++)
+            {
+                opening = BearTrapVisualTimeline.Advance(opening);
+                openingFrames.Add(opening.FrameIndex);
+            }
+
+            var expectedOpening = new List<int>();
+            for (int frame = 4; frame < BearTrapVisualTimeline.FrameCount; frame++)
+            {
+                expectedOpening.Add(frame);
+            }
+            expectedOpening.Add(0);
+            expectedOpening.Add(0);
+            expectedOpening.Add(0);
+
+            CollectionAssert.AreEqual(expectedOpening, openingFrames,
+                "re-arm plays Flash frames 5..20, loops to frame 1 (index 0), and holds");
+            Assert.AreEqual(BearTrapVisualPhase.Armed, opening.Phase);
+            Assert.AreEqual(0, opening.FrameIndex);
+        }
+
+        [Test]
+        public void BearTrap_TickVisual_SteersFrameWritesThroughClosingAndOpening()
+        {
+            var registry = new UnitViewRegistry();
+            UnitController trapSelf = BareTarget();
+            trapSelf.transform.position = Vector3.zero;
+            trapSelf.SetRuntimeFaction(FactionType.Neutral);
+            trapSelf.AttachViewRegistries(registry, null);
+
+            UnitController victim = BareTarget();
+            victim.transform.position = Vector3.zero;
+            victim.SetRuntimeFaction(FactionType.Player);
+            victim.AttachViewRegistries(registry, null);
+
+            var host = new FakeHost { Controller = trapSelf };
+            var module = new BearTrapModule(host);
+
+            // AS3 constructor: vis.gotoAndStop(1) -> index 0.
+            module.OnPlacementApplied(null);
+            CollectionAssert.AreEqual(new[] { 0 }, host.VisualFrames);
+
+            // Scan on tick 5: klac() jumps to frame 1 (index 0) and starts playing.
+            for (int tick = 1; tick <= BearTrapModule.ScanIntervalTicks; tick++)
+            {
+                module.Tick(tick);
+            }
+
+            Assert.IsFalse(host.Armed);
+            Assert.AreEqual(BearTrapVisualPhase.Closing, module.VisualPhase);
+            Assert.AreEqual(0, module.VisualFrameIndex);
+
+            // Next three ticks draw frames 2, 3, 4 (indices 1, 2, 3); frame4() stops.
+            module.Tick(6);
+            module.Tick(7);
+            module.Tick(8);
+            CollectionAssert.AreEqual(new[] { 0, 0, 1, 2, 3 }, host.VisualFrames);
+            Assert.AreEqual(BearTrapVisualPhase.Closed, module.VisualPhase);
+
+            module.Tick(9);
+            module.Tick(10);
+            CollectionAssert.AreEqual(new[] { 0, 0, 1, 2, 3 }, host.VisualFrames,
+                "the closed frame is held");
+
+            // Keep the victim clear while the rearm plays; otherwise the armed scan would spring
+            // the trap again mid-reopening.
+            victim.transform.position = new Vector3(5f, 0f, 0f);
+
+            // Rearm from aiState 2 -> gotoAndPlay(5): jumps straight to Flash frame 5 (index 4).
+            Assert.IsTrue(module.RearmForPlayer());
+            Assert.AreEqual(BearTrapVisualPhase.Opening, module.VisualPhase);
+            Assert.AreEqual(4, module.VisualFrameIndex);
+
+            for (int tick = 11; tick < 11 + 16; tick++)
+            {
+                module.Tick(tick);
+            }
+
+            var expected = new List<int> { 0, 0, 1, 2, 3, 4 };
+            for (int frame = 5; frame < BearTrapVisualTimeline.FrameCount; frame++)
+            {
+                expected.Add(frame);
+            }
+            expected.Add(0);
+            CollectionAssert.AreEqual(expected, host.VisualFrames,
+                "re-opening runs Flash frames 5..20 and loops to frame 1 (index 0)");
+            Assert.AreEqual(BearTrapVisualPhase.Armed, module.VisualPhase);
+
+            int countAtRest = host.VisualFrames.Count;
+            module.Tick(40);
+            Assert.AreEqual(countAtRest, host.VisualFrames.Count,
+                "the rearmed open frame stays put");
+        }
+
         // ── Trigger ──────────────────────────────────────────────────────────────
         //
         // The trigger's geometry and candidate filter are pinned in TrapTriggerRulesTests — they are
@@ -552,6 +688,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public readonly List<string> WokenDamagerTags = new List<string>();
             public readonly List<(string Verb, string AllId)> Broadcasts = new List<(string, string)>();
             public readonly List<string> Sounds = new List<string>();
+            public readonly List<int> VisualFrames = new List<int>();
             public int AttackActions { get; private set; }
             public int ContactAttacks { get; private set; }
             public bool Detonated { get; private set; }
@@ -564,6 +701,11 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public void StopMovement() { }
             public void Budilo(float radius) => Alarms.Add(radius);
             public void SetVisible(bool visible) { if (visible) BecameVisible = true; }
+            public bool SetVisualFrame(int frameIndex)
+            {
+                VisualFrames.Add(frameIndex);
+                return true;
+            }
             public void TickWeapons() { }
             public void ReportDamage(PendingDamage pending) => Reported.Add(pending);
             public void ExecuteAttackAction() => AttackActions++;

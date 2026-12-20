@@ -253,6 +253,7 @@ namespace PFE.Entities.Enemies.Archetypes
             // called here exactly as the live path's own tail calls it.
             if (EnemyActivity.IsFrozen)
             {
+                AdvanceModuleVisual();
                 TickWeapons();
                 return;
             }
@@ -271,6 +272,7 @@ namespace PFE.Entities.Enemies.Archetypes
                 }
 
                 StopMovement();
+                AdvanceModuleVisual();
                 TickWeapons();
                 return;
             }
@@ -282,6 +284,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
             if (_controller == null || !_controller.IsAlive)
             {
+                AdvanceModuleVisual();
                 return;
             }
 
@@ -304,6 +307,19 @@ namespace PFE.Entities.Enemies.Archetypes
             // Advance whatever the controller equipped, last, so the aim this tick published is the
             // one the weapon consumes — the same order the base ends its own tick with.
             TickWeapons();
+        }
+
+        /// <summary>
+        /// Advance a timeline-driven family visual by one 30 Hz frame without running the family's
+        /// decisions. <see cref="ITrapKindModule.Tick"/> also steps it at its head, so the normal
+        /// path advances exactly once per tick; this is for the frozen, disabled and dead branches,
+        /// which return before dispatch — the same reason those branches still draw a brain's
+        /// animation in AS3 (<c>Unit.as:1806-1840</c>).
+        /// </summary>
+        private void AdvanceModuleVisual()
+        {
+            SyncModule();
+            _module.TickVisual();
         }
 
         // ── Perception cadence ───────────────────────────────────────────────────────────────────────
@@ -568,9 +584,15 @@ namespace PFE.Entities.Enemies.Archetypes
                     // `factionMultiplier: 1` — AS3's blast builds `weap = null`, so the
                     // `this.weap && owner.fraction == …` gate short-circuits and a charge hurts its own
                     // side at full strength. Same reasoning as the mine's.
+                    // Shape and throw: `UnitDamager.iExpl()` (`UnitDamager.as:334-352`) calls
+                    // `Bullet.iExpl(...)`, which sets `otbros = 10` and leaves `explTip` at 1 — a blast
+                    // shape, so the charge pushes its victims like a grenade does
+                    // (`Bullet.as:694-703`).
                     _controller.DamageSystem.Report(PendingDamage.Explosion(
                         context, damageable, hit.transform.position, centre, radius,
-                        factionMultiplier: 1f));
+                        factionMultiplier: 1f,
+                        blastKnockback: DamagerTrapRules.BombOtbros,
+                        isBlastShape: true));
                 }
                 else
                 {
@@ -690,6 +712,11 @@ namespace PFE.Entities.Enemies.Archetypes
             {
                 _controller.SetVisible(visible);
             }
+        }
+
+        bool ITrapModuleHost.SetVisualFrame(int frameIndex)
+        {
+            return _controller != null && _controller.ApplySpriteSheetFrame(frameIndex);
         }
 
         void ITrapModuleHost.ReportDamage(PendingDamage pending)

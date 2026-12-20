@@ -137,6 +137,15 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>The controller's visibility flag — the damager's wake arm.</summary>
         void SetVisible(bool visible);
 
+        /// <summary>
+        /// Draw one frame of the unit's definition sprite sheet on its body renderer — the port's
+        /// equivalent of a Flash MovieClip frame write for visuals with no blit animation rows.
+        /// For the bear trap the sheet is the imported <c>vismtrap</c> timeline
+        /// (<c>f001..f020</c>, index 0 = Flash frame 1).
+        /// </summary>
+        /// <returns><c>true</c> when the frame exists and was applied to a renderer.</returns>
+        bool SetVisualFrame(int frameIndex);
+
         /// <summary>Report a built <see cref="PendingDamage"/> through the unit's damage system —
         /// what the fused methods spelled as <c>_controller.DamageSystem?.Report(pending)</c>.</summary>
         void ReportDamage(PendingDamage pending);

@@ -40,6 +40,15 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>The fused <c>TickXxx</c> body — runs after perception, before weapons.</summary>
         void Tick(int tickIndex);
 
+        /// <summary>
+        /// Advance this family's timeline-driven visual by one 30 Hz display frame. Runs on every
+        /// sim tick even when the freeze or disabled gate suppresses <see cref="Tick"/>, because
+        /// AS3's <c>animate()</c> sits outside <c>control()</c> (<c>Unit.as:1806-1840</c>). Only the
+        /// bear trap overrides this today: its <c>vismtrap</c> MovieClip playhead is a timeline, not
+        /// a blit animation row.
+        /// </summary>
+        void TickVisual();
+
         /// <summary>The fused <see cref="TrapBrain.IsTargetInAttackRange"/> body for this family —
         /// the turret's reach IS its sight; everyone else uses <see cref="ITrapModuleHost.Range"/>.</summary>
         bool IsTargetInAttackRange();
@@ -99,6 +108,8 @@ namespace PFE.Entities.Enemies.Archetypes
         public virtual void OnDamaged() { }
 
         public virtual void Tick(int tickIndex) { }
+
+        public virtual void TickVisual() { }
 
         /// <summary>The fused default: <c>_blackboard.TargetDistance &lt;= _range</c>.</summary>
         public virtual bool IsTargetInAttackRange()

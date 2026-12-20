@@ -49,6 +49,79 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             return asset;
         }
 
+        private sealed class BearTrapVisualFixture
+        {
+            public TrapBrain Brain;
+            public TrapController Controller;
+            public BearTrapModule Module;
+            public UnitViewRegistry Registry;
+            public SpriteRenderer Renderer;
+            public Sprite[] Frames;
+        }
+
+        private Sprite[] CreateSpriteSheet(int frameCount)
+        {
+            var texture = Track(new Texture2D(40, 20, TextureFormat.RGBA32, false));
+            var frames = new Sprite[frameCount];
+            for (int i = 0; i < frameCount; i++)
+            {
+                frames[i] = Track(Sprite.Create(texture, new Rect(0f, 0f, 40f, 20f), new Vector2(0.5f, 0.5f)));
+            }
+            return frames;
+        }
+
+        private BearTrapVisualFixture CreateBearTrapVisualFixture()
+        {
+            GameObject trapGo = Track(new GameObject("BearTrapVisual"));
+            var trapDef = Track(ScriptableObject.CreateInstance<UnitDefinition>());
+            trapDef.id = "mtrap";
+            trapDef.fraction = FactionType.Neutral;
+            trapDef.width = 0.2f;
+            trapDef.height = 0.2f;
+            trapDef.health = 100;
+            trapDef.damage = 24;
+            trapDef.damageType = DamageType.Fang;
+            trapDef.registrationPoint = new Vector2Int(-1, -1);
+
+            Sprite[] frames = CreateSpriteSheet(BearTrapVisualTimeline.FrameCount);
+            trapDef.spriteSheet = frames;
+            trapDef.spriteSheetColumns = BearTrapVisualTimeline.FrameCount;
+            trapDef.spriteSheetRows = 1;
+            trapDef.sprite = frames[0];
+
+            var visualGo = Track(new GameObject("Visual"));
+            visualGo.transform.SetParent(trapGo.transform, false);
+            SpriteRenderer renderer = visualGo.AddComponent<SpriteRenderer>();
+            renderer.sprite = frames[0];
+
+            var brain = trapGo.AddComponent<TrapBrain>();
+            var controller = trapGo.AddComponent<TrapController>();
+
+            // Mirrors RoomUnitSpawner.Spawn: the renderer is handed over before Initialize, and
+            // Initialize resolves `mtrap` to TrapKind.BearTrap and runs the constructor's
+            // `vis.gotoAndStop(1)`.
+            controller.SetVisualRenderer(renderer);
+            controller.Initialize(trapDef, new UnitStats(100f, 100f));
+            brain.Kind = TrapKind.BearTrap;
+            brain.IsArmed = true;
+
+            var registry = new UnitViewRegistry();
+            controller.AttachViewRegistries(registry, null);
+
+            var module = new BearTrapModule(brain);
+            module.OnPlacementApplied(null);
+
+            return new BearTrapVisualFixture
+            {
+                Brain = brain,
+                Controller = controller,
+                Module = module,
+                Registry = registry,
+                Renderer = renderer,
+                Frames = frames,
+            };
+        }
+
         private sealed class StubUnitController : UnitController
         {
             public int ActivateTrapOverride = 2;
@@ -166,7 +239,6 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             GameObject trapGo = Track(new GameObject("BearTrapInteract"));
             var trapDef = Track(ScriptableObject.CreateInstance<UnitDefinition>());
             trapDef.id = "mtrap";
-            trapDef.displayName = "Bear Trap";
             trapDef.fraction = FactionType.Neutral;
             trapDef.health = 100;
 
@@ -202,6 +274,107 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.AreEqual(FactionType.Player, trapCtrl.Faction, "rearmed bear trap belongs to Player faction");
             Assert.AreEqual("Disarm", trapCtrl.ActionText);
             Assert.AreEqual(TrapController.BearTrapDisarmHoldFrames, trapCtrl.HoldFrames);
+        }
+
+        // ── 2b. Bear trap vismtrap timeline on the live SpriteRenderer ──────────────────────────
+
+        [Test]
+        public void BearTrap_Visual_SpringsOnVictim_PlaysClosingAndHoldsClosedFrame()
+        {
+            BearTrapVisualFixture fx = CreateBearTrapVisualFixture();
+
+            Assert.AreSame(fx.Frames[0], fx.Renderer.sprite,
+                "armed trap at spawn draws Flash frame 1 (open jaws, index 0)");
+
+            GameObject victimGo = Track(new GameObject("TrapVictim"));
+            var victimDef = Track(ScriptableObject.CreateInstance<UnitDefinition>());
+            victimDef.id = "player";
+            victimDef.fraction = FactionType.Player;
+            victimDef.width = 0.4f;
+            victimDef.height = 0.6f;
+            victimDef.health = 100;
+
+            var victim = victimGo.AddComponent<StubUnitController>();
+            victim.Initialize(victimDef, new UnitStats(100f, 100f));
+            victim.SetRuntimeFaction(FactionType.Player);
+            victim.ActivateTrapOverride = 2;
+            victim.AttachViewRegistries(fx.Registry, null);
+
+            for (int tick = 1; tick <= BearTrapModule.ScanIntervalTicks; tick++)
+            {
+                fx.Module.Tick(tick);
+            }
+
+            Assert.IsFalse(fx.Brain.IsArmed, "precondition: the trap must have sprung on the victim");
+            Assert.AreSame(fx.Frames[0], fx.Renderer.sprite,
+                "klac() issues gotoAndPlay(1); Flash frame 1 is already on screen");
+            Assert.AreEqual(BearTrapVisualPhase.Closing, fx.Module.VisualPhase);
+
+            fx.Module.Tick(6);
+            Assert.AreSame(fx.Frames[1], fx.Renderer.sprite, "closing plays Flash frame 2");
+            fx.Module.Tick(7);
+            Assert.AreSame(fx.Frames[2], fx.Renderer.sprite, "closing plays Flash frame 3");
+            fx.Module.Tick(8);
+            Assert.AreSame(fx.Frames[3], fx.Renderer.sprite,
+                "closing stops on Flash frame 4 (closed jaws)");
+            Assert.AreEqual(BearTrapVisualPhase.Closed, fx.Module.VisualPhase);
+
+            fx.Module.Tick(9);
+            fx.Module.Tick(10);
+            Assert.AreSame(fx.Frames[3], fx.Renderer.sprite,
+                "the sprung trap holds the closed frame and never reverts to open");
+            Assert.AreNotSame(fx.Frames[0], fx.Renderer.sprite,
+                "closed frame must be a different sprite from the open frame");
+        }
+
+        [Test]
+        public void BearTrap_Visual_DisarmPlaysClosing_AndRearmPlaysOpeningBackToOpenFrame()
+        {
+            BearTrapVisualFixture fx = CreateBearTrapVisualFixture();
+
+            Assert.AreSame(fx.Frames[0], fx.Renderer.sprite,
+                "armed trap at spawn draws Flash frame 1 (open jaws, index 0)");
+
+            // Disarm while armed: UnitTrap.disarm() calls klac() -> vis.gotoAndPlay(1).
+            Assert.IsTrue(fx.Module.DisarmAndSnap());
+            Assert.IsFalse(fx.Brain.IsArmed);
+            Assert.AreEqual(BearTrapVisualPhase.Closing, fx.Module.VisualPhase);
+            Assert.AreSame(fx.Frames[0], fx.Renderer.sprite);
+
+            fx.Module.Tick(1);
+            Assert.AreSame(fx.Frames[1], fx.Renderer.sprite, "disarm closing plays Flash frame 2");
+            fx.Module.Tick(2);
+            Assert.AreSame(fx.Frames[2], fx.Renderer.sprite, "disarm closing plays Flash frame 3");
+            fx.Module.Tick(3);
+            Assert.AreSame(fx.Frames[3], fx.Renderer.sprite,
+                "disarm settles on Flash frame 4 (closed jaws)");
+            Assert.AreEqual(BearTrapVisualPhase.Closed, fx.Module.VisualPhase);
+            fx.Module.Tick(4);
+            Assert.AreSame(fx.Frames[3], fx.Renderer.sprite, "closed frame holds");
+
+            // Rearm from aiState 2: vis.gotoAndPlay(5) jumps to Flash frame 5 (index 4).
+            Assert.IsTrue(fx.Module.RearmForPlayer());
+            Assert.IsTrue(fx.Brain.IsArmed);
+            Assert.AreEqual(BearTrapVisualPhase.Opening, fx.Module.VisualPhase);
+            Assert.AreSame(fx.Frames[4], fx.Renderer.sprite,
+                "rearm jumps to Flash frame 5 (0-based index 4)");
+
+            for (int frame = 5; frame < BearTrapVisualTimeline.FrameCount; frame++)
+            {
+                fx.Module.Tick(10 + frame);
+                Assert.AreSame(fx.Frames[frame], fx.Renderer.sprite,
+                    $"re-opening plays Flash frame {frame + 1}");
+            }
+
+            // Past frame 20 the clip loops back to frame 1, where frame1() stop() halts it.
+            fx.Module.Tick(40);
+            Assert.AreSame(fx.Frames[0], fx.Renderer.sprite,
+                "re-opening loops to Flash frame 1 (open jaws)");
+            Assert.AreEqual(BearTrapVisualPhase.Armed, fx.Module.VisualPhase);
+
+            fx.Module.Tick(41);
+            fx.Module.Tick(42);
+            Assert.AreSame(fx.Frames[0], fx.Renderer.sprite, "rearmed trap holds the open frame");
         }
 
         // ── 3. Mine friendly fire, ActivateTrap, Light Step grace, EMP filter ─────────────────
@@ -283,7 +456,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             disasterGo.AddComponent<BoxCollider2D>();
             var disasterMine = disasterGo.AddComponent<MineObject>();
             disasterMine.Initialize("mine", 1.8f, 15, 0, 100f, 10, DamageType.Explosive);
-            disasterMine.ConfigureDisarm(mineDifficulty: 5, displayName: "Mine");
+            disasterMine.ConfigureDisarm(mineDifficulty: 5);
             Assert.IsTrue(disasterMine.CanInteract(userGo));
 
             SecurityAttemptResult disaster = disasterMine.TryDisarm(userGo, new FixedFloatRng(0.1f));
@@ -296,7 +469,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             failGo.AddComponent<BoxCollider2D>();
             var failMine = failGo.AddComponent<MineObject>();
             failMine.Initialize("mine", 1.8f, 15, 0, 100f, 10, DamageType.Explosive);
-            failMine.ConfigureDisarm(mineDifficulty: 1, displayName: "Mine");
+            failMine.ConfigureDisarm(mineDifficulty: 1);
 
             SecurityAttemptResult failed = failMine.TryDisarm(userGo, new FixedFloatRng(0.2f));
             Assert.AreEqual(SecurityAttemptKind.Failed, failed.Kind);
@@ -308,7 +481,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             okGo.AddComponent<BoxCollider2D>();
             var okMine = okGo.AddComponent<MineObject>();
             okMine.Initialize("mine", 1.8f, 15, 0, 100f, 10, DamageType.Explosive);
-            okMine.ConfigureDisarm(mineDifficulty: 1, displayName: "Mine");
+            okMine.ConfigureDisarm(mineDifficulty: 1);
             var record = new UnitInstance { unitId = "mine", isDead = false };
             okMine.BindSourceRecord(record);
             bool returnedToPool = false;

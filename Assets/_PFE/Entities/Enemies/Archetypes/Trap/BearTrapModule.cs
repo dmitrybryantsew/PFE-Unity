@@ -52,10 +52,46 @@ namespace PFE.Entities.Enemies.Archetypes
         public const string RearmSound = "trap_reload";
 
         private int _scanCounter;
+        private BearTrapVisualState _visual = BearTrapVisualTimeline.Initial;
+        private int _shownFrame = -1;
 
         public BearTrapModule(ITrapModuleHost host) : base(host) { }
 
         public override TrapKind Kind => TrapKind.BearTrap;
+
+        /// <summary>The phase of the <c>vismtrap</c> timeline — armed, closing, closed or opening.</summary>
+        public BearTrapVisualPhase VisualPhase => _visual.Phase;
+
+        /// <summary>The 0-based index into <c>UnitDefinition.spriteSheet</c> currently shown.</summary>
+        public int VisualFrameIndex => _visual.FrameIndex;
+
+        /// <summary>
+        /// <c>UnitTrap</c> constructor: <c>vis.gotoAndStop(1)</c> — the open/armed frame.
+        /// </summary>
+        public override void ApplyDefinitionTuning(UnitDefinition def)
+        {
+            ResetVisual();
+        }
+
+        /// <summary>
+        /// Every placement starts on frame 1: the <c>rearm</c> attribute only changes the faction,
+        /// not the playhead (<c>UnitTrap.as:23, :29-34</c>).
+        /// </summary>
+        public override void OnPlacementApplied(UnitInstance placement)
+        {
+            ResetVisual();
+        }
+
+        /// <summary>
+        /// Advance the <c>vismtrap</c> playhead one 30 Hz frame. Runs at every tick, whether or not
+        /// the trap is armed, so a closing or reopening animation finishes while the AI is frozen or
+        /// disabled — exactly as Flash's timeline keeps playing outside <c>control()</c>.
+        /// </summary>
+        public override void TickVisual()
+        {
+            _visual = BearTrapVisualTimeline.Advance(_visual);
+            ShowVisualFrame(force: false);
+        }
 
         /// <summary>
         /// <c>UnitTrap.control</c> (<c>:101-134</c>).
@@ -77,6 +113,8 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </remarks>
         public override void Tick(int tickIndex)
         {
+            TickVisual();
+
             if (!Host.Armed) return;
 
             _scanCounter++;
@@ -152,6 +190,7 @@ namespace PFE.Entities.Enemies.Archetypes
             if (!Host.Armed) return false;
 
             Host.Armed = false;
+            StartClosingVisual();
             Host.PlaySound(SpringSound);
             Host.SetVisible(true);
             return true;
@@ -171,6 +210,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
             Host.Armed = true;
             self.SetRuntimeFaction(FactionType.Player);
+            StartOpeningVisual();
             Host.PlaySound(RearmSound);
             Host.SetVisible(true);
             return true;
@@ -183,6 +223,7 @@ namespace PFE.Entities.Enemies.Archetypes
         private void Spring(UnitController self)
         {
             Host.Armed = false;
+            StartClosingVisual();
             Host.PlaySound(SpringSound);
             Host.SetVisible(true);
 
@@ -190,6 +231,35 @@ namespace PFE.Entities.Enemies.Archetypes
                 DamageContext.Contact(SelfDamage, DamageType.Internal),
                 self,
                 Host.Position));
+        }
+
+        private void ResetVisual()
+        {
+            _visual = BearTrapVisualTimeline.Initial;
+            ShowVisualFrame(force: true);
+        }
+
+        private void StartClosingVisual()
+        {
+            _visual = BearTrapVisualTimeline.PlayClosing(_visual);
+            ShowVisualFrame(force: true);
+        }
+
+        private void StartOpeningVisual()
+        {
+            _visual = BearTrapVisualTimeline.PlayOpening(_visual);
+            ShowVisualFrame(force: true);
+        }
+
+        private void ShowVisualFrame(bool force)
+        {
+            int frame = _visual.FrameIndex;
+            if (!force && _shownFrame == frame)
+            {
+                return;
+            }
+
+            _shownFrame = Host.SetVisualFrame(frame) ? frame : -1;
         }
     }
 }
