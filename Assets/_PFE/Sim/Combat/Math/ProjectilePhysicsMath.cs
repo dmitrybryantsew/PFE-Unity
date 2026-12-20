@@ -777,5 +777,136 @@ namespace PFE.Systems.Weapons
             return as3Direction * (sign * WaterSplashSpeedPxPerFrame);
         }
 
+        // ── Homing (weapon/SmartBullet.as:14-55, Weapon.as:1465-1468) ────────────────────────
+
+        /// <summary>
+        /// <c>SmartBullet.as:14</c> <c>public var manevr:Number = 3</c> — default steering
+        /// magnitude (px per 30 Hz frame). <c>Weapon.as:1468</c> always passes <c>phis.@navod</c>
+        /// through <c>setCel(cel, navod)</c>, so this is the no-argument fallback.
+        /// </summary>
+        public const float SmartBulletDefaultManeuverPxPerFrame = 3f;
+
+        /// <summary>
+        /// <c>SmartBullet.as:16</c> <c>public var maxVel:* = 150</c> — the homing round's speed
+        /// ceiling in AS3 px per 30 Hz frame. Converted by <see cref="VelocityScale"/> (0.3) this is
+        /// <see cref="SmartBulletMaxVelocityUnitsPerSecond"/> = 45 units/s.
+        /// </summary>
+        public const float SmartBulletMaxVelocityPxPerFrame = 150f;
+
+        /// <summary>
+        /// <see cref="SmartBulletMaxVelocityPxPerFrame"/> in Unity units/s: <c>150 × 0.3 = 45</c>.
+        /// </summary>
+        public const float SmartBulletMaxVelocityUnitsPerSecond =
+            SmartBulletMaxVelocityPxPerFrame * VelocityScale;
+
+        /// <summary>
+        /// AS3 <c>Obj.norma(p, r)</c> (<c>fe/Obj.as:248-257</c>) — clamp <paramref name="vector"/> to
+        /// at most <paramref name="maxLength"/> <b>only when it is longer</b>. Shorter vectors are
+        /// left alone: this is a clamp, not a normalise. A zero vector stays zero (the oracle's
+        /// <c>|p|² &gt; r²</c> guard), so no division by zero.
+        /// </summary>
+        public static Vector2 ClampLength(Vector2 vector, float maxLength)
+        {
+            if (maxLength <= 0f) return Vector2.zero;
+            float sqr = vector.x * vector.x + vector.y * vector.y;
+            if (sqr <= maxLength * maxLength) return vector;
+            float scale = maxLength / Mathf.Sqrt(sqr);
+            return new Vector2(vector.x * scale, vector.y * scale);
+        }
+
+        /// <summary>The result of one <see cref="SmartBulletStep"/>: the new velocity and scalar speed.</summary>
+        public readonly struct SmartBulletStepResult
+        {
+            /// <summary>New velocity, Unity units/s, length at most <see cref="Speed"/>.</summary>
+            public readonly Vector2 Velocity;
+
+            /// <summary>
+            /// AS3 <c>Bullet.vel</c> — the scalar speed SmartBullet clamps against, in Unity units/s.
+            /// Kept separately from <c>|Velocity|</c> because AS3's <c>vel</c> grows independently
+            /// while the steered vector may come out shorter (e.g. while turning around).
+            /// </summary>
+            public readonly float Speed;
+
+            public SmartBulletStepResult(Vector2 velocity, float speed)
+            {
+                Velocity = velocity;
+                Speed    = speed;
+            }
+        }
+
+        /// <summary>
+        /// One frame of <c>SmartBullet.step()</c> (<c>SmartBullet.as:32-55</c>) — the homing block
+        /// that runs before <c>super.step()</c>:
+        ///
+        /// <code>
+        /// if(!babah &amp;&amp; cel &amp;&amp; manevr &gt; 0) {
+        ///    p.x = cel.X - X;  p.y = (cel.Y1 + cel.Y2) / 2 - Y;
+        ///    norma(p, manevr);
+        ///    p.x += dx;  p.y += dy;
+        ///    if(vel &lt; maxVel) vel += accel;
+        ///    norma(p, vel);
+        ///    dx = p.x;  dy = p.y;
+        /// }
+        /// </code>
+        ///
+        /// <para><b>Three things that are easy to get wrong.</b> (1) <c>manevr</c> and <c>maxVel</c>
+        /// are in px / px-per-frame, so the position delta is converted to pixels before the clamp —
+        /// an unclamped delta would make a distant target steer by the whole distance. (2) <c>vel</c>
+        /// is a separate scalar: it grows by <c>accel</c> once per 30 Hz frame until <c>maxVel</c>,
+        /// and the steered vector is clamped to it, so a round turning around can slow down even as
+        /// <c>vel</c> rises. (3) the acceleration follows the round's <i>velocity</i> rather than
+        /// its spawn direction: there is no direction input here at all, which is why the caller
+        /// must withhold the spawn-direction thrust from <c>_ddx/_ddy</c> for <c>navod &gt; 0</c>.</para>
+        ///
+        /// <para>The caller gate <c>navod &gt; 0</c> and target existence stand in for
+        /// <c>manevr &gt; 0 &amp;&amp; cel</c>; a non-positive maneuver or dt returns the inputs
+        /// unchanged, mirroring the oracle's skipped block.</para>
+        /// </summary>
+        public static SmartBulletStepResult SmartBulletStep(
+            Vector2 position,
+            Vector2 velocity,
+            float speed,
+            Vector2 targetCentre,
+            float maneuverPxPerFrame,
+            float accelPxPerFrame2,
+            float dt)
+        {
+            // SmartBullet.as:34 — the whole homing block is skipped when manevr <= 0.
+            if (maneuverPxPerFrame <= 0f || dt <= 0f)
+                return new SmartBulletStepResult(velocity, speed);
+
+            // SmartBullet.step() runs once per 30 Hz frame. `dt × FramesPerSecond` is that fraction
+            // of a frame here: exactly 1 at the canonical SimDt = 1/30 (a 1-for-1 match with the
+            // oracle), and 0.5 at 60 Hz so a per-frame increment does not double per second.
+            float frameScale = dt * PFE.Core.SimClock.FramesPerSecond;
+
+            // SmartBullet.as:36-38 — `p = cel - self`, then `norma(p, manevr)`. Distance and the
+            // steering cap share the same numbers in AS3 (px vs px), so convert the world-unit delta
+            // to px first.
+            Vector2 toTargetPx = (targetCentre - position) * TileQueryConstants.UnitToPixel;
+            Vector2 pPx = ClampLength(toTargetPx, maneuverPxPerFrame * frameScale);
+
+            // SmartBullet.as:39-40 — `p.x += dx; p.y += dy;`. dx/dy are px/frame, so convert the
+            // Unity units/s velocity back with `/ VelocityScale` (÷0.3).
+            pPx += velocity / VelocityScale;
+
+            // SmartBullet.as:41-44 — `if(vel < maxVel) vel += accel;`. `vel` is a scalar in px/frame
+            // and `accel` adds once per 30 Hz frame (px/frame²); in units/s for a tick of `dt`,
+            // accelPxPerFrame2 × AccelerationScale × dt reduces to accel × 0.3 at 30 Hz — exactly
+            // AS3's per-frame increment. Capped at maxVel so a single step cannot overshoot it.
+            float speedPx = speed / VelocityScale;
+            float maxVelPx = SmartBulletMaxVelocityPxPerFrame;
+            if (speedPx < maxVelPx)
+            {
+                float growthPx = accelPxPerFrame2 * AccelerationScale * dt / VelocityScale;
+                speedPx = Mathf.Min(speedPx + growthPx, maxVelPx);
+            }
+
+            // SmartBullet.as:45 — `norma(p, vel)`: clamp the steered vector to the scalar speed.
+            pPx = ClampLength(pPx, speedPx);
+
+            return new SmartBulletStepResult(pPx * VelocityScale, speedPx * VelocityScale);
+        }
+
     }
 }

@@ -689,6 +689,238 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "no target never detonates.");
         }
 
+        // ── Homing (weapon/SmartBullet.as:14-55, Weapon.as:1465-1468) ─────────────────────────
+
+        private const float Dt30Hz = 1f / 30f;
+
+        [Test]
+        public void SmartBullet_ConstantsMatchTheOracle()
+        {
+            Assert.AreEqual(3f, ProjectilePhysicsMath.SmartBulletDefaultManeuverPxPerFrame, Tolerance,
+                "SmartBullet.as:14 `public var manevr:Number = 3`.");
+            Assert.AreEqual(150f, ProjectilePhysicsMath.SmartBulletMaxVelocityPxPerFrame, Tolerance,
+                "SmartBullet.as:16 `public var maxVel:* = 150`.");
+            Assert.AreEqual(45f, ProjectilePhysicsMath.SmartBulletMaxVelocityUnitsPerSecond, 1e-3f,
+                "150 px/frame × 0.3 (the velocity idiom) = 45 units/s.");
+            Assert.AreEqual(150f * ProjectilePhysicsMath.VelocityScale,
+                ProjectilePhysicsMath.SmartBulletMaxVelocityUnitsPerSecond, Tolerance,
+                "maxVel is a velocity, so it converts with ×0.3 — not ×9.");
+        }
+
+        [Test]
+        public void ClampLength_IsNorma_ClampsLongerVectorsOnly_AndLeavesZeroAlone()
+        {
+            // Obj.as:248-257 — `norma(p, r)` shrinks only when |p|² > r²; it is a clamp, not a normalise.
+            Vector2 shortVec = ProjectilePhysicsMath.ClampLength(new Vector2(5f, 0f), 10f);
+            Assert.AreEqual(5f, shortVec.x, Tolerance, "a short vector is not grown to the cap.");
+            Assert.AreEqual(0f, shortVec.y, Tolerance);
+
+            Vector2 longVec = ProjectilePhysicsMath.ClampLength(new Vector2(20f, 0f), 10f);
+            Assert.AreEqual(10f, longVec.x, Tolerance, "a longer vector is clamped to r.");
+            Assert.AreEqual(0f, longVec.y, Tolerance);
+
+            Vector2 diag = ProjectilePhysicsMath.ClampLength(new Vector2(3f, 4f), 2.5f);
+            Assert.AreEqual(2.5f, diag.magnitude, Tolerance);
+            Assert.AreEqual(1.5f, diag.x, Tolerance);
+            Assert.AreEqual(2f, diag.y, Tolerance);
+
+            Assert.AreEqual(Vector2.zero, ProjectilePhysicsMath.ClampLength(Vector2.zero, 10f),
+                "the oracle's |p|² > r² guard leaves zero zero — no division by zero.");
+            Assert.AreEqual(Vector2.zero, ProjectilePhysicsMath.ClampLength(new Vector2(3f, 4f), 0f),
+                "maxLength 0 clamps to zero, as AS3's r=0 still multiplies by 0/len.");
+        }
+
+        [Test]
+        public void SmartBulletStep_FarTarget_AddsTheFullManeuverVectorTowardTheTarget()
+        {
+            // Position (0,0), target 100 units = 10 000 px away to the upper right; velocity 20 px/frame
+            // = 6 u/s along +x. norma clamps the 10 000 px delta to the 5 px/frame maneuver, so the
+            // steered vector is (20,0) + 5·(cos45°, sin45°) px/frame, then norma(p, 20) clamps it.
+            var pos = Vector2.zero;
+            var target = new Vector2(100f, 100f);
+            var velocity = new Vector2(20f * ProjectilePhysicsMath.VelocityScale, 0f);
+            float speed = 20f * ProjectilePhysicsMath.VelocityScale;
+
+            var r = ProjectilePhysicsMath.SmartBulletStep(
+                pos, velocity, speed, target, maneuverPxPerFrame: 5f,
+                accelPxPerFrame2: 0f, dt: Dt30Hz);
+
+            Assert.Greater(r.Velocity.y, 0f, "steering turns the round toward the target (+y).");
+            Assert.Greater(r.Velocity.x, 0f);
+            Assert.AreEqual(speed, r.Speed, Tolerance);
+            Assert.AreEqual(speed, r.Velocity.magnitude, 1e-4f,
+                "the steered vector is clamped to the scalar speed `vel` (SmartBullet.as:45).");
+
+            float steer = 5f / Mathf.Sqrt(2f);
+            float expectedAngle = Mathf.Atan2(steer, 20f + steer) * Mathf.Rad2Deg;
+            Assert.AreEqual(expectedAngle,
+                Mathf.Atan2(r.Velocity.y, r.Velocity.x) * Mathf.Rad2Deg, 1e-2f,
+                "only the 5 px/frame maneuver (not the 10 000 px distance) is added — the clamp is in px/frame.");
+        }
+
+        [Test]
+        public void SmartBulletStep_TurnRatePerFrame_IsTheManeuverOverSpeed()
+        {
+            // Target straight above 100 units away; velocity 20 px/frame = 6 u/s along +x; manevr 5 px/frame.
+            // p = (20,0) + (0,5) = (20,5) px/frame. Its length 20.616 is BELOW the new scalar speed
+            // (20 + 0.65 = 20.65 px/frame), so norma leaves it unclamped: the turn is exactly atan(5/20).
+            var velocity = new Vector2(20f * ProjectilePhysicsMath.VelocityScale, 0f);
+            float speed = 20f * ProjectilePhysicsMath.VelocityScale;
+            var r = ProjectilePhysicsMath.SmartBulletStep(
+                Vector2.zero, velocity, speed, new Vector2(0f, 100f),
+                maneuverPxPerFrame: 5f, accelPxPerFrame2: 0.65f, dt: Dt30Hz);
+
+            float expectedTurn = Mathf.Atan2(5f, 20f) * Mathf.Rad2Deg;
+            float actualTurn = Vector2.SignedAngle(velocity, r.Velocity);
+            Assert.AreEqual(expectedTurn, actualTurn, 1e-2f,
+                "per-frame turn is atan(manevr / speed) — SmartBullet adds the maneuver vector to dx/dy.");
+            Assert.AreEqual((20f + 0.65f) * ProjectilePhysicsMath.VelocityScale, r.Speed, 1e-3f,
+                "vel += accel at 30 Hz: 0.65 px/frame² × 0.3 = 0.195 units/s, so 20.65 px/frame = 6.195 u/s.");
+
+            // A smaller navod (ttweap6's 4) is a shallower turn: atan(4/20) < atan(5/20).
+            var r4 = ProjectilePhysicsMath.SmartBulletStep(
+                Vector2.zero, velocity, speed, new Vector2(0f, 100f),
+                maneuverPxPerFrame: 4f, accelPxPerFrame2: 0.65f, dt: Dt30Hz);
+            Assert.AreEqual(Mathf.Atan2(4f, 20f) * Mathf.Rad2Deg,
+                Vector2.SignedAngle(velocity, r4.Velocity), 1e-2f,
+                "navod is the maneuver: 5 turns harder than 4.");
+        }
+
+        [Test]
+        public void SmartBulletStep_AccelerationFollowsTheSteeredVelocity_NotTheSpawnDirection()
+        {
+            // Spawned along +x at 20 px/frame (6 u/s), target straight above, ttweap5's accel (0.65).
+            // Step 25 frames holding the target far above. The x component must decay toward zero as
+            // the round turns: SmartBulletStep has no spawn-direction input at all, and SmartBullet
+            // clamps the entire steered vector to the scalar speed every frame.
+            var velocity = new Vector2(6f, 0f);
+            float speed = 6f;
+            var target = new Vector2(0f, 100f);
+            const float accel = 0.65f;
+
+            for (int i = 0; i < 25; i++)
+            {
+                var r = ProjectilePhysicsMath.SmartBulletStep(
+                    Vector2.zero, velocity, speed, target,
+                    maneuverPxPerFrame: 5f, accelPxPerFrame2: accel, dt: Dt30Hz);
+                velocity = r.Velocity;
+                speed = r.Speed;
+            }
+
+            Vector2 dir = velocity.normalized;
+            Assert.Greater(dir.y, 0.98f,
+                "after 25 frames the round points at the target — the steering turned it upward.");
+            Assert.Less(Mathf.Abs(dir.x), 0.2f,
+                "no residual +x drift: fixed spawn-direction ddx/ddy thrust is withheld for navod > 0.");
+            Assert.AreEqual((20f + 25f * accel) * ProjectilePhysicsMath.VelocityScale, speed, 1e-3f,
+                "scalar `vel` grows by accel per frame independently of the turn: 20 → 36.25 px/frame.");
+            Assert.AreEqual(speed, velocity.magnitude, 1e-3f,
+                "once aligned, norma clamps the vector to the scalar speed.");
+        }
+
+        [Test]
+        public void SmartBulletStep_SpeedCap_Is150PxPerFrame_AndStopsAccelerating()
+        {
+            // 148 px/frame + 5 px/frame² one step would read 153 > 150; the declared ceiling wins
+            // here so the step lands exactly on 150 px/frame.
+            float speedAt148 = 148f * ProjectilePhysicsMath.VelocityScale;
+            var velocity = new Vector2(speedAt148, 0f);
+            var r = ProjectilePhysicsMath.SmartBulletStep(
+                Vector2.zero, velocity, speedAt148, new Vector2(100f, 0f),
+                maneuverPxPerFrame: 5f, accelPxPerFrame2: 5f, dt: Dt30Hz);
+
+            Assert.AreEqual(45f, r.Speed, 1e-3f,
+                "SmartBullet.as:16 maxVel = 150 px/frame × 0.3 = 45 units/s.");
+            Assert.AreEqual(45f, r.Velocity.magnitude, 1e-3f,
+                "norma clamps the steered vector to the capped speed.");
+
+            // At the cap, accel no longer adds: AS3's `if(vel < maxVel)` is false.
+            float cap = ProjectilePhysicsMath.SmartBulletMaxVelocityUnitsPerSecond;
+            var atCap = ProjectilePhysicsMath.SmartBulletStep(
+                Vector2.zero, new Vector2(cap, 0f), cap, new Vector2(100f, 0f),
+                maneuverPxPerFrame: 5f, accelPxPerFrame2: 5f, dt: Dt30Hz);
+            Assert.AreEqual(cap, atCap.Speed, Tolerance, "no acceleration once `vel` reaches maxVel.");
+
+            // Repeated stepping from ttweap5's spawn speed converges to and stops at the 45 u/s cap.
+            float speed = 15f * ProjectilePhysicsMath.VelocityScale;   // 15 px/frame = 4.5 u/s
+            var vel = new Vector2(speed, 0f);
+            for (int i = 0; i < 500; i++)
+            {
+                var step = ProjectilePhysicsMath.SmartBulletStep(
+                    Vector2.zero, vel, speed, new Vector2(100f, 0f),
+                    maneuverPxPerFrame: 5f, accelPxPerFrame2: 0.65f, dt: Dt30Hz);
+                vel = step.Velocity;
+                speed = step.Speed;
+            }
+            Assert.AreEqual(45f, speed, 1e-3f,
+                "ttweap5's 0.65 px/frame² accelerates from 4.5 u/s to the 45 u/s ceiling and stops.");
+            Assert.AreEqual(45f, vel.magnitude, 1e-3f);
+        }
+
+        [Test]
+        public void SmartBulletStep_ZeroDistance_AndNonPositiveGates_AreSafe()
+        {
+            // Target dead on the round: p = 0, `norma(0, manevr)` leaves it zero (Obj.as:251's
+            // guard), p += velocity, and the result is the velocity clamped to the scalar speed.
+            var velocity = new Vector2(6f, 0f);
+            var r = ProjectilePhysicsMath.SmartBulletStep(
+                Vector2.zero, velocity, 6f, Vector2.zero,
+                maneuverPxPerFrame: 5f, accelPxPerFrame2: 0f, dt: Dt30Hz);
+            Assert.IsFalse(float.IsNaN(r.Velocity.x) || float.IsNaN(r.Velocity.y), "no 0/0 from a zero delta.");
+            Assert.AreEqual(velocity.x, r.Velocity.x, Tolerance);
+            Assert.AreEqual(velocity.y, r.Velocity.y, Tolerance);
+            Assert.AreEqual(6f, r.Speed, Tolerance);
+
+            // Zero delta AND zero velocity stays zero; accel still grows the scalar speed from zero.
+            var still = ProjectilePhysicsMath.SmartBulletStep(
+                Vector2.zero, Vector2.zero, 0f, Vector2.zero,
+                maneuverPxPerFrame: 5f, accelPxPerFrame2: 0.65f, dt: Dt30Hz);
+            Assert.AreEqual(Vector2.zero, still.Velocity, "zero state stays zero, not NaN.");
+            Assert.AreEqual(0.65f * ProjectilePhysicsMath.AccelerationScale * Dt30Hz, still.Speed, Tolerance);
+
+            // SmartBullet.as:34 — `manevr > 0`: a zero maneuver skips the whole block, including the
+            // scalar-speed growth.
+            var off = ProjectilePhysicsMath.SmartBulletStep(
+                Vector2.zero, velocity, 6f, new Vector2(100f, 100f),
+                maneuverPxPerFrame: 0f, accelPxPerFrame2: 0.65f, dt: Dt30Hz);
+            Assert.AreEqual(velocity.x, off.Velocity.x, Tolerance);
+            Assert.AreEqual(velocity.y, off.Velocity.y, Tolerance);
+            Assert.AreEqual(6f, off.Speed, Tolerance, "manevr == 0 skips the whole block — SmartBullet.as:34.");
+
+            // dt == 0 changes nothing either.
+            var noDt = ProjectilePhysicsMath.SmartBulletStep(
+                Vector2.zero, velocity, 6f, new Vector2(100f, 100f),
+                maneuverPxPerFrame: 5f, accelPxPerFrame2: 0.65f, dt: 0f);
+            Assert.AreEqual(velocity.x, noDt.Velocity.x, Tolerance);
+            Assert.AreEqual(velocity.y, noDt.Velocity.y, Tolerance);
+            Assert.AreEqual(6f, noDt.Speed, Tolerance);
+        }
+
+        [Test]
+        public void SmartBulletStep_ScalesPerFrameIncrementsByDt_AtHalfStep()
+        {
+            // A 60 Hz tick is half a 30 Hz frame: frameScale = dt × 30 = 0.5, so both the maneuver cap
+            // and the accel increment halve. At canonical dt = 1/30 frameScale is 1 and AS3 is matched 1:1.
+            var velocity = new Vector2(6f, 0f);   // 20 px/frame
+            float speed = 6f;
+
+            var at30 = ProjectilePhysicsMath.SmartBulletStep(
+                Vector2.zero, velocity, speed, new Vector2(0f, 100f),
+                maneuverPxPerFrame: 5f, accelPxPerFrame2: 0.65f, dt: Dt30Hz);
+            var at60 = ProjectilePhysicsMath.SmartBulletStep(
+                Vector2.zero, velocity, speed, new Vector2(0f, 100f),
+                maneuverPxPerFrame: 5f, accelPxPerFrame2: 0.65f, dt: Dt30Hz * 0.5f);
+
+            Assert.AreEqual(5f,
+                20f * Mathf.Tan(Vector2.SignedAngle(velocity, at30.Velocity) * Mathf.Deg2Rad), 1e-2f);
+            Assert.AreEqual(2.5f,
+                20f * Mathf.Tan(Vector2.SignedAngle(velocity, at60.Velocity) * Mathf.Deg2Rad), 1e-2f,
+                "steering clamp scales with dt×fps: half a frame turns by atan(2.5 / 20).");
+            Assert.AreEqual(6f + 0.65f * ProjectilePhysicsMath.AccelerationScale * Dt30Hz, at30.Speed, 1e-3f);
+            Assert.AreEqual(6f + 0.65f * ProjectilePhysicsMath.AccelerationScale * (Dt30Hz * 0.5f), at60.Speed, 1e-3f,
+                "accel growth is units/s² × dt: half a frame adds half.");
+        }
+
         // ── Wiring / source lints (these run offline; the Tick path itself needs the engine) ──
 
         private const string ProjectilePath               = "Entities/Weapons/Projectile.cs";
@@ -1279,6 +1511,145 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "it must carry [Authoritative].");
             Assert.That(HasMarkerAbove(source, "private bool       _partEmit = true;", "[LocalOnly]"),
                 "_partEmit only gates splash/steam presentation — it must carry [LocalOnly].");
+        }
+
+        // ── Homing wiring / lints (SmartBullet.as:14-55, Weapon.as:1465-1468) ──────────────────
+
+        [Test]
+        public void Projectile_Initialize_WithholdsSpawnThrustForHoming_AndStoresHomingState()
+        {
+            string init = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath), "public void Initialize(float damage, float speed, Vector2 direction,");
+
+            Assert.That(init, Does.Contain("_homingAccel  = navod > 0f ? accel : 0f;"),
+                "SmartBullet.as:41-44 applies `accel` along the steered velocity; keep it separately.");
+            Assert.That(init, Does.Contain("_homingSpeed  = navod > 0f ? speed : 0f;"),
+                "AS3 `b.vel` (Bullet.as:25) is SmartBullet's scalar speed, seeded from the spawn speed.");
+            Assert.That(init, Does.Contain("float spawnThrustPxPerFrame2 = navod > 0f ? 0f : accel;"),
+                "Weapon.as:1536-1537's spawn-direction thrust must NOT enter ddx/ddy for a homing round — " +
+                "it drifted a turned round sideways; gravity/flame stay because they are truly fixed-direction.");
+            Assert.That(init, Does.Contain("ProjectilePhysicsMath.BulletAcceleration("),
+                "non-homing acceleration still goes through the pure AS3 accumulation rule.");
+            Assert.That(init, Does.Contain("dir, gravityScale, spawnThrustPxPerFrame2, flame)"),
+                "gravity/flame lift remain in ddx/ddy while the accel argument becomes spawnThrustPxPerFrame2.");
+        }
+
+        [Test]
+        public void Projectile_ApplyHoming_UsesPureSmartBulletStep_BodyCentre_AndNonAllocQuery()
+        {
+            string homing = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath), "private void ApplyHoming(float dt, Vector2 selfPosition)");
+
+            Assert.That(homing, Does.Contain("Physics2D.OverlapCircle("),
+                "use the fixed-buffer OverlapCircle overload, not a per-tick allocating query.");
+            Assert.That(homing, Does.Contain("_homingBuffer"),
+                "results go into the reusable [LocalOnly] buffer.");
+            Assert.That(homing, Does.Not.Contain("OverlapCircleAll"),
+                "OverlapCircleAll allocates a Collider2D[] every tick.");
+            Assert.That(homing, Does.Contain("hit.bounds.center"),
+                "SmartBullet.as:36-37 aims at cel.X, (cel.Y1 + cel.Y2) / 2 — the body centre, not feet.");
+            Assert.That(homing, Does.Not.Contain("hit.transform.position"),
+                "the old transform.position aim point was the unit's feet in this port.");
+            Assert.That(homing, Does.Contain("dmg.IsAlive"),
+                "a corpse is shootable but must never be tracked (CorpseDamageWiringLintTests).");
+            Assert.That(homing, Does.Contain("FactionRule.CanHitDirectly(OwnerFaction, candidate.Faction)"),
+                "never steer toward a unit this round cannot hit — own faction is excluded.");
+            Assert.That(homing, Does.Contain("ProjectilePhysicsMath.SmartBulletStep("),
+                "the steering + velocity-aligned accel + maxVel cap must come from the pure, tested rule.");
+            Assert.That(homing, Does.Contain("_homingSpeed"),
+                "the scalar AS3 `vel` is read/written across frames, not re-derived from |velocity|.");
+            Assert.That(homing, Does.Contain("_homingAccel"),
+                "AS3 accel (raw px/frame²) is handed to the pure step.");
+            Assert.That(homing, Does.Contain("_navod"),
+                "AS3 manevr is the navod value passed to setCel (Weapon.as:1468).");
+            Assert.That(homing, Does.Contain("_hasDetonated"),
+                "SmartBullet.as:34 gates steering on `!babah`.");
+        }
+
+        [Test]
+        public void Projectile_SimTick_HomingRunsBeforeFixedAcceleration()
+        {
+            string tick = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath), "public void SimTick(int tickIndex)");
+
+            int homingGate = tick.IndexOf("if (_navod > 0f)", System.StringComparison.Ordinal);
+            int homingCall = tick.IndexOf("ApplyHoming(dt, _simPosition);", System.StringComparison.Ordinal);
+            int accelX     = tick.IndexOf("_velocity.x += _ddx * dt;", System.StringComparison.Ordinal);
+            int accelY     = tick.IndexOf("_velocity.y += _ddy * dt;", System.StringComparison.Ordinal);
+
+            Assert.That(homingGate, Is.GreaterThanOrEqualTo(0));
+            Assert.That(homingCall, Is.GreaterThan(homingGate));
+            Assert.That(accelX, Is.GreaterThan(homingCall),
+                "AS3 SmartBullet.step() steers BEFORE super.step() adds ddy/ddx (Bullet.as:176-177): " +
+                "a homing round with authored gravity/flame lifts only after it steers.");
+            Assert.That(accelY, Is.GreaterThan(accelX));
+        }
+
+        [Test]
+        public void Projectile_ResetProjectile_ClearsHomingState()
+        {
+            string reset = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath), "public void ResetProjectile()");
+
+            Assert.That(reset, Does.Contain("_homingAccel  = 0f;"),
+                "a pooled round must not inherit the previous shot's SmartBullet thrust.");
+            Assert.That(reset, Does.Contain("_homingSpeed  = 0f;"),
+                "a pooled round must not inherit the previous shot's scalar speed.");
+        }
+
+        [Test]
+        public void Projectile_HomingFields_CarryAuthorityMarkers()
+        {
+            string source = SourceLint.ReadStripped(ProjectilePath);
+
+            Assert.That(HasMarkerAbove(source, "private float   _homingAccel;", "[Authoritative]"),
+                "_homingAccel is tick-consumed shot state — it must carry [Authoritative].");
+            Assert.That(HasMarkerAbove(source, "private float   _homingSpeed;", "[Authoritative]"),
+                "_homingSpeed is SmartBullet's tick-mutated scalar speed — it must carry [Authoritative].");
+            Assert.That(HasMarkerAbove(source, "private readonly Collider2D[] _homingBuffer = new Collider2D[16];", "[LocalOnly]"),
+                "_homingBuffer is per-call broadphase scratch — it must carry [LocalOnly].");
+        }
+
+        [Test]
+        public void ProjectileFactory_PassesBothHomingAccelAndNavod()
+        {
+            string create = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectileFactoryPath), "public Projectile Create(WeaponDefinition weapon");
+
+            Assert.That(create, Does.Contain("accel:    weapon.bulletAccel"),
+                "phis.@accel reaches Initialize; Projectile stores it as _homingAccel for navod > 0.");
+            Assert.That(create, Does.Contain("navod:    weapon.bulletNavod"),
+                "phis.@navod reaches Initialize as SmartBullet's manevr (Weapon.as:1465-1468).");
+        }
+
+        [Test]
+        public void HomingWeapons_AreExactlyTtweap5AndTtweap6_WithOracleValues()
+        {
+            // AllData.as:2019-2025 — ttweap5 `<phis speed='15' accel='0.65' deviation='1' navod='5' drot='10'/>`.
+            // AllData.as:2026-2032 — ttweap6 `<phis speed='50' accel='0.2' deviation='8' navod='4' drot='1'/>`.
+            string weaponsDir = Path.Combine(
+                SourceLint.ProjectRoot(), "Assets", "_PFE", "Data", "Resources", "Weapons");
+            Assert.IsTrue(Directory.Exists(weaponsDir), "weapons resource directory missing: " + weaponsDir);
+
+            var carrying = new System.Collections.Generic.List<string>();
+            foreach (string file in Directory.GetFiles(weaponsDir, "*.asset", SearchOption.TopDirectoryOnly))
+            {
+                string text = File.ReadAllText(file);
+                if (!text.Contains("bulletNavod: 0")) carrying.Add(Path.GetFileName(file));
+            }
+            carrying.Sort(System.StringComparer.Ordinal);
+            CollectionAssert.AreEqual(new[] { "ttweap5.asset", "ttweap6.asset" }, carrying,
+                "AS3 AllData.as:2021/2028 are the only `navod` weapon rows; a new navod weapon must be deliberate.");
+
+            string tt5 = File.ReadAllText(Path.Combine(weaponsDir, "ttweap5.asset"));
+            Assert.That(tt5, Does.Contain("bulletNavod: 5"), "ttweap5 manevr = navod 5 px/frame.");
+            Assert.That(tt5, Does.Contain("bulletAccel: 0.65"), "ttweap5 accel = 0.65 px/frame².");
+            Assert.That(tt5, Does.Contain("bulletGravity: 0"), "no gravity term for either homing weapon.");
+            Assert.That(tt5, Does.Contain("bulletFlame: 0"), "no flame lift for either homing weapon.");
+
+            string tt6 = File.ReadAllText(Path.Combine(weaponsDir, "ttweap6.asset"));
+            Assert.That(tt6, Does.Contain("bulletNavod: 4"), "ttweap6 manevr = navod 4 px/frame.");
+            Assert.That(tt6, Does.Contain("bulletAccel: 0.2"), "ttweap6 accel = 0.2 px/frame².");
         }
 
         private static bool HasMarkerAbove(string source, string fieldDeclaration, string marker)

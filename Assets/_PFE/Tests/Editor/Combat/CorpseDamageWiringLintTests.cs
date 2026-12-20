@@ -37,7 +37,7 @@ namespace PFE.Tests.Editor.Combat
 
             string homing = SourceLint.MethodBody(projectile, "private void ApplyHoming(float dt, Vector2 selfPosition)");
 
-            Assert.That(homing, Does.Contain("OverlapCircleAll"), "the extractor must find ApplyHoming");
+            Assert.That(homing, Does.Contain("Physics2D.OverlapCircle("), "the extractor must find ApplyHoming");
             Assert.That(homing, Does.Not.Contain("ApplyDirectDamage"),
                 "if MethodBody returned the whole file, every scoped assertion in this fixture would " +
                 "pass or fail for the wrong reason. ApplyDirectDamage is called from HandleImpact and " +

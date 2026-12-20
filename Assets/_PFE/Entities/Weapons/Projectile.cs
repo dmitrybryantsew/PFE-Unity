@@ -105,6 +105,25 @@ namespace PFE.Entities.Weapons
         private DamageType _damageType;
 
         /// <summary>
+        /// AS3 <c>Bullet.explTip</c> (<c>weapon/Bullet.as:108</c>, from <c>&lt;char expltip&gt;</c>) —
+        /// which blast shape this round's one pulse runs.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The round fires one pulse, so only pulse 0's shape can occur here.</b> That is the
+        /// <c>expl_t == 0</c> case, where <c>explTip 1</c> and <c>3</c> are a blast and <c>2</c> is
+        /// gas. The distinction matters for the two things the shape owns: whether the radius widens by
+        /// the target's width, and whether the blast throws. See
+        /// <see cref="PendingDamage.IsBlastShape"/>.</para>
+        ///
+        /// <para><b>The <c>explKol</c> train is still not run from a round</b> — a detonated projectile
+        /// is released by <see cref="StartImpactAnimation"/> in the same call stack, so there is no
+        /// object left to host pulse 1. Four weapons (<c>zombivenom</c>, <c>zombiacid</c>,
+        /// <c>zombipink</c>, <c>robogas</c>) fire one pulse instead of twelve; that gap is recorded on
+        /// <see cref="Detonate"/>, and this field does not close it.</para>
+        /// </remarks>
+        private int        _explTip = 1;
+
+        /// <summary>
         /// AS3 <c>Bullet.inWater</c> (<c>weapon/Bullet.as:51</c>) — <b>-1</b> until the first flight
         /// step samples a tile (the AS3 declaration value), then <b>0</b> dry or <b>1</b> wet. Kept
         /// as the three-state int the oracle uses because the ballistics entry splash is gated on
@@ -225,6 +244,34 @@ namespace PFE.Entities.Weapons
         private float   _ddx;               // per-second X acceleration (accel along aim)
         private float   _ddy;               // per-second Y acceleration (gravity / flame lift)
         private float   _navod;             // homing strength (0=no homing)
+
+        /// <summary>
+        /// AS3 <c>Bullet.accel</c> (<c>weapon/Bullet.as:41</c>), raw px/frame² — the homing round's
+        /// velocity-aligned thrust. <c>SmartBullet.step()</c> applies it as <c>vel += accel</c>
+        /// (<c>SmartBullet.as:41-44</c>) and clamps the steered vector to the resulting scalar, rather
+        /// than baking it into spawn-direction <c>ddx/ddy</c> (<c>Weapon.as:1536-1538</c>) where a
+        /// turned round would drift sideways for the rest of its flight. Non-zero only for
+        /// <c>navod &gt; 0</c>.
+        /// </summary>
+        [Authoritative]
+        private float   _homingAccel;
+
+        /// <summary>
+        /// AS3 <c>Bullet.vel</c> (<c>weapon/Bullet.as:25</c>) — the homing round's scalar speed in
+        /// Unity units/s. SmartBullet grows it by <c>accel</c> once per 30 Hz frame until
+        /// <c>maxVel</c> (<c>SmartBullet.as:16,41-45</c>) and clamps its steered vector to this
+        /// scalar, which can differ from <c>|_velocity|</c> while turning around.
+        /// </summary>
+        [Authoritative]
+        private float   _homingSpeed;
+
+        /// <summary>
+        /// Fixed broad-phase scratch for <see cref="ApplyHoming"/> — the same non-allocating buffer
+        /// pattern as <see cref="_unitBuffer"/>, replacing the per-tick array <c>OverlapCircleAll</c>
+        /// returned. Only read within one call, so it is local-only scratch.
+        /// </summary>
+        [LocalOnly]
+        private readonly Collider2D[] _homingBuffer = new Collider2D[16];
 
         /// <summary>
         /// Arc length flown since spawn, in <b>pixels</b> — AS3 <c>Bullet.dist</c>
@@ -692,14 +739,18 @@ namespace PFE.Entities.Weapons
             // is written for the per-canonical-frame convention, not for this one.
             float dt = _simClock.SimDt;
 
-            // AS3: dx += ddx, dy += ddy, then x += dx, y += dy — once per 30 Hz frame.
-            _velocity.x += _ddx * dt;
-            _velocity.y += _ddy * dt;
-
+            // AS3 SmartBullet.step() runs its homing block BEFORE `super.step()` (Bullet.as:176-177)
+            // adds `ddy`/`ddx`. Keeping that order means a homing round steers first and only then
+            // picks up any authored gravity/flame lift; for ttweap5/ttweap6 (no gravity, no flame)
+            // `_ddx`/`_ddy` are zero, so the order is immaterial there.
             if (_navod > 0f)
             {
                 ApplyHoming(dt, _simPosition);
             }
+
+            // AS3: dx += ddx, dy += ddy, then x += dx, y += dy — once per 30 Hz frame.
+            _velocity.x += _ddx * dt;
+            _velocity.y += _ddy * dt;
 
             // Two unit systems meet here, and the conversion has to happen exactly once. The sim
             // integrates in UNITY UNITS because _velocity is units/s (the legacy path hands it
@@ -1372,18 +1423,26 @@ namespace PFE.Entities.Weapons
                                string visExpl     = null,
                                DecalType decal    = DecalType.None,
                                bool distExpl      = false,
-                               Vector2? distExplTarget = null)
+                               Vector2? distExplTarget = null,
+                               int   explTip      = 1)
         {
             _damage       = damage;
             _destroyTiles = destroyTiles;
             _explRadius   = explRadius;
             _explDamage   = explDamage;
             _damageType   = damageType;
+            _explTip      = explTip;
             _decalType    = decal;
             _visExpl      = visExpl;
             _penetration  = Mathf.Clamp01(penetration);
             _remainingDamage = damage;
             _navod        = navod;
+            // Homing (SmartBullet.as:14-55): `navod > 0` makes the round a SmartBullet whose
+            // `accel` is stored separately and applied along the steered velocity, and whose `vel`
+            // is the scalar SmartBullet grows toward `maxVel` (150 px/frame). Kept raw in AS3 units
+            // for accel — the px/frame² → units/s² conversion happens in ProjectilePhysicsMath.
+            _homingAccel  = navod > 0f ? accel : 0f;
+            _homingSpeed  = navod > 0f ? speed : 0f;
             _distExpl     = distExpl;
             _hasDistExplTarget = distExpl && distExplTarget.HasValue;
             _distExplTargetWorld = distExplTarget.GetValueOrDefault();
@@ -1449,7 +1508,15 @@ namespace PFE.Entities.Weapons
             // The conversion lives in ProjectilePhysicsMath, which is a pure function so the numbers
             // can be pinned by tests. Do not reintroduce a local `* SimClock.FramesPerSecond` here:
             // that is the per-frame VELOCITY idiom, 3.33× too strong for a per-frame² acceleration.
-            Vector2 acceleration = ProjectilePhysicsMath.BulletAcceleration(dir, gravityScale, accel, flame);
+            // For a homing round (`navod > 0`), AS3 also stuffed `cos(rot)*accel, sin(rot)*accel`
+            // into `b.ddx/b.ddy` (Weapon.as:1536-1538) along the SPAWN direction, while SmartBullet's
+            // own step applied `accel` along the steered velocity (`vel += accel`, SmartBullet.as:41-44).
+            // The fixed spawn-direction term made a turned round drift sideways for the rest of its
+            // flight, so it is withheld here: `accel` reaches the homing step via `_homingAccel`.
+            // Gravity and flame lift are genuinely fixed-direction terms and stay in ddx/ddy.
+            float spawnThrustPxPerFrame2 = navod > 0f ? 0f : accel;
+            Vector2 acceleration = ProjectilePhysicsMath.BulletAcceleration(
+                dir, gravityScale, spawnThrustPxPerFrame2, flame);
             _ddx = acceleration.x;
             _ddy = acceleration.y;
 
@@ -1889,8 +1956,30 @@ namespace PFE.Entities.Weapons
         // ── Homing ───────────────────────────────────────────────────────────
 
         /// <summary>
-        /// Steers velocity toward the nearest IDamageable each tick.
-        /// AS3: finds nearest enemy, rotates dx/dy toward it by navod strength.
+        /// Room-sized homing search radius in world units — 20 u = 2000 px, wider than a 48-tile
+        /// room (1920 px). AS3's <c>SmartBullet</c> references <c>World.w.gg</c> globally with no
+        /// radius test, so the port's generous circle stands in for that.
+        /// </summary>
+        private const float HomingSearchRadius = 20f;
+
+        /// <summary>
+        /// One tick of <c>SmartBullet.step()</c> (<c>SmartBullet.as:32-55</c>): steers the velocity
+        /// toward the target's body centre, grows the scalar speed along the steered velocity up to
+        /// <c>maxVel</c> (150 px/frame = 45 units/s), and clamps the steered vector to that speed.
+        ///
+        /// <para><b>AS3 vs the port.</b> AS3 constructs a <c>SmartBullet</c> for any weapon with
+        /// <c>navod</c> and calls <c>setCel(World.w.gg, navod)</c> (<c>Weapon.as:1465-1468</c>) — it
+        /// tracks the player directly, with no radius or faction check, because the only shipping
+        /// homing weapons (<c>ttweap5</c>, <c>ttweap6</c>) are enemy turrets. The port keeps a
+        /// faction-respecting nearest-target search so a player- or otherwise-owned homing round
+        /// never locks onto its own side (<see cref="FactionRule.CanHitDirectly"/>); an enemy-owned
+        /// round prefers the player, mirroring <c>World.w.gg</c>. The search radius is room-sized
+        /// (20 units = 2000 px), so it behaves like AS3's global reference inside a room.</para>
+        ///
+        /// <para><b>Aim point.</b> AS3 aims at <c>cel.X, (cel.Y1 + cel.Y2) / 2</c>
+        /// (<c>SmartBullet.as:36-37</c>) — the unit's body centre. The port uses the target
+        /// collider's <c>bounds.center</c> rather than <c>transform.position</c>, whose origin is
+        /// the unit's feet in this port.</para>
         ///
         /// <para><b>Accepted Stage C divergence.</b> This is the one part of the tick that is not
         /// deterministic under <c>ISimTickable</c>'s contract: it reads other objects'
@@ -1902,15 +1991,27 @@ namespace PFE.Entities.Weapons
         /// <param name="selfPosition">This projectile's position in world units, from sim state.</param>
         private void ApplyHoming(float dt, Vector2 selfPosition)
         {
-            // Find nearest IDamageable in scene (simple OverlapCircle approach).
-            // navod strength controls how sharply we turn per second.
-            Collider2D[] hits = Physics2D.OverlapCircleAll(selfPosition, 20f);
-            Transform best = null;
-            float bestDist = float.MaxValue;
+            // SmartBullet.as:34 — `!babah`: a detonated round no longer steers.
+            if (_hasDetonated) return;
 
-            foreach (var hit in hits)
+            // Non-allocating broadphase query over a fixed buffer (was OverlapCircleAll's per-tick
+            // array). The radius matches the old 20-unit search — wider than a 48-tile room (19.2 u).
+            int hitCount = Physics2D.OverlapCircle(
+                selfPosition, HomingSearchRadius, UnitFilter, _homingBuffer);
+
+            bool found = false;
+            Vector2 bestCentre = default;
+            float bestSqr = float.MaxValue;
+            bool bestPreferred = false;
+            bool preferPlayer = OwnerFaction != FactionType.Player;
+
+            for (int i = 0; i < hitCount; i++)
             {
+                Collider2D hit = _homingBuffer[i];
+                if (hit == null) continue;
                 if (hit.isTrigger) continue;
+                if (hit == _triggerCollider) continue;
+
                 var dmg = hit.GetComponent<IDamageable>();
                 if (dmg == null || !dmg.IsAlive) continue;
 
@@ -1922,29 +2023,47 @@ namespace PFE.Entities.Weapons
                 if (candidate != null && !FactionRule.CanHitDirectly(OwnerFaction, candidate.Faction))
                     continue;
 
-                float d = Vector2.Distance(selfPosition, hit.transform.position);
-                if (d < bestDist)
+                // SmartBullet.as:36-37 aims at `cel.X, (cel.Y1 + cel.Y2) / 2` — the body centre.
+                // Unity's transform.position is the feet, so use the collider's centre instead.
+                Vector2 centre = (Vector2)hit.bounds.center;
+
+                // AS3's `setCel(World.w.gg, navod)` points an enemy turret's round at the player
+                // specifically. Keep that preference when it is a legal target, falling back to the
+                // nearest hostile for any other owner.
+                bool isPreferred = preferPlayer
+                    && candidate != null
+                    && candidate.Faction == FactionType.Player;
+
+                float d = (centre - selfPosition).sqrMagnitude;
+                bool better = !found
+                    || (isPreferred && !bestPreferred)
+                    || (isPreferred == bestPreferred && d < bestSqr);
+                if (better)
                 {
-                    bestDist = d;
-                    best     = hit.transform;
+                    found         = true;
+                    bestCentre    = centre;
+                    bestSqr       = d;
+                    bestPreferred = isPreferred;
                 }
             }
 
-            if (best == null) return;
+            // SmartBullet.as:34 — `&& this.cel`: with no target the whole homing block is skipped
+            // (velocity and scalar speed are left as they are).
+            if (!found) return;
 
-            Vector2 toTarget = ((Vector2)best.position - selfPosition).normalized;
-            // AS3: rotate dx/dy toward target by navod radians per frame.
-            float turnSpeed = _navod * SimClock.FramesPerSecond * dt;   // radians/sec
-            float speed     = _velocity.magnitude;
-            if (speed < 0.001f) return;
-
-            float currentAngle = Mathf.Atan2(_velocity.y, _velocity.x);
-            float targetAngle  = Mathf.Atan2(toTarget.y, toTarget.x);
-            float newAngle     = Mathf.MoveTowardsAngle(
-                currentAngle * Mathf.Rad2Deg,
-                targetAngle  * Mathf.Rad2Deg,
-                turnSpeed    * Mathf.Rad2Deg) * Mathf.Deg2Rad;
-            _velocity = new Vector2(Mathf.Cos(newAngle), Mathf.Sin(newAngle)) * speed;
+            // SmartBullet.as:38-47 — `norma(toCel, manevr)`, add velocity, grow the scalar speed
+            // by `accel` toward `maxVel`, then `norma(p, vel)`. Pure math so every case is pinned
+            // offline in ProjectilePhysicsMathTests.
+            ProjectilePhysicsMath.SmartBulletStepResult homed = ProjectilePhysicsMath.SmartBulletStep(
+                selfPosition,
+                _velocity,
+                _homingSpeed,
+                bestCentre,
+                _navod,
+                _homingAccel,
+                dt);
+            _velocity    = homed.Velocity;
+            _homingSpeed = homed.Speed;
         }
 
         // ── Impact handling ──────────────────────────────────────────────────
@@ -2581,6 +2700,14 @@ namespace PFE.Entities.Weapons
                 TileQueryNear(centre), centre, _explRadius, _destroyTiles, _damageType, _decalType,
                 _debugSettings);
 
+            // AS3 `explRun()`'s shape multiplexer (`Bullet.as:711-717`) at pulse 0 — the only pulse a
+            // round can run, since `StartImpactAnimation` releases it in this same call stack. The
+            // shape decides the per-target radius and whether the blast throws
+            // (see PendingDamage.IsBlastShape).
+            ExplosionShape shape = ExplosionPulseRules.ShapeFor(_explTip, 0);
+            bool isBlastShape = (shape & ExplosionShape.Blast) != 0;
+            bool isGasShape   = (shape & ExplosionShape.Gas) != 0;
+
             Collider2D[] hits = Physics2D.OverlapCircleAll(centre, _explRadius);
             foreach (var hit in hits)
             {
@@ -2593,6 +2720,13 @@ namespace PFE.Entities.Weapons
                 // HandleImpact for the corpse story.
                 if (damageable != null && damageable.CanBeHit)
                 {
+                    // AS3 `explGas():758` — only an `explTip 3` cloud is floor-bound. At pulse 0 an
+                    // `explTip 3` round is a blast, so this only ever fires for an `explTip 2` round
+                    // and those catch airborne targets; it is written from the oracle so the cloud
+                    // pulses of a future train get the same answer.
+                    if (isGasShape && !ExplosionPulseRules.GasCatches(_explTip, damageable.IsGrounded))
+                        continue;
+
                     if (_hasDamageContext && _damageSystem != null)
                     {
                         // Report, do not resolve — the identical call a thrown grenade and a mine make,
@@ -2606,10 +2740,16 @@ namespace PFE.Entities.Weapons
                         // player. The second gate multiplies *after* the first and the first excludes
                         // F_PLAYER entirely, so the player's own explosion is full damage by default
                         // (pers.autoExpl defaults to 1) — the oracle's behaviour, not a bug.
+                        // The throw: a blast-shaped pulse spawns AS3's radial child bullet per unit and
+                        // that bullet's `otbros` is the shot's own `@knock`
+                        // (`Weapon.setBullet():1671`). A gas round carries none — `explGas()` never
+                        // reaches `otbros` — and all four shipped gas rounds author no `@knock` either.
                         _damageSystem.Report(PendingDamage.Explosion(
                             _damageContext, damageable,
                             hit.transform.position, centre, _explRadius,
-                            factionMultiplier: ExplosionMultiplierFor(hit)));
+                            factionMultiplier: ExplosionMultiplierFor(hit),
+                            blastKnockback: isBlastShape ? _damageContext.Knockback : 0f,
+                            isBlastShape: isBlastShape));
                     }
                     else
                     {
@@ -2872,10 +3012,17 @@ namespace PFE.Entities.Weapons
             _ddx      = 0f;
             _ddy      = 0f;
             _navod    = 0f;
+            // Same for the homing state: a recycled round must not inherit the previous shot's
+            // SmartBullet thrust or scalar speed.
+            _homingAccel  = 0f;
+            _homingSpeed  = 0f;
             _damageType    = DamageType.PhysicalBullet;
             // Same reasoning as `_visExpl` below: a recycled bullet must not inherit the previous
             // shot's decal, or a plasma round would make the next pistol leave plasma burns.
             _decalType     = DecalType.None;
+            // Same again for the blast shape: a recycled round that kept `explTip 2` would resolve its
+            // next blast as gas — no per-target radius, no throw.
+            _explTip       = 1;
             // A recycled bullet must not inherit the previous shot's weapon override, or a sparkle
             // rocket would make the next plain grenade emit sparkle visuals.
             _visExpl       = null;
