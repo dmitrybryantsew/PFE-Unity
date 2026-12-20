@@ -65,7 +65,7 @@ MonoBehaviour:
   usesSpecialStats: 0
   isNpc: 0
   canOverlook: 0
-  isPony: 0
+  isPony: 1
   isZombie: 0
   isInsect: 0
   isMechanical: 0

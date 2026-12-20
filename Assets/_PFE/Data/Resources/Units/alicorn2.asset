@@ -69,7 +69,7 @@ MonoBehaviour:
   isZombie: 0
   isInsect: 0
   isMechanical: 0
-  isAlicorn: 0
+  isAlicorn: 1
   heroType: 
   hasHeroBonus: 0
   vulnerabilities:

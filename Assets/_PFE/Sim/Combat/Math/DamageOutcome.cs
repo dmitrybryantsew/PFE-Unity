@@ -158,4 +158,77 @@ namespace PFE.Systems.Combat
         /// <summary>True when nothing at all was dealt.</summary>
         public bool IsEmpty => HpDamage <= 0f && ArmourIntegrityDamage <= 0f;
     }
+
+    /// <summary>
+    /// The creature families AS3's <c>Unit.opt</c> records and its damage path reads
+    /// (<c>Unit.as:3533-3562</c>). A unit may carry more than one flag; each matching flag
+    /// multiplies the hit by the player's matching <c>Pers.dam*</c> term.
+    /// </summary>
+    [System.Flags]
+    public enum UnitFamily
+    {
+        None = 0,
+        Pony = 1 << 0,
+        Zombie = 1 << 1,
+        Robot = 1 << 2,
+        Insect = 1 << 3,
+        Monster = 1 << 4,
+        Alicorn = 1 << 5,
+    }
+
+    /// <summary>
+    /// The attacker's six creature-family damage multipliers — AS3 <c>Pers.damPony</c>,
+    /// <c>damZombie</c>, <c>damRobot</c>, <c>damInsect</c>, <c>damMonster</c>, <c>damAlicorn</c>
+    /// (<c>Pers.as:337-347</c>), read by <c>Unit.damage()</c> against the target's <c>opt</c> flags
+    /// (<c>Unit.as:3533-3562</c>).
+    ///
+    /// <para>Carried on <see cref="PFE.Systems.Weapons.DamageContext"/> from fire time because the
+    /// resolver only sees the shot and the target, not the shooter's stat block — the same seam the
+    /// stealth-crit and disintegration channels use. The default value answers 1 for every family,
+    /// so a context built without the field (or by an enemy source) leaves the hit untouched.</para>
+    /// </summary>
+    public readonly struct FamilyDamageMultipliers
+    {
+        private readonly bool _specified;
+
+        public readonly float Pony;
+        public readonly float Zombie;
+        public readonly float Robot;
+        public readonly float Insect;
+        public readonly float Monster;
+        public readonly float Alicorn;
+
+        public FamilyDamageMultipliers(
+            float pony = 1f, float zombie = 1f, float robot = 1f,
+            float insect = 1f, float monster = 1f, float alicorn = 1f)
+        {
+            Pony = pony;
+            Zombie = zombie;
+            Robot = robot;
+            Insect = insect;
+            Monster = monster;
+            Alicorn = alicorn;
+            _specified = true;
+        }
+
+        public static readonly FamilyDamageMultipliers Identity = new FamilyDamageMultipliers();
+
+        /// <summary>
+        /// The product of every multiplier whose family flag the target carries. A unit with no
+        /// flags — or no attacker-side value — answers the identity.
+        /// </summary>
+        public float For(UnitFamily family)
+        {
+            if (!_specified || family == UnitFamily.None) return 1f;
+
+            float multiplier = 1f;
+            if ((family & UnitFamily.Pony) != 0) multiplier *= Pony;
+            if ((family & UnitFamily.Zombie) != 0) multiplier *= Zombie;
+            if ((family & UnitFamily.Robot) != 0) multiplier *= Robot;
+            if ((family & UnitFamily.Insect) != 0) multiplier *= Insect;
+            if ((family & UnitFamily.Monster) != 0) multiplier *= Monster;
+            if ((family & UnitFamily.Alicorn) != 0) multiplier *= Alicorn;
+            return multiplier;
+        }
+    }
 }

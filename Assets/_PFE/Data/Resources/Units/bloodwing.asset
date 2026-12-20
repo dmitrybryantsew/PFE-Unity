@@ -68,6 +68,7 @@ MonoBehaviour:
   isPony: 0
   isZombie: 0
   isInsect: 0
+  isMonster: 1
   isMechanical: 0
   isAlicorn: 0
   heroType: bloodwing

@@ -338,6 +338,23 @@ namespace PFE.Systems.Combat
         float ShieldArmor { get; }
 
         /// <summary>
+        /// The creature family flags this target carries — AS3 <c>Unit.opt</c>'s <c>pony</c>,
+        /// <c>zombie</c>, <c>robot</c>, <c>insect</c>, <c>monster</c> and <c>alicorn</c>
+        /// (<c>Unit.as:1376-1401</c>), read by <c>Unit.damage()</c> to pick the attacker's matching
+        /// <c>Pers.dam*</c> multiplier (<c>:3533-3562</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para>Sits on this interface for the same reason <see cref="Armour"/>,
+        /// <see cref="Vulnerabilities"/> and <see cref="SkinResistance"/> do: the damage formula reads
+        /// it, so it must be readable, and it never crosses a network boundary.</para>
+        ///
+        /// <para><see cref="UnitFamily.None"/> is the right fallback for a non-unit target (a mine,
+        /// crate or test double): AS3's family arm is gated on <c>Boolean(this.opt)</c>, so a target
+        /// with no <c>opt</c> takes no family multiplier.</para>
+        /// </remarks>
+        UnitFamily Family { get; }
+
+        /// <summary>
         /// Current health of this entity.
         /// Used for UI, death checks, and damage calculations.
         /// </summary>

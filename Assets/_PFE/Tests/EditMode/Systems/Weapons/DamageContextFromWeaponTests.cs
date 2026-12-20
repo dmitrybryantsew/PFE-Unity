@@ -407,6 +407,42 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             public float SpellsDamMult => 1f;
             public float CritCh => 0f;
             public float CritDamMult => 2f;
+            public float DamPony { get; set; } = 1f;
+            public float DamZombie { get; set; } = 1f;
+            public float DamRobot { get; set; } = 1f;
+            public float DamInsect { get; set; } = 1f;
+            public float DamMonster { get; set; } = 1f;
+            public float DamAlicorn { get; set; } = 1f;
+        }
+
+        [Test]
+        public void FromWeapon_StampsAllSixOwnerFamilyDamageMultipliers()
+        {
+            // AS3 Unit.damage():3533-3562 reads these six Pers fields off the bullet's owner; the
+            // shot carries them from fire time on DamageContext.FamilyDamage.
+            var owner = new PerkSource
+            {
+                DamPony = 1.15f,
+                DamZombie = 1.2f,
+                DamRobot = 1.25f,
+                DamInsect = 1.4f,
+                DamMonster = 1.5f,
+                DamAlicorn = 1.6f,
+            };
+
+            DamageContext ctx = DamageContext.FromWeapon(MakeGun(), ownerStats: owner);
+
+            Assert.AreEqual(1.15f, ctx.FamilyDamage.For(UnitFamily.Pony), 1e-5f);
+            Assert.AreEqual(1.2f, ctx.FamilyDamage.For(UnitFamily.Zombie), 1e-5f);
+            Assert.AreEqual(1.25f, ctx.FamilyDamage.For(UnitFamily.Robot), 1e-5f);
+            Assert.AreEqual(1.4f, ctx.FamilyDamage.For(UnitFamily.Insect), 1e-5f);
+            Assert.AreEqual(1.5f, ctx.FamilyDamage.For(UnitFamily.Monster), 1e-5f);
+            Assert.AreEqual(1.6f, ctx.FamilyDamage.For(UnitFamily.Alicorn), 1e-5f);
+            Assert.AreEqual(1f, ctx.FamilyDamage.For(UnitFamily.None), 1e-5f);
+
+            DamageContext noOwner = DamageContext.FromWeapon(MakeGun());
+            Assert.AreEqual(1f, noOwner.FamilyDamage.For(UnitFamily.Pony), 1e-5f,
+                "A shot with no owner stats carries the identity, like a Pers with no perks.");
         }
 
         [Test]

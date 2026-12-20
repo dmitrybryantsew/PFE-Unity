@@ -359,6 +359,9 @@ namespace PFE.Tests.PlayMode.Combat
             /// <summary>AS3 <c>this.shitArmor</c> — inert, because <see cref="ShieldHp"/> is 0.</summary>
             public float ShieldArmor => 0f;
 
+            /// <summary>No creature family — a bare damageable has no AS3 <c>opt</c>.</summary>
+            public UnitFamily Family => UnitFamily.None;
+
             /// <summary>The last impulse handed in, so a test can assert the resolver produced one.</summary>
             public Vector2 ApplyKnockbackImpulse { get; private set; }
 

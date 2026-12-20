@@ -3797,6 +3797,17 @@ namespace PFE.Systems.RPG
         float IWeaponStatSource.GunsDamMult   => gunsDamMult;
         float IWeaponStatSource.SpellsDamMult => spellsDamMult;
 
+        // The creature-family damage multipliers read by Unit.damage():3533-3562 against the
+        // target's opt flags. The fields have existed since the perk rows were imported; the shot
+        // had no channel to reach them, which is why anatomy/purifier/entomolog/robot/dam_zombie/
+        // dam_alicorn were inert in combat.
+        float IWeaponStatSource.DamPony    => damPony;
+        float IWeaponStatSource.DamZombie  => damZombie;
+        float IWeaponStatSource.DamRobot   => damRobot;
+        float IWeaponStatSource.DamInsect  => damInsect;
+        float IWeaponStatSource.DamMonster => damMonster;
+        float IWeaponStatSource.DamAlicorn => damAlicorn;
+
         // The owner's crit channel — Weapon.setBullet (:1696-1698) reads it off the Unit.
         float IWeaponStatSource.CritCh      => critCh;
         float IWeaponStatSource.CritDamMult => critDamMult;

@@ -376,6 +376,32 @@ namespace PFE.Systems.Weapons
         /// multiplier, folded into <c>damMult</c> by <c>WMagic.setPers</c> (<c>WMagic.as:97</c>).</summary>
         float SpellsDamMult { get; }
 
+        // ── The owner's creature-family damage multipliers ────────────────────
+        //
+        // AS3 `Unit.damage():3533-3562` multiplies a bullet hit against a target whose `opt` flags
+        // match by `(bullet.owner as UnitPlayer).pers.damPony/damZombie/damRobot/damInsect/
+        // damMonster/damAlicorn`. These are Pers fields (default 1) written by the anatomy,
+        // purifier, entomolog, robot, dam_zombie and dam_alicorn perks. They are read at hit time
+        // in AS3, so the shot carries them on its DamageContext; null source = identity.
+
+        /// <summary><c>Pers.damPony</c> (<c>Pers.as:337</c>, 1).</summary>
+        float DamPony { get; }
+
+        /// <summary><c>Pers.damZombie</c> (<c>Pers.as:339</c>, 1).</summary>
+        float DamZombie { get; }
+
+        /// <summary><c>Pers.damRobot</c> (<c>Pers.as:341</c>, 1).</summary>
+        float DamRobot { get; }
+
+        /// <summary><c>Pers.damInsect</c> (<c>Pers.as:343</c>, 1).</summary>
+        float DamInsect { get; }
+
+        /// <summary><c>Pers.damMonster</c> (<c>Pers.as:345</c>, 1).</summary>
+        float DamMonster { get; }
+
+        /// <summary><c>Pers.damAlicorn</c> (<c>Pers.as:347</c>, 1).</summary>
+        float DamAlicorn { get; }
+
         // ── The owner's crit channel (Weapon.setBullet) ───────────────────────
         //
         //   Weapon.as:1696-1698

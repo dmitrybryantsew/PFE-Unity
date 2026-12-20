@@ -662,6 +662,9 @@ namespace PFE.Data.Definitions
         [Tooltip("Is insect")]
         public bool isInsect = false;
 
+        [Tooltip("Is monster")]
+        public bool isMonster = false;
+
         [Tooltip("Is mechanical (robot)")]
         public bool isMechanical = false;
 

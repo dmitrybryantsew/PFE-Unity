@@ -137,6 +137,14 @@ namespace PFE.Systems.Weapons
         /// </remarks>
         public readonly float AutoExplosionMultiplier;
 
+        /// <summary>
+        /// The shooter's six creature-family damage multipliers — AS3 <c>Pers.damPony</c>,
+        /// <c>damZombie</c>, <c>damRobot</c>, <c>damInsect</c>, <c>damMonster</c>, <c>damAlicorn</c>
+        /// read at <c>Unit.damage():3533-3562</c> against the target's <c>opt</c> flags. Default
+        /// (and an enemy source) answers the identity for every family.
+        /// </summary>
+        public readonly FamilyDamageMultipliers FamilyDamage;
+
         /// <summary>Damage type index matching AS3 Unit.D_* constants.</summary>
         public readonly DamageType DamageType;
 
@@ -298,7 +306,8 @@ namespace PFE.Systems.Weapons
             float desintegr = 0f,
             float precisionMultiplier = 1f,
             IAmmoStats ammo = null,
-            float autoExplosionMultiplier = 1f)
+            float autoExplosionMultiplier = 1f,
+            FamilyDamageMultipliers familyDamage = default)
         {
             OwnerId           = ownerId;
             OwnerFaction      = ownerFaction;
@@ -325,6 +334,7 @@ namespace PFE.Systems.Weapons
             Desintegr         = desintegr;
             PrecisionMultiplier = precisionMultiplier;
             AutoExplosionMultiplier = autoExplosionMultiplier;
+            FamilyDamage = familyDamage;
             Ammo              = ammo;
         }
 
@@ -372,6 +382,7 @@ namespace PFE.Systems.Weapons
                 // Carried through every copy: it is the shooter's own explosion self-damage
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
+                familyDamage: FamilyDamage,
                 ammo:              Ammo);
         }
 
@@ -411,6 +422,7 @@ namespace PFE.Systems.Weapons
                 // Carried through every copy: it is the shooter's own explosion self-damage
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
+                familyDamage: FamilyDamage,
                 ammo:              Ammo);
         }
 
@@ -455,6 +467,7 @@ namespace PFE.Systems.Weapons
                 // Carried through every copy: it is the shooter's own explosion self-damage
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
+                familyDamage: FamilyDamage,
                 ammo:              Ammo);
         }
 
@@ -497,7 +510,8 @@ namespace PFE.Systems.Weapons
                 desintegr:         Desintegr,
                 precisionMultiplier: PrecisionMultiplier,
                 ammo:              Ammo,
-                autoExplosionMultiplier: AutoExplosionMultiplier);
+                autoExplosionMultiplier: AutoExplosionMultiplier,
+                familyDamage: FamilyDamage);
         }
 
         /// <summary>
@@ -545,7 +559,8 @@ namespace PFE.Systems.Weapons
                 desintegr:         Desintegr,
                 precisionMultiplier: PrecisionMultiplier,
                 ammo:              Ammo,
-                autoExplosionMultiplier: autoExplosionMultiplier);
+                autoExplosionMultiplier: autoExplosionMultiplier,
+                familyDamage: FamilyDamage);
         }
 
         /// <summary>
@@ -588,6 +603,7 @@ namespace PFE.Systems.Weapons
                 // Carried through every copy: it is the shooter's own explosion self-damage
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
+                familyDamage: FamilyDamage,
                 ammo:              Ammo);
         }
 
@@ -1048,6 +1064,18 @@ namespace PFE.Systems.Weapons
                                      ? precisionMultiplier * ownerAllPrecMult * skillPrecisionFactor
                                        * perkPrecisionMult * (isMagic ? 1f : ownerPrecMultCont)
                                      : ammoPrec,
+                // AS3 `Unit.damage():3539-3559` reads these off the shooter's Pers against the
+                // target's `opt` flags. Stamped here alongside the other attacker-side shot procs
+                // so the resolver can apply them without a path back to the shooter.
+                familyDamage: ownerStats != null
+                    ? new FamilyDamageMultipliers(
+                        pony:    ownerStats.DamPony,
+                        zombie:  ownerStats.DamZombie,
+                        robot:   ownerStats.DamRobot,
+                        insect:  ownerStats.DamInsect,
+                        monster: ownerStats.DamMonster,
+                        alicorn: ownerStats.DamAlicorn)
+                    : FamilyDamageMultipliers.Identity,
                 ammo:              ammo
             );
         }

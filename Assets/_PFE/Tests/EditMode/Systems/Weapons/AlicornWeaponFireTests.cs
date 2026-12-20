@@ -140,6 +140,12 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             public float SpellsDamMult => 1f;
             public float CritCh        => 0f;
             public float CritDamMult   => 2f;
+            public float DamPony       => 1f;
+            public float DamZombie     => 1f;
+            public float DamRobot      => 1f;
+            public float DamInsect     => 1f;
+            public float DamMonster    => 1f;
+            public float DamAlicorn    => 1f;
 
             /// <summary>
             /// No perk family: every lookup misses and returns the caller's fallback. These fixtures

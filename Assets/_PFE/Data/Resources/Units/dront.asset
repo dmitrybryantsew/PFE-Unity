@@ -68,7 +68,7 @@ MonoBehaviour:
   isPony: 0
   isZombie: 0
   isInsect: 0
-  isMechanical: 0
+  isMechanical: 1
   isAlicorn: 0
   heroType: 
   hasHeroBonus: 0

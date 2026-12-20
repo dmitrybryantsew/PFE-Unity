@@ -1626,6 +1626,9 @@ namespace PFE.Entities.Weapons
 
         public ArmourState Armour => ArmourState.None;
 
+        /// <summary>A mine carries no creature-family flags — AS3 has no <c>opt</c> on a mine.</summary>
+        public UnitFamily Family => UnitFamily.None;
+
         /// <summary>AS3 <c>Unit.skin</c> — a mine declares none, so 0.</summary>
         public float SkinResistance => 0f;
 

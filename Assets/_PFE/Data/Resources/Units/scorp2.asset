@@ -67,7 +67,7 @@ MonoBehaviour:
   canOverlook: 0
   isPony: 0
   isZombie: 0
-  isInsect: 0
+  isInsect: 1
   isMechanical: 0
   isAlicorn: 0
   heroType: scorp

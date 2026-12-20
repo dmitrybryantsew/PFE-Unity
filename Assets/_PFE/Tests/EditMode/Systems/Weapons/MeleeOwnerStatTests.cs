@@ -109,6 +109,12 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             float IWeaponStatSource.SpellsDamMult => SpellsDamMult;
             float IWeaponStatSource.CritCh        => CritCh;
             float IWeaponStatSource.CritDamMult   => CritDamMult;
+            float IWeaponStatSource.DamPony       => 1f;
+            float IWeaponStatSource.DamZombie     => 1f;
+            float IWeaponStatSource.DamRobot      => 1f;
+            float IWeaponStatSource.DamInsect     => 1f;
+            float IWeaponStatSource.DamMonster    => 1f;
+            float IWeaponStatSource.DamAlicorn    => 1f;
 
             /// <summary>AS3 <c>World.w.alicorn</c>; the melee path never consults it.</summary>
             bool IWeaponStatSource.AlicornForm => false;

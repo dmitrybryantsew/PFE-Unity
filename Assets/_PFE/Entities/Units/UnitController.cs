@@ -2933,6 +2933,29 @@ namespace PFE.Entities.Units
         public bool IsMechanical => _stats != null && _stats.isMechanical;
 
         /// <summary>
+        /// The creature-family projection — AS3 <c>Unit.opt</c>'s <c>pony</c>, <c>zombie</c>,
+        /// <c>robot</c>, <c>insect</c>, <c>monster</c> and <c>alicorn</c> flags
+        /// (<c>Unit.as:1376-1401</c>), read by <c>Unit.damage()</c> against the attacker's
+        /// <c>Pers.dam*</c> terms (<c>:3533-3562</c>).
+        /// </summary>
+        public UnitFamily Family
+        {
+            get
+            {
+                if (_stats == null) return UnitFamily.None;
+
+                UnitFamily family = UnitFamily.None;
+                if (_stats.isPony) family |= UnitFamily.Pony;
+                if (_stats.isZombie) family |= UnitFamily.Zombie;
+                if (_stats.isMechanical) family |= UnitFamily.Robot;
+                if (_stats.isInsect) family |= UnitFamily.Insect;
+                if (_stats.isMonster) family |= UnitFamily.Monster;
+                if (_stats.isAlicorn) family |= UnitFamily.Alicorn;
+                return family;
+            }
+        }
+
+        /// <summary>
         /// The suspicion meter — AS3's <c>obs</c>/<c>isObs</c> pair. See
         /// <see cref="UnitStealthData.Suspicion"/> for why it rides on every unit rather than only
         /// the player's subclass: the sensor loop sees a <c>UnitController</c>, so the meter has to

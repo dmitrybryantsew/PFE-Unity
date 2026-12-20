@@ -310,7 +310,26 @@ namespace PFE.Editor.Importers
                     ParsePhysics(unit, unitContent);
 
                     // Parse parameters (<param> tag) — AS3 `node = node0.param[0]` (`Unit.as:1338`)
-                    ParseParams(unit, unitContent);
+                    //
+                    // The family flags also walk the `parent` chain: AS3 subclasses (UnitRaider,
+                    // UnitZombie, UnitAlicorn, …) call `super.getXmlParam(parentId)` before their own
+                    // node, so a variant keyed `parent='raider'` inherits the template's `pony='1'`.
+                    // Only the six creature-family flags inherit here; the older attributes keep the
+                    // own-node-only slice they have always had.
+                    var familyParamBlocks = new List<string>();
+                    {
+                        string walkId = id;
+                        string walkContent = unitContent;
+                        for (int depth = 0; depth < 8 && !string.IsNullOrEmpty(walkId); depth++)
+                        {
+                            var pm = Regex.Match(walkContent ?? string.Empty, @"<param\s+([^>]*)/>");
+                            if (pm.Success) familyParamBlocks.Add(pm.Groups[1].Value);
+                            if (!explicitParent.TryGetValue(walkId, out string nextParent)) break;
+                            if (!nodeText.TryGetValue(nextParent, out walkContent)) break;
+                            walkId = nextParent;
+                        }
+                    }
+                    ParseParams(unit, unitContent, familyParamBlocks);
 
                     // Parse unit extras (<un> tag) — AS3 `node0.un` (`UnitZombie.as:151-165`).
                     // Reads `parentId`, which ParseParams does not touch, so the two are independent.
@@ -533,102 +552,104 @@ namespace PFE.Editor.Importers
         /// inherits. The same divergence is already recorded for <c>&lt;vulner&gt;</c> on
         /// <c>IDamageable.Vulnerabilities</c>.</para>
         /// </summary>
-        private static void ParseParams(UnitDefinition unit, string content)
+        private static void ParseParams(UnitDefinition unit, string content, IReadOnlyList<string> familyParamBlocks = null)
         {
             var paramMatch = Regex.Match(content, @"<param\s+([^>]*)/>");
-            if (!paramMatch.Success) return;
+            string attrs = paramMatch.Success ? paramMatch.Groups[1].Value : null;
 
-            string attrs = paramMatch.Groups[1].Value;
-
-            // Assigned only when present, exactly as AS3 does — so an absent attribute leaves the
-            // field at its own default (None), which is AS3's field default too.
-            //
-            // The `\b` closes a hazard a previous pass found and chose only to document: the bare
-            // `blood='` also matches inside `hblood='20'`, and the oracle does author `hblood` on four
-            // `<item>` elements. It was harmless because none of them is a `<param>`, and it stays
-            // harmless now — the anchor just means the next person to move a `hblood` into a `<param>`
-            // gets a wrong value *and* a boundary to notice, instead of a silent one.
-            var bloodMatch = Regex.Match(attrs, @"\bblood='(\d+)'");
-            if (bloodMatch.Success)
+            if (attrs != null)
             {
-                unit.bloodType = (BloodType)int.Parse(bloodMatch.Groups[1].Value);
+                // Assigned only when present, exactly as AS3 does — so an absent attribute leaves the
+                // field at its own default (None), which is AS3's field default too.
+                //
+                // The `\b` closes a hazard a previous pass found and chose only to document: the bare
+                // `blood='` also matches inside `hblood='20'`, and the oracle does author `hblood` on four
+                // `<item>` elements. It was harmless because none of them is a `<param>`, and it stays
+                // harmless now — the anchor just means the next person to move a `hblood` into a `<param>`
+                // gets a wrong value *and* a boundary to notice, instead of a silent one.
+                var bloodMatch = Regex.Match(attrs, @"\bblood='(\d+)'");
+                if (bloodMatch.Success)
+                {
+                    unit.bloodType = (BloodType)int.Parse(bloodMatch.Groups[1].Value);
+                }
+
+                // AS3 `Unit.as:1359-1361`:
+                //     if(node.@trup.length()) { this.trup = node.@trup > 0; }
+                // PRESENCE first, then the value — so this is deliberately NOT the `blood` shape above. An
+                // absent `trup` must leave the field alone, and AS3's field default is `true`
+                // (`Unit.as:422 public var trup:Boolean = true`), not false. Reading absent as false would
+                // silently strip the death animation from the 100-odd units that do not author it.
+                //
+                // `trup` is Russian for "corpse", and that is what it means: `trup == false` is the flag for
+                // "destroyed outright" — no corpse, no death animation, no death rattle. It gates the
+                // `die`/`death` arm of every `animate()` that has one (`UnitAnt.as:130`, `UnitMonstrik.as:102`,
+                // `UnitZombie.as`), it makes fire and laser damage destroy rather than gib (`:3723`, `:3727`),
+                // and it gates the `"trup"` sound (`:4347-4364`).
+                var trupMatch = Regex.Match(attrs, @"\btrup='(\d+)'");
+                if (trupMatch.Success)
+                {
+                    unit.leavesCorpse = int.Parse(trupMatch.Groups[1].Value) > 0;
+                }
+
+                // AS3 `Unit.as:1371-1375`:
+                //     if(node.@hero.length()) { this.mHero = true; this.id_name = node.@hero; }
+                //
+                // The value is a KEY, not a tier: it names the list `Unit.getName()` draws a starred enemy's
+                // name from (`Res.namesArr(id_name)`, `:1486`). `mHero` — "this row may be promoted at all" —
+                // is exactly "the attribute is present", so one string carries both facts and there is no
+                // second flag to keep in sync.
+                //
+                // Until this line existed the field was declared and never written, so `heroType` was empty
+                // for all 148 units and the port's promotion path had to fall back to `parentId`/`id` to find
+                // a name list (see UnitController.ResolveEliteNameKey).
+                //
+                // COUNTED, not estimated (`.workbuddy-ai/tmp/hero_rows.py`, 2026-10-29): 34 of the 148 rows
+                // carry `hero` in `<param>`, over 19 distinct values, and every one of those 19 is an id the
+                // localisation document authored a list for. The fallback resolves correctly for 22 of the
+                // 34 — 14 where the row id IS the value (`raider`, `zombie`, `alicorn`, …) and 8 where
+                // `parent` is (`bloat1..6`→`bloat`, `ant2..3`→`ant`). The remaining 12 — `bloodwing2`,
+                // `fish1..3`, `molerat`, `scorp1..3`, `robobrain`, `protect`, `protect1`, `gutsy1` — fall
+                // through to an id with no list, so they cannot be promoted at all until this importer runs.
+                // That is the safe half of the failure: no star, rather than a name borrowed from another
+                // species. Running this importer is what makes those 12 promotable.
+                //
+                // Quoted with either style: `AllData.as` writes single quotes, and a re-export from the
+                // original tooling is as likely to write double.
+                var heroMatch = Regex.Match(attrs, @"\bhero='([^']*)'|\bhero=""([^""]*)""");
+                if (heroMatch.Success)
+                {
+                    string hero = heroMatch.Groups[1].Success ? heroMatch.Groups[1].Value : heroMatch.Groups[2].Value;
+                    SetPrivateField(unit, "heroType", hero);
+                }
             }
 
-            // AS3 `Unit.as:1359-1361`:
-            //     if(node.@trup.length()) { this.trup = node.@trup > 0; }
-            // PRESENCE first, then the value — so this is deliberately NOT the `blood` shape above. An
-            // absent `trup` must leave the field alone, and AS3's field default is `true`
-            // (`Unit.as:422 public var trup:Boolean = true`), not false. Reading absent as false would
-            // silently strip the death animation from the 100-odd units that do not author it.
-            //
-            // `trup` is Russian for "corpse", and that is what it means: `trup == false` is the flag for
-            // "destroyed outright" — no corpse, no death animation, no death rattle. It gates the
-            // `die`/`death` arm of every `animate()` that has one (`UnitAnt.as:130`, `UnitMonstrik.as:102`,
-            // `UnitZombie.as`), it makes fire and laser damage destroy rather than gib (`:3723`, `:3727`),
-            // and it gates the `"trup"` sound (`:4347-4364`).
-            var trupMatch = Regex.Match(attrs, @"\btrup='(\d+)'");
-            if (trupMatch.Success)
+            // AS3 `Unit.as:1376-1401` — `setOpts` reads presence of each family flag on the `<param>`
+            // node (`if(node.@pony.length()) this.opt.pony = true;`, …). Curated data only ever writes
+            // `='1'`, so presence-plus-positive is equivalent and avoids turning a `='0'` into a flag.
+            // `isMechanical` is the port's `opt.robot` (`UnitStatusMath` already documents that mapping).
+            bool HasFamilyFlag(string name)
             {
-                unit.leavesCorpse = int.Parse(trupMatch.Groups[1].Value) > 0;
+                if (familyParamBlocks != null)
+                {
+                    for (int i = 0; i < familyParamBlocks.Count; i++)
+                    {
+                        var match = Regex.Match(familyParamBlocks[i], @"\b" + name + @"='(\d+)'");
+                        if (match.Success && int.Parse(match.Groups[1].Value) > 0) return true;
+                    }
+                    return false;
+                }
+
+                if (attrs == null) return false;
+                var own = Regex.Match(attrs, @"\b" + name + @"='(\d+)'");
+                return own.Success && int.Parse(own.Groups[1].Value) > 0;
             }
 
-            // AS3 `Unit.as:1386-1389`:
-            //     if(node.@robot.length()) { this.opt.robot = true; }
-            //
-            // Presence, not value — same shape as `trup` above, and for the same reason: AS3 only ever
-            // writes `robot='1'`, so `robot='0'` does not exist in the data and presence is the whole
-            // test.
-            //
-            // `<param robot>` is the ONE producer of `UnitDefinition.isMechanical`, because
-            // `UnitStatusMath` already documents `isMechanical` as AS3's `opt.robot`: the electrical
-            // stun arm asks for `opt.robot` specifically (`Unit.as:3751`) while the weapon's
-            // `dopEffect` refuses `mech` (`:3810`), and the port has a single flag that its code
-            // resolves to the robot half. Before this line the field had no writer anywhere in the
-            // project, so it was `false` on all 148 rows — which made `CanReceiveElectricalStun`
-            // unreachable and left every machine cuttable.
-            //
-            // `mech` is deliberately NOT read here. AS3 sets both `opt.mech` and `Unit.mech` from it
-            // (`:1402-1406`) and the two are different tests, so folding `mech` into the same field
-            // would claim a machine can be EMP-stunned just because it is mechanical — the exact
-            // asymmetry `UnitStatusMath.CanReceiveStun` warns about. `<param mech>` therefore stays
-            // unwritten until the port has a second flag; the rows that author it today (`thunderhead`,
-            // `scythe`, the force field) are recorded on the boss controller instead.
-            var robotMatch = Regex.Match(attrs, @"\brobot='(\d+)'");
-            if (robotMatch.Success && int.Parse(robotMatch.Groups[1].Value) > 0)
-            {
-                SetPrivateField(unit, "isMechanical", true);
-            }
-
-            // AS3 `Unit.as:1371-1375`:
-            //     if(node.@hero.length()) { this.mHero = true; this.id_name = node.@hero; }
-            //
-            // The value is a KEY, not a tier: it names the list `Unit.getName()` draws a starred enemy's
-            // name from (`Res.namesArr(id_name)`, `:1486`). `mHero` — "this row may be promoted at all" —
-            // is exactly "the attribute is present", so one string carries both facts and there is no
-            // second flag to keep in sync.
-            //
-            // Until this line existed the field was declared and never written, so `heroType` was empty
-            // for all 148 units and the port's promotion path had to fall back to `parentId`/`id` to find
-            // a name list (see UnitController.ResolveEliteNameKey).
-            //
-            // COUNTED, not estimated (`.workbuddy-ai/tmp/hero_rows.py`, 2026-10-29): 34 of the 148 rows
-            // carry `hero` in `<param>`, over 19 distinct values, and every one of those 19 is an id the
-            // localisation document authored a list for. The fallback resolves correctly for 22 of the
-            // 34 — 14 where the row id IS the value (`raider`, `zombie`, `alicorn`, …) and 8 where
-            // `parent` is (`bloat1..6`→`bloat`, `ant2..3`→`ant`). The remaining 12 — `bloodwing2`,
-            // `fish1..3`, `molerat`, `scorp1..3`, `robobrain`, `protect`, `protect1`, `gutsy1` — fall
-            // through to an id with no list, so they cannot be promoted at all until this importer runs.
-            // That is the safe half of the failure: no star, rather than a name borrowed from another
-            // species. Running this importer is what makes those 12 promotable.
-            //
-            // Quoted with either style: `AllData.as` writes single quotes, and a re-export from the
-            // original tooling is as likely to write double.
-            var heroMatch = Regex.Match(attrs, @"\bhero='([^']*)'|\bhero=""([^""]*)""");
-            if (heroMatch.Success)
-            {
-                string hero = heroMatch.Groups[1].Success ? heroMatch.Groups[1].Value : heroMatch.Groups[2].Value;
-                SetPrivateField(unit, "heroType", hero);
-            }
+            if (HasFamilyFlag("pony")) SetPrivateField(unit, "isPony", true);
+            if (HasFamilyFlag("zombie")) SetPrivateField(unit, "isZombie", true);
+            if (HasFamilyFlag("robot")) SetPrivateField(unit, "isMechanical", true);
+            if (HasFamilyFlag("insect")) SetPrivateField(unit, "isInsect", true);
+            if (HasFamilyFlag("monster")) SetPrivateField(unit, "isMonster", true);
+            if (HasFamilyFlag("alicorn")) SetPrivateField(unit, "isAlicorn", true);
         }
 
         /// <summary>
@@ -1463,6 +1484,14 @@ namespace PFE.Editor.Importers
             // here so "the source is silent" is an explicit false rather than whatever the previous row
             // left behind, the same reason `isFixed` above is written.
             SetPrivateField(unit, "isMechanical", false);
+            // The other five `opt` family flags (`Unit.as:1376-1401`). Same explicit-reset rule: the
+            // damage path reads them, so a row that authors nothing must not inherit the previous
+            // row's value during an importer run.
+            SetPrivateField(unit, "isPony", false);
+            SetPrivateField(unit, "isZombie", false);
+            SetPrivateField(unit, "isInsect", false);
+            SetPrivateField(unit, "isMonster", false);
+            SetPrivateField(unit, "isAlicorn", false);
             // AS3 `public var blood:int = 0` (`Unit.as:416`) — NONE, not red. `blood == 0` is also the
             // bleed-immunity flag (`:1417-1420`), so a "sensible default" of Red is a combat change as
             // well as a colour one. ParseParams overrides this when the data authors `blood=`.

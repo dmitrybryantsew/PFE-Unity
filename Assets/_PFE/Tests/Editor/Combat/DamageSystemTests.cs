@@ -138,6 +138,9 @@ namespace PFE.Tests.Editor.Combat
             /// only while <see cref="ShieldHp"/> is positive, so the default here is inert.</summary>
             public float ShieldArmor { get; set; } = 20f;
 
+            /// <summary>AS3 <c>this.opt</c>'s creature-family flags; none by default.</summary>
+            public UnitFamily Family { get; set; } = UnitFamily.None;
+
             public int ApplyKnockbackCalls;
             public Vector2 LastKnockbackImpulse;
 
@@ -270,7 +273,8 @@ namespace PFE.Tests.Editor.Combat
             float knockback = 0f,
             Vector2 knockbackDir = default,
             string dopEffect = null,
-            FactionType ownerFaction = FactionType.Neutral)
+            FactionType ownerFaction = FactionType.Neutral,
+            FamilyDamageMultipliers familyDamage = default)
             => new DamageContext(
                 ownerId: default,
                 weapon: null,
@@ -291,7 +295,8 @@ namespace PFE.Tests.Editor.Combat
                 missChance: missChance,
                 precision: precision,
                 isMelee: isMelee,
-                ownerFaction: ownerFaction);
+                ownerFaction: ownerFaction,
+                familyDamage: familyDamage);
 
         /// <summary>
         /// An RNG that returns scripted values and counts the rolls consumed. Needed for the avoidance
@@ -1861,6 +1866,85 @@ namespace PFE.Tests.Editor.Combat
             Assert.AreEqual(40f, target.LastOutcome.HpDamage, 1e-4f,
                 "rear 40-damage shot bypasses the armored turret shield and deals full 40");
             Assert.AreEqual(DamageOutcome.NoShield, target.LastOutcome.ShieldHpAfter);
+        }
+
+        // ── Creature-family damage multipliers (AS3 Unit.damage():3533-3562) ─────────────────
+
+        [TestCase(UnitFamily.Pony, 1.15f)]
+        [TestCase(UnitFamily.Zombie, 1.2f)]
+        [TestCase(UnitFamily.Robot, 1.25f)]
+        [TestCase(UnitFamily.Insect, 1.4f)]
+        [TestCase(UnitFamily.Monster, 1.5f)]
+        [TestCase(UnitFamily.Alicorn, 1.6f)]
+        public void BulletHit_AppliesTheMatchingFamilyMultiplier(UnitFamily family, float expectedMultiplier)
+        {
+            // Every field carries a distinct value so a mis-wired channel (zombie reading damPony,
+            // for example) fails the exact number rather than passing on an accidental match.
+            var multipliers = new FamilyDamageMultipliers(
+                pony: 1.15f, zombie: 1.2f, robot: 1.25f,
+                insect: 1.4f, monster: 1.5f, alicorn: 1.6f);
+
+            var system = MakeImmediate(testDamage: true);
+            var target = new FakeTarget { Health = 1000f, Family = family };
+
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 100f, familyDamage: multipliers),
+                target, Vector3.zero, bulletPosition: Vector3.zero));
+
+            Assert.AreEqual(100f * expectedMultiplier, target.LastOutcome.HpDamage, 1e-3f,
+                $"AS3 Unit.damage():3533-3562 multiplies a bullet hit on a {family} target by the " +
+                "matching Pers.dam* term.");
+        }
+
+        [Test]
+        public void BulletHit_AppliesEveryMatchingFamily_WhenATargetCarriesSeveralFlags()
+        {
+            // AS3 checks six independent `if (this.opt.X)` blocks, so multiple flags stack
+            // multiplicatively (Unit.as:3537-3560).
+            var multipliers = new FamilyDamageMultipliers(
+                pony: 1.15f, zombie: 1.2f, robot: 1f,
+                insect: 1f, monster: 1f, alicorn: 1f);
+
+            var system = MakeImmediate(testDamage: true);
+            var target = new FakeTarget { Health = 1000f, Family = UnitFamily.Pony | UnitFamily.Zombie };
+
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 100f, familyDamage: multipliers),
+                target, Vector3.zero, bulletPosition: Vector3.zero));
+
+            Assert.AreEqual(100f * 1.15f * 1.2f, target.LastOutcome.HpDamage, 1e-3f,
+                "A unit carrying both flags takes the product of both Pers.dam* terms.");
+        }
+
+        [Test]
+        public void NonBulletHit_SkipsFamilyMultipliers_EvenWithPlayerPerks()
+        {
+            // AS3's whole family block is inside `if(param3)` (Unit.as:3533). A melee sweep reaches
+            // `damage()` with no bullet, so the perk must not scale it.
+            var multipliers = new FamilyDamageMultipliers(pony: 1.5f);
+
+            var system = MakeImmediate(testDamage: true);
+            var target = new FakeTarget { Health = 1000f, Family = UnitFamily.Pony };
+
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 100f, familyDamage: multipliers),
+                target, Vector3.zero));
+
+            Assert.AreEqual(100f, target.LastOutcome.HpDamage, 1e-3f,
+                "Without a bullet (PendingDamage.HasBullet false) the family block must not run.");
+        }
+
+        [Test]
+        public void BulletHit_LeavesDamageUnchanged_WhenAttackerHasNoFamilyPerks()
+        {
+            var system = MakeImmediate(testDamage: true);
+            var target = new FakeTarget { Health = 1000f, Family = UnitFamily.Pony };
+
+            system.Report(PendingDamage.Direct(
+                Context(baseDamage: 100f), target, Vector3.zero, bulletPosition: Vector3.zero));
+
+            Assert.AreEqual(100f, target.LastOutcome.HpDamage, 1e-3f,
+                "Default FamilyDamageMultipliers is the identity — no perk, no change.");
         }
     }
 }

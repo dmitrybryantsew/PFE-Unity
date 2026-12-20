@@ -497,6 +497,22 @@ namespace PFE.Systems.Combat
             // resistant target armour that lasts longer than the oracle's.
             incoming *= VulnerabilitiesFor(target).GetVulnerability(ctx.DamageType);
 
+            // ── Creature-family multiplier — AS3 `Unit.damage():3533-3562` ──────────────────────
+            //     if(param3)
+            //        if(param3.owner && param3.owner.player && Boolean(this.opt)) {
+            //           if(this.opt.pony)    param1 *= owner.pers.damPony;
+            //           if(this.opt.zombie)  param1 *= owner.pers.damZombie;
+            //           ... robot / insect / monster / alicorn ...
+            //        }
+            // Gated on `param3` (a bullet): melee (`udarUnit`) and blasts reach `damage()` with no
+            // bullet and never take it. The owner-side player check is carried by the values — an
+            // enemy source answers 1 for every family, so only the player's Pers perks move the hit.
+            // Sits after vulnerability and before the zero gate, exactly where the oracle puts it.
+            if (hit.HasBullet && target.Family != UnitFamily.None)
+            {
+                incoming *= ctx.FamilyDamage.For(target.Family);
+            }
+
             // AS3 `:3563-3566` — `if(param1 == 0) return 0`. A zeroed hit is not "0 damage applied":
             // it does nothing at all. No wear, no floating number, no event — so the resolver must not
             // fall through and hand `DamageOutcome.None` to a target that would still record a hit.

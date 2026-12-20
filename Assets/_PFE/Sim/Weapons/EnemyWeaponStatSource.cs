@@ -41,6 +41,12 @@ namespace PFE.Systems.Weapons
         public float AllDamMult => 1f;
         public float GunsDamMult => 1f;
         public float SpellsDamMult => 1f;
+        public float DamPony => 1f;
+        public float DamZombie => 1f;
+        public float DamRobot => 1f;
+        public float DamInsect => 1f;
+        public float DamMonster => 1f;
+        public float DamAlicorn => 1f;
         public float CritCh => 0f;
         public float CritDamMult => 2f;
         public float WeaponPerkStat(string family, string stat, float fallback) => fallback;

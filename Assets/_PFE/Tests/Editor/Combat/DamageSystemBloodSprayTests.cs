@@ -240,6 +240,9 @@ namespace PFE.Tests.Editor.Combat
             /// <summary>AS3 <c>this.shitArmor</c> — inert while <see cref="ShieldHp"/> is 0.</summary>
             public float ShieldArmor { get; set; } = 20f;
 
+            /// <summary>AS3 <c>this.opt</c> — a plain target carries no creature family.</summary>
+            public UnitFamily Family { get; set; } = UnitFamily.None;
+
             public DamageOutcome LastOutcome;
 
             public void TakeDamage(float damage) => Health -= damage;

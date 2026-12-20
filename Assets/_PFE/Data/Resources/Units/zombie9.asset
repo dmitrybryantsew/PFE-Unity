@@ -66,7 +66,7 @@ MonoBehaviour:
   isNpc: 0
   canOverlook: 0
   isPony: 0
-  isZombie: 0
+  isZombie: 1
   isInsect: 0
   isMechanical: 0
   isAlicorn: 0
