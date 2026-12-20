@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using NUnit.Framework;
+using PFE.Data.Definitions;
+using PFE.Data.Definitions.Campaign;
 using PFE.Systems.Campaign;
 using PFE.Tests.Editor.Common;
 using PFE.UI.Common;
@@ -1083,6 +1086,364 @@ namespace PFE.Tests.EditMode.UI
             var rect = (RectTransform)bar;
             Assert.That(rect.anchoredPosition.x, Is.EqualTo(420f).Within(0.001f));
             Assert.That(rect.anchoredPosition.y, Is.EqualTo(-100f).Within(0.001f));
+        }
+
+        // ── World map (sub-tab 3) geometry, animation & land-transition wiring ──
+
+        [Test]
+        public void WorldMap_BackdropAsset_IsClean552x552Shape800()
+        {
+            // Shape 800 (bitmap 799 550x550 + 5x5 grid + 1 px outer border) is 552x552 with no
+            // baked sim_wmap squares and no 25 px top transparent padding from sprite 834's export.
+            string path = Path.Combine(
+                SourceLint.ProjectRoot(), "Assets", "_PFE", "Art", "UI", "Interface",
+                "PipBuck_InfoWorldMap.png");
+            Assert.That(File.Exists(path), Is.True, "World map backdrop PNG is missing: " + path);
+
+            byte[] header = new byte[24];
+            using (FileStream fs = File.OpenRead(path))
+            {
+                int read = fs.Read(header, 0, header.Length);
+                Assert.That(read, Is.EqualTo(24));
+            }
+
+            int width = (header[16] << 24) | (header[17] << 16) | (header[18] << 8) | header[19];
+            int height = (header[20] << 24) | (header[21] << 16) | (header[22] << 8) | header[23];
+            Assert.That(width, Is.EqualTo((int)PipInfoFrame.WorldBackdropWidth));
+            Assert.That(height, Is.EqualTo((int)PipInfoFrame.WorldBackdropHeight));
+        }
+
+        private static void AssertFullSpriteRect(string metaPath, int expectedWidth, int expectedHeight)
+        {
+            Assert.That(File.Exists(metaPath), Is.True, "Sprite meta is missing: " + metaPath);
+            string yaml = File.ReadAllText(metaPath);
+
+            Match rect = Regex.Match(yaml,
+                @"rect:[ \t]*\r?\n[ \t]*serializedVersion:[ \t]*2[ \t]*\r?\n" +
+                @"[ \t]*x:[ \t]*(-?\d+)[ \t]*\r?\n[ \t]*y:[ \t]*(-?\d+)[ \t]*\r?\n" +
+                @"[ \t]*width:[ \t]*(\d+)[ \t]*\r?\n[ \t]*height:[ \t]*(\d+)");
+            Assert.That(rect.Success, Is.True, "No sprite rect in " + metaPath);
+            Assert.That(rect.Groups[1].Value, Is.EqualTo("0"), "rect.x in " + metaPath);
+            Assert.That(rect.Groups[2].Value, Is.EqualTo("0"), "rect.y in " + metaPath);
+            Assert.That(rect.Groups[3].Value, Is.EqualTo(expectedWidth.ToString()),
+                "rect.width in " + metaPath);
+            Assert.That(rect.Groups[4].Value, Is.EqualTo(expectedHeight.ToString()),
+                "rect.height in " + metaPath);
+
+            MatchCollection sprites = Regex.Matches(yaml, @"(?m)^    - serializedVersion:[ \t]*2[ \t]*\r?$");
+            Assert.That(sprites.Count, Is.EqualTo(1),
+                "Expected a single sprite entry in " + metaPath + ", found " + sprites.Count);
+
+            string pngPath = metaPath.Substring(0, metaPath.Length - ".meta".Length);
+            Assert.That(File.Exists(pngPath), Is.True, "Sprite PNG is missing: " + pngPath);
+
+            byte[] header = new byte[24];
+            using (FileStream fs = File.OpenRead(pngPath))
+            {
+                Assert.That(fs.Read(header, 0, header.Length), Is.EqualTo(24),
+                    "PNG header is truncated: " + pngPath);
+            }
+
+            int width = (header[16] << 24) | (header[17] << 16) | (header[18] << 8) | header[19];
+            int height = (header[20] << 24) | (header[21] << 16) | (header[22] << 8) | header[23];
+            Assert.That(width, Is.EqualTo(expectedWidth), "PNG width for " + pngPath);
+            Assert.That(height, Is.EqualTo(expectedHeight), "PNG height for " + pngPath);
+        }
+
+        [Test]
+        public void WorldMap_SpriteMetaRects_MatchFullFrameBounds()
+        {
+            string interfaceRoot = Path.Combine(
+                SourceLint.ProjectRoot(), "Assets", "_PFE", "Art", "UI", "Interface");
+
+            string iconsFolder = Path.Combine(interfaceRoot, "InfoLandIcons");
+            string[] iconMetas = Directory.GetFiles(iconsFolder, "f*.png.meta");
+            Assert.That(iconMetas.Length, Is.EqualTo(26), "InfoLandIcons frame count");
+            foreach (string meta in iconMetas)
+            {
+                AssertFullSpriteRect(meta, (int)PipInfoFrame.WorldIconSize,
+                    (int)PipInfoFrame.WorldIconSize);
+            }
+
+            string signFolder = Path.Combine(interfaceRoot, "InfoSign");
+            string[] signMetas = Directory.GetFiles(signFolder, "f*.png.meta");
+            Assert.That(signMetas.Length, Is.EqualTo(40), "InfoSign frame count");
+            foreach (string meta in signMetas)
+            {
+                AssertFullSpriteRect(meta, (int)PipInfoFrame.WorldNodeSize,
+                    (int)PipInfoFrame.WorldNodeSize);
+            }
+
+            AssertFullSpriteRect(Path.Combine(interfaceRoot, "PipBuck_InfoLandNode.png.meta"),
+                (int)PipInfoFrame.WorldNodeSize, (int)PipInfoFrame.WorldNodeSize);
+            AssertFullSpriteRect(Path.Combine(interfaceRoot, "PipBuck_InfoWorldMap.png.meta"),
+                (int)PipInfoFrame.WorldBackdropWidth, (int)PipInfoFrame.WorldBackdropHeight);
+
+            string[] selectionMetas = Directory.GetFiles(
+                Path.Combine(interfaceRoot, "InfoLandSelection"), "f*.png.meta");
+            Assert.That(selectionMetas.Length, Is.EqualTo(2), "InfoLandSelection frame count");
+            foreach (string meta in selectionMetas)
+            {
+                AssertFullSpriteRect(meta, (int)PipInfoFrame.WorldSelectionSize,
+                    (int)PipInfoFrame.WorldSelectionSize);
+            }
+        }
+
+        [Test]
+        public void WorldMap_AllTwentySevenNodeHitboxes_HaveZeroPairwiseOverlap()
+        {
+            // At 118x118 (the sign animation box), 50 pairs of neighbouring nodes overlap raycast
+            // rects. At 42x42 (zad's visible square), zero pairs overlap.
+            IReadOnlyList<TravelNode> nodes = PipTravelMapLayout.Nodes;
+            float half = PipInfoFrame.WorldSelectionSize * 0.5f;
+
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                for (int j = i + 1; j < nodes.Count; j++)
+                {
+                    TravelNode a = nodes[i];
+                    TravelNode b = nodes[j];
+                    float reach = half * (a.Scale + b.Scale);
+                    bool overlap = Mathf.Abs(a.X - b.X) < reach && Mathf.Abs(a.Y - b.Y) < reach;
+                    Assert.That(overlap, Is.False,
+                        $"World map hitboxes overlap for '{a.LandId}' and '{b.LandId}'.");
+                }
+            }
+        }
+
+        [Test]
+        public void WorldMap_PanelAndBackdrop_AlignFlashOriginWithNodePlacements()
+        {
+            var rootGo = new GameObject("WorldMapAlignmentTestRoot", typeof(RectTransform));
+            _viewObjects.Add(rootGo);
+
+            PipBuckCompositionDefinition comp = ScriptableObject.CreateInstance<PipBuckCompositionDefinition>();
+            try
+            {
+                comp.infoWorldWindow = MakeSprite(552, 552, _textures, _sprites);
+                var panel = new PipInfoWorldPanel();
+                panel.Build((RectTransform)rootGo.transform, comp);
+
+                var visWMap = (RectTransform)rootGo.transform.Find("visWMap");
+                Assert.That(visWMap, Is.Not.Null);
+                Assert.That(visWMap.anchoredPosition.x, Is.EqualTo(PipInfoFrame.WorldPanelX).Within(0.001f));
+                Assert.That(visWMap.anchoredPosition.y, Is.EqualTo(-PipInfoFrame.WorldPanelY).Within(0.001f));
+                Assert.That(visWMap.sizeDelta.x, Is.EqualTo(550f).Within(0.001f));
+                Assert.That(visWMap.sizeDelta.y, Is.EqualTo(550f).Within(0.001f));
+
+                var backdrop = (RectTransform)visWMap.Find("backdrop");
+                Assert.That(backdrop, Is.Not.Null);
+                Assert.That(backdrop.anchoredPosition.x, Is.EqualTo(-1f).Within(0.001f));
+                Assert.That(backdrop.anchoredPosition.y, Is.EqualTo(1f).Within(0.001f));
+                Assert.That(backdrop.sizeDelta.x, Is.EqualTo(552f).Within(0.001f));
+                Assert.That(backdrop.sizeDelta.y, Is.EqualTo(552f).Within(0.001f));
+                Assert.That(backdrop.GetComponent<Image>().raycastTarget, Is.False);
+
+                var plant = (RectTransform)visWMap.Find("node_random_plant");
+                Assert.That(plant, Is.Not.Null);
+                Assert.That(plant.anchoredPosition.x, Is.EqualTo(164.9f).Within(0.01f));
+                Assert.That(plant.anchoredPosition.y, Is.EqualTo(-330.0f).Within(0.01f));
+                Assert.That(plant.localScale.x, Is.EqualTo(1.25f).Within(0.001f));
+                Assert.That(plant.sizeDelta.x, Is.EqualTo(PipInfoFrame.WorldSelectionSize).Within(0.001f));
+                Assert.That(plant.sizeDelta.y, Is.EqualTo(PipInfoFrame.WorldSelectionSize).Within(0.001f));
+                Assert.That(plant.GetComponent<Image>().color.a, Is.EqualTo(0f));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(comp);
+            }
+        }
+
+        [Test]
+        public void WorldMap_SignAnimation_StartsOnVisibleFrameOneAndAdvancesAt30Hz()
+        {
+            var rootGo = new GameObject("WorldMapSignTestRoot", typeof(RectTransform));
+            _viewObjects.Add(rootGo);
+
+            PipBuckCompositionDefinition comp = ScriptableObject.CreateInstance<PipBuckCompositionDefinition>();
+            try
+            {
+                var signFrames = new Sprite[4];
+                for (int i = 0; i < signFrames.Length; i++)
+                {
+                    signFrames[i] = MakeSprite(118, 118, _textures, _sprites);
+                }
+                comp.infoSignFrames = signFrames;
+
+                var source = new ViewInfoSource
+                {
+                    Snapshot = new PipInfoSnapshot
+                    {
+                        HelpMess = true,
+                        TravelUnlocked = true,
+                    },
+                };
+                source.Snapshot.Lands.Add(new PipLandFacts
+                {
+                    LandId = "random_plant",
+                    Access = true,
+                    Visited = false,
+                    CanTravel = true,
+                    Loaded = true,
+                });
+
+                var view = new PipPageInfoView(source);
+                view.Configure(comp, null, ViewTable);
+                view.Build((RectTransform)rootGo.transform);
+                view.SetStatus(PipInfoFrame.WorldSubPage);
+
+                Image signImage = rootGo.transform
+                    .Find("PipInfo Page/visWMap/node_random_plant/sign")
+                    .GetComponent<Image>();
+
+                Assert.That(signImage.gameObject.activeSelf, Is.True);
+                Assert.That(view.WorldPanel.SignFrameIndex, Is.EqualTo(1),
+                    "Frame 0 (f001.png) is blank; Refresh must start on frame 1 so the pulse is visible.");
+                Assert.That(signImage.sprite, Is.SameAs(signFrames[1]));
+
+                view.Step();
+                Assert.That(view.WorldPanel.SignFrameIndex, Is.EqualTo(2));
+                Assert.That(signImage.sprite, Is.SameAs(signFrames[2]));
+
+                view.Step();
+                view.Step();
+                Assert.That(view.WorldPanel.SignFrameIndex, Is.EqualTo(0),
+                    "Sign animation wraps modulo frame count.");
+                Assert.That(signImage.sprite, Is.SameAs(signFrames[0]));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(comp);
+            }
+        }
+
+        [Test]
+        public void WorldMap_TopTextChanged_PublishesInfoTravelOnlyWhenTravelUnlocked()
+        {
+            const string travelXml = @"<all>
+  <pip id='infotravel'><n>Select destination</n></pip>
+  <pip id='trans'><n>Travel</n></pip>
+  <info id='noTravel'><n>Cannot travel now</n></info>
+</all>";
+            PipTextTable table = PipTextTable.Parse(travelXml);
+
+            var rootGo = new GameObject("WorldMapTopTextTestRoot", typeof(RectTransform));
+            _viewObjects.Add(rootGo);
+
+            var source = new ViewInfoSource
+            {
+                Snapshot = new PipInfoSnapshot { TravelUnlocked = true },
+            };
+
+            string lastTopText = null;
+            var view = new PipPageInfoView(source)
+            {
+                TopTextChanged = text => lastTopText = text,
+            };
+            view.Configure(null, null, table);
+            view.Build((RectTransform)rootGo.transform);
+
+            view.SetStatus(PipInfoFrame.WorldSubPage);
+            Assert.That(lastTopText, Is.EqualTo("Select destination"));
+
+            source.Snapshot.TravelUnlocked = false;
+            view.Rebuild();
+            Assert.That(lastTopText, Is.Empty);
+
+            source.Snapshot.TravelUnlocked = true;
+            view.SetStatus(PipInfoFrame.QuestSubPage);
+            Assert.That(lastTopText, Is.Empty);
+        }
+
+        [Test]
+        public void WorldMap_NodeClick_PlaysSoundOne_AndSurfacesNoTravelRefusal()
+        {
+            const string travelXml = @"<all>
+  <pip id='trans'><n>Travel</n></pip>
+  <info id='noTravel'><n>Cannot travel right now</n></info>
+</all>";
+            PipTextTable table = PipTextTable.Parse(travelXml);
+
+            var rootGo = new GameObject("WorldMapClickTestRoot", typeof(RectTransform));
+            _viewObjects.Add(rootGo);
+
+            var source = new ViewInfoSource
+            {
+                Snapshot = new PipInfoSnapshot { TravelUnlocked = true },
+            };
+            source.Snapshot.Lands.Add(new PipLandFacts
+            {
+                LandId = "random_plant",
+                Access = true,
+                CanTravel = true,
+                Loaded = true,
+            });
+            source.Snapshot.Lands.Add(new PipLandFacts
+            {
+                LandId = "bunker",
+                Access = true,
+                CanTravel = false,
+                Loaded = true,
+            });
+
+            var sounds = new List<int>();
+            var infoKeys = new List<string>();
+            var view = new PipPageInfoView(source)
+            {
+                SoundRequested = id => sounds.Add(id),
+                InfoTextRequested = key => infoKeys.Add(key),
+            };
+            view.Configure(null, null, table);
+            view.Build((RectTransform)rootGo.transform);
+            view.SetStatus(PipInfoFrame.WorldSubPage);
+
+            Transform page = rootGo.transform.Find("PipInfo Page");
+            Text bottom = TextNamed(page, "bottext");
+            GameObject confirm = page.Find("butOk").gameObject;
+
+            // Untravelable node -> clears target, hides butOk, surfaces `noTravel`, plays pip.snd(1).
+            var bunkerClick = page.Find("visWMap/node_bunker").GetComponent<IPointerClickHandler>();
+            Assert.That(bunkerClick, Is.Not.Null);
+            bunkerClick.OnPointerClick(null);
+            Assert.That(view.TargetLand, Is.Empty);
+            Assert.That(confirm.activeSelf, Is.False);
+            Assert.That(infoKeys, Is.EqualTo(new[] { "noTravel" }));
+            Assert.That(bottom.gameObject.activeSelf, Is.True);
+            Assert.That(bottom.text, Is.EqualTo("Cannot travel right now"));
+            Assert.That(sounds, Is.EqualTo(new[] { 1 }));
+
+            // Travelable node -> picks target, shows butOk, clears refusal, plays pip.snd(1).
+            var plantClick = page.Find("visWMap/node_random_plant").GetComponent<IPointerClickHandler>();
+            Assert.That(plantClick, Is.Not.Null);
+            plantClick.OnPointerClick(null);
+            Assert.That(view.TargetLand, Is.EqualTo("random_plant"));
+            Assert.That(confirm.activeSelf, Is.True);
+            Assert.That(bottom.gameObject.activeSelf, Is.False);
+            Assert.That(sounds, Is.EqualTo(new[] { 1, 1 }));
+        }
+
+        [Test]
+        public void PlayerPipInfoSource_CountClosedProbs_CountsOnlySetProbTriggers()
+        {
+            var probs = new List<ProbRoomDefinition>
+            {
+                new ProbRoomDefinition { id = "plant_a" },
+                new ProbRoomDefinition { id = "plant_b" },
+                new ProbRoomDefinition { id = "plant_c" },
+                new ProbRoomDefinition { id = "" },
+                null,
+            };
+
+            var setTriggers = new HashSet<string>(StringComparer.Ordinal)
+            {
+                "prob_plant_a",
+                "prob_plant_c",
+                "other_trigger",
+            };
+
+            int closed = PlayerPipInfoSource.CountClosedProbs(probs, key => setTriggers.Contains(key));
+            Assert.That(closed, Is.EqualTo(2));
+            Assert.That(PlayerPipInfoSource.CountClosedProbs(null, _ => true), Is.EqualTo(0));
         }
     }
 }

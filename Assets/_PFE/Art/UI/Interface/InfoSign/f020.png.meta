@@ -5,15 +5,6 @@ TextureImporter:
   - first:
       213: -3269660356630656930
     second: f020_0
-  - first:
-      213: 6329878531183035571
-    second: f020_1
-  - first:
-      213: 8171301745113964780
-    second: f020_2
-  - first:
-      213: -4075663597999312308
-    second: f020_3
   externalObjects: {}
   serializedVersion: 13
   mipmaps:
@@ -125,10 +116,10 @@ TextureImporter:
       name: f020_0
       rect:
         serializedVersion: 2
-        x: 48
-        y: 82
-        width: 23
-        height: 13
+        x: 0
+        y: 0
+        width: 118
+        height: 118
       alignment: 0
       pivot: {x: 0, y: 0}
       border: {x: 0, y: 0, z: 0, w: 0}
@@ -139,72 +130,6 @@ TextureImporter:
       bones: []
       spriteID: e584ad2aa35df92d0800000000000000
       internalID: -3269660356630656930
-      vertices: []
-      indices: 
-      edges: []
-      weights: []
-    - serializedVersion: 2
-      name: f020_1
-      rect:
-        serializedVersion: 2
-        x: 23
-        y: 47
-        width: 13
-        height: 23
-      alignment: 0
-      pivot: {x: 0, y: 0}
-      border: {x: 0, y: 0, z: 0, w: 0}
-      customData: 
-      outline: []
-      physicsShape: []
-      tessellationDetail: -1
-      bones: []
-      spriteID: 3b4498aacfe38d750800000000000000
-      internalID: 6329878531183035571
-      vertices: []
-      indices: 
-      edges: []
-      weights: []
-    - serializedVersion: 2
-      name: f020_2
-      rect:
-        serializedVersion: 2
-        x: 83
-        y: 47
-        width: 13
-        height: 23
-      alignment: 0
-      pivot: {x: 0, y: 0}
-      border: {x: 0, y: 0, z: 0, w: 0}
-      customData: 
-      outline: []
-      physicsShape: []
-      tessellationDetail: -1
-      bones: []
-      spriteID: ce02c0ec4ab466170800000000000000
-      internalID: 8171301745113964780
-      vertices: []
-      indices: 
-      edges: []
-      weights: []
-    - serializedVersion: 2
-      name: f020_3
-      rect:
-        serializedVersion: 2
-        x: 48
-        y: 22
-        width: 23
-        height: 13
-      alignment: 0
-      pivot: {x: 0, y: 0}
-      border: {x: 0, y: 0, z: 0, w: 0}
-      customData: 
-      outline: []
-      physicsShape: []
-      tessellationDetail: -1
-      bones: []
-      spriteID: c42b2492d855077c0800000000000000
-      internalID: -4075663597999312308
       vertices: []
       indices: 
       edges: []
@@ -224,9 +149,6 @@ TextureImporter:
       entries: []
     nameFileIdTable:
       f020_0: -3269660356630656930
-      f020_1: 6329878531183035571
-      f020_2: 8171301745113964780
-      f020_3: -4075663597999312308
   mipmapLimitGroupName: 
   pSDRemoveMatte: 0
   userData: 

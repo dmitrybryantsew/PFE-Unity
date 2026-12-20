@@ -116,10 +116,10 @@ TextureImporter:
       name: PipBuck_InfoLandNode_0
       rect:
         serializedVersion: 2
-        x: 38
-        y: 37
-        width: 43
-        height: 43
+        x: 0
+        y: 0
+        width: 118
+        height: 118
       alignment: 0
       pivot: {x: 0, y: 0}
       border: {x: 0, y: 0, z: 0, w: 0}

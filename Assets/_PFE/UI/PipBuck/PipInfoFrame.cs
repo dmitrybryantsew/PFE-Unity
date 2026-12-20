@@ -371,19 +371,42 @@ namespace PFE.UI.PipBuck
         public const int WorldBackdropCharId = 800;
 
         /// <summary>
-        /// The travel map panel's size — sprite 834 exports 571x597. The 27 nodes span x 58..511 and
-        /// y 43..512, and each node's own clip (833) is 118x118 centred on its placement, so the
-        /// outermost node reaches x 18..551 and y -16..571: both inside the export, which is the check
-        /// that the placement table and the panel size describe the same object.
+        /// The travel map's continent area — bitmap 799 inside <c>Shape 800</c> spans <c>0..550</c> on
+        /// both axes. Every placement in <see cref="PipTravelMapLayout.Nodes"/> is in this 550x550
+        /// Flash coordinate space (origin <c>(0, 0)</c> at the top-left of the continent).
+        ///
+        /// <para><b>Why not 571x597.</b> Sprite 834's flat FFDec export was 571x597 because it
+        /// composited all 27 <c>sim_wmap</c> children (baking their frame-1 black squares into the
+        /// background) and padded the canvas by 25 px at the top / 19 px right / 20 px bottom to fit
+        /// the 118x118 <c>sign</c> clips of edge nodes (<c>comm</c>, <c>mtn</c>, <c>test</c>). Treating
+        /// that padded canvas as origin <c>(0, 0)</c> shifted the continent 25 px down and left every
+        /// discovered icon ~25.5 px above its baked square.</para>
         /// </summary>
-        public const float WorldPanelWidth = 571f;
+        public const float WorldPanelWidth = 550f;
 
         /// <inheritdoc cref="WorldPanelWidth"/>
-        public const float WorldPanelHeight = 597f;
+        public const float WorldPanelHeight = 550f;
 
         /// <summary>
-        /// The travel node clip's own size — <c>sim_wmap</c> (833) exports 118x118, and its placements
-        /// are node CENTRES (they are spread over the whole 571x597 panel).
+        /// The clean <c>Shape 800</c> backdrop's export size — 550x550 bitmap 799 plus the 1 px outer
+        /// <c>#00ff99</c> stroke on all four sides (552x552).
+        /// </summary>
+        public const float WorldBackdropWidth = 552f;
+
+        /// <inheritdoc cref="WorldBackdropWidth"/>
+        public const float WorldBackdropHeight = 552f;
+
+        /// <summary>
+        /// Pixel offset from the clean <c>Shape 800</c> PNG's top-left corner to Flash origin
+        /// <c>(0, 0)</c> — the 1 px outer border stroke (bitmap 799 starts at PNG pixel <c>(1, 1)</c>).
+        /// </summary>
+        public const float WorldBackdropOriginOffset = 1f;
+
+        /// <summary>
+        /// The travel node clip's full animation box — <c>sim_wmap</c> (833) / <c>visualSign1</c> (832)
+        /// export 118x118 centred on the node placement. Used for the non-raycasting <c>sign</c> pulse
+        /// ring; the clickable node hit box uses <see cref="WorldSelectionSize"/> (42x42) so adjacent
+        /// nodes never overlap hit areas.
         /// </summary>
         public const float WorldNodeSize = 118f;
 

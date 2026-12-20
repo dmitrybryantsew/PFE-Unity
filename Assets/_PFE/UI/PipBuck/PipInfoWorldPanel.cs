@@ -72,6 +72,13 @@ namespace PFE.UI.PipBuck
         private readonly Dictionary<string, NodeView> _nodes =
             new Dictionary<string, NodeView>(StringComparer.Ordinal);
 
+        /// <summary>
+        /// Current frame index into <c>infoSignFrames</c> (40 frames, 30 Hz). Frame 0 (<c>f001.png</c>)
+        /// is blank in the SWF; frames 1..20 carry the shrinking pulse ring and 21..39 are the pause
+        /// between pulses. Starting at frame 1 makes newly unlocked lands immediately legible on open.
+        /// </summary>
+        private int _signFrame = 1;
+
         public bool IsBuilt => _root != null;
 
         public bool IsVisible => _root != null && _root.gameObject.activeSelf;
@@ -80,18 +87,21 @@ namespace PFE.UI.PipBuck
         /// "is anything missing" question is asked against.</summary>
         public int NodeCount => _nodes.Count;
 
+        /// <summary>Current frame index of the 30 Hz <c>sign</c> animation (0..39).</summary>
+        public int SignFrameIndex => _signFrame;
+
         private sealed class NodeView
         {
             public RectTransform Root;
 
-            /// <summary>The node clip's own art — <c>sim_wmap</c> (833). This IS the root's Image: the
-            /// node clip and its backdrop are the same 118x118 box, and the Image doubles as the raycast
-            /// target either way (transparent when there is no art).</summary>
-            public Image Backdrop;
+            /// <summary>The node's transparent 42x42 hit area (matching <c>zad</c>'s visible box so
+            /// adjacent nodes never overlap raycast rects).</summary>
+            public Image HitArea;
 
             public Image Icon;
             public Image Selection;
             public Image Sign;
+            public bool HasSign;
         }
 
         // ── Construction ──────────────────────────────────────────────────────
@@ -100,9 +110,9 @@ namespace PFE.UI.PipBuck
         /// Creates the 27 nodes under the page root, hidden.
         ///
         /// <para><b>The nodes are placed at their centres.</b> Sprite 834's placements are node
-        /// <i>centres</i> (they span x 58..511 over a 571-wide panel), so each node rect is built with a
-        /// centre pivot — the one place in this device where the top-left rule does not apply, and the
-        /// reason <see cref="PipTravelMapLayout.Nodes"/> carries a scale as well as a position.</para>
+        /// <i>centres</i> (they span x 58..511 over the 550x550 continent), so each node rect is built
+        /// with a centre pivot — the one place in this device where the top-left rule does not apply,
+        /// and the reason <see cref="PipTravelMapLayout.Nodes"/> carries a scale as well as a position.</para>
         /// </summary>
         public void Build(RectTransform pageRoot, PipBuckCompositionDefinition composition)
         {
@@ -121,13 +131,21 @@ namespace PFE.UI.PipBuck
             _root.sizeDelta = new Vector2(PipInfoFrame.WorldPanelWidth, PipInfoFrame.WorldPanelHeight);
             Place(_root, PipInfoFrame.WorldPanelX, PipInfoFrame.WorldPanelY);
 
-            // The window's own art — the continent the 27 nodes sit on, sprite 834's flat export
-            // (571x597 = this panel's own size, so art and panel are the same box). Created BEFORE the
-            // nodes so the nodes are later siblings and draw on top.
+            // The window's own art — Shape 800 (550x550 bitmap 799 + grid + 1 px outer border = 552x552).
+            // Offset by (-1, +1) so Flash origin (0, 0) inside the PNG (pixel 1,1) aligns with `_root`'s
+            // top-left (0, 0) and every node at (node.X, -node.Y) lands at exact Flash coordinates.
+            // Created BEFORE the nodes so the nodes are later siblings and draw on top.
             Sprite windowSprite = _composition != null ? _composition.infoWorldWindow : null;
             if (windowSprite != null)
             {
-                Image art = _root.gameObject.AddComponent<Image>();
+                RectTransform backdropRect = CreateRect("backdrop", _root);
+                backdropRect.sizeDelta = new Vector2(PipInfoFrame.WorldBackdropWidth,
+                    PipInfoFrame.WorldBackdropHeight);
+                backdropRect.anchoredPosition = new Vector2(
+                    -PipInfoFrame.WorldBackdropOriginOffset,
+                    PipInfoFrame.WorldBackdropOriginOffset);
+
+                Image art = backdropRect.gameObject.AddComponent<Image>();
                 art.sprite = windowSprite;
                 art.raycastTarget = false;
             }
@@ -155,25 +173,26 @@ namespace PFE.UI.PipBuck
             rect.SetParent(_root, false);
             rect.anchorMin = rect.anchorMax = new Vector2(0f, 1f);
             rect.pivot = new Vector2(0.5f, 0.5f);   // the placement is the node's CENTRE
-            rect.sizeDelta = new Vector2(PipInfoFrame.WorldNodeSize, PipInfoFrame.WorldNodeSize);
+            // Size the node hit rect to `zad`'s 42x42 visible square rather than `sign`'s 118x118
+            // animation box: at 118x118, 50 pairs of neighbouring nodes overlap raycast rects, whereas
+            // at 42x42 (scaled by node.Scale) zero pairs overlap.
+            rect.sizeDelta = new Vector2(SelectionSize, SelectionSize);
             rect.localScale = new Vector3(node.Scale, node.Scale, 1f);
             rect.anchoredPosition = new Vector2(node.X, -node.Y);
 
-            // A transparent Image still receives raycasts, so this is the node's hit area — the Oracle
-            // attaches its CLICK and MOUSE_OVER listeners to the node clip itself
-            // (PipPageInfo.as:167-168). With art it is also the node's backdrop: `visWMap[land.id]` IS
-            // a sim_wmap instance (833, 118x118 — this rect's own size), so the backdrop belongs on the
-            // clip itself rather than on a child.
+            // Transparent raycast target — the visible square background and resting/selected outline
+            // are drawn by `zad` (803) frames 1/2 right below, matching `sim_wmap` (833) which carries
+            // only `zad`, `sim` and `sign` with no separate backdrop shape.
             Image hit = go.GetComponent<Image>();
-            Sprite nodeBack = _composition != null ? _composition.infoLandNodeBack : null;
-            hit.sprite = nodeBack;
-            hit.color = nodeBack != null ? Color.white : new Color(1f, 1f, 1f, 0f);
+            hit.sprite = null;
+            hit.color = new Color(1f, 1f, 1f, 0f);
+            hit.raycastTarget = true;
 
             var relay = go.AddComponent<NodeRelay>();
             relay.Panel = this;
             relay.LandId = node.LandId;
 
-            var view = new NodeView { Root = rect, Backdrop = hit };
+            var view = new NodeView { Root = rect, HitArea = hit };
 
             // `zad` (803) — the selection frame, drawn UNDER the icon: the Oracle's own depth order is
             // zad at 1, sim at 3, sign at 5. Frame 1 is the resting outline every visible node shows;
@@ -187,15 +206,19 @@ namespace PFE.UI.PipBuck
             // no-art fallback's.
             view.Icon = CreateChild(rect, "sim", IconSize, Color.white, null);
 
-            // `sign` (832) — the "new land" flag. With art it is the node's own box (the clip is 118x118,
-            // the same as the node); the inset size stays the no-art fallback's.
+            // `sign` (832) — the "new land" pulsing radar ring (118x118, raycastTarget = false so it
+            // expands cleanly beyond the 42x42 hit box without stealing neighbour clicks). Frame 1
+            // (`f002.png`, index 1) is the first visible ring frame because index 0 (`f001.png`) is blank.
             Sprite[] signFrames = _composition != null ? _composition.infoSignFrames : null;
             bool hasSignArt = signFrames != null && signFrames.Length > 0;
+            Sprite initialSignSprite = hasSignArt
+                ? signFrames[signFrames.Length > 1 ? 1 : 0]
+                : null;
             view.Sign = CreateChild(rect, "sign",
                 hasSignArt ? PipInfoFrame.WorldNodeSize
                            : PipInfoFrame.WorldSelectionSize - 2f * PipInfoFrame.WorldSignInset,
                 SignTint,
-                hasSignArt ? signFrames[0] : null);
+                initialSignSprite);
 
             _nodes[node.LandId] = view;
         }
@@ -244,6 +267,11 @@ namespace PFE.UI.PipBuck
 
             Sprite[] selectionFrames = _composition != null ? _composition.infoLandSelectionFrames : null;
             Sprite[] landIcons = _composition != null ? _composition.infoLandIcons : null;
+            Sprite[] signFrames = _composition != null ? _composition.infoSignFrames : null;
+
+            // Start at frame 1 (`f002.png`, first visible pulse frame) whenever the sign clip has
+            // multiple frames, because frame 0 (`f001.png`) is blank in the SWF.
+            _signFrame = signFrames != null && signFrames.Length > 1 ? 1 : 0;
 
             // Every node is hidden first, then the ones the model offered are shown. The Oracle does not
             // do this — it relies on each node having been left hidden by the previous pass — but the
@@ -251,6 +279,7 @@ namespace PFE.UI.PipBuck
             // save load) and a stale visible node would then be wrong with nothing to notice it.
             foreach (NodeView view in _nodes.Values)
             {
+                view.HasSign = false;
                 if (view.Root != null && view.Root.gameObject.activeSelf)
                 {
                     view.Root.gameObject.SetActive(false);
@@ -266,15 +295,6 @@ namespace PFE.UI.PipBuck
 
                 view.Root.gameObject.SetActive(result.Draw.Visible);
                 if (!result.Draw.Visible) continue;
-
-                // `sim.alpha` — the whole node dims, not just its icon: the Oracle sets it on the node
-                // clip (`PipPageInfo.as:181`, `:186`), which carries the backdrop, the selection frame
-                // and the icon. Each child gets the alpha; the hit area's own fill stays fully
-                // transparent when there is no backdrop art, because it is a raycast target, not art.
-                if (view.Backdrop != null && view.Backdrop.sprite != null)
-                {
-                    view.Backdrop.color = new Color(1f, 1f, 1f, result.Draw.Alpha);
-                }
 
                 bool selected = !string.IsNullOrEmpty(selectedLandId) &&
                                 string.Equals(selectedLandId, result.Node.LandId, StringComparison.Ordinal);
@@ -317,21 +337,44 @@ namespace PFE.UI.PipBuck
                     }
                 }
 
-                // `sign.play(); sign.visible = true` — the marker only ever appears in the port; with
-                // art it draws frame 1 of the 40, without it the inset outline. Animating it would need
-                // a per-frame driver the page does not have and the Oracle does not require to be
-                // legible.
+                // `sign.play(); sign.visible = true` (:190-191) — animated 40-frame pulse driven by
+                // Step() at 30 Hz. Without art it falls back to the inset tinted outline.
+                view.HasSign = result.Draw.Sign;
                 if (view.Sign != null)
                 {
                     view.Sign.gameObject.SetActive(result.Draw.Sign);
-                    if (view.Sign.sprite != null)
+                    if (signFrames != null && signFrames.Length > 0)
                     {
+                        view.Sign.sprite = signFrames[_signFrame];
                         view.Sign.color = new Color(1f, 1f, 1f, result.Draw.Alpha);
                     }
                     else
                     {
                         view.Sign.color = new Color(SignTint.r, SignTint.g, SignTint.b, result.Draw.Alpha);
                     }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Advances the 30 Hz <c>visualSign1</c> (832) pulse animation on every active "new land" node.
+        /// Called from <c>PipPageInfoView.Step</c> while the World sub-tab is showing.
+        /// </summary>
+        public void Step()
+        {
+            if (!IsVisible) return;
+
+            Sprite[] signFrames = _composition != null ? _composition.infoSignFrames : null;
+            if (signFrames == null || signFrames.Length <= 1) return;
+
+            _signFrame = (_signFrame + 1) % signFrames.Length;
+            Sprite frameSprite = signFrames[_signFrame];
+
+            foreach (NodeView view in _nodes.Values)
+            {
+                if (view.HasSign && view.Sign != null && view.Root != null && view.Root.gameObject.activeSelf)
+                {
+                    view.Sign.sprite = frameSprite;
                 }
             }
         }

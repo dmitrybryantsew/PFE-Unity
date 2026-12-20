@@ -17,6 +17,7 @@ using PFE.Systems.Map.Serialization;
 using PFE.Systems.Trade;
 using PFE.UI.MainMenu;
 using PFE.UI.Common;
+using PFE.UI.HUD;
 using PFE.UI.PipBuck.Pages;
 
 namespace PFE.UI.PipBuck
@@ -563,11 +564,15 @@ namespace PFE.UI.PipBuck
                         : 0;
                 },
 
+                // World.as:218 — `public var helpMess:Boolean = true;` enables the pulsing `sign` ring
+                // on newly accessible unvisited locations on the travel map until an options toggle turns
+                // it off.
+                HelpMessProvider = () => true,
+
                 // Deliberately left null, each for a reason recorded on the provider itself:
                 // RevealAllMapProvider (the console's drawAllMap — no port path can set it) and
                 // TestModeProvider (World.w.testMode — the shipped game's value is false and nothing
-                // in the port turns it on). HelpMessProvider is the options screen's, and page 5
-                // still has no page for it.
+                // in the port turns it on).
             };
 
             var infoPage = new PipPageInfoView(infoSource)
@@ -586,6 +591,24 @@ namespace PFE.UI.PipBuck
                 {
                     _manager.ViewModel.HelpText.Value = text ?? string.Empty;
                     _manager.ViewModel.HelpVisible.Value = buttonVisible;
+                },
+
+                // `setTopText("infotravel")` (PipPageInfo.as:90, :148-151) — titles the device strip
+                // while travel is unlocked on the World sub-tab and clears it on every other sub-tab.
+                TopTextChanged = text => _manager.ViewModel.TopText.Value = text ?? string.Empty,
+
+                // `pip.snd(1)` on every handled travel-node click (PipPageInfo.as:746).
+                SoundRequested = index => _manager.Play(index),
+
+                // `World.w.gui.infoText(key)` (PipPageInfo.as:721, :744, :756) — the HUD's corner
+                // message list, resolved through the same `f`-table lookup as the HUD's own handlers.
+                InfoTextRequested = key =>
+                {
+                    string line = PickupFeedbackRules.InfoLine(_text, key, null, null);
+                    if (line == null) return;
+
+                    InfoLogView log = FindFirstObjectByType<InfoLogView>(FindObjectsInactive.Include);
+                    if (log != null) log.Push(line);
                 },
 
                 // `game.beginMission(targetLand)` (PipPageInfo.as:762) and `pip.onoff(-1)` (:764).

@@ -142,6 +142,25 @@ namespace PFE.UI.PipBuck.Pages
         public Action<string, bool> HelpChanged { get; set; }
 
         /// <summary>
+        /// Raised when the page's device title strip changes — the Oracle's <c>setTopText()</c> /
+        /// <c>setTopText("infotravel")</c> (<c>PipPageInfo.as:90</c>, <c>:148-151</c>).
+        /// </summary>
+        public Action<string> TopTextChanged { get; set; }
+
+        /// <summary>
+        /// Requests a device interface sound — the Oracle's <c>pip.snd(1)</c> on every handled
+        /// travel-map node click (<c>PipPageInfo.as:746</c>).
+        /// </summary>
+        public Action<int> SoundRequested { get; set; }
+
+        /// <summary>
+        /// Raised when the page refuses an action with an info key — the Oracle's
+        /// <c>World.w.gui.infoText("noTravel")</c> / <c>infoText("noAct")</c>
+        /// (<c>PipPageInfo.as:721</c>, <c>:744</c>, <c>:756</c>).
+        /// </summary>
+        public Action<string> InfoTextRequested { get; set; }
+
+        /// <summary>
         /// Starts the travel the player confirmed — the Oracle's
         /// <c>game.beginMission(this.targetLand)</c> (<c>PipPageInfo.as:762</c>). Returns true when the
         /// mission actually began; the page then raises <see cref="CloseRequested"/>, which is the
@@ -303,14 +322,16 @@ namespace PFE.UI.PipBuck.Pages
         /// <summary>
         /// One 30 Hz interface tick.
         ///
-        /// <para><b>The Oracle's page does not override <c>step</c></b> (<c>PipPageInfo</c> has no such
-        /// method and <c>PipPage.step</c> is empty), so there is nothing to advance: the page's content
-        /// is static between rebuilds, and the two things that animate in the Oracle — the map's drag and
-        /// the travel <c>sign</c> clip — are driven by the pointer and by a flag respectively.
+        /// <para>Drives the travel map's <c>visualSign1</c> (832) pulse animation while sub-tab 3 is
+        /// visible, matching the MovieClip's <c>sign.play()</c> (<c>PipPageInfo.as:190</c>).
         /// Deliberately silent; <c>Step</c> runs 30 times a second.</para>
         /// </summary>
         public void Step()
         {
+            if (_subPage == PipInfoFrame.WorldSubPage)
+            {
+                _worldPanel.Step();
+            }
         }
 
         /// <summary>Shows or hides the page's root. The Oracle's <c>vis.visible</c>.</summary>
@@ -638,6 +659,8 @@ namespace PFE.UI.PipBuck.Pages
             RefreshPanels();
             RefreshConfirmButton();
             RefreshHelp();
+            RefreshTopText();
+            ClearRefusal();
         }
 
         private void BuildLists()
@@ -1049,6 +1072,14 @@ namespace PFE.UI.PipBuck.Pages
             HelpChanged?.Invoke(visible ? HelpWorld() : string.Empty, visible);
         }
 
+        private void RefreshTopText()
+        {
+            // `setTopText()` clears the strip on every sub-page (:90), and sub-page 3 sets
+            // `setTopText("infotravel")` only while travel is unlocked (:148-151).
+            bool showTravelTitle = _subPage == PipInfoFrame.WorldSubPage && _snapshot.TravelUnlocked;
+            TopTextChanged?.Invoke(showTravelTitle ? Pip(PipTravelMapLayout.WorldTopTextKey) : string.Empty);
+        }
+
         /// <summary>
         /// <c>Res.txt("p","helpWorld",0,true)</c> — the travel map's help string.
         ///
@@ -1399,16 +1430,17 @@ namespace PFE.UI.PipBuck.Pages
         {
             if (string.IsNullOrEmpty(landId)) return;
 
+            if (ActionsBlocked?.Invoke() == true)
+            {
+                ShowRefusal("noAct");
+                Report("the Oracle would refuse with `noAct` (PipPageInfo.as:719-723)");
+                return;
+            }
+
             // `if(page2 == 3 && (pip.travel || World.w.testMode))` — the whole handler is behind the
             // gate, so a click on a node while the sub-tab is elsewhere does nothing.
             if (_subPage != PipInfoFrame.WorldSubPage) return;
             if (!_snapshot.TravelUnlocked && !_snapshot.TestMode) return;
-
-            if (ActionsBlocked?.Invoke() == true)
-            {
-                Report("the Oracle would refuse with `noAct` (PipPageInfo.as:719-723)");
-                return;
-            }
 
             PipLandFacts land = Land(landId);
 
@@ -1418,17 +1450,21 @@ namespace PFE.UI.PipBuck.Pages
                 _targetLand = "";
                 RefreshConfirmButton();
                 _worldPanel.Refresh(BuildWorldDraws(), _targetLand, PfeUiColors.PageR0);
+                ShowRefusal("noTravel");
+                SoundRequested?.Invoke(1);
                 Report($"'{landId}' is not travelable, so the Oracle would show `noTravel` " +
                        "(PipPageInfo.as:741-744).");
                 return;
             }
 
+            ClearRefusal();
             _targetLand = landId;
 
             // `setStatItems()` then `butOk.visible = true` then `zad.gotoAndStop(2)` on the new node —
             // note this is NOT `setStatus`, so the hover pane and the scroll survive the pick.
             RefreshConfirmButton();
             _worldPanel.Refresh(BuildWorldDraws(), _targetLand, PfeUiColors.PageR0);
+            SoundRequested?.Invoke(1);
         }
 
         /// <summary>The port of a travel node's <c>MOUSE_OVER</c> handler (<c>:369-423</c>).</summary>
@@ -1446,6 +1482,7 @@ namespace PFE.UI.PipBuck.Pages
         {
             if (ActionsBlocked?.Invoke() == true)
             {
+                ShowRefusal("noAct");
                 Report("the Oracle would refuse with `noAct` (PipPageInfo.as:751-755)");
                 return;
             }
@@ -1460,6 +1497,27 @@ namespace PFE.UI.PipBuck.Pages
             {
                 ConfirmAllTask();
             }
+        }
+
+        private void ShowRefusal(string infoKey)
+        {
+            InfoTextRequested?.Invoke(infoKey);
+
+            if (_bottomText == null) return;
+
+            string text = TextTable != null ? TextTable.Text("f", infoKey, 0) : string.Empty;
+            if (string.IsNullOrEmpty(text)) text = infoKey;
+
+            _bottomText.color = PfeUiColors.PageOrange;
+            _bottomText.text = text;
+            _bottomText.gameObject.SetActive(true);
+        }
+
+        private void ClearRefusal()
+        {
+            if (_bottomText == null) return;
+            _bottomText.text = string.Empty;
+            _bottomText.gameObject.SetActive(false);
         }
 
         private void ConfirmTravel()

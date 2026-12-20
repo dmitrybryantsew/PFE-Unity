@@ -307,10 +307,34 @@ namespace PFE.UI.PipBuck
                     Loaded = definition.roomTemplates != null && definition.roomTemplates.Count > 0,
                     LandStage = state != null ? state.landStage : 0,
                     AllProbCount = definition.probRooms != null ? definition.probRooms.Count : 0,
-                    ClosedProbCount = 0,   // see the remarks below
+                    ClosedProbCount = CountClosedProbs(
+                        definition.probRooms,
+                        key => campaign.GetTrigger(key).IsSet),
                     CanTravel = CanTravel(travel, definition.landId),
                 });
             }
+        }
+
+        /// <summary>
+        /// Counts how many prob rooms declared on a land have been cleared — the port of
+        /// <c>LandAct.calcProbs</c> (<c>LandAct.as:252-265</c>), which tests
+        /// <c>World.w.game.triggers["prob_" + id] != null</c> for every <c>&lt;prob&gt;</c> child.
+        /// </summary>
+        public static int CountClosedProbs(
+            IReadOnlyList<ProbRoomDefinition> probRooms,
+            Func<string, bool> isTriggerSet)
+        {
+            if (probRooms == null || probRooms.Count == 0 || isTriggerSet == null) return 0;
+
+            int closed = 0;
+            for (int i = 0; i < probRooms.Count; i++)
+            {
+                ProbRoomDefinition prob = probRooms[i];
+                if (prob == null || string.IsNullOrEmpty(prob.id)) continue;
+                if (isTriggerSet("prob_" + prob.id)) closed++;
+            }
+
+            return closed;
         }
 
         /// <summary>

@@ -135,7 +135,6 @@ namespace PFE.Editor.Importers.SWF
             new(392,  "LoadScreen_Plate.png",    "visualWait — the live wait/load plate (vwait)"),
             new(391,  "LoadScreen_StoryCard.png","vwait.story — numbered story card; DEAD in AS3, art only"),
             new(990,  "PipBuck_InfoMap.png",     "visPipMap — information page map window (page 3)"),
-            new(834,  "PipBuck_InfoWorldMap.png","visPipWMap — information page travel map (page 3)"),
             new(833,  "PipBuck_InfoLandNode.png","sim_wmap — travel node backdrop (page 3)"),
             new(508,  "PipBuck_InfoConfirm.png", "butOk — information page confirm button (page 3)"),
         };
@@ -146,12 +145,16 @@ namespace PFE.Editor.Importers.SWF
         // composite sprite exports are unusable (see GenerateComposition): for example, visPipRItem
         // (1129 / Steam 1287) composites both the hidden `nazv` text field (adding 215 px of empty
         // left margin for a 369x25 image) and `trol` frame 1 (`+`), whereas the live row background
-        // is Shape 1272 (151x25). Named as consts so GenerateComposition and Verify cannot drift.
+        // is Shape 1272 (151x25). Similarly, visPipWMap (834) composites all 27 `sim_wmap` nodes'
+        // frame-1 black squares AND pads the canvas to 571x597 (+25 px transparent top margin from the
+        // 118x118 `sign` clips), whereas the live backdrop is Shape 800 (bitmap 799 + 5x5 grid + 1 px
+        // outer border = 552x552). Named as consts so GenerateComposition and Verify cannot drift.
         public const string MonitorRowTemplateFile = "PipBuck_MonitorRow.png";
         public const string InventoryRowBackFile   = "PipBuck_InvRowBack.png";
         public const string InventoryRowFrameFile  = "PipBuck_InvRowFrame.png";
         public const string ScrollBarTrackFile     = "PipBuck_ScrollBarTrack.png";
         public const string ScrollBarThumbFile     = "PipBuck_ScrollBarThumb.png";
+        public const string InfoWorldMapFile       = "PipBuck_InfoWorldMap.png";
 
         /// <summary>The hand-authored / shape-extracted PipBuck chrome sprites, in composition-field order.</summary>
         public static readonly (string FileName, string What)[] HandAuthoredSprites =
@@ -161,6 +164,7 @@ namespace PFE.Editor.Importers.SWF
             (InventoryRowFrameFile,  "inventoryRowFrame — visPipInvItem.ramka (897)"),
             (ScrollBarTrackFile,     "scrollBarTrack — UIScrollBar (492) track"),
             (ScrollBarThumbFile,     "scrollBarThumb — UIScrollBar (492) thumb"),
+            (InfoWorldMapFile,       "infoWorldWindow — visPipWMap background shape (Shape 800 / bitmap 799 + grid, 552x552)"),
         };
 
         /// <summary>
