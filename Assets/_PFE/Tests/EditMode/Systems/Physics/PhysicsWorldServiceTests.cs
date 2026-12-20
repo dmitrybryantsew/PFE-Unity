@@ -166,6 +166,88 @@ namespace PFE.Tests.EditMode.Systems.Physics
                 "Projectiles read the world, so it must step before them.");
         }
 
+        [Test]
+        public void ClearAllRoomGeometry_ReleasesDepartingLandRooms_AndPreventsPhantomWallsAtOrigin()
+        {
+            using var service = new PhysicsWorldService();
+
+            // Simulate departing land's (0,0) room (e.g. rooms_rbl/room_0_0) having a solid
+            // vertical wall at column 6, and destination land's (0,0) room (e.g. rooms_canter/вход)
+            // having open air at the exact same world coordinates.
+            RoomInstance departingRoom = SyntheticRoomBuilder.BuildFromAscii(RoomWithShelf);
+            RoomInstance arrivingRoom = SyntheticRoomBuilder.BuildFromAscii(new[]
+            {
+                "################",
+                "#..............#",
+                "#..............#",
+                "#..............#",
+                "################"
+            });
+
+            service.BuildRoomGeometry(departingRoom);
+            Assert.AreEqual(1, service.MirroredRooms.Count, "Precondition: departing room mirrored.");
+            Assert.Greater(service.World.counters.shapeCount, 0, "Precondition: departing chains exist.");
+
+            service.ClearAllRoomGeometry();
+
+            Assert.IsTrue(service.IsWorldValid, "ClearAllRoomGeometry must keep the PhysicsWorld alive.");
+            Assert.AreEqual(0, service.MirroredRooms.Count, "All mirrored rooms must be released.");
+            Assert.AreEqual(0, service.World.counters.bodyCount, "All static room bodies must be destroyed.");
+            Assert.AreEqual(0, service.World.counters.shapeCount, "All chain shapes must be destroyed.");
+
+            // Building the destination land's (0,0) room must leave the old wall's space completely clear.
+            service.BuildRoomGeometry(arrivingRoom);
+            Assert.AreEqual(1, service.MirroredRooms.Count);
+
+            // Sweep across row y=2 (world y = 100 px), columns 4..9 (x = 160..360 px) where the
+            // departing room's shelf/wall sat at cols 5..8.
+            bool hit = service.TrySweepTiles(
+                fromPx: new Vector2(140f, 100f),
+                deltaPx: new Vector2(220f, 0f),
+                sizePx: new Vector2(8f, 6f),
+                facing: Vector2.right,
+                out _,
+                out _);
+
+            Assert.IsFalse(hit,
+                "A projectile in the new land's (0,0) room must not hit phantom geometry from the departing land.");
+        }
+
+        [Test]
+        public void RoomStateSnapshot_RestoreToRoom_RebuildsActiveChainMirrorOnSameRoomLoad()
+        {
+            using var service = new PhysicsWorldService();
+            RoomInstance room = SyntheticRoomBuilder.BuildFromAscii(RoomWithShelf);
+            service.BuildRoomGeometry(room);
+
+            // Capture snapshot while tile (6, 2) is solid.
+            var snapshot = PFE.Systems.Map.Serialization.RoomStateSnapshot.CreateFromRoom(room);
+
+            // Destroy tile (6, 2) and announce mutation — projectile now passes through column 6.
+            DestroyTileAndAnnounce(room);
+            bool hitAfterDestroy = service.TrySweepTiles(
+                fromPx: new Vector2(260f, 140f),
+                deltaPx: new Vector2(0f, -80f),
+                sizePx: new Vector2(8f, 6f),
+                facing: Vector2.down,
+                out _,
+                out _);
+            Assert.IsFalse(hitAfterDestroy, "Precondition: destroyed wall tile lets projectile pass.");
+
+            // Restore snapshot into the SAME RoomInstance (as same-room save load does).
+            snapshot.RestoreToRoom(room);
+
+            bool hitAfterRestore = service.TrySweepTiles(
+                fromPx: new Vector2(260f, 140f),
+                deltaPx: new Vector2(0f, -80f),
+                sizePx: new Vector2(8f, 6f),
+                facing: Vector2.down,
+                out _,
+                out _);
+            Assert.IsTrue(hitAfterRestore,
+                "Restoring a room snapshot must notify tile mutation so active PhysicsWorldService chains rebuild.");
+        }
+
         // ── Fixtures ─────────────────────────────────────────────────────────────────────────
 
         /// <summary>

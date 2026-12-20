@@ -1044,6 +1044,12 @@ namespace PFE.Entities.Weapons
         {
             if (!_isInitialized || (other.isTrigger && other.GetComponent<MineObject>() == null)) return;
 
+            // AS3 PhisBullet.run() tests `phis == 1` only (PhisBullet.as:242,263,286,315), so
+            // closed grates (`phis == 2`, DoorPropPresenter.PassesProjectiles == true) must not
+            // bounce or detonate a throwable on their solid collider.
+            var passThrough = other.GetComponent<IProjectilePassThrough>();
+            if (passThrough != null && passThrough.PassesProjectiles) return;
+
             // Damageable — detonate on contact if bumc, otherwise ignore (fuse handles it).
             // A same-faction unit is not a contact at all: no detonation, no bounce (AS3
             // PhisBullet.sensor(), weapon/PhisBullet.as:151).
@@ -1448,7 +1454,7 @@ namespace PFE.Entities.Weapons
 
             public bool IsSolidAt(Vector2 worldPx)
             {
-                return _query.IsSolidAt(CellAt(worldPx));
+                return _query.ClassifySurface(CellAt(worldPx)) == SurfaceKind.Solid;
             }
 
             public Rect CellBoundsAt(Vector2 worldPx)

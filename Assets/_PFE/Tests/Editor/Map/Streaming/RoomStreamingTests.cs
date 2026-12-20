@@ -145,6 +145,27 @@ namespace PFE.Tests.Editor.Map.Streaming
             Assert.That(room.isVisited, Is.False, "Room should be marked as unvisited");
         }
 
+        [Test]
+        public void ResetStreaming_DeactivatesActiveRooms_AndRaisesOnRoomDeactivated()
+        {
+            RoomInstance room1 = testRooms[0];
+            RoomInstance room2 = testRooms[1];
+            var deactivated = new List<RoomInstance>();
+            streamingManager.OnRoomDeactivated += r => deactivated.Add(r);
+
+            streamingManager.ActivateRoom(room1, null);
+            streamingManager.ActivateRoom(room2, room1);
+            deactivated.Clear();
+
+            streamingManager.ResetStreaming();
+
+            Assert.That(streamingManager.CurrentRoom, Is.Null, "Presentation room must be cleared.");
+            Assert.That(streamingManager.ActiveRooms.Count, Is.EqualTo(0), "ActiveRooms set must be cleared.");
+            Assert.That(room2.isActive, Is.False, "Active room must be marked inactive.");
+            Assert.That(deactivated, Does.Contain(room2),
+                "ResetStreaming must raise OnRoomDeactivated for active rooms so PhysicsWorldService destroys their geometry.");
+        }
+
         #region Helper Methods
 
         private List<RoomInstance> CreateTestRooms()

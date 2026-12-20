@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using NUnit.Framework;
 using PFE.Core.Messages;
 using PFE.Data.Definitions;
@@ -604,6 +604,59 @@ namespace PFE.Tests.Editor.Map
             Object.DestroyImmediate(visual.frames[0].texture);
             Object.DestroyImmediate(visual.frames[0]);
             Object.DestroyImmediate(visual);
+        }
+
+        [Test]
+        public void UpdateDoorTileCollision_PreservesGrateLevelTwoSolidAndDoorOcclusion()
+        {
+            var room = new RoomInstance { width = 10, height = 10 };
+            room.InitializeTiles();
+
+            MapObjectDefinition grateDef = ScriptableObject.CreateInstance<MapObjectDefinition>();
+            grateDef.size = 1;
+            grateDef.width = 2;
+            grateDef.legacyAttributes = new List<MapObjectAttributeData>
+            {
+                new MapObjectAttributeData { key = "phis", value = "2" },
+                new MapObjectAttributeData { key = "opac", value = "0.1" }
+            };
+
+            var grateObj = new ObjectInstance
+            {
+                objectId = "grate",
+                objectType = "box",
+                definition = grateDef,
+                position = new Vector2(100f, 80f) // tx = 2, ty = 2..3
+            };
+
+            int mutatedCalls = 0;
+            room.TilesMutated += (_, _) => mutatedCalls++;
+
+            // Closing a grate via script/Lua must preserve levelTwoSolid (phis == 2) and doorOcclusion.
+            AreaTriggerSystem.UpdateDoorTileCollision(room, grateObj, isOpen: false);
+
+            TileData t0 = room.GetTileAtCoord(new Vector2Int(2, 2));
+            TileData t1 = room.GetTileAtCoord(new Vector2Int(2, 3));
+            Assert.AreEqual(TilePhysicsType.Wall, t0.physicsType);
+            Assert.IsTrue(t0.levelTwoSolid, "Script-closed grate must stay levelTwoSolid so bullets pass through.");
+            Assert.AreEqual(0.1f, t0.doorOcclusion, 0.001f, "Script-closed grate must stamp doorOcclusion.");
+            Assert.AreEqual(TilePhysicsType.Wall, t1.physicsType);
+            Assert.IsTrue(t1.levelTwoSolid);
+            Assert.AreEqual(0.1f, t1.doorOcclusion, 0.001f);
+            Assert.AreEqual(1, mutatedCalls);
+
+            // Opening must clear levelTwoSolid and zero doorOcclusion.
+            AreaTriggerSystem.UpdateDoorTileCollision(room, grateObj, isOpen: true);
+
+            Assert.AreEqual(TilePhysicsType.Air, t0.physicsType);
+            Assert.IsFalse(t0.levelTwoSolid, "Opening a grate must clear levelTwoSolid.");
+            Assert.AreEqual(0f, t0.doorOcclusion, 0.001f);
+            Assert.AreEqual(TilePhysicsType.Air, t1.physicsType);
+            Assert.IsFalse(t1.levelTwoSolid);
+            Assert.AreEqual(0f, t1.doorOcclusion, 0.001f);
+            Assert.AreEqual(2, mutatedCalls);
+
+            Object.DestroyImmediate(grateDef);
         }
 
         private static ObjectInstance CreateTrigger(string id, float x, float y, int w, int h)

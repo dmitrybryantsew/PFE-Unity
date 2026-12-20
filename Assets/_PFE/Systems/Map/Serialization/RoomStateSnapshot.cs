@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -277,6 +277,11 @@ namespace PFE.Systems.Map.Serialization
                         }
                     }
                 }
+
+                // Rebuild any active LowLevelPhysics2D chain mirror for this room: loading a save
+                // in the room the player already stands in makes RoomStreamingManager.ActivateRoom
+                // a no-op, so without this notification pre-load chains survive the restore.
+                room.NotifyTilesMutated(new RectInt(0, 0, room.width, room.height), relight: false);
             }
 
             // Restore doors

@@ -179,5 +179,47 @@ namespace PFE.Tests.EditMode.Systems.Map.TileQuery
             Assert.That(levelTwoSolids, Is.GreaterThan(0),
                 "The stamped grate must still be present, or the level-2 case was never compared.");
         }
+
+        [Test]
+        public void Consumers_HonorPassThroughAndStrictWallPredicates()
+        {
+            string projectile = PFE.Tests.Editor.Common.SourceLint.ReadStripped("Entities/Weapons/Projectile.cs");
+            string resolveTile = PFE.Tests.Editor.Common.SourceLint.MethodBody(
+                projectile, "private void ResolveTileImpact(Vector2 contactPx)");
+            Assert.That(resolveTile, Does.Contain("!ProjectileOcclusionRule.BlocksProjectile(tile)"),
+                "Projectile.ResolveTileImpact must use ProjectileOcclusionRule so levelTwoSolid grates pass through.");
+
+            string thrown = PFE.Tests.Editor.Common.SourceLint.ReadStripped("Entities/Weapons/ThrownObject.cs");
+            string thrownTrigger = PFE.Tests.Editor.Common.SourceLint.MethodBody(
+                thrown, "private void OnTriggerEnter2D(Collider2D other)");
+            Assert.That(thrownTrigger, Does.Contain("IProjectilePassThrough"),
+                "ThrownObject.OnTriggerEnter2D must ignore IProjectilePassThrough colliders (closed grates).");
+
+            string thrownProbe = PFE.Tests.Editor.Common.SourceLint.MethodBody(
+                thrown, "public bool IsSolidAt(Vector2 worldPx)");
+            Assert.That(thrownProbe, Does.Contain("SurfaceKind.Solid"),
+                "ThrownTileProbe.IsSolidAt must test SurfaceKind.Solid (phis == 1 only), excluding grates.");
+
+            string damageApp = PFE.Tests.Editor.Common.SourceLint.ReadStripped("Systems/Map/Rendering/TileDamageApplicator.cs");
+            string damageIsSolid = PFE.Tests.Editor.Common.SourceLint.MethodBody(
+                damageApp, "private static bool IsSolid(RoomInstance room, int x, int y)");
+            Assert.That(damageIsSolid, Does.Contain("tile.physicsType == TilePhysicsType.Wall"),
+                "TileDamageApplicator.SolidNeighbours must not count Platforms/Stairs as solid wall neighbours.");
+            Assert.That(damageIsSolid, Does.Not.Contain("tile.IsSolid()"));
+
+            string areaSys = PFE.Tests.Editor.Common.SourceLint.ReadStripped("Systems/Map/Scripting/AreaTriggerSystem.cs");
+            string stampDoor = PFE.Tests.Editor.Common.SourceLint.MethodBody(
+                areaSys, "public static void UpdateDoorTileCollision(RoomInstance room, ObjectInstance obj, bool isOpen)");
+            Assert.That(stampDoor, Does.Contain("tile.levelTwoSolid = levelTwoSolid;"),
+                "Scripted door stamping must preserve levelTwoSolid for grates.");
+            Assert.That(stampDoor, Does.Contain("tile.doorOcclusion = doorOcclusion;"),
+                "Scripted door stamping must preserve doorOcclusion.");
+
+            string snapshot = PFE.Tests.Editor.Common.SourceLint.ReadStripped("Systems/Map/Serialization/RoomStateSnapshot.cs");
+            string restore = PFE.Tests.Editor.Common.SourceLint.MethodBody(
+                snapshot, "public void RestoreToRoom(RoomInstance room)");
+            Assert.That(restore, Does.Contain("room.NotifyTilesMutated("),
+                "Restoring a room snapshot must notify tile mutation so same-room loads rebuild PhysicsWorldService chains.");
+        }
     }
 }

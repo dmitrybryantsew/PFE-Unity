@@ -284,17 +284,28 @@ namespace PFE.Systems.Physics
         }
 
         /// <summary>
-        /// Releases every room's geometry and then the world itself. Idempotent.
+        /// Releases every mirrored room's geometry and unsubscribes from their tile-mutation events
+        /// while leaving the <see cref="PhysicsWorld"/> alive for the next land's rooms. Idempotent.
         /// </summary>
-        public void Dispose()
+        public void ClearAllRoomGeometry()
         {
-            // Snapshot the keys: Destroy() removes from the dictionary.
+            if (_roomGeometry.Count == 0) return;
+
+            // Snapshot the keys: DestroyRoomGeometry() removes from the dictionary.
             var rooms = new List<RoomInstance>(_roomGeometry.Keys);
             for (int i = 0; i < rooms.Count; i++)
             {
                 DestroyRoomGeometry(rooms[i]);
             }
             _roomGeometry.Clear();
+        }
+
+        /// <summary>
+        /// Releases every room's geometry and then the world itself. Idempotent.
+        /// </summary>
+        public void Dispose()
+        {
+            ClearAllRoomGeometry();
 
             if (_world.isValid)
             {

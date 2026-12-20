@@ -247,7 +247,7 @@ namespace PFE.Systems.Map.Rendering
         private static bool IsSolid(RoomInstance room, int x, int y)
         {
             TileData tile = room.GetTileAtCoord(new Vector2Int(x, y));
-            return tile != null && tile.IsSolid();
+            return tile != null && tile.physicsType == TilePhysicsType.Wall;
         }
 
         // Says why a hit did nothing, when the owner has asked for that. The wording comes from

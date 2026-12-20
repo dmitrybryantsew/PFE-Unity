@@ -387,6 +387,56 @@ namespace PFE.Tests.EditMode.Systems.Physics
             "################"
         };
 
+        [Test]
+        public void TrySweep_TwoMirroredRoomsInSameWorld_IgnoresInitialOverlapWithOtherRoomsChains()
+        {
+            PhysicsWorld world = CreateWorld();
+            try
+            {
+                // Room A has a solid wall at tile (1, 1) -> x in [40..80], y in [40..80].
+                RoomInstance roomA = BuildEmptyRoom(8, 4);
+                roomA.tiles[1, 1] = MakeTile(1, 1, TilePhysicsType.Wall);
+
+                // Room B shares the same PhysicsWorld and has a solid wall at tile (3, 2) -> x in [120..160], y in [80..120].
+                RoomInstance roomB = BuildEmptyRoom(8, 4);
+                roomB.tiles[3, 2] = MakeTile(3, 2, TilePhysicsType.Wall);
+
+                var geomA = new RoomChainGeometry(new UnifiedTileQueryService(roomA), world);
+                var geomB = new RoomChainGeometry(new UnifiedTileQueryService(roomB), world);
+                geomA.Build();
+                geomB.Build();
+
+                // Horizontal 93x6 capsule at (125, 100) facing right:
+                // - Reach = 46.5 px -> NearOwnGeometry probe [78.5..171.5] x [53.5..146.5] overlaps
+                //   Room A's chain AABB [40..80] x [40..80].
+                // - The capsule itself spans y in [97..103], clear of Room A's wall (y <= 80),
+                //   while directly overlapping Room B's left wall face at x = 120, y in [80..120].
+                bool hitRoomA = geomA.TrySweep(
+                    fromPx: new Vector2(125f, 100f),
+                    deltaPx: Vector2.zero,
+                    sizePx: new Vector2(93f, 6f),
+                    facing: Vector2.right,
+                    out _,
+                    out _);
+
+                bool hitRoomB = geomB.TrySweep(
+                    fromPx: new Vector2(125f, 100f),
+                    deltaPx: Vector2.zero,
+                    sizePx: new Vector2(93f, 6f),
+                    facing: Vector2.right,
+                    out _,
+                    out _);
+
+                Assert.IsTrue(hitRoomB, "Precondition: capsule genuinely overlaps room B's own wall.");
+                Assert.IsFalse(hitRoomA,
+                    "Room A must not report an initial overlap when the capsule overlaps only room B's chains.");
+            }
+            finally
+            {
+                world.Destroy(0);
+            }
+        }
+
         /// <summary>
         /// Shape count for a room, in its own world. Lets two rooms' geometry be compared without
         /// hardcoding a count, and without two <see cref="RoomChainGeometry"/> instances sharing one

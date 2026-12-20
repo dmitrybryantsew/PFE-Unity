@@ -123,6 +123,26 @@ namespace PFE.Tests.Editor.Map
         }
 
         [Test]
+        public void ApplyBorder_WhenRamkaIsZero_LeavesBorderPlatformsAndStairsUntouched()
+        {
+            RoomInstance room = CreateAirRoom();
+            room.tiles[0, 5].physicsType = TilePhysicsType.Platform;
+            room.tiles[0, 5].isLedge = true;
+            room.tiles[0, 6].physicsType = TilePhysicsType.Stair;
+            room.tiles[0, 6].stairType = 1;
+
+            DoorCarver.ApplyBorder(room, 0);
+
+            Assert.AreEqual(TilePhysicsType.Platform, room.tiles[0, 5].physicsType,
+                "AS3 Location.mainFrame() converts phis >= 1 cells only; a border catwalk (phis == 0) must not become a solid wall.");
+            Assert.IsFalse(room.tiles[0, 5].indestructible);
+            Assert.AreEqual(TilePhysicsType.Stair, room.tiles[0, 6].physicsType,
+                "A border ladder (phis == 0) must not be promoted into an indestructible border wall.");
+            Assert.AreEqual(1, room.tiles[0, 6].stairType);
+            Assert.IsFalse(room.tiles[0, 6].indestructible);
+        }
+
+        [Test]
         public void ApplyBorder_ConvertsAs3BottomRamkaToUnityBottomRow()
         {
             RoomInstance room = CreateAirRoom();

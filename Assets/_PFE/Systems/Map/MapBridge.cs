@@ -452,23 +452,17 @@ public class MapBridge : MonoBehaviour
                 if (_physicsWorldService != null)
                 {
                     _physicsWorldService.SubscribeToRoomEvents(streamingManager);
+                }
 
-                    // ...and build the room the player is standing in, because nothing else will.
-                    //
-                    // `SubscribeToRoomEvents` only hooks the activation events; geometry is built
-                    // when a room is ACTIVATED. The boot room is built by this method directly and
-                    // never goes through `RoomStreamingManager.ActivateRoom` — that only happens on a
-                    // door or a land transition (`PerformLandTransition` calls it explicitly at the
-                    // end). So the world held no chain geometry at all until the player used a door,
-                    // and every round fired in the starting room flew straight through every wall:
-                    // reported as "loading sample scene, shooting walls, walls let bullets pass
-                    // through", then "collision works" only after walking into another room and back.
-                    //
-                    // `BuildRoomGeometry` is idempotent (it destroys any existing geometry for the
-                    // room first), so a later activation of this same room is a rebuild, not a
-                    // duplicate.
-                    _physicsWorldService.BuildRoomGeometry(currentRoom);
+                // Activate the boot room through RoomStreamingManager so ActiveRooms/PresentationRoom
+                // track it from frame 0 and land/door transitions deactivate and release its chain
+                // geometry cleanly. Previously this called BuildRoomGeometry directly, leaving the
+                // boot room outside _activeRooms so ResetStreaming never deactivated it and its walls
+                // persisted as phantom geometry in later lands at matching coordinates (e.g. (0,0)).
+                streamingManager.ActivateRoom(currentRoom);
 
+                if (_physicsWorldService != null)
+                {
                     // A PhysicsWorld only advances when Simulate() is called, and this service is
                     // the only thing that calls it. Without this registration the world would be
                     // built and never stepped — a failure with no visible symptom, since Stage B
@@ -1466,6 +1460,11 @@ public class MapBridge : MonoBehaviour
         {
             rsm.ResetStreaming();
         }
+
+        // Belt-and-suspenders guard: release every remaining room mirror in the shared physics
+        // world so no departing-land room can linger at matching coordinates (e.g. (0,0)) in the
+        // destination land even if streaming was absent or bypassed.
+        _physicsWorldService?.ClearAllRoomGeometry();
 
         // Yield a frame so physics callbacks finish cleanly
         yield return null;

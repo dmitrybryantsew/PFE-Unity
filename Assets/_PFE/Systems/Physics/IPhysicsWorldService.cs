@@ -66,6 +66,13 @@ namespace PFE.Systems.Physics
         void DestroyRoomGeometry(RoomInstance room);
 
         /// <summary>
+        /// Destroy chain geometry for every currently mirrored room while keeping the underlying
+        /// <see cref="PhysicsWorld"/> valid for subsequent rooms. Used during land transitions so
+        /// rooms from the departing land can never linger at matching coordinates in the new land.
+        /// </summary>
+        void ClearAllRoomGeometry();
+
+        /// <summary>
         /// Rebuild geometry for a region of <paramref name="room"/> after tiles mutate.
         /// Called via <see cref="PFE.Systems.Map.TileQuery.ITileQueryService.NotifyTilesMutated"/>.
         /// </summary>

@@ -113,6 +113,22 @@ namespace PFE.Tests.Editor.Map
             Assert.IsTrue(tile.isLedge);
         }
 
+        [Test]
+        public void Decode_RaisedShelfOverlay_DoesNotForceOpaque()
+        {
+            TileFormDatabase database = CreateShelfDatabase();
+
+            // Digit '2' sets zForm = 2 (opacity = 0f), followed by shelf overlay 'Д' (phis = 0).
+            // Previously `tile.physicsType >= TilePhysicsType.Wall` matched Platform/Stair and forced
+            // opacity back to 1f even though AS3 only sets opac = 1 when phis > 0.
+            TileData tile = TileDecoder.Decode("_2\u0414", 0, 0, database);
+
+            Assert.AreEqual(TilePhysicsType.Platform, tile.physicsType);
+            Assert.AreEqual(2, tile.heightLevel);
+            Assert.AreEqual(0f, tile.opacity,
+                "A phis == 0 shelf overlay must not force opacity back to 1f.");
+        }
+
         private static TileFormDatabase CreateTestDatabase()
         {
             TileFormDatabase database = ScriptableObject.CreateInstance<TileFormDatabase>();

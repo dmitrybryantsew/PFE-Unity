@@ -189,21 +189,27 @@ namespace PFE.Systems.Map.Streaming
         /// </summary>
         public void ResetStreaming()
         {
-            if (_presentationRoom != null)
-            {
-                _presentationRoom.isActive = false;
-                _presentationRoom = null;
-            }
+            // Snapshot every tracked room before clearing bookkeeping so subscribers (in particular
+            // PhysicsWorldService's chain-geometry mirror) release every departing room instead of
+            // leaving phantom walls behind at matching coordinates in the next land.
+            var toDeactivate = new HashSet<RoomInstance>(_activeRooms);
+            if (_presentationRoom != null) toDeactivate.Add(_presentationRoom);
+            if (previousRoom != null) toDeactivate.Add(previousRoom);
 
-            if (previousRoom != null)
-            {
-                previousRoom.isActive = false;
-                previousRoom = null;
-            }
+            _presentationRoom = null;
+            previousRoom = null;
+            previousRoomFrameCount = 0;
 
             _activeRooms.Clear();
             _connectedPlayers.Clear();
             framesSinceDeactivation.Clear();
+
+            foreach (RoomInstance room in toDeactivate)
+            {
+                if (room == null) continue;
+                room.isActive = false;
+                OnRoomDeactivated?.Invoke(room);
+            }
         }
 
         /// <summary>

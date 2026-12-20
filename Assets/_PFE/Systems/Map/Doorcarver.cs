@@ -352,7 +352,7 @@ namespace PFE.Systems.Map
                         tile.physicsType = TilePhysicsType.Wall;
                     }
 
-                    if ((int)tile.physicsType >= (int)TilePhysicsType.Wall)
+                    if (tile.physicsType == TilePhysicsType.Wall)
                     {
                         ApplyMainFrame(tile, "A");
                     }

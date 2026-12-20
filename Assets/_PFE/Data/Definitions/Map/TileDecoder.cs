@@ -267,7 +267,8 @@ namespace PFE.Systems.Map
             }
 
             // AS3: if(this.phis > 0) this.opac = 1;
-            if (tile.physicsType >= TilePhysicsType.Wall)
+            // Platform and Stair sit above Wall in the enum but carry phis == 0 in AS3.
+            if (tile.physicsType == TilePhysicsType.Wall)
             {
                 tile.opacity = 1f;
             }

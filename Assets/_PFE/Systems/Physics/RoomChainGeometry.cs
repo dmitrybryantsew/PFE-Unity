@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.LowLevelPhysics2D;
 using PFE.Systems.Map;
@@ -519,15 +520,13 @@ namespace PFE.Systems.Physics
 
             var filter = new PhysicsQuery.QueryFilter();
 
-            // Scoped deliberately: TestOverlapGeometry answers for the whole world, and one world
-            // serves the whole active room set (decision L1). Requiring the shape to be near THIS
-            // room's own chains first keeps a projectile from being stopped by a neighbouring room's
-            // geometry that merely happens to share the boundary.
-            bool overlapsOwnGeometry = isCircle
-                ? _world.TestOverlapGeometry(circle, filter)
-                : _world.TestOverlapGeometry(capsule, filter);
-
-            if (NearOwnGeometry(fromUnits, reach) && overlapsOwnGeometry)
+            // Scoped to THIS room's static body: one PhysicsWorld serves the whole active room set
+            // (decision L1), and TestOverlapGeometry answers for the entire world. Checking
+            // NearOwnGeometry first skips the Box2D overlap query whenever the projectile is clear
+            // of this room's chains, and matching hit.shape.body against _staticBody ensures another
+            // mirrored room's geometry can never cause a false initial overlap here.
+            if (NearOwnGeometry(fromUnits, reach)
+                && OverlapsOwnGeometry(isCircle, circle, capsule, filter))
             {
                 contactPointPx = fromPx;
                 contactNormal  = Vector2.zero;
@@ -557,8 +556,8 @@ namespace PFE.Systems.Physics
             // NOTE: CastShapeInput.canEncroach is the shipped flag for "an initially-touching shape
             // should count". It is deliberately NOT used: its initial-overlap output is documented
             // only as "normal zero, fraction zero", which does not say what `point` holds, and the
-            // explicit overlap branch above is built on TestOverlapGeometry — already exercised by
-            // the B1 suite. Revisit if the extra world query ever shows up in a profile.
+            // explicit overlap branch above is built on OverlapGeometry — scoped to _staticBody so
+            // multi-room worlds cannot cross-contaminate.
 
             bool found = false;
             float bestFraction = float.MaxValue;
@@ -583,6 +582,34 @@ namespace PFE.Systems.Physics
             }
 
             return found;
+        }
+
+        /// <summary>
+        /// True if the initial projectile shape overlaps a chain segment owned by THIS room's
+        /// <see cref="_staticBody"/> (ignoring shapes belonging to any other mirrored room).
+        /// </summary>
+        private bool OverlapsOwnGeometry(
+            bool isCircle,
+            CircleGeometry circle,
+            CapsuleGeometry capsule,
+            PhysicsQuery.QueryFilter filter)
+        {
+            if (!_staticBody.isValid) return false;
+
+            using var hits = isCircle
+                ? _world.OverlapGeometry(circle, filter, Allocator.Temp)
+                : _world.OverlapGeometry(capsule, filter, Allocator.Temp);
+
+            for (int i = 0; i < hits.Length; i++)
+            {
+                PhysicsQuery.WorldOverlapResult hit = hits[i];
+                if (hit.isValid && hit.shape.isValid && hit.shape.body.Equals(_staticBody))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>True if any chain's recorded AABB lies within <paramref name="reach"/> of a point.</summary>

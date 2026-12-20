@@ -193,6 +193,27 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
+        public void ResetStreaming_RaisesOnRoomDeactivated_AndChainOverlapIsScopedToOwnBody()
+        {
+            string resetBody = SourceLint.MethodBody(Manager(), "public void ResetStreaming()");
+            Assert.That(resetBody, Does.Contain("OnRoomDeactivated?.Invoke(room);"),
+                "ResetStreaming must fire OnRoomDeactivated for departing rooms, otherwise " +
+                "PhysicsWorldService leaks the old land's room chains into the next land at (0,0).");
+
+            string chainSource = SourceLint.ReadStripped("Systems/Physics/RoomChainGeometry.cs");
+            string trySweep = SourceLint.MethodBody(
+                chainSource, "public bool TrySweep(Vector2 fromPx, Vector2 deltaPx, Vector2 sizePx, Vector2 facing,");
+            Assert.That(trySweep, Does.Not.Contain("TestOverlapGeometry("),
+                "TrySweep must not use whole-world TestOverlapGeometry, which cross-contaminates rooms.");
+            Assert.That(trySweep, Does.Contain("OverlapsOwnGeometry("),
+                "TrySweep must scope initial overlap checks to this room's own static body.");
+
+            string overlapHelper = SourceLint.MethodBody(chainSource, "private bool OverlapsOwnGeometry(");
+            Assert.That(overlapHelper, Does.Contain("hit.shape.body.Equals(_staticBody)"),
+                "OverlapsOwnGeometry must filter overlap hits to _staticBody.");
+        }
+
+        [Test]
         public void RulesFile_IsUnityFree()
         {
             string source = SourceLint.ReadStripped(RulesPath);

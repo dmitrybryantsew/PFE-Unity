@@ -1804,6 +1804,11 @@ namespace PFE.Systems.Map.Scripting
             }
 
             TilePhysicsType targetType = isOpen ? TilePhysicsType.Air : TilePhysicsType.Wall;
+            int phisLevel = obj.definition != null ? obj.definition.GetDoorPhisLevel() : 1;
+            bool levelTwoSolid = !isOpen && phisLevel == 2;
+            float doorOcclusion = isOpen
+                ? 0f
+                : (obj.definition != null ? obj.definition.GetDoorOcclusion() : 1f);
 
             for (int x = txMin; x <= txMax; x++)
             {
@@ -1813,6 +1818,8 @@ namespace PFE.Systems.Map.Scripting
                     if (tile != null)
                     {
                         tile.physicsType = targetType;
+                        tile.levelTwoSolid = levelTwoSolid;
+                        tile.doorOcclusion = doorOcclusion;
                     }
                 }
             }

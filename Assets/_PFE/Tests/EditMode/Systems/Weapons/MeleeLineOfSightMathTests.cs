@@ -231,5 +231,17 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.That(body, Does.Contain("DoorPropAtPixel(px, py)"),
                 "Without the door probe the swing passes through a shut door exactly as a bullet did.");
         }
+
+        [Test]
+        public void IsSurfaceAtPixel_ExcludesLadders_BecauseLaddersArePhisZero()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(VolumePath), "private bool IsSurfaceAtPixel(float px, float py)");
+
+            Assert.That(body, Does.Contain("tile.physicsType != TilePhysicsType.Wall"),
+                "Melee surface hit test must require TilePhysicsType.Wall (phis 1 or 2).");
+            Assert.That(body, Does.Not.Contain("TilePhysicsType.Stair"),
+                "Ladders carry phis == 0 in AS3 and must not consume a melee swing's tile-hit budget.");
+        }
     }
 }

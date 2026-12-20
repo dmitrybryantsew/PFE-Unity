@@ -263,8 +263,7 @@ namespace PFE.Entities.Weapons
             // Wall covers phis == 1 and phis == 2 (a closed grate is level-2 solid: a blade stops on
             // it exactly as the oracle's phis == 2 says, where a bullet flies through). Platforms and
             // ladders are phis == 0 — never a surface for a swing.
-            if (tile == null ||
-                (tile.physicsType != TilePhysicsType.Wall && tile.physicsType != TilePhysicsType.Stair))
+            if (tile == null || tile.physicsType != TilePhysicsType.Wall)
             {
                 return false;
             }

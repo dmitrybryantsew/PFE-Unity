@@ -230,6 +230,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             public void SubscribeToRoomEvents(RoomStreamingManager streamingManager) { }
             public void BuildRoomGeometry(RoomInstance room) { }
             public void DestroyRoomGeometry(RoomInstance room) { }
+            public void ClearAllRoomGeometry() { }
             public void RebuildRegion(RoomInstance room, RectInt tileRegion) { }
 
             public bool TrySweepTiles(Vector2 fromPx, Vector2 deltaPx, Vector2 sizePx, Vector2 facing,

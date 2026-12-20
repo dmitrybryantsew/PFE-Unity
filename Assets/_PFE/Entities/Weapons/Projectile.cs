@@ -1031,7 +1031,7 @@ namespace PFE.Entities.Weapons
                 // phis >= 1 (Bullet.as:476) and an open or wrecked doorway has phis == 0 — the round
                 // flies on through, silently, as if the chain were not there. Stopping here is what
                 // sealed every doorway a shot had already opened.
-                if (tile.physicsType != TilePhysicsType.Wall)
+                if (!ProjectileOcclusionRule.BlocksProjectile(tile))
                 {
                     return;
                 }

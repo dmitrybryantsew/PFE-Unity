@@ -151,5 +151,27 @@ namespace PFE.Tests.Editor.Map
                 "CONSTRUCTED, so a context applied afterwards changes nothing: the rooms keep the " +
                 "previous land's difficulty. Call BeginExternalLand first.");
         }
+
+        [Test]
+        public void Boot_ActivatesInitialRoomThroughStreamingManager_AndLandTransitionClearsPhysicsWorld()
+        {
+            string mapBridge = SourceLint.ReadStripped(MapBridgePath);
+
+            string boot = SourceLint.MethodBody(mapBridge, "private IEnumerator WaitForInitialization()");
+            int subscribeAt = boot.IndexOf("_physicsWorldService.SubscribeToRoomEvents(streamingManager);", System.StringComparison.Ordinal);
+            int activateAt = boot.IndexOf("streamingManager.ActivateRoom(currentRoom);", System.StringComparison.Ordinal);
+
+            Assert.That(subscribeAt, Is.GreaterThanOrEqualTo(0),
+                "Boot must subscribe PhysicsWorldService to RoomStreamingManager events.");
+            Assert.That(activateAt, Is.GreaterThan(subscribeAt),
+                "Boot must activate the initial room via streamingManager.ActivateRoom(currentRoom) " +
+                "after subscribing PhysicsWorldService so the boot room is tracked and released on transition.");
+            Assert.That(boot, Does.Not.Contain("_physicsWorldService.BuildRoomGeometry(currentRoom)"),
+                "Bypassing RoomStreamingManager at boot leaks the boot room's chain geometry across land transitions.");
+
+            string transition = SourceLint.MethodBody(mapBridge, "private IEnumerator RunLandTransition(");
+            Assert.That(transition, Does.Contain("_physicsWorldService?.ClearAllRoomGeometry();"),
+                "RunLandTransition must clear all mirrored physics geometry before building the destination land.");
+        }
     }
 }
