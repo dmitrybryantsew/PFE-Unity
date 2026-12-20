@@ -212,9 +212,6 @@ namespace PFE.Systems.Weapons
         /// <summary>Standard kinematic projectile (Bullet in AS3).</summary>
         Projectile,
 
-        /// <summary>Instant raycast hit — not yet used but reserved for laser/hitscan weapons.</summary>
-        Hitscan,
-
         /// <summary>Melee strike — MeleeHitVolume sweeps between MeleePrevTip and MeleeCurrTip.</summary>
         MeleeSweep,
 

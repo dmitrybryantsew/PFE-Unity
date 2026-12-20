@@ -472,7 +472,16 @@ namespace PFE.Data.Definitions
                  "when within 50 px x 200 px of the aim target. Only ttweap4 carries it.")]
         public bool distExpl;
 
-        [Tooltip("Uses physics bullet (vis.@phisbul). If true: Dynamic Rigidbody2D, real gravity, bounces/sticks.")]
+        /// <summary>
+        /// AS3 <c>vis.@phisbul</c> (<c>Weapon.as:619-622</c>) — a <b>visual blend-mode hint</b>: when the
+        /// attribute is present, <c>Weapon.setBullet</c> sets <c>this.bulBlend = "normal"</c> (alpha
+        /// blending) instead of the default additive <c>"add"</c> glow blend used for solid projectiles
+        /// such as sawblades, slime and rockets. It is NOT dynamic physics or contact detonation — it
+        /// does not create a physics body, enable gravity/bouncing/sticking, or select a
+        /// <c>ProjectileArchetype</c>.
+        /// </summary>
+        [Tooltip("Visual blend-mode hint (vis.@phisbul): AS3 Weapon.as:619-622 sets bulBlend = \"normal\" " +
+                 "(alpha blend) instead of the default additive \"add\" glow. Not dynamic physics or contact detonation.")]
         public bool isPhysBullet;
 
         /// <summary>
@@ -480,8 +489,9 @@ namespace PFE.Data.Definitions
         /// set from <c>&lt;phis bumc&gt;</c> (<c>WThrow.as:60-63</c> → <c>:184</c>).
         ///
         /// <para><b>Not the same field as <see cref="isPhysBullet"/>, and reading one for the other was
-        /// a real bug.</b> <c>phisbul</c> is a <c>&lt;vis&gt;</c> attribute that selects the
-        /// <c>ProjectileArchetype</c> (see <c>DeriveArchetype</c>); <c>bumc</c> is a
+        /// a real bug.</b> <c>phisbul</c> is a <c>&lt;vis&gt;</c> attribute that in AS3 is only a visual
+        /// blend-mode flag (<c>Weapon.as:619-622</c>: <c>bulBlend = "normal"</c>), not an archetype
+        /// selector; <c>bumc</c> is a
         /// <c>&lt;phis&gt;</c> attribute that decides contact detonation. The port read
         /// <c>vis@phisbul</c> and used it as <c>bumc</c>, and the two sets are <b>disjoint</b>: the ten
         /// weapons carrying <c>phisbul</c> are all ranged projectiles, while the only two carrying

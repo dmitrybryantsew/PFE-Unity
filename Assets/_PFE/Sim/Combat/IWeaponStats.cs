@@ -96,6 +96,11 @@ namespace PFE.Systems.Combat
         /// within 50 px × 200 px of it (<c>Bullet.as:597-603</c>). Only <c>ttweap4</c> carries it.
         /// </summary>
         bool distExpl { get; }
+        /// <summary>
+        /// AS3 <c>vis.@phisbul</c> (<c>Weapon.as:619-622</c>) — a visual blend-mode hint:
+        /// <c>bulBlend = "normal"</c> (alpha blend) instead of the default additive <c>"add"</c> glow.
+        /// Not dynamic physics or contact detonation.
+        /// </summary>
         bool isPhysBullet { get; }
         bool bumc { get; }
         string soundShoot { get; }

@@ -22,7 +22,6 @@ namespace PFE.Systems.Weapons
     ///   ThrownObject → ThrownObjectPrefab (pooled ThrownObject MonoBehaviour)
     ///   Mine         → MinePrefab (pooled MineObject MonoBehaviour)
     ///                  Special case: FuseFrames==0 && IsMine==false → radio detonation signal
-    ///   Hitscan      → TODO Stage 3+ (raycast, report a hit to DamageSystem)
     ///   MeleeSweep   → ignored here (handled by MeleeHitVolume trigger)
     ///
     /// Called explicitly by PlayerWeaponLoadout.FixedUpdate — not via Unity messages.
@@ -149,8 +148,11 @@ namespace PFE.Systems.Weapons
         /// noise, raises the shooter's reveal and emits the muzzle flare before it reaches
         /// <see cref="SpawnProjectile"/>, so the player still sees and hears their own shot.</para>
         ///
-        /// <para>Thrown objects and mines are unaffected — see <see cref="SpawnOne"/>'s dispatch — so a
-        /// client's grenade still exists on its own screen.</para>
+        /// <para>This flag currently gates only <see cref="SpawnProjectile"/> (<see cref="ShotKind.Projectile"/>).
+        /// Thrown objects and mines are NOT gated here: <see cref="SpawnThrownObject"/> and
+        /// <see cref="SpawnMineOrDetonate"/> remain un-suppressed on clients even though
+        /// <c>PlayerCommand.Button.GrenadePressed</c> + <c>ThrowWeaponKey</c> now drive the host-side
+        /// throw mount in <c>PfeRemoteBody</c>.</para>
         /// </summary>
         public bool SuppressPhysicsProjectiles { get; set; }
 
@@ -474,11 +476,6 @@ namespace PFE.Systems.Weapons
                     SpawnMineOrDetonate(plan);
                     break;
 
-                case ShotKind.Hitscan:
-                    // TODO Stage 3+: cast ray, report the hit to DamageSystem.
-                    Debug.Log("[ProjectileSpawner] Hitscan not yet implemented.");
-                    break;
-
                 case ShotKind.MeleeSweep:
                     // MeleeHitVolume handles its own trigger — nothing to spawn here.
                     break;
@@ -513,9 +510,9 @@ namespace PFE.Systems.Weapons
             // Set by `PlayerWeaponLoadout` — the LOCAL PLAYER's spawner only. An NPC's mount leaves it
             // false on both machines, because an NPC's rounds are simulated identically everywhere and
             // its detonations carry the impact and explosion visuals this client would otherwise lose.
-            // Thrown objects and mines are not gated by it either: a client's grenade has no uplink at
-            // all (`PlayerCommand` carries no throw intent), so suppressing it would delete the feature
-            // rather than de-duplicate it.
+            // Thrown objects and mines are not gated by it here: `SpawnThrownObject` and `SpawnMineOrDetonate`
+            // stay un-suppressed on clients even though `PlayerCommand.Button.GrenadePressed` +
+            // `ThrowWeaponKey` now drive the host-side throw mount in `PfeRemoteBody`.
             if (SuppressPhysicsProjectiles)
             {
                 SuppressedRounds++;

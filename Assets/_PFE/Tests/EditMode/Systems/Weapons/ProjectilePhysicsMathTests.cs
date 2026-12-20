@@ -2264,6 +2264,52 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "ThrownObject.ExplosionMultiplierFor must not bypass faction gating for child colliders.");
         }
 
+        // ── BUL-10: bullet-system dead-code removal & documentation parity ───────────────────
+
+        [Test]
+        public void ShotKind_ContainsOnlyTheFourRealAs3ShotKinds()
+        {
+            string[] names = System.Enum.GetNames(typeof(ShotKind));
+
+            CollectionAssert.AreEquivalent(
+                new[] { "Projectile", "MeleeSweep", "ThrownObject", "Mine" }, names,
+                "AS3 has no hitscan weapons (lasers/rails are fast stretched Bullets with spring='2'); " +
+                "ShotKind must contain only the four real AS3 shot kinds.");
+            CollectionAssert.DoesNotContain(names, "Hitscan",
+                "ShotKind.Hitscan was dead code and must not be reintroduced.");
+        }
+
+        [Test]
+        public void ProjectileControllerPrototype_StaysDeleted()
+        {
+            string prototype = Path.Combine(
+                SourceLint.ProjectRoot(), "Assets", "_PFE", "Systems", "Combat", "ProjectileController.cs");
+
+            Assert.That(File.Exists(prototype), Is.False,
+                "The unreferenced prototype ProjectileController.cs must stay deleted — ProjectileSpawner / " +
+                "Projectile is the real bullet system.");
+            Assert.That(File.Exists(prototype + ".meta"), Is.False,
+                "The deleted prototype's .meta must stay deleted too.");
+        }
+
+        [Test]
+        public void DeadHitscanBranchAndMisleadingPhysBulletDoc_StayRemoved()
+        {
+            string spawner = SourceLint.ReadStripped(ProjectileSpawnerPath);
+            Assert.That(spawner, Does.Not.Contain("ShotKind.Hitscan"),
+                "ShotKind.Hitscan was removed as dead code; no spawner branch may resurrect it.");
+
+            string spawnerRaw = File.ReadAllText(Path.Combine(
+                SourceLint.ProjectRoot(), "Assets", "_PFE", ProjectileSpawnerPath));
+            Assert.That(spawnerRaw, Does.Not.Contain("Hitscan"),
+                "the class doc must not advertise a Hitscan route that does not exist.");
+
+            string definition = File.ReadAllText(Path.Combine(
+                SourceLint.ProjectRoot(), "Assets", "_PFE", WeaponDefinitionPath));
+            Assert.That(definition, Does.Not.Contain("Dynamic Rigidbody2D"),
+                "vis.@phisbul is an AS3 blend-mode hint (Weapon.as:619-622), not a physics-body switch.");
+        }
+
         private static bool HasMarkerAbove(string source, string fieldDeclaration, string marker)
         {
             string[] lines = source.Split('\n');

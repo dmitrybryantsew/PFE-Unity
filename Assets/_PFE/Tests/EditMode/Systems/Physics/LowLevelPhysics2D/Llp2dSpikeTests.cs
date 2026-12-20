@@ -485,7 +485,7 @@ namespace PFE.Tests.EditMode.Systems.Physics.LowLevelPhysics2D
             const float projectileRadius = 0.05f;
 
             // AS3 bullets are px-per-30Hz-frame; CombatCalculator.PixelSpeedToUnitySpeed is
-            // px/100 * 30. 2000 px/frame is the "instant hit" tier (ProjectileController.cs:133).
+            // px/100 * 30. 2000 px/frame is the fast-bullet "instant hit" tier.
             const float pxPerFrame = 2000f;
             float unitsPerSecond = pxPerFrame / 100f * Llp2d.SimTicksPerSecond;
             float unitsPerTick = unitsPerSecond * StepSeconds;
