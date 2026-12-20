@@ -193,6 +193,8 @@ namespace PFE.Entities.Weapons
         private bool          _isInitialized;
         private bool          _hasDetonated;
         private bool          _isImpacting;       // true while playing impact frames before pool
+        private bool          _hasTileImpactDecal;
+        private Vector2       _tileImpactDecalWorldUnits;
 
         /// <summary>
         /// AS3's <c>liv</c> during the post-impact fade — see
@@ -451,8 +453,14 @@ namespace PFE.Entities.Weapons
             const float toPixels = TileQueryConstants.UnitToPixel;
 
             // DrawnPosition is the authority for the view: _simPosition, which the sim integrates and
-            // LateUpdate writes to the transform.
-            Vector2 posUnits = DrawnPosition;
+            // LateUpdate writes to the transform. Once a round has impacted a tile and resolved a wall
+            // decal, _simPosition has been pulled back along flight by VisualLeadingExtentPx() (up to
+            // 57 px) so the flight tracer did not overhang the wall; emitting that parked centre would
+            // stamp the client's impact decal in mid-air off the wall. Emitting the host's placed decal
+            // point puts both the client's impact spark and its wall decal on the exact struck tile.
+            Vector2 posUnits = (_hasTileImpactDecal && (_isImpacting || _hasDetonated))
+                ? _tileImpactDecalWorldUnits
+                : DrawnPosition;
 
             return new SimProjectileState
             {
@@ -915,7 +923,7 @@ namespace PFE.Entities.Weapons
             {
                 Collider2D candidate = _unitBuffer[i];
                 if (candidate == null) continue;
-                if (candidate.isTrigger) continue;
+                if (candidate.isTrigger && candidate.GetComponent<MineObject>() == null) continue;
                 if (candidate == _triggerCollider) continue;
                 if (_struckUnits.Contains(candidate)) continue;
 
@@ -960,10 +968,9 @@ namespace PFE.Entities.Weapons
         }
 
         /// <summary>
-        /// The broad-phase filter for <see cref="GatherUnitBoxes"/>. Triggers are excluded because
-        /// <see cref="OnTriggerEnter2D"/> ignores them too; every other dimension is left unfiltered so
-        /// the probe cannot be narrower than the trigger it replaces — which would present as hits that
-        /// quietly stopped working in the flip.
+        /// The broad-phase filter for <see cref="GatherUnitBoxes"/>. Includes triggers so trigger-bodied
+        /// <see cref="MineObject"/>s can be shot (AS3 <c>Mine</c> is a <c>Unit</c> with HP=10), while
+        /// non-mine triggers are skipped in <see cref="GatherUnitBoxes"/>.
         /// </summary>
         private static ContactFilter2D UnitFilter
         {
@@ -973,7 +980,7 @@ namespace PFE.Entities.Weapons
                 {
                     _unitFilter = new ContactFilter2D
                     {
-                        useTriggers           = false,
+                        useTriggers           = true,
                         useLayerMask          = false,
                         useDepth              = false,
                         useNormalAngle        = false,
@@ -1120,7 +1127,13 @@ namespace PFE.Entities.Weapons
             // AS3 Bullet.as:489 hands `this.destroy` to hitTile unconditionally — a weapon that
             // cannot breach a wall still leaves a mark.
             TileDamageApplicator.ApplyHit(
-                tile, _destroyTiles, _decalType, room, room?.Decals, impactWorld, _debugSettings);
+                tile, _destroyTiles, _decalType, room, room?.Decals, impactWorld, _debugSettings,
+                out bool stampedDecal, out Vector2 stampedDecalWorldUnits);
+            if (stampedDecal)
+            {
+                _hasTileImpactDecal = true;
+                _tileImpactDecalWorldUnits = stampedDecalWorldUnits;
+            }
 
             if (_explRadius > 0f && !_hasDetonated)
             {
@@ -1676,7 +1689,7 @@ namespace PFE.Entities.Weapons
             // Tile contacts are the chain sweep's job (TryTileContact / ResolveTileImpact) — this
             // callback only ever resolves entity hits, which are still Unity colliders.
 
-            if (other.isTrigger)
+            if (other.isTrigger && other.GetComponent<MineObject>() == null)
             {
                 if (_debugSettings?.LogProjectileLifecycle == true)
                 {
@@ -2219,7 +2232,7 @@ namespace PFE.Entities.Weapons
             Collider2D[] hits = Physics2D.OverlapCircleAll(centre, _explRadius);
             foreach (var hit in hits)
             {
-                if (hit.isTrigger) continue;
+                if (hit.isTrigger && hit.GetComponent<MineObject>() == null) continue;
 
                 var damageable = hit.GetComponent<IDamageable>();
 
@@ -2419,6 +2432,8 @@ namespace PFE.Entities.Weapons
             _hasDetonated     = false;
             _hasDamageContext = false;
             _isImpacting      = false;
+            _hasTileImpactDecal = false;
+            _tileImpactDecalWorldUnits = Vector2.zero;
             // A recycled instance must not inherit the previous shot's fade, or the next laser would
             // be released four frames early (or start already faded). The colour itself is restored by
             // RestoreDefaultVisual at the end of this method.

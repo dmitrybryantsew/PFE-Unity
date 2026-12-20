@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using FishNet.Connection;
 using FishNet.Managing;
@@ -1806,9 +1806,13 @@ namespace PFE.Net
 
         private void ApplyBodyStatesCore(in SimSnapshot snapshot)
         {
-            for (int b = 0; b < _bodies.Count; b++)
+            int bodyCount = _bodies.Count;
+            Span<int> appliedBefore = bodyCount <= 16
+                ? stackalloc int[bodyCount]
+                : new int[bodyCount];
+            for (int b = 0; b < bodyCount; b++)
             {
-                if (_bodies[b] != null) _bodies[b].SetRemoteVisible(false);
+                appliedBefore[b] = _bodies[b] != null ? _bodies[b].AppliedStates : 0;
             }
 
             ulong localRoomHash = CurrentRoomHash();
@@ -1827,11 +1831,19 @@ namespace PFE.Net
 
                 for (int u = 0; u < units.Length; u++)
                 {
-                    for (int b = 0; b < _bodies.Count; b++)
+                    for (int b = 0; b < bodyCount; b++)
                     {
                         PfeRemoteBody body = _bodies[b];
                         if (body != null && !body.IsSimulated) body.ApplyState(units[u]);
                     }
+                }
+            }
+
+            for (int b = 0; b < bodyCount; b++)
+            {
+                if (_bodies[b] != null && !_bodies[b].IsSimulated && _bodies[b].AppliedStates == appliedBefore[b])
+                {
+                    _bodies[b].SetRemoteVisible(false);
                 }
             }
         }
@@ -2218,11 +2230,36 @@ namespace PFE.Net
             if (_config == null) return;
             if (_config.IsHost)
             {
+                RelocateSimulatedBodiesToCurrentRoom();
                 World.NotifyHostWorldDirty();
             }
             else
             {
                 World.OnLocalLandRebuilt();
+            }
+        }
+
+        private void RelocateSimulatedBodiesToCurrentRoom()
+        {
+            RoomStreamingManager streaming = ResolveStreaming();
+            RoomInstance targetRoom = streaming != null ? streaming.PresentationRoom : null;
+            if (targetRoom == null) return;
+
+            PlayerController host = SinglePlayerSlotContext.Current.GetPlayer(0);
+            Vector3 spawnPos = host != null
+                ? host.transform.position
+                : WorldCoordinates.PixelToUnity(WorldCoordinates.RoomOriginPixel(targetRoom)
+                    + new Vector2(targetRoom.width * WorldConstants.TILE_SIZE * 0.5f,
+                                  targetRoom.height * WorldConstants.TILE_SIZE * 0.5f));
+            Vector2 spawnPx = WorldCoordinates.UnityToPixel(spawnPos);
+
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                PfeRemoteBody body = _bodies[i];
+                if (body == null || !body.IsSimulated) continue;
+                body.Relocate(targetRoom, spawnPos);
+                _peerRoomIds[body.Slot] = targetRoom.id;
+                _peerRoomWorldPx[body.Slot] = spawnPx;
             }
         }
 

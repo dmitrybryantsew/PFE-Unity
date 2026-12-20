@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using VContainer;
@@ -669,8 +669,8 @@ namespace PFE.Systems.Weapons
             // Radio detonation signal: FuseFrames==0 && IsMine==false.
             if (plan.FuseFrames == 0 && !plan.IsMine)
             {
-                // AS3: detonator() calls activate() on all matching mines.
-                MineObject.DetonateAll(_currentDef.weaponId);
+                // AS3 `WThrow.detonator()` (`WThrow.as:297-312`) iterates `loc.units` — current room only.
+                MineObject.DetonateAll(_currentDef.weaponId, ResolveTileQuery()?.Room);
                 return;
             }
 
@@ -716,6 +716,9 @@ namespace PFE.Systems.Weapons
                 // throwable carries. A mine detonates through a throwaway Bullet, so it sweeps tiles too.
                 destroyTiles: _currentDef.destroyTiles,
                 decalType:    _currentDef.decalType);
+
+            // AS3 `WThrow.as:160` — player-placed mines always have `inter.mine = 1`.
+            mine.ConfigureDisarm(1, _currentDef.displayName);
 
             // AS3 `WThrow.as:169-173`, the `sapper` perk, and it is ONE branch with two halves:
             //
@@ -790,19 +793,37 @@ namespace PFE.Systems.Weapons
         }
 
         /// <summary>
-        /// The room's tile query, rebuilt when the room changes. Mirrors
-        /// <c>RoomUnitSpawner.ResolveTileQuery</c> — same service, same construction, same reason
-        /// (the seam is created on demand rather than registered, because it is room-scoped).
+        /// The room's tile query, rebuilt when the room changes. Lazily resolves <see cref="_landMap"/>
+        /// and falls back to the owner unit's live <see cref="UnitController.TileQuery"/> so a thrown
+        /// mine never spawns with a null query and freezes in mid-air.
         /// </summary>
         private ITileQueryService ResolveTileQuery()
         {
+            if (_landMap == null && _resolver != null)
+            {
+                try { _landMap = _resolver.Resolve<LandMap>(); }
+                catch { _landMap = null; }
+            }
+
             RoomInstance room = _landMap != null ? _landMap.currentRoom : null;
-            if (room == null) return null;
+            if (room != null)
+            {
+                if (_tileQuery != null && ReferenceEquals(_tileQuery.Room, room)) return _tileQuery;
 
-            if (_tileQuery != null && ReferenceEquals(_tileQuery.Room, room)) return _tileQuery;
+                _tileQuery = new UnifiedTileQueryService(room);
+                return _tileQuery;
+            }
 
-            _tileQuery = new UnifiedTileQueryService(room);
-            return _tileQuery;
+            if (Owner != null)
+            {
+                UnitController ownerUnit = Owner.GetComponent<UnitController>() ?? Owner.GetComponentInParent<UnitController>();
+                if (ownerUnit != null && ownerUnit.TileQuery != null)
+                {
+                    return ownerUnit.TileQuery;
+                }
+            }
+
+            return null;
         }
     }
 }

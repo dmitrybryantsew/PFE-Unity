@@ -97,6 +97,30 @@ namespace PFE.Systems.Replication
         private readonly List<ProjectedUnit> _unitScratch = new List<ProjectedUnit>(64);
 
         /// <summary>
+        /// One transient captured since the last <see cref="ConsumeFrame"/>. Fast rounds (e.g. sniper
+        /// shots against a nearby wall) can spawn and impact on an odd sim tick between 15 Hz
+        /// snapshots; retaining them until the host actually consumes the frame guarantees every shot
+        /// appears on clients and triggers remote weapon fire animations.
+        /// </summary>
+        private readonly struct RetainedProjectile
+        {
+            public readonly SimProjectileState State;
+            public readonly ulong RoomKey;
+
+            public RetainedProjectile(SimProjectileState state, ulong roomKey)
+            {
+                State = state;
+                RoomKey = roomKey;
+            }
+        }
+
+        private static readonly Comparison<RetainedProjectile> ByRetainedProjectileHash =
+            (a, b) => a.State.EntityHash.CompareTo(b.State.EntityHash);
+
+        private readonly List<RetainedProjectile> _unconsumedProjectiles =
+            new List<RetainedProjectile>(32);
+
+        /// <summary>
         /// Deterministic order for loot: <c>List</c> order follows drop time, which differs between two
         /// hosts that dropped the same items in a different order. Keyed on the host-assigned id, which
         /// is the one thing that is the same on both sides.
@@ -600,6 +624,7 @@ namespace PFE.Systems.Replication
             _hasProjected = false;
             _baselineInvalidated = false;
             _previousUnitHashes.Clear();
+            _unconsumedProjectiles.Clear();
         }
 
         /// <summary>
@@ -727,8 +752,6 @@ namespace PFE.Systems.Replication
             // world-pixel bounds contain it (falling back to PresentationRoom or room 0 when a round
             // straddles a doorway or only one room is active). This ensures a peer fighting in a
             // non-presentation room receives its room's projectiles on the wire.
-            SimProjectileState[] capturedProjectiles = null;
-            int[] projectileRoomIndices = null;
             int defaultProjectileRoomIndex = 0;
             for (int i = 0; i < _rooms.Count; i++)
             {
@@ -741,14 +764,11 @@ namespace PFE.Systems.Replication
 
             if (_projectiles.Count > 0 && _rooms.Count > 0)
             {
-                capturedProjectiles = new SimProjectileState[_projectiles.Count];
-                projectileRoomIndices = new int[_projectiles.Count];
                 for (int p = 0; p < _projectiles.Count; p++)
                 {
                     ISimTransientStateSource transient = _projectiles[p];
                     _transientSequence = SimSnapshotProjectionRules.NextSnapshotSequence(_transientSequence);
                     SimProjectileState state = transient.CaptureSimState(_transientSequence);
-                    capturedProjectiles[p] = state;
                     if (state.DefinitionId == ContentInternTable.Uninterned) uninterned++;
 
                     int assignedRoom = defaultProjectileRoomIndex;
@@ -769,21 +789,39 @@ namespace PFE.Systems.Replication
                             }
                         }
                     }
-                    projectileRoomIndices[p] = assignedRoom;
+
+                    ulong assignedRoomKey = SimSnapshotProjectionRules.RoomKey(_rooms[assignedRoom].id);
+                    bool updatedExisting = false;
+                    for (int k = 0; k < _unconsumedProjectiles.Count; k++)
+                    {
+                        if (_unconsumedProjectiles[k].State.EntityHash == state.EntityHash)
+                        {
+                            _unconsumedProjectiles[k] = new RetainedProjectile(state, assignedRoomKey);
+                            updatedExisting = true;
+                            break;
+                        }
+                    }
+                    if (!updatedExisting)
+                    {
+                        _unconsumedProjectiles.Add(new RetainedProjectile(state, assignedRoomKey));
+                    }
+                }
+
+                if (_unconsumedProjectiles.Count > 1)
+                {
+                    _unconsumedProjectiles.Sort(ByRetainedProjectileHash);
                 }
             }
 
             for (int i = 0; i < _rooms.Count; i++)
             {
                 RoomInstance room = _rooms[i];
+                ulong roomKey = SimSnapshotProjectionRules.RoomKey(room.id);
 
                 int roomProjCount = 0;
-                if (projectileRoomIndices != null)
+                for (int p = 0; p < _unconsumedProjectiles.Count; p++)
                 {
-                    for (int p = 0; p < projectileRoomIndices.Length; p++)
-                    {
-                        if (projectileRoomIndices[p] == i) roomProjCount++;
-                    }
+                    if (_unconsumedProjectiles[p].RoomKey == roomKey) roomProjCount++;
                 }
 
                 SimProjectileState[] projectiles =
@@ -793,11 +831,11 @@ namespace PFE.Systems.Replication
                 if (roomProjCount > 0)
                 {
                     int writtenProj = 0;
-                    for (int p = 0; p < capturedProjectiles.Length; p++)
+                    for (int p = 0; p < _unconsumedProjectiles.Count; p++)
                     {
-                        if (projectileRoomIndices[p] == i)
+                        if (_unconsumedProjectiles[p].RoomKey == roomKey)
                         {
-                            projectiles[writtenProj++] = capturedProjectiles[p];
+                            projectiles[writtenProj++] = _unconsumedProjectiles[p].State;
                         }
                     }
                     projectedProjectiles += writtenProj;
@@ -809,7 +847,6 @@ namespace PFE.Systems.Replication
                 // room, and read from a dense array instead of a MonoBehaviour chain. A room-local
                 // pixel coordinate cannot say which room it is local to, which is why the key, not
                 // the position, attributes.
-                ulong roomKey = SimSnapshotProjectionRules.RoomKey(room.id);
                 int unitCount = 0;
                 for (int u = 0; u < _unitScratch.Count; u++)
                 {
@@ -965,6 +1002,8 @@ namespace PFE.Systems.Replication
             // session), and advancing the baseline from a frame no peer received would make the
             // first real projection diff against unit hashes the receiver never had.
             if (!_hasFrameForConsumer) return;
+
+            _unconsumedProjectiles.Clear();
 
             if (_baselineInvalidated)
             {

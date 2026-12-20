@@ -1371,7 +1371,9 @@ namespace PFE.Sim.Replication
                 for (int u = 0; u < units.Length; u++)
                 {
                     SimUnitState unit = units[u];
-                    bool include = unit.ControllerSlot >= 0 || unit.EntityHash == 0UL;
+                    bool include = unit.ControllerSlot >= 0
+                        || PFE.Core.Ids.EntityId.PlayerSlotOf(unit.EntityHash) >= 0
+                        || unit.EntityHash == 0UL;
 
                     if (!include)
                     {

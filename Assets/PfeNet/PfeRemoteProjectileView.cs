@@ -49,13 +49,6 @@ namespace PFE.Net
     /// </summary>
     public sealed class PfeRemoteProjectileView : MonoBehaviour
     {
-        /// <summary>
-        /// The AS3 raw <c>mat</c> used to resolve a remote impact. The host's struck material is not
-        /// on the wire; concrete (2) is the neutral wall, because every decal-type arm in
-        /// <see cref="TileDecalRules.Resolve"/> has something to draw for it.
-        /// </summary>
-        private const int RemoteDecalMaterial = 2;
-
         private SpriteRenderer _renderer;
         private Sprite[] _frames;
         private float _frameRate;
@@ -68,6 +61,7 @@ namespace PFE.Net
 
         private byte _kind;
         private DecalType _decalType;
+        private float _destroyTiles;
         private bool _decalStamped;
         private RoomInstance _localRoom;
 
@@ -122,6 +116,8 @@ namespace PFE.Net
             var visualChild = new GameObject("Visual");
             visualChild.transform.SetParent(go.transform, false);
             var renderer = visualChild.AddComponent<SpriteRenderer>();
+            renderer.sortingLayerName = ProjectileTemplateSpec.SortingLayerName;
+            renderer.sortingOrder = ProjectileTemplateSpec.SortingOrder;
             renderer.enabled = false;
 
             var view = go.AddComponent<PfeRemoteProjectileView>();
@@ -141,6 +137,7 @@ namespace PFE.Net
             _renderer = renderer;
             _kind = kind;
             _decalType = weapon != null ? weapon.decalType : DecalType.None;
+            _destroyTiles = weapon != null ? weapon.destroyTiles : 0f;
 
             if (kind == SimTransientKind.Projectile)
             {
@@ -287,20 +284,57 @@ namespace PFE.Net
             TileDecalLayer decals = _localRoom.Decals;
             if (decals == null) return;
 
+            Vector2 worldPx = new Vector2(state.Px, state.Py);
+            TileData tile = FindSolidTileAtWorldPixel(_localRoom, worldPx);
+            if (tile == null) return;
+
+            bool destroyOn = _localRoom.environment == null || _localRoom.environment.destroyOn;
+            TileHitDecision decision = TileHitRules.Resolve(
+                tile,
+                _destroyTiles,
+                (int)_decalType,
+                destroyOn: destroyOn,
+                roomActive: true);
+            if (!decision.DrawDecal) return;
+
             float roll = PfeRemoteProjectileRules.DecalFrameRoll(EntityHash);
             TileDecalResult decal = TileDecalRules.Resolve(
-                (int)_decalType,
-                RemoteDecalMaterial,
-                blocked: false,
-                damageRatio: 1f,
+                decision.DecalType,
+                (int)tile.material,
+                decision.DecalBlocked,
+                decision.DecalRatio,
                 scaleRoll: roll,
                 rotationRoll: roll,
                 gateRoll: roll);
 
             decals.Stamp(
                 decal,
-                WorldCoordinates.PixelToUnity(new Vector2(state.Px, state.Py)),
+                WorldCoordinates.PixelToUnity(worldPx),
                 roll);
+        }
+
+        private static TileData FindSolidTileAtWorldPixel(RoomInstance room, Vector2 worldPx)
+        {
+            Vector2 localPx = worldPx - WorldCoordinates.RoomOriginPixel(room);
+            TileData tile = room.GetTileAtCoord(WorldCoordinates.PixelToTile(localPx));
+            if (tile != null && tile.IsSolid()) return tile;
+
+            // When host depth roll is 0, PlaceInsideTile can leave the point on the tile's upper
+            // right/top boundary where FloorToInt lands in the adjacent air cell; a 1-px probe
+            // recovers the struck face without ever matching a mid-air unit hit.
+            tile = room.GetTileAtCoord(WorldCoordinates.PixelToTile(new Vector2(localPx.x - 1f, localPx.y)));
+            if (tile != null && tile.IsSolid()) return tile;
+
+            tile = room.GetTileAtCoord(WorldCoordinates.PixelToTile(new Vector2(localPx.x + 1f, localPx.y)));
+            if (tile != null && tile.IsSolid()) return tile;
+
+            tile = room.GetTileAtCoord(WorldCoordinates.PixelToTile(new Vector2(localPx.x, localPx.y - 1f)));
+            if (tile != null && tile.IsSolid()) return tile;
+
+            tile = room.GetTileAtCoord(WorldCoordinates.PixelToTile(new Vector2(localPx.x, localPx.y + 1f)));
+            if (tile != null && tile.IsSolid()) return tile;
+
+            return null;
         }
 
         /// <summary>
