@@ -382,10 +382,21 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public readonly List<Vector2> Flies = new List<Vector2>();
             public readonly List<int> Facings = new List<int>();
             public readonly List<float> ContactScales = new List<float>();
+            public readonly List<Vector2> Velocities = new List<Vector2>();
+            public readonly List<UnitController> WeaponTargets = new List<UnitController>();
             public int StopMovementCalls { get; private set; }
             public int Spits { get; private set; }
             public int EmitCalls { get; private set; }
             public UnitController ChildToEmit { get; set; }
+
+            public float BloatAttackRange { get; set; } = FlyerControlMath.BloatAttackRangePixels;
+            public float BloatCommitChance { get; set; } = FlyerControlMath.BloatCommitChance;
+            public float ShootChance { get; set; } = FlyerControlMath.BloatShootChance;
+            public bool HasRangedWeapon { get; set; }
+            public bool BloatGryz { get; set; }
+            public bool ContactAttackLands { get; set; } = true;
+            public bool IsLevitated { get; set; }
+            public bool IsThrown { get; set; }
 
             public int PendingTurnX { get; set; }
             public int PendingTurnY { get; set; }
@@ -429,6 +440,20 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public void ApplyFacing(int direction) => Facings.Add(direction);
             public void StopMovement() => StopMovementCalls++;
             public void TryContactAttack(UnitController target, float damageScale) => ContactScales.Add(damageScale);
+            public bool TryContactAttackLanded(UnitController target, float damageScale)
+            {
+                ContactScales.Add(damageScale);
+                return ContactAttackLands;
+            }
+
+            public bool TryFireBloatWeapon(UnitController target)
+            {
+                WeaponTargets.Add(target);
+                return true;
+            }
+
+            public void SetVelocity(float velocityX, float velocityY) => Velocities.Add(new Vector2(velocityX, velocityY));
+
             public void Spit() => Spits++;
             public UnitController EmitChild() { EmitCalls++; return ChildToEmit; }
         }

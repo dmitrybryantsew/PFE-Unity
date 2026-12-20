@@ -78,7 +78,8 @@ namespace PFE.Entities.Enemies
         // ── Flyer family (AS3 UnitBloat, UnitBat, UnitPhoenix, UnitBloatEmitter) ──────────────────
 
         /// <summary>
-        /// The flyer kind a unit id carries — <c>ebloat</c> is the nest (<c>UnitBloatEmitter</c>),
+        /// The flyer kind a unit id carries — <c>ebloat</c> and <c>eant</c> are the nests
+        /// (<c>UnitBloatEmitter</c>; AS3 picks the ant art/emit id inside its constructor),
         /// <c>bat</c>/<c>bloodwing</c> is the diving <c>UnitBat</c>, <c>phoenix</c> is the parked
         /// prop, and every <c>bloat</c> row is the drift-split <c>UnitBloat</c>.
         /// </summary>
@@ -86,11 +87,21 @@ namespace PFE.Entities.Enemies
         {
             if (string.IsNullOrEmpty(unitId)) return FlyerKind.Bloat;
             if (unitId.StartsWith("ebloat", System.StringComparison.Ordinal)) return FlyerKind.Emitter;
+            if (unitId.StartsWith("eant", System.StringComparison.Ordinal)) return FlyerKind.Emitter;
             if (unitId.StartsWith("bat", System.StringComparison.Ordinal)) return FlyerKind.Bat;
             if (unitId.StartsWith("bloodwing", System.StringComparison.Ordinal)) return FlyerKind.Bat;
             if (unitId.StartsWith("phoenix", System.StringComparison.Ordinal)) return FlyerKind.Phoenix;
             return FlyerKind.Bloat;
         }
+
+        /// <summary>
+        /// Whether this id is the ant nest — AS3 <c>UnitBloatEmitter</c>'s <c>id == "eant"</c>
+        /// constructor branch (<c>UnitBloatEmitter.as:23-27</c>), which selects
+        /// <c>visualAntEmitter</c> and <c>emitId = "ant"</c>.
+        /// </summary>
+        public static bool IsAntEmitter(string unitId)
+            => !string.IsNullOrEmpty(unitId)
+               && unitId.StartsWith("eant", System.StringComparison.Ordinal);
 
         // ── Beast family (AS3 UnitMonstrik, UnitHellhound, UnitSlime) ─────────────────────────────
 

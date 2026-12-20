@@ -1,3 +1,5 @@
+using PFE.Entities.Enemies;
+using PFE.Entities.Units;
 using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
@@ -78,6 +80,45 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary><c>shootCh</c> — the per-tick fire chance while in state 1, <c>0.1</c> by default
         /// (<c>UnitBloat.as:19</c>).</summary>
         public const float BloatShootChance = 0.1f;
+
+        /// <summary><c>UnitBloat.as:115-122</c> — <c>setHero(1)</c> overrides <c>shootCh</c> to <c>0.3</c>.</summary>
+        public const float BloatHeroTierShootChance = 0.3f;
+
+        /// <summary><c>UnitBloat.as:282</c> — <c>gryz</c> releases when the squared foot distance exceeds 100 px.</summary>
+        public const float BloatGryzRangePixels = 100f;
+
+        /// <summary><c>UnitBloat.as:282</c> — 10000, the squared release distance.</summary>
+        public const float BloatGryzRangeSquared = 10000f;
+
+        /// <summary><c>Unit.as:358</c> — <c>aiTCh = Math.floor(Math.random() * 10)</c> on construction.</summary>
+        public const int InitialSpawnTimerRollRange = 10;
+
+        /// <summary><c>UnitBloat.as:130</c> / <c>UnitBat.as:68</c> — <c>setNull(true)</c> re-arms <c>aiTCh</c> at 5..14.</summary>
+        public const int SetNullTimerMinTicks = 5;
+
+        /// <summary><c>UnitBloat.as:73-75</c> — initial drift magnitude.</summary>
+        public const float BloatInitialDriftMagnitude = 0.7f;
+
+        /// <summary><c>UnitBloat.as:156</c> — the cid <c>"0"</c> emitted by the bulb bloat, always <c>bloat0</c>.</summary>
+        public const string BloatBulbEmitUnitId = "bloat0";
+
+        /// <summary><c>UnitBloatEmitter.as:26</c> — the ant nest's <c>emitId</c>.</summary>
+        public const string EmitterAntEmitId = "ant";
+
+        /// <summary><c>UnitBloatEmitter.as:8</c> — the bloat nest's <c>emitId</c>.</summary>
+        public const string EmitterBloatEmitId = "bloat";
+
+        /// <summary>
+        /// <c>UnitBloatEmitter.as:78</c> — <c>loc.createUnit("ant", X, Y - 40, …)</c>. AS3's Y grows down,
+        /// so <c>Y - 40</c> pixels is 0.40 Unity units UP in this port's Y-up space.
+        /// </summary>
+        public const float EmitterAntSpawnOffsetUnits = 0.40f;
+
+        /// <summary><c>UnitBloat.as:162</c> — <c>newPart("bloat_kap", floor(random * 3 + 4))</c>.</summary>
+        public const int BloatCapParticleMin = 4;
+
+        /// <summary><c>UnitBloat.as:162</c> — the span of <c>floor(random * 3)</c>.</summary>
+        public const int BloatCapParticleRollRange = 3;
 
         /// <summary>
         /// <c>sitSpeed = maxSpeed * 0.5</c> (<c>UnitBloat.as:65</c>) — the drift's speed cap. State 0 is
@@ -352,14 +393,15 @@ namespace PFE.Entities.Enemies.Archetypes
             float targetDeltaX,
             float targetDeltaY,
             bool committed,
-            int timerRoll)
+            int timerRoll,
+            float attackRange = BloatAttackRangePixels)
         {
             int timer = BloatReRollMinTicks + timerRoll;
             int facing = targetDeltaX > 0f ? 1 : -1;
 
             // `if(aiRasst < attRasst && isrnd(attCh))` — the commit needs BOTH, and the range test is
             // strict (`<`, not `<=`).
-            if (distance < BloatAttackRangePixels && committed && distance > 0f)
+            if (BloatInAttackRange(distance, attackRange) && committed && distance > 0f)
             {
                 return new FlyerStep(
                     BloatCharge,
@@ -573,6 +615,213 @@ namespace PFE.Entities.Enemies.Archetypes
         /// accidentally test <c>&lt;=</c>.
         /// </summary>
         public static bool IsRnd(float roll, float chance) => roll < chance;
+
+        // ── Bloat combat, emit, gryz and spawn helpers ───────────────────────────────────────────
+
+        /// <summary><c>UnitBloat.as:115-122</c> — hero tier 1 replaces <c>shootCh</c> with 0.3.</summary>
+        public static float BloatShootChanceFor(float definitionShootChance, int heroTier)
+            => heroTier == 1 ? BloatHeroTierShootChance : definitionShootChance;
+
+        /// <summary><c>UnitBloat.as:73-75</c> — <c>isrnd() ? 0.7 : -0.7</c>.</summary>
+        public static float BloatDriftValue(float roll)
+            => roll < 0.5f ? BloatInitialDriftMagnitude : -BloatInitialDriftMagnitude;
+
+        /// <summary><c>Unit.as:358</c> — the construction roll <c>floor(random * 10)</c>, 0..9.</summary>
+        public static int InitialSpawnTimerTicks(int roll)
+            => Mathf.Clamp(roll, 0, InitialSpawnTimerRollRange - 1);
+
+        /// <summary><c>UnitBloat.as:130</c> / <c>UnitBat.as:68</c> — <c>floor(random * 10) + 5</c>, 5..14.</summary>
+        public static int SetNullTimerTicks(int roll)
+            => SetNullTimerMinTicks + Mathf.Clamp(roll, 0, InitialSpawnTimerRollRange - 1);
+
+        /// <summary><c>UnitBloat.as:226</c> — the strict <c>aiRasst &lt; attRasst</c> range test.</summary>
+        public static bool BloatInAttackRange(float distance, float attackRange)
+            => distance < attackRange;
+
+        /// <summary><c>UnitBloat.as:226</c> — <c>aiRasst &lt; attRasst &amp;&amp; isrnd(attCh)</c>.</summary>
+        public static bool BloatShouldCommit(float distance, float attackRange, float roll, float commitChance)
+            => BloatInAttackRange(distance, attackRange) && IsRnd(roll, commitChance);
+
+        /// <summary>
+        /// <c>UnitBloat.as:297</c> — the attack block opens on <c>enemyAct &gt;= 3 &amp;&amp; celUnit &amp;&amp;
+        /// shok &lt;= 0</c>.
+        /// </summary>
+        public static bool BloatCanAct(bool active, bool hasTarget, int shockTicks)
+            => active && hasTarget && shockTicks <= 0;
+
+        /// <summary><c>UnitBloat.as:299</c> — only a stalking bloat with a real weapon fires.</summary>
+        public static bool BloatWeaponEligible(int familyState, bool hasRangedWeapon)
+            => familyState == BloatStalk && hasRangedWeapon;
+
+        /// <summary>
+        /// <c>UnitBloat.as:297-305</c> — the full fire gate: active, target, no stagger, state 1, a real
+        /// weapon, and the <c>isrnd(shootCh)</c> roll.
+        /// </summary>
+        public static bool BloatShouldFire(
+            int familyState,
+            bool active,
+            bool hasTarget,
+            int shockTicks,
+            bool hasRangedWeapon,
+            float roll,
+            float shootChance)
+            => BloatCanAct(active, hasTarget, shockTicks)
+               && BloatWeaponEligible(familyState, hasRangedWeapon)
+               && IsRnd(roll, shootChance);
+
+        /// <summary>
+        /// <c>UnitBloat.as:176-185</c> — the bulb bloat emits 2 <c>bloat0</c>, or 4 when hero-promoted.
+        /// </summary>
+        public static int BloatDeathEmitCount(bool isEmit, int heroTier)
+            => !isEmit ? 0 : (heroTier > 0 ? BloatHeroDeathEmits : BloatDeathEmits);
+
+        /// <summary><c>UnitBloat.as:162</c> — <c>floor(random * 3 + 4)</c>, 4..6.</summary>
+        public static int BloatCapParticleCount(float roll)
+        {
+            float clamped = Mathf.Clamp01(roll);
+            int offset = Mathf.FloorToInt(clamped * BloatCapParticleRollRange);
+            if (offset >= BloatCapParticleRollRange) offset = BloatCapParticleRollRange - 1;
+            return BloatCapParticleMin + offset;
+        }
+
+        /// <summary><c>UnitBloatEmitter.as:23-31,75-79</c> — <c>eant</c> emits ants, <c>ebloat</c> bloats.</summary>
+        public static string EmitterEmitIdFor(string emitterUnitId)
+            => UnitArchetypeRules.IsAntEmitter(emitterUnitId) ? EmitterAntEmitId : EmitterBloatEmitId;
+
+        /// <summary><c>UnitBloatEmitter.as:78</c> — ants spawn 40 px above the nest; bloats at its origin.</summary>
+        public static float EmitterChildYOffsetUnits(string emitterUnitId)
+            => UnitArchetypeRules.IsAntEmitter(emitterUnitId) ? EmitterAntSpawnOffsetUnits : 0f;
+
+        /// <summary>
+        /// Stun stops Bloat, Bat and Phoenix (<c>UnitBloat.as:212-215</c>, <c>UnitBat.as:126-129</c>);
+        /// <c>UnitBloatEmitter.control()</c> has no <c>if(stun)</c> gate, so the nest keeps emitting.
+        /// </summary>
+        public static bool FlyerStunHaltsTick(FlyerKind kind, bool stunned)
+            => stunned && kind != FlyerKind.Emitter;
+
+        /// <summary>The <c>aiTCh</c> decrement gate: neither frozen nor stunned flyers drain the timer.</summary>
+        public static bool FlyerCadenceAdvances(bool frozen, bool stunHalts)
+            => !frozen && !stunHalts;
+
+        /// <summary>
+        /// AS3 <c>Unit.isFly</c> cleared by <c>Unit.die()</c> (<c>Unit.as:4326</c>, <c>:4336</c>,
+        /// <c>:4354</c>): only a living bloat or bat is airborne.
+        /// </summary>
+        public static bool IsFlying(bool alive, FlyerKind kind)
+            => alive && (kind == FlyerKind.Bloat || kind == FlyerKind.Bat);
+
+        /// <summary>
+        /// The port-state mapping the F3 panel and the music sync share. <c>UnitBloat</c> state 1 is
+        /// Alert (aware but not charging); state 2 is CombatChase; state 0 is Idle.
+        /// </summary>
+        public static EnemyAIState FlyerPortStateFor(FlyerKind kind, int familyState)
+        {
+            switch (kind)
+            {
+                case FlyerKind.Bloat:
+                    if (familyState == BloatCharge) return EnemyAIState.CombatChase;
+                    if (familyState == BloatStalk) return EnemyAIState.Alert;
+                    return EnemyAIState.Idle;
+
+                case FlyerKind.Bat:
+                    if (familyState == BatIdle) return EnemyAIState.Idle;
+                    if (familyState == BatWander) return EnemyAIState.Patrol;
+                    if (familyState == BatMoveToLastKnown) return EnemyAIState.Alert;
+                    return EnemyAIState.CombatChase;
+
+                case FlyerKind.Emitter:
+                    return familyState == 2 ? EnemyAIState.CombatChase : EnemyAIState.Idle;
+
+                default:
+                    return EnemyAIState.Idle;
+            }
+        }
+
+        /// <summary>
+        /// Whether a flyer in this port state is aware of the player and should hold the combat-music
+        /// claim. Alert and CombatChase both mean a target was acquired (<c>Unit.setCel(player)</c>).
+        /// </summary>
+        public static bool IsFlyerCombatMusicAware(EnemyAIState portState)
+            => portState == EnemyAIState.Alert
+               || EnemyAlertLevelMath.FromState(portState) == EnemyAlertLevel.Engaged;
+
+        /// <summary><c>Unit.as:3700-3712</c> — the damage-granted <c>shok</c> roll.</summary>
+        public static int FlyerHitShockTicks(float damage, float maxHealth, float roll01)
+            => StaggerMath.FromDamage(damage, maxHealth, roll01);
+
+        /// <summary><c>Unit.as:3709-3712</c> — <c>if(this.shok &lt; _loc11_) shok = _loc11_</c>.</summary>
+        public static int RaiseHitShockTicks(int current, int candidate)
+            => StaggerMath.Raise(current, candidate);
+
+        /// <summary>
+        /// <c>UnitBloat.as:278-296</c> — the <c>gryz</c> latch. Latch on a landed contact for a bloat
+        /// with <c>&lt;un gryz&gt;</c>, pull toward the target while within 100 px, and release on
+        /// levitation, knockback, distance loss, or target loss.
+        /// </summary>
+        public sealed class BloatGryzLatch
+        {
+            public bool IsLatched { get; private set; }
+
+            public void Release() => IsLatched = false;
+
+            public bool Latch(bool contactLanded, bool gryzEnabled)
+            {
+                if (gryzEnabled && contactLanded)
+                {
+                    IsLatched = true;
+                }
+
+                return IsLatched;
+            }
+
+            /// <summary>
+            /// One <c>control()</c> step of the latch. Returns <c>true</c> and sets the port-convention
+            /// (up-positive) velocity in px/frame when the latch should overwrite <c>dx</c>/<c>dy</c>.
+            /// </summary>
+            public bool Step(
+                bool hasTarget,
+                bool targetAlive,
+                bool levitated,
+                bool knockedBack,
+                float selfFeetX,
+                float selfFeetY,
+                float selfHeightPx,
+                float targetFeetX,
+                float targetFeetY,
+                float targetHeightPx,
+                out float velocityX,
+                out float velocityY)
+            {
+                velocityX = 0f;
+                velocityY = 0f;
+
+                if (!IsLatched)
+                {
+                    return false;
+                }
+
+                if (levitated || knockedBack || !hasTarget || !targetAlive)
+                {
+                    IsLatched = false;
+                    return false;
+                }
+
+                float dx = targetFeetX - selfFeetX;
+                float dyFeet = targetFeetY - selfFeetY;
+                if (dx * dx + dyFeet * dyFeet > BloatGryzRangeSquared)
+                {
+                    IsLatched = false;
+                    return false;
+                }
+
+                // AS3: dx = celUnit.X - X; dy = celUnit.Y - celUnit.scY/2 - Y + scY/2, with Y down.
+                // The port's Y-up velocity is the negation of that dy: target centre minus self centre.
+                velocityX = dx;
+                velocityY = (targetFeetY + targetHeightPx * 0.5f)
+                            - (selfFeetY + selfHeightPx * 0.5f);
+                return true;
+            }
+        }
     }
 
     /// <summary>One decision of a flyer's control ladder: the state, the timer it re-armed, and the

@@ -36,6 +36,12 @@ namespace PFE.Entities.Enemies.Archetypes
 
         /// <summary>Live spawned children — AS3 <c>kolChild</c>. The nest only; everyone else 0.</summary>
         int ChildCount { get; }
+
+        /// <summary>AS3 <c>otbros</c> — a knockback releases the bloat's <c>gryz</c> latch.</summary>
+        void OnKnockback();
+
+        /// <summary>AS3 <c>Unit.setNull(true)</c> — clear per-family transient state on reset.</summary>
+        void OnSetNull(bool full);
     }
 
     /// <summary>
@@ -61,5 +67,9 @@ namespace PFE.Entities.Enemies.Archetypes
         public virtual void ExecuteAttackAction() { }
 
         public virtual int ChildCount => 0;
+
+        public virtual void OnKnockback() { }
+
+        public virtual void OnSetNull(bool full) { }
     }
 }

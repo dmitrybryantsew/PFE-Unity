@@ -1021,7 +1021,7 @@ namespace PFE.Entities.Units
         /// </summary>
         public static bool CanCarryHero(UnitDefinition definition)
         {
-            if (definition == null) return false;
+            if (ReferenceEquals(definition, null)) return false;
             return !string.IsNullOrEmpty(definition.heroType);
         }
 
@@ -4996,7 +4996,7 @@ namespace PFE.Entities.Units
         /// Mirror the sprite for <see cref="_facingDirection"/>.
         /// Note: in PFE sprites always face right, so left is the flipped case.
         /// </summary>
-        protected void ApplyFacingToTransform()
+        protected virtual void ApplyFacingToTransform()
         {
             if (_cachedTilePhysics != null && _facingDirection != 0)
             {
@@ -5494,6 +5494,10 @@ namespace PFE.Entities.Units
             // Unit.as:4450-4455). Kept by reference rather than copied: the `UnitInstance` is the room's
             // own record, it outlives the unit, and AS3's `inter` likewise holds the node.
             _placementItems = placement.items;
+
+            // AS3 `Unit.as:637` — `questId = param3.@qid`, the placement's kill-quest key. Split
+            // children inherit it (`UnitBloat.as:172-174`).
+            _questId = placement.GetAttribute("qid", string.Empty) ?? string.Empty;
         }
 
         /// <summary>The placement's own <c>&lt;item&gt;</c> children, or <c>null</c>.</summary>
@@ -5501,6 +5505,12 @@ namespace PFE.Entities.Units
 
         [Authoritative(Note = "Placement item children (drop loot); host-owned Sim truth (F-02)")]
         private List<MapObjectItemData> _placementItems;
+
+        /// <summary>AS3 <c>Unit.questId</c> — the placement's <c>qid</c>, or <c>""</c>.</summary>
+        public string QuestId => _questId;
+
+        [Authoritative(Note = "AS3 Unit.questId from placement qid; host-owned Sim truth (F-02)")]
+        private string _questId = string.Empty;
 
         /// <summary>
         /// Whether this placement authored a <c>weap</c> attribute at all, regardless of its value —
@@ -8575,7 +8585,7 @@ namespace PFE.Entities.Units
         /// removal is silent and this returns without touching the emitter. The emitter itself is picked
         /// from the blood colour (<c>:4429-4440</c>) — the same three rows the dissolve uses.
         /// </remarks>
-        private void EmitExterminationBurst()
+        protected virtual void EmitExterminationBurst()
         {
             if (_particleEmitter == null)
             {

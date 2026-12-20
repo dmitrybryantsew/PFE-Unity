@@ -2072,6 +2072,24 @@ namespace PFE.Systems.Map
         /// </summary>
         public static LocationEnemyContext EnemyContextFor(RoomInstance room) => ResolveEnemyContext(room);
 
+        /// <summary>
+        /// The hero roll <c>Location.createUnit</c> runs for every created unit — including runtime
+        /// children spawned by a bloat/emitter/summoner (<c>Location.as:1191-1204</c>). Appends the
+        /// generated <c>hero</c> / <c>name</c> attributes onto <paramref name="attributes"/> when a
+        /// promotion lands; a row that cannot carry a hero leaves both off.
+        /// </summary>
+        public static void RollSpawnedChildElite(
+            RoomInstance room,
+            string resolvedId,
+            List<MapObjectAttributeData> attributes,
+            PFE.Core.Rng.IRngService rng,
+            out int tier,
+            out string name)
+        {
+            RollEliteTier(room, EnemyContextFor(room), resolvedId, attributes, null, rng,
+                          out tier, out name);
+        }
+
         private static LocationEnemyContext ResolveEnemyContext(RoomInstance room)
         {
             if (room == null) return LocationEnemyContext.NoContext;

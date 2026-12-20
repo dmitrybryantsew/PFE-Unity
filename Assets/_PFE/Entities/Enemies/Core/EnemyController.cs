@@ -27,6 +27,16 @@ namespace PFE.Entities.Enemies
 
         private UnitCombatMusicEmitter _combatMusicEmitter;
 
+        /// <summary>AS3 <c>Unit.setCel</c>'s ordinary combat-music priority (<c>Unit.as:4717</c>).</summary>
+        public const int StandardCombatMusicPriority = 150;
+
+        /// <summary>AS3 <c>Unit.setCel</c>'s boss combat-music priority (<c>Unit.as:4717</c>).</summary>
+        public const int BossCombatMusicPriority = 10000;
+
+        /// <summary>AS3's third argument to <c>Snd.combatMusic</c> — 10000 for a boss, else 150.</summary>
+        public static int CombatMusicPriorityFor(bool boss)
+            => boss ? BossCombatMusicPriority : StandardCombatMusicPriority;
+
         /// <summary>
         /// Attach the combat-music emitter created by the spawner (AS3 <c>Unit.sndMusic</c>).
         /// Syncs immediately against the brain's current state.
@@ -43,6 +53,17 @@ namespace PFE.Entities.Enemies
         /// "engaged" is the brain's external alert level.
         /// </summary>
         public void OnAIStateChanged(EnemyAIState state) => SyncCombatMusic(state);
+
+        /// <summary>
+        /// Explicit awareness control for an archetype whose <c>control()</c> maps its own state ladder
+        /// onto <see cref="EnemyAIState"/> without going through <see cref="EnemyBrain.SetState"/> —
+        /// the flyer family. A flyer's Alert and CombatChase both mean a target was acquired, while
+        /// global <c>SetState</c> would arm the unawareness stagger and shout.
+        /// </summary>
+        public void SyncCombatMusicAware(bool aware)
+        {
+            _combatMusicEmitter?.SetAware(aware);
+        }
 
         private void SyncCombatMusic(EnemyAIState state)
         {

@@ -265,6 +265,11 @@ namespace PFE.Entities.Enemies.Archetypes
             return Host.LastDecisionDistance < FlyerControlMath.BatStallRangePixels;
         }
 
+        public override void OnSetNull(bool full)
+        {
+            if (full) _awareness = 0;
+        }
+
         public override void ExecuteAttackAction()
         {
             // Unreachable while `StopsToAttack` is false — see FlyerBrain's contract comment. Kept

@@ -119,17 +119,41 @@ namespace PFE.Entities.Enemies.Archetypes
         void TryContactAttack(UnitController target, float damageScale);
 
         /// <summary>
-        /// The bloat's acid spit — stays on the brain because it is damage-system plumbing
-        /// (<c>PendingDamage.Direct</c>); the module only decides WHEN, exactly as the fused
-        /// <c>BloatControl</c> did.
-        /// </summary>
-        void Spit();
-
-        /// <summary>
-        /// Spawn one <c>bloat0..N</c> child at the nest's own position — <c>UnitBloatEmitter.emit()</c>'s
-        /// Unity-bound half (<c>FlyerSpawner.Spawn</c>, the difficulty variant roll). Stays on the
-        /// brain; the emitter module owns the countdown, the child list and the registration.
+        /// Spawn one child at the nest's own position — <c>UnitBloatEmitter.emit()</c>'s
+        /// Unity-bound half (<c>FlyerSpawner.Spawn</c>). <c>eant</c> emits an ant 40 px above
+        /// (<c>UnitBloatEmitter.as:75-79</c>); <c>ebloat</c> rolls a bloat variant on hard rooms.
+        /// Stays on the brain; the emitter module owns the countdown, the child list and the registration.
         /// </summary>
         UnitController EmitChild();
+
+        /// <summary>AS3 <c>UnitBloat.attRasst</c> from <c>&lt;un attr&gt;</c> (default 400 px).</summary>
+        float BloatAttackRange { get; }
+
+        /// <summary>AS3 <c>UnitBloat.attCh</c> from <c>&lt;un attch&gt;</c> (default 0.4).</summary>
+        float BloatCommitChance { get; }
+
+        /// <summary>AS3 <c>UnitBloat.shootCh</c> from <c>&lt;un shootch&gt;</c>, overridden to 0.3 at hero tier 1.</summary>
+        float ShootChance { get; }
+
+        /// <summary>Whether this bloat actually carries an armed ranged weapon (<c>bloat1/2/5/8/9/10</c>).</summary>
+        bool HasRangedWeapon { get; }
+
+        /// <summary>AS3 <c>UnitBloat.gryz</c> from <c>&lt;un gryz&gt;</c> (<c>bloat6</c>).</summary>
+        bool BloatGryz { get; }
+
+        /// <summary>Fire the bloat's equipped weapon at the target — AS3 <c>currentWeapon.attack()</c>.</summary>
+        bool TryFireBloatWeapon(UnitController target);
+
+        /// <summary>The contact attack with its landed result — AS3 <c>attKorp(celUnit)</c>.</summary>
+        bool TryContactAttackLanded(UnitController target, float damageScale);
+
+        /// <summary>AS3 <c>levit</c> — releases the <c>gryz</c> latch.</summary>
+        bool IsLevitated { get; }
+
+        /// <summary>AS3 <c>t_throw &gt; 0</c> — a thrown flyer releases the <c>gryz</c> latch.</summary>
+        bool IsThrown { get; }
+
+        /// <summary>Overwrite the live velocity (AS3 <c>dx = …; dy = …</c> in the <c>gryz</c> arm).</summary>
+        void SetVelocity(float velocityX, float velocityY);
     }
 }
