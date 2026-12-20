@@ -285,6 +285,16 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private float   _traveledDistancePixels;
 
+        /// <summary>
+        /// AS3 <c>Bullet.brakeR</c> (<c>weapon/Bullet.as:43</c>) — the distance flown, in pixels, after
+        /// which a flamer round starts decelerating by <c>dx *= 0.9</c> per frame
+        /// (<c>Bullet.as:182-188</c>). Rolled once at spawn from <c>Weapon.as:1546</c> /
+        /// <c>:1552</c> (180..220 for flame 1, 100..140 for flame 2). Zero for every non-flame round,
+        /// and for a flamer before it rolls, which disables the brake entirely.
+        /// </summary>
+        [Authoritative]
+        private float   _brakeRadiusPx;
+
         // Scaled to Unity units from AS3 pixel values where needed by caller.
         //
         // AS3's default is `liv = 100` FRAMES (`weapon/Bullet.as:27`), decremented once per step and
@@ -295,11 +305,11 @@ namespace PFE.Entities.Weapons
         // a minute of them stacks into a bundle of beams. The number itself lives in
         // ProjectilePhysicsMath with the other AS3 source values, so it can be pinned by a fixture.
         private const float DefaultLifetime = ProjectilePhysicsMath.DefaultLifetimeSeconds;
-        // `Weapon.as:1542-1556` — a flame round gets `liv = brakeR / 7`, brakeR being 180..220 (flame 1)
-        // or 100..140 (flame 2). The port keeps fixed values rather than re-rolling brakeR here; both
-        // are shorter than the default and both are already below it, so the ordering is unaffected.
-        private const float FlameLifetime1  = 0.7f;   // flame==1 short lifetime (AS3 ~21 frames)
-        private const float FlameLifetime2  = 1.2f;   // flame==2 medium lifetime
+        // `Weapon.as:1543-1554` — a flame round rolls `brakeR` (180..220 for flame 1, 100..140 for
+        // flame 2) at spawn and derives its lifetime from it (`liv = brakeR / 7`). Both the brake
+        // radius and that lifetime now come from ProjectilePhysicsMath's pure flame rules, rolled off
+        // the deterministic combat stream in Initialize — the old fixed 0.7 s / 1.2 s constants were
+        // approximations that discarded the oracle's per-shot variation.
         // The parking spot comes from the template spec, which is where the old prefab's values now
         // live — one source for "where a released round sits", read by both the template's initial
         // placement and ResetProjectile below.
@@ -760,6 +770,14 @@ namespace PFE.Entities.Weapons
             // AS3: dx += ddx, dy += ddy, then x += dx, y += dy — once per 30 Hz frame.
             _velocity.x += _ddx * dt;
             _velocity.y += _ddy * dt;
+
+            // AS3 `Bullet.as:176-192` — a flamer's brake engages AFTER the acceleration integration
+            // and BEFORE `run()` advances the position: `if(brakeR && dist > brakeR) { dx *= 0.9;
+            // dy *= 0.9; vel *= 0.9; }`. `_traveledDistancePixels` is the port's `Bullet.dist` and
+            // has already been advanced by the previous tick's flight. A zero brake radius (any
+            // non-flame round) makes this a no-op.
+            _velocity = ProjectilePhysicsMath.ApplyFlameBrake(
+                _velocity, _traveledDistancePixels, _brakeRadiusPx, dt);
 
             // Two unit systems meet here, and the conversion has to happen exactly once. The sim
             // integrates in UNITY UNITS because _velocity is units/s (the legacy path hands it
@@ -1666,17 +1684,27 @@ namespace PFE.Entities.Weapons
             _ddx = acceleration.x;
             _ddy = acceleration.y;
 
-            // Lifetime depends on flame type; the lift itself is handled above.
-            if (flame == 1)
+            // AS3 `Weapon.as:1540-1560` — a flame round rolls its brake radius, derives `liv = brakeR / 7`
+            // from it, and adds a random upward lift on top of the fixed minimum BulletAcceleration
+            // already wrote into `_ddy`. Both rolls come from the deterministic combat stream (never
+            // UnityEngine.Random — see RngSimLintTests), so a replay is bit-exact.
+            if (flame == 1 || flame == 2)
             {
-                _lifetimeTimer = FlameLifetime1;
-            }
-            else if (flame == 2)
-            {
-                _lifetimeTimer = FlameLifetime2;
+                float brakeRoll = FuseRng().NextFloat();
+                float liftRoll  = FuseRng().NextFloat();
+
+                _brakeRadiusPx = ProjectilePhysicsMath.ResolveFlameBrakeRadiusPx(flame, brakeRoll);
+                _lifetimeTimer = ProjectilePhysicsMath.ResolveFlameLifetimeSeconds(_brakeRadiusPx);
+
+                // `BulletAcceleration` already added the deterministic minimum lift (0.8 / 0.2
+                // px/frame²). Add only the rolled amount ABOVE that minimum, or the term doubles.
+                float rolledLift  = ProjectilePhysicsMath.ResolveFlameLiftAcceleration(flame, liftRoll);
+                float minimumLift = ProjectilePhysicsMath.ResolveFlameLiftAcceleration(flame, 0f);
+                _ddy += rolledLift - minimumLift;
             }
             else
             {
+                _brakeRadiusPx = 0f;
                 _lifetimeTimer = DefaultLifetime;
             }
 
@@ -3179,6 +3207,9 @@ namespace PFE.Entities.Weapons
             // SmartBullet thrust or scalar speed.
             _homingAccel  = 0f;
             _homingSpeed  = 0f;
+            // And for the flame brake: a recycled round must not inherit the previous shot's brake
+            // radius and start decelerating mid-flight at the wrong distance.
+            _brakeRadiusPx       = 0f;
             _damageType    = DamageType.PhysicalBullet;
             // Same reasoning as `_visExpl` below: a recycled bullet must not inherit the previous
             // shot's decal, or a plasma round would make the next pistol leave plasma burns.

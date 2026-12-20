@@ -1882,6 +1882,208 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "AS3 UnitAlicorn.as:150 sets currentWeapon.fromWall = true on alilight.");
         }
 
+        // ── Flame rounds: brake radius, lifetime, lift & deceleration ─────────────────────────
+        //
+        // Weapon.as:1540-1560 rolls a flame round's brake radius and lift at spawn and derives
+        // `liv = brakeR / 7`; Bullet.as:182-188 then decelerates it 10 % per 30 Hz frame once it has
+        // flown past `brakeR`. Every quantity is a pure function of the roll so it can be pinned here
+        // without a GameObject, and the spawn site passes a real deterministic draw.
+
+        [Test]
+        public void FlameBrakeRadius_MatchesTheOracleRanges_PerFlameType()
+        {
+            // `if(this.flame > 0)` sets a brake radius only for flame 1 / 2 (Weapon.as:1540-1555);
+            // every other flame value leaves brakeR at 0, which Bullet.as:182 treats as "no brake".
+            Assert.AreEqual(0f, ProjectilePhysicsMath.ResolveFlameBrakeRadiusPx(0, 0.5f), Tolerance,
+                "flame == 0 has no brake radius — Boolean(brakeR) stays false.");
+
+            // Weapon.as:1546 — `b.brakeR = 180 + Math.random() * 40`.
+            Assert.AreEqual(180f, ProjectilePhysicsMath.ResolveFlameBrakeRadiusPx(1, 0f), Tolerance);
+            Assert.AreEqual(200f, ProjectilePhysicsMath.ResolveFlameBrakeRadiusPx(1, 0.5f), Tolerance);
+            Assert.AreEqual(220f, ProjectilePhysicsMath.ResolveFlameBrakeRadiusPx(1, 1f), Tolerance);
+
+            // Weapon.as:1552 — `b.brakeR = 100 + Math.random() * 40`.
+            Assert.AreEqual(100f, ProjectilePhysicsMath.ResolveFlameBrakeRadiusPx(2, 0f), Tolerance);
+            Assert.AreEqual(120f, ProjectilePhysicsMath.ResolveFlameBrakeRadiusPx(2, 0.5f), Tolerance);
+            Assert.AreEqual(140f, ProjectilePhysicsMath.ResolveFlameBrakeRadiusPx(2, 1f), Tolerance);
+
+            // Control: the two ranges must stay distinct — flame 1 is never the weak value.
+            Assert.That(ProjectilePhysicsMath.ResolveFlameBrakeRadiusPx(1, 0f),
+                Is.Not.EqualTo(ProjectilePhysicsMath.ResolveFlameBrakeRadiusPx(2, 0f)).Within(Tolerance),
+                "flame 1 and flame 2 roll different brake ranges.");
+        }
+
+        [Test]
+        public void FlameLifetime_IsBrakeRadiusOverSevenFrames()
+        {
+            Assert.AreEqual(0f, ProjectilePhysicsMath.ResolveFlameLifetimeSeconds(0f), Tolerance,
+                "no brake radius means no flame life to derive.");
+
+            // Weapon.as:1547/1553 — `b.liv = this.b.brakeR / 7`, a 30 Hz frame count. 210 / 7 = 30
+            // frames = 1.0 s at the canonical rate.
+            Assert.AreEqual(1f, ProjectilePhysicsMath.ResolveFlameLifetimeSeconds(210f), Tolerance,
+                "210 / 7 frames ÷ 30 Hz = 1.0 s.");
+            Assert.AreEqual(180f / 7f / 30f,
+                ProjectilePhysicsMath.ResolveFlameLifetimeSeconds(180f), 1e-5f);
+            Assert.AreEqual(140f / 7f / 30f,
+                ProjectilePhysicsMath.ResolveFlameLifetimeSeconds(140f), 1e-5f);
+
+            // The old fixed 0.7 s constant did not come from brakeR / 7 — pin against it so the
+            // approximation cannot quietly return.
+            Assert.That(ProjectilePhysicsMath.ResolveFlameLifetimeSeconds(210f),
+                Is.Not.EqualTo(0.7f).Within(1e-3f),
+                "lifetime is brakeR / 7 frames ÷ 30, not a hand-picked 0.7 s.");
+        }
+
+        [Test]
+        public void FlameLift_RangeMatchesTheOracle_AndKeepsTheMinimumSeparate()
+        {
+            Assert.AreEqual(0f, ProjectilePhysicsMath.ResolveFlameLiftAcceleration(0, 0.5f), Tolerance,
+                "only flame 1 / 2 add lift.");
+
+            // Weapon.as:1545 — `b.ddy += -0.8 - Math.random() * 0.2`, upward → 0.8..1.0 px/frame².
+            Assert.AreEqual(7.2f, ProjectilePhysicsMath.ResolveFlameLiftAcceleration(1, 0f), Tolerance,
+                "0.8 px/frame² × 9 = 7.2 units/s² — the same minimum BulletAcceleration uses.");
+            Assert.AreEqual(9f, ProjectilePhysicsMath.ResolveFlameLiftAcceleration(1, 1f), Tolerance,
+                "1.0 px/frame² × 9 = 9.0 units/s² — the top of the rolled range.");
+            Assert.AreEqual(7.2f + 0.2f * 0.5f * ProjectilePhysicsMath.AccelerationScale,
+                ProjectilePhysicsMath.ResolveFlameLiftAcceleration(1, 0.5f), Tolerance);
+
+            // Weapon.as:1551 — `b.ddy += -0.2 - Math.random() * 0.2`, upward → 0.2..0.4 px/frame².
+            Assert.AreEqual(1.8f, ProjectilePhysicsMath.ResolveFlameLiftAcceleration(2, 0f), Tolerance);
+            Assert.AreEqual(3.6f, ProjectilePhysicsMath.ResolveFlameLiftAcceleration(2, 1f), Tolerance);
+
+            // The velocity-idiom trap: 0.8 × SimClock.FramesPerSecond = 24 would be 3.33× too strong.
+            Assert.That(ProjectilePhysicsMath.ResolveFlameLiftAcceleration(1, 0f),
+                Is.Not.EqualTo(24f).Within(Tolerance),
+                "flame lift is an acceleration — it scales by fps²/PPU (×9), not fps (×30).");
+        }
+
+        [Test]
+        public void ApplyFlameBrake_DoesNothingBeforeTheRadius_ThenScalesPointNinePerFrame()
+        {
+            var v = new Vector2(10f, 4f);
+
+            Assert.AreEqual(v,
+                ProjectilePhysicsMath.ApplyFlameBrake(v, 100f, 180f, Dt30Hz),
+                "dist < brakeR: the brake has not engaged — Bullet.as:182.");
+
+            // The gate is strict (`dist > brakeR`), so landing exactly on the radius is not braked.
+            Assert.AreEqual(v,
+                ProjectilePhysicsMath.ApplyFlameBrake(v, 180f, 180f, Dt30Hz),
+                "dist == brakeR is NOT > brakeR — Bullet.as:182 is strict.");
+
+            // One 30 Hz frame past the radius: dx *= 0.9 (and dy with it), exactly.
+            Vector2 braked = ProjectilePhysicsMath.ApplyFlameBrake(new Vector2(10f, 0f), 181f, 180f, Dt30Hz);
+            Assert.AreEqual(9f, braked.x, Tolerance,
+                "one 30 Hz frame: 10 × 0.9 = 9 — Bullet.as:185-187.");
+            Assert.AreEqual(0f, braked.y, Tolerance);
+
+            // A zero radius is every non-flame round: the brake must be a no-op however far it flew.
+            Assert.AreEqual(v,
+                ProjectilePhysicsMath.ApplyFlameBrake(v, 9999f, 0f, Dt30Hz),
+                "brakeR == 0 disables the brake — Boolean(brakeR) is false.");
+
+            Assert.AreEqual(v,
+                ProjectilePhysicsMath.ApplyFlameBrake(v, 9999f, 180f, 0f),
+                "a zero dt must not scale velocity by a fractional exponent.");
+        }
+
+        [Test]
+        public void ApplyFlameBrake_IsRateInvariant_AtSixtyHzAndNinetyHz()
+        {
+            // AS3 applies ×0.9 once per 30 Hz frame. At 60 Hz the rule must compound two half-frame
+            // steps to the SAME 0.9, not decelerate twice as fast per second.
+            Vector2 at30 = ProjectilePhysicsMath.ApplyFlameBrake(new Vector2(10f, 0f), 200f, 180f, Dt30Hz);
+
+            Vector2 half = ProjectilePhysicsMath.ApplyFlameBrake(
+                new Vector2(10f, 0f), 200f, 180f, Dt30Hz * 0.5f);
+            Vector2 at60 = ProjectilePhysicsMath.ApplyFlameBrake(half, 200f, 180f, Dt30Hz * 0.5f);
+
+            Assert.That(half.x, Is.GreaterThan(at30.x),
+                "half a frame brakes less than a whole frame (0.9^0.5 ≈ 0.949).");
+            Assert.AreEqual(at30.x, at60.x, 1e-4f,
+                "two 60 Hz ticks compound to the one 30 Hz ×0.9 — rate-invariant deceleration.");
+
+            // Three 90 Hz ticks (1/3 of a 30 Hz frame each) also land on 0.9.
+            float third = Dt30Hz / 3f;
+            Vector2 v = new Vector2(10f, 0f);
+            for (int i = 0; i < 3; i++)
+                v = ProjectilePhysicsMath.ApplyFlameBrake(v, 200f, 180f, third);
+            Assert.AreEqual(at30.x, v.x, 1e-4f,
+                "three 90 Hz ticks of ×0.9^(1/3) compound to the oracle's single-frame ×0.9.");
+        }
+
+        [Test]
+        public void Projectile_Initialize_RollsFlameBrakeRadiusLifetimeAndLift_FromCombatStream()
+        {
+            string init = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath),
+                "public void Initialize(float damage, float speed, Vector2 direction,");
+
+            Assert.That(init, Does.Contain("ProjectilePhysicsMath.ResolveFlameBrakeRadiusPx(flame, brakeRoll)"),
+                "the brake radius must be rolled through the pure Weapon.as:1546/1552 rule.");
+            Assert.That(init, Does.Contain("ProjectilePhysicsMath.ResolveFlameLifetimeSeconds(_brakeRadiusPx)"),
+                "`liv = brakeR / 7` derives from the radius just rolled — Weapon.as:1547/1553.");
+            Assert.That(init, Does.Contain("ProjectilePhysicsMath.ResolveFlameLiftAcceleration(flame, liftRoll)"),
+                "the random lift is the rolled Weapon.as:1545/1551 term.");
+            Assert.That(init, Does.Contain("_ddy += rolledLift - minimumLift;"),
+                "BulletAcceleration already added the deterministic minimum, so only the jitter is added.");
+
+            Assert.That(init, Does.Contain("FuseRng().NextFloat()"),
+                "flame rolls must come from the deterministic combat stream, never UnityEngine.Random.");
+            Assert.That(init, Does.Not.Contain("UnityEngine.Random"),
+                "RngSimLintTests keeps Projectile.cs free of live RNG calls.");
+            Assert.That(init, Does.Not.Contain("FlameLifetime1"),
+                "the old fixed lifetime constant is gone; lifetime now derives from the rolled brakeR.");
+
+            int radius = init.IndexOf("ResolveFlameBrakeRadiusPx(flame, brakeRoll)", System.StringComparison.Ordinal);
+            int life   = init.IndexOf("ResolveFlameLifetimeSeconds(_brakeRadiusPx)", System.StringComparison.Ordinal);
+            Assert.That(life, Is.GreaterThan(radius),
+                "the lifetime is derived from the radius that was just rolled, not the other way round.");
+        }
+
+        [Test]
+        public void Projectile_SimTick_AppliesFlameBrake_AfterAcceleration_BeforeAdvancing()
+        {
+            string tick = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath), "public void SimTick(int tickIndex)");
+
+            Assert.That(tick, Does.Contain("ProjectilePhysicsMath.ApplyFlameBrake("),
+                "the brake must come from the pure Bullet.as:182-188 rule.");
+            Assert.That(tick, Does.Contain("_traveledDistancePixels, _brakeRadiusPx, dt"),
+                "the rule is fed the port's Bullet.dist and the shot's rolled brake radius.");
+
+            int accel = tick.IndexOf("_velocity.y += _ddy * dt;", System.StringComparison.Ordinal);
+            int brake = tick.IndexOf("ProjectilePhysicsMath.ApplyFlameBrake(", System.StringComparison.Ordinal);
+            int delta = tick.IndexOf("Vector2 deltaUnits = _velocity * dt;", System.StringComparison.Ordinal);
+
+            Assert.That(brake, Is.GreaterThan(accel),
+                "Bullet.as:176 adds ddy before the brake at :182.");
+            Assert.That(delta, Is.GreaterThan(brake),
+                "Bullet.as:182 brakes BEFORE run() advances the position — the scaled velocity is what moves the round.");
+        }
+
+        [Test]
+        public void Projectile_ResetProjectile_ClearsFlameBrakeRadius()
+        {
+            string reset = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath), "public void ResetProjectile()");
+
+            Assert.That(reset, Does.Contain("_brakeRadiusPx       = 0f;"),
+                "a pooled round must not inherit the previous shot's flame brake radius.");
+        }
+
+        [Test]
+        public void Projectile_BrakeRadiusField_CarriesAuthorityMarker()
+        {
+            string source = SourceLint.ReadStripped(ProjectilePath);
+
+            Assert.That(HasMarkerAbove(source, "private float   _brakeRadiusPx;", "[Authoritative]"),
+                "_brakeRadiusPx is tick-consumed flight state that drives the deceleration gate — " +
+                "it must carry [Authoritative].");
+        }
+
         private static bool HasMarkerAbove(string source, string fieldDeclaration, string marker)
         {
             string[] lines = source.Split('\n');

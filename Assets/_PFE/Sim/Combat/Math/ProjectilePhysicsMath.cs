@@ -181,6 +181,139 @@ namespace PFE.Systems.Weapons
             return new Vector2(ddx, ddy);
         }
 
+        // ── Flame rounds: brake radius, lifetime and deceleration (Weapon.as:1540-1560, Bullet.as:176-192) ──
+        //
+        // A flame round is the one bullet type with a life cycle: after flying `brakeR` pixels it
+        // decelerates 10 % every 30 Hz frame (`Bullet.as:182-188`) and dies after `brakeR / 7` frames
+        // (`Weapon.as:1546/1552`). Both quantities are rolled per shot, so they live here as pure
+        // functions of the roll — that keeps `BulletAcceleration`'s deterministic minimum intact for
+        // every caller that does not roll, while the spawn site can pass a real random draw.
+
+        /// <summary>
+        /// <c>Weapon.as:1547/1553</c> — <c>b.liv = this.b.brakeR / 7</c>: a flame round's lifetime is
+        /// its brake radius in pixels divided by this. The division is exact in the oracle (a frame
+        /// count), and the seconds conversion happens in <see cref="ResolveFlameLifetimeSeconds"/>.
+        /// </summary>
+        public const float FlameLifetimeDivisor = 7f;
+
+        /// <summary>
+        /// <c>Bullet.as:185-187</c> — <c>dx *= 0.9; dy *= 0.9; this.vel *= 0.9</c>: the fraction of
+        /// speed a flamer keeps per 30 Hz frame once it is past its brake radius.
+        /// </summary>
+        public const float FlameBrakeRetentionPerFrame = 0.9f;
+
+        /// <summary>
+        /// <c>Weapon.as:1545/1551</c> — the <c>Math.random() * 0.2</c> span added above the lift
+        /// minimum. <see cref="BulletAcceleration"/> keeps the minimum (0.8 / 0.2 px/frame²) so its
+        /// fixtures stay exact; the spawn site adds this jitter on top via
+        /// <see cref="ResolveFlameLiftAcceleration"/>.
+        /// </summary>
+        public const float FlameLiftJitterPxPerFrame2 = 0.2f;
+
+        /// <summary><c>Weapon.as:1546</c> <c>b.brakeR = 180 + Math.random() * 40</c> — flame==1 base, px.</summary>
+        public const float FlameBrakeRadiusStrongMinPx = 180f;
+
+        /// <summary><c>Weapon.as:1546</c> — the <c>Math.random() * 40</c> span over the flame==1 base.</summary>
+        public const float FlameBrakeRadiusStrongSpanPx = 40f;
+
+        /// <summary><c>Weapon.as:1552</c> <c>b.brakeR = 100 + Math.random() * 40</c> — flame==2 base, px.</summary>
+        public const float FlameBrakeRadiusWeakMinPx = 100f;
+
+        /// <summary><c>Weapon.as:1552</c> — the <c>Math.random() * 40</c> span over the flame==2 base.</summary>
+        public const float FlameBrakeRadiusWeakSpanPx = 40f;
+
+        /// <summary>
+        /// The brake radius a flame round rolls at spawn — AS3 <c>Weapon.as:1543-1554</c>:
+        /// <code>
+        /// if(flame == 1) b.brakeR = 180 + Math.random() * 40;
+        /// else if(flame == 2) b.brakeR = 100 + Math.random() * 40;
+        /// </code>
+        /// Returns <c>0</c> for every other flame value, i.e. no brake at all — matching
+        /// <c>Bullet.as:182</c>'s <c>Boolean(this.brakeR)</c> gate.
+        /// </summary>
+        /// <param name="flame">AS3 <c>phis.@flame</c>: 0 = none, 1 = strong, 2 = weak.</param>
+        /// <param name="roll01">A <c>[0,1)</c> combat-stream roll — AS3's <c>Math.random()</c>.</param>
+        public static float ResolveFlameBrakeRadiusPx(int flame, float roll01)
+        {
+            float roll = Mathf.Clamp01(roll01);
+            switch (flame)
+            {
+                case 1: return FlameBrakeRadiusStrongMinPx + roll * FlameBrakeRadiusStrongSpanPx;
+                case 2: return FlameBrakeRadiusWeakMinPx + roll * FlameBrakeRadiusWeakSpanPx;
+                default: return 0f;
+            }
+        }
+
+        /// <summary>
+        /// <c>Weapon.as:1547/1553</c> <c>b.liv = this.b.brakeR / 7</c>, converted from the oracle's
+        /// 30 Hz frame count into the seconds the port's timers count in.
+        ///
+        /// <para>Divide by the clock rather than baking a millisecond figure, so a change of tick rate
+        /// cannot stretch a flamer's life — the same reasoning as
+        /// <see cref="DefaultLifetimeSeconds"/>.</para>
+        /// </summary>
+        /// <param name="brakeRadiusPx">AS3 <c>b.brakeR</c>; non-positive means "not a flame round" → 0.</param>
+        public static float ResolveFlameLifetimeSeconds(float brakeRadiusPx)
+        {
+            if (brakeRadiusPx <= 0f) return 0f;
+            return (brakeRadiusPx / FlameLifetimeDivisor) / PFE.Core.SimClock.FramesPerSecond;
+        }
+
+        /// <summary>
+        /// The <b>full</b> upward lift a flame round rolls at spawn, in units/s² — AS3
+        /// <c>Weapon.as:1545</c> <c>b.ddy += -0.8 - Math.random() * 0.2</c> and
+        /// <c>:1551</c> <c>b.ddy += -0.2 - Math.random() * 0.2</c>, flipped to Unity's Y-up.
+        ///
+        /// <para><b>Why the full value and not the jitter.</b> This returns the whole term
+        /// (minimum + roll) so a fixture can pin the exact AS3 range 0.8–1.0 / 0.2–0.4 px/frame².
+        /// <see cref="BulletAcceleration"/> already adds the deterministic minimum, so a caller that
+        /// wants the rolled total adds <c>Resolve(flame, roll) - Resolve(flame, 0)</c> on top; see
+        /// <c>Projectile.Initialize</c>.</para>
+        /// </summary>
+        /// <param name="flame">AS3 <c>phis.@flame</c>: 0 = none, 1 = strong, 2 = weak.</param>
+        /// <param name="roll01">A <c>[0,1)</c> combat-stream roll — AS3's <c>Math.random()</c>.</param>
+        public static float ResolveFlameLiftAcceleration(int flame, float roll01)
+        {
+            float roll = Mathf.Clamp01(roll01);
+            if (flame == 1)
+                return (FlameLiftStrongPxPerFrame2 + roll * FlameLiftJitterPxPerFrame2) * AccelerationScale;
+            if (flame == 2)
+                return (FlameLiftWeakPxPerFrame2 + roll * FlameLiftJitterPxPerFrame2) * AccelerationScale;
+            return 0f;
+        }
+
+        /// <summary>
+        /// One frame of a flamer's deceleration — AS3 <c>Bullet.as:182-188</c>:
+        /// <code>
+        /// if(Boolean(this.brakeR) &amp;&amp; this.dist &gt; this.brakeR)
+        /// { this.vRot = true; dx *= 0.9; dy *= 0.9; this.vel *= 0.9; }
+        /// </code>
+        ///
+        /// <para><b>Exponentiated, not multiplied flat, so the rule is rate-invariant.</b> AS3 applies
+        /// ×0.9 once per 30 Hz frame. At <c>dt = 1/30</c> the factor is exactly 0.9, matching the
+        /// oracle 1:1; at 60/90/120 Hz it is <c>0.9^(dt·30)</c>, so two 60 Hz ticks compound to the
+        /// same 0.9 the oracle applies in one frame instead of decelerating twice as fast per second.
+        /// A plain <c>velocity * 0.9f</c> here would make a flamer brake twice as hard at 60 Hz.</para>
+        ///
+        /// <para>The gate is strict — <c>dist &gt; brakeR</c> — so the frame that lands exactly on the
+        /// radius is not braked, matching <c>Bullet.as:182</c>. A zero radius means "not a flamer" and
+        /// returns the velocity untouched.</para>
+        /// </summary>
+        /// <param name="velocity">Current velocity, Unity units/s.</param>
+        /// <param name="traveledDistPx">Arc length flown since spawn, pixels — AS3 <c>Bullet.dist</c>.</param>
+        /// <param name="brakeRadiusPx">AS3 <c>Bullet.brakeR</c>; 0 disables the brake.</param>
+        /// <param name="dt">Tick duration in seconds (<c>SimClock.SimDt</c>).</param>
+        public static Vector2 ApplyFlameBrake(Vector2 velocity, float traveledDistPx,
+                                              float brakeRadiusPx, float dt)
+        {
+            if (brakeRadiusPx <= 0f || traveledDistPx <= brakeRadiusPx || dt <= 0f)
+                return velocity;
+
+            float retention = Mathf.Pow(
+                FlameBrakeRetentionPerFrame, dt * PFE.Core.SimClock.FramesPerSecond);
+            return velocity * retention;
+        }
+
         // ── The bullet view's stretch (the laser beam) ────────────────────────────────────────
 
         /// <summary>
