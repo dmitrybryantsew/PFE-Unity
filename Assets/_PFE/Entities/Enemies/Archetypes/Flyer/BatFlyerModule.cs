@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using PFE.Sim.Status;
 using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
@@ -48,13 +50,17 @@ namespace PFE.Entities.Enemies.Archetypes
 
             if (FlyerControlMath.BatThrusts(Host.FamilyState))
             {
-                // `dx += this.aiDx * accel + Math.random() * 2 - 1;` (`:259-260`), and `* 3` in the dive
-                // (`:270-271`).
-                float factor = FlyerControlMath.BatThrustFactor(Host.FamilyState);
-                float jitterX = UnityEngine.Random.value * 2f - 1f;
-                float jitterY = UnityEngine.Random.value * 2f - 1f;
-                Host.Fly(Host.SteerX * Host.Accel * factor + jitterX,
-                    -(Host.SteerY * Host.Accel * factor) + jitterY);
+                float jitterX = 0f;
+                float jitterY = 0f;
+                if (Host.FamilyState != FlyerControlMath.BatDive)
+                {
+                    jitterX = NextThrustJitter();
+                    jitterY = NextThrustJitter();
+                }
+
+                Vector2 thrust = FlyerControlMath.BatThrust(
+                    Host.FamilyState, Host.SteerX, Host.SteerY, Host.Accel, jitterX, jitterY);
+                Host.Fly(thrust.x, thrust.y);
             }
             else
             {
@@ -64,8 +70,14 @@ namespace PFE.Entities.Enemies.Archetypes
                 Host.Fly(0f, 0f);
             }
 
-            ExecuteAttacks();
+            if (Host.IsActive)
+            {
+                ExecuteAttacks();
+            }
         }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static float NextThrustJitter() => UnityEngine.Random.value * 2f - 1f;
 
         /// <summary>
         /// <c>UnitBat.as:229-248</c> — consume the physics step's wall/floor/ceiling contacts. A
@@ -125,7 +137,12 @@ namespace PFE.Entities.Enemies.Archetypes
                 return;
             }
 
-            if (Host.Blackboard.TargetUnit != null)
+            if (!FlyerControlMath.BatAwarenessRuns(Host.FamilyState))
+            {
+                return;
+            }
+
+            if (Host.HasTarget)
             {
                 // `aiSpok = maxSpok + 10;` (`:192`).
                 _awareness = FlyerControlMath.BatAwarenessOnSight;
@@ -142,19 +159,50 @@ namespace PFE.Entities.Enemies.Archetypes
             }
 
             // `this.aiRasst = Math.sqrt(aiDx * aiDx + aiDy * aiDy);` and the direction re-derivation, for
-            // aiState 2..5 (`:202-220`). One expression for both: the vector to the target.
-            if (FlyerControlMath.BatSteersAtTarget(Host.FamilyState) && Host.Blackboard.TargetUnit != null)
+            // aiState 2..5 (`:202-220`). One expression for both: the vector to the target, or — with no
+            // target in sight — the last known position the bat is flying to in state 2.
+            if (FlyerControlMath.BatSteersAtTarget(Host.FamilyState))
             {
-                float celDx = Host.Blackboard.TargetDeltaX;
-                float celDy = -Host.Blackboard.TargetDeltaY;
-                float length = Mathf.Sqrt(celDx * celDx + celDy * celDy);
+                bool hasTarget = Host.HasTarget;
+                bool hasLastKnown = !hasTarget
+                                    && Host.FamilyState == FlyerControlMath.BatMoveToLastKnown
+                                    && Host.Blackboard.HasLastKnownTargetPosition;
 
-                if (length > 0.0001f)
+                float steerX;
+                float steerY;
+                float length;
+
+                if (hasTarget)
                 {
-                    Host.SteerX = celDx / length;
-                    Host.SteerY = celDy / length;
-                    Host.LastDecisionDistance = length;
+                    float celDx = Host.Blackboard.TargetDeltaX;
+                    float celDy = -Host.Blackboard.TargetDeltaY;
+                    length = Mathf.Sqrt(celDx * celDx + celDy * celDy);
+
+                    if (length <= 0.0001f)
+                    {
+                        return;
+                    }
+
+                    steerX = celDx / length;
+                    steerY = celDy / length;
                 }
+                else if (hasLastKnown)
+                {
+                    if (!FlyerControlMath.TryBatSteerToPoint(
+                            Host.PositionPixels, Host.Blackboard.LastKnownTargetPosition,
+                            out steerX, out steerY, out length))
+                    {
+                        return;
+                    }
+                }
+                else
+                {
+                    return;
+                }
+
+                Host.SteerX = steerX;
+                Host.SteerY = steerY;
+                Host.LastDecisionDistance = length;
 
                 if (Host.SteerX > 0f) Host.ApplyFacing(1);
                 else if (Host.SteerX < 0f) Host.ApplyFacing(-1);
@@ -165,6 +213,7 @@ namespace PFE.Entities.Enemies.Archetypes
         /// The bat's <c>aiTCh</c> expiry — <c>UnitBat.as:130-187</c>, arm for arm, drawing exactly what
         /// each arm draws.
         /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
         void Decide()
         {
             // `else if(aiState == 6) { aiState = 4; aiTCh = random*100+100; }`
@@ -216,15 +265,11 @@ namespace PFE.Entities.Enemies.Archetypes
 
         /// <summary>
         /// <c>UnitBat.as:273-290</c> — contact damage in states 3, 4 and 6, and the dive's bleed.
+        /// The state-6 hit adds <c>dam / 3</c> to the target's <c>cut</c> (<c>:287</c>), which
+        /// <see cref="UnitStatusMath"/> ticks into <c>sqrt(cut)</c> <c>D_BLEED</c> damage every 30
+        /// frames (<c>Unit.as:3160-3173</c>).
         /// </summary>
-        /// <remarks>
-        /// <para><b>The bleed is not applied, and this is a named gap rather than an omission.</b> The
-        /// oracle's state-6 hit does <c>celUnit.cut += dam / 3</c> (<c>:287</c>), and <c>cut</c> ticks down
-        /// into <c>damage(sqrt(cut), D_BLEED)</c> every 30 frames (<c>Unit.as:3160-3173</c>). The port has
-        /// no <c>cut</c> field on <c>UnitController</c> and no bleed tick, so there is nothing to add to;
-        /// inventing a one-shot bleed would be a different rule with the same name. The 2× damage <i>is</i>
-        /// applied.</para>
-        /// </remarks>
+        [MethodImpl(MethodImplOptions.NoInlining)]
         void ExecuteAttacks()
         {
             if (!Host.IsActive) return;
@@ -254,8 +299,12 @@ namespace PFE.Entities.Enemies.Archetypes
 
             if (Host.FamilyState == FlyerControlMath.BatDive)
             {
-                // `if(attKorp(celUnit,2) && !celUnit.invulner)` — note the dive is NOT gated on `shok`.
-                Host.TryContactAttack(target, 2f);
+                // `if(attKorp(celUnit,2) && !celUnit.invulner) { celUnit.cut += dam / 3; }` (`:283-289`).
+                bool landed = Host.TryContactAttackLanded(target, 2f);
+                if (UnitStatusMath.BatDiveBleedApplies(landed, target.IsInvulnerable))
+                {
+                    target.AddBleedCut(UnitStatusMath.BatDiveBleed(Host.ContactDamage));
+                }
             }
         }
 
@@ -268,6 +317,25 @@ namespace PFE.Entities.Enemies.Archetypes
         public override void OnSetNull(bool full)
         {
             if (full) _awareness = 0;
+        }
+
+        public override void OnAlarm(float sourceX, float sourceY)
+        {
+            if (!FlyerControlMath.BatCanBeAlarmed(Host.FamilyState))
+            {
+                return;
+            }
+
+            _awareness = FlyerControlMath.BatAlarmAwareness;
+            Host.FamilyState = FlyerControlMath.BatMoveToLastKnown;
+
+            if (sourceX >= 0f && sourceY >= 0f)
+            {
+                Host.Blackboard.LastKnownTargetPosition = new Vector2(sourceX, sourceY);
+                Host.Blackboard.HasLastKnownTargetPosition = true;
+            }
+
+            Host.Budilo(FlyerControlMath.BatAlarmRadiusPixels);
         }
 
         public override void ExecuteAttackAction()

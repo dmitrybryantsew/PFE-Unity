@@ -1,6 +1,7 @@
 using PFE.Core;
 using PFE.Core.Rng;
 using PFE.Data.Definitions;
+using PFE.Entities.Player;
 using PFE.Entities.Units;
 using PFE.Systems.Campaign;
 using PFE.Systems.Combat;
@@ -121,6 +122,8 @@ namespace PFE.Entities.Enemies.Archetypes
         bool _bloatGryz;
 
         bool _deferWeaponTick;
+        bool _phoenixQuestShown;
+        bool _suppressBatPromotion;
 
         // The active family module — resolved from _kind by SyncModule, the same composition seam the
         // trap family uses. Never accessed without going through SyncModule first.
@@ -177,6 +180,8 @@ namespace PFE.Entities.Enemies.Archetypes
             // unit id the spawner composed, like every other class fact. See UnitArchetypeRules.
             _kind = UnitArchetypeRules.FlyerKindFor(def.id);
             SyncModule();
+            _sensors.VisionScale = 1f;
+            _sensors.EarScale = 1f;
 
             // AS3 Unit.overLook defaults to true and no flyer row authors `overlook='0'`, so every
             // flyer sees 360° (Unit.as:424, :4671, :1345). The port had the cone on for everyone.
@@ -211,7 +216,9 @@ namespace PFE.Entities.Enemies.Archetypes
             // Two different jitters, both applied once, both before the walk/run split.
             float baseSpeed = def.moveSpeed > 0f ? def.moveSpeed : 5f;
             _maxSpeed = FlyerControlMath.JitteredMaxSpeed(_kind, baseSpeed, UnityEngine.Random.value);
-            _runSpeed = FlyerControlMath.ResolveRunSpeed(def.runSpeed, _maxSpeed);
+            _runSpeed = _kind == FlyerKind.Bat
+                ? _maxSpeed * 2f
+                : FlyerControlMath.ResolveRunSpeed(def.runSpeed, _maxSpeed);
             _speedCap = _maxSpeed;
 
             // AS3 Unit.as:358 — `aiTCh = Math.floor(Math.random() * 10)` in the base constructor.
@@ -246,8 +253,8 @@ namespace PFE.Entities.Enemies.Archetypes
         }
 
         /// <summary>
-        /// AS3 <c>Unit.damage()</c>'s <c>shok</c> raise (<c>Unit.as:3700-3712</c>) and the
-        /// <c>alarma()</c> side already handled by the base.
+        /// AS3 <c>Unit.damage()</c>'s <c>shok</c> raise (<c>Unit.as:3700-3712</c>), the <c>alarma()</c>
+        /// side already handled by the base, and the bat's <c>alarma()</c> promotion (<c>UnitBat.as:105-114</c>).
         /// </summary>
         public override void OnDamaged(float amount, Vector2 damageSourcePx)
         {
@@ -260,13 +267,88 @@ namespace PFE.Entities.Enemies.Archetypes
 
             int stagger = FlyerControlMath.FlyerHitShockTicks(
                 amount, _controller.MaxHealth, UnityEngine.Random.value);
-            if (stagger <= 0)
+            if (stagger > 0)
+            {
+                _blackboard.ShockTimerTicks = FlyerControlMath.RaiseHitShockTicks(
+                    _blackboard.ShockTimerTicks, stagger);
+            }
+
+            if (!_suppressBatPromotion && _kind == FlyerKind.Bat)
+            {
+                SyncModule();
+                _module?.OnAlarm(-1f, -1f);
+            }
+        }
+
+        public override void Alarma(float sourceX = -1f, float sourceY = -1f)
+        {
+            _suppressBatPromotion = true;
+            try
+            {
+                base.Alarma(sourceX, sourceY);
+            }
+            finally
+            {
+                _suppressBatPromotion = false;
+            }
+
+            if (_kind == FlyerKind.Bat && _controller != null && _controller.IsAlive)
+            {
+                SyncModule();
+                _module?.OnAlarm(sourceX, sourceY);
+            }
+        }
+
+        public override void ScaleMovementSpeeds(float walkScale, float runScale)
+        {
+            base.ScaleMovementSpeeds(walkScale, runScale);
+            _maxSpeed *= walkScale;
+            _runSpeed *= runScale;
+            _speedCap = _maxSpeed;
+        }
+
+        public void ApplyBatHeroTierOne()
+        {
+            _runSpeed = FlyerControlMath.BatHeroRunSpeed(_maxSpeed);
+            _speedCap = _maxSpeed;
+        }
+
+        public bool PhoenixQuestShown => _phoenixQuestShown;
+
+        public void BeginPhoenixQuest()
+        {
+            if (_phoenixQuestShown)
             {
                 return;
             }
 
-            _blackboard.ShockTimerTicks = FlyerControlMath.RaiseHitShockTicks(
-                _blackboard.ShockTimerTicks, stagger);
+            _phoenixQuestShown = true;
+            CampaignManager campaign = CampaignManager.Current;
+            if (campaign == null)
+            {
+                return;
+            }
+
+            campaign.SetTrigger("frag_phoenix", 0);
+            campaign.AddQuest("tamePhoenix");
+        }
+
+        void SyncSensorModulation()
+        {
+            if (_sensors == null)
+            {
+                return;
+            }
+
+            if (_kind == FlyerKind.Bat)
+            {
+                _sensors.VisionScale = FlyerControlMath.BatVisionScale(_familyState);
+                _sensors.EarScale = FlyerControlMath.BatEarScale(_familyState);
+                return;
+            }
+
+            _sensors.VisionScale = 1f;
+            _sensors.EarScale = 1f;
         }
 
         protected override bool IsStunLocked =>
@@ -290,6 +372,8 @@ namespace PFE.Entities.Enemies.Archetypes
 
         public override void SimTick(int tickIndex)
         {
+            SyncSensorModulation();
+
             bool stunHalted = _controller != null && FlyerControlMath.FlyerStunHaltsTick(_kind, _controller.IsStunned);
 
             // AS3's cadence decrement sits after the freeze gate and the stun check in every `control()`
@@ -476,17 +560,37 @@ namespace PFE.Entities.Enemies.Archetypes
         public int RollBloatExplosionCapCount()
             => FlyerControlMath.BloatCapParticleCount(UnityEngine.Random.value);
 
-        /// <summary>AS3 <c>Unit.setNull(true)</c> (<c>UnitBloat.as:124-132</c>, <c>UnitBat.as:62-70</c>).</summary>
+        /// <summary>AS3 <c>Unit.setNull(true)</c> (<c>UnitBloat.as:124-132</c>, <c>UnitBat.as:62-70</c>,
+        /// <c>UnitPhoenix.as:95-101</c>).</summary>
         public virtual void ResetOnSetNull(bool full)
         {
             if (!full) return;
+
+            if (_kind == FlyerKind.Phoenix)
+            {
+                CampaignManager campaign = CampaignManager.Current;
+                if (campaign != null
+                    && FlyerControlMath.PhoenixSetNullDies(campaign.GetTrigger("tame").AsInt(0)))
+                {
+                    (_controller as FlyerController)?.KillPhoenix();
+                }
+
+                return;
+            }
+
             if (_kind != FlyerKind.Bloat && _kind != FlyerKind.Bat) return;
 
             _familyState = 0;
             _aiTCh = FlyerControlMath.SetNullTimerTicks(
                 UnityEngine.Random.Range(0, FlyerControlMath.InitialSpawnTimerRollRange));
             _currentState = EnemyAIState.Idle;
+            if (_kind == FlyerKind.Bat)
+            {
+                _speedCap = _maxSpeed;
+            }
+
             _module?.OnSetNull(true);
+            SyncSensorModulation();
         }
 
         /// <summary>AS3 <c>otbros</c> — a knockback releases the bloat's <c>gryz</c> latch.</summary>
@@ -637,7 +741,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
             if (!_controller.IsAlive)
             {
-                return _controller.IsGrounded ? "fall" : "die";
+                return FlyerControlMath.DeadFlyerAnimState(_kind, _controller.IsGrounded);
             }
 
             if (_kind == FlyerKind.Bat)
@@ -771,5 +875,39 @@ namespace PFE.Entities.Enemies.Archetypes
             MoveHorizontal(velocityX);
             SetVerticalSpeed(velocityY);
         }
+
+        Vector2 IFlyerModuleHost.PositionPixels =>
+            _controller != null ? (Vector2)_controller.transform.position * 100f : Vector2.zero;
+
+        bool IFlyerModuleHost.HasTarget => _blackboard.TargetUnit != null;
+
+        float IFlyerModuleHost.ContactDamage => _controller != null ? _controller.MeleeDamage : 0f;
+
+        void IFlyerModuleHost.Budilo(float radius) => Budilo(radius);
+
+        bool IFlyerModuleHost.IsGrounded => _controller != null && _controller.IsGrounded;
+
+        float IFlyerModuleHost.VelocityXPixelsPerFrame =>
+            _controller != null ? _controller.VelocityPixelsPerFrame.x : 0f;
+
+        void IFlyerModuleHost.KillPhoenix() => (_controller as FlyerController)?.KillPhoenix();
+
+        bool IFlyerModuleHost.IsPhoenixInteractTargeted
+        {
+            get
+            {
+                if (_controller == null)
+                {
+                    return false;
+                }
+
+                PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+                return player != null && ReferenceEquals(player.CurrentInteractTarget, _controller);
+            }
+        }
+
+        bool IFlyerModuleHost.PhoenixQuestShown => _phoenixQuestShown;
+
+        void IFlyerModuleHost.BeginPhoenixQuest() => BeginPhoenixQuest();
     }
 }

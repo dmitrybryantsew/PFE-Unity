@@ -139,6 +139,105 @@ namespace PFE.Tests.Editor.Entities.Enemies
         /// through the controller seam, mark the tick, and the drivers must honour the mark.</para>
         /// </summary>
         [Test]
+        public void Commit5_BatAndPhoenixParityWiringIsPresent()
+        {
+            string brain = SourceLint.ReadStripped(BrainPath);
+            string bat = SourceLint.ReadStripped(BatModulePath);
+            string phoenix = SourceLint.ReadStripped("Entities/Enemies/Archetypes/Flyer/PhoenixFlyerModule.cs");
+            string controller = SourceLint.ReadStripped(ControllerPath);
+            string unit = SourceLint.ReadStripped(UnitControllerPath);
+            string statusMath = SourceLint.ReadStripped("Sim/Status/UnitStatusMath.cs");
+            string animator = SourceLint.ReadStripped("Entities/Units/UnitAnimator.cs");
+            string anchor = SourceLint.ReadStripped("Entities/Units/UnitSpriteAnchor.cs");
+            string sensors = SourceLint.ReadStripped("Entities/Enemies/Core/EnemySensors.cs");
+
+            foreach (string needle in new[]
+                     {
+                         "OnAlarm", "BatAlarmAwareness", "BatAlarmRadiusPixels", "BatAwarenessRuns",
+                         "TryBatSteerToPoint", "BatThrust", "BatDiveBleed", "AddBleedCut", "Host.Budilo",
+                     })
+            {
+                Assert.That(bat, Does.Contain(needle), "BatFlyerModule is missing " + needle);
+            }
+
+            foreach (string needle in new[]
+                     {
+                         "DeadFlyerAnimState", "SyncSensorModulation", "BatVisionScale", "BatEarScale",
+                         "ApplyBatHeroTierOne", "ScaleMovementSpeeds", "BeginPhoenixQuest",
+                         "ResetOnSetNull", "KillPhoenix", "BatHeroRunSpeed",
+                     })
+            {
+                Assert.That(brain, Does.Contain(needle), "FlyerBrain is missing " + needle);
+            }
+
+            foreach (string needle in new[]
+                     {
+                         "PhoenixHasFallen", "KillPhoenix", "BeginPhoenixQuest", "IsPhoenixInteractTargeted",
+                     })
+            {
+                Assert.That(phoenix, Does.Contain(needle), "PhoenixFlyerModule is missing " + needle);
+            }
+
+            foreach (string needle in new[]
+                     {
+                         "ExterminatesImmediatelyOnDeath", "EmitPhoenixDeathBurst", "CallPetAt",
+                         "PhoenixTameFacing", "PhoenixQuestShown", "BeginPhoenixQuest", "ApplyHeroTier",
+                         "ApplyVisualScale", "ApplyVisualTint", "HeroTintMultiplier",
+                     })
+            {
+                Assert.That(controller, Does.Contain(needle), "FlyerController is missing " + needle);
+            }
+
+            foreach (string needle in new[]
+                     {
+                         "AddBleedCut", "UnitStatusMath.CanApplyCut", "ExterminatesImmediatelyOnDeath",
+                         "ApplyCorpseBodyBox", "ApplyDefinitionToBody", "ApplyVisualScale", "ApplyVisualTint",
+                     })
+            {
+                Assert.That(unit, Does.Contain(needle), "UnitController is missing " + needle);
+            }
+
+            foreach (string needle in new[]
+                     {
+                         "BatDiveBleed", "BatDiveBleedApplies", "CanApplyCut",
+                     })
+            {
+                Assert.That(statusMath, Does.Contain(needle), "UnitStatusMath is missing " + needle);
+            }
+
+            Assert.That(animator, Does.Contain("SetVisualScale"));
+            Assert.That(animator, Does.Contain("_visualScale"));
+            Assert.That(anchor, Does.Contain("ApplyResolved"));
+            Assert.That(sensors, Does.Contain("VisionScale"));
+            Assert.That(sensors, Does.Contain("EarScale"));
+
+            string killPhoenix = SourceLint.MethodBody(controller, "public void KillPhoenix()");
+            Assert.That(killPhoenix, Does.Contain("_unitStats.Damage"));
+            Assert.That(killPhoenix, Does.Contain("RaiseDeath"));
+
+            string death = SourceLint.MethodBody(controller, "protected override void OnDeath()");
+            Assert.That(death, Does.Contain("EmitPhoenixDeathBurst"),
+                "a phoenix death emits green_spark x25 (UnitPhoenix.as:46,57)");
+            Assert.That(death, Does.Contain("SetTrigger"),
+                "frag_phoenix is cleared on death (UnitPhoenix.as:49-52)");
+
+            string command = SourceLint.MethodBody(controller, "public override bool Command(string verb, string value)");
+            Assert.That(command, Does.Contain("CallPetAt"),
+                "command(\"tame\") calls and repositions the pet phoenix (UnitPhoenix.as:85-92)");
+            Assert.That(command, Does.Contain("KillPhoenix"),
+                "command(\"tame\") removes the wild parked bird");
+
+            string tame = SourceLint.MethodBody(controller, "void Tame()");
+            Assert.That(tame, Does.Contain("PhoenixQuestShown"));
+            Assert.That(tame, Does.Contain("BeginPhoenixQuest"));
+            Assert.That(tame, Does.Contain("PhoenixTameFacing"));
+            Assert.That(tame, Does.Contain("PetRules.TameCompletes"));
+            Assert.That(tame, Does.Contain("PlayDialogue"));
+            Assert.That(tame, Does.Contain("CloseQuest"));
+            Assert.That(tame, Does.Contain("AddItem"));
+        }
+
+        [Test]
         public void TheBrakeRunsOncePerTick_AndTurnFeedbackIsWiredBothWays()
         {
             string brain = SourceLint.ReadStripped(BrainPath);

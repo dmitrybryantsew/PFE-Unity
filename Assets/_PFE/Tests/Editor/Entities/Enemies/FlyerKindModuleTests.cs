@@ -106,6 +106,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost { DecisionTimer = 100, IsActive = true };
             var module = new BloatFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
 
             module.Tick(0);
 
@@ -119,6 +120,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost { DecisionTimer = 100, IsActive = false };
             var module = new BloatFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
 
             module.Tick(0);
 
@@ -132,6 +134,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost();
             var module = new BloatFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
 
             host.LastDecisionDistance = FlyerControlMath.BloatAttackRangePixels - 1f;
             Assert.IsTrue(module.IsTargetInAttackRange());
@@ -148,6 +151,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost { DecisionTimer = 199, IsActive = true };
             var module = new BatFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
             host.FamilyState = FlyerControlMath.BatWander;
 
             module.Tick(0); // tickIndex % 10 == 0 — the awareness cadence runs
@@ -164,6 +168,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost { DecisionTimer = 199, IsWounded = true };
             var module = new BatFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
             host.FamilyState = FlyerControlMath.BatWander;
 
             module.Tick(0);
@@ -193,6 +198,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost { DecisionTimer = 0, IsActive = true };
             var module = new BatFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
             host.FamilyState = FlyerControlMath.BatStall;
 
             module.Tick(1); // off the awareness cadence; the expiry ladder runs
@@ -211,6 +217,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost { DecisionTimer = 100, IsActive = true };
             var module = new BatFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
             host.Blackboard.ShockTimerTicks = 5;
             host.FamilyState = FlyerControlMath.BatDive;
 
@@ -227,6 +234,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost { DecisionTimer = 100, IsActive = true };
             var module = new BatFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
             host.FamilyState = FlyerControlMath.BatPursue;
 
             module.Tick(1);
@@ -245,6 +253,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost();
             var module = new BatFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
 
             host.LastDecisionDistance = FlyerControlMath.BatStallRangePixels - 1f;
             Assert.IsTrue(module.IsTargetInAttackRange());
@@ -267,6 +276,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             Assert.AreEqual(1, host.FamilyState, "no target — the nest idles at 1");
 
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
             host.DecisionTimer = 0;
             module.Tick(1);
             Assert.AreEqual(2, host.FamilyState, "findCel() committed — the nest goes to 2");
@@ -278,6 +288,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost { DecisionTimer = 0, RunsCadence = true, IsActive = true };
             var module = new EmitterFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
             host.ChildToEmit = BareTarget();
 
             module.Tick(0);
@@ -295,6 +306,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost { DecisionTimer = 0, RunsCadence = true, IsActive = true };
             var module = new EmitterFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
             UnitController child = BareTarget();
             host.ChildToEmit = child;
 
@@ -315,6 +327,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost { DecisionTimer = 100, IsActive = false };
             var module = new EmitterFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
 
             module.Tick(0);
             Assert.AreEqual(0, host.ContactScales.Count);
@@ -332,6 +345,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             var host = new FakeHost();
             var module = new PhoenixFlyerModule(host);
             host.Blackboard.TargetUnit = BareTarget();
+            host.HasTarget = true;
             host.LastDecisionDistance = 1f;
 
             module.Tick(0);
@@ -397,6 +411,24 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public bool ContactAttackLands { get; set; } = true;
             public bool IsLevitated { get; set; }
             public bool IsThrown { get; set; }
+            public Vector2 PositionPixels { get; set; }
+            public bool HasTarget { get; set; }
+            public float ContactDamage { get; set; } = 10f;
+            public bool IsGrounded { get; set; } = true;
+            public float VelocityXPixelsPerFrame { get; set; }
+            public bool IsPhoenixInteractTargeted { get; set; }
+            public bool PhoenixQuestShown { get; private set; }
+            public int BeginPhoenixQuestCalls { get; private set; }
+            public int KillPhoenixCalls { get; private set; }
+            public readonly List<float> BudiloRadii = new List<float>();
+
+            public void Budilo(float radius) => BudiloRadii.Add(radius);
+            public void KillPhoenix() => KillPhoenixCalls++;
+            public void BeginPhoenixQuest()
+            {
+                BeginPhoenixQuestCalls++;
+                PhoenixQuestShown = true;
+            }
 
             public int PendingTurnX { get; set; }
             public int PendingTurnY { get; set; }

@@ -521,6 +521,18 @@ namespace PFE.Entities.Pets
         }
 
         /// <summary>
+        /// AS3 <c>pet.setPos(X, Y)</c> plus <c>pet.oduplenie = 0</c> (<c>UnitPhoenix.as:90-91</c>).
+        /// </summary>
+        public void PlaceAt(Vector3 worldPosition, bool clearSummonGrace = true)
+        {
+            transform.position = new Vector3(worldPosition.x, worldPosition.y, transform.position.z);
+            if (clearSummonGrace)
+            {
+                (Brain as PetBrain)?.ClearSummonGrace();
+            }
+        }
+
+        /// <summary>
         /// Put the live HP at a fraction of the maximum — how a pet rebuilt after a room change comes
         /// back with the health it had, and how a loaded save restores the owl (<c>Pers.owlhpProc</c>).
         ///

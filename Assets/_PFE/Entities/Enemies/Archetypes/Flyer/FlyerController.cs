@@ -1,6 +1,7 @@
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Player;
+using PFE.Entities.Pets;
 using PFE.Entities.Units;
 using PFE.Systems.Campaign;
 using PFE.Systems.Interaction;
@@ -66,6 +67,36 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         protected override float WallElasticity =>
             IsAlive && Brain != null && Brain.Kind == FlyerKind.Bat ? 0.5f : 0f;
+
+        bool _flyerHeroApplied;
+
+        protected override void ApplyHeroTier()
+        {
+            base.ApplyHeroTier();
+
+            if (_flyerHeroApplied || !CanBePromoted)
+            {
+                return;
+            }
+
+            int tier = HeroTier;
+            if (tier <= 0)
+            {
+                return;
+            }
+
+            _flyerHeroApplied = true;
+
+            FlyerBrain brain = Brain;
+            if (brain != null && brain.Kind == FlyerKind.Bat && tier == 1)
+            {
+                brain.ApplyBatHeroTierOne();
+                ApplyVisualScale(FlyerControlMath.BatHeroVisualScale);
+            }
+
+            Vector3 tint = FlyerControlMath.HeroTintMultiplier(tier);
+            ApplyVisualTint(new Color(tint.x, tint.y, tint.z, 1f));
+        }
 
         // ── UnitBloat death facts (the deleted BloatController) ───────────────────────────────────
 
@@ -202,6 +233,27 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary><c>Unit.setNull(true)</c> on the script's <c>activate</c> verb.</summary>
         public override bool Command(string verb, string value)
         {
+            if (!string.IsNullOrEmpty(verb)
+                && string.Equals(verb.Trim(), "tame", System.StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsPhoenix)
+                {
+                    return false;
+                }
+
+                Vector3 position = transform.position;
+                KillPhoenix();
+
+                PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+                PetCompanion pets = player != null ? player.Pets : null;
+                if (pets != null)
+                {
+                    pets.CallPetAt(PetKind.Phoenix, position);
+                }
+
+                return true;
+            }
+
             bool handled = base.Command(verb, value);
             if (handled && !string.IsNullOrEmpty(verb)
                 && string.Equals(verb.Trim(), "activate", System.StringComparison.OrdinalIgnoreCase))
@@ -230,6 +282,25 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>Only the parked phoenix dies to a single hit (<c>UnitPhoenix</c> — the AS3 class
         /// kills itself in <c>damage()</c>); the gate keeps every other flyer on the ordinary ladder.</summary>
         bool IsPhoenix => Brain != null && Brain.Kind == FlyerKind.Phoenix;
+
+        /// <summary>AS3 <c>UnitPhoenix.die()</c> — <c>expl(); exterminate();</c>, no lingering body.</summary>
+        protected override bool ExterminatesImmediatelyOnDeath => IsPhoenix;
+
+        /// <summary>
+        /// AS3 <c>UnitPhoenix.die()</c> / <c>command("tame")</c> — kill the wild bird outright with no
+        /// dissolve preset, regardless of its current health.
+        /// </summary>
+        public void KillPhoenix()
+        {
+            if (!IsPhoenix || !IsAlive || _unitStats == null)
+            {
+                return;
+            }
+
+            _unitStats.Damage(_unitStats.CurrentHp.Value);
+            SetLastDamageType(DamageType.PhysicalBullet);
+            RaiseDeath();
+        }
 
         public override void TakeDamage(float damage)
         {
@@ -289,7 +360,12 @@ namespace PFE.Entities.Enemies.Archetypes
         protected override void OnDeath()
         {
             FlyerBrain brain = Brain;
-            if (brain != null && brain.Kind == FlyerKind.Bloat)
+            if (brain != null && brain.Kind == FlyerKind.Phoenix)
+            {
+                EmitPhoenixDeathBurst();
+                CampaignManager.Current?.SetTrigger("frag_phoenix", 0);
+            }
+            else if (brain != null && brain.Kind == FlyerKind.Bloat)
             {
                 bool splits = _variant >= 8;
                 if (splits || _isEmit)
@@ -333,6 +409,12 @@ namespace PFE.Entities.Enemies.Archetypes
                 return;
             }
 
+            if (brain.Kind == FlyerKind.Phoenix)
+            {
+                EmitPhoenixDeathBurst();
+                return;
+            }
+
             if (brain.Kind == FlyerKind.Bloat)
             {
                 EmitExplosionParticles("shmatok", 4, 2);
@@ -362,6 +444,14 @@ namespace PFE.Entities.Enemies.Archetypes
                 Kol = count,
                 Frame = frame,
             });
+        }
+
+        void EmitPhoenixDeathBurst()
+        {
+            EmitExplosionParticles(
+                FlyerControlMath.PhoenixDeathParticleId,
+                FlyerControlMath.PhoenixDeathParticleCount,
+                0);
         }
 
         protected override void Awake()
@@ -395,9 +485,26 @@ namespace PFE.Entities.Enemies.Archetypes
             CampaignManager campaign = CampaignManager.Current;
             if (campaign == null) return;
 
-            campaign.AddQuest("tamePhoenix");
+            FlyerBrain brain = Brain;
+            if (brain != null)
+            {
+                if (!brain.PhoenixQuestShown)
+                {
+                    brain.BeginPhoenixQuest();
+                }
+            }
+            else
+            {
+                campaign.AddQuest("tamePhoenix");
+            }
 
             PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+            if (player != null)
+            {
+                SetFacing(FlyerControlMath.PhoenixTameFacing(
+                    transform.position.x, player.transform.position.x));
+            }
+
             PlayerInventory inventory = player != null ? player.GetComponent<PlayerInventory>() : null;
             bool hasCookie = inventory != null && inventory.CountOf("radcookie") > 0;
 
@@ -413,16 +520,17 @@ namespace PFE.Entities.Enemies.Archetypes
                 bool alreadyTamed = campaign.GetTrigger("pet_phoenix").AsInt(0) > 0;
                 if (PetRules.TameCompletes(feeds, alreadyTamed))
                 {
-                    campaign.SetTrigger("pet_phoenix", 1);
                     ScriptSystem.Current?.PlayDialogue("dialTamePhoenix");
+                    Command("tame", null);
+                    campaign.SetTrigger("pet_phoenix", 1);
                     campaign.CloseQuest("tamePhoenix", "2");
                     inventory.Submit(InventoryCommand.AddItem("whistle", 1));
-                    if (player != null && player.Pets != null) player.Pets.CallPet(PetKind.Phoenix);
+                    ScriptSystem.Current?.PlayDialogue("dialTakeWhistle");
                 }
                 else
                 {
                     ScriptSystem.Current?.Presentation?.ShowMessage("phoenixFeed2", false, false);
-                    RaiseDeath();
+                    KillPhoenix();
                 }
             }
             else

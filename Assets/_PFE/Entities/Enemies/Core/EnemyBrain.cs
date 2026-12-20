@@ -548,7 +548,7 @@ namespace PFE.Entities.Enemies
         /// second <c>ApplyPlacement</c> cannot compound these — the same trap
         /// <c>RobotController.ApplyVariantTuning</c> documents for <c>DamageScale</c>.</para>
         /// </summary>
-        public void ScaleMovementSpeeds(float walkScale, float runScale)
+        public virtual void ScaleMovementSpeeds(float walkScale, float runScale)
         {
             _patrolSpeed *= walkScale;
             _alertSpeed *= runScale;

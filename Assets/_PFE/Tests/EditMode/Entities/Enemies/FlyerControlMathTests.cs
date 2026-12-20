@@ -6,6 +6,7 @@ using PFE.Data.Definitions;
 using PFE.Entities.Enemies;
 using PFE.Entities.Enemies.Archetypes;
 using PFE.Entities.Units;
+using PFE.Sim.Units;
 using UnityEngine;
 
 namespace PFE.Tests.EditMode.Entities.Enemies
@@ -553,6 +554,264 @@ namespace PFE.Tests.EditMode.Entities.Enemies
             return def;
         }
 
+        // ── Commit 5: bat alarm/awareness/perception/dive/hero, phoenix fall/tame ────────────────
+
+        [Test]
+        public void BatAlarm_PromotesIdleBatToLastKnown_WithAwareness29_AndShouts250()
+        {
+            Assert.AreEqual(29, FlyerControlMath.BatAlarmAwareness, "UnitBat.as:110 — maxSpok - 1");
+            Assert.AreEqual(250f, FlyerControlMath.BatAlarmRadiusPixels, "UnitBat.as:112 — budilo(250)");
+
+            var host = new FakeHost { FamilyState = FlyerControlMath.BatWander };
+            var module = new BatFlyerModule(host);
+
+            module.OnAlarm(120f, 80f);
+
+            Assert.AreEqual(29, module.Awareness, "aiSpok = maxSpok - 1");
+            Assert.AreEqual(FlyerControlMath.BatMoveToLastKnown, host.FamilyState, "aiState = 2");
+            Assert.AreEqual(new Vector2(120f, 80f), host.Blackboard.LastKnownTargetPosition);
+            Assert.IsTrue(host.Blackboard.HasLastKnownTargetPosition);
+            Assert.AreEqual(1, host.BudiloRadii.Count);
+            Assert.AreEqual(250f, host.BudiloRadii[0], 1e-4f, "bat shouts in 250 px, not 500");
+        }
+
+        [Test]
+        public void BatAlarm_IsIgnoredWhenAlreadyAware()
+        {
+            Assert.IsTrue(FlyerControlMath.BatCanBeAlarmed(FlyerControlMath.BatWander));
+            Assert.IsFalse(FlyerControlMath.BatCanBeAlarmed(FlyerControlMath.BatMoveToLastKnown));
+
+            var host = new FakeHost { FamilyState = FlyerControlMath.BatChase };
+            var module = new BatFlyerModule(host);
+
+            module.OnAlarm(10f, 20f);
+
+            Assert.AreEqual(0, module.Awareness);
+            Assert.AreEqual(FlyerControlMath.BatChase, host.FamilyState, "stays in state 3");
+            Assert.AreEqual(0, host.BudiloRadii.Count);
+            Assert.IsFalse(host.Blackboard.HasLastKnownTargetPosition);
+        }
+
+        [Test]
+        public void BatAwareness_SkipsDuringDive_AndSteersTowardLastKnownInStateTwo()
+        {
+            Assert.IsFalse(FlyerControlMath.BatAwarenessRuns(FlyerControlMath.BatDive),
+                "UnitBat.as:188 — the findCel block is gated on aiState < 6");
+            Assert.IsTrue(FlyerControlMath.BatAwarenessRuns(FlyerControlMath.BatMoveToLastKnown));
+
+            var diveHost = new FakeHost
+            {
+                FamilyState = FlyerControlMath.BatDive,
+                SteerX = -0.5f,
+                SteerY = 0.2f,
+                LastDecisionDistance = 10f,
+            };
+            diveHost.Blackboard.HasLastKnownTargetPosition = true;
+            diveHost.Blackboard.LastKnownTargetPosition = new Vector2(500f, 300f);
+            diveHost.PositionPixels = new Vector2(100f, 100f);
+            var diveModule = new BatFlyerModule(diveHost);
+
+            InvokeAwareness(diveModule, 0);
+
+            Assert.AreEqual(-0.5f, diveHost.SteerX, 1e-6f, "mid-dive steering is untouched");
+            Assert.AreEqual(0.2f, diveHost.SteerY, 1e-6f);
+            Assert.AreEqual(10f, diveHost.LastDecisionDistance, 1e-6f);
+            Assert.AreEqual(FlyerControlMath.BatDive, diveHost.FamilyState);
+
+            var host = new FakeHost
+            {
+                FamilyState = FlyerControlMath.BatMoveToLastKnown,
+                PositionPixels = new Vector2(100f, 100f),
+            };
+            host.Blackboard.HasLastKnownTargetPosition = true;
+            host.Blackboard.LastKnownTargetPosition = new Vector2(400f, 300f);
+            var module = new BatFlyerModule(host);
+
+            InvokeAwareness(module, 0);
+
+            float expectedDist = Mathf.Sqrt(300f * 300f + 200f * 200f);
+            Assert.AreEqual(300f / expectedDist, host.SteerX, 1e-4f);
+            Assert.AreEqual(-200f / expectedDist, host.SteerY, 1e-4f,
+                "AS3 Y is down-positive: a target 200 px above is aiDy = -200");
+            Assert.AreEqual(expectedDist, host.LastDecisionDistance, 1e-2f, "aiRasst");
+            Assert.AreEqual(1, host.Facings[host.Facings.Count - 1], "facing follows aiDx");
+        }
+
+        [Test]
+        public void BatIdle_ModulatesVisionToPointFour_AndEarToPointSix()
+        {
+            Assert.AreEqual(0.4f, FlyerControlMath.BatVisionScale(FlyerControlMath.BatIdle), 1e-6f);
+            Assert.AreEqual(0.6f, FlyerControlMath.BatEarScale(FlyerControlMath.BatIdle), 1e-6f);
+            Assert.AreEqual(1f, FlyerControlMath.BatVisionScale(FlyerControlMath.BatWander), 1e-6f);
+            Assert.AreEqual(1f, FlyerControlMath.BatEarScale(FlyerControlMath.BatDive), 1e-6f);
+
+            var idle = new EnemySensors
+            {
+                VisionRangePixels = 1000f,
+                VisionPower = 1f,
+                VisionMultiplier = 1f,
+                LocationVisiMult = 1f,
+                Ear = 1f,
+                EarMultiplier = 1f,
+                VisionScale = FlyerControlMath.BatVisionScale(FlyerControlMath.BatIdle),
+                EarScale = FlyerControlMath.BatEarScale(FlyerControlMath.BatIdle),
+            };
+            var alert = new EnemySensors
+            {
+                VisionRangePixels = 1000f,
+                VisionPower = 1f,
+                VisionMultiplier = 1f,
+                LocationVisiMult = 1f,
+                Ear = 1f,
+                EarMultiplier = 1f,
+                VisionScale = FlyerControlMath.BatVisionScale(FlyerControlMath.BatWander),
+                EarScale = FlyerControlMath.BatEarScale(FlyerControlMath.BatWander),
+            };
+
+            Assert.AreEqual(400f, idle.NeutralSightRangePixels, 1e-3f, "1000 px × 0.4 while idle");
+            Assert.AreEqual(1000f, alert.NeutralSightRangePixels, 1e-3f, "restored to 1.0 once aware");
+            Assert.AreEqual(NoiseMath.HearingRadius(100, 0.6f, 1f), idle.HearingRadiusPixels(100), 1e-3f);
+            Assert.AreEqual(NoiseMath.HearingRadius(100, 1f, 1f), alert.HearingRadiusPixels(100), 1e-3f);
+        }
+
+        [Test]
+        public void BatDive_ThrustHasZeroJitter_AndHeroTierOneRunSpeedIsTwoPointFiveWalk()
+        {
+            Vector2 dive = FlyerControlMath.BatThrust(
+                FlyerControlMath.BatDive, steerX: 0.5f, steerY: 0.3f, accel: 2f,
+                jitterX: 0.99f, jitterY: -0.99f);
+            Assert.AreEqual(0.5f * 2f * 3f, dive.x, 1e-5f, "the dive ignores the jitter arguments");
+            Assert.AreEqual(-(0.3f * 2f * 3f), dive.y, 1e-5f);
+
+            var host = new FakeHost
+            {
+                FamilyState = FlyerControlMath.BatDive,
+                SteerX = 0.5f,
+                SteerY = 0.3f,
+                Accel = 2f,
+                DecisionTimer = 100,
+                IsActive = false,
+            };
+            var module = new BatFlyerModule(host);
+
+            module.Tick(1);
+
+            Assert.AreEqual(1, host.Flies.Count);
+            Assert.AreEqual(3f, host.Flies[0].x, 1e-4f, "aiDx * accel * 3, no Math.random jitter");
+            Assert.AreEqual(-1.8f, host.Flies[0].y, 1e-4f);
+
+            Assert.AreEqual(2.5f, FlyerControlMath.BatHeroRunSpeedFactor, 1e-6f, "UnitBat.as:58");
+            Assert.AreEqual(12.5f, FlyerControlMath.BatHeroRunSpeed(5f), 1e-5f, "maxSpeed * 2.5");
+            Assert.AreEqual(1.2f, FlyerControlMath.BatHeroVisualScale, 1e-6f, "UnitBat.as:57");
+        }
+
+        [Test]
+        public void DeadBat_AnimStateIsAlwaysDie_EvenWhenGrounded()
+        {
+            Assert.AreEqual("die", FlyerControlMath.DeadFlyerAnimState(FlyerKind.Bat, grounded: true),
+                "bloodwing has no fall row (UnitBat.as:74-81)");
+            Assert.AreEqual("die", FlyerControlMath.DeadFlyerAnimState(FlyerKind.Bat, grounded: false));
+            Assert.AreEqual("fall", FlyerControlMath.DeadFlyerAnimState(FlyerKind.Bloat, grounded: true));
+            Assert.AreEqual("die", FlyerControlMath.DeadFlyerAnimState(FlyerKind.Bloat, grounded: false));
+        }
+
+        [Test]
+        public void HeroTintMultipliers_MapTheFourAs3HeroTransforms()
+        {
+            Assert.AreEqual(new Vector3(1f, 0.8f, 0.8f), FlyerControlMath.HeroTintMultiplier(1));
+            Assert.AreEqual(new Vector3(0.8f, 1f, 1f), FlyerControlMath.HeroTintMultiplier(2));
+            Assert.AreEqual(new Vector3(1f, 0.8f, 1f), FlyerControlMath.HeroTintMultiplier(3));
+            Assert.AreEqual(new Vector3(0.8f, 1f, 0.8f), FlyerControlMath.HeroTintMultiplier(4));
+            Assert.AreEqual(Vector3.one, FlyerControlMath.HeroTintMultiplier(0));
+        }
+
+        [Test]
+        public void Phoenix_FallDeathRule_AndTameFacing()
+        {
+            Assert.AreEqual(3, FlyerControlMath.PhoenixFallTicks);
+            Assert.IsFalse(FlyerControlMath.PhoenixHasFallen(2, 0f));
+            Assert.IsTrue(FlyerControlMath.PhoenixHasFallen(3, 0f), "t_fall >= 3");
+            Assert.IsFalse(FlyerControlMath.PhoenixHasFallen(0, 1f), "|dx| == 1 is not > 1");
+            Assert.IsTrue(FlyerControlMath.PhoenixHasFallen(0, 1.01f), "dx > 1");
+            Assert.IsTrue(FlyerControlMath.PhoenixHasFallen(0, -1.01f), "dx < -1");
+
+            Assert.AreEqual(-1, FlyerControlMath.PhoenixTameFacing(phoenixX: 200f, playerX: 100f),
+                "storona = X > gg.X ? -1 : 1");
+            Assert.AreEqual(1, FlyerControlMath.PhoenixTameFacing(phoenixX: 100f, playerX: 100f));
+            Assert.AreEqual(1, FlyerControlMath.PhoenixTameFacing(phoenixX: 50f, playerX: 100f));
+
+            Assert.IsFalse(FlyerControlMath.PhoenixSetNullDies(4), "UnitPhoenix.as:97 — tame >= 5 dies");
+            Assert.IsTrue(FlyerControlMath.PhoenixSetNullDies(5));
+            Assert.IsTrue(FlyerControlMath.PhoenixSetNullDies(6));
+        }
+
+        [Test]
+        public void BatSetNull_ClearsAwareness_AndRearmsTheTimerInFiveToFourteen()
+        {
+            var host = new FakeHost { FamilyState = FlyerControlMath.BatWander };
+            var module = new BatFlyerModule(host);
+            module.OnAlarm(10f, 10f);
+            Assert.AreEqual(FlyerControlMath.BatAlarmAwareness, module.Awareness);
+
+            module.OnSetNull(full: true);
+
+            Assert.AreEqual(0, module.Awareness, "UnitBat.as:67 — aiSpok = 0");
+            Assert.AreEqual(5, FlyerControlMath.SetNullTimerTicks(0), "UnitBat.as:68 — floor(random*10)+5");
+            Assert.AreEqual(14, FlyerControlMath.SetNullTimerTicks(9));
+        }
+
+        [Test]
+        public void PhoenixModule_DiesAfterThreeUngroundedTicks_OrWhenSlidingOverOne()
+        {
+            var host = new FakeHost { IsGrounded = false };
+            var module = new PhoenixFlyerModule(host);
+
+            module.Tick(0);
+            Assert.AreEqual(1, module.FallTicks);
+            Assert.AreEqual(0, host.KillPhoenixCalls);
+            module.Tick(1);
+            Assert.AreEqual(2, module.FallTicks);
+            Assert.AreEqual(0, host.KillPhoenixCalls);
+            module.Tick(2);
+            Assert.AreEqual(1, host.KillPhoenixCalls, "UnitPhoenix.as:151 — t_fall >= 3 dies");
+
+            var slideHost = new FakeHost { IsGrounded = true, VelocityXPixelsPerFrame = 1.5f };
+            var slideModule = new PhoenixFlyerModule(slideHost);
+            slideModule.Tick(0);
+            Assert.AreEqual(1, slideHost.KillPhoenixCalls, "|dx| > 1 dies even while grounded");
+
+            var calmHost = new FakeHost { IsGrounded = true, VelocityXPixelsPerFrame = 0f };
+            var calmModule = new PhoenixFlyerModule(calmHost);
+            calmModule.Tick(0);
+            Assert.AreEqual(0, calmHost.KillPhoenixCalls);
+            Assert.AreEqual(0, calmModule.FallTicks);
+        }
+
+        [Test]
+        public void PhoenixModule_LatchesQuestOk_SoTameQuestIsIssuedOnce()
+        {
+            var host = new FakeHost { IsGrounded = true, IsPhoenixInteractTargeted = true };
+            var module = new PhoenixFlyerModule(host);
+
+            module.Tick(0);
+            module.Tick(1);
+            module.Tick(2);
+
+            Assert.IsTrue(module.QuestOk);
+            Assert.IsTrue(host.PhoenixQuestShown);
+            Assert.AreEqual(1, host.BeginPhoenixQuestCalls, "UnitPhoenix.as:155-160 — questOk latches");
+            Assert.IsTrue(FlyerControlMath.FlyerStunHaltsTick(FlyerKind.Phoenix, true),
+                "phoenix still obeys the stun gate");
+        }
+
+        private static void InvokeAwareness(object module, int tickIndex)
+        {
+            MethodInfo method = module.GetType().GetMethod(
+                "UpdateAwareness", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(method, module.GetType().Name + ".UpdateAwareness is the step under test");
+            method.Invoke(module, new object[] { tickIndex });
+        }
+
         // ── Fixture ─────────────────────────────────────────────────────────────────────────────
 
         /// <summary>
@@ -584,6 +843,24 @@ namespace PFE.Tests.EditMode.Entities.Enemies
             public bool BloatGryz { get; set; }
             public bool IsLevitated { get; set; }
             public bool IsThrown { get; set; }
+            public Vector2 PositionPixels { get; set; }
+            public bool HasTarget { get; set; }
+            public float ContactDamage { get; set; } = 10f;
+            public bool IsGrounded { get; set; } = true;
+            public float VelocityXPixelsPerFrame { get; set; }
+            public bool IsPhoenixInteractTargeted { get; set; }
+            public bool PhoenixQuestShown { get; private set; }
+            public int BeginPhoenixQuestCalls { get; private set; }
+            public int KillPhoenixCalls { get; private set; }
+            public readonly List<float> BudiloRadii = new List<float>();
+
+            public void Budilo(float radius) => BudiloRadii.Add(radius);
+            public void KillPhoenix() => KillPhoenixCalls++;
+            public void BeginPhoenixQuest()
+            {
+                BeginPhoenixQuestCalls++;
+                PhoenixQuestShown = true;
+            }
 
             public int PendingTurnX { get; set; }
             public int PendingTurnY { get; set; }

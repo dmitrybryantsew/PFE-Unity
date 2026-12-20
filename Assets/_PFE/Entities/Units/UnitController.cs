@@ -608,6 +608,15 @@ namespace PFE.Entities.Units
         [LocalOnly(Note = "View reference; the body sprite, never replicated")]
         protected SpriteRenderer _visualRenderer;
 
+        [LocalOnly(Note = "View/cosmetic hero sprite scale; never replicated")]
+        private float _heroVisualScale = 1f;
+
+        [LocalOnly(Note = "View/cosmetic hero colour tint; never replicated")]
+        private Color _heroTint = Color.white;
+
+        [LocalOnly(Note = "View/cosmetic hero tint-applied latch; never replicated")]
+        private bool _heroTintSet;
+
         /// <summary>
         /// Whether this unit's body is currently drawn — AS3 <c>Unit.isVis</c> (<c>Unit.as:188</c>).
         ///
@@ -1843,6 +1852,16 @@ namespace PFE.Entities.Units
             // arrives with `color = white` from `UnitView.Configure`, so the stored fade is re-stamped
             // here rather than only when it next changes.
             ApplyStealthAlpha();
+
+            if (_heroVisualScale != 1f)
+            {
+                ApplyVisualScaleToRenderer();
+            }
+
+            if (_heroTintSet)
+            {
+                ApplyVisualTintToRenderer();
+            }
         }
 
         /// <summary>
@@ -1953,6 +1972,77 @@ namespace PFE.Entities.Units
             Color color = _visualRenderer.color;
             color.a = _stealthAlpha;
             _visualRenderer.color = color;
+        }
+
+        /// <summary>AS3 <c>vis.osn.scaleX = vis.osn.scaleY = … * s</c> — the hero bat's 1.2× sprite.</summary>
+        protected void ApplyVisualScale(float scale)
+        {
+            if (scale <= 0f)
+            {
+                scale = 1f;
+            }
+
+            _heroVisualScale = scale;
+            ApplyVisualScaleToRenderer();
+        }
+
+        /// <summary>AS3 <c>vis.transform.colorTransform = heroTransforms[hero - 1]</c>.</summary>
+        protected void ApplyVisualTint(Color multiplier)
+        {
+            _heroTint = multiplier;
+            _heroTintSet = true;
+            ApplyVisualTintToRenderer();
+        }
+
+        void ApplyVisualScaleToRenderer()
+        {
+            if (_visualRenderer == null)
+            {
+                return;
+            }
+
+            UnitAnimator animator = _animatorForVisibility;
+            if (animator == null)
+            {
+                animator = _visualRenderer.GetComponent<UnitAnimator>();
+            }
+
+            if (animator == null)
+            {
+                animator = GetComponentInChildren<UnitAnimator>(true);
+            }
+
+            if (animator != null)
+            {
+                animator.SetVisualScale(_heroVisualScale);
+                if (animator.HasAnimation)
+                {
+                    return;
+                }
+            }
+
+            if (_visualRenderer.sprite != null && Definition != null)
+            {
+                UnitSpriteAnchor.ApplyResolved(
+                    _visualRenderer, _visualRenderer.sprite, Definition, Definition.id,
+                    new Vector2(_heroVisualScale, _heroVisualScale));
+            }
+            else
+            {
+                _visualRenderer.transform.localScale =
+                    new Vector3(_heroVisualScale, _heroVisualScale, 1f);
+            }
+        }
+
+        void ApplyVisualTintToRenderer()
+        {
+            if (_visualRenderer == null || !_heroTintSet)
+            {
+                return;
+            }
+
+            Color current = _visualRenderer.color;
+            _visualRenderer.color = new Color(_heroTint.r, _heroTint.g, _heroTint.b, current.a);
         }
 
         /// <summary>
@@ -3454,6 +3544,28 @@ namespace PFE.Entities.Units
                     _status.Poison = UnitStatusMath.Accumulate(_status.Poison, amount);
                     break;
             }
+        }
+
+        /// <summary>
+        /// AS3 <c>celUnit.cut += dam / 3</c> (<c>UnitBat.as:287</c>) with the bleed immunity guard:
+        /// bloodless and mechanical bodies cannot accumulate the wound.
+        /// </summary>
+        public void AddBleedCut(float amount)
+        {
+            if (amount <= 0f)
+            {
+                return;
+            }
+
+            if (!UnitStatusMath.CanApplyCut(
+                    IsSusceptibleTo(DamageType.Bleed),
+                    IsMechanical,
+                    BloodType != BloodType.None))
+            {
+                return;
+            }
+
+            AccumulateWound(UnitStatusKind.Cut, amount);
         }
 
         /// <summary>
@@ -8178,6 +8290,12 @@ namespace PFE.Entities.Units
                 }
             }
 
+            if (ExterminatesImmediatelyOnDeath)
+            {
+                ExterminateCorpse(bloodBurst: false);
+                return;
+            }
+
             // `trup='0'` — AS3's "destroyed outright": no body, no death row. `expl(); exterminate()`
             // (`Unit.as:4366-4367`), which in the port is "burst into blood, then stop being a target
             // and stop being drawn".
@@ -8197,7 +8315,43 @@ namespace PFE.Entities.Units
                 return;
             }
 
+            ApplyCorpseBodyBox();
             CorpseData.State = CorpseState.Corpse;
+        }
+
+        /// <summary>
+        /// Whether this unit's death skips the corpse body entirely once no dissolve preset applies
+        /// (the phoenix's <c>expl(); exterminate();</c>, <c>UnitPhoenix.as:40-58</c>).
+        /// </summary>
+        protected virtual bool ExterminatesImmediatelyOnDeath => false;
+
+        /// <summary>
+        /// AS3 <c>Unit.die()</c>'s <c>trup &amp;&amp; hp &gt; -maxhp*2</c> arm shrinks the corpse box to
+        /// <c>sitX</c>/<c>sitY</c> (<c>Unit.as:4337-4341</c>). The port has one authored crouch size
+        /// (<c>sitHeight</c>), so the width stays the standing width and the height becomes the crouch
+        /// height.
+        /// </summary>
+        private void ApplyCorpseBodyBox()
+        {
+            if (_stats == null)
+            {
+                return;
+            }
+
+            float sitHeight = _stats.sitHeight > 0f ? _stats.sitHeight : _stats.Height * 0.5f;
+
+            if (_collider is BoxCollider2D box)
+            {
+                box.size = new Vector2(_stats.Width, sitHeight);
+                box.offset = new Vector2(0f, sitHeight * 0.5f);
+            }
+
+            if (_cachedTilePhysics != null)
+            {
+                float widthPx = UnitCollisionBoxMath.PixelsFromWorldUnits(_stats.Width);
+                float sitPx = UnitCollisionBoxMath.PixelsFromWorldUnits(sitHeight);
+                _cachedTilePhysics.ConfigureCollisionSize(widthPx, sitPx, sitPx);
+            }
         }
 
         /// <summary>
@@ -8692,6 +8846,7 @@ namespace PFE.Entities.Units
 
             if (_collider != null) _collider.enabled = true;
             if (_rb != null) _rb.simulated = true;
+            ApplyDefinitionToBody();
 
             if (_visualRenderer != null)
             {

@@ -1,5 +1,6 @@
 using PFE.Entities.Enemies;
 using PFE.Entities.Units;
+using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
 {
@@ -155,5 +156,35 @@ namespace PFE.Entities.Enemies.Archetypes
 
         /// <summary>Overwrite the live velocity (AS3 <c>dx = …; dy = …</c> in the <c>gryz</c> arm).</summary>
         void SetVelocity(float velocityX, float velocityY);
+
+        /// <summary>This unit's feet in AS3 room pixels — the origin of a last-known-position steer.</summary>
+        Vector2 PositionPixels { get; }
+
+        /// <summary>Whether the blackboard currently holds a target unit.</summary>
+        bool HasTarget { get; }
+
+        /// <summary>AS3 <c>Unit.dam</c> — the contact-damage scale the dive bleed divides by three.</summary>
+        float ContactDamage { get; }
+
+        /// <summary>AS3 <c>budilo(radius)</c> — shout to same-faction neighbours within <paramref name="radius"/> px.</summary>
+        void Budilo(float radius);
+
+        /// <summary>Whether this unit's feet are on ground (the phoenix's <c>stay</c> test).</summary>
+        bool IsGrounded { get; }
+
+        /// <summary>The unit's horizontal velocity in AS3 pixels per frame (the phoenix's slide death).</summary>
+        float VelocityXPixelsPerFrame { get; }
+
+        /// <summary>AS3 <c>UnitPhoenix.die()</c> from the fall rule — kill and remove the parked bird.</summary>
+        void KillPhoenix();
+
+        /// <summary>Whether the player's current interaction target (<c>loc.celObj</c>) is this unit.</summary>
+        bool IsPhoenixInteractTargeted { get; }
+
+        /// <summary>Whether <c>AddQuest("tamePhoenix")</c> has already been issued for this bird.</summary>
+        bool PhoenixQuestShown { get; }
+
+        /// <summary>Latches the quest and clears <c>frag_phoenix</c> (<c>UnitPhoenix.as:155-160</c>).</summary>
+        void BeginPhoenixQuest();
     }
 }

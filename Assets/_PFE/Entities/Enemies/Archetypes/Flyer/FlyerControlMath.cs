@@ -195,6 +195,152 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         public const int BatAwarenessOnSight = BatMaxAwareness + 10;
 
+        /// <summary><c>aiSpok = maxSpok - 1</c> on the bat's <c>alarma()</c> (<c>UnitBat.as:110</c>).</summary>
+        public const int BatAlarmAwareness = BatMaxAwareness - 1;
+
+        /// <summary><c>budilo(250)</c> — the bat alarms its neighbours within 250 px (<c>UnitBat.as:112</c>).</summary>
+        public const float BatAlarmRadiusPixels = 250f;
+
+        /// <summary><c>runSpeed = maxSpeed * 2.5</c> for a tier-1 hero bat (<c>UnitBat.as:58</c>).</summary>
+        public const float BatHeroRunSpeedFactor = 2.5f;
+
+        /// <summary><c>vis.osn.scaleX = vis.osn.scaleY = … * 1.2</c> for a tier-1 hero bat (<c>UnitBat.as:57</c>).</summary>
+        public const float BatHeroVisualScale = 1.2f;
+
+        /// <summary><c>vision = aiState == 0 ? 0.4 : 1</c> (<c>UnitBat.as:227</c>).</summary>
+        public const float BatIdleVisionScale = 0.4f;
+
+        /// <summary><c>ear = aiState == 0 ? 0.6 : 1</c> (<c>UnitBat.as:228</c>).</summary>
+        public const float BatIdleEarScale = 0.6f;
+
+        /// <summary>The alert value both bat sensors restore to (<c>UnitBat.as:227-228</c>).</summary>
+        public const float BatAlertSensorScale = 1f;
+
+        /// <summary>Whether a bat is relaxed enough for <c>alarma()</c> to promote it (<c>aiState &lt;= 1</c>, <c>UnitBat.as:108</c>).</summary>
+        public static bool BatCanBeAlarmed(int familyState) => familyState <= BatWander;
+
+        /// <summary>Whether the 3 Hz <c>findCel()</c> block runs — skipped in the dive (<c>aiState &lt; 6</c>, <c>UnitBat.as:188</c>).</summary>
+        public static bool BatAwarenessRuns(int familyState) => familyState < BatDive;
+
+        /// <summary>The bat's dynamic sight scale (<c>UnitBat.as:227</c>).</summary>
+        public static float BatVisionScale(int familyState)
+            => familyState == BatIdle ? BatIdleVisionScale : BatAlertSensorScale;
+
+        /// <summary>The bat's dynamic hearing scale (<c>UnitBat.as:228</c>).</summary>
+        public static float BatEarScale(int familyState)
+            => familyState == BatIdle ? BatIdleEarScale : BatAlertSensorScale;
+
+        /// <summary><c>runSpeed = maxSpeed * 2.5</c> for a tier-1 hero bat (<c>UnitBat.as:58</c>).</summary>
+        public static float BatHeroRunSpeed(float maxSpeed) => maxSpeed * BatHeroRunSpeedFactor;
+
+        /// <summary>
+        /// One bat thrust step in the port's up-positive convention. The <c>Math.random() * 2 - 1</c>
+        /// jitter applies to states 1..4 only (<c>UnitBat.as:259-260</c>); the state-6 dive adds
+        /// <c>aiDx * accel * 3</c> with no jitter at all (<c>:270-271</c>).
+        /// </summary>
+        public static Vector2 BatThrust(
+            int familyState, float steerX, float steerY, float accel, float jitterX, float jitterY)
+        {
+            if (familyState == BatDive)
+            {
+                return new Vector2(
+                    steerX * accel * BatDiveThrustFactor,
+                    -(steerY * accel * BatDiveThrustFactor));
+            }
+
+            if (!BatThrusts(familyState))
+            {
+                return Vector2.zero;
+            }
+
+            float factor = BatThrustFactor(familyState);
+            return new Vector2(
+                steerX * accel * factor + jitterX,
+                -(steerY * accel * factor) + jitterY);
+        }
+
+        /// <summary>
+        /// Steer from a point to another in AS3's Y-down convention. Used for the bat's state-2
+        /// last-known-position fallback (<c>UnitBat.as:204-220</c>).
+        /// </summary>
+        public static bool TryBatSteerToPoint(
+            Vector2 fromPx, Vector2 toPx, out float steerX, out float steerY, out float distance)
+        {
+            float dx = toPx.x - fromPx.x;
+            float dy = -(toPx.y - fromPx.y);
+            distance = Mathf.Sqrt(dx * dx + dy * dy);
+
+            if (distance <= 0.0001f)
+            {
+                steerX = 0f;
+                steerY = 0f;
+                distance = 0f;
+                return false;
+            }
+
+            steerX = dx / distance;
+            steerY = dy / distance;
+            return true;
+        }
+
+        /// <summary>
+        /// The sprite multiplier for a hero tier, derived from AS3 <c>Unit.heroTransforms</c>
+        /// (<c>Unit.as:88</c>). <c>SpriteRenderer.color</c> multiplies only, so each tier's colour
+        /// transform is folded to the effective multiplier (its additive offset clamped into the same
+        /// channel).
+        /// </summary>
+        public static Vector3 HeroTintMultiplier(int tier)
+        {
+            switch (tier)
+            {
+                case 1: return new Vector3(1f, 0.8f, 0.8f);
+                case 2: return new Vector3(0.8f, 1f, 1f);
+                case 3: return new Vector3(1f, 0.8f, 1f);
+                case 4: return new Vector3(0.8f, 1f, 0.8f);
+                default: return Vector3.one;
+            }
+        }
+
+        /// <summary>
+        /// The death animation id for a flyer: a bloodwing's <c>animate()</c> always selects
+        /// <c>"die"</c> when dead (<c>UnitBat.as:74-81</c>), while the bloat keeps the shared
+        /// <c>fall</c>/<c>die</c> rule.
+        /// </summary>
+        public static string DeadFlyerAnimState(FlyerKind kind, bool grounded)
+            => kind == FlyerKind.Bat ? "die" : (grounded ? "fall" : "die");
+
+        // ── Phoenix (UnitPhoenix.as:95-161) ──────────────────────────────────────────────────────
+
+        /// <summary><c>t_fall &gt;= 3</c> kills a fallen phoenix (<c>UnitPhoenix.as:151</c>).</summary>
+        public const int PhoenixFallTicks = 3;
+
+        /// <summary><c>dx &gt; 1 || dx &lt; -1</c> kills a sliding phoenix (<c>UnitPhoenix.as:151</c>).</summary>
+        public const float PhoenixFallVelocityThresholdPixels = 1f;
+
+        /// <summary><c>newPart("green_spark", 25)</c> (<c>UnitPhoenix.as:57</c>).</summary>
+        public const string PhoenixDeathParticleId = "green_spark";
+
+        /// <summary>The phoenix death particle count (<c>UnitPhoenix.as:57</c>).</summary>
+        public const int PhoenixDeathParticleCount = 25;
+
+        /// <summary>
+        /// Whether a parked phoenix has fallen far enough or slid fast enough to die
+        /// (<c>UnitPhoenix.as:151</c>).
+        /// </summary>
+        public static bool PhoenixHasFallen(int fallTicks, float velocityXPixelsPerFrame)
+            => fallTicks >= PhoenixFallTicks
+               || Mathf.Abs(velocityXPixelsPerFrame) > PhoenixFallVelocityThresholdPixels;
+
+        /// <summary><c>storona = X &gt; gg.X ? -1 : 1</c> (<c>UnitPhoenix.as:109</c>) — face the player on taming.</summary>
+        public static int PhoenixTameFacing(float phoenixX, float playerX)
+            => phoenixX > playerX ? -1 : 1;
+
+        /// <summary><c>setNull</c>: <c>if(game.triggers["tame"] &gt;= 5) this.die();</c> (<c>UnitPhoenix.as:97-100</c>).</summary>
+        public const int PhoenixTameFeedsToDie = 5;
+
+        /// <summary>Whether a phoenix reset removes the bird (<c>UnitPhoenix.as:95-101</c>).</summary>
+        public static bool PhoenixSetNullDies(int tameTrigger) => tameTrigger >= PhoenixTameFeedsToDie;
+
         // ── Emitter (UnitBloatEmitter.as:111-146) ────────────────────────────────────────────────
 
         /// <summary><c>aiTCh = 10</c> — the emitter's find-target cadence (<c>:123</c>).</summary>
