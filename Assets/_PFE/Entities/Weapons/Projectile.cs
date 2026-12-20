@@ -2680,6 +2680,11 @@ namespace PFE.Entities.Weapons
                 PlayImpactSound(other, impactPos, surfaceSound: !evaded);
                 soundPlayed = true;
 
+                if (!evaded)
+                {
+                    EmitUnitImpactSparks(other, impactPos);
+                }
+
                 if (_penetration > 0f)
                 {
                     // ── A penetrator does not stop here ─────────────────────────────────────────────
@@ -2794,6 +2799,37 @@ namespace PFE.Entities.Weapons
         {
             ImpactSoundResolver.Resolve(material, _hasDamageContext, _damageContext,
                 impactPos, _soundService, _impactSoundTable, surfaceSound);
+        }
+
+        /// <summary>
+        /// AS3 <c>Bullet.popadalo(mat)</c>'s spark arm (<c>weapon/Bullet.as:339-365</c>) for a round
+        /// stopping on a <b>mechanical</b> unit. <c>Unit.udarBullet</c> returns <c>1</c> for
+        /// <c>mat == 1</c> (<c>Unit.as:4096</c>), and <c>Bullet.popadalo(1)</c> emits <c>iskr_bul</c>
+        /// with a count from the round's damage and the decal gate <c>1..6</c>. Non-mechanical unit
+        /// hits return <c>10</c> (flesh) and throw blood, not sparks.
+        /// </summary>
+        private void EmitUnitImpactSparks(Collider2D other, Vector3 impactPos)
+        {
+            if (_particles == null || !_hasDamageContext) return;
+            if (ImpactSoundResolver.DetectMaterial(other) != SurfaceMaterial.Metal) return;
+
+            PFE.Core.Rng.IRngService rng = PresentationRng();
+            float roll = rng != null ? rng.NextFloat() : 0f;
+
+            PFE.Systems.Particles.ParticleEmit? plan = PFE.Systems.Particles.BulletImpactRules.PlanSparks(
+                (int)_decalType,
+                material: 1,
+                damage: _remainingDamage,
+                roll: roll,
+                alicorn: false,
+                // AS3's dx/dy are pixels/frame, Y down. The magnitude cancels inside the rule; only
+                // the direction is read, so the Unity velocity's scale is irrelevant and Y is mirrored.
+                as3DeltaX: _velocity.x,
+                as3DeltaY: -_velocity.y);
+
+            if (plan == null) return;
+
+            _particles.Emit(plan.Value.Id, impactPos, plan.Value.Spec);
         }
 
         // The tile seam of the room holding a world-space point — what a blast sweeps. Null when the

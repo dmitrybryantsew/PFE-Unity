@@ -1381,6 +1381,17 @@ namespace PFE.Systems.Physics
             // 2. Apply gravity
             ApplyGravity();
 
+            // 2a. The per-archetype `forces()` tail after gravity — `UnitGutsy.forces()`'s
+            // `dy *= 0.9` while falling (`UnitGutsy.as:44-51`). Same seam and same position as the
+            // motor-less path's call after `ApplyGravity()` in `UnitController.StepUnit`.
+            if (Unit != null)
+            {
+                Vector2 postGravity = Unit.ApplyPostGravityForcesToPixels(
+                    new Vector2(dx, dy), RateFramesPerStep);
+                dx = postGravity.x;
+                dy = postGravity.y;
+            }
+
             // 2b. Override vertical speed if locomotion controller is driving it (levitation)
             //
             // Skipped for a levitated unit: this arm ASSIGNS dy outright, so it would overwrite the

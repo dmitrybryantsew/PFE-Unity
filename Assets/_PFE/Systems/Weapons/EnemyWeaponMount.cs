@@ -115,6 +115,13 @@ namespace PFE.Systems.Weapons
         private bool _holdSourceResolved;
 
         /// <summary>
+        /// The owner's sheet animator, for the one hold rule that indexes a per-animation-frame table
+        /// (<see cref="WeaponHoldRule.WPosTable"/>, the Gutsy's <c>wPosGutsy</c>). Resolved lazily and
+        /// retried until found: the mount may tick before the visual child exists.
+        /// </summary>
+        private UnitAnimator _ownerAnimator;
+
+        /// <summary>
         /// The owner's child count at the last search, so a <b>miss</b> can be cached without freezing
         /// it forever. See <see cref="ResolveHoldSource"/>.
         /// </summary>
@@ -757,7 +764,7 @@ namespace PFE.Systems.Weapons
                 clampStep:      false);
         }
 
-        public Vector2 ResolveHoldPoint() => ResolveHoldPoint(ResolveHoldSource());
+        public Vector2 ResolveHoldPoint() => ResolveHoldPoint(ResolveHoldSource(), out _);
 
         /// <summary>
         /// <see cref="ResolveHoldPoint()"/> with the hold source already resolved.
@@ -766,9 +773,14 @@ namespace PFE.Systems.Weapons
         /// <see cref="Tick"/> needs the source for the aim push and then again for the hold point, and
         /// the no-argument form searches for it on both calls. Handing the first answer to the second
         /// call makes the search once per mount per tick rather than twice.</para>
+        ///
+        /// <para><paramref name="weaponRDeg"/> carries AS3's <c>weaponR</c> for the per-frame
+        /// <see cref="WeaponHoldRule.WPosTable"/> rule and is zero for every other rule.</para>
         /// </summary>
-        private Vector2 ResolveHoldPoint(IWeaponHoldPointSource holdSource)
+        private Vector2 ResolveHoldPoint(IWeaponHoldPointSource holdSource, out float weaponRDeg)
         {
+            weaponRDeg = 0f;
+
             if (CustomHoldProvider != null)
             {
                 Vector2? customHold = CustomHoldProvider();
@@ -809,6 +821,14 @@ namespace PFE.Systems.Weapons
                                    _owner.FeetWorldY + offset.y);
             }
 
+            // ── The Gutsy's per-frame bone table (UnitGutsy.as:104-111) ─────────────────────────────
+            if (HoldRule == WeaponHoldRule.WPosTable &&
+                TryResolveGutsyHoldPoint(out Vector2 gutsyHold, out float gutsyRDeg))
+            {
+                weaponRDeg = gutsyRDeg;
+                return gutsyHold;
+            }
+
             return WeaponHoldPointMath.ResolveHold(
                 HoldRule,
                 _owner.transform.position.x,
@@ -818,6 +838,55 @@ namespace PFE.Systems.Weapons
                 // every other rule. The owner is the source, not the mount, for the same reason the
                 // hold RULE is: the controller is what knows which class it is standing in for.
                 _owner.FacingDirection);
+        }
+
+        /// <summary>
+        /// Resolve the Gutsy's <c>wPosGutsy</c> hold point and <c>weaponR</c> for the animation cell
+        /// the owner is currently showing. The row is the state's sheet row
+        /// (<c>AnimationFrame.row</c>, the port's <c>anims[id].id</c>) and the frame is the cursor
+        /// truncated to a cell (<c>UnitAnimator.CurrentFrame</c>). Returns false when the definition
+        /// or animator geometry is missing, so the caller falls back to the body rule.
+        /// </summary>
+        private bool TryResolveGutsyHoldPoint(out Vector2 holdPoint, out float rotationDeg)
+        {
+            holdPoint = default;
+            rotationDeg = 0f;
+
+            if (_owner == null) _owner = GetComponentInParent<UnitController>();
+            if (_owner == null) return false;
+
+            UnitDefinition stats = _owner.Stats;
+            if (stats == null) return false;
+
+            if (_ownerAnimator == null)
+            {
+                _ownerAnimator = _owner.GetComponentInChildren<UnitAnimator>(true);
+            }
+
+            string stateName = _ownerAnimator != null ? _ownerAnimator.StateName : null;
+            if (string.IsNullOrEmpty(stateName)) stateName = "stay";
+
+            int row = 0;
+            if (stats.animations != null)
+            {
+                row = stats.animations.Get(stateName).row;
+            }
+
+            int frame = _ownerAnimator != null ? _ownerAnimator.CurrentFrame : 0;
+
+            Vector2Int cellSize = stats.spriteDimensions;
+            if (cellSize.x <= 0 || cellSize.y <= 0) return false;
+
+            return WeaponHoldPointMath.TryResolveWPosGutsyHold(
+                _owner.transform.position.x,
+                _owner.FeetWorldY,
+                _owner.FacingDirection,
+                cellSize,
+                stats.registrationPoint,
+                row,
+                frame,
+                out holdPoint,
+                out rotationDeg);
         }
 
         /// <summary>
@@ -957,7 +1026,12 @@ namespace PFE.Systems.Weapons
             holdSource?.SetAimWorldPoint(aim);
             _presenter?.SetAimTarget(aim);
 
-            Vector2 hold = ResolveHoldPoint(holdSource);
+            Vector2 hold = ResolveHoldPoint(holdSource, out float weaponRDeg);
+
+            if (_controller != null)
+            {
+                _controller.State.WeaponRDeg = weaponRDeg;
+            }
 
             if (_controller is RangedWeaponController ranged)
             {

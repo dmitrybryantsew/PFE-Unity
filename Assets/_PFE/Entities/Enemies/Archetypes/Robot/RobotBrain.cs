@@ -4,11 +4,13 @@ using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
 using PFE.Systems.Campaign;
+using PFE.Systems.Audio;
 using PFE.Systems.Combat;
 using PFE.Systems.Weapons;
 using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
 using PFE.Sim.Units;
+using PFE.Systems.Physics;
 using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
@@ -108,6 +110,45 @@ namespace PFE.Entities.Enemies.Archetypes
 
         protected int _aiTCh;
 
+        // ── UnitAIRobot state 2/3 traversal, jet-jump fuel, and Eqd teleport ─────────────────────
+        //
+        //  One field each for the oracle's `aiNapr`, `aiVNapr`, `aiTTurn`, the Protect/Sentinel
+        //  `jump_n` fuel, `throu`, `t_port` and `kol_port`. The port's regular state machine has no
+        //  home for them, and the AS3 control() block reads them across state transitions, so they
+        //  live here.
+
+        /// <summary>AS3 <c>aiNapr</c> (<c>Unit.as:348</c>, initialised to <c>storona</c>) — the latched travel direction.</summary>
+        private int _aiNapr = 1;
+
+        /// <summary>AS3 <c>aiVNapr</c> — <c>+1</c> target below, <c>-1</c> target above, <c>0</c> level.</summary>
+        private int _aiVNapr;
+
+        /// <summary>AS3 <c>aiTTurn</c> (<c>Unit.as:352</c>, default <c>10</c>) — the wall-turn commitment timer.</summary>
+        private int _aiTTurn = RobotMovementRules.WallTurnDefaultTicks;
+
+        /// <summary>
+        /// AS3 <c>jump_n</c> — remaining jet-jump fuel for <c>UnitProtect</c>/<c>UnitSentinel</c>.
+        /// <c>UnitEqd</c> declares the same field but never consumes it (its jump is the inherited
+        /// one-shot); it is still seeded to <c>100</c> so the declaration is mirrored.
+        /// </summary>
+        private int _jumpFuel;
+
+        /// <summary>AS3 <c>throu</c> — ignore one-way platforms while true.</summary>
+        private bool _dropThrough;
+
+        /// <summary>Set when a post-teleport <c>findCel(true)</c> commits a target; lets the state 5 pause promote even though AS3 reset <c>aiSpok = 0</c>.</summary>
+        private bool _portAmbush;
+
+        /// <summary>AS3 <c>t_port</c> — teleport cooldown in ticks.</summary>
+        private int _tPort;
+
+        /// <summary>AS3 <c>kol_port</c> — remaining teleport charges (<c>5</c>, or <c>20</c> at hero tier 1).</summary>
+        private int _kolPort = RobotTeleportRules.DefaultCharges;
+
+        /// <summary>Last animator frame inspected for a mechanical footfall, so a held frame does not replay the sample.</summary>
+        private string _lastFootstepState;
+        private int _lastFootstepFrame = -1;
+
         /// <summary>
         /// AS3 <c>aiAttackT</c> (<c>UnitAIRobot.as:29</c>, declared <c>80</c>) — the burst's own
         /// countdown. <c>attack()</c> re-arms it to <c>round((rand * 0.4 + 0.8) * och)</c> when it
@@ -203,6 +244,19 @@ namespace PFE.Entities.Enemies.Archetypes
             ApplyDefinitionTuning();
         }
 
+        public override void OnPlacementApplied(UnitInstance placement)
+        {
+            base.OnPlacementApplied(placement);
+
+            if (!_isAirRobotFamily) return;
+
+            // AS3 initialises `aiNapr = storona` in the constructor (Unit.as:612, UnitAIRobot.as:57)
+            // and `setHero` raises `kol_port` to 20 for hero == 1 (UnitAIRobot.as:61-68). The
+            // placement is what carries the facing and the hero tier, so both are re-read here.
+            _aiNapr = _blackboard.FacingDirection >= 0 ? 1 : -1;
+            _kolPort = RobotTeleportRules.ChargesForHeroTier(_controller != null ? _controller.HeroTier : 0);
+        }
+
         protected virtual void ApplyDefinitionTuning()
         {
             if (_controller == null || _controller.Definition == null) return;
@@ -259,6 +313,28 @@ namespace PFE.Entities.Enemies.Archetypes
             if (_kind == RobotKind.Msp)
             {
                 _isDormant = true;
+            }
+
+            if (_isAirRobotFamily)
+            {
+                _aiNapr = _controller.FacingDirection >= 0 ? 1 : -1;
+                _aiTTurn = RobotMovementRules.WallTurnDefaultTicks;
+                _tPort = 0;
+                _dropThrough = false;
+                _portAmbush = false;
+                _kolPort = RobotTeleportRules.ChargesForHeroTier(_controller.HeroTier);
+
+                switch (_airFamily)
+                {
+                    case RobotAirFamily.Protect:
+                    case RobotAirFamily.Sentinel:
+                    case RobotAirFamily.Eqd:
+                        _jumpFuel = RobotMovementRules.JumpFuelInitial;
+                        break;
+                    default:
+                        _jumpFuel = 0;
+                        break;
+                }
             }
         }
 
@@ -472,11 +548,41 @@ namespace PFE.Entities.Enemies.Archetypes
                 if (_isAirRobotFamily)
                 {
                     _aiTCh = RerollAirRobotCombatState();
+                    _portAmbush = false;
                 }
 
                 if (previous == EnemyAIState.Alert)
                 {
                     Budilo();
+                }
+            }
+
+            if (_isAirRobotFamily)
+            {
+                // `if(aiState <= 1) aiTCh = rand*50+40; else if(aiState == 4) rand*10+10; else
+                // rand*100+100;` (UnitAIRobot.as:233-244): a fresh Alert (state 2) gets the long
+                // 100..199 timer whose `% 15 == 1` phase drives the traversal block.
+                if (newState == EnemyAIState.Alert && previous != EnemyAIState.Alert)
+                {
+                    _aiTCh = UnityEngine.Random.Range(100, 200);
+                }
+
+                if (newState == EnemyAIState.Idle || newState == EnemyAIState.Patrol)
+                {
+                    // `this.kol_port = 5` when the calm branch resets (UnitAIRobot.as:212).
+                    if (previous == EnemyAIState.Alert || previous == EnemyAIState.CombatChase)
+                    {
+                        _kolPort = RobotTeleportRules.ChargesForHeroTier(
+                            _controller != null ? _controller.HeroTier : 0);
+                    }
+
+                    _dropThrough = false;
+                    _portAmbush = false;
+                }
+                else if (newState == EnemyAIState.Dead)
+                {
+                    _dropThrough = false;
+                    _portAmbush = false;
                 }
             }
         }
@@ -503,12 +609,29 @@ namespace PFE.Entities.Enemies.Archetypes
             // stun gates, so a lifted robot is roused even while the rest of the AI is frozen.
             UpdateLevitationPanic();
 
+            // `if(this.t_port > 0) --this.t_port;` (:167-170) sits above the `enemyAct <= 0` freeze
+            // gate and the stun block, so the teleport cooldown drains in both.
+            if (_controller != null && _controller.IsAlive && !IsReplicatedMirror && _tPort > 0)
+            {
+                _tPort--;
+            }
+
             // `if(aiTCh > 0) --aiTCh` sits AFTER the `enemyAct <= 0` freeze gate and the stun block
             // (:173-182), so a frozen (or stunned) robot's timer does not drain.
             if (_controller != null && _controller.IsAlive && !IsReplicatedMirror &&
                 !EnemyActivity.IsFrozen && !_controller.IsStunned && _aiTCh > 0)
             {
                 _aiTCh--;
+            }
+
+            // `if(this.isPort && isPlav && this.t_port <= 0) this.actPort(celUnit == null);`
+            // (UnitAIRobot.as:312-315): a submerged Eqd blinks out of the water with its cooldown
+            // elapsed. Runs before the state branch, like the oracle's line above it.
+            if (_isAirRobotFamily && _airFamily == RobotAirFamily.Eqd &&
+                _controller != null && _controller.IsAlive && !IsReplicatedMirror &&
+                !EnemyActivity.IsFrozen && _tPort <= 0 && _controller.IsFullySubmerged)
+            {
+                TryActPort(_blackboard.TargetUnit == null, tickIndex);
             }
 
             // Release last tick's trigger before the state machine runs, exactly as the ArmedShooter
@@ -550,6 +673,12 @@ namespace PFE.Entities.Enemies.Archetypes
                     {
                         UpdateVortexSteering();
                     }
+                }
+
+                if (_isAirRobotFamily && !IsReplicatedMirror && !EnemyActivity.IsFrozen)
+                {
+                    UpdateAirRobotDropThrough();
+                    UpdateRobotFootsteps();
                 }
             }
         }
@@ -640,9 +769,15 @@ namespace PFE.Entities.Enemies.Archetypes
                 return _blackboard.LastHeardNoisePosition;
             }
 
-            return _controller != null
-                ? (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
-                : Vector2.zero;
+            if (_controller != null)
+            {
+                // AS3 `setCel()`'s default (:4729-4730): celX = X, celY = Y - scY / 2 (body mid),
+                // which in the port's y-up pixels is the feet plus half the sprite height.
+                return (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                       + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+            }
+
+            return Vector2.zero;
         }
 
         /// <summary>The <c>cel</c> aim point in Unity world units, or own position when nothing is known.</summary>
@@ -1036,6 +1171,14 @@ namespace PFE.Entities.Enemies.Archetypes
             }
 
             StopMovement();
+
+            // AS3 `UnitAIRobot.as:330-333` — `if(isPlav && plav) this.jump();` in state 0. `plav` is
+            // the row's `<move plav>` (the port's `canSwim`); `isPlav` is the upper body in water.
+            if (_isAirRobotFamily && _controller != null && _controller.IsFullySubmerged
+                && _controller.Definition != null && _controller.Definition.canSwim)
+            {
+                TryRobotJump(1f);
+            }
         }
 
         protected override void TickPatrol(int tickIndex)
@@ -1106,7 +1249,16 @@ namespace PFE.Entities.Enemies.Archetypes
                     // the per-tick `Alert`/`CombatChase` ping-pong fixed in `EnemyBrain.TickAlert`.
                     // The `else` arm below is the oracle's `else { aiState = 1; }`, so a stale target
                     // demotes to patrol rather than freezing in the deciding state.
-                    if (_blackboard.TargetUnit != null && !ChaseBudgetExhausted)
+                    //
+                    // `_portAmbush` is the one exception: AS3's teleport sets `aiSpok = 0` before
+                    // entering state 5 (`UnitAIRobot.as:558-562`) and then state 5 promotes on
+                    // `celUnit` alone (`:185-190`). The flag carries that committed sighting past the
+                    // port's budget gate.
+                    bool hasTarget = _blackboard.TargetUnit != null
+                                     && (!ChaseBudgetExhausted || _portAmbush);
+                    _portAmbush = false;
+
+                    if (hasTarget)
                     {
                         // `UnitAIRobot.as:185-189` — `if(celUnit) { replic("attack"); aiSpok = maxSpok + 10;
                         // aiState = 3; }`.
@@ -1124,7 +1276,14 @@ namespace PFE.Entities.Enemies.Archetypes
             }
 
             _familyState = 2;
-            base.TickAlert(tickIndex);
+
+            if (!_isAirRobotFamily)
+            {
+                base.TickAlert(tickIndex);
+                return;
+            }
+
+            TickAirRobotAlert(tickIndex);
         }
 
         protected override void TickCombatChase(int tickIndex)
@@ -1215,6 +1374,522 @@ namespace PFE.Entities.Enemies.Archetypes
         }
 
         /// <summary>
+        /// AS3 <c>UnitAIRobot.control()</c> state 2 (<c>UnitAIRobot.as:303-311, 373-481, 486-493</c>) —
+        /// the searching arm. Movement follows the latched <c>aiNapr</c> at <c>runSpeed</c>, with the
+        /// periodic <c>aiTCh % 15 == 1</c> block deciding drop-through, direction and facing, plus the
+        /// same jump / wall-turn / Eqd teleport block states 3/4 run.
+        ///
+        /// <para>The port keeps the transition guards the shared state machine owns — promotion to
+        /// <c>CombatChase</c> on a live sighting with budget, the heard-noise arrival clear, and the
+        /// idle timeout — and swaps only the movement/traversal half for the oracle's state 2 shape.</para>
+        /// </summary>
+        private void TickAirRobotAlert(int tickIndex)
+        {
+            if (_blackboard.TargetUnit != null && _blackboard.HasLineOfSight && !ChaseBudgetExhausted)
+            {
+                SetState(EnemyAIState.CombatChase);
+                return;
+            }
+
+            if (_aiTCh <= 0)
+            {
+                _aiTCh = UnityEngine.Random.Range(100, 200);
+            }
+
+            Vector2 goalPx = Vector2.zero;
+            bool hasGoal = false;
+            if (_blackboard.HasHeardNoise)
+            {
+                goalPx = _blackboard.LastHeardNoisePosition;
+                hasGoal = true;
+            }
+            else if (_blackboard.HasLastKnownTargetPosition)
+            {
+                goalPx = _blackboard.LastKnownTargetPosition;
+                hasGoal = true;
+            }
+
+            float currentX = transform.position.x * 100f;
+            bool atGoal = hasGoal && Mathf.Abs(goalPx.x - currentX) <= 20f;
+            if (atGoal)
+            {
+                _blackboard.HasHeardNoise = false;
+            }
+
+            UpdateAirRobotTraversal(tickIndex);
+
+            if (hasGoal && !atGoal)
+            {
+                MoveHorizontal(_aiNapr * _alertSpeed);
+            }
+            else
+            {
+                StopMovement();
+            }
+
+            if (_blackboard.AlertTimerTicks <= 0 && --_blackboard.StateTimerTicks <= 0)
+            {
+                SetState(EnemyAIState.Idle);
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitAIRobot.control()</c> states 2/3 (<c>UnitAIRobot.as:373-481</c>): the shared
+        /// traversal body.
+        ///
+        /// <para><b>Five rules, in the oracle's order:</b> (1) the <c>aiTCh % 15 == 1</c> block sets
+        /// <c>throu</c> when the target is more than 80 px below this unit's top, latches <c>aiNapr</c>
+        /// toward a distant target 50 % of the time and turns the body toward a target beyond 40 px;
+        /// (2) an Eqd in state 2 with no committed target and a charge teleports; (3) state 2 jumps
+        /// when the target is above and the teleport cooldown is clear, and any grounded state jumps
+        /// at half strength at a ledge it is about to walk off; (4) a wall collision drives the
+        /// <c>aiTTurn</c> commitment — a jump each tick it does not rush, and a flip when it expires;
+        /// (5) the jump request is handed to <see cref="TryRobotJump"/>.</para>
+        /// </summary>
+        private void UpdateAirRobotTraversal(int tickIndex)
+        {
+            if (_controller == null || transform == null) return;
+
+            Vector2 feetPx = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+            Vector2 celPx = GetCelPositionPixels();
+
+            float heightPx = (_controller.Stats != null ? _controller.Stats.Height : 0.7f)
+                             * TileQueryConstants.UnitToPixel;
+            float celDX = celPx.x - feetPx.x;
+            float celDY = RobotMovementRules.CelDy(feetPx.y, heightPx, celPx.y);
+
+            _aiVNapr = RobotMovementRules.VerticalDirection(celDY);
+
+            if (_aiTCh % RobotMovementRules.TraversalCadenceTicks == 1)
+            {
+                if (UnityEngine.Random.value < 0.9f)
+                {
+                    if (RobotMovementRules.ShouldDropThrough(celDY))
+                    {
+                        _dropThrough = true;
+                    }
+                }
+                else
+                {
+                    _dropThrough = false;
+                }
+
+                if (UnityEngine.Random.value < 0.5f)
+                {
+                    if (celDX > 100f) _aiNapr = 1;
+                    if (celDX < -100f) _aiNapr = -1;
+                }
+
+                if (celDX > 40f) ApplyFacing(1);
+                if (celDX < -40f) ApplyFacing(-1);
+            }
+
+            if (_airFamily == RobotAirFamily.Eqd && _currentState == EnemyAIState.Alert &&
+                _blackboard.TargetUnit == null && _tPort <= 0 && _kolPort > 0)
+            {
+                TryActPort(randomRoomOnly: false, tickIndex);
+            }
+
+            float jumpRequest = (_currentState == EnemyAIState.Alert && _aiVNapr < 0 && _tPort <= 0)
+                ? 1f
+                : 0f;
+
+            if (RobotMovementRules.ShouldEdgeJump(
+                    _controller.IsGrounded,
+                    UnityEngine.Random.value,
+                    _aiVNapr,
+                    _aiNapr,
+                    _controller.OverhangLeft,
+                    _controller.OverhangRight))
+            {
+                jumpRequest = 0.5f;
+            }
+
+            int turnX = 0;
+            bool hitCeiling = false;
+            if (_motor != null)
+            {
+                if (_aiNapr < 0 && _motor.State.WallLeft) turnX = 1;
+                else if (_aiNapr > 0 && _motor.State.WallRight) turnX = -1;
+                hitCeiling = _motor.State.HitCeiling;
+            }
+
+            if (turnX != 0)
+            {
+                int resetTicks = UnityEngine.Random.Range(
+                    RobotMovementRules.WallTurnResetMinTicks,
+                    RobotMovementRules.WallTurnResetMinTicks + RobotMovementRules.WallTurnResetSpanTicks);
+
+                RobotMovementRules.WallTurnResult turn = RobotMovementRules.StepWallTurn(
+                    turnX, hitCeiling, _aiTTurn, UnityEngine.Random.value, resetTicks);
+
+                _aiTTurn = turn.AiTTurn;
+                if (turn.Jump) jumpRequest = 1f;
+
+                if (turn.NewDirection != 0)
+                {
+                    _aiNapr = turn.NewDirection;
+                    ApplyFacing(turn.NewDirection);
+                }
+            }
+
+            if (jumpRequest > 0f)
+            {
+                TryRobotJump(jumpRequest);
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitAIRobot.jump()</c> and its four subclass overrides
+        /// (<c>UnitAIRobot.as:575-581</c>, <c>UnitProtect.as:130-144</c>,
+        /// <c>UnitSentinel.as:103-117</c>, <c>UnitGutsy.as:113-119</c>).
+        ///
+        /// <list type="bullet">
+        /// <item><c>Protect</c>: grounded resets fuel to 90 (500 for hero tier 1), airborne burns one
+        /// per call, then adds <c>jumpdy * force / 4</c> while below the jump cap and fuelled.</item>
+        /// <item><c>Sentinel</c>: the same with a fixed 90 fuel recharge.</item>
+        /// <item><c>Gutsy</c>: no fuel and no stay gate — quarter-force thrust whenever below the cap.</item>
+        /// <item><c>Equd</c>/<c>Robobrain</c>: the inherited one-shot <c>dy = -jumpdy * force</c>.
+        /// <c>UnitEqd.as:8</c>'s <c>jump_n</c> is declared and never read in the oracle; its field is
+        /// still seeded for parity but its jump stays one-shot.</item>
+        /// </list>
+        /// </summary>
+        protected virtual bool TryRobotJump(float force)
+        {
+            if (_controller == null || _controller.Stats == null) return false;
+
+            float jumpForce = _controller.Stats.JumpForce;
+
+            switch (_airFamily)
+            {
+                case RobotAirFamily.Protect:
+                    _jumpFuel = RobotMovementRules.StepJumpFuel(
+                        _jumpFuel,
+                        _controller.IsGrounded,
+                        RobotMovementRules.ProtectGroundFuelFor(_controller.HeroTier));
+                    if (RobotMovementRules.CanApplyJetThrust(
+                            _controller.VelocityPixelsPerFrame.y, jumpForce, _jumpFuel))
+                    {
+                        _controller.AddVelocityPixelsPerFrame(
+                            new Vector2(0f, RobotMovementRules.JetThrust(jumpForce, force)));
+                    }
+                    return true;
+
+                case RobotAirFamily.Sentinel:
+                    _jumpFuel = RobotMovementRules.StepJumpFuel(
+                        _jumpFuel,
+                        _controller.IsGrounded,
+                        RobotMovementRules.SentinelGroundFuel);
+                    if (RobotMovementRules.CanApplyJetThrust(
+                            _controller.VelocityPixelsPerFrame.y, jumpForce, _jumpFuel))
+                    {
+                        _controller.AddVelocityPixelsPerFrame(
+                            new Vector2(0f, RobotMovementRules.JetThrust(jumpForce, force)));
+                    }
+                    return true;
+
+                case RobotAirFamily.Gutsy:
+                    if (RobotMovementRules.GutsyCanThrust(_controller.VelocityPixelsPerFrame.y, jumpForce))
+                    {
+                        _controller.AddVelocityPixelsPerFrame(
+                            new Vector2(0f, RobotMovementRules.JetThrust(jumpForce, force)));
+                    }
+                    return true;
+
+                case RobotAirFamily.Eqd:
+                case RobotAirFamily.Robobrain:
+                default:
+                    if (_controller.IsGrounded && jumpForce > 0f)
+                    {
+                        JumpVertical(jumpForce * force);
+                        return true;
+                    }
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitAIRobot.actPort</c> (<c>UnitAIRobot.as:496-573</c>) — the Eqd's teleport.
+        /// Up to 20 candidates are rolled; the first one whose body box is free of solid tiles is
+        /// taken. On success both teleport flashes are emitted (departure <c>tele</c> with the body's
+        /// rx/ry/kol, arrival <c>teleport</c>), the body's velocity is cleared, levitation is
+        /// cancelled (<c>levit = 0</c>), and a target in sight triggers the state 5 ambush pause with
+        /// <c>aiSpok = 0</c> (<see cref="TryFindTargetAfterTeleport"/>).
+        /// </summary>
+        private bool TryActPort(bool randomRoomOnly, int tickIndex)
+        {
+            if (!_isAirRobotFamily || _airFamily != RobotAirFamily.Eqd) return false;
+            if (_controller == null || !_controller.IsAlive || IsReplicatedMirror) return false;
+            if (_tileQuery == null || _tileQuery.Room == null) return false;
+            if (_tPort > 0 || _kolPort <= 0) return false;
+
+            RoomInstance room = _tileQuery.Room;
+            float tile = TileQueryConstants.TileSize;
+            float limitX = room.width * tile;
+            float limitY = room.height * tile;
+
+            Vector2 sizePx = _controller.SpriteSizePixels;
+            float widthPx = sizePx.x > 0f ? sizePx.x : 40f;
+            float heightPx = sizePx.y > 0f ? sizePx.y : 50f;
+
+            Vector2 origin = _tileQuery.OriginPixel;
+            ResolvePortTarget(out Vector2 targetWorldPx, out int targetFacing);
+
+            Vector2 targetLocalPort = targetWorldPx - origin;
+            Vector2 targetAs3 = RobotTeleportRules.PortToAs3Local(targetLocalPort, limitY);
+
+            for (int attempt = 1; attempt <= RobotTeleportRules.MaxAttempts; attempt++)
+            {
+                Vector2 candidateAs3 = RobotTeleportRules.PickDestinationAs3(
+                    attempt,
+                    randomRoomOnly,
+                    targetAs3,
+                    targetFacing,
+                    limitX,
+                    limitY,
+                    widthPx,
+                    heightPx,
+                    tile,
+                    () => UnityEngine.Random.value);
+
+                Vector2 candidateWorldPx =
+                    RobotTeleportRules.As3ToPortLocal(candidateAs3, limitY) + origin;
+
+                if (!CanRobotTeleportTo(candidateWorldPx, widthPx, heightPx)) continue;
+
+                ExecutePortTeleport(candidateWorldPx, widthPx, heightPx, tickIndex);
+                return true;
+            }
+
+            return false;
+        }
+
+        private void ResolvePortTarget(out Vector2 targetWorldPx, out int targetFacing)
+        {
+            UnitController target = _blackboard.TargetUnit;
+            if (target == null)
+            {
+                target = PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
+            }
+
+            if (target != null)
+            {
+                targetWorldPx = (Vector2)target.transform.position * TileQueryConstants.UnitToPixel;
+                targetFacing = target.FacingDirection >= 0 ? 1 : -1;
+                return;
+            }
+
+            if (_blackboard.HasLastKnownTargetPosition)
+            {
+                targetWorldPx = _blackboard.LastKnownTargetPosition;
+                targetFacing = _blackboard.FacingDirection >= 0 ? 1 : -1;
+                return;
+            }
+
+            if (_blackboard.HasHeardNoise)
+            {
+                targetWorldPx = _blackboard.LastHeardNoisePosition;
+                targetFacing = _blackboard.FacingDirection >= 0 ? 1 : -1;
+                return;
+            }
+
+            targetWorldPx = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+            targetFacing = _controller != null && _controller.FacingDirection < 0 ? -1 : 1;
+        }
+
+        private bool CanRobotTeleportTo(Vector2 worldPx, float widthPx, float heightPx)
+        {
+            float halfWidth = widthPx * 0.5f;
+
+            if (_motor != null)
+            {
+                return _motor.CanTeleportTo(worldPx.x, worldPx.y, halfWidth, heightPx);
+            }
+
+            RoomInstance room = _tileQuery != null ? _tileQuery.Room : null;
+            if (room == null) return false;
+
+            Vector2 origin = _tileQuery.OriginPixel;
+            var bounds = new Rect(worldPx.x - halfWidth, worldPx.y, widthPx, heightPx);
+
+            // Same predicate as TilePhysicsController.CanTeleportTo: solid walls block, one-way
+            // platforms are passed through (`collisionAll` with the robot's default `throu == false`
+            // would collide with shelves, but the teleport is checked against solid tiles first and
+            // the port's CanTeleportTo has always treated shelves as pass-through for landing).
+            return !TileCollisionMath.CheckCollision(
+                room, bounds, origin.x, origin.y,
+                TileQueryConstants.PorogGrounded,
+                isTransparent: false,
+                canFallThroughPlatforms: true,
+                velocityY: 0f);
+        }
+
+        private void ExecutePortTeleport(Vector2 destinationWorldPx, float widthPx, float heightPx, int tickIndex)
+        {
+            Vector2 oldFeetPx = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+            Vector2 oldCentre = oldFeetPx + new Vector2(0f, heightPx * 0.5f);
+
+            // AS3 Unit.teleport (:2804-2826): departure flash `tele` with the body box as its spread
+            // and 30 particles, then `setPos`, then arrival `teleport`.
+            _controller.EmitParticle("tele", oldCentre, new PFE.Systems.Particles.ParticleSpec
+            {
+                RX = widthPx,
+                RY = heightPx,
+                Kol = RobotTeleportRules.DepartureParticleCount,
+            });
+
+            if (_motor != null)
+            {
+                _motor.TeleportTo(destinationWorldPx.x, destinationWorldPx.y);
+            }
+            else
+            {
+                transform.position = destinationWorldPx * TileQueryConstants.PixelToUnit;
+            }
+
+            _controller.SetVelocityPixelsPerFrame(Vector2.zero);
+            if (_controller.IsLevitated)
+            {
+                _controller.SetLevitated(false);
+            }
+
+            Vector2 newCentre = destinationWorldPx + new Vector2(0f, heightPx * 0.5f);
+            _controller.EmitParticle("teleport", newCentre);
+            RobotCtrl?.Sound?.Play("teleport", destinationWorldPx * TileQueryConstants.PixelToUnit);
+
+            bool foundTarget = TryFindTargetAfterTeleport(tickIndex) && _blackboard.TargetUnit != null;
+
+            if (foundTarget)
+            {
+                if (_currentState != EnemyAIState.Alert)
+                {
+                    SetState(EnemyAIState.Alert);
+                }
+
+                // `aiSpok = 0; aiState = 5; storona = celX > X ? 1 : -1; aiTCh =
+                // floor(random*30)+20; t_port = floor(random*90+150);` (:557-562).
+                _blackboard.AlertTimerTicks = 0;
+                _familyState = 5;
+                _portAmbush = true;
+
+                Vector2 celPx = GetCelPositionPixels();
+                ApplyFacing(celPx.x > destinationWorldPx.x ? 1 : -1);
+
+                _aiTCh = RobotTeleportRules.AmbushPauseTicks(
+                    UnityEngine.Random.Range(0, RobotTeleportRules.AmbushPauseSpanTicks));
+                _tPort = RobotTeleportRules.CooldownAfterTeleport(
+                    true, UnityEngine.Random.Range(0, RobotTeleportRules.CooldownRollSpan));
+            }
+            else
+            {
+                _tPort = RobotTeleportRules.CooldownAfterTeleport(
+                    false, UnityEngine.Random.Range(0, RobotTeleportRules.CooldownRollSpan));
+            }
+
+            _kolPort--;
+        }
+
+        /// <summary>
+        /// AS3 <c>if(findCel(true) &amp;&amp; Boolean(celUnit))</c> (<c>UnitAIRobot.as:556-563</c>). In
+        /// a live room this forces a sensor sample on the new position, bypassing the ten-tick
+        /// cadence but keeping the observation-meter gate; a headless fixture with no view registry
+        /// keeps whatever target the blackboard already carries.
+        /// </summary>
+        private bool TryFindTargetAfterTeleport(int tickIndex)
+        {
+            if (_controller == null) return false;
+
+            if (_controller.ViewRegistry == null)
+            {
+                return _blackboard.TargetUnit != null
+                       && _blackboard.HasLineOfSight
+                       && _blackboard.TargetUnit.IsAlive;
+            }
+
+            RefreshTargetCandidates(tickIndex);
+
+            int interval = _sensors.RaycastThrottleInterval;
+            int forcedTick = tickIndex;
+            if (interval > 1)
+            {
+                forcedTick = (EnemySensors.RaycastPhase - _sensors.RaycastStagger) % interval;
+                if (forcedTick < 0) forcedTick += interval;
+            }
+
+            _sensors.Evaluate(
+                _blackboard,
+                GetEyePositionPixels(),
+                _blackboard.FacingDirection,
+                _tileQuery,
+                _targetCandidates,
+                forcedTick,
+                GetSightRayOriginPixels());
+
+            return _blackboard.TargetUnit != null
+                   && _blackboard.HasLineOfSight
+                   && _blackboard.TargetUnit.IsAlive;
+        }
+
+        /// <summary>
+        /// <c>if(Y &gt; loc.spaceY * World.tileY - 80) throu = false;</c> (<c>UnitAIRobot.as:486-489</c>),
+        /// asserted every live tick so the drop-through level matches AS3's <c>throu</c> flag.
+        /// </summary>
+        private void UpdateAirRobotDropThrough()
+        {
+            if (_controller == null) return;
+
+            if (_tileQuery != null && _tileQuery.Room != null)
+            {
+                float roomLocalFeetY = transform.position.y * TileQueryConstants.UnitToPixel
+                                       - _tileQuery.OriginPixel.y;
+                if (RobotMovementRules.IsNearRoomFloor(roomLocalFeetY))
+                {
+                    _dropThrough = false;
+                }
+            }
+
+            SetDropThroughPlatforms(_dropThrough);
+        }
+
+        /// <summary>
+        /// Mechanical footsteps — AS3 <c>UnitPon.sndStep</c> (<c>UnitPon.as:82-206</c>): <c>mat == 1</c>
+        /// selects the <c>metalstep</c> pool, the frame-offset table per gait picks variant 1..4 and
+        /// half the samples carry the <c>a</c> suffix. Only <c>UnitProtect</c> (<c>:84, :93</c>) and
+        /// <c>UnitEqd</c> (<c>:70, :79, :84</c>) call it in <c>animate()</c>, so only those two
+        /// families emit here. Volume is <c>footstepVol * stepVol = 0.1</c> over the 0.4 reference,
+        /// the same 0.25 the player handler uses.
+        /// </summary>
+        private void UpdateRobotFootsteps()
+        {
+            if (!_isAirRobotFamily || _controller == null || !_controller.IsGrounded) return;
+            if (_airFamily != RobotAirFamily.Protect && _airFamily != RobotAirFamily.Eqd) return;
+
+            UnitAnimator animator = _animator;
+            if (animator == null) return;
+
+            string state = animator.StateName;
+            int frame = animator.CurrentFrame;
+
+            if (string.Equals(state, _lastFootstepState, StringComparison.Ordinal)
+                && frame == _lastFootstepFrame)
+            {
+                return;
+            }
+
+            _lastFootstepState = state;
+            _lastFootstepFrame = frame;
+
+            int variant = RobotMovementRules.FootstepVariant(state, frame);
+            if (variant <= 0) return;
+
+            ISoundService sound = RobotCtrl != null ? RobotCtrl.Sound : null;
+            if (sound == null) return;
+
+            string suffix = UnityEngine.Random.value < 0.5f ? "a" : "";
+            sound.Play("metalstep" + variant + suffix, (Vector2)transform.position, 0.25f);
+        }
+
+        /// <summary>
         /// AS3 <c>UnitAIRobot.control()</c> states 3/4 (<c>UnitAIRobot.as:224-244, 297-311,
         /// 433-493</c>): the robot walks straight at <c>celX</c> at <c>walkSpeed</c> and calls
         /// <c>attack()</c> every tick while <c>enemyAct &gt;= 3</c>. There is no stand-off band, no
@@ -1229,18 +1904,15 @@ namespace PFE.Entities.Enemies.Archetypes
                 _aiTCh = RerollAirRobotCombatState();
             }
 
-            if (_blackboard.TargetUnit == null)
-            {
-                ChaseLastKnownPosition(tickIndex);
-            }
-            else
-            {
-                // `storona = celX > X ? 1 : -1` (:484). `TargetDeltaX` is target centre minus the
-                // eye, which has the same X as the unit's feet.
-                int dir = _blackboard.TargetDeltaX > 0f ? 1 : -1;
-                ApplyFacing(dir);
-                MoveHorizontal(dir * _chaseSpeed);   // walkSpeed (:303)
-            }
+            UpdateAirRobotTraversal(tickIndex);
+
+            // `storona = celX > X ? 1 : -1` (:484) — the body faces the cel every state 3/4 tick,
+            // independently of the latched `aiNapr` that drives the movement.
+            Vector2 celPx = GetCelPositionPixels();
+            float selfX = transform.position.x * TileQueryConstants.UnitToPixel;
+            ApplyFacing(celPx.x > selfX ? 1 : -1);
+
+            MoveHorizontal(_aiNapr * _chaseSpeed);   // walkSpeed (:303)
 
             // `if((aiState == 3 || aiState == 4) && World.w.enemyAct >= 3) attack();` (:490-493) —
             // no range gate: the subclass `attack()` applies its own boxes.

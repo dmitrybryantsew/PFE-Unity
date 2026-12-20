@@ -396,6 +396,18 @@ namespace PFE.Entities.Enemies
         }
 
         /// <summary>
+        /// The full per-mount damage multiplier a fresh mount for <paramref name="def"/> must carry:
+        /// the held elite factor times the archetype's level scale. One accessor so
+        /// <see cref="EquipWeapon"/> and an archetype's own post-equip tuning (the Gutsy variant's
+        /// <c>*= 2</c>) compose the same three factors rather than one overwriting another.
+        /// </summary>
+        protected float WeaponDamageMultiplier(WeaponDefinition def)
+            => _eliteWeaponDamageMultiplier * LevelWeaponDamageScale(def);
+
+        /// <summary>The held elite factor alone, for an archetype composing it with its own factors.</summary>
+        protected float EliteWeaponDamageMultiplier => _eliteWeaponDamageMultiplier;
+
+        /// <summary>
         /// AS3 <c>UnitBossNecr.spawn()</c>'s damage scaling (<c>:669-674</c>) — a summon fights at
         /// <c>summonAtkMult</c> of its row's strength: <c>_loc4_.dam *= this.summonAtkMult</c> and
         /// <c>currentWeapon.damage/damageExpl *= this.summonAtkMult</c>.
@@ -610,7 +622,7 @@ namespace PFE.Entities.Enemies
             // Two per-instance factors stamp every mount this unit ever builds — the starred enemy's
             // and the room level's — including one built by a re-roll long after both were known. See
             // _eliteWeaponDamageMultiplier for why the factors are held rather than applied once.
-            float damageScale = _eliteWeaponDamageMultiplier * LevelWeaponDamageScale(def);
+            float damageScale = WeaponDamageMultiplier(def);
             if (!Mathf.Approximately(damageScale, 1f) && mount.Controller != null)
             {
                 mount.Controller.State.DamageScale *= damageScale;

@@ -225,6 +225,19 @@ namespace PFE.Systems.Weapons
         public float BlumRDeg;
 
         /// <summary>
+        /// AS3 <c>owner.weaponR</c> — the per-animation-frame hold angle written by the <c>wPos</c>
+        /// bone-table <c>setWeaponPos</c> overrides (<c>UnitGutsy.as:110</c>, <c>UnitAlicorn.as:242</c>,
+        /// <c>UnitBossAlicorn.as:183</c>, <c>UnitRaider.as:395</c>), in degrees.
+        ///
+        /// <para>The oracle's one reader of ranged/melee <c>owner.weaponR</c> is
+        /// <c>WClub.as:757</c> (<c>vis.rotation = 90*storona - 90 + owner.weaponR*storona</c>), which
+        /// <see cref="WeaponVisMath.MeleeFixedVisRotationDeg"/> already models. It is stored here so a
+        /// fixed melee weapon on a <c>wPos</c> unit — a Gutsy placed with a club — receives its authored
+        /// angle; <c>Weapon.animate</c>'s ranged branches ignore it, exactly as the oracle does.</para>
+        /// </summary>
+        public float WeaponRDeg;
+
+        /// <summary>
         /// Faction of the unit that owns this weapon — the attacker side of
         /// <see cref="FactionRule"/>, and what AS3 reads as <c>this.weap.owner.fraction</c>.
         ///

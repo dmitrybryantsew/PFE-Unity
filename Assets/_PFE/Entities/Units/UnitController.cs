@@ -2641,6 +2641,7 @@ namespace PFE.Entities.Units
 
             ResolveGroundState();
             ApplyGravity();
+            As3VelocityPixelsPerFrame = ApplyPostGravityForces(As3VelocityPixelsPerFrame, 1f);
 
             // AS3 `Unit.step` runs `forces()` then `control()` then `run()` (Unit.as:1806-1809), and
             // `run()` is where the brake and the position integration live. So the per-frame behaviour
@@ -7433,6 +7434,28 @@ namespace PFE.Entities.Units
         /// <c>PfeDebugSettings.UnitMotor</c> becomes a switch that changes whether a flyer falls.</para>
         /// </summary>
         public bool IsFlyingUnit => IsFlying;
+
+        /// <summary>
+        /// The per-step hook between <c>forces()</c>'s gravity pass and the move — the oracle's
+        /// <c>UnitGutsy.forces()</c> tail (<c>UnitGutsy.as:44-51</c>: <c>super.forces(); if(sost &lt; 3
+        /// &amp;&amp; dy &gt; 0) dy *= 0.9;</c>). Both drivers call it after their own gravity pass,
+        /// through <see cref="ApplyPostGravityForcesToPixels"/> from the motor and directly from
+        /// <see cref="StepUnit"/> on the motor-less path.
+        ///
+        /// <para><b>Input and output are AS3 pixels per frame, y-up</b> — the same sign convention as
+        /// <c>VelocityPixelsPerFrame</c>. Returning the argument unchanged is the identity for every
+        /// archetype whose <c>forces()</c> override adds no term.</para>
+        /// </summary>
+        protected virtual Vector2 ApplyPostGravityForces(Vector2 velocityPixelsPerFrame, float rateFrames)
+            => velocityPixelsPerFrame;
+
+        /// <summary>
+        /// The motor's forwarder onto <see cref="ApplyPostGravityForces"/> — the same public seam
+        /// <see cref="IsFlyingUnit"/> is, for the same reason: <c>TilePhysicsController</c> is a
+        /// separate component and cannot see a <c>protected</c> virtual.
+        /// </summary>
+        public Vector2 ApplyPostGravityForcesToPixels(Vector2 velocityPixelsPerFrame, float rateFrames)
+            => ApplyPostGravityForces(velocityPixelsPerFrame, rateFrames);
 
         /// <summary>
         /// Run this unit's side of AS3 <c>Trap.step</c>/<c>Trap.attKorp</c> (<c>Trap.as:147-197</c>):

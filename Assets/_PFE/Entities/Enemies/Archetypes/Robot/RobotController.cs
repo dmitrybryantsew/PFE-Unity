@@ -1,7 +1,9 @@
 using System.Collections.Generic;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
+using PFE.Sim.Units;
 using PFE.Systems.Map;
+using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Weapons;
 using UnityEngine;
 
@@ -166,8 +168,9 @@ namespace PFE.Entities.Enemies.Archetypes
 
                     if (secondary == RobotSecondaryKind.Rocket) return WeaponHoldRule.Sentinel;
 
-                    // Gutsy's bone table is not imported, so this is the named gap rather than a
-                    // fabricated constant — ResolveHold falls back to the base rule for it.
+                    // Gutsy's `wPosGutsy` per-animation-frame table is now imported
+                    // (`WeaponHoldPointMath.WPosGutsyRows`); the mount resolves it from the animator's
+                    // row/frame and gets both the hold offset and `weaponR` from it.
                     if (secondary == RobotSecondaryKind.Flamer) return WeaponHoldRule.WPosTable;
 
                     return IsProtectId(Definition) ? WeaponHoldRule.Protect : WeaponHoldRule.Robobrain;
@@ -304,7 +307,7 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </remarks>
         private void ApplyVariantTuning()
         {
-            if (UnitArchetypeRules.RobotSecondaryKindFor(DefinitionId) != RobotSecondaryKind.Flamer) return;
+            if (UnitArchetypeRules.RobotSecondaryKindFor(RobotDefinitionId) != RobotSecondaryKind.Flamer) return;
 
             EnemyWeaponMount mount = SecondaryMount;
             if (mount == null || mount.Controller == null) return;
@@ -312,7 +315,130 @@ namespace PFE.Entities.Enemies.Archetypes
             // Only the tr == 1 variant doubles: Location.randomCid returns "1" when the room's
             // tipEnemy == 7 and "0" otherwise, and the id suffix is appended only for a non-zero tr —
             // so `gutsy` is the plain flamethrower and `gutsy1` is the hot one.
-            mount.Controller.State.DamageScale = VariantTr == 1 ? 2f : 1f;
+            float variantScale = VariantTr == 1 ? RobotWeaponScalingRules.GutsyVariantFlamerScale : 1f;
+
+            // An assignment, not a multiply: this hook re-runs on every mount rebuild
+            // (`OnWeaponServicesReady`, `ApplyPlacement`), and AS3's own `*= 2` runs once in the
+            // constructor. Recomputing the product keeps the variant ×2, the secondary 12 % level
+            // scale and the held elite factor composed in AS3's order without compounding.
+            mount.Controller.State.DamageScale = RobotWeaponScalingRules.ComposeDamageScale(
+                variantScale,
+                LevelWeaponDamageScale(mount.Definition),
+                EliteWeaponDamageMultiplier);
+        }
+
+        /// <summary>
+        /// The two subclass <c>setLevel</c> overrides (<c>UnitGutsy.as:53-60</c>,
+        /// <c>UnitSentinel.as:42-49</c>): the secondary weapon (<c>robofire</c> / <c>robomlau</c>) is
+        /// internal (<c>tip == 0</c>) and scales by 12 % / 10 % per level instead of the base 7 %.
+        /// The primary weapon falls through to <see cref="EnemyController.LevelWeaponDamageScale"/>
+        /// untouched.
+        /// </summary>
+        protected override float LevelWeaponDamageScale(WeaponDefinition def)
+        {
+            if (def != null && def.weaponType == WeaponType.Internal && def.weaponId == SecondaryWeaponId)
+            {
+                switch (UnitArchetypeRules.RobotSecondaryKindFor(RobotDefinitionId))
+                {
+                    case RobotSecondaryKind.Flamer:
+                        return RobotWeaponScalingRules.FlamerSecondaryScale(UnitLevel);
+                    case RobotSecondaryKind.Rocket:
+                        return RobotWeaponScalingRules.RocketSecondaryScale(UnitLevel);
+                }
+            }
+
+            return base.LevelWeaponDamageScale(def);
+        }
+
+        private const int StandardMetalPartsOnDeath = 4;
+        private const int SentinelMetalPartsOnDeath = 12;
+
+        /// <summary>
+        /// AS3 death reaction — <c>UnitProtect.as:32-36</c>, <c>UnitEqd.as:27-31</c> and
+        /// <c>UnitSentinel.as:35-40</c> hide the held weapon in <c>dropLoot</c>;
+        /// <c>UnitAIRobot.expl</c> (<c>UnitAIRobot.as:110-114</c>) throws four <c>metal</c> parts and a
+        /// <c>miniexpl</c> when the corpse is destroyed outright (<c>Unit.as:4360-4368</c>:
+        /// <c>expl(); exterminate()</c>); <c>UnitSentinel.expl</c> (<c>UnitSentinel.as:51-54</c>)
+        /// replaces that with twelve <c>metal</c> parts and its <c>dropLoot</c> adds one <c>expl</c>.
+        ///
+        /// <para>Both held weapons are hidden unconditionally here — the mount is a child GameObject
+        /// that does not inherit the body's death row, so an armed robot that dies would otherwise
+        /// leave a floating gun.</para>
+        ///
+        /// <para><c>IsCorpseRemoved</c> is the port's gate for the <c>exterminate()</c> arms: the
+        /// base <c>OnDeath</c> runs <c>EnterCorpse</c>, which sets <c>Removed</c> for a
+        /// <c>trup='0'</c> robot or an overkill death and leaves <c>Corpse</c>/<c>Dissolving</c>
+        /// otherwise. Only the removed arm calls <c>expl()</c> in the oracle.</para>
+        ///
+        /// <para>The bespoke small robots (<c>Drone</c>, <c>SpriteBot</c>, <c>Vortex</c>,
+        /// <c>Roller</c>, <c>Msp</c>) extend <c>Unit</c>, not <c>UnitAIRobot</c>; their death bursts
+        /// belong to Tasks 4–5 and are left untouched by the <c>UsesRobotAiFamily</c> gate.</para>
+        /// </summary>
+        protected override void OnDeath()
+        {
+            WeaponMount?.SetHeldVisualVisible(false);
+            SecondaryMount?.SetHeldVisualVisible(false);
+            SetDropThroughPlatforms(false);
+
+            base.OnDeath();
+
+            if (!UnitArchetypeRules.UsesRobotAiFamily(RobotDefinitionId))
+            {
+                return;
+            }
+
+            bool sentinel = UnitArchetypeRules.RobotSecondaryKindFor(RobotDefinitionId) == RobotSecondaryKind.Rocket;
+
+            // `UnitSentinel.dropLoot()` (`UnitSentinel.as:35-40`): `newPart("expl")` — unconditional
+            // on death, whatever the corpse arm takes.
+            if (sentinel)
+            {
+                EmitDeathPart("expl");
+            }
+
+            if (!IsCorpseRemoved)
+            {
+                return;
+            }
+
+            if (sentinel)
+            {
+                // `UnitSentinel.expl()` (`:51-54`): `newPart("metal", 12)` — no `miniexpl`.
+                for (int i = 0; i < SentinelMetalPartsOnDeath; i++) EmitDeathPart("metal");
+                return;
+            }
+
+            // `UnitAIRobot.expl()` (`UnitAIRobot.as:110-114`): `newPart("metal", 4); newPart("miniexpl");`.
+            for (int i = 0; i < StandardMetalPartsOnDeath; i++) EmitDeathPart("metal");
+            EmitDeathPart("miniexpl");
+        }
+
+        /// <summary>
+        /// Emit at the body's centre — AS3 <c>newPart</c> passes <c>(X, Y - scY / 2)</c>
+        /// (<c>Unit.as:2961-2967</c>), which in the port's y-up pixels is feet plus half the body
+        /// height (the same anchor <c>TrapController.OnDeath</c> uses).
+        /// </summary>
+        private void EmitDeathPart(string particleId)
+        {
+            Vector2 centrePixels =
+                (Vector2)transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, SpriteSizePixels.y * 0.5f);
+            EmitParticle(particleId, centrePixels);
+        }
+
+        /// <summary>
+        /// <c>UnitGutsy.forces()</c> (<c>UnitGutsy.as:44-51</c>): while alive and falling, damp
+        /// vertical velocity by 0.9 per frame. Both movement drivers call this after gravity through
+        /// <see cref="UnitController.ApplyPostGravityForcesToPixels"/>.
+        /// </summary>
+        protected override Vector2 ApplyPostGravityForces(Vector2 velocityPixelsPerFrame, float rateFrames)
+        {
+            if (IsAlive && Brain != null && Brain.AirFamily == RobotAirFamily.Gutsy)
+            {
+                return RobotMovementRules.ApplyGutsyHoverDamping(velocityPixelsPerFrame, rateFrames);
+            }
+
+            return velocityPixelsPerFrame;
         }
 
         /// <summary>
@@ -329,7 +455,7 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             get
             {
-                switch (UnitArchetypeRules.RobotSecondaryKindFor(DefinitionId))
+                switch (UnitArchetypeRules.RobotSecondaryKindFor(RobotDefinitionId))
                 {
                     case RobotSecondaryKind.Flamer: return "robofire";
                     case RobotSecondaryKind.Rocket: return "robomlau";
@@ -359,7 +485,7 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             get
             {
-                string id = DefinitionId;
+                string id = RobotDefinitionId;
                 if (id != null && id.StartsWith("spritebot", System.StringComparison.Ordinal))
                 {
                     return "robolaser";
@@ -420,9 +546,15 @@ namespace PFE.Entities.Enemies.Archetypes
         /// per-class controllers used to answer by inheritance.
         /// </summary>
         protected override UnitAiFamily AiFamily =>
-            UnitArchetypeRules.UsesRobotAiFamily(DefinitionId) ? UnitAiFamily.Robot : UnitAiFamily.Generic;
+            UnitArchetypeRules.UsesRobotAiFamily(RobotDefinitionId) ? UnitAiFamily.Robot : UnitAiFamily.Generic;
 
-        /// <summary>The unit id this robot was initialized with, or null before <c>Initialize</c>.</summary>
-        private string DefinitionId => Definition != null ? Definition.id : null;
+        /// <summary>
+        /// The unit id this robot was initialized with, or null before <c>Initialize</c>.
+        ///
+        /// <para>Named <c>RobotDefinitionId</c> rather than <c>DefinitionId</c> because
+        /// <see cref="UnitController.DefinitionId"/> is a <c>ushort</c> content-intern id; the old
+        /// private name shadowed it (CS0108).</para>
+        /// </summary>
+        private string RobotDefinitionId => Definition != null ? Definition.id : null;
     }
 }

@@ -235,8 +235,9 @@ namespace PFE.Systems.Weapons
             // AS3 `WClub.animate`'s krep > 0 branch. A melee weapon on a rigidly-mounted unit
             // (`<comb krep='1'>`) is drawn at a fixed angle instead of the swing arc, and mirrors on
             // Y rather than X — a genuinely different transform, not a re-parameterisation of the
-            // ranged one. `weaponR` is not ported (it lives in the unported `wPos` bone table), so it
-            // is 0 here; see WeaponVisMath.MeleeFixedVisRotationDeg.
+            // ranged one. The owner's `weaponR` comes from the per-frame `wPos` table a `WPosTable`
+            // unit resolves each tick (`UnitGutsy.as:104-111`, `WClub.as:757`); it stays 0 for the
+            // ranged branches, which in the oracle never read it.
             if (_fixedMeleeMount && _def != null && _def.weaponType == WeaponType.Melee)
             {
                 _vis.localScale = new Vector3(
@@ -244,7 +245,7 @@ namespace PFE.Systems.Weapons
                     WeaponVisMath.MeleeVisLocalScaleY(facingLeft), 1f);
                 _vis.localRotation = Quaternion.Euler(0f, 0f,
                     WeaponVisMath.MeleeVisLocalRotationDeg(
-                        WeaponVisMath.MeleeFixedVisRotationDeg(facingLeft, 0f), parentSign));
+                        WeaponVisMath.MeleeFixedVisRotationDeg(facingLeft, _state.WeaponRDeg), parentSign));
                 return;
             }
 
