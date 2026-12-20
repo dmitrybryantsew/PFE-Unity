@@ -212,6 +212,27 @@ namespace PFE.Systems.Security
         /// a <c>hack_lock</c> terminal broadcasts (<c>Interact.as:1699-1710</c>).</summary>
         public bool IsHackable;
 
+        /// <summary>
+        /// AS3 <c>Interact.noRuna</c> — the placement authors <c>noruna</c>, disabling the
+        /// <c>reboot</c>/<c>runa</c> bypass (<c>Interact.as:419-422</c>, <c>:1490</c>). Re-derived
+        /// from the placement on every read, like <see cref="LockKey"/>, because it is authored data
+        /// rather than resolved run state.
+        /// </summary>
+        public bool NoRuna;
+
+        /// <summary>
+        /// AS3 <c>Interact.prize</c> — the placement authors <c>prize</c>, which forces the lock to
+        /// <c>lock=1, lockTip=0, mine=0</c> (<c>Interact.as:588-593</c>). The room's <c>prepare</c> and
+        /// <c>closeProb</c> then decide whether it opens.
+        /// </summary>
+        public bool IsPrize;
+
+        /// <summary>
+        /// AS3 <c>Interact.at_once</c> — the definition authors <c>once</c>, so one press that clears
+        /// the lock/mine also runs <c>actOsn()</c> (<c>Interact.as:296-299</c>, <c>:1224-1227</c>).
+        /// </summary>
+        public bool AtOnce;
+
         /// <summary>True once the lock is seized — <c>lock &gt;= 100</c> and unrecoverable.</summary>
         public bool Jammed => Lock >= 100;
 

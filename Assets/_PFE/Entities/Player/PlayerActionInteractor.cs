@@ -145,7 +145,22 @@ namespace PFE.Entities.Player
         /// (<c>UnitPlayer.as:1985-1988</c>) rather than arming a timer. Also returns false when a hold
         /// is already in flight, which is the single-<c>actionObj</c> rule.</para>
         /// </summary>
-        public bool TryBeginHold(IHoldInteractable target, GameObject user, Vector3 worldPosition)
+        /// <summary>
+        /// The hold duration for <paramref name="target"/> when <paramref name="user"/> is the actor.
+        /// A presenter that implements <see cref="IHoldInteractableForUser"/> computes the lock-pick
+        /// portion from that user's own stats (<c>t_action = inter.t_action +
+        /// pers.getLockPickTime(lock, tip)</c>, <c>UnitPlayer.as:1976</c>); everything else uses the
+        /// target's single HoldFrames value.
+        /// </summary>
+        public static int ResolveHoldFrames(IHoldInteractable target, GameObject user)
+        {
+            if (target == null) return 0;
+            return target is IHoldInteractableForUser forUser
+                ? forUser.HoldFramesFor(user)
+                : target.HoldFrames;
+        }
+
+        public bool TryBeginHold(IHoldInteractable target, GameObject user, Vector3 worldPosition, int? holdFrames = null)
         {
             if (target == null)
             {
@@ -153,7 +168,7 @@ namespace PFE.Entities.Player
             }
 
             TimedActionBeginResult result = _slot.TryBegin(
-                target.HoldFrames,
+                holdFrames ?? ResolveHoldFrames(target, user),
                 new HoldTarget(target, user, worldPosition));
 
             if (result == TimedActionBeginResult.Begun)

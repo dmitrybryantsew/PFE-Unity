@@ -50,4 +50,16 @@ namespace PFE.Systems.Interaction
         /// </summary>
         Vector3 WorldPosition { get; }
     }
+
+    /// <summary>
+    /// Optional companion to <see cref="IHoldInteractable"/> for objects whose hold duration depends
+    /// on <b>who</b> is interacting — a lock adds <c>pers.getLockPickTime(lock, tip)</c> to the
+    /// authored <c>time</c> (<c>UnitPlayer.as:1976</c>), and a remote peer's pick must use that
+    /// peer's <c>lockPickTime</c> rather than the host player's.
+    /// </summary>
+    public interface IHoldInteractableForUser : IHoldInteractable
+    {
+        /// <summary>Frames the action key must be held when <paramref name="user"/> is the actor.</summary>
+        int HoldFramesFor(GameObject user);
+    }
 }

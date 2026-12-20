@@ -87,6 +87,14 @@ namespace PFE.Systems.Security
         public static IRngService Rng =>
             _rng ??= new PcgRngService().GetStream(RngStream.Spawn);
 
+        /// <summary>
+        /// AS3 <c>Interact.shine()</c> — the sparkle a <c>hack</c>/<c>unlock</c> command plays over the
+        /// object (<c>Interact.as:1678-1686</c>, <c>:1709</c>, <c>:1717</c>). Bound by the scene's
+        /// transition manager when its particle emitter arrives; null in a headless/particle-less
+        /// scene is silent, which is the same answer the oracle gives when there is no emitter.
+        /// </summary>
+        public static Action<RoomInstance, ObjectInstance> ShineRequested;
+
         /// <summary>The most recent events, oldest first. Bounded — the log is a readout, not a record.</summary>
         public static IReadOnlyList<SecurityLogEntry> Log => Instance._log;
 
@@ -155,6 +163,13 @@ namespace PFE.Systems.Security
             // door answering `noKey` while the player was carrying exactly that key.
             // See SecurityRules.ReadLockKey for the full account.
             profile.LockKey = SecurityRules.ReadLockKey(obj);
+
+            // The three placement/definition-authored flags that are constants rather than resolved
+            // run state: `noruna` (:419-422), `prize` (:411-414) and `once` (:296-299). Re-derive them
+            // on every read so a profile restored from a save does not forget what the object is.
+            profile.NoRuna = SecurityRules.ReadNoRuna(obj);
+            profile.IsPrize = SecurityRules.ReadPrize(obj);
+            profile.AtOnce = SecurityRules.ReadAtOnce(obj);
 
             return profile;
         }
@@ -413,8 +428,12 @@ namespace PFE.Systems.Security
         /// <summary>
         /// The <c>hack</c> verb — what a <c>hack_lock</c> terminal broadcasts to every object in the
         /// room (<c>Interact.as:1588-1599</c>). Returns true when the object accepted it.
+        ///
+        /// <para>On a <c>once</c> object the clear also runs <c>actOsn()</c> in the same command
+        /// (<c>Interact.as:1704-1707</c>), which is what makes a <c>door4</c>/<c>enclpole</c> open the
+        /// moment a terminal hacks it rather than waiting for a second manual press.</para>
         /// </summary>
-        public static bool TryHack(ObjectInstance obj, RoomInstance room)
+        public static bool TryHack(ObjectInstance obj, RoomInstance room, GameObject user = null)
         {
             SecurityProfile profile = ProfileFor(obj, room);
             if (profile == null || !profile.IsHackable) return false;
@@ -425,15 +444,123 @@ namespace PFE.Systems.Security
             SecurityRules.ApplyHackCommand(profile);
             Commit(obj, profile);
 
-            var entry = new SecurityLogEntry
+            Push(new SecurityLogEntry
             {
                 Tick = Instance._tick,
                 ObjectId = obj.objectId,
                 MessageKey = "hack",
                 Detail = "cleared by a hack_lock terminal",
                 Kind = SecurityAttemptKind.Opened,
-            };
-            Push(entry);
+            });
+
+            if (profile.AtOnce || SecurityRules.ReadAtOnce(obj))
+            {
+                InvokeActOsn(obj, user);
+            }
+
+            ShineRequested?.Invoke(room, obj);
+            return true;
+        }
+
+        /// <summary>
+        /// Run the live presenter's <c>actOsn</c> after a <c>hack</c>/bypass cleared the gate
+        /// (<c>Interact.as:1704-1707</c>, <c>:1520-1523</c>). A room with no built presenter (streamed
+        /// out) does nothing — the oracle's own object would have no visuals to change either.
+        /// </summary>
+        private static void InvokeActOsn(ObjectInstance obj, GameObject user)
+        {
+            if (obj == null) return;
+
+            if (DoorPropPresenter.TryGetPresenter(obj, out DoorPropPresenter door))
+            {
+                door.RunActOsnFromCommand(user);
+                return;
+            }
+
+            if (ContainerPropPresenter.TryGetPresenter(obj, out ContainerPropPresenter container))
+            {
+                container.RunActOsnFromCommand(user);
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>Interact.useRuna</c> (<c>Interact.as:1511-1545</c>) reached from the <c>keyCrack</c>
+        /// action (<c>UnitPlayer.as:2003-2012</c>).
+        ///
+        /// <para>A signal trap (<c>minetip == 6</c>) short-circuits to the alarm and disarms the trap;
+        /// without one the matching item (<c>runa</c> for a pick, <c>reboot</c> for a terminal) is
+        /// withdrawn and the lock is cleared. Returns whether the press acted.</para>
+        /// </summary>
+        public static bool TryBypass(
+            GameObject user,
+            ObjectInstance obj,
+            RoomInstance room,
+            out string messageKey)
+        {
+            messageKey = null;
+            if (obj == null) return false;
+
+            SecurityProfile profile = ProfileFor(obj, room);
+            if (profile == null) return false;
+
+            SecurityActor actor = ReadActor(user);
+            if (!SecurityRules.NeedBypass(profile, actor)) return false;
+
+            // `if(this.mineTip == 6 && this.mine > 0)` — the alarm trap's crack branch (:1513-1526).
+            if (profile.MineTip == 6 && profile.Mine > 0)
+            {
+                RaiseAlarm(room, obj.position, obj.objectId);
+                profile.Mine = 0;
+                Commit(obj, profile);
+
+                Push(new SecurityLogEntry
+                {
+                    Tick = Instance._tick,
+                    ObjectId = obj.objectId,
+                    MessageKey = "signalOff",
+                    Detail = "signal trap triggered by the crack action",
+                    Kind = SecurityAttemptKind.Opened,
+                });
+
+                if (SecurityRules.ReadAtOnce(obj))
+                {
+                    InvokeActOsn(obj, user);
+                }
+
+                return true;
+            }
+
+            string itemId = profile.LockTip == SecurityLockTip.Pick ? "runa"
+                : profile.LockTip == SecurityLockTip.Terminal ? "reboot"
+                : null;
+            if (itemId == null) return false;
+
+            PlayerInventory inventory = user != null ? user.GetComponent<PlayerInventory>() : null;
+            if (inventory == null && user != null) inventory = user.GetComponentInParent<PlayerInventory>();
+            if (inventory == null || inventory.CountOf(itemId) <= 0) return false;
+
+            InventoryCommandResult removed = inventory.Submit(InventoryCommand.RemoveItem(itemId, 1));
+            if (!removed.Applied) return false;
+
+            string key = SecurityRules.ApplyBypass(profile, ref actor);
+            if (string.IsNullOrEmpty(key)) return false;
+
+            Commit(obj, profile);
+            messageKey = key;
+
+            Push(new SecurityLogEntry
+            {
+                Tick = Instance._tick,
+                ObjectId = obj.objectId,
+                MessageKey = key,
+                Detail = "lock bypassed with " + itemId,
+                Kind = SecurityAttemptKind.Opened,
+            });
+
+            Debug.Log($"[Security] {obj.objectId}: bypassed with '{itemId}' ({key}).");
+
+            // useRuna -> command("unlock") -> shine(); no actOsn on the lock branch in AS3.
+            ShineRequested?.Invoke(room, obj);
             return true;
         }
 

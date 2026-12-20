@@ -8,6 +8,8 @@ using PFE.Systems.Audio;
 using PFE.Systems.Interaction;
 using PFE.Systems.Inventory;
 using PFE.Systems.Loot;
+using PFE.Systems.Map.Actions;
+using PFE.Systems.Map.Scripting;
 using PFE.Systems.Security;
 using PFE.UI.Common;
 using PFE.UI.PipBuck;
@@ -38,7 +40,7 @@ namespace PFE.Systems.Map.Rendering
     /// have.</para>
     /// </summary>
     [RequireComponent(typeof(BoxCollider2D))]
-    public sealed class ContainerPropPresenter : MonoBehaviour, IInteractable, IHoldInteractable, IInteractableName, ISecurityObject
+    public sealed class ContainerPropPresenter : MonoBehaviour, IInteractable, IHoldInteractable, IHoldInteractableForUser, IInteractableName, ISecurityObject
     {
         /// <summary>How close the player must be — AS3 <c>World.w.actionDist</c>, shared with the
         /// player's own target search so the two cannot disagree.</summary>
@@ -64,6 +66,37 @@ namespace PFE.Systems.Map.Rendering
         /// <see cref="RoomObjectVisualManager"/> at admission; null is the soundless-scene answer.
         /// </summary>
         private ISoundService _soundService;
+
+        /// <summary>
+        /// The room's trigger/script host, handed in by <see cref="RoomObjectVisualManager"/> at
+        /// admission. Used for the <c>actOsn()</c> tail: <c>scrTouch</c> before the security gate
+        /// (<c>Interact.as:901-905</c>) and <c>scrAct</c> after <c>prob.check()</c> (:1323-1325).
+        /// Null in an offline fixture simply skips both.
+        /// </summary>
+        private AreaTriggerSystem _triggerSystem;
+
+        private ObjectActionDispatcher _objectActions;
+
+        /// <summary>
+        /// The <c>allact</c> dispatcher — AS3 <c>Interact.actOsn()</c>'s <c>this.allAct()</c>
+        /// (<c>Interact.as:1315-1318</c>). Built lazily with the same scene composition the door uses
+        /// (<see cref="DoorPropPresenter.CreateSceneDispatcher"/>), so both presenters run the whole
+        /// adapted <c>allact</c> chain, including the tagged broadcast. Settable so a test or the
+        /// manager can hand in the shared instance.
+        /// </summary>
+        public ObjectActionDispatcher ObjectActions
+        {
+            get
+            {
+                if (_objectActions == null)
+                {
+                    _objectActions = DoorPropPresenter.CreateSceneDispatcher();
+                }
+
+                return _objectActions;
+            }
+            set => _objectActions = value;
+        }
 
         private int _lastInteractFrame = -1;
 
@@ -181,9 +214,20 @@ namespace PFE.Systems.Map.Rendering
         {
             get
             {
-                int authored = _objectInstance != null ? _objectInstance.GetHoldFrames() : 0;
-                return authored + SecurityGate.ExtraHoldFrames(_objectInstance, _room);
+                return HoldFramesFor(SecurityRuntime.PlayerObject);
             }
+        }
+
+        /// <summary>
+        /// The hold duration computed from <paramref name="user"/>'s own lock-pick time — AS3
+        /// <c>t_action = inter.t_action + pers.getLockPickTime(lock, tip)</c>
+        /// (<c>UnitPlayer.as:1976</c>). The property above has no user and falls back to the local
+        /// player; the interact path uses this overload so a remote peer's lock uses the peer's sheet.
+        /// </summary>
+        public int HoldFramesFor(GameObject user)
+        {
+            int authored = _objectInstance != null ? _objectInstance.GetHoldFrames() : 0;
+            return authored + SecurityGate.ExtraHoldFrames(_objectInstance, _room, user);
         }
 
         /// <summary>The container's own world position — the hold's range guard and the eject origin.</summary>
@@ -194,13 +238,17 @@ namespace PFE.Systems.Map.Rendering
             ObjectInstance obj,
             MapObjectVisualDefinition visual,
             SpriteRenderer renderer,
-            ISoundService soundService = null)
+            ISoundService soundService = null,
+            AreaTriggerSystem triggerSystem = null,
+            ObjectActionDispatcher objectActions = null)
         {
             _room = room;
             _objectInstance = obj;
             _visual = visual;
             _renderer = renderer;
             _soundService = soundService;
+            _triggerSystem = triggerSystem;
+            _objectActions = objectActions;
 
             ResolvedCont = ContainerRule.ResolveCont(
                 obj?.GetAttribute("cont", null),
@@ -312,15 +360,43 @@ namespace PFE.Systems.Map.Rendering
 
         private void PerformOpen(GameObject user)
         {
-            // The lock before the loot — AS3's act() resolves mine, then lock, and only then reaches
-            // actOsn() → loot() (Interact.as:911-1244, :1285-1288). A failed pick must not spill the
-            // contents, which is the one thing this ordering guarantees.
-            SecurityGateOutcome security = SecurityGate.TryWork(user, _objectInstance, _room);
-            if (security == SecurityGateOutcome.Handled)
+            // AS3 `Interact.act()` opens with the touch script (`if(this.scrTouch) { ...; return; }`,
+            // Interact.as:901-905) BEFORE the mine/lock gate. The latch in AreaTriggerSystem makes it
+            // one-shot, so the away room's wallsafe plays its cutscene on press one and loots on
+            // press two.
+            if (_triggerSystem != null && _triggerSystem.TryHandleTouchScript(_room, _objectInstance))
             {
                 return;
             }
 
+            // The lock before the loot — AS3's act() resolves mine, then lock, and only then reaches
+            // actOsn() → loot() (Interact.as:911-1244, :1285-1288). A failed pick must not spill the
+            // contents, which is the one thing this ordering guarantees.
+            SecurityGateOutcome security = SecurityGate.TryWork(user, _objectInstance, _room);
+
+            // AS3 runs actOsn() after a successful lock check only when `at_once > 0`
+            // (`:1224-1227`); otherwise this press only clears the lock and the next one loots.
+            if (!SecurityGate.ShouldFallThrough(security, _objectInstance))
+            {
+                return;
+            }
+
+            RunActOsn(user);
+        }
+
+        /// <summary>
+        /// The container's <c>actOsn()</c> (<c>Interact.as:1265-1328</c>) without the security gate:
+        /// roll and spill the contents, then run the <c>allact</c> broadcast, <c>prob.check()</c> and
+        /// the inline script. Used by <see cref="PerformOpen"/> and by the <c>hack</c>/bypass command
+        /// path when the object is <c>once</c>.
+        /// </summary>
+        public void RunActOsnFromCommand(GameObject user = null)
+        {
+            RunActOsn(user);
+        }
+
+        private void RunActOsn(GameObject user)
+        {
             // ── The contents come from THIS container's identity ─────────────────────────────────
             //
             // `(roomKey, spawnIndex)` is the same pair `SimRoomDelta.RoomHash` names the room with,
@@ -343,7 +419,8 @@ namespace PFE.Systems.Map.Rendering
                 return;
             }
 
-            ApplyRoomDifficulty(ctx, user);
+            SecurityProfile profile = SecurityRuntime.ProfileFor(_objectInstance, _room);
+            ApplyRoomDifficulty(ctx, user, profile);
 
             // ── The authored items come FIRST ────────────────────────────────────────────────────
             //
@@ -372,6 +449,11 @@ namespace PFE.Systems.Map.Rendering
                           $"{transform.position.x:0.##},{transform.position.y:0.##} (itsEmpty).");
             }
 
+            // AS3 `Interact.loot()` pays XP from the box's own `@xp` after the roll:
+            // `if(!lootBroken && allDif > 0 && xp > 0) loc.takeXP(round(xp * (allDif + 1)), X, Y)`
+            // (`Interact.as:2014-2018`). `allDif` is the resolved security profile's score.
+            GrantContainerXp(user, profile, ctx);
+
             // AS3 setAct("loot", 1): saveLoot = 1, active = false, cont = "empty".
             //
             // `active = false` is deliberately NOT ported here. In the port `ObjectInstance.isActive`
@@ -392,6 +474,81 @@ namespace PFE.Systems.Map.Rendering
             // `Box.setVisState` plays sndOpen on the open branch (:510-513). Played last, so a container
             // that yields nothing still clicks — the oracle's itsEmpty path reaches setAct too.
             PlayOpenSound();
+
+            // ── The actOsn tail, in the oracle's order ──────────────────────────────────────────
+            //
+            // `if(Boolean(this.allact) || this.prob != null) this.allAct();` (:1315-1318) →
+            // `if(this.loc.prob) this.loc.prob.check();` (:1319-1322) →
+            // `if(this.scrAct) this.scrAct.start();` (:1323-1325).
+            // The earlier container presenter stopped after the loot, dropping all three — which is
+            // why `dataF1`'s `allact='open' allid='3'` never opened its door4s, container cons only
+            // cleared on a later door press, and authored scripts never ran.
+            var actionContext = new ObjectActionContext(_room, _objectInstance, user, transform.position);
+            ObjectActions.Dispatch(in actionContext);
+
+            AreaTriggerSystem.CheckProbRoomFor(_room);
+
+            if (_triggerSystem != null && RoomObjectVisualManager.HasInteractScript(_objectInstance))
+            {
+                _triggerSystem.OnObjectInteracted(_room, _objectInstance);
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>Math.round(this.xp * (this.allDif + 1))</c>, gated on
+        /// <c>!lootBroken &amp;&amp; allDif &gt; 0 &amp;&amp; xp &gt; 0</c> (<c>Interact.as:2014-2018</c>).
+        /// Pure so the boundary is testable without a scene.
+        /// </summary>
+        public static int XpReward(float xp, int allDif, bool lootBroken)
+        {
+            if (lootBroken || allDif <= 0 || xp <= 0f) return 0;
+            return Mathf.RoundToInt(xp * (allDif + 1f));
+        }
+
+        /// <summary>
+        /// AS3 <c>this.prize ? this.allDif : 50</c> (<c>Interact.as:2013</c>). A prize container passes
+        /// its own lock difficulty; an ordinary one passes the literal 50.
+        /// </summary>
+        public static float LootDifficulty(int allDif, bool isPrize)
+        {
+            return isPrize && allDif >= 0 ? allDif : 50f;
+        }
+
+        private float ReadDefinitionXp()
+        {
+            string raw = _objectInstance?.definition != null
+                ? _objectInstance.definition.GetAttribute("xp", null)
+                : null;
+            if (string.IsNullOrEmpty(raw)) return 0f;
+            return float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out float value)
+                ? value
+                : 0f;
+        }
+
+        private void GrantContainerXp(GameObject user, SecurityProfile profile, LootContext ctx)
+        {
+            float xp = ReadDefinitionXp();
+            int allDif = profile != null ? profile.AllDif : 0;
+            int amount = XpReward(xp, allDif, ctx != null && ctx.LootBroken);
+            if (amount <= 0) return;
+
+            PFE.Systems.RPG.CharacterStats stats = user != null
+                ? user.GetComponent<PFE.Systems.RPG.CharacterStats>()
+                : null;
+            if (stats == null && user != null)
+            {
+                stats = user.GetComponentInParent<PFE.Systems.RPG.CharacterStats>();
+            }
+
+            if (stats == null)
+            {
+                Debug.LogWarning(
+                    $"[ContainerPropPresenter] '{_objectInstance?.objectId}' should pay {amount} XP " +
+                    "(xp×allDif), but the opener has no CharacterStats reachable — the payout was dropped.");
+                return;
+            }
+
+            stats.AddXp(amount, transform.position.x, transform.position.y);
         }
 
         /// <summary>
@@ -569,15 +726,16 @@ namespace PFE.Systems.Map.Rendering
         /// The player comes from <paramref name="user"/> because that is who opened the container — the
         /// perks belong to the opener, not to the scene.</para>
         /// </summary>
-        private void ApplyRoomDifficulty(LootContext ctx, GameObject user)
+        private void ApplyRoomDifficulty(LootContext ctx, GameObject user, SecurityProfile profile)
         {
             RoomDifficulty difficulty = _room?.difficulty;
             ctx.LocDifLevel = difficulty != null ? Mathf.RoundToInt(difficulty.baseDifficulty) : 0;
             ctx.WeaponLevel = difficulty != null ? difficulty.weaponLevel : 1f;
 
-            // Interact.as:2013 — `this.prize ? this.allDif : 50`. A prize container passes its own lock
-            // difficulty; an ordinary one passes the literal 50, not 0.
-            ctx.AllDif = 50f;
+            // Interact.as:2013 — `this.prize ? this.allDif : 50`. A prize container passes its own
+            // resolved lock difficulty; an ordinary one passes the literal 50, not 0.
+            bool isPrize = profile != null ? profile.IsPrize : SecurityRules.ReadPrize(_objectInstance);
+            ctx.AllDif = LootDifficulty(profile != null ? profile.AllDif : -1, isPrize);
             ctx.LootBroken = false;
 
             // The opener's perks. CharacterStats implements ILootPersFlags directly (it exists only on

@@ -212,6 +212,23 @@ MonoBehaviour:
     - tip: box
       uid: lasertagF1
       qid: 
+    outScript:
+      eventName: out
+      actions:
+      - act: allact
+        targ: 
+        val: close
+        n: d1
+        opt1: 
+        opt2: 
+        t: 
+      - act: allact
+        targ: 
+        val: close
+        n: d3
+        opt1: 
+        opt2: 
+        t: 
   - id: turrets
     hasLevel: 1
     level: 0
@@ -234,6 +251,16 @@ MonoBehaviour:
     - tip: unit
       uid: 
       qid: robotsF1
+    outScript:
+      eventName: out
+      actions:
+      - act: allact
+        targ: 
+        val: close
+        n: 1
+        opt1: 
+        opt2: 
+        t: 
   - id: sentinels
     hasLevel: 1
     level: 2

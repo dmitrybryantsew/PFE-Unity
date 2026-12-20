@@ -304,4 +304,91 @@ MonoBehaviour:
     - tip: box
       uid: barahloF1
       qid: 
+    closeScript:
+      eventName: close
+      actions:
+      - act: '-'
+        targ: 
+        val: 
+        n: 
+        opt1: 
+        opt2: 
+        t: 3
+      - act: control off
+        targ: 
+        val: 
+        n: 
+        opt1: 
+        opt2: 
+        t: 
+      - act: show
+        targ: barahloU1
+        val: 
+        n: 
+        opt1: 
+        opt2: 
+        t: 1
+      - act: dam
+        targ: barahloA1
+        val: 10000
+        n: 
+        opt1: 
+        opt2: 
+        t: 1
+      - act: turn
+        targ: 
+        val: '-1'
+        n: 
+        opt1: 
+        opt2: 
+        t: 1
+      - act: dial
+        targ: 
+        val: probBarahloDial
+        n: 0
+        opt1: 
+        opt2: 
+        t: 
+      - act: dial
+        targ: 
+        val: probBarahloDial
+        n: 1
+        opt1: 
+        opt2: 
+        t: 
+      - act: dial
+        targ: 
+        val: probBarahloDial
+        n: 2
+        opt1: 
+        opt2: 
+        t: 
+      - act: dial
+        targ: 
+        val: probBarahloDial
+        n: 3
+        opt1: 
+        opt2: 
+        t: 
+      - act: turn
+        targ: 
+        val: 1
+        n: 
+        opt1: 
+        opt2: 
+        t: 1
+      - act: eff
+        targ: 
+        val: horror
+        n: 
+        opt1: 
+        opt2: 3
+        t: 
+      - act: control on
+        targ: 
+        val: 
+        n: 
+        opt1: 
+        opt2: 
+        t: 
   itemScripts: []

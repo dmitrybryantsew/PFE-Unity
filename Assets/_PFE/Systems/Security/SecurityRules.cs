@@ -543,11 +543,14 @@ namespace PFE.Systems.Security
         /// </summary>
         public static bool NeedBypass(SecurityProfile profile, in SecurityActor actor)
         {
-            if (profile == null || profile.Lock <= 0 || profile.Lock >= SeizedLockValue) return false;
+            if (profile == null) return false;
 
             // `if(this.mineTip == 6 && this.mine > 0) return 1;` — a live signal trap is bypassable by
-            // the runa too (:1486-1489). Handled first by the caller; kept here for completeness.
+            // the runa too (:1486-1489), checked BEFORE noRuna so the alarm trap still offers it.
             if (profile.MineTip == 6 && profile.Mine > 0) return true;
+
+            if (profile.NoRuna || profile.Lock <= 0 || profile.Lock >= SeizedLockValue) return false;
+            if (profile.Mine > 0) return false;
 
             int skill = SkillFor(profile.LockTip, actor);
             int master = MasterFor(profile.LockTip, actor);
@@ -666,6 +669,52 @@ namespace PFE.Systems.Security
 
             string raw = obj.definition != null ? obj.definition.GetAttribute("once", null) : null;
             return ParseFloat(raw, 0f) > 0f;
+        }
+
+        /// <summary>
+        /// AS3 <c>if(this.xml.@noruna.length()) this.noRuna = true</c> (<c>Interact.as:419-422</c>).
+        /// <b>Placement only</b> — the definition block has no <c>noruna</c> read.
+        /// </summary>
+        public static bool ReadNoRuna(ObjectInstance obj)
+        {
+            if (obj == null) return false;
+            return !string.IsNullOrEmpty(obj.GetAttribute("noruna", null));
+        }
+
+        /// <summary>
+        /// AS3 <c>if(this.xml.@prize.length()) this.prize = true</c> (<c>Interact.as:411-414</c>).
+        /// <b>Placement only</b>, and a presence test: <c>prize='0'</c> still marks the box.
+        /// </summary>
+        public static bool ReadPrize(ObjectInstance obj)
+        {
+            if (obj == null) return false;
+            return !string.IsNullOrEmpty(obj.GetAttribute("prize", null));
+        }
+
+        /// <summary>
+        /// Extra hold frames a locked object adds on top of its authored <c>time</c> — AS3
+        /// <c>t_action = inter.t_action + pers.getLockPickTime(lock, tip)</c>
+        /// (<c>UnitPlayer.as:1976</c>), with the 0.6 reduction when the lock is below the actor's rank
+        /// (<c>Pers.as:2381-2389</c>).
+        ///
+        /// <para><b>Pure so the actor is a parameter.</b> The presenter passes the interacting user's
+        /// snapshot; a remote peer's hold must use the peer's sheet, not the host player's.</para>
+        /// </summary>
+        public static int ExtraHoldFrames(SecurityProfile profile, in SecurityActor actor)
+        {
+            if (profile == null) return 0;
+
+            int lockPickTime = actor.LockPickTime > 0 ? actor.LockPickTime : 30;
+
+            if (profile.Mine > 0)
+            {
+                return lockPickTime;
+            }
+
+            if (!profile.IsLocked) return 0;
+
+            int skill = SkillFor(profile.LockTip, actor);
+            return profile.Lock < skill ? Mathf.RoundToInt(lockPickTime * 0.6f) : lockPickTime;
         }
 
         /// <summary>
@@ -866,10 +915,27 @@ namespace PFE.Systems.Security
             string hack = obj.GetAttribute("hack", null);
             if (hack != null) p.IsHackable = ParseFloat(hack, 0f) > 0f;
 
+            // The three placement-authored flags the constructor reads in this same block:
+            // `xml.@noruna`, `xml.@prize` (:411-414, :419-422) and the definition-only `@once`
+            // (:296-299). Re-derived by ProfileFor too, so a profile loaded from a save keeps them.
+            p.NoRuna = ReadNoRuna(obj);
+            p.IsPrize = ReadPrize(obj);
+            p.AtOnce = ReadAtOnce(obj);
+
             // NOTE: no `low` read here, deliberately — see the definition block above. `low` is a
             // definition-row attribute in the oracle (:240-242), and the placement block only clears it.
 
             ApplyPostProcessing(p, context, rng);
+
+            // AS3 `if(this.prize) { this.mine = 0; this.lockTip = 0; this.lock = 1; }` (:588-593) —
+            // after the post-processing block, so a prize container keeps whatever `allDif` the roll
+            // produced while its own lock is forced to the one-tick "prize" lock.
+            if (p.IsPrize)
+            {
+                p.Mine = 0;
+                p.LockTip = SecurityLockTip.Key;
+                p.Lock = 1;
+            }
 
             // NOTE: `SaveLock` is deliberately NOT re-stamped here. AS3 snapshots it at :244/:339 and
             // the post-processing block (:492-557) changes `lock` without touching `saveLock` — so a

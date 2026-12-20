@@ -108,6 +108,14 @@ namespace PFE.Systems.Map.Scripting
         private bool _disposed;
 
         /// <summary>
+        /// Objects whose <c>eve="touch"</c> script has already run — AS3 clears <c>Interact.scrTouch = null</c>
+        /// after starting it (<c>Interact.as:901-905</c>), so a second press does not replay the cutscene.
+        /// The trigger system is rebuilt with the room, and new placement records are built with it,
+        /// which matches the oracle's per-<c>Interact</c> lifetime.
+        /// </summary>
+        private readonly HashSet<ObjectInstance> _touchConsumed = new HashSet<ObjectInstance>();
+
+        /// <summary>
         /// Triggers already consumed by a one-shot area — AS3 <c>World.w.game.triggers[uid]</c>
         /// (<c>Area.as:354-366</c>).
         ///
@@ -508,11 +516,46 @@ namespace PFE.Systems.Map.Scripting
         }
 
         /// <summary>
+        /// Runs the object's <c>eve="touch"</c> script once — AS3 <c>if(this.scrTouch) { this.scrTouch.start();
+        /// this.scrTouch = null; return; }</c> (<c>Interact.as:901-905</c>). Returns true when a touch
+        /// script ran on this press; false when there is none or it was already consumed.
+        ///
+        /// <para><b>The security gate sits after this in AS3.</b> Both presenters call this before
+        /// <c>SecurityGate.TryWork</c>, so a locked/prize box with a touch script (the <c>away</c>
+        /// room's <c>wallsafe</c>) plays its cutscene rather than trying to pick a lock first.</para>
+        /// </summary>
+        public bool TryHandleTouchScript(RoomInstance room, ObjectInstance obj, string touchEvent = "touch")
+        {
+            if (obj == null || obj.scripts == null) return false;
+
+            for (int i = 0; i < obj.scripts.Count; i++)
+            {
+                MapObjectScriptData script = obj.scripts[i];
+                if (script == null) continue;
+
+                if (!string.Equals(script.eventName, touchEvent, StringComparison.OrdinalIgnoreCase)) continue;
+
+                if (!_touchConsumed.Add(obj)) return false;
+
+                ExecuteScript(room, script, obj);
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// Called when an object is interacted with (e.g. looting a box or clicking a wallcab).
         /// </summary>
         public void OnObjectInteracted(RoomInstance room, ObjectInstance obj)
         {
             if (obj == null) return;
+
+            // AS3 `Interact.act()` tests scrTouch before the lock/loot path and before scrAct.
+            if (TryHandleTouchScript(room, obj, "touch"))
+            {
+                return;
+            }
 
             // ---- The authored-script reference on an object (AS3 Box.as:341-343) ----
             //
@@ -539,31 +582,6 @@ namespace PFE.Systems.Map.Scripting
             }
 
             if (obj.scripts == null) return;
-
-            // ── `eve="touch"` first, and it returns ────────────────────────────────────────────────
-            //
-            // AS3 `Interact.actOsn` opens with `if(this.scrTouch) { this.scrTouch.start();
-            // this.scrTouch = null; return; }` (:899-905) — BEFORE the skill check, before the loot
-            // roll and before `scrAct` is reached. So a box carrying both a touch script and a bare
-            // `<scr>` runs the touch one on the first press and its ordinary action only afterwards.
-            //
-            // The `scrTouch = null` is the oracle's one-shot, and it is deliberately NOT reproduced:
-            // it lives on the `Interact` object, which is rebuilt with the location, so it is
-            // transient in the oracle too. The shipped user is `RoomsProb`'s `wallsafe`
-            // (`uid="awayF1"`), whose touch script is the whole "away" cutscene — `control off`,
-            // `move1`, `dialog`, `control on`, `open awayF2` — and it authors no bare `<scr>`, so
-            // there is nothing for a second press to reach.
-            for (int i = 0; i < obj.scripts.Count; i++)
-            {
-                MapObjectScriptData script = obj.scripts[i];
-                if (script == null) continue;
-
-                if (string.Equals(script.eventName, "touch", StringComparison.OrdinalIgnoreCase))
-                {
-                    ExecuteScript(room, script, obj);
-                    return;
-                }
-            }
 
             for (int i = 0; i < obj.scripts.Count; i++)
             {

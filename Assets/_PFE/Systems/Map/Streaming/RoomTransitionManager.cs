@@ -665,6 +665,10 @@ namespace PFE.Systems.Map.Streaming
         {
             _particleEmitter = emitter;
             if (_probSessions != null) _probSessions.Shine = BuildShine(_particleEmitter);
+
+            // The security commands' own `shine()` hook (Interact.as:1678-1686) has the same
+            // static-publisher shape as ProbRoomSessions.Shine — bind it to the same emitter.
+            PFE.Systems.Security.SecurityRuntime.ShineRequested = BuildShine(_particleEmitter);
         }
 
         /// <summary>

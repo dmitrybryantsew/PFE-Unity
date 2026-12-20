@@ -255,6 +255,23 @@ MonoBehaviour:
     - tip: box
       uid: directorF1
       qid: 
+    alarmScript:
+      eventName: alarm
+      actions:
+      - act: dam
+        targ: directorA1
+        val: 10000
+        n: 
+        opt1: 
+        opt2: 
+        t: 
+      - act: dam
+        targ: directorA2
+        val: 10000
+        n: 
+        opt1: 
+        opt2: 
+        t: 
   - id: lair
     hasLevel: 1
     level: 2

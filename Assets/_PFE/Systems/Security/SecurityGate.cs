@@ -1,3 +1,5 @@
+using System;
+using System.Globalization;
 using PFE.Systems.Map;
 using UnityEngine;
 
@@ -65,24 +67,30 @@ namespace PFE.Systems.Security
         /// <para><b>This is what makes a lock a decision rather than a click.</b> A pick is 30 ticks
         /// (one second) and 18 when the lock is below the actor's rank (<c>Pers.as:2381-2389</c>), so a
         /// player standing in a corridor is exposed for a full second per attempt.</para>
+        ///
+        /// <para><see cref="user"/> is the interacting actor. When omitted the local player is used
+        /// as a legacy fallback for callers that have no user (the F2 readout); a remote peer's hold
+        /// must pass the peer's body so the time is computed from their sheet.</para>
         /// </summary>
-        public static int ExtraHoldFrames(ObjectInstance obj, RoomInstance room)
+        public static int ExtraHoldFrames(ObjectInstance obj, RoomInstance room, GameObject user = null)
         {
             SecurityProfile profile = SecurityRuntime.ProfileFor(obj, room);
             if (profile == null) return 0;
 
-            if (profile.Mine > 0)
-            {
-                SecurityActor mineActor = SecurityRuntime.ReadActor(SecurityRuntime.PlayerObject);
-                return mineActor.LockPickTime > 0 ? mineActor.LockPickTime : 30;
-            }
+            SecurityActor actor = SecurityRuntime.ReadActor(user ?? SecurityRuntime.PlayerObject);
+            return SecurityRules.ExtraHoldFrames(profile, actor);
+        }
 
-            if (!profile.IsLocked) return 0;
-
-            SecurityActor actor = SecurityRuntime.ReadActor(SecurityRuntime.PlayerObject);
-            int lockPickTime = actor.LockPickTime > 0 ? actor.LockPickTime : 30;
-            int skill = SecurityRules.SkillFor(profile.LockTip, actor);
-            return profile.Lock < skill ? Mathf.RoundToInt(lockPickTime * 0.6f) : lockPickTime;
+        /// <summary>
+        /// Whether a press that reached <paramref name="outcome"/> falls through to the object's own
+        /// action (<c>actOsn</c>). AS3 <c>Interact.act()</c> runs <c>actOsn()</c> after a successful lock
+        /// check only when <c>at_once &gt; 0</c> (<c>Interact.as:1224-1227</c>); otherwise the lock
+        /// opens and the player must press again to loot/open.
+        /// </summary>
+        public static bool ShouldFallThrough(SecurityGateOutcome outcome, ObjectInstance obj)
+        {
+            return outcome == SecurityGateOutcome.NotLocked ||
+                   (outcome == SecurityGateOutcome.Opened && SecurityRules.ReadAtOnce(obj));
         }
 
         /// <summary>
@@ -92,16 +100,59 @@ namespace PFE.Systems.Security
         {
             SecurityGateOutcome outcome = SecurityRuntime.TryWork(user, obj, room, out SecurityAttemptResult result);
 
-            // The port has no gui.infoText strip; a Debug line is the only immediate feedback besides
-            // the F2 log. One line per press is cheap and is the difference between "the lock is hard"
-            // and "the press never arrived".
             if (outcome != SecurityGateOutcome.NotLocked)
             {
                 Debug.Log($"[Security] {obj?.objectId}: {result.MessageKey} — {SecurityRuntime.Describe(result)}" +
                           (result.Delta != 0 ? $" (delta {result.Delta}, chance {result.SuccessChance:P0})" : string.Empty));
+
+                // AS3 surfaces every lock/mine result through `gui.infoText` (Interact.as:1088-1135).
+                if (!string.IsNullOrEmpty(result.MessageKey))
+                {
+                    string firstArg = result.MessageKey == "unTermLockFail" && result.LockAttAfter > 0f
+                        ? Mathf.RoundToInt(result.LockAttAfter).ToString(CultureInfo.InvariantCulture)
+                        : null;
+                    SecurityFeedback.ShowInfo(result.MessageKey, firstArg);
+                }
             }
 
             return outcome;
+        }
+
+        /// <summary>
+        /// The <c>keyCrack</c> action (<c>UnitPlayer.as:2003-2012</c>, <c>Ctr.as:30</c>): use the
+        /// <c>runa</c>/<c>reboot</c> bypass when the lock outmatches the actor, or trigger a signal
+        /// mine. Returns true when the press did something.
+        /// </summary>
+        public static bool TryBypass(GameObject user, ObjectInstance obj, RoomInstance room)
+        {
+            if (obj == null) return false;
+
+            bool used = SecurityRuntime.TryBypass(user, obj, room, out string messageKey);
+            if (used && !string.IsNullOrEmpty(messageKey))
+            {
+                SecurityFeedback.ShowInfo(messageKey);
+            }
+
+            return used;
+        }
+    }
+
+    /// <summary>
+    /// The HUD seam for security <c>gui.infoText(key, …)</c> lines — terminal results, lock
+    /// failures, and bypass confirmations. Static for the same reason
+    /// <c>EnvironmentHazardFeedback</c> is: the publisher is a static rules class with no resolver,
+    /// and the subscriber is the HUD bootstrapper. Nothing subscribed is a no-op.
+    /// </summary>
+    public static class SecurityFeedback
+    {
+        public static event Action<string, string> InfoShown;
+
+        public static int ListenerCount => InfoShown?.GetInvocationList().Length ?? 0;
+
+        public static void ShowInfo(string infoKey, string firstArgument = null)
+        {
+            if (string.IsNullOrEmpty(infoKey)) return;
+            InfoShown?.Invoke(infoKey, firstArgument);
         }
     }
 

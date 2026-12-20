@@ -542,7 +542,8 @@ namespace PFE.Systems.Map.Rendering
                 {
                     containerPresenter = presenter.gameObject.AddComponent<ContainerPropPresenter>();
                 }
-                containerPresenter.Initialize(_room, obj, visual, presenter.renderer, _soundService);
+                containerPresenter.Initialize(_room, obj, visual, presenter.renderer, _soundService,
+                    TriggerSystem, ObjectActions);
             }
             else if (usesDoorPresenter)
             {

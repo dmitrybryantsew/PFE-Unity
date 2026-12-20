@@ -35,7 +35,7 @@ namespace PFE.Systems.Map.Rendering
     /// <c>gotoAndPlay("comein")</c> for the one Z-door clip (<c>Box.as:508-532</c>).</para>
     /// </summary>
     [RequireComponent(typeof(BoxCollider2D))]
-    public class DoorPropPresenter : MonoBehaviour, IInteractable, IHoldInteractable, IInteractableName, IDestructibleTile, ISecurityObject, IProjectilePassThrough
+    public class DoorPropPresenter : MonoBehaviour, IInteractable, IHoldInteractable, IHoldInteractableForUser, IInteractableName, IDestructibleTile, ISecurityObject, IProjectilePassThrough
     {
         /// <summary>
         /// Seconds per frame of a played clip. The map-object sprites ship in
@@ -354,7 +354,10 @@ namespace PFE.Systems.Map.Rendering
                 // active". A miss comes back as the `*info_<id>` marker `Res.txt` synthesises, which
                 // is the oracle's own way of showing a missing row rather than a blank line.
                 InfoText = key =>
-                    Debug.Log($"[Terminal] {PFE.UI.Common.PfeTextTableProvider.Shared.Info(key)}"),
+                {
+                    PFE.Systems.Security.SecurityFeedback.ShowInfo(key);
+                    Debug.Log($"[Terminal] {PFE.UI.Common.PfeTextTableProvider.Shared.Info(key)}");
+                },
 
                 // AS3 `World.w.gui.bulb(X, Y)` — the flash at the terminal. Cosmetic, and the port's
                 // particle emitter is per-room rather than global; logged rather than faked.
@@ -766,9 +769,20 @@ namespace PFE.Systems.Map.Rendering
         {
             get
             {
-                int authored = _objectInstance != null ? _objectInstance.GetHoldFrames() : 0;
-                return authored + SecurityGate.ExtraHoldFrames(_objectInstance, _room);
+                return HoldFramesFor(SecurityRuntime.PlayerObject);
             }
+        }
+
+        /// <summary>
+        /// The hold duration computed from <paramref name="user"/>'s own lock-pick time — AS3
+        /// <c>t_action = inter.t_action + pers.getLockPickTime(lock, tip)</c>
+        /// (<c>UnitPlayer.as:1976</c>). The property above has no user and falls back to the local
+        /// player; the interact path uses this overload so a remote peer's lock uses the peer's sheet.
+        /// </summary>
+        public int HoldFramesFor(GameObject user)
+        {
+            int authored = _objectInstance != null ? _objectInstance.GetHoldFrames() : 0;
+            return authored + SecurityGate.ExtraHoldFrames(_objectInstance, _room, user);
         }
 
         /// <summary>
@@ -1112,8 +1126,23 @@ namespace PFE.Systems.Map.Rendering
             if (!IsInteractableDoor) return false;
             if (IsDestroyed) return false;
 
+            if (_triggerSystem != null && _triggerSystem.TryHandleTouchScript(_room, _objectInstance))
+            {
+                return true;
+            }
+
             RunActOsn(user);
             return true;
+        }
+
+        /// <summary>
+        /// The <c>hack</c>/bypass command entry into <c>actOsn()</c> (<c>Interact.as:1704-1707</c>).
+        /// Kept as a wrapper so <see cref="RunActOsn"/> keeps its single private body (the bullet press
+        /// and a player press already share it).
+        /// </summary>
+        public void RunActOsnFromCommand(GameObject user = null)
+        {
+            RunActOsn(user);
         }
 
         /// <summary>
@@ -2533,6 +2562,14 @@ namespace PFE.Systems.Map.Rendering
                 return;
             }
 
+            // AS3 `Interact.act()`'s scrTouch arm sits before the mine/lock gate and returns
+            // (Interact.as:901-905). The latch lives in AreaTriggerSystem, so a second press falls
+            // through to security/actOsn as it does after the oracle nulls scrTouch.
+            if (_triggerSystem != null && _triggerSystem.TryHandleTouchScript(_room, _objectInstance))
+            {
+                return;
+            }
+
             // ── The lock, before anything else ───────────────────────────────────────────────────
             //
             // AS3's `Interact.act()` resolves the mine first, then the lock, and only reaches
@@ -2541,14 +2578,13 @@ namespace PFE.Systems.Map.Rendering
             // the dispatcher instead would let a locked terminal run its `hack_robot` sweep on a
             // failed hack, which is the whole feature inverted.
             SecurityGateOutcome security = SecurityGate.TryWork(user, _objectInstance, _room);
-            if (security == SecurityGateOutcome.Handled)
+
+            // AS3 only falls through to actOsn() after a successful lock check when `at_once > 0`
+            // (`:1224-1227`); otherwise the lock opens and the player presses again to use the door.
+            if (!SecurityGate.ShouldFallThrough(security, _objectInstance))
             {
                 return;
             }
-
-            // `Opened` (a picked lock, a key, or a successful mine defusal) falls through to the
-            // object's own action — AS3's `successUnlock`/`actOsn` chain. `NotLocked` does the same,
-            // which is why the two are not separated here.
 
             RunActOsn(user);
         }

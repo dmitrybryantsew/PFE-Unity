@@ -1264,6 +1264,23 @@ namespace PFE.Core
             // publisher is a unit with no container access.
             PFE.Systems.Map.EnvironmentHazardFeedback.InfoShown -= OnEnvironmentInfo;
             PFE.Systems.Map.EnvironmentHazardFeedback.InfoShown += OnEnvironmentInfo;
+
+            // Terminal results, lock failures and bypass confirmations (`gui.infoText` from
+            // TerminalActions / SecurityGate). Same corner list and resolver.
+            PFE.Systems.Security.SecurityFeedback.InfoShown -= OnSecurityInfo;
+            PFE.Systems.Security.SecurityFeedback.InfoShown += OnSecurityInfo;
+        }
+
+        /// <summary>
+        /// One <c>gui.infoText(key, firstArgument)</c> from the security subsystem — terminal
+        /// banners (<c>term1Act</c>/<c>term2Act</c>/<c>electroOn</c>), lock results and bypass use.
+        /// </summary>
+        private void OnSecurityInfo(string infoKey, string firstArgument)
+        {
+            string line = PickupFeedbackRules.InfoLine(
+                PfeTextTableProvider.Shared, infoKey, firstArgument, null);
+
+            if (line != null) _infoLog?.Push(line);
         }
 
         /// <summary>
@@ -1357,6 +1374,7 @@ namespace PFE.Core
             PFE.Systems.Campaign.QuestFeedbackFeed.LineShown -= OnQuestFeedbackLine;
             PFE.Systems.Campaign.CoopDeathFeedback.MessageShown -= OnCoopDeathMessage;
             PFE.Systems.Map.EnvironmentHazardFeedback.InfoShown -= OnEnvironmentInfo;
+            PFE.Systems.Security.SecurityFeedback.InfoShown -= OnSecurityInfo;
             _landBuildSubscription?.Dispose();
             _landBuildSubscription = null;
         }

@@ -1537,9 +1537,36 @@ namespace PFE.Entities.Player
             // `UnitPlayer.as:2287-2317` — the U pet key: hold > 20 frames sends the pet to the player,
             // release orders it onto an enemy under the cursor (or to the cursor point).
             PollPetCommand(controlActive);
+
+            // AS3 `keyCrack` (default Y, Ctr.as:30 → UnitPlayer.as:2136-2139): the runa/reboot bypass
+            // on the object under the cursor.
+            PollCrackAction(controlActive);
         }
 
         private int _petKeyHeldFrames;
+
+        /// <summary>
+        /// AS3 <c>crackAction()</c> (<c>UnitPlayer.as:2003-2012</c>, key <c>keyCrack</c> =
+        /// <c>Keyboard.Y</c> at <c>Ctr.as:30</c>): use the runa/reboot bypass on the cursor target
+        /// when <c>needRuna</c> answers true. The target lookup already enforces the cursor hit and
+        /// the action range, which are the oracle's own guards.
+        /// </summary>
+        private void PollCrackAction(bool controlActive)
+        {
+            if (!controlActive) return;
+
+            bool pressed = UnityEngine.Input.GetKeyDown(KeyCode.Y) ||
+                (UnityEngine.InputSystem.Keyboard.current != null &&
+                 UnityEngine.InputSystem.Keyboard.current.yKey.wasPressedThisFrame);
+            if (!pressed) return;
+
+            if (CurrentInteractTarget == null) return;
+            if (!(CurrentInteractTarget is PFE.Systems.Security.ISecurityObject security)) return;
+            if (SimAuthorityContext.PeerRole == SimPeerRole.Client) return;
+
+            PFE.Systems.Security.SecurityGate.TryBypass(
+                gameObject, security.ObjectInstance, security.Room);
+        }
 
         private void PollPetCommand(bool controlActive)
         {
@@ -3543,12 +3570,16 @@ namespace PFE.Entities.Player
                 return false;
             }
 
-            if (target is IHoldInteractable hold && hold.HoldFrames > 0)
+            if (target is IHoldInteractable hold)
             {
-                if (_actionInteractor != null &&
-                    _actionInteractor.TryBeginHold(hold, gameObject, hold.WorldPosition))
+                int holdFrames = PlayerActionInteractor.ResolveHoldFrames(hold, gameObject);
+                if (holdFrames > 0)
                 {
-                    return true;
+                    if (_actionInteractor != null &&
+                        _actionInteractor.TryBeginHold(hold, gameObject, hold.WorldPosition, holdFrames))
+                    {
+                        return true;
+                    }
                 }
             }
 

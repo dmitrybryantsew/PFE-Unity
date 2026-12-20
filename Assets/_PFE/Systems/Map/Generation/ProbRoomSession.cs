@@ -4,6 +4,7 @@ using System.Globalization;
 using PFE.Data.Definitions;
 using PFE.Data.Definitions.Campaign;
 using PFE.Systems.Campaign;
+using PFE.Systems.Security;
 
 // The wave metadata is DATA — `LandDefinition` owns the parsed `<wave t='…'>` children alongside the
 // `<con>` children of the same `<prob>` — while this file owns the driver. Aliasing it here keeps both
@@ -959,13 +960,25 @@ namespace PFE.Systems.Map.Generation
 
                 obj.EnsureStructuredData();
 
+                // The live interact gate reads SecurityProfile (SecurityRuntime), not the legacy
+                // lockValue flag. Keep both in sync: a prize box is constructed with the forced
+                // prize lock (SecurityRules.Build, Interact.as:588-593), so prepare/unlock/loot must
+                // clear that profile or the prize stays permanently locked.
+                SecurityProfile profile = SecurityRuntime.ProfileFor(obj, room);
+
                 switch (action)
                 {
                     case PrizeAction.Lock:
-                        // AS3 `inter.setAct("lock", 0)` — lock with no level, i.e. pickable by hand. The
-                        // port's lock level is the field `ObjectVerbCommand` reads.
+                        // AS3 `inter.setAct("lock", 0)` — lock with no level, i.e. unlocked/pickable.
+                        // The port's legacy flag keeps the same state the old tests pin.
                         obj.runtimeState.hasLockValue = true;
                         obj.runtimeState.lockValue = 0f;
+                        if (profile != null)
+                        {
+                            profile.Lock = 0;
+                            profile.SaveLock = 0;
+                            SecurityRuntime.Commit(obj, profile);
+                        }
                         break;
 
                     case PrizeAction.Unlock:
@@ -975,6 +988,11 @@ namespace PFE.Systems.Map.Generation
                         obj.runtimeState.lockValue = 0f;
                         obj.runtimeState.hasMineValue = false;
                         obj.runtimeState.mineValue = 0;
+                        if (profile != null)
+                        {
+                            SecurityRules.ApplyUnlocked(profile);
+                            SecurityRuntime.Commit(obj, profile);
+                        }
                         break;
 
                     case PrizeAction.Loot:
@@ -982,6 +1000,11 @@ namespace PFE.Systems.Map.Generation
                         // box con stops holding the clear open.
                         obj.runtimeState.isOpen = true;
                         obj.runtimeState.lootState = 1;
+                        if (profile != null)
+                        {
+                            SecurityRules.ApplyUnlocked(profile);
+                            SecurityRuntime.Commit(obj, profile);
+                        }
                         break;
                 }
             }
