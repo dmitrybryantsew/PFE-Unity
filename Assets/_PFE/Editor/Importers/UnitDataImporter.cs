@@ -703,6 +703,11 @@ namespace PFE.Editor.Importers
                 SetPrivateField(unit, "isNonLiving", true);
             }
 
+            if (UnitExtrasParser.ParseRetDamage(content))
+            {
+                SetPrivateField(unit, "retDamage", true);
+            }
+
             if (UnitExtrasParser.ParseCanResurrect(content, unit.parentId))
             {
                 SetPrivateField(unit, "canResurrect", true);

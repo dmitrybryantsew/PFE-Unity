@@ -384,6 +384,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
             if (!UnitArchetypeRules.UsesRobotAiFamily(RobotDefinitionId))
             {
+                Brain?.HandleSmallRobotDeath();
                 return;
             }
 
@@ -526,6 +527,29 @@ namespace PFE.Entities.Enemies.Archetypes
             && (Brain.Kind == RobotKind.Drone
                 || Brain.Kind == RobotKind.SpriteBot
                 || Brain.Kind == RobotKind.Vortex);
+
+        protected override bool ApplyCustomSpawnLevelScaling()
+        {
+            if (UnitArchetypeRules.RobotKindFor(RobotDefinitionId) != RobotKind.Msp)
+            {
+                return false;
+            }
+
+            int level = SpawnLevelValue;
+            float hp = BaseMaxHpValue * RobotSmallRobotRules.MspHpScale(level);
+            if (_unitStats != null)
+            {
+                _unitStats.MaxHp.Value = hp;
+                _unitStats.CurrentHp.Value = hp;
+            }
+
+            ScaleMeleeDamage(RobotSmallRobotRules.MspDamageScale(level));
+            SetLevelObservationBonus(RobotSmallRobotRules.MspObservationBonus(level, UnityEngine.Random.value));
+            SetSpawnWallDamage(Definition != null ? Definition.wallDamage : 0f);
+            return true;
+        }
+
+        public override bool IsFixed => base.IsFixed || (Brain != null && Brain.IsMountedFixed);
 
         protected override void Awake()
         {

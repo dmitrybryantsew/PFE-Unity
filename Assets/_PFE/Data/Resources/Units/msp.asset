@@ -151,19 +151,27 @@ MonoBehaviour:
   animations:
     stay:
       row: 0
-      length: 0
+      length: 1
       firstFrame: 0
       returnFrame: 0
-      frameStep: 0
-      replay: 0
+      frameStep: 1
+      replay: 1
+      isStatic: 0
+    wake:
+      row: 0
+      length: 1
+      firstFrame: 1
+      returnFrame: 1
+      frameStep: 1
+      replay: 1
       isStatic: 0
     walk:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 8
+      firstFrame: 2
+      returnFrame: 2
+      frameStep: 1
+      replay: 1
       isStatic: 0
     trot:
       row: 0
@@ -183,11 +191,11 @@ MonoBehaviour:
       isStatic: 0
     jump:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 1
+      firstFrame: 10
+      returnFrame: 10
+      frameStep: 1
+      replay: 1
       isStatic: 0
     die:
       row: 0

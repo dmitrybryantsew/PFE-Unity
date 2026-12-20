@@ -669,6 +669,14 @@ namespace PFE.Data.Definitions
         public bool isMechanical = false;
 
         /// <summary>
+        /// AS3 <c>Unit.retDamage</c> — the <c>&lt;param retdam='1'&gt;</c> flag (<c>Unit.as:1367-1370</c>).
+        /// A unit with this flag reflects contact damage back onto an attacker whose <c>retDam</c>
+        /// melee hit (the player's hoof strike) lands (<c>Unit.as:4081-4084</c>).
+        /// </summary>
+        [Tooltip("AS3 'retdam' — reflects contact damage back onto a retDam melee attacker")]
+        public bool retDamage = false;
+
+        /// <summary>
         /// AS3 <c>Unit.mech</c> — the <b>machine-class</b> flag, from <c>&lt;param mech='1'&gt;</c>
         /// (<c>Unit.as:1400-1406</c>: <c>this.opt.mech = true; this.mech = true;</c>).
         ///

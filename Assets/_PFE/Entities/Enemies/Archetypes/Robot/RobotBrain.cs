@@ -8,8 +8,10 @@ using PFE.Systems.Audio;
 using PFE.Systems.Combat;
 using PFE.Systems.Weapons;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.TileQuery;
 using PFE.Sim.Units;
+using PFE.Systems.Particles;
 using PFE.Systems.Physics;
 using UnityEngine;
 
@@ -195,6 +197,40 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>AS3 <c>Unit.maxSpok</c> (<c>Unit.as:362</c>, declared <c>30</c>).</summary>
         private const int VortexMaxSpok = 30;
 
+        // ── Bespoke small-robot state (UnitSpriteBot / UnitRoller / UnitMsp) ────────────────────
+
+        private bool _spriteBotHostile;
+
+        private bool _rollerInitialized;
+        private int _rollerTimer;
+        private int _rollerSpok;
+        private float _rollerDx;
+        private int _rollerFrame = 1;
+        private int _rollerTurnX;
+        private float _rollerRollDr;
+        private float _rollerRotationDeg;
+
+        private bool _mspInitialized;
+        private bool _mspMountResolved;
+        private int _mspCep;
+        private bool _mspFixed;
+        private int _mspState;
+        private int _mspTimer = -1;
+        private int _mspSpok;
+        private int _mspNapr = 1;
+        private int _mspVNapr;
+        private int _mspTTurn = RobotMovementRules.WallTurnDefaultTicks;
+        private bool _mspDropThrough;
+        private float _mspDx;
+
+        private float _vortexSpinBr;
+
+        public bool IsMountedFixed => _kind == RobotKind.Msp && _mspFixed;
+        public int MspMountSide => _mspCep;
+        public int MspState => _mspState;
+        public bool SpriteBotHostile => _spriteBotHostile;
+        public int RollerVisualFrame => _rollerFrame;
+
 
         public RobotKind Kind { get => _kind; set => _kind = value; }
         public RobotSecondaryKind SecondaryKind { get => _secondaryKind; set => _secondaryKind = value; }
@@ -224,7 +260,9 @@ namespace PFE.Entities.Enemies.Archetypes
         /// the shared port test (<c>lockValue &gt; 0</c> refuses) is the weaker of the two, which can only
         /// ever open a door the robot would not have — never the reverse.
         /// </summary>
-        protected override bool CanOpenDoors => true;
+        protected override bool CanOpenDoors =>
+            _controller != null && _controller.Definition != null
+            && UnitArchetypeRules.UsesRobotAiFamily(_controller.Definition.id);
 
         protected override void Awake()
         {
@@ -236,17 +274,23 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             base.Initialize(tileQuery, simLoop);
             ApplyDefinitionTuning();
+            if (_kind == RobotKind.Msp && !_mspMountResolved && EffectiveTileQuery != null) TryResolveMspMount();
+            if (_spriteBotHostile) _sensors.VisionPower = RobotSmallRobotRules.SpriteBotHostileVisionPower;
         }
 
         public override void OnDefinitionAssigned()
         {
             base.OnDefinitionAssigned();
             ApplyDefinitionTuning();
+            if (_spriteBotHostile) _sensors.VisionPower = RobotSmallRobotRules.SpriteBotHostileVisionPower;
         }
 
         public override void OnPlacementApplied(UnitInstance placement)
         {
             base.OnPlacementApplied(placement);
+
+            if (_spriteBotHostile) _sensors.VisionPower = RobotSmallRobotRules.SpriteBotHostileVisionPower;
+            if (_kind == RobotKind.Msp && !_mspMountResolved && EffectiveTileQuery != null) TryResolveMspMount();
 
             if (!_isAirRobotFamily) return;
 
@@ -298,10 +342,23 @@ namespace PFE.Entities.Enemies.Archetypes
                 _alertSpeed = spd * runRatio;   // runSpeed
                 _aiDist = def.aiDistance > 0 ? def.aiDistance : 1000f;
             }
+            else if (_kind == RobotKind.Roller || _kind == RobotKind.Msp)
+            {
+                // UnitRoller.as:59 — `walkSpeed = sitSpeed = runSpeed = maxSpeed` (11).
+                // UnitMsp moves at maxSpeed with its own accel; no subclass speed ratio.
+                _patrolSpeed = spd;
+                _chaseSpeed = spd;
+                _alertSpeed = spd;
+
+                if (def.detectionDistance > 0)
+                {
+                    _combatRangePixels = def.detectionDistance;
+                }
+            }
             else
             {
                 _patrolSpeed = spd;
-                _chaseSpeed = _kind == RobotKind.Roller ? spd * 2.5f : spd * 1.8f;
+                _chaseSpeed = spd * 1.8f;
                 _alertSpeed = spd * 1.2f;
 
                 if (def.detectionDistance > 0)
@@ -444,6 +501,8 @@ namespace PFE.Entities.Enemies.Archetypes
             if (!_isAirRobotFamily)
             {
                 base.Alarma(sourceX, sourceY);
+                ReactToAlarmOrDamage();
+                if (_kind == RobotKind.SpriteBot) _steerTimer = 3;
                 return;
             }
 
@@ -499,6 +558,7 @@ namespace PFE.Entities.Enemies.Archetypes
             if (!_isAirRobotFamily)
             {
                 base.OnDamaged(amount, damageSourcePx);
+                ReactToAlarmOrDamage();
                 return;
             }
 
@@ -517,6 +577,32 @@ namespace PFE.Entities.Enemies.Archetypes
 
             _blackboard.AlertTimerTicks = EnemyAwarenessMath.FullAwarenessTicks;
             EnterCombatChaseWithoutShout();
+        }
+
+        /// <summary>
+        /// The bespoke small robots' <c>alarma</c>/<c>damage</c> reactions:
+        /// <c>UnitSpriteBot.alarma:72-80</c> (<c>zlo(); aiTCh = 3;</c>), <c>UnitVortex.alarma:85-93</c>
+        /// (<c>aiState = 2; aiTCh = 3;</c>) and <c>UnitMsp</c>'s dormant latch clearing.
+        /// </summary>
+        private void ReactToAlarmOrDamage()
+        {
+            if (_controller == null || !_controller.IsAlive) return;
+
+            switch (_kind)
+            {
+                case RobotKind.SpriteBot:
+                    EnterSpriteBotHostility();
+                    _steerTimer = 3;
+                    break;
+                case RobotKind.Vortex:
+                    _vortexSteerState = RobotSmallRobotRules.VortexAlarmState;
+                    _familyState = 2;
+                    _vortexTimer = RobotSmallRobotRules.VortexAlarmTimerTicks;
+                    break;
+                case RobotKind.Msp:
+                    _isDormant = false;
+                    break;
+            }
         }
 
         /// <summary>
@@ -642,6 +728,13 @@ namespace PFE.Entities.Enemies.Archetypes
             SetWeaponTrigger(false);
             ReleaseSecondaryTrigger();
 
+            if (_kind == RobotKind.SpriteBot || _kind == RobotKind.Vortex
+                || _kind == RobotKind.Roller || _kind == RobotKind.Msp)
+            {
+                SimTickSmallRobot(tickIndex);
+                return;
+            }
+
             base.SimTick(tickIndex);
 
             if (_kind == RobotKind.Drone && _controller != null && _controller.IsAlive)
@@ -657,22 +750,6 @@ namespace PFE.Entities.Enemies.Archetypes
                 if (!IsReplicatedMirror && !EnemyActivity.IsFrozen)
                 {
                     UpdateWeaponAim();
-                }
-
-                // SpriteBot and Vortex steer themselves. Guarded on alive and on the same freeze the base
-                // tick honours: both oracle routines open with `if(sost >= 3) return;` and
-                // `if(World.w.enemyAct <= 0) return;`, so a corpse must not drift and a frozen enemy must
-                // not wander.
-                if (!EnemyActivity.IsFrozen)
-                {
-                    if (_kind == RobotKind.SpriteBot)
-                    {
-                        UpdateSpriteBotSteering();
-                    }
-                    else if (_kind == RobotKind.Vortex)
-                    {
-                        UpdateVortexSteering();
-                    }
                 }
 
                 if (_isAirRobotFamily && !IsReplicatedMirror && !EnemyActivity.IsFrozen)
@@ -829,6 +906,9 @@ namespace PFE.Entities.Enemies.Archetypes
             EnsureSpriteSpeeds();
 
             bool hasTarget = _blackboard.TargetUnit != null;
+            Vector2 celDelta = ComputeCelDeltaAs3(out _);
+            float celDx = celDelta.x;
+            float celDy = celDelta.y;
 
             if (_steerTimer > 0)
             {
@@ -839,13 +919,7 @@ namespace PFE.Entities.Enemies.Archetypes
                 if (hasTarget)
                 {
                     _steerSpeed = _spriteRunSpeed * (UnityEngine.Random.value * 0.6f + 0.7f);
-                    // AS3 `aiRasst = sqrt(celDX*celDX + celDY*celDY)` — derived from the same deltas
-                    // the heading is normalised by, not read from a separate distance field. Deriving
-                    // it here guarantees the vector below is unit length even if a cached distance and
-                    // the deltas ever disagree.
-                    _steerDistance = Mathf.Sqrt(
-                        _blackboard.TargetDeltaX * _blackboard.TargetDeltaX +
-                        _blackboard.TargetDeltaY * _blackboard.TargetDeltaY);
+                    _steerDistance = Mathf.Sqrt(celDx * celDx + celDy * celDy);
                     // floor(rand*50) + 20
                     _steerTimer = UnityEngine.Random.Range(20, 70);
                 }
@@ -859,10 +933,8 @@ namespace PFE.Entities.Enemies.Archetypes
 
                 if (_steerDistance > 500f)
                 {
-                    // celDX / celDY normalised by the distance. `TargetDeltaY` is up-positive, so the
-                    // negation puts it back in AS3's down-positive frame.
-                    _steerDx = _blackboard.TargetDeltaX / _steerDistance;
-                    _steerDy = -_blackboard.TargetDeltaY / _steerDistance;
+                    _steerDx = celDx / _steerDistance;
+                    _steerDy = celDy / _steerDistance;
                 }
                 else
                 {
@@ -877,6 +949,190 @@ namespace PFE.Entities.Enemies.Archetypes
             MoveHorizontal(_steerDx * _steerSpeed);
             // The one place the mirror is undone: AS3's down-positive dy becomes Unity's up-positive Y.
             SetVerticalSpeed(-_steerDy * _steerSpeed);
+        }
+
+        /// <summary>
+        /// AS3's <c>celDX</c>/<c>celDY</c> (<c>Unit.as:4733-4734</c>): the signed offset from this
+        /// unit's feet to the target's aim point, with <c>celDY</c> in AS3's down-positive frame
+        /// measured from this unit's body <b>top</b> (<c>celY - Y + scY</c>). <paramref name="hasCelUnit"/>
+        /// is false when the point comes from the last-known position rather than a live unit.
+        /// </summary>
+        private Vector2 ComputeCelDeltaAs3(out bool hasCelUnit)
+        {
+            Vector2 selfFeet = FeetPixels;
+            float heightPx = (_controller != null && _controller.Stats != null && _controller.Stats.Height > 0f)
+                ? _controller.Stats.Height * TileQueryConstants.UnitToPixel
+                : 50f;
+
+            Vector2 celPx;
+            if (_blackboard.TargetUnit != null)
+            {
+                celPx = EnemySensors.GetUnitAimPixels(_blackboard.TargetUnit);
+                hasCelUnit = true;
+            }
+            else if (_blackboard.HasLastKnownTargetPosition)
+            {
+                celPx = _blackboard.LastKnownTargetPosition;
+                hasCelUnit = false;
+            }
+            else
+            {
+                celPx = selfFeet + new Vector2(0f, heightPx * 0.5f);
+                hasCelUnit = false;
+            }
+
+            float celDx = celPx.x - selfFeet.x;
+            float celDy = RobotMovementRules.CelDy(selfFeet.y, heightPx, celPx.y);
+            return new Vector2(celDx, celDy);
+        }
+
+        private Vector2 FeetPixels => (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+
+        private ITileQueryService EffectiveTileQuery =>
+            _tileQuery ?? (_controller != null ? _controller.TileQuery : null);
+
+        private void SyncSmallRobotState(EnemyAIState state)
+        {
+            if (_currentState == EnemyAIState.Dead || _currentState == state) return;
+            _currentState = state;
+            (_controller as EnemyController)?.OnAIStateChanged(state);
+        }
+
+        // ── Bespoke small-robot control loops ───────────────────────────────────────────────────
+
+        private void SimTickSmallRobot(int tickIndex)
+        {
+            if (_currentState == EnemyAIState.Dead)
+            {
+                UpdateAnimation();
+                return;
+            }
+
+            if (IsReplicatedMirror)
+            {
+                UpdateAnimation();
+                return;
+            }
+
+            if (EnemyActivity.IsFrozen)
+            {
+                UpdateAnimation();
+                TickWeapons();
+                return;
+            }
+
+            if (_controller == null)
+            {
+                return;
+            }
+
+            if (_controller.IsStunned)
+            {
+                if (_kind == RobotKind.Msp)
+                {
+                    _mspState = 0;
+                    _mspTimer = 3;
+                    _familyState = 0;
+                }
+                StopMovement();
+                UpdateAnimation();
+                return;
+            }
+
+            UpdatePerception(tickIndex);
+
+            switch (_kind)
+            {
+                case RobotKind.SpriteBot:
+                    TickSpriteBot();
+                    break;
+                case RobotKind.Vortex:
+                    TickVortex();
+                    break;
+                case RobotKind.Roller:
+                    TickRoller();
+                    break;
+                case RobotKind.Msp:
+                    TickMsp();
+                    break;
+            }
+
+            UpdateAnimation();
+            TickWeapons();
+        }
+
+        private void TickSpriteBot()
+        {
+            if (_blackboard.TargetUnit != null && _blackboard.HasLineOfSight)
+            {
+                EnterSpriteBotHostility();
+            }
+
+            _familyState = _spriteBotHostile ? 1 : 0;
+            UpdateSpriteBotSteering();
+            ExecuteAttackAction();
+            SyncSmallRobotState(_spriteBotHostile ? EnemyAIState.CombatChase : EnemyAIState.Idle);
+        }
+
+        private void EnterSpriteBotHostility()
+        {
+            if (_spriteBotHostile || _controller == null || !_controller.IsAlive) return;
+
+            _spriteBotHostile = true;
+            _familyState = 1;
+            _sensors.VisionPower = RobotSmallRobotRules.SpriteBotHostileVisionPower;
+
+            if (_animator != null && _animator.SheetCellCount > RobotSmallRobotRules.SpriteBotHostileCell)
+            {
+                _animator.SetForcedCell(RobotSmallRobotRules.SpriteBotHostileCell);
+            }
+
+            SyncSmallRobotState(EnemyAIState.CombatChase);
+        }
+
+        /// <summary><c>UnitSpriteBot.setNull(true)</c> (<c>UnitSpriteBot.as:54-61</c>): frame 1, vision 0.3, calm.</summary>
+        public void ResetSpriteBotHostility()
+        {
+            _spriteBotHostile = false;
+            _familyState = 0;
+            _steerTimer = UnityEngine.Random.Range(5, 55);
+            _sensors.VisionPower = _controller != null
+                ? _controller.VisionPower
+                : RobotSmallRobotRules.SpriteBotCalmVisionPower;
+
+            if (_animator != null && _animator.SheetCellCount > RobotSmallRobotRules.SpriteBotCalmCell)
+            {
+                _animator.SetForcedCell(RobotSmallRobotRules.SpriteBotCalmCell);
+            }
+
+            SyncSmallRobotState(EnemyAIState.Idle);
+        }
+
+        /// <summary>AS3 <c>Unit.setNull(reset)</c> hook for the bespoke robots' spawn/reuse reset.</summary>
+        public void SetNull(bool reset = true)
+        {
+            if (!reset) return;
+
+            switch (_kind)
+            {
+                case RobotKind.SpriteBot:
+                    ResetSpriteBotHostility();
+                    break;
+                case RobotKind.Roller:
+                    _familyState = 0;
+                    _rollerSpok = 0;
+                    _rollerDx = 0f;
+                    _rollerTimer = 0;
+                    _rollerFrame = 1;
+                    _animator?.SetForcedCell(0);
+                    break;
+                case RobotKind.Msp:
+                    _mspState = 0;
+                    _familyState = 0;
+                    _mspSpok = 0;
+                    _mspDx = 0f;
+                    break;
+            }
         }
 
         /// <summary>
@@ -941,6 +1197,16 @@ namespace PFE.Entities.Enemies.Archetypes
         /// values and the same <c>if(|v|² &gt; maxSpeed²) v *= 0.95</c> is applied here instead. The
         /// steady-state speed matches; the approach curve is shorter.</para>
         /// </summary>
+        private void TickVortex()
+        {
+            if (_controller == null) return;
+
+            UpdateVortexSteering();
+            ExecuteAttackAction();
+            SyncSmallRobotState(_vortexSteerState == 1 ? EnemyAIState.CombatChase :
+                                _vortexSteerState == 2 ? EnemyAIState.Alert : EnemyAIState.Idle);
+        }
+
         private void UpdateVortexSteering()
         {
             EnsureVortexSpeeds();
@@ -991,6 +1257,7 @@ namespace PFE.Entities.Enemies.Archetypes
                     }
                 }
             }
+            _familyState = _vortexSteerState;
 
             // One block, one condition, as in the oracle (`:151-166`): the meter update and the
             // acceleration impulse are the same event, and the velocity is nudged on one tick in ten
@@ -1001,6 +1268,9 @@ namespace PFE.Entities.Enemies.Archetypes
                 {
                     _vortexSpok = VortexMaxSpok + 10;
                     _vortexSteerState = 1;
+                    _familyState = 1;
+                    Vector2 targetAim = EnemySensors.GetUnitAimPixels(_blackboard.TargetUnit);
+                    ApplyFacing(targetAim.x > posPx.x ? 1 : -1);
                 }
                 else if (_vortexSpok > 0)
                 {
@@ -1041,10 +1311,116 @@ namespace PFE.Entities.Enemies.Archetypes
                 _vortexSpdY *= 0.95f;
             }
 
-            ApplyFacing(_vortexCelX > selfX ? 1 : -1);
+            ResolveVortexMotionCollisions(out int turnX, out bool hitCeiling, out bool hitFloor);
+
+            if (turnX != 0)
+            {
+                int oldFacing = _controller.FacingDirection >= 0 ? 1 : -1;
+                Vector2 feetPx = FeetPixels;
+
+                _controller.EmitParticle(
+                    RobotSmallRobotRules.VortexCutSparkId,
+                    RobotSmallRobotRules.VortexCutSparkPosition(feetPx, oldFacing),
+                    new ParticleSpec
+                    {
+                        Kol = UnityEngine.Random.Range(
+                            RobotSmallRobotRules.VortexCutSparkMin,
+                            RobotSmallRobotRules.VortexCutSparkMaxExclusive),
+                        DX = _vortexSpdX,
+                    });
+                RobotCtrl?.Sound?.Play(RobotSmallRobotRules.VortexCutSoundId, transform.position);
+
+                DamageVortexWallTile(oldFacing, feetPx);
+
+                _vortexSpdX = RobotSmallRobotRules.VortexWallBounceHorizontal(_vortexSpdX, turnX);
+                ApplyFacing(turnX);
+                _vortexTimer = 0;
+            }
+
+            if ((hitCeiling && _vortexSpdY < 0f) || (hitFloor && _vortexSpdY > 0f))
+            {
+                _vortexSpdY = RobotSmallRobotRules.VortexBounceVerticalVelocity(_vortexSpdY);
+            }
 
             MoveHorizontal(_vortexSpdX);
             SetVerticalSpeed(-_vortexSpdY);
+
+            float spinDx = _controller.VelocityPixelsPerFrame.x;
+            _vortexSpinBr = RobotSmallRobotRules.StepVortexSpin(_vortexSpinBr, spinDx);
+            if (_animator != null)
+            {
+                _animator.SetVisualRotationDegrees(RobotSmallRobotRules.VortexVisualRotationDegrees(
+                    _vortexSpinBr, _controller.FacingDirection >= 0 ? 1 : -1));
+            }
+        }
+
+        private void ResolveVortexMotionCollisions(out int turnX, out bool hitCeiling, out bool hitFloor)
+        {
+            turnX = 0;
+            hitCeiling = false;
+            hitFloor = false;
+
+            if (_motor != null)
+            {
+                if (_motor.State.WallLeft) turnX = 1;
+                else if (_motor.State.WallRight) turnX = -1;
+                hitCeiling = _motor.State.HitCeiling;
+                hitFloor = _motor.State.IsGrounded;
+                return;
+            }
+
+            ITileQueryService query = EffectiveTileQuery;
+            if (query == null || query.Room == null || _controller == null) return;
+
+            RoomInstance room = query.Room;
+            Vector2 localFeet = FeetPixels - query.OriginPixel;
+            Vector2 size = _controller.SpriteSizePixels;
+            float widthPx = size.x > 0f ? size.x : 30f;
+            float heightPx = size.y > 0f ? size.y : 30f;
+            int direction = _vortexSpdX < 0f ? -1
+                : (_vortexSpdX > 0f ? 1 : (_controller.FacingDirection < 0 ? -1 : 1));
+
+            if (direction < 0 && room.IsWallAtRoomLocalPixels(
+                    new Vector2(localFeet.x - widthPx * 0.5f - 2f, localFeet.y + heightPx * 0.5f)))
+            {
+                turnX = 1;
+            }
+            else if (direction > 0 && room.IsWallAtRoomLocalPixels(
+                         new Vector2(localFeet.x + widthPx * 0.5f + 2f, localFeet.y + heightPx * 0.5f)))
+            {
+                turnX = -1;
+            }
+
+            hitCeiling = room.IsWallAtRoomLocalPixels(new Vector2(localFeet.x, localFeet.y + heightPx + 2f));
+            hitFloor = room.IsWallAtRoomLocalPixels(new Vector2(localFeet.x, localFeet.y - 2f));
+        }
+
+        private void DamageVortexWallTile(int facing, Vector2 feetWorldPixels)
+        {
+            ITileQueryService query = EffectiveTileQuery;
+            RoomInstance room = query != null ? query.Room : null;
+            if (room == null || _controller == null) return;
+
+            Vector2 size = _controller.SpriteSizePixels;
+            float widthPx = size.x > 0f ? size.x : 30f;
+            float heightPx = size.y > 0f ? size.y : 30f;
+            Vector2 localFeet = feetWorldPixels - query.OriginPixel;
+            Vector2 probeLocal = new Vector2(
+                localFeet.x + facing * (widthPx * 0.5f + 4f),
+                localFeet.y + heightPx * 0.5f);
+
+            TileData tile = room.GetTileAtCoord(WorldCoordinates.PixelToTile(probeLocal));
+            if (tile == null || !tile.IsDamageable()) return;
+
+            Vector2 worldHitUnits = (probeLocal + query.OriginPixel) * TileQueryConstants.PixelToUnit;
+            TileDamageApplicator.ApplyHit(
+                tile,
+                RobotSmallRobotRules.VortexWallDestroyPower,
+                RobotSmallRobotRules.VortexWallDecal,
+                room,
+                room.Decals,
+                worldHitUnits,
+                debugSettings: null);
         }
 
         /// <summary>AS3 <c>Obj.norma</c> (<c>Obj.as:248-256</c>) — clamp a vector to a maximum length.</summary>
@@ -1085,6 +1461,764 @@ namespace PFE.Entities.Enemies.Archetypes
             _vortexWalkSpeed = spd;
             _vortexRunSpeed = spd * 3f;
             _vortexSpeedsReady = true;
+        }
+
+        // ── UnitSpriteBot.attack() (UnitSpriteBot.as:170-176) ────────────────────────────────────
+
+        private void ExecuteSpriteBotAttack()
+        {
+            if (_controller == null || !_controller.IsAlive) return;
+            if (!_spriteBotHostile) return;
+            if (_blackboard.TargetUnit == null) return;
+            if (_blackboard.ShockTimerTicks > 0) return;
+            if (EnemyActivity.Value < EnemyActivity.Full) return;
+
+            if (UnityEngine.Random.value < RobotSmallRobotRules.SpriteBotAttackChance)
+            {
+                SetWeaponTrigger(true);
+            }
+        }
+
+        // ── UnitVortex.control()'s attKorp (UnitVortex.as:193-196) ───────────────────────────────
+
+        private void ExecuteVortexAttack()
+        {
+            if (_controller == null || !_controller.IsAlive) return;
+            if (_vortexSteerState != 1 && _familyState != 1) return;
+            if (_blackboard.TargetUnit == null) return;
+            if (_blackboard.ShockTimerTicks > 0) return;
+            if (EnemyActivity.Value < EnemyActivity.Full) return;
+
+            _controller.TryContactAttack(_blackboard.TargetUnit, RobotSmallRobotRules.VortexContactDamageScale);
+        }
+
+        // ── UnitRoller.control() / attack() (UnitRoller.as:143-306) ──────────────────────────────
+
+        private void EnsureRollerInitialized()
+        {
+            if (_rollerInitialized || _controller == null) return;
+
+            _rollerInitialized = true;
+            _rollerTimer = UnityEngine.Random.Range(0, 10);
+            _rollerSpok = 0;
+            _rollerDx = 0f;
+            _rollerFrame = 1;
+            _rollerTurnX = 0;
+            _rollerRollDr = 0f;
+            _rollerRotationDeg = UnityEngine.Random.value * 360f;
+            _aiNapr = 1;
+            _aiTTurn = RobotMovementRules.WallTurnDefaultTicks;
+            _familyState = 0;
+
+            ApplyFacing(1);
+            if (_animator != null && _animator.SheetCellCount > 0)
+            {
+                _animator.SetForcedCell(0);
+                _animator.SetVisualRotationDegrees(_rollerRotationDeg);
+            }
+        }
+
+        private void TickRoller()
+        {
+            if (_controller == null) return;
+            EnsureRollerInitialized();
+
+            if (RobotSmallRobotRules.RollerDiesInWater(_controller.IsInWater, _controller.IsFullySubmerged))
+            {
+                KillSelf();
+                return;
+            }
+
+            if (_rollerTimer > 0)
+            {
+                _rollerTimer--;
+            }
+            else
+            {
+                _familyState = _rollerSpok == 0 ? 0 : 1;
+                _rollerTimer = UnityEngine.Random.Range(40, 90);
+            }
+
+            Vector2 cel = ComputeCelDeltaAs3(out bool hasCelUnit);
+            float celDx = cel.x;
+            float celDy = cel.y;
+
+            if (EnemyActivity.Value > 1 && _rollerTimer % 10 == 1)
+            {
+                if (hasCelUnit)
+                {
+                    _rollerSpok = VortexMaxSpok;
+                }
+                else if (_rollerSpok > 0)
+                {
+                    _rollerSpok--;
+                }
+
+                _aiVNapr = RobotMovementRules.VerticalDirection(celDy);
+            }
+
+            float accel = _controller.Stats != null ? _controller.Stats.Acceleration : 0.8f;
+
+            if (_familyState == 0)
+            {
+                if (_controller.IsGrounded && _controller.OverhangLeft > 0.5f && _aiNapr < 0) _rollerTurnX = 1;
+                if (_controller.IsGrounded && _controller.OverhangRight > 0.5f && _aiNapr > 0) _rollerTurnX = -1;
+
+                if (_rollerDx > 0f) _rollerDx = Mathf.Max(0f, _rollerDx - accel);
+                else if (_rollerDx < 0f) _rollerDx = Mathf.Min(0f, _rollerDx + accel);
+            }
+            else if (_familyState == 1)
+            {
+                float jumpRequest = 0f;
+
+                if (_rollerTimer % RobotMovementRules.TraversalCadenceTicks == 1)
+                {
+                    if (UnityEngine.Random.value < 0.9f)
+                    {
+                        if (celDy > RobotMovementRules.DropThroughBandPixels) _dropThrough = true;
+                        if (_aiVNapr < 0 && UnityEngine.Random.value < 0.5f)
+                        {
+                            jumpRequest = UnityEngine.Random.value * 0.5f + 0.5f;
+                        }
+                    }
+                    else
+                    {
+                        _dropThrough = false;
+                        jumpRequest = 0f;
+                    }
+
+                    if (celDx > 100f)
+                    {
+                        _aiNapr = 1;
+                        ApplyFacing(1);
+                    }
+                    if (celDx < -100f)
+                    {
+                        _aiNapr = -1;
+                        ApplyFacing(-1);
+                    }
+                }
+
+                float maxSpeed = _controller.Stats != null && _controller.Stats.moveSpeed > 0f
+                    ? _controller.Stats.moveSpeed
+                    : 11f;
+                float rate = _controller.IsLevitated
+                    ? (_controller.Stats != null ? _controller.Stats.levitationAcceleration : 1.6f)
+                    : accel;
+
+                if (_aiNapr == -1)
+                {
+                    if (_rollerDx > -maxSpeed) _rollerDx -= rate;
+                }
+                else if (_rollerDx < maxSpeed)
+                {
+                    _rollerDx += rate;
+                }
+
+                if (_controller.IsGrounded && UnityEngine.Random.value < 0.5f && _aiVNapr <= 0 &&
+                    ((_aiNapr < 0 && _controller.OverhangLeft > 0.5f) ||
+                     (_aiNapr > 0 && _controller.OverhangRight > 0.5f)))
+                {
+                    jumpRequest = 0.5f;
+                }
+
+                ResolveRollerWallCollision(out int turnX, out bool hitCeiling);
+                if (turnX != 0)
+                {
+                    int reset = UnityEngine.Random.Range(
+                        RobotMovementRules.WallTurnResetMinTicks,
+                        RobotMovementRules.WallTurnResetMinTicks + RobotMovementRules.WallTurnResetSpanTicks);
+                    RobotMovementRules.WallTurnResult turn = RobotMovementRules.StepWallTurn(
+                        turnX, hitCeiling, _aiTTurn, UnityEngine.Random.value, reset);
+                    _aiTTurn = turn.AiTTurn;
+                    if (turn.Jump) jumpRequest = 1f;
+                    if (turn.NewDirection != 0)
+                    {
+                        _aiNapr = turn.NewDirection;
+                        ApplyFacing(_aiNapr);
+                    }
+                }
+                _rollerTurnX = 0;
+
+                if (jumpRequest > 0f)
+                {
+                    RollerJump(jumpRequest);
+                }
+
+                if (hasCelUnit)
+                {
+                    ExecuteRollerAttack();
+                }
+            }
+
+            MoveHorizontal(_rollerDx);
+
+            ITileQueryService rollerQuery = EffectiveTileQuery;
+            if (rollerQuery != null && rollerQuery.Room != null)
+            {
+                float roomLocalFeetY = transform.position.y * TileQueryConstants.UnitToPixel - rollerQuery.OriginPixel.y;
+                if (RobotMovementRules.IsNearRoomFloor(roomLocalFeetY)) _dropThrough = false;
+            }
+            SetDropThroughPlatforms(_dropThrough);
+
+            UpdateRollerVisuals();
+            SyncSmallRobotState(_familyState == 1 ? EnemyAIState.CombatChase : EnemyAIState.Idle);
+        }
+
+        private void ExecuteRollerAttack()
+        {
+            if (_controller == null || !_controller.IsAlive) return;
+            if (_blackboard.TargetUnit == null) return;
+
+            Vector2 cel = ComputeCelDeltaAs3(out bool hasCelUnit);
+            if (!hasCelUnit) return;
+            if (!RobotSmallRobotRules.RollerAttackWindow(cel.x, cel.y)) return;
+
+            if (_blackboard.ShockTimerTicks <= 0)
+            {
+                _controller.TryContactAttack(
+                    _blackboard.TargetUnit, RobotSmallRobotRules.RollerAttackDamageScale);
+            }
+
+            RollerJump(RobotSmallRobotRules.RollerPostAttackJumpForce);
+        }
+
+        private void ResolveRollerWallCollision(out int turnX, out bool hitCeiling)
+        {
+            turnX = _rollerTurnX;
+            hitCeiling = false;
+
+            if (_motor != null)
+            {
+                if (_motor.State.WallLeft) turnX = 1;
+                else if (_motor.State.WallRight) turnX = -1;
+                hitCeiling = _motor.State.HitCeiling;
+                return;
+            }
+
+            ITileQueryService query = EffectiveTileQuery;
+            if (query == null || query.Room == null || _controller == null) return;
+
+            RoomInstance room = query.Room;
+            Vector2 localFeet = FeetPixels - query.OriginPixel;
+            Vector2 size = _controller.SpriteSizePixels;
+            float widthPx = size.x > 0f ? size.x : 30f;
+            float heightPx = size.y > 0f ? size.y : 30f;
+            float dir = _aiNapr >= 0 ? 1f : -1f;
+
+            if (room.IsWallAtRoomLocalPixels(
+                    new Vector2(localFeet.x + dir * (widthPx * 0.5f + 2f), localFeet.y + heightPx * 0.5f)))
+            {
+                turnX = _aiNapr >= 0 ? -1 : 1;
+            }
+
+            hitCeiling = room.IsWallAtRoomLocalPixels(new Vector2(localFeet.x, localFeet.y + heightPx + 2f));
+        }
+
+        private void RollerJump(float force)
+        {
+            if (_controller == null || !_controller.IsGrounded) return;
+            float jumpForce = _controller.Stats != null ? _controller.Stats.JumpForce : 0f;
+            if (jumpForce <= 0f) return;
+            JumpVertical(jumpForce * force);
+        }
+
+        private float ComputeRollerRasst2()
+        {
+            UnitController gg = PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
+            if (gg == null) gg = _blackboard.TargetUnit;
+            if (gg == null || _controller == null) return -1f;
+
+            Vector2 selfFeet = FeetPixels;
+            Vector2 ggFeet = (Vector2)gg.transform.position * TileQueryConstants.UnitToPixel;
+            float selfHeight = _controller.Stats != null ? _controller.Stats.Height * TileQueryConstants.UnitToPixel : 30f;
+            float ggHeight = gg.Stats != null ? gg.Stats.Height * TileQueryConstants.UnitToPixel : 50f;
+
+            float dx = ggFeet.x - selfFeet.x;
+            float dy = (ggFeet.y + ggHeight * 0.75f) - (selfFeet.y + selfHeight * 0.5f);
+            return dx * dx + dy * dy;
+        }
+
+        private void UpdateRollerVisuals()
+        {
+            float rasst2 = ComputeRollerRasst2();
+            int nextFrame = RobotSmallRobotRules.RollerFrameFor(_rollerFrame, _familyState, rasst2);
+            if (nextFrame != _rollerFrame)
+            {
+                _rollerFrame = nextFrame;
+                if (_animator != null && _animator.SheetCellCount > _rollerFrame - 1)
+                {
+                    _animator.SetForcedCell(_rollerFrame - 1);
+                }
+            }
+
+            if (_controller.IsGrounded)
+            {
+                _rollerRollDr = RobotSmallRobotRules.RollerRollDr(_controller.VelocityPixelsPerFrame.x);
+            }
+
+            _rollerRotationDeg += _rollerRollDr;
+            if (_animator != null)
+            {
+                _animator.SetVisualRotationDegrees(_rollerRotationDeg);
+            }
+        }
+
+        // ── UnitMsp.control() / putLoc / animate (UnitMsp.as:15-386) ─────────────────────────────
+
+        private void EnsureMspInitialized()
+        {
+            if (_mspInitialized || _controller == null) return;
+
+            _mspInitialized = true;
+            _mspState = 0;
+            _mspTimer = UnityEngine.Random.Range(0, 10);
+            _mspSpok = 0;
+            _mspNapr = _controller.FacingDirection >= 0 ? 1 : -1;
+            _mspVNapr = 0;
+            _mspTTurn = RobotMovementRules.WallTurnDefaultTicks;
+            _mspDropThrough = false;
+            _mspDx = 0f;
+            _familyState = 0;
+        }
+
+        private void TryResolveMspMount()
+        {
+            ITileQueryService query = EffectiveTileQuery;
+            if (_mspMountResolved || query == null || _controller == null) return;
+
+            RoomInstance room = query.Room;
+            if (room == null) return;
+
+            _mspMountResolved = true;
+
+            Vector2 feetWorld = FeetPixels;
+            Vector2 localFeet = feetWorld - query.OriginPixel;
+            Vector2 size = _controller.SpriteSizePixels;
+            float widthPx = size.x > 0f ? size.x : 30f;
+            float heightPx = size.y > 0f ? size.y : 30f;
+
+            bool airBelow = !room.IsWallAtRoomLocalPixels(new Vector2(localFeet.x, localFeet.y - 10f));
+            bool ceiling = room.IsWallAtRoomLocalPixels(new Vector2(localFeet.x, localFeet.y + 50f));
+            bool left = room.IsWallAtRoomLocalPixels(new Vector2(localFeet.x - 40f, localFeet.y + 10f));
+            bool right = room.IsWallAtRoomLocalPixels(new Vector2(localFeet.x + 40f, localFeet.y + 10f));
+
+            RobotSmallRobotRules.MspMountResult mount = RobotSmallRobotRules.DetectMspMount(
+                airBelow, ceiling, left, right, widthPx, heightPx);
+
+            _mspCep = mount.Side;
+            _mspFixed = mount.Side != RobotSmallRobotRules.MspMountNone;
+
+            if (_mspFixed)
+            {
+                Vector2 newWorldPx = feetWorld + mount.OffsetPixels;
+                var newPosition = new Vector3(
+                    newWorldPx.x * TileQueryConstants.PixelToUnit,
+                    newWorldPx.y * TileQueryConstants.PixelToUnit,
+                    transform.position.z);
+                transform.position = newPosition;
+                if (_motor != null) _motor.SetUnityPosition(newPosition);
+                _isDormant = true;
+            }
+
+            ApplyMspMountVisual();
+        }
+
+        private void ApplyMspMountVisual()
+        {
+            if (_animator == null) return;
+
+            Vector2 size = _controller != null ? _controller.SpriteSizePixels : new Vector2(30f, 30f);
+            float widthPx = size.x > 0f ? size.x : 30f;
+            float heightPx = size.y > 0f ? size.y : 30f;
+
+            _animator.SetVisualOffsetPixels(
+                RobotSmallRobotRules.MspMountVisualOffsetPixels(_mspCep, widthPx, heightPx));
+            _animator.SetVisualRotationDegrees(
+                RobotSmallRobotRules.MspMountVisualRotationUnityDegrees(_mspCep));
+        }
+
+        private void TickMsp()
+        {
+            if (_controller == null) return;
+            EnsureMspInitialized();
+            if (!_mspMountResolved) TryResolveMspMount();
+
+            if (_controller.IsLevitated && _mspState <= 1 && _controller.IsAlive)
+            {
+                _blackboard.ShockTimerTicks = StaggerMath.LevitationTicks;
+                _mspState = 3;
+                _familyState = 3;
+                _isDormant = false;
+                Budilo();
+            }
+
+            if (EnemyActivity.Value <= 0) return;
+
+            if (_mspState >= 3 && _mspCep > 0)
+            {
+                _mspCep = 0;
+                _mspFixed = false;
+                ApplyMspMountVisual();
+            }
+
+            if (_isDormant)
+            {
+                StopMovement();
+                ApplyMspMountVisual();
+                if (_blackboard.TargetUnit != null && _blackboard.HasLineOfSight)
+                {
+                    _isDormant = false;
+                    _mspState = 2;
+                    _familyState = 2;
+                    _mspTimer = UnityEngine.Random.Range(30, 40);
+                }
+                SyncSmallRobotState(EnemyAIState.Idle);
+                return;
+            }
+
+            if (_mspTimer > 0)
+            {
+                _mspTimer--;
+            }
+            else if (_mspState == 2)
+            {
+                if (_blackboard.TargetUnit != null)
+                {
+                    _mspSpok = VortexMaxSpok + 10;
+                    Vector2 wakeCel = ComputeCelDeltaAs3(out _);
+                    if (wakeCel.x > 40f) _mspNapr = 1;
+                    if (wakeCel.x < -40f) _mspNapr = -1;
+                    _mspState = 3;
+                }
+                else
+                {
+                    _mspState = 1;
+                }
+            }
+            else
+            {
+                if (_mspSpok <= 0)
+                {
+                    _mspState = 1;
+                    _mspTimer = UnityEngine.Random.Range(40, 80);
+                }
+                else
+                {
+                    _mspTimer = UnityEngine.Random.Range(40, 90);
+                }
+
+                if (_mspSpok > 0) _mspState = 4;
+                if (_mspSpok >= VortexMaxSpok) _mspState = 3;
+            }
+            _familyState = _mspState;
+
+            if (EnemyActivity.Value > 1 && _mspTimer % 10 == 1)
+            {
+                if (_blackboard.TargetUnit != null)
+                {
+                    if (_mspState <= 1)
+                    {
+                        _mspState = 2;
+                        _familyState = 2;
+                        _mspTimer = UnityEngine.Random.Range(30, 40);
+                    }
+                    else if (_mspState >= 3)
+                    {
+                        _mspState = 3;
+                        _familyState = 3;
+                    }
+                }
+                else if (_mspSpok > 0)
+                {
+                    _mspSpok--;
+                }
+            }
+
+            if (_mspState >= 3 && _mspCep > 0)
+            {
+                _mspCep = 0;
+                _mspFixed = false;
+                ApplyMspMountVisual();
+            }
+
+            if (_mspFixed)
+            {
+                StopMovement();
+                SyncSmallRobotState(EnemyAIState.Alert);
+                return;
+            }
+
+            Vector2 cel = ComputeCelDeltaAs3(out bool hasCelUnit);
+            float celDx = cel.x;
+            float celDy = cel.y;
+
+            if (celDy > RobotMovementRules.VerticalAwarenessBandPixels) _mspVNapr = 1;
+            else if (celDy < -RobotMovementRules.VerticalAwarenessBandPixels) _mspVNapr = -1;
+            else _mspVNapr = 0;
+
+            if (_mspState == 3)
+            {
+                float jumpRequest = 0f;
+
+                if (_mspTimer % RobotMovementRules.TraversalCadenceTicks == 1)
+                {
+                    if (UnityEngine.Random.value < 0.9f)
+                    {
+                        if (celDy > RobotMovementRules.DropThroughBandPixels) _mspDropThrough = true;
+                        if (_mspVNapr < 0 && UnityEngine.Random.value < 0.2f) jumpRequest = 1f;
+                    }
+                    else
+                    {
+                        _mspDropThrough = false;
+                        jumpRequest = 0f;
+                    }
+
+                    if (celDx > 40f) _mspNapr = 1;
+                    if (celDx < -40f) _mspNapr = -1;
+                    ApplyFacing(_mspNapr);
+                }
+
+                float maxSpeed = _controller.Stats != null && _controller.Stats.moveSpeed > 0f
+                    ? _controller.Stats.moveSpeed
+                    : 11f;
+                float accel = _controller.Stats != null ? _controller.Stats.Acceleration : 0.8f;
+                float levitAccel = _controller.Stats != null ? _controller.Stats.levitationAcceleration : 0.8f;
+
+                if (_controller.IsLevitated)
+                {
+                    if (_mspNapr == -1)
+                    {
+                        if (_mspDx > -maxSpeed) _mspDx -= levitAccel;
+                    }
+                    else if (_mspDx < maxSpeed)
+                    {
+                        _mspDx += levitAccel;
+                    }
+                }
+                else if (_mspNapr == -1)
+                {
+                    if (_mspDx > -maxSpeed) _mspDx -= accel;
+                }
+                else if (_mspDx < maxSpeed)
+                {
+                    _mspDx += accel;
+                }
+
+                if (_controller.IsGrounded && UnityEngine.Random.value < 0.5f && _mspVNapr <= 0 &&
+                    ((_mspNapr < 0 && _controller.OverhangLeft > 0.5f) ||
+                     (_mspNapr > 0 && _controller.OverhangRight > 0.5f)))
+                {
+                    jumpRequest = 0.5f;
+                }
+
+                ResolveMspWallCollision(out int turnX, out bool hitCeiling);
+                if (turnX != 0)
+                {
+                    int reset = UnityEngine.Random.Range(
+                        RobotMovementRules.WallTurnResetMinTicks,
+                        RobotMovementRules.WallTurnResetMinTicks + RobotMovementRules.WallTurnResetSpanTicks);
+                    RobotMovementRules.WallTurnResult turn = RobotMovementRules.StepWallTurn(
+                        turnX, hitCeiling, _mspTTurn, UnityEngine.Random.value, reset);
+                    _mspTTurn = turn.AiTTurn;
+                    if (turn.Jump) jumpRequest = 1f;
+                    if (turn.NewDirection != 0)
+                    {
+                        _mspNapr = turn.NewDirection;
+                        ApplyFacing(_mspNapr);
+                    }
+                }
+
+                if (jumpRequest > 0f)
+                {
+                    MspJump(jumpRequest);
+                }
+
+                if (hasCelUnit)
+                {
+                    ExecuteMspAttack();
+                    if (_controller == null || !_controller.IsAlive) return;
+                }
+            }
+            else
+            {
+                _mspDx = 0f;
+            }
+
+            MoveHorizontal(_mspDx);
+
+            ITileQueryService mspQuery = EffectiveTileQuery;
+            if (mspQuery != null && mspQuery.Room != null)
+            {
+                float roomLocalFeetY = transform.position.y * TileQueryConstants.UnitToPixel - mspQuery.OriginPixel.y;
+                if (RobotMovementRules.IsNearRoomFloor(roomLocalFeetY)) _mspDropThrough = false;
+            }
+            SetDropThroughPlatforms(_mspDropThrough);
+
+            SyncSmallRobotState(_mspState >= 3 ? EnemyAIState.CombatChase :
+                                _mspState == 2 || _mspState == 4 ? EnemyAIState.Alert : EnemyAIState.Idle);
+        }
+
+        private void ExecuteMspAttack()
+        {
+            if (_controller == null || !_controller.IsAlive) return;
+            if (_blackboard.TargetUnit == null) return;
+
+            if (!RobotSmallRobotRules.MspShouldSelfDestruct(
+                    FeetPixels, EnemySensors.GetUnitAimPixels(_blackboard.TargetUnit)))
+            {
+                return;
+            }
+
+            _isDormant = false;
+            KillSelf();
+        }
+
+        private void ResolveMspWallCollision(out int turnX, out bool hitCeiling)
+        {
+            turnX = 0;
+            hitCeiling = false;
+
+            if (_motor != null)
+            {
+                if (_mspNapr < 0 && _motor.State.WallLeft) turnX = 1;
+                else if (_mspNapr > 0 && _motor.State.WallRight) turnX = -1;
+                hitCeiling = _motor.State.HitCeiling;
+                return;
+            }
+
+            ITileQueryService query = EffectiveTileQuery;
+            if (query == null || query.Room == null || _controller == null) return;
+
+            RoomInstance room = query.Room;
+            Vector2 localFeet = FeetPixels - query.OriginPixel;
+            Vector2 size = _controller.SpriteSizePixels;
+            float widthPx = size.x > 0f ? size.x : 30f;
+            float heightPx = size.y > 0f ? size.y : 30f;
+            float dir = _mspNapr >= 0 ? 1f : -1f;
+
+            if (room.IsWallAtRoomLocalPixels(
+                    new Vector2(localFeet.x + dir * (widthPx * 0.5f + 2f), localFeet.y + heightPx * 0.5f)))
+            {
+                turnX = _mspNapr >= 0 ? -1 : 1;
+            }
+
+            hitCeiling = room.IsWallAtRoomLocalPixels(new Vector2(localFeet.x, localFeet.y + heightPx + 2f));
+        }
+
+        private void MspJump(float force)
+        {
+            if (_controller == null || !_controller.IsGrounded) return;
+            float jumpForce = _controller.Stats != null ? _controller.Stats.JumpForce : 0f;
+            if (jumpForce <= 0f) return;
+            JumpVertical(jumpForce * force);
+        }
+
+        private void KillSelf()
+        {
+            if (_controller == null || !_controller.IsAlive) return;
+            _controller.TakeDamage(float.MaxValue);
+        }
+
+        // ── Small-robot death effects ────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// <c>UnitSpriteBot.expl</c>/<c>UnitVortex.expl</c>/<c>UnitRoller.expl</c>/<c>UnitMsp.expl</c>
+        /// — the shared <c>newPart("metal", 4); newPart("miniexpl")</c> burst — plus the
+        /// <c>UnitMsp.dropLoot</c> D_EXPL blast (<c>UnitMsp.as:149-152, 60-63</c>) and the
+        /// <c>UnitRoller.dropLoot</c> tr==2 plasma blast (<c>UnitRoller.as:79-86</c>).
+        /// </summary>
+        public void HandleSmallRobotDeath()
+        {
+            if (_controller == null) return;
+
+            if (_controller.IsCorpseRemoved)
+            {
+                Vector2 centrePixels = (Vector2)transform.position * TileQueryConstants.UnitToPixel
+                                       + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+                for (int i = 0; i < 4; i++) _controller.EmitParticle("metal", centrePixels);
+                _controller.EmitParticle("miniexpl", centrePixels);
+            }
+
+            if (_kind == RobotKind.Msp)
+            {
+                SpawnRobotExplosion(
+                    _controller.MeleeDamage,
+                    RobotSmallRobotRules.MspExplosionDamageType,
+                    RobotSmallRobotRules.MspExplosionRadiusPixels,
+                    RobotSmallRobotRules.MspExplosionDestroyTiles,
+                    RobotSmallRobotRules.MspExplosionKnockback,
+                    RobotSmallRobotRules.MspExplosionDecal,
+                    RobotSmallRobotRules.MspAlarmRadiusPixels);
+            }
+            else if (_kind == RobotKind.Roller &&
+                     _controller.Definition != null &&
+                     RobotSmallRobotRules.IsRoller2(_controller.Definition.id))
+            {
+                SpawnRobotExplosion(
+                    _controller.MeleeDamage * RobotSmallRobotRules.Roller2PlasmaDamageScale,
+                    DamageType.Plasma,
+                    RobotSmallRobotRules.Roller2ExplosionRadiusPixels,
+                    RobotSmallRobotRules.Roller2ExplosionDestroyTiles,
+                    RobotSmallRobotRules.Roller2ExplosionKnockback,
+                    RobotSmallRobotRules.Roller2ExplosionDecal,
+                    RobotSmallRobotRules.Roller2AlarmRadiusPixels);
+            }
+        }
+
+        private void SpawnRobotExplosion(float damage, DamageType damageType, float radiusPixels,
+            float destroyTiles, float knockback, DecalType decal, float alarmRadiusPixels)
+        {
+            float radiusUnits = radiusPixels * TileQueryConstants.PixelToUnit;
+            Vector3 centre = transform.position + Vector3.up * (3f * TileQueryConstants.PixelToUnit);
+
+            ExplosionTileDamage.Apply(EffectiveTileQuery, centre, radiusUnits, destroyTiles, damageType, decal);
+
+            DamageContext context = DamageContext.Blast(damage, damageType, destroyTiles);
+            Collider2D[] hits = Physics2D.OverlapCircleAll(centre, radiusUnits);
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Collider2D hit = hits[i];
+                if (hit == null || hit.isTrigger) continue;
+
+                var damageable = hit.GetComponent<IDamageable>();
+                if (damageable == null || !damageable.CanBeHit) continue;
+                if (damageable is Component self && self.transform == transform) continue;
+
+                if (_controller.DamageSystem != null)
+                {
+                    _controller.DamageSystem.Report(PendingDamage.Explosion(
+                        context, damageable, hit.transform.position, centre, radiusUnits,
+                        factionMultiplier: 1f,
+                        blastKnockback: knockback,
+                        isBlastShape: true));
+                }
+                else
+                {
+                    damageable.TakeDamage(damage);
+                }
+            }
+
+            var emits = new List<ParticleEmit>(4);
+            if (ExplosionVisualRules.Plan(
+                    visExpl: null, damageType: damageType, inWater: _controller.IsInWater,
+                    isInitialPulse: true, rng: null, emits: emits, out string soundId))
+            {
+                Vector2 centrePixels = (Vector2)centre * TileQueryConstants.UnitToPixel;
+                for (int i = 0; i < emits.Count; i++)
+                {
+                    ParticleEmit emit = emits[i];
+                    _controller.EmitParticle(emit.Id,
+                        centrePixels + new Vector2(emit.OffsetX, -emit.OffsetY), emit.Spec);
+                }
+
+                if (!string.IsNullOrEmpty(soundId))
+                {
+                    RobotCtrl?.Sound?.Play(soundId, centre);
+                }
+            }
+
+            Budilo(alarmRadiusPixels);
         }
 
         protected virtual void UpdateDroneHover(int tickIndex)
@@ -1932,13 +3066,14 @@ namespace PFE.Entities.Enemies.Archetypes
                 return true;
             }
 
-            float dist = _blackboard.TargetDistance;
-
-            if (_kind == RobotKind.Roller)
+            if (_kind == RobotKind.Vortex || _kind == RobotKind.Roller
+                || _kind == RobotKind.Msp || _kind == RobotKind.SpriteBot)
             {
-                return dist <= 100f && Mathf.Abs(_blackboard.TargetDeltaY) <= 50f;
+                // Each bespoke small robot's attack() carries its own contact/self-destruct window.
+                return true;
             }
-            return dist <= _combatRangePixels && _blackboard.HasLineOfSight;
+
+            return _blackboard.TargetDistance <= _combatRangePixels && _blackboard.HasLineOfSight;
         }
 
         /// <summary>
@@ -1974,8 +3109,25 @@ namespace PFE.Entities.Enemies.Archetypes
 
             if (_kind == RobotKind.Roller)
             {
-                // Contact ram attack — `UnitRoller.attack()` is a body hit, not a weapon.
-                _controller.TryContactAttack(_blackboard.TargetUnit, 1.2f);
+                ExecuteRollerAttack();
+                return;
+            }
+
+            if (_kind == RobotKind.Vortex)
+            {
+                ExecuteVortexAttack();
+                return;
+            }
+
+            if (_kind == RobotKind.Msp)
+            {
+                ExecuteMspAttack();
+                return;
+            }
+
+            if (_kind == RobotKind.SpriteBot)
+            {
+                ExecuteSpriteBotAttack();
                 return;
             }
 
@@ -2041,28 +3193,11 @@ namespace PFE.Entities.Enemies.Archetypes
             }
 
             // ── Unarmed fallback ────────────────────────────────────────────────────────────────────
-            // A chase of the last-known `cel` calls attack() even with `celUnit == null`
-            // (`UnitAIRobot.as:490-493`), and an unarmed robot has nothing to fire at a position.
+            // A robot with no mount can only hurt what its body overlaps — AS3's `attKorp` is an
+            // AABB test, never a ranged report at the detection budget.
             if (_blackboard.TargetUnit == null) return;
 
-            float baseDamage = _controller.Definition != null ? _controller.MeleeDamage : 12f;
-            DamageType dType = _controller.Definition != null ? _controller.Definition.damageType : DamageType.Laser;
-
-            Vector2 targetPos = (Vector2)_blackboard.TargetUnit.transform.position * 100f;
-
-            var pending = PendingDamage.Direct(
-                DamageContext.Contact(baseDamage, dType),
-                _blackboard.TargetUnit,
-                targetPos);
-
-            if (_controller.DamageSystem != null)
-            {
-                _controller.DamageSystem.Report(pending);
-            }
-            else
-            {
-                _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
-            }
+            _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
         }
 
         /// <summary>
@@ -2291,6 +3426,12 @@ namespace PFE.Entities.Enemies.Archetypes
                 return ResolveDeadAnimState();
             }
 
+            if (_kind == RobotKind.Msp)
+            {
+                return RobotSmallRobotRules.MspAnimState(
+                    _familyState, _controller.IsGrounded, _controller.IsLevitated);
+            }
+
             if (_isDormant)
             {
                 return "stay";
@@ -2299,11 +3440,6 @@ namespace PFE.Entities.Enemies.Archetypes
             if (_kind == RobotKind.Drone)
             {
                 return "fly";
-            }
-
-            if (_kind == RobotKind.Msp && _familyState == 4)
-            {
-                return "stay";
             }
 
             if (_isAirRobotFamily)

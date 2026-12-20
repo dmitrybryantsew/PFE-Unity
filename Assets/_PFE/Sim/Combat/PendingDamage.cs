@@ -26,6 +26,13 @@ namespace PFE.Systems.Combat
         /// <summary>The unit this hit lands on. May be dead or destroyed by drain time; re-check.</summary>
         public readonly IDamageable Target;
 
+        /// <summary>
+        /// The unit that delivered this hit, when the reporter has it in hand (melee volumes resolve
+        /// their owner from the hierarchy; the player's unarmed strike uses it for AS3's
+        /// <c>retDamage</c> reflection, <c>Unit.as:4081-4084</c>). Null when unknown.
+        /// </summary>
+        public readonly IDamageable Attacker;
+
         /// <summary>Where the hit is reported from, for the floating-number message.</summary>
         public readonly Vector3 ImpactPosition;
 
@@ -217,10 +224,12 @@ namespace PFE.Systems.Combat
             float travelDistancePixels,
             bool reachedDamageWithoutUdarBullet,
             bool skipsDamageVariance,
-            Vector3? bulletPosition)
+            Vector3? bulletPosition,
+            IDamageable attacker = null)
         {
             Context                       = context;
             Target                        = target;
+            Attacker                      = attacker;
             ImpactPosition                = impactPosition;
             IsExplosion                   = isExplosion;
             ExplosionCentre               = explosionCentre;
@@ -248,7 +257,8 @@ namespace PFE.Systems.Combat
         /// </param>
         public static PendingDamage Direct(
             in DamageContext context, IDamageable target, Vector3 impactPosition,
-            float travelDistancePixels = 0f, Vector3? bulletPosition = null)
+            float travelDistancePixels = 0f, Vector3? bulletPosition = null,
+            IDamageable attacker = null)
             => new PendingDamage(context, target, impactPosition,
                                  isExplosion: false,
                                  explosionCentre: impactPosition,
@@ -259,7 +269,8 @@ namespace PFE.Systems.Combat
                                  travelDistancePixels: travelDistancePixels,
                                  reachedDamageWithoutUdarBullet: false,
                                  skipsDamageVariance: false,
-                                 bulletPosition: bulletPosition);
+                                 bulletPosition: bulletPosition,
+                                 attacker: attacker);
 
         /// <summary>
         /// A prop impact or any other hit that reaches <c>Unit.damage()</c> without a bullet — AS3

@@ -1585,6 +1585,11 @@ namespace PFE.Entities.Units
                 return;
             }
 
+            if (_unitStats != null && _spawnLevel > 0 && ApplyCustomSpawnLevelScaling())
+            {
+                return;
+            }
+
             // `damWall *= 1 + 0.04·L` (:1610) — an absolute re-seed from the definition, not a
             // multiply of whatever is on the property, so a re-entry cannot compound it.
             WallDamage = _stats.wallDamage * UnitLevelRules.WallDamageScale(_spawnLevel);
@@ -1612,6 +1617,26 @@ namespace PFE.Entities.Units
             // necromancer's summons use, so the three compose instead of overwriting each other.
             ScaleMeleeDamage(UnitLevelRules.DamageScale(_spawnLevel));
         }
+
+        /// <summary>
+        /// Per-class <c>setLevel</c> override hook — the subclass owns the scaling body and returns
+        /// <c>true</c> when it has applied its own rules (AS3 <c>UnitMsp.setLevel</c> replaces the
+        /// base method rather than calling super). Runs after the once-only latch and level
+        /// assignment, and only when the unit has stats and a positive spawn level.
+        /// </summary>
+        protected virtual bool ApplyCustomSpawnLevelScaling() => false;
+
+        /// <summary>The spawn level argument (<c>_spawnLevel</c>) for a subclass scaling pass.</summary>
+        protected int SpawnLevelValue => _spawnLevel;
+
+        /// <summary>The pre-level max HP (<c>_baseMaxHp</c>) for a subclass scaling pass.</summary>
+        protected float BaseMaxHpValue => _baseMaxHp;
+
+        /// <summary>Seed the level observation bonus for a subclass scaling pass.</summary>
+        protected void SetLevelObservationBonus(float bonus) => _levelObservationBonus = bonus;
+
+        /// <summary>Seed the spawn-time wall damage for a subclass scaling pass.</summary>
+        protected void SetSpawnWallDamage(float wallDamage) => WallDamage = Mathf.Max(0f, wallDamage);
 
         /// <summary>
         /// Copy the definition's authored evasion onto the live stats — the producer for
@@ -2284,6 +2309,23 @@ namespace PFE.Entities.Units
         /// attacker, boxes that do not overlap, a target still inside its window, and a missing
         /// <see cref="DamageSystem"/>.</returns>
         public virtual bool TryContactAttack(UnitController target, float damageScale = 1f)
+            => TryContactAttackCore(target, damageScale, requireOverlap: true);
+
+        /// <summary>
+        /// AS3 <c>Unit.udarBullet()</c>'s <c>retDamage</c> reflection (<c>Unit.as:4081-4084</c>) —
+        /// <c>param1.owner.udarUnit(this)</c>. The attacker is hit with this unit's contact damage
+        /// without the <c>attKorp</c> AABB gate, because the oracle calls <c>udarUnit</c> directly on
+        /// the owner of the round that already landed.
+        /// </summary>
+        /// <remarks>
+        /// <c>udarUnit</c> still applies its own <c>neujaz</c> window on the receiver (the attacker),
+        /// the <c>×0.8..1.2</c> contact spread, the momentum exchange and this unit's <c>tipDamage</c>.
+        /// Those are all in <see cref="TryContactAttackCore"/>, so the reflection reuses one body.
+        /// </remarks>
+        public virtual bool RetaliateContactAttack(UnitController attacker)
+            => TryContactAttackCore(attacker, 1f, requireOverlap: false);
+
+        private bool TryContactAttackCore(UnitController target, float damageScale, bool requireOverlap)
         {
             // AS3 attKorp:3269 — `this.sost > 1` refuses from a corpse, and a null target too.
             if (!IsAlive || target == null || damageScale <= 0f)
@@ -2293,7 +2335,7 @@ namespace PFE.Entities.Units
 
             // AS3 attKorp:3273 — an AABB test on the two COLLISION boxes, not a distance threshold.
             // `param1.X1 > X2 || param1.X2 < X1 || param1.Y1 > Y2 || param1.Y2 < Y1`.
-            if (!CollisionBoxesOverlap(this, target))
+            if (requireOverlap && !CollisionBoxesOverlap(this, target))
             {
                 return false;
             }

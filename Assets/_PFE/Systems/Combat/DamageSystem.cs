@@ -414,6 +414,14 @@ namespace PFE.Systems.Combat
             if (incoming <= 0f)
                 return DamageVerdict.Landed;
 
+            // AS3 `Unit.udarBullet():4081-4084` — a retDamage target reflects its contact damage onto
+            // the owner of a retDam bullet (WKick/WPunch) before the bullet's own damage is applied.
+            // Runs before the spread for the same reason the oracle's line does.
+            if (hit.Context.RetDam)
+            {
+                TryReflectRetDamage(hit, target);
+            }
+
             // ── Damage spread ───────────────────────────────────────────────────────────────────
             // AS3 `Unit.as:4085` — `_loc4_ = param1.damage * (Math.random() * 0.6 + 0.7)`, inside the
             // `if (param1.damage > 0)` block, so it sits AFTER that gate (hence below, not above) and
@@ -698,6 +706,33 @@ namespace PFE.Systems.Combat
             ApplyKnockback(hit, target, ctx, rng);
 
             return DamageVerdict.Landed;
+        }
+
+        /// <summary>
+        /// AS3 <c>if(this.retDamage &amp;&amp; param1.retDam &amp;&amp; param1.owner) param1.owner.udarUnit(this);</c>
+        /// (<c>Unit.as:4081-4084</c>). The target answers with its contact damage and contact type.
+        /// The attacker comes from <see cref="PendingDamage.Attacker"/> when the reporter had it
+        /// (melee volumes do); otherwise it is resolved from <see cref="DamageContext.OwnerId"/>
+        /// through the target's view registry.
+        /// </summary>
+        private static void TryReflectRetDamage(in PendingDamage hit, IDamageable target)
+        {
+            if (target is not UnitController victim) return;
+
+            PFE.Data.Definitions.UnitDefinition definition = victim.Definition;
+            if (definition == null || !definition.retDamage) return;
+
+            UnitController attacker = hit.Attacker as UnitController;
+            if (attacker == null && hit.Context.OwnerId.IsValid)
+            {
+                attacker = victim.ViewRegistry != null
+                    ? victim.ViewRegistry.FindByEntityId(hit.Context.OwnerId)
+                    : null;
+            }
+
+            if (attacker == null || ReferenceEquals(attacker, victim) || !attacker.IsAlive) return;
+
+            victim.RetaliateContactAttack(attacker);
         }
 
         /// <summary>

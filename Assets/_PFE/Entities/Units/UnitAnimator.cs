@@ -1,5 +1,6 @@
 using System;
 using PFE.Data.Definitions;
+using PFE.Systems.Map;
 using UnityEngine;
 
 namespace PFE.Entities.Units
@@ -61,6 +62,19 @@ namespace PFE.Entities.Units
         AnimationFrame _state;
         float _frame;
         bool _stopped;
+
+        /// <summary>
+        /// Direct sheet-cell override for the bespoke robots whose AS3 <c>animate()</c> calls
+        /// <c>vis.osn.gotoAndStop(frameNumber)</c> (<c>UnitRoller</c>, <c>UnitSpriteBot</c>) rather than
+        /// naming a labelled clip state. <c>-1</c> = normal state-driven drawing.
+        /// </summary>
+        int _forcedCell = -1;
+
+        /// <summary>Visual-only rotation, in Unity's z degrees. Applied after anchoring.</summary>
+        float _visualRotationDegrees;
+
+        /// <summary>Visual-only local offset in room pixels (y-up). Applied after anchoring.</summary>
+        Vector2 _visualOffsetPixels;
 
         /// <summary>
         /// Whether the sprite is allowed on screen — AS3 <c>vis.visible</c>, which
@@ -149,7 +163,65 @@ namespace PFE.Entities.Units
         /// The index into <see cref="UnitDefinition.spriteSheet"/> that should be on screen, or
         /// <c>-1</c> when the state has no frames or its cell lies outside the sheet.
         /// </summary>
-        public int CurrentCellIndex => CellIndexFor(_state, _frame);
+        public int CurrentCellIndex => _forcedCell >= 0 ? _forcedCell : CellIndexFor(_state, _frame);
+
+        /// <summary>Number of cells in the bound sprite sheet, or 0 when none is bound.</summary>
+        public int SheetCellCount => _definition != null && _definition.spriteSheet != null
+            ? _definition.spriteSheet.Length
+            : 0;
+
+        /// <summary>
+        /// Show a specific sheet cell directly, bypassing the labelled state rows. Used by
+        /// <c>UnitRoller</c>/<c>UnitSpriteBot</c>, whose AS3 <c>animate()</c> selects frames by number.
+        /// </summary>
+        public void SetForcedCell(int cellIndex)
+        {
+            if (_forcedCell == cellIndex)
+            {
+                return;
+            }
+
+            _forcedCell = cellIndex;
+            _drawnCell = -1;
+
+            if (cellIndex >= 0)
+            {
+                DrawCell(cellIndex);
+            }
+            else if (_state.HasFrames)
+            {
+                Draw();
+            }
+        }
+
+        /// <summary>Return to state-driven drawing — AS3 <c>gotoAndStop</c> handing control back to the state clip.</summary>
+        public void ClearForcedCell() => SetForcedCell(-1);
+
+        /// <summary>Rotate the visual child, in Unity's z-degree convention. Does not touch the anchor.</summary>
+        public void SetVisualRotationDegrees(float degrees)
+        {
+            _visualRotationDegrees = degrees;
+            transform.localRotation = Quaternion.Euler(0f, 0f, degrees);
+        }
+
+        /// <summary>
+        /// Offset the visual child by a room-pixel delta (y-up). Re-applies the sprite anchor first so
+        /// repeated calls do not compound the offset.
+        /// </summary>
+        public void SetVisualOffsetPixels(Vector2 offsetPixels)
+        {
+            _visualOffsetPixels = offsetPixels;
+            if (_renderer != null && _renderer.sprite != null)
+            {
+                UnitSpriteAnchor.ApplyResolved(
+                    _renderer, _renderer.sprite, _definition, _definition != null ? _definition.id : null);
+                ApplyPose();
+                return;
+            }
+
+            transform.localPosition = WorldCoordinates.PixelToUnity(offsetPixels);
+            transform.localRotation = Quaternion.Euler(0f, 0f, _visualRotationDegrees);
+        }
 
         /// <summary>
         /// The frame cursor inside the current state's clip, truncated to a whole frame. Exposed for
@@ -194,6 +266,10 @@ namespace PFE.Entities.Units
             _stopped = false;
             _drawnCell = -1;
             _timer = 0f;
+            _forcedCell = -1;
+            _visualRotationDegrees = 0f;
+            _visualOffsetPixels = Vector2.zero;
+            transform.localRotation = Quaternion.identity;
 
             // A different definition has a different sheet, so a surviving override would address the
             // new definition's rows through the old sheet's cells. Cleared here rather than in Rebind
@@ -471,14 +547,30 @@ namespace PFE.Entities.Units
 
         void Draw()
         {
+            if (_forcedCell >= 0)
+            {
+                DrawCell(_forcedCell);
+                return;
+            }
+
             int index = CellIndexFor(_state, _frame);
             if (index < 0 || index == _drawnCell)
             {
                 return;
             }
 
+            DrawCell(index);
+        }
+
+        void DrawCell(int index)
+        {
+            if (_definition == null)
+            {
+                return;
+            }
+
             Sprite[] sheet = _sheetOverride ?? _definition.spriteSheet;
-            if (sheet == null || index >= sheet.Length)
+            if (sheet == null || index < 0 || index >= sheet.Length)
             {
                 return;
             }
@@ -494,7 +586,18 @@ namespace PFE.Entities.Units
             // DisplayObject origin — and a DisplayObject unit's measured feet gap — cannot disagree
             // between the spawn and the first animated cell.
             UnitSpriteAnchor.ApplyResolved(_renderer, cell, _definition, _definition != null ? _definition.id : null);
+            ApplyPose();
             _renderer.enabled = _visible && cell != null;
+        }
+
+        void ApplyPose()
+        {
+            if (_visualOffsetPixels != Vector2.zero)
+            {
+                transform.localPosition += WorldCoordinates.PixelToUnity(_visualOffsetPixels);
+            }
+
+            transform.localRotation = Quaternion.Euler(0f, 0f, _visualRotationDegrees);
         }
 
         /// <summary>

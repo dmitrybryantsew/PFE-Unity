@@ -62,6 +62,7 @@ MonoBehaviour:
   bloodType: 0
   leavesCorpse: 0
   isInvulnerable: 0
+  retDamage: 1
   canActivateTraps: 1
   usesSpecialStats: 0
   isNpc: 0

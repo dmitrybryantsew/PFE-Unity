@@ -280,6 +280,14 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public readonly IAmmoStats Ammo;
 
+        /// <summary>
+        /// AS3 <c>Bullet.retDam</c> (<c>weapon/Bullet.as:133</c>) — set only by the player's unarmed
+        /// <c>WKick</c>/<c>WPunch</c> strikes (<c>WKick.as:39</c>, <c>WPunch.as:63</c>). A target with
+        /// <c>Unit.retDamage</c> reflects its contact damage back onto the owner when such a hit lands
+        /// (<c>Unit.as:4081-4084</c>).
+        /// </summary>
+        public readonly bool RetDam;
+
         public DamageContext(
             EntityId ownerId,
             IWeaponStats weapon,
@@ -307,7 +315,8 @@ namespace PFE.Systems.Weapons
             float precisionMultiplier = 1f,
             IAmmoStats ammo = null,
             float autoExplosionMultiplier = 1f,
-            FamilyDamageMultipliers familyDamage = default)
+            FamilyDamageMultipliers familyDamage = default,
+            bool retDam = false)
         {
             OwnerId           = ownerId;
             OwnerFaction      = ownerFaction;
@@ -335,6 +344,7 @@ namespace PFE.Systems.Weapons
             PrecisionMultiplier = precisionMultiplier;
             AutoExplosionMultiplier = autoExplosionMultiplier;
             FamilyDamage = familyDamage;
+            RetDam            = retDam;
             Ammo              = ammo;
         }
 
@@ -383,7 +393,8 @@ namespace PFE.Systems.Weapons
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
                 familyDamage: FamilyDamage,
-                ammo:              Ammo);
+                ammo:              Ammo,
+                retDam:            RetDam);
         }
 
         /// <summary>
@@ -423,7 +434,8 @@ namespace PFE.Systems.Weapons
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
                 familyDamage: FamilyDamage,
-                ammo:              Ammo);
+                ammo:              Ammo,
+                retDam:            RetDam);
         }
 
         /// <summary>
@@ -468,7 +480,8 @@ namespace PFE.Systems.Weapons
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
                 familyDamage: FamilyDamage,
-                ammo:              Ammo);
+                ammo:              Ammo,
+                retDam:            RetDam);
         }
 
         /// <summary>
@@ -511,7 +524,8 @@ namespace PFE.Systems.Weapons
                 precisionMultiplier: PrecisionMultiplier,
                 ammo:              Ammo,
                 autoExplosionMultiplier: AutoExplosionMultiplier,
-                familyDamage: FamilyDamage);
+                familyDamage: FamilyDamage,
+                retDam:            RetDam);
         }
 
         /// <summary>
@@ -560,7 +574,8 @@ namespace PFE.Systems.Weapons
                 precisionMultiplier: PrecisionMultiplier,
                 ammo:              Ammo,
                 autoExplosionMultiplier: autoExplosionMultiplier,
-                familyDamage: FamilyDamage);
+                familyDamage: FamilyDamage,
+                retDam:            RetDam);
         }
 
         /// <summary>
@@ -604,7 +619,45 @@ namespace PFE.Systems.Weapons
                 // scale, so losing it in a With* would silently restore full self-damage.
                 autoExplosionMultiplier: AutoExplosionMultiplier,
                 familyDamage: FamilyDamage,
-                ammo:              Ammo);
+                ammo:              Ammo,
+                retDam:            RetDam);
+        }
+
+        /// <summary>
+        /// This context with <see cref="RetDam"/> replaced, every other field carried over.
+        /// </summary>
+        public DamageContext WithRetDam(bool retDam = true)
+        {
+            if (retDam == RetDam) return this;
+            return new DamageContext(
+                ownerId:           OwnerId,
+                weapon:            Weapon,
+                baseDamage:        BaseDamage,
+                explosionDamage:   ExplosionDamage,
+                armorMultiplier:   ArmorMultiplier,
+                piercing:          Piercing,
+                knockback:         Knockback,
+                knockbackDir:      KnockbackDir,
+                critChance:        CritChance,
+                critMultiplier:    CritMultiplier,
+                damageType:        DamageType,
+                destroyTiles:      DestroyTiles,
+                penetrationChance: PenetrationChance,
+                dopEffect:         DopEffect,
+                dopDamage:         DopDamage,
+                dopChance:         DopChance,
+                ownerFaction:      OwnerFaction,
+                missChance:        MissChance,
+                precision:         Precision,
+                antiPrecision:     AntiPrecision,
+                isMelee:           IsMelee,
+                critInvis:         CritInvis,
+                desintegr:         Desintegr,
+                precisionMultiplier: PrecisionMultiplier,
+                ammo:              Ammo,
+                autoExplosionMultiplier: AutoExplosionMultiplier,
+                familyDamage: FamilyDamage,
+                retDam:            retDam);
         }
 
         /// <summary>
@@ -764,7 +817,8 @@ namespace PFE.Systems.Weapons
             float? ownerCritMultiplier = null,
             IWeaponStatSource ownerStats = null,
             string perkFamily = null,
-            float thrownSkillConf = 1f)
+            float thrownSkillConf = 1f,
+            bool retDam = false)
         {
             // ── Ammo fire-time fold (AS3 Weapon.setAmmo, Weapon.as:1746-1809) ───────────────────
             //
@@ -1079,7 +1133,8 @@ namespace PFE.Systems.Weapons
                         monster: ownerStats.DamMonster,
                         alicorn: ownerStats.DamAlicorn)
                     : FamilyDamageMultipliers.Identity,
-                ammo:              ammo
+                ammo:              ammo,
+                retDam:            retDam
             );
         }
     }

@@ -433,6 +433,15 @@ namespace PFE.Data.Definitions
         }
 
         /// <summary>
+        /// True when the unit's <c>&lt;param&gt;</c> element declares <c>retdam='1'</c> — AS3
+        /// <c>Unit.retDamage</c> (<c>Unit.as:1367-1370</c>: <c>if(node.@retdam.length()) this.retDamage =
+        /// node.@retdam &gt; 0;</c>). A retDamage unit reflects contact damage onto an attacker delivering
+        /// a <c>retDam</c> melee hit (<c>Unit.as:4081-4084</c>, set only by <c>WKick</c>/<c>WPunch</c>).
+        /// </summary>
+        public static bool ParseRetDamage(string unitContent)
+            => DeclaresPositive(ParamAttributes(unitContent), "retdam");
+
+        /// <summary>
         /// True when the unit's <c>&lt;param&gt;</c> element declares <c>mech='N'</c> with a positive
         /// value — AS3 <c>Unit.mech</c> (<c>Unit.as:1400-1406</c>).
         ///
