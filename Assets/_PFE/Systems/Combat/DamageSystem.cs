@@ -385,6 +385,34 @@ namespace PFE.Systems.Combat
         }
 
         /// <summary>
+        /// Publish the <b>miss</b> feedback for a shot a target <i>deflected</i> before it was ever
+        /// reported — AS3 <c>UnitDron.udarBullet()</c>'s <c>numbEmit.cast(… txtMiss …)</c>
+        /// (<c>UnitDron.as:336-346</c>): the shot was on target, the drone slipped off it, and the
+        /// oracle returns <c>-1</c> (no damage, no avoidance roll — see
+        /// <see cref="PFE.Systems.Combat.IProjectileDeflector"/>).
+        ///
+        /// <para><b>Same two presentation feeds as an avoided hit</b> (<see cref="RollsHit"/>): the
+        /// <see cref="DamageDealtMessage"/> the floating text subscribes to, and the overlay's
+        /// <see cref="DamageEventFeed"/>. Both are written unconditionally and gated at the view,
+        /// exactly like the miss path above — a caller only checks the oracle's own
+        /// <c>param1.flame == 0</c> gate before calling.</para>
+        /// </summary>
+        public void PublishDeflectedMiss(IDamageable target, Vector3 impactPosition)
+        {
+            _publisher?.Publish(new DamageDealtMessage
+            {
+                damage     = 0f,
+                position   = impactPosition,
+                isCritical = false,
+                isMiss     = true,
+            });
+
+            DamageEventFeed.Default.Report(
+                impactPosition, amount: 0f, isCritical: false, isMiss: true,
+                targetKey: TargetKeyOf(target), frame: HitNumberFrame.Miss);
+        }
+
+        /// <summary>
         /// Applies a hit whose avoidance decision has already been made, and reports what became of it.
         /// The verdict is the <b>only</b> thing a caller gets back — not the damage, which stays here.
         /// </summary>

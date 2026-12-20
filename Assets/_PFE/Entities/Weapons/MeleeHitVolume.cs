@@ -614,6 +614,22 @@ namespace PFE.Entities.Weapons
 
             if (_hasDamageContext && _damageSystem != null)
             {
+                // AS3 `UnitDron.udarBullet(UnitDron.as:319-354)` sees melee swings too — a swing is
+                // a `Bullet` with `tipBullet == 1` in the oracle (WClub). A `dron3` can refuse it,
+                // returning -1; the melee bypass roll is `6 / weapon.rapid` and the perpendicular
+                // slip is zero because WClub's bullet has `dx = dy = vel = 0` (`WClub.as:156`).
+                if (damageable is IProjectileDeflector deflector
+                    && deflector.TryDeflectProjectile(in _damageContext, Vector2.zero))
+                {
+                    PlayImpactSound(other, transform.position, surfaceSound: false);
+                    if ((_damageContext.Weapon?.bulletFlame ?? 0) == 0)
+                    {
+                        _damageSystem.PublishDeflectedMiss(damageable, other.transform.position);
+                    }
+
+                    return;
+                }
+
                 // Report, do not resolve — DamageSystem owns the formula and the tick that runs it.
                 // The verdict is read only for the impact sound: AS3 passes `udarBullet`'s return
                 // straight into `sound()` (`weapon/Bullet.as:531-532`), and a miss returns `-1`,

@@ -19,7 +19,8 @@ namespace PFE.Entities.Enemies
     /// </summary>
     public class EnemyController : UnitController,
         PFE.Systems.Combat.IDamageContextSink,
-        PFE.Systems.Combat.IIncomingDamageScaler
+        PFE.Systems.Combat.IIncomingDamageScaler,
+        PFE.Systems.Combat.IProjectileDeflector
     {
         protected EnemyBrain _brain;
 
@@ -774,6 +775,18 @@ namespace PFE.Entities.Enemies
         float PFE.Systems.Combat.IIncomingDamageScaler.IncomingDamageScale(in PFE.Systems.Weapons.DamageContext context)
         {
             return _brain != null ? _brain.IncomingDamageScale(in context) : 1f;
+        }
+
+        /// <summary>
+        /// Pre-report deflection hook — see <see cref="PFE.Systems.Combat.IProjectileDeflector"/>.
+        /// Forwarded to the brain like the two interfaces above: the rule is the archetype's
+        /// (<c>UnitDron.udarBullet</c> for <c>dron3</c>) and the controller is only the object the
+        /// projectile and melee volume hold.
+        /// </summary>
+        bool PFE.Systems.Combat.IProjectileDeflector.TryDeflectProjectile(
+            in PFE.Systems.Weapons.DamageContext context, Vector2 projectileVelocityUnitsPerSecond)
+        {
+            return _brain != null && _brain.TryDeflectProjectile(in context, projectileVelocityUnitsPerSecond);
         }
 
         protected override void OnDeath()

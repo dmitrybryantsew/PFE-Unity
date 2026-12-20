@@ -913,6 +913,11 @@ namespace PFE.Entities.Units
                 if (_stats == null) return name;
                 if (string.IsNullOrEmpty(_stats.id)) return name;
 
+                // `UnitDron.as:76` — `if(this.tr == 100) nazv = "";`. The mega drone has no name, so
+                // the SATS label/nameplate prints nothing rather than the missing-key marker
+                // (`*unit_dront`) the localisation lookup would otherwise return.
+                if (DroneRules.HidesUnitName(_stats.id)) return string.Empty;
+
                 return ResolveUnitName(
                     PFE.UI.Common.PfeTextTableProvider.Shared,
                     _stats.id,

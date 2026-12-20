@@ -2662,6 +2662,30 @@ namespace PFE.Entities.Weapons
             // body ate infinite rounds and a penetrator stopped dead on it.
             if (damageable != null && damageable.CanBeHit)
             {
+                // AS3 `UnitDron.udarBullet()`'s override (UnitDron.as:319-354): a `dron3` can refuse
+                // the shot and slip sideways off it, returning -1 without ever calling
+                // `super.udarBullet()`. Asked BEFORE the damage report so no avoidance roll or damage
+                // spread is spent, and treated as a miss for the round's own fate (`evaded` below):
+                // no material impact sound, no sparks, no penetration spend, the round flies on (its
+                // `_struckUnits` entry stops it being tested against the same drone again).
+                if (damageable is IProjectileDeflector deflector)
+                {
+                    DamageContext directContext = EffectiveDamageContext();
+                    if (deflector.TryDeflectProjectile(in directContext, _velocity))
+                    {
+                        PlayImpactSound(other, impactPos, surfaceSound: false);
+
+                        // `if(sost < 3 && isVis && !invulner && param1.flame == 0) numbEmit(… txtMiss …)`
+                        // (`UnitDron.as:339-347`).
+                        if ((directContext.Weapon?.bulletFlame ?? 0) == 0)
+                        {
+                            _damageSystem?.PublishDeflectedMiss(damageable, other.transform.position);
+                        }
+
+                        return false;
+                    }
+                }
+
                 // `impactPos`, not `other.transform.position`, is the bullet's own contact point — and
                 // the two are deliberately different arguments. The second is the TARGET's position and
                 // becomes the floating number's anchor; the first is AS3's `param3.X/Y`, which is what

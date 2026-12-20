@@ -87,6 +87,7 @@ namespace PFE.Entities.Enemies.Archetypes
             base.Initialize(definition, stats);
 
             EquipRolledWeapon();
+            ApplyMegaDronVisualScale();
         }
 
         /// <summary>
@@ -109,7 +110,25 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <c>tr == 100</c>. Without the reverse mapping a <c>dront</c> would read <c>tr == 0</c> and end
         /// up unarmed.</para>
         /// </remarks>
-        protected int VariantTr { get; private set; }
+        public int VariantTr { get; private set; }
+
+        /// <summary>
+        /// AS3 <c>UnitDron.as:72-77</c> — <c>if(this.tr == 100) { vis.osn.scaleX = vis.osn.scaleY =
+        /// 1.5; }</c>. The port's <c>vis.osn</c> is the body's <see cref="UnitAnimator"/> on the
+        /// Visual child; <see cref="UnitView.Configure"/> applies the same rule to the resting frame,
+        /// so the scale is already in place before this call and this line only has to keep it on the
+        /// animator that just took over the sprite.
+        /// </summary>
+        private void ApplyMegaDronVisualScale()
+        {
+            if (!DroneRules.IsMegaDron(VariantTr)) return;
+
+            UnitAnimator animator = GetComponentInChildren<UnitAnimator>(true);
+            if (animator == null) return;
+
+            float scale = UnitVisualNaming.MegaDronVisualScale;
+            animator.SetVisualScale(new Vector2(scale, scale));
+        }
 
         private static int ResolveVariantTr(UnitDefinition definition)
         {
@@ -440,6 +459,28 @@ namespace PFE.Entities.Enemies.Archetypes
             }
 
             return velocityPixelsPerFrame;
+        }
+
+        /// <summary>
+        /// <c>UnitDron.forces()</c> (<c>UnitDron.as:118-140</c>) REPLACES the base <c>isFly</c> arm
+        /// (<c>Unit.as:1934-1952</c>) rather than adding to it. The base arm's <c>brake</c> deadzone
+        /// is what erased a <c>dron3</c>'s smooth hover: its row authors <c>brake = 2</c>, so any
+        /// vertical drift under 2 px/frame was zeroed every frame. The drone's own arm only clamps
+        /// the speed vector to the state's <c>maxSpeed</c> and damps 0.9 in water — no deadzone.
+        ///
+        /// <para><b>Cap comes from the brain, not the row.</b> <c>control()</c> switches <c>maxSpeed</c>
+        /// between <c>walkSpeed</c> (idle) and <c>runSpeed = 3×</c> (every other state) each tick
+        /// (<c>:269-276</c>), so the clamp reads <see cref="RobotBrain.DroneMaxSpeedPixelsPerFrame"/>.</para>
+        /// </summary>
+        protected override Vector2 ApplyFlightBrakeCore(Vector2 velocityPixelsPerFrame, float rateFrames)
+        {
+            if (Brain != null && Brain.Kind == RobotKind.Drone)
+            {
+                return DroneRules.ApplyDroneForces(
+                    velocityPixelsPerFrame, Brain.DroneMaxSpeedPixelsPerFrame, IsFullySubmerged, rateFrames);
+            }
+
+            return base.ApplyFlightBrakeCore(velocityPixelsPerFrame, rateFrames);
         }
 
         /// <summary>

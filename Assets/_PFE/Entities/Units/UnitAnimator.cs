@@ -77,6 +77,17 @@ namespace PFE.Entities.Units
         Vector2 _visualOffsetPixels;
 
         /// <summary>
+        /// Visual-only scale, <c>(1, 1)</c> by default — the mega drone's
+        /// <c>vis.osn.scaleX = vis.osn.scaleY = 1.5</c> (<c>UnitDron.as:74</c>). Re-applied on every
+        /// cell so <see cref="UnitSpriteAnchor.ApplyResolved"/> cannot reset it when the sheet is
+        /// redrawn.
+        /// </summary>
+        Vector2 _visualScale = Vector2.one;
+
+        /// <summary>The scale the body sprite is currently drawn at.</summary>
+        public Vector2 VisualScale => _visualScale;
+
+        /// <summary>
         /// Whether the sprite is allowed on screen — AS3 <c>vis.visible</c>, which
         /// <c>UnitZombie.animate()</c> clears while a unit is buried in the floor
         /// (<c>UnitZombie.as:265-268</c>) and restores when it digs out or dies.
@@ -214,13 +225,42 @@ namespace PFE.Entities.Units
             if (_renderer != null && _renderer.sprite != null)
             {
                 UnitSpriteAnchor.ApplyResolved(
-                    _renderer, _renderer.sprite, _definition, _definition != null ? _definition.id : null);
+                    _renderer, _renderer.sprite, _definition, _definition != null ? _definition.id : null,
+                    _visualScale);
                 ApplyPose();
                 return;
             }
 
             transform.localPosition = WorldCoordinates.PixelToUnity(offsetPixels);
             transform.localRotation = Quaternion.Euler(0f, 0f, _visualRotationDegrees);
+        }
+
+        /// <summary>
+        /// Set the body sprite's scale — AS3 <c>vis.osn.scaleX = vis.osn.scaleY = 1.5</c>
+        /// (<c>UnitDron.as:74</c>) on the mega drone. The anchor is re-applied through
+        /// <see cref="UnitSpriteAnchor.ApplyResolved(SpriteRenderer, Sprite, UnitDefinition, string, Vector2)"/>
+        /// so the feet stay on the unit's origin: the scale shrinks the gap between the origin and
+        /// the sprite's bottom edge, and the offset has to be scaled with it.
+        /// </summary>
+        public void SetVisualScale(Vector2 scale)
+        {
+            if (scale.x <= 0f || scale.y <= 0f)
+            {
+                scale = Vector2.one;
+            }
+
+            _visualScale = scale;
+
+            if (_renderer != null && _renderer.sprite != null)
+            {
+                UnitSpriteAnchor.ApplyResolved(
+                    _renderer, _renderer.sprite, _definition, _definition != null ? _definition.id : null,
+                    _visualScale);
+                ApplyPose();
+                return;
+            }
+
+            transform.localScale = new Vector3(scale.x, scale.y, 1f);
         }
 
         /// <summary>
@@ -269,7 +309,9 @@ namespace PFE.Entities.Units
             _forcedCell = -1;
             _visualRotationDegrees = 0f;
             _visualOffsetPixels = Vector2.zero;
+            _visualScale = Vector2.one;
             transform.localRotation = Quaternion.identity;
+            transform.localScale = Vector3.one;
 
             // A different definition has a different sheet, so a surviving override would address the
             // new definition's rows through the old sheet's cells. Cleared here rather than in Rebind
@@ -585,7 +627,8 @@ namespace PFE.Entities.Units
             // `ApplyResolved` is the same single entry point the resting frame used, so a turret's
             // DisplayObject origin — and a DisplayObject unit's measured feet gap — cannot disagree
             // between the spawn and the first animated cell.
-            UnitSpriteAnchor.ApplyResolved(_renderer, cell, _definition, _definition != null ? _definition.id : null);
+            UnitSpriteAnchor.ApplyResolved(
+                _renderer, cell, _definition, _definition != null ? _definition.id : null, _visualScale);
             ApplyPose();
             _renderer.enabled = _visible && cell != null;
         }

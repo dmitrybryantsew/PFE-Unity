@@ -199,6 +199,20 @@ namespace PFE.Entities.Units
         /// </param>
         public static void ApplyResolved(SpriteRenderer visualRenderer, Sprite sprite,
                                          UnitDefinition definition, string unitId)
+            => ApplyResolved(visualRenderer, sprite, definition, unitId, Vector2.one);
+
+        /// <summary>
+        /// <see cref="ApplyResolved(SpriteRenderer, Sprite, UnitDefinition, string)"/> with an
+        /// explicit visual scale — the mega drone's <c>vis.osn.scaleX = scaleY = 1.5</c>
+        /// (<c>UnitDron.as:74</c>).
+        ///
+        /// <para>The feet gap has to travel through this call rather than be applied afterwards:
+        /// <c>localScale</c> scales the sprite about the transform origin, so a 1.5× body's bottom
+        /// edge sits 1.5× further below the origin and the anchor offset must be scaled to match
+        /// (<see cref="ApplyWithFeetGap"/> already does exactly that).</para>
+        /// </summary>
+        public static void ApplyResolved(SpriteRenderer visualRenderer, Sprite sprite,
+                                         UnitDefinition definition, string unitId, Vector2 scale)
         {
             if (visualRenderer == null)
             {
@@ -225,15 +239,29 @@ namespace PFE.Entities.Units
                                                           sprite.rect.width, sprite.rect.height,
                                                           out float visualFeetGap))
                     {
-                        ApplyWithFeetGap(visualRenderer, sprite, visualFeetGap, Vector2.one);
+                        ApplyWithFeetGap(visualRenderer, sprite, visualFeetGap, scale);
                         return;
                     }
                 }
             }
 
-            ApplyTo(visualRenderer, sprite,
-                    TurretSpriteOrigin.Resolve(unitId,
-                        definition != null ? definition.registrationPoint : new Vector2Int(-1, -1)));
+            Vector2Int registrationPoint = TurretSpriteOrigin.Resolve(
+                unitId,
+                definition != null ? definition.registrationPoint : new Vector2Int(-1, -1));
+
+            if (!Mathf.Approximately(scale.x, 1f) || !Mathf.Approximately(scale.y, 1f))
+            {
+                // The bitmap rule with a scale applied: the offset is measured in source pixels and
+                // therefore grows with the body, exactly like the feet-gap path above.
+                visualRenderer.sprite = sprite;
+                visualRenderer.transform.localScale = new Vector3(scale.x, scale.y, 1f);
+                Vector2 pixels = PixelOffset(sprite, registrationPoint);
+                visualRenderer.transform.localPosition = WorldCoordinates.PixelToUnity(
+                    new Vector2(pixels.x * scale.x, pixels.y * scale.y));
+                return;
+            }
+
+            ApplyTo(visualRenderer, sprite, registrationPoint);
         }
 
         /// <summary>

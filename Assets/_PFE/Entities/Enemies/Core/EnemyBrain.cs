@@ -838,6 +838,19 @@ namespace PFE.Entities.Enemies
         public virtual bool OnDamageContext(in PFE.Systems.Weapons.DamageContext context) => false;
 
         /// <summary>
+        /// A chance to <b>deflect an incoming shot before it is reported</b> — AS3
+        /// <c>UnitDron.udarBullet()</c>'s override, which returns <c>-1</c> for a <c>dron3</c>
+        /// (<c>fe/unit/UnitDron.as:319-354</c>) so the round is neither consumed nor rolled against
+        /// avoidance. See <see cref="PFE.Systems.Combat.IProjectileDeflector"/> for why this is a
+        /// separate ask from <see cref="OnDamageContext"/>.
+        ///
+        /// <para><b>The default is "let it hit".</b> Only the Enclave drone overrides it.</para>
+        /// </summary>
+        /// <returns><c>true</c> when the shot was deflected; the caller then skips damage and lets the round fly on.</returns>
+        public virtual bool TryDeflectProjectile(in PFE.Systems.Weapons.DamageContext context,
+                                                 Vector2 projectileVelocityUnitsPerSecond) => false;
+
+        /// <summary>
         /// AS3 <c>Unit.udarBullet()</c> (<c>Unit.as:4092-4095</c>):
         /// <c>if (param1.owner &amp;&amp; param1.owner.fraction != 0) this.priorUnit = param1.owner;</c>.
         /// Records a live, non-neutral attacker of a different faction so this unit can retaliate

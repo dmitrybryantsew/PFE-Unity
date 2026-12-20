@@ -169,7 +169,7 @@ namespace PFE.Entities.Enemies.Archetypes
         // never run the shared state machine at all. The port's state machine still runs (it is what
         // acquires targets, ticks the mounts and picks the animation), so their steering is applied
         // AFTER `base.SimTick` and overwrites whatever movement the state machine asked for. That is
-        // the same seam `UpdateDroneHover` already uses.
+        // the same seam the bespoke `SimTickSmallRobot` ticks (including `TickDrone`) use.
         //
         // The timers are SEPARATE from `_aiTCh` on purpose. In the oracle `aiTCh` is shared, but only
         // because the base machine never runs for these units; here both would decrement one field
@@ -225,11 +225,75 @@ namespace PFE.Entities.Enemies.Archetypes
 
         private float _vortexSpinBr;
 
+        // ── UnitDron state (UnitDron.as:47-354) ──────────────────────────────────────────────────
+        //
+        // The oracle's `tr`, `walkSpeed`/`runSpeed`, `aiState`/`aiTCh`/`aiSpok`, `stuk`,
+        // `t_float`/`floatX`/`floatY`, `atkRasst`, `celX`/`celY` and the deflection cooldown
+        // `t_krut`. `_droneCelX`/`_droneCelY` are kept in AS3's y-down pixel frame so every `cel`
+        // expression in `TickDrone` reads as it does in the oracle; the single Y flip happens where
+        // an impulse is handed to the controller.
+        private bool _droneInitialized;
+        private int _droneTr;
+        private bool _droneAggressive;
+        private float _droneWalkSpeed, _droneRunSpeed;
+        private float _droneAccel;
+        private int _droneAiState;
+        private int _droneTimer;
+        private int _droneSpok;
+        private int _droneStuk;
+        private float _droneCelX, _droneCelY;
+        private float _droneAtkRasst;
+        private float _droneFloatT;
+        private int _droneTKrut;
+        private float _droneBr;
+        private bool _droneDisVisible;
+        private float _droneDisAlpha;
+        private float _droneDisRotationDeg;
+        private int _droneDisFrame = 1;
+
         public bool IsMountedFixed => _kind == RobotKind.Msp && _mspFixed;
         public int MspMountSide => _mspCep;
         public int MspState => _mspState;
         public bool SpriteBotHostile => _spriteBotHostile;
         public int RollerVisualFrame => _rollerFrame;
+
+        /// <summary>This drone's AS3 <c>tr</c> (1, 2, 3 or 100 for <c>dront</c>).</summary>
+        public int DroneVariant => _droneTr;
+        /// <summary><c>aiAgr</c> — true for <c>dron2</c> and <c>dront</c> (<c>UnitDron.as:72-81</c>).</summary>
+        public bool DroneAggressive => _droneAggressive;
+        /// <summary>AS3 <c>aiState</c> — 0 idle, 1 aggro, 2 investigate, 3 retreat.</summary>
+        public int DroneAiState => _droneAiState;
+        /// <summary>AS3 <c>aiTCh</c> — the 100..199 re-roll countdown (or 3 after <c>alarma()</c>).</summary>
+        public int DroneTimer => _droneTimer;
+        /// <summary>AS3 <c>aiSpok</c> — the drone's own awareness budget (0..40).</summary>
+        public int DroneSpok => _droneSpok;
+        /// <summary>AS3 <c>t_krut</c> — remaining 45-tick bullet-deflection immunity.</summary>
+        public int DroneTKrut => _droneTKrut;
+        public float DroneWalkSpeed => _droneWalkSpeed;
+        public float DroneRunSpeed => _droneRunSpeed;
+        public float DroneCelX => _droneCelX;
+        public float DroneCelY => _droneCelY;
+        public float DroneAttackDistanceSq => _droneAtkRasst;
+        public float DroneLeanAngle => _droneBr;
+        public bool DroneDisSpinnerVisible => _droneDisVisible;
+        public float DroneDisSpinnerAlpha => _droneDisAlpha;
+        public float DroneDisSpinnerRotationDegrees => _droneDisRotationDeg;
+        public int DroneDisSpinnerFrame => _droneDisFrame;
+
+        /// <summary>
+        /// <c>maxSpeed</c> as <c>UnitDron.control()</c> leaves it for this tick — <c>walkSpeed</c> in
+        /// the idle state, <c>runSpeed</c> everywhere else (<c>UnitDron.as:269-276</c>). The
+        /// controller's <see cref="RobotController.ApplyFlightBrakeCore"/> reads this so the drone's
+        /// <c>forces()</c> clamp uses the state's real cap instead of the row's walking speed.
+        /// </summary>
+        public float DroneMaxSpeedPixelsPerFrame
+        {
+            get
+            {
+                EnsureDroneInitialized();
+                return DroneRules.MaxSpeedForState(_droneWalkSpeed, _droneRunSpeed, _droneAiState);
+            }
+        }
 
 
         public RobotKind Kind { get => _kind; set => _kind = value; }
@@ -372,6 +436,22 @@ namespace PFE.Entities.Enemies.Archetypes
                 _isDormant = true;
             }
 
+            if (_kind == RobotKind.Drone)
+            {
+                // UnitDron.as:65-66, 72-81 — `walkSpeed = maxSpeed; runSpeed = maxSpeed * 3;` and
+                // `aiAgr = true` for `tr == 2` and `tr == 100`. `TickDrone` switches between the two
+                // on `aiState` instead of the generic `_chaseSpeed` / `_alertSpeed` (which stay
+                // untouched so `EnemyBrain`'s legacy ratio fields remain a bespoke-robot negative
+                // control; the drone no longer runs the generic state machine).
+                _droneWalkSpeed = DroneRules.WalkSpeed(spd);
+                _droneRunSpeed = DroneRules.RunSpeed(_droneWalkSpeed);
+                _droneAccel = def.acceleration > 0f ? def.acceleration : 2f;
+                _droneTr = RobotCtrl != null ? RobotCtrl.VariantTr : 0;
+                if (_droneTr <= 0) _droneTr = DroneRules.VariantFor(def.id);
+                _droneAggressive = DroneRules.IsAggressive(_droneTr);
+                EnsureDroneInitialized();
+            }
+
             if (_isAirRobotFamily)
             {
                 _aiNapr = _controller.FacingDirection >= 0 ? 1 : -1;
@@ -500,6 +580,17 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             if (!_isAirRobotFamily)
             {
+                if (_kind == RobotKind.Drone && _controller != null && _controller.IsAlive
+                    && sourceX > 0f && sourceY > 0f && _blackboard.TargetUnit == null)
+                {
+                    // AS3 `Unit.alarma` (`Unit.as:4262-4269`) — writes celX/celY when there is no
+                    // celUnit. `Alarma` receives port y-up pixels; `_droneCel*` is AS3 y-down, so
+                    // the Y flip happens once here.
+                    EnsureDroneInitialized();
+                    _droneCelX = sourceX;
+                    _droneCelY = -sourceY;
+                }
+
                 base.Alarma(sourceX, sourceY);
                 ReactToAlarmOrDamage();
                 if (_kind == RobotKind.SpriteBot) _steerTimer = 3;
@@ -582,7 +673,9 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>
         /// The bespoke small robots' <c>alarma</c>/<c>damage</c> reactions:
         /// <c>UnitSpriteBot.alarma:72-80</c> (<c>zlo(); aiTCh = 3;</c>), <c>UnitVortex.alarma:85-93</c>
-        /// (<c>aiState = 2; aiTCh = 3;</c>) and <c>UnitMsp</c>'s dormant latch clearing.
+        /// (<c>aiState = 2; aiTCh = 3;</c>), <c>UnitDron.alarma</c> (<c>UnitDron.as:142-150</c> —
+        /// <c>if(sost == 1) { aiState = 2; aiTCh = 3; }</c>) and <c>UnitMsp</c>'s dormant latch
+        /// clearing.
         /// </summary>
         private void ReactToAlarmOrDamage()
         {
@@ -601,6 +694,15 @@ namespace PFE.Entities.Enemies.Archetypes
                     break;
                 case RobotKind.Msp:
                     _isDormant = false;
+                    break;
+                case RobotKind.Drone:
+                    // `super.alarma(...); if(sost == 1) { aiState = 2; aiTCh = 3; }`
+                    // (UnitDron.as:142-150). `aiState = 2` is the investigate state — the drone
+                    // sweeps to its cel at run speed for three ticks before the normal timer
+                    // re-derivation.
+                    EnsureDroneInitialized();
+                    _droneAiState = DroneRules.AlarmState;
+                    _droneTimer = DroneRules.AlarmTimerTicks;
                     break;
             }
         }
@@ -728,19 +830,18 @@ namespace PFE.Entities.Enemies.Archetypes
             SetWeaponTrigger(false);
             ReleaseSecondaryTrigger();
 
+            // The bespoke `extends Unit` robots — `UnitDron`, `UnitSpriteBot`, `UnitVortex`,
+            // `UnitRoller`/`UnitRoller2` and `UnitMsp` — each REPLACE `control()` outright; none of
+            // them runs the base state machine. `UnitDron.control()` is `UnitDron.as:183-317`.
             if (_kind == RobotKind.SpriteBot || _kind == RobotKind.Vortex
-                || _kind == RobotKind.Roller || _kind == RobotKind.Msp)
+                || _kind == RobotKind.Roller || _kind == RobotKind.Drone
+                || _kind == RobotKind.Msp)
             {
                 SimTickSmallRobot(tickIndex);
                 return;
             }
 
             base.SimTick(tickIndex);
-
-            if (_kind == RobotKind.Drone && _controller != null && _controller.IsAlive)
-            {
-                UpdateDroneHover(tickIndex);
-            }
 
             if (_controller != null && _controller.IsAlive)
             {
@@ -1034,7 +1135,15 @@ namespace PFE.Entities.Enemies.Archetypes
                     _mspTimer = 3;
                     _familyState = 0;
                 }
-                StopMovement();
+
+                // `UnitDron.control()` returns on `stun` without touching the walk (`UnitDron.as:196-199`)
+                // — the flyer's residual velocity keeps coasting through `forces()`/`run()`, so the
+                // drone must NOT be stopped here the way the walking small robots are.
+                if (_kind != RobotKind.Drone)
+                {
+                    StopMovement();
+                }
+
                 UpdateAnimation();
                 return;
             }
@@ -1043,6 +1152,9 @@ namespace PFE.Entities.Enemies.Archetypes
 
             switch (_kind)
             {
+                case RobotKind.Drone:
+                    TickDrone();
+                    break;
                 case RobotKind.SpriteBot:
                     TickSpriteBot();
                     break;
@@ -1131,6 +1243,9 @@ namespace PFE.Entities.Enemies.Archetypes
                     _familyState = 0;
                     _mspSpok = 0;
                     _mspDx = 0f;
+                    break;
+                case RobotKind.Drone:
+                    ResetDroneState();
                     break;
             }
         }
@@ -2221,21 +2336,422 @@ namespace PFE.Entities.Enemies.Archetypes
             Budilo(alarmRadiusPixels);
         }
 
-        protected virtual void UpdateDroneHover(int tickIndex)
+        // ── UnitDron (UnitDron.as:47-354) ─────────────────────────────────────────────────────────
+
+        /// <summary>The drone's <c>scY</c> in pixels, from its definition.</summary>
+        private float DroneBodyHeightPixels
         {
-            // Drone 2D altitude adjustment
-            if (_blackboard.HasLastKnownTargetPosition)
+            get
             {
-                float targetDy = _blackboard.TargetDeltaY;
-                float desiredY = targetDy + 50f;
-                if (desiredY > 15f) JumpVertical(2f);
-                else if (desiredY < -15f) JumpVertical(-1.5f);
+                if (_controller != null && _controller.Stats != null && _controller.Stats.Height > 0f)
+                {
+                    return _controller.Stats.Height * TileQueryConstants.UnitToPixel;
+                }
+
+                return 38f;
+            }
+        }
+
+        private void EnsureDroneInitialized()
+        {
+            if (_droneWalkSpeed <= 0f || _droneRunSpeed <= 0f)
+            {
+                float spd = (_controller != null && _controller.Stats != null && _controller.Stats.moveSpeed > 0f)
+                    ? _controller.Stats.moveSpeed
+                    : 4f;
+                _droneWalkSpeed = DroneRules.WalkSpeed(spd);
+                _droneRunSpeed = DroneRules.RunSpeed(_droneWalkSpeed);
+                if (_droneAccel <= 0f)
+                {
+                    _droneAccel = (_controller != null && _controller.Stats != null && _controller.Stats.acceleration > 0f)
+                        ? _controller.Stats.acceleration
+                        : 2f;
+                }
+            }
+
+            if (_droneInitialized)
+            {
+                return;
+            }
+
+            _droneInitialized = true;
+            ResetDroneState();
+        }
+
+        /// <summary>
+        /// AS3 constructor / <c>Unit.setNull(true)</c> field state for the drone:
+        /// <c>aiTCh = floor(random * 10)</c> (<c>Unit.as:358</c>), <c>aiState = 0</c>,
+        /// <c>aiSpok = 0</c>, <c>t_float = random</c> (<c>UnitDron.as:31</c>), <c>t_krut = 0</c> and
+        /// <c>setCel()</c>'s own-mid default (<c>Unit.as:4729-4730</c>).
+        /// </summary>
+        private void ResetDroneState()
+        {
+            _droneAiState = DroneRules.StateIdle;
+            _droneTimer = UnityEngine.Random.Range(0, DroneRules.InitialTimerRollSpan);
+            _droneSpok = 0;
+            _droneStuk = 0;
+            _droneAtkRasst = 0f;
+            _droneFloatT = UnityEngine.Random.value;
+            _droneTKrut = 0;
+            _droneBr = 0f;
+            _droneDisVisible = false;
+            _droneDisAlpha = 0f;
+            _droneDisRotationDeg = 0f;
+            _droneDisFrame = 1;
+
+            Vector2 feetPx = FeetPixels;
+            _droneCelX = feetPx.x;
+            _droneCelY = -feetPx.y - DroneBodyHeightPixels * DroneRules.BodyCentreFraction;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitDron.control()</c> (<c>UnitDron.as:183-317</c>) — the whole bespoke loop,
+        /// replacing the generic <c>UnitAIRobot</c> stand-off chase.
+        ///
+        /// <para><b>The oracle's shape, in its order.</b></para>
+        /// <list type="number">
+        /// <item><description><c>t_krut</c> and <c>aiTCh</c> count down; an expired <c>aiTCh</c>
+        /// re-derives <c>aiState</c> from <c>aiSpok</c> (0 idle → 1 aggro at ≥30 → 2 investigate)
+        /// and re-rolls 100..199, picking a 400..700 px wander point when it lands on idle.</description></item>
+        /// <item><description>On <c>aiTCh % 10 == 1</c> (and <c>enemyAct &gt; 1</c>): a committed
+        /// target refreshes <c>cel</c> to its aim point, resets <c>stuk</c>, raises <c>aiSpok</c> to
+        /// 40 and promotes idle/investigate to aggro (never out of retreat); without a target
+        /// <c>aiSpok</c> bleeds one point per ten ticks, jittering the cel ±40 on every tenth.
+        /// Then <c>atkRasst</c> is recomputed, the direction to the body-centred cel is clamped to
+        /// <c>accel/2</c> (idle) or <c>accel</c>, and added to the velocity — subtracted in retreat,
+        /// replaced by the sinusoidal float drift for a non-aggressive drone that is outside 250 px
+        /// and not investigating.</description></item>
+        /// <item><description><c>maxSpeed</c> becomes <c>walkSpeed</c> in idle and <c>runSpeed</c>
+        /// (3×) in every other state; <c>tr == 1</c> turns toward the cel every tick.</description></item>
+        /// <item><description>A latched <c>turnX</c> bumps <c>stuk</c>, turns the facing, flips an
+        /// idle drone's cel 400 px the other way, and after six bumps re-rolls the cel; a ceiling
+        /// <c>turnY &lt; 0</c> commands a 6 px/frame upward impulse via <c>SetVerticalSpeed</c> —
+        /// the post-brake channel, so the impulse survives (there is no brake deadzone on this
+        /// unit at all — see <see cref="RobotController.ApplyFlightBrakeCore"/>).</description></item>
+        /// <item><description>With <c>enemyAct &gt;= 3</c>, in aggro, holding a target and not
+        /// shocked: fire when <c>atkRasst &gt; 250²</c>, and on a landed
+        /// <see cref="UnitController.TryContactAttack"/> push the cel 20 px down, enter retreat for
+        /// 20..39 ticks, and fly away.</description></item>
+        /// </list>
+        /// </summary>
+        private void TickDrone()
+        {
+            if (_controller == null) return;
+            EnsureDroneInitialized();
+
+            // `if(this.t_krut > 0) --this.t_krut; if(aiTCh > 0) --aiTCh; else { … }` (UnitDron.as:197-222)
+            if (_droneTKrut > 0) _droneTKrut--;
+            if (_droneTimer > 0)
+            {
+                _droneTimer--;
             }
             else
             {
-                float wave = Mathf.Sin(tickIndex * 0.15f) * 1.2f;
-                JumpVertical(wave);
+                _droneAiState = DroneRules.StateFromSpok(_droneSpok);
+                _droneTimer = UnityEngine.Random.Range(
+                    DroneRules.StateTimerMin, DroneRules.StateTimerMin + DroneRules.StateTimerSpan);
+
+                if (_droneAiState == DroneRules.StateIdle)
+                {
+                    // `celX = X + (Math.random() * 300 + 400) * (isrnd() ? 1 : -1); celY = Y - scY / 2;`
+                    Vector2 idleFeet = FeetPixels;
+                    float side = UnityEngine.Random.value < 0.5f ? 1f : -1f;
+                    _droneCelX = idleFeet.x
+                                 + (UnityEngine.Random.value * DroneRules.IdleWanderSpanPixels
+                                    + DroneRules.IdleWanderMinPixels) * side;
+                    _droneCelY = -idleFeet.y - DroneBodyHeightPixels * DroneRules.BodyCentreFraction;
+                }
             }
+
+            Vector2 feetPx = FeetPixels;
+            float selfX = feetPx.x;
+            float selfYAs3 = -feetPx.y;
+            float heightPx = DroneBodyHeightPixels;
+            float midYAs3 = selfYAs3 - heightPx * DroneRules.BodyCentreFraction;
+
+            // `if(World.w.enemyAct > 1 && aiTCh % 10 == 1)` (UnitDron.as:226-267)
+            if (EnemyActivity.Value > 1 && _droneTimer % DroneRules.CadenceTicks == 1)
+            {
+                if (_blackboard.TargetUnit != null)   // findCel() committed a sighting
+                {
+                    // `setCel(unit)`: the target's aim point, quarter-width lead and half-height up.
+                    Vector2 aimPort = EnemySensors.GetUnitAimPixels(_blackboard.TargetUnit);
+                    _droneCelX = aimPort.x;
+                    _droneCelY = -aimPort.y;
+
+                    _droneStuk = 0;
+                    _droneSpok = DroneRules.SightingSpok;
+                    if (_droneAiState != DroneRules.StateRetreat)
+                    {
+                        _droneAiState = DroneRules.StateAggro;
+                    }
+
+                    ApplyFacing(_droneCelX > selfX ? 1 : -1);
+                }
+                else if (_droneSpok > 0)
+                {
+                    _droneSpok--;
+                    if (_droneSpok % DroneRules.CadenceTicks == 1)
+                    {
+                        // `setCel(null, celX + rand*80 - 40, celY + rand*80 - 40)`
+                        _droneCelX += UnityEngine.Random.value * (DroneRules.CelJitterHalfPixels * 2f)
+                                      - DroneRules.CelJitterHalfPixels;
+                        _droneCelY += UnityEngine.Random.value * (DroneRules.CelJitterHalfPixels * 2f)
+                                      - DroneRules.CelJitterHalfPixels;
+                    }
+                }
+
+                float celDx = _droneCelX - selfX;
+                float celDyFromTop = RobotMovementRules.CelDy(feetPx.y, heightPx, -_droneCelY);
+                _droneAtkRasst = DroneRules.AttackDistanceSq(celDx, celDyFromTop);
+
+                // `spd.x = celX - X; spd.y = celY - (Y - scY / 2); norma(spd, aiState == 0 ? accel / 2 : accel);`
+                var direction = new Vector2(_droneCelX - selfX, _droneCelY - midYAs3);
+                float accel = _droneAccel > 0f ? _droneAccel : 2f;
+                float thrustLimit = _droneAiState == DroneRules.StateIdle
+                    ? accel * DroneRules.IdleAccelerationScale
+                    : accel;
+                Vector2 thrustAs3 = DroneRules.ClampThrust(direction, thrustLimit);
+
+                if (_droneAiState == DroneRules.StateRetreat)
+                {
+                    // `dx -= spd.x; dy -= spd.y;` — AS3's dy is down-positive, the port's up-positive,
+                    // so the X keeps the oracle's sign and only the Y flips.
+                    _controller.AddVelocityPixelsPerFrame(new Vector2(-thrustAs3.x, thrustAs3.y));
+                }
+                else if (DroneRules.ShouldCloseIn(_droneAggressive, _droneAtkRasst, _droneAiState))
+                {
+                    _controller.AddVelocityPixelsPerFrame(new Vector2(thrustAs3.x, -thrustAs3.y));
+                }
+                else
+                {
+                    // `t_float += 0.97; floatX = sin(t_float); floatY = cos(t_float); dx += floatX * accel; dy += floatY * accel;`
+                    _droneFloatT += DroneRules.FloatPhaseStep;
+                    Vector2 drift = DroneRules.FloatDrift(_droneFloatT, accel);
+                    _controller.AddVelocityPixelsPerFrame(new Vector2(drift.x, -drift.y));
+                }
+            }
+
+            // `if(aiState == 0) maxSpeed = walkSpeed; else maxSpeed = runSpeed;` (UnitDron.as:269-276)
+            _controller.SetFlySpeedCapPixelsPerFrame(DroneMaxSpeedPixelsPerFrame);
+
+            // `if(this.tr == 1) storona = celX > X ? 1 : -1;` (UnitDron.as:277-280)
+            if (_droneTr == 1)
+            {
+                ApplyFacing(_droneCelX > selfX ? 1 : -1);
+            }
+
+            // The physics run() that follows the previous control tick is what sets turnX/turnY
+            // (Unit.as:2070-2502): the motor latches its last step's wall/ceiling contacts, and the
+            // motor-less fallback probes the room.
+            ResolveDroneTurnSignals(out int turnX, out int turnY);
+
+            if (turnX != 0)
+            {
+                _droneStuk++;
+                ApplyFacing(turnX);
+                if (_droneAiState == DroneRules.StateIdle)
+                {
+                    _droneCelX = selfX + DroneRules.WallTurnIdleCelOffsetPixels * turnX;
+                }
+                if (_droneStuk > DroneRules.WallStukThreshold)
+                {
+                    _droneCelX += (UnityEngine.Random.value * DroneRules.WallTurnJitterSpanPixels
+                                   + DroneRules.WallTurnJitterMinPixels) * turnX;
+                    _droneCelY += UnityEngine.Random.value * (DroneRules.CelJitterHalfPixels * 2f)
+                                  - DroneRules.CelJitterHalfPixels;
+                }
+            }
+
+            if (turnY < 0)
+            {
+                // `if(turnY < 0) dy = -6;` (UnitDron.as:297-301) — a ceiling bump, upward in AS3's
+                // y-down frame. `SetVerticalSpeed` is the post-brake channel (the motor consumes it
+                // after ApplyGravity), never JumpVertical: the drone's hover must not clear its
+                // grounded flag, and the general flyer brake would deadzone it away anyway.
+                SetVerticalSpeed(DroneRules.CeilingTurnUpVelocityPixelsPerFrame);
+            }
+
+            // `if(enemyAct >= 3 && aiState == 1 && celUnit && shok <= 0)` (UnitDron.as:303-316)
+            if (EnemyActivity.Value >= EnemyActivity.Full && _droneAiState == DroneRules.StateAggro
+                && _blackboard.TargetUnit != null && _blackboard.ShockTimerTicks <= 0)
+            {
+                // `critCh = 0` — the drone zeroes its own crit chance each attack frame. The port
+                // has no per-unit crit field (EnemyWeaponStatSource.CritCh is 0 already); the
+                // weapon row's own crit stays as authored.
+                if (DroneRules.IsBeyondAttackDistance(_droneAtkRasst))
+                {
+                    SetWeaponTrigger(true);   // `currentWeapon.attack()`
+                }
+
+                if (_controller.TryContactAttack(_blackboard.TargetUnit, 1f))
+                {
+                    _droneCelY += DroneRules.RetreatCelYOffset;
+                    _droneTimer = UnityEngine.Random.Range(
+                        DroneRules.RetreatTimerMin, DroneRules.RetreatTimerMin + DroneRules.RetreatTimerSpan);
+                    _droneAiState = DroneRules.StateRetreat;
+                }
+            }
+
+            SyncSmallRobotState(
+                _droneAiState == DroneRules.StateIdle ? EnemyAIState.Idle
+                : _droneAiState == DroneRules.StateInvestigate ? EnemyAIState.Alert
+                : EnemyAIState.CombatChase);
+
+            // AS3's `Weapon.actions()` reads `owner.celX/celY` every frame (Weapon.as:1074-1086),
+            // and the port's shared `UpdateWeaponAim` call sits on the base `SimTick` path this
+            // bespoke robot bypasses. Syncing here keeps the barrel pointed between bursts, not
+            // only on the ticks the trigger is held.
+            UpdateWeaponAim();
+        }
+
+        private void ResolveDroneTurnSignals(out int turnX, out int turnY)
+        {
+            turnX = 0;
+            turnY = 0;
+
+            if (_motor != null)
+            {
+                if (_motor.State.WallLeft) turnX = 1;
+                else if (_motor.State.WallRight) turnX = -1;
+                if (_motor.State.HitCeiling) turnY = -1;
+                return;
+            }
+
+            ITileQueryService query = EffectiveTileQuery;
+            if (query == null || query.Room == null || _controller == null) return;
+
+            RoomInstance room = query.Room;
+            Vector2 localFeet = FeetPixels - query.OriginPixel;
+            Vector2 size = _controller.SpriteSizePixels;
+            float widthPx = size.x > 0f ? size.x : 30f;
+            float heightPx = size.y > 0f ? size.y : 30f;
+
+            float vx = _controller.VelocityPixelsPerFrame.x;
+            int direction = vx < 0f ? -1 : (vx > 0f ? 1 : (_controller.FacingDirection < 0 ? -1 : 1));
+
+            if (direction < 0 && room.IsWallAtRoomLocalPixels(
+                    new Vector2(localFeet.x - widthPx * 0.5f - 2f, localFeet.y + heightPx * 0.5f)))
+            {
+                turnX = 1;
+            }
+            else if (direction > 0 && room.IsWallAtRoomLocalPixels(
+                         new Vector2(localFeet.x + widthPx * 0.5f + 2f, localFeet.y + heightPx * 0.5f)))
+            {
+                turnX = -1;
+            }
+
+            if (room.IsWallAtRoomLocalPixels(new Vector2(localFeet.x, localFeet.y + heightPx + 2f)))
+            {
+                turnY = -1;
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitDron.animate()</c> (<c>UnitDron.as:152-171</c>) — the lean rotation and the
+        /// <c>vis.dis</c> spinner. Hooked into <see cref="UpdateAnimation"/> so it runs on the same
+        /// branches (dead, frozen, stunned) as every other brain's draw half.
+        ///
+        /// <para><b>Spinner art gap.</b> The imported <c>visualDron*</c>/<c>visualMegaDron</c> exports
+        /// only carry the body (<c>osn</c>) frame — the SWF's <c>dis</c> child never got a PNG — so
+        /// the oracle's 15-tick flash is tracked as state here (and pinned by tests) rather than
+        /// drawn with an invented particle.</para>
+        /// </summary>
+        private void UpdateDroneAnimate()
+        {
+            if (_controller == null || !_droneInitialized) return;
+
+            int storona = _controller.FacingDirection >= 0 ? 1 : -1;
+
+            // `br += (dx * 1.5 - br) / 4; vis.osn.rotation = br * storona;`
+            _droneBr = DroneRules.StepLean(_droneBr, _controller.VelocityPixelsPerFrame.x);
+            if (_animator != null)
+            {
+                _animator.SetVisualRotationDegrees(DroneRules.VisualRotationDegrees(_droneBr, storona));
+            }
+
+            // `if(Boolean(celUnit) && aiTCh % 15 == 1) { vis.dis.visible = true; vis.dis.alpha = 1;
+            //  vis.dis.rotation = Math.random() * 360; vis.dis.gotoAndStop(floor(random*4+1)); }
+            //  if(vis.dis.alpha > 0.1) vis.dis.alpha -= 0.2; else vis.dis.visible = false;`
+            if (DroneRules.DisSpinnerTriggers(_blackboard.TargetUnit != null, _droneTimer))
+            {
+                _droneDisVisible = true;
+                _droneDisAlpha = 1f;
+                _droneDisRotationDeg = UnityEngine.Random.value * 360f;
+                _droneDisFrame = UnityEngine.Random.Range(1, DroneRules.DisFrameCount + 1);
+            }
+
+            if (_droneDisAlpha > DroneRules.DisHideThreshold)
+            {
+                _droneDisAlpha = DroneRules.StepDisAlpha(_droneDisAlpha);
+            }
+            else
+            {
+                _droneDisVisible = false;
+            }
+        }
+
+        protected override void UpdateAnimation()
+        {
+            base.UpdateAnimation();
+
+            if (_kind == RobotKind.Drone)
+            {
+                UpdateDroneAnimate();
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitDron.udarBullet()</c> (<c>UnitDron.as:319-354</c>) — <c>dron3</c> only.
+        ///
+        /// <para><b>What a deflection is.</b> A <c>dron3</c> that is not already in its 45-tick
+        /// <c>t_krut</c> window slips sideways off the shot: the perpendicular
+        /// <c>±(dy, -dx)</c> of the bullet's velocity, clamped to <c>maxSpeed * 3</c>, is added to
+        /// <b>the drone's own velocity</b>, the immunity timer is armed for 45 ticks, and the shot
+        /// is refused (the oracle returns <c>-1</c>, so the round keeps flying and deals nothing —
+        /// the caller does the refusing). Fast rounds (<c>vel &gt;= 1000</c>) cannot be deflected;
+        /// a melee swing has a <c>6 / rapid</c> chance to land, a flying round a <c>vel / 300</c>
+        /// chance, both drawn lazily in the oracle's order by
+        /// <see cref="DroneRules.ShouldDeflectBullet"/>.</para>
+        ///
+        /// <para><b>The miss float</b> is published by the caller (<c>Projectile.HandleImpact</c> /
+        /// <c>MeleeHitVolume</c> via <c>DamageSystem.PublishDeflectedMiss</c>) unless the round is a
+        /// flame round, <c>param1.flame == 0</c> being the oracle's own gate.</para>
+        /// </summary>
+        public override bool TryDeflectProjectile(
+            in DamageContext context, Vector2 projectileVelocityUnitsPerSecond)
+        {
+            if (_kind != RobotKind.Drone || _controller == null || !_controller.IsAlive) return false;
+
+            // AS3 `param1.vel` is the round's scalar speed stamped at fire time from the weapon's
+            // `<phis speed>` (`Bullet.vel = this.speed * this.speedMult`), not the current measured
+            // velocity. The weapon context carries that same authored value; a contextless shot (a
+            // bare factory round) falls back to the measured velocity.
+            float speedPxPerFrame = context.Weapon != null
+                ? context.Weapon.projectileSpeed
+                : projectileVelocityUnitsPerSecond.magnitude / ProjectilePhysicsMath.VelocityScale;
+
+            bool hasWeapon = context.Weapon != null;
+            float weaponRapid = hasWeapon ? context.Weapon.rapid : 0f;
+
+            if (!DroneRules.ShouldDeflectBullet(
+                    _droneTr, _droneTKrut, isTargetBullet: false, speedPxPerFrame,
+                    context.IsMelee, hasWeapon, weaponRapid,
+                    () => UnityEngine.Random.value))
+            {
+                return false;
+            }
+
+            // `_loc3_ = { x: param1.dy, y: -param1.dx }; if(rand < 0.5) flip; norma(_loc3_, maxSpeed * 3);`
+            Vector2 bulletVelocityPxPerFrame =
+                projectileVelocityUnitsPerSecond / ProjectilePhysicsMath.VelocityScale;
+            float sign = UnityEngine.Random.value < 0.5f ? -1f : 1f;
+            Vector2 impulse = DroneRules.DeflectionImpulse(
+                bulletVelocityPxPerFrame, DroneMaxSpeedPixelsPerFrame, sign);
+
+            _controller.AddVelocityPixelsPerFrame(impulse);
+            _droneTKrut = DroneRules.BulletDeflectionCooldownTicks;
+            return true;
         }
 
         /// <summary>
