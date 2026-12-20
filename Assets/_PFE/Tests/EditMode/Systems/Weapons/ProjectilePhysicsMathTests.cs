@@ -1606,7 +1606,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "_homingAccel is tick-consumed shot state — it must carry [Authoritative].");
             Assert.That(HasMarkerAbove(source, "private float   _homingSpeed;", "[Authoritative]"),
                 "_homingSpeed is SmartBullet's tick-mutated scalar speed — it must carry [Authoritative].");
-            Assert.That(HasMarkerAbove(source, "private readonly Collider2D[] _homingBuffer = new Collider2D[16];", "[LocalOnly]"),
+            Assert.That(HasMarkerAbove(source, "private readonly List<Collider2D> _homingBuffer = new List<Collider2D>(32);", "[LocalOnly]"),
                 "_homingBuffer is per-call broadphase scratch — it must carry [LocalOnly].");
         }
 
@@ -2201,6 +2201,67 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 Assert.That(HasMarkerAbove(source, decl, "[Authoritative]"), Is.True,
                     $"{decl} drives deterministic multi-pulse detonation state and must carry [Authoritative].");
             }
+        }
+
+        // ── BUL-09: growable unit-probe buffers & GetComponentInParent parity ────────────────
+
+        [Test]
+        public void Projectile_UnitAndHomingBuffers_AreGrowableLocalOnlyLists_ClearedBeforeQueries()
+        {
+            string source = SourceLint.ReadStripped(ProjectilePath);
+
+            Assert.That(HasMarkerAbove(source, "private readonly List<Collider2D> _homingBuffer = new List<Collider2D>(32);", "[LocalOnly]"),
+                "_homingBuffer is per-call broadphase scratch and must carry [LocalOnly].");
+            Assert.That(HasMarkerAbove(source, "private readonly List<Collider2D> _unitBuffer    = new List<Collider2D>(32);", "[LocalOnly]"),
+                "_unitBuffer is per-call broadphase scratch and must carry [LocalOnly].");
+
+            Assert.That(source, Does.Not.Contain("new Collider2D[16]"),
+                "_homingBuffer must not be a fixed-size array that truncates targets in a busy room.");
+            Assert.That(source, Does.Not.Contain("new Collider2D[32]"),
+                "_unitBuffer must not be a fixed-size array that truncates targets in a busy room.");
+
+            string gather = SourceLint.MethodBody(source, "private int GatherUnitBoxes(Vector2 fromPx, Vector2 deltaPx)");
+            int unitClear = gather.IndexOf("_unitBuffer.Clear();", System.StringComparison.Ordinal);
+            int overlapArea = gather.IndexOf("Physics2D.OverlapArea(", System.StringComparison.Ordinal);
+            Assert.That(unitClear, Is.GreaterThanOrEqualTo(0),
+                "GatherUnitBoxes must clear its reusable buffer before querying.");
+            Assert.That(overlapArea, Is.GreaterThan(unitClear),
+                "_unitBuffer must be cleared before OverlapArea fills it.");
+
+            string homing = SourceLint.MethodBody(source, "private void ApplyHoming(float dt, Vector2 selfPosition)");
+            int homingClear = homing.IndexOf("_homingBuffer.Clear();", System.StringComparison.Ordinal);
+            int overlapCircle = homing.IndexOf("Physics2D.OverlapCircle(", System.StringComparison.Ordinal);
+            Assert.That(homingClear, Is.GreaterThanOrEqualTo(0),
+                "ApplyHoming must clear its reusable buffer before querying.");
+            Assert.That(overlapCircle, Is.GreaterThan(homingClear),
+                "_homingBuffer must be cleared before OverlapCircle fills it.");
+        }
+
+        [Test]
+        public void ProjectileAndThrownObject_FactionLookups_UseGetComponentInParent()
+        {
+            string projectile = SourceLint.ReadStripped(ProjectilePath);
+            foreach (var (name, signature) in new[]
+                     {
+                         ("Projectile.FactionAllowsHit", "private bool FactionAllowsHit(Collider2D other)"),
+                         ("Projectile.ExplosionMultiplierFor", "private float ExplosionMultiplierFor(Collider2D other)"),
+                         ("Projectile.ApplyHoming", "private void ApplyHoming(float dt, Vector2 selfPosition)"),
+                     })
+            {
+                string body = SourceLint.MethodBody(projectile, signature);
+                Assert.That(body, Does.Contain("GetComponentInParent<PFE.Entities.Units.UnitController>()"),
+                    $"{name} must resolve the owning unit from a child collider via GetComponentInParent.");
+                Assert.That(body, Does.Not.Contain("GetComponent<PFE.Entities.Units.UnitController>()"),
+                    $"{name} must not use GetComponent, which returns null for a child collider and " +
+                    "silently bypasses faction gating.");
+            }
+
+            string thrown = SourceLint.ReadStripped(ThrownObjectPath);
+            string thrownBody = SourceLint.MethodBody(thrown, "private float ExplosionMultiplierFor(Collider2D other)");
+            Assert.That(thrownBody, Does.Contain("GetComponentInParent<PFE.Entities.Units.UnitController>()"),
+                "ThrownObject.ExplosionMultiplierFor must resolve the owning unit from a child collider.");
+            Assert.That(thrownBody, Does.Not.Contain("GetComponent<PFE.Entities.Units.UnitController>()"),
+                "ThrownObject.ExplosionMultiplierFor must not bypass faction gating for child colliders.");
         }
 
         private static bool HasMarkerAbove(string source, string fieldDeclaration, string marker)

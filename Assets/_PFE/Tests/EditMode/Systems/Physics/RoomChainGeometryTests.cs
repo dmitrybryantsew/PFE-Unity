@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.LowLevelPhysics2D;
@@ -6,6 +7,7 @@ using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Physics;
 using PFE.Tests.EditMode.Systems.Map.TileCollision;
+using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.EditMode.Systems.Physics
 {
@@ -702,7 +704,343 @@ namespace PFE.Tests.EditMode.Systems.Physics
             AssertRun(steppedUp[1], 2f, 1.5f, 3f, 1.5f);
         }
 
+        // ── BUL-09: incremental strip dependency + per-strip incremental rebuild ─────────────
+
+        [Test]
+        public void ComputeAffectedStrips_InteriorSingleTile_MatchesExactNeighborDependencies()
+        {
+            AffectedStripRanges r = RoomChainRunRules.ComputeAffectedStrips(5, 5, new RectInt(2, 2, 1, 1));
+
+            Assert.IsFalse(r.IsEmpty);
+            Assert.AreEqual(1, r.UpMin);    Assert.AreEqual(2, r.UpMax);
+            Assert.AreEqual(2, r.DownMin);  Assert.AreEqual(3, r.DownMax);
+            Assert.AreEqual(2, r.LeftMin);  Assert.AreEqual(3, r.LeftMax);
+            Assert.AreEqual(1, r.RightMin); Assert.AreEqual(2, r.RightMax);
+
+            Assert.IsTrue(r.Contains(new ChainStripKey(ChainBand.HorizontalUp, 1)));
+            Assert.IsTrue(r.Contains(new ChainStripKey(ChainBand.HorizontalUp, 2)));
+            Assert.IsFalse(r.Contains(new ChainStripKey(ChainBand.HorizontalUp, 0)));
+            Assert.IsFalse(r.Contains(new ChainStripKey(ChainBand.HorizontalUp, 3)));
+
+            Assert.IsTrue(r.Contains(new ChainStripKey(ChainBand.HorizontalDown, 2)));
+            Assert.IsTrue(r.Contains(new ChainStripKey(ChainBand.HorizontalDown, 3)));
+            Assert.IsFalse(r.Contains(new ChainStripKey(ChainBand.HorizontalDown, 1)));
+            Assert.IsFalse(r.Contains(new ChainStripKey(ChainBand.HorizontalDown, 4)));
+
+            Assert.IsTrue(r.Contains(new ChainStripKey(ChainBand.VerticalLeft, 2)));
+            Assert.IsTrue(r.Contains(new ChainStripKey(ChainBand.VerticalLeft, 3)));
+            Assert.IsFalse(r.Contains(new ChainStripKey(ChainBand.VerticalLeft, 1)));
+            Assert.IsFalse(r.Contains(new ChainStripKey(ChainBand.VerticalLeft, 4)));
+
+            Assert.IsTrue(r.Contains(new ChainStripKey(ChainBand.VerticalRight, 1)));
+            Assert.IsTrue(r.Contains(new ChainStripKey(ChainBand.VerticalRight, 2)));
+            Assert.IsFalse(r.Contains(new ChainStripKey(ChainBand.VerticalRight, 0)));
+            Assert.IsFalse(r.Contains(new ChainStripKey(ChainBand.VerticalRight, 3)));
+
+            var key = new ChainStripKey(ChainBand.VerticalLeft, 2);
+            Assert.IsTrue(key == new ChainStripKey(ChainBand.VerticalLeft, 2));
+            Assert.IsFalse(key != new ChainStripKey(ChainBand.VerticalLeft, 2));
+            Assert.IsTrue(key != new ChainStripKey(ChainBand.VerticalRight, 2));
+            Assert.AreEqual(key.GetHashCode(), new ChainStripKey(ChainBand.VerticalLeft, 2).GetHashCode());
+        }
+
+        [Test]
+        public void ComputeAffectedStrips_CornerTiles_ClampToGrid()
+        {
+            AffectedStripRanges bottomLeft = RoomChainRunRules.ComputeAffectedStrips(4, 4, new RectInt(0, 0, 1, 1));
+            Assert.AreEqual(0, bottomLeft.UpMin);    Assert.AreEqual(0, bottomLeft.UpMax);
+            Assert.AreEqual(0, bottomLeft.DownMin);  Assert.AreEqual(1, bottomLeft.DownMax);
+            Assert.AreEqual(0, bottomLeft.LeftMin);  Assert.AreEqual(1, bottomLeft.LeftMax);
+            Assert.AreEqual(0, bottomLeft.RightMin); Assert.AreEqual(0, bottomLeft.RightMax);
+
+            AffectedStripRanges topRight = RoomChainRunRules.ComputeAffectedStrips(4, 4, new RectInt(3, 3, 1, 1));
+            Assert.AreEqual(2, topRight.UpMin);    Assert.AreEqual(3, topRight.UpMax);
+            Assert.AreEqual(3, topRight.DownMin);  Assert.AreEqual(3, topRight.DownMax);
+            Assert.AreEqual(3, topRight.LeftMin);  Assert.AreEqual(3, topRight.LeftMax);
+            Assert.AreEqual(2, topRight.RightMin); Assert.AreEqual(3, topRight.RightMax);
+        }
+
+        [Test]
+        public void ComputeAffectedStrips_PrePaddedThreeByThree_CoversFullNeighborhood()
+        {
+            AffectedStripRanges r = RoomChainRunRules.ComputeAffectedStrips(5, 5, new RectInt(1, 1, 3, 3));
+
+            Assert.AreEqual(0, r.UpMin);    Assert.AreEqual(3, r.UpMax);
+            Assert.AreEqual(1, r.DownMin);  Assert.AreEqual(4, r.DownMax);
+            Assert.AreEqual(1, r.LeftMin);  Assert.AreEqual(4, r.LeftMax);
+            Assert.AreEqual(0, r.RightMin); Assert.AreEqual(3, r.RightMax);
+            Assert.IsFalse(r.IsEmpty);
+        }
+
+        [Test]
+        public void ComputeAffectedStrips_OutOfBoundsRegion_ReturnsEmptyOrClamps()
+        {
+            AffectedStripRanges farPositive = RoomChainRunRules.ComputeAffectedStrips(5, 5, new RectInt(10, 10, 2, 2));
+            Assert.IsTrue(farPositive.IsEmpty);
+            Assert.IsFalse(farPositive.Contains(new ChainStripKey(ChainBand.HorizontalUp, 0)));
+
+            AffectedStripRanges farNegative = RoomChainRunRules.ComputeAffectedStrips(5, 5, new RectInt(-10, -10, 2, 2));
+            Assert.IsTrue(farNegative.IsEmpty);
+
+            // Off-grid on a single axis must also return Empty rather than rebuilding strips along the other axis.
+            Assert.IsTrue(RoomChainRunRules.ComputeAffectedStrips(5, 5, new RectInt(10, 2, 2, 2)).IsEmpty);
+            Assert.IsTrue(RoomChainRunRules.ComputeAffectedStrips(5, 5, new RectInt(2, 10, 2, 2)).IsEmpty);
+
+            // A region that starts off-grid and clips into the grid clamps to the exact in-grid
+            // neighbour dependency of the clipped mutated rect [0,1) x [0,1).
+            AffectedStripRanges clipped = RoomChainRunRules.ComputeAffectedStrips(5, 5, new RectInt(-2, -2, 3, 3));
+            Assert.AreEqual(0, clipped.UpMin);    Assert.AreEqual(0, clipped.UpMax);
+            Assert.AreEqual(0, clipped.DownMin);  Assert.AreEqual(1, clipped.DownMax);
+            Assert.AreEqual(0, clipped.LeftMin);  Assert.AreEqual(1, clipped.LeftMax);
+            Assert.AreEqual(0, clipped.RightMin); Assert.AreEqual(0, clipped.RightMax);
+        }
+
+        [Test]
+        public void ComputeAffectedStrips_EmptyOrZeroSize_ReturnsEmpty()
+        {
+            Assert.IsTrue(RoomChainRunRules.ComputeAffectedStrips(5, 5, new RectInt(0, 0, 0, 0)).IsEmpty);
+            Assert.IsTrue(RoomChainRunRules.ComputeAffectedStrips(5, 5, new RectInt(2, 2, 0, 3)).IsEmpty);
+            Assert.IsTrue(RoomChainRunRules.ComputeAffectedStrips(5, 5, new RectInt(2, 2, 3, 0)).IsEmpty);
+            Assert.IsTrue(RoomChainRunRules.ComputeAffectedStrips(5, 5, new RectInt(2, 2, -1, 2)).IsEmpty);
+            Assert.IsTrue(RoomChainRunRules.ComputeAffectedStrips(0, 5, new RectInt(0, 0, 1, 1)).IsEmpty);
+            Assert.IsTrue(RoomChainRunRules.ComputeAffectedStrips(5, 0, new RectInt(0, 0, 1, 1)).IsEmpty);
+        }
+
+        [Test]
+        public void IncrementalRebuild_DestroyMiddleOfShelf_MatchesFreshBuild_AndPreservesUnaffectedStrips()
+        {
+            const int w = 8, h = 5;
+            TileData[,] tiles = Grid(w, h);
+            for (int x = 1; x <= 6; x++) tiles[x, 1] = Wall(x, 1, 0);
+
+            var state = new IncrementalStrips(tiles, w, h);
+
+            tiles[3, 1] = Air(3, 1);
+            // Production notifications already carry a one-tile border (3x3), exercised here first;
+            // a tight 1x1 region must behave identically.
+            AssertIncrementalMatchesFresh(tiles, w, h, state, new RectInt(2, 0, 3, 3));
+
+            tiles[4, 1] = Air(4, 1);
+            AssertIncrementalMatchesFresh(tiles, w, h, state, new RectInt(4, 1, 1, 1));
+        }
+
+        [Test]
+        public void IncrementalRebuild_DestroyCornerTile_MatchesFreshBuild_AndPreservesUnaffectedStrips()
+        {
+            const int w = 6, h = 5;
+            TileData[,] tiles = Grid(w, h);
+            for (int y = 1; y <= 3; y++)
+                for (int x = 1; x <= 3; x++)
+                    tiles[x, y] = Wall(x, y, 0);
+
+            var state = new IncrementalStrips(tiles, w, h);
+
+            tiles[1, 1] = Air(1, 1);
+            AssertIncrementalMatchesFresh(tiles, w, h, state, new RectInt(1, 1, 1, 1));
+
+            // Also touch the outer room corner (0,0) so the grid-edge clamping is exercised by a
+            // live incremental rebuild, not only by ComputeAffectedStrips.
+            tiles[0, 0] = Wall(0, 0, 0);
+            AssertIncrementalMatchesFresh(tiles, w, h, state, new RectInt(0, 0, 1, 1));
+        }
+
+        [Test]
+        public void IncrementalRebuild_MultiTileBlastRegion_MatchesFreshBuild()
+        {
+            const int w = 9, h = 6;
+            TileData[,] tiles = Grid(w, h);
+            for (int y = 1; y <= 4; y++)
+                for (int x = 1; x <= 7; x++)
+                    tiles[x, y] = Wall(x, y, 0);
+
+            var state = new IncrementalStrips(tiles, w, h);
+
+            for (int y = 2; y <= 3; y++)
+                for (int x = 3; x <= 5; x++)
+                    tiles[x, y] = Air(x, y);
+
+            AssertIncrementalMatchesFresh(tiles, w, h, state, new RectInt(3, 2, 3, 2));
+        }
+
+        [Test]
+        public void IncrementalRebuild_RaisedTileHeightMutations_MatchesFreshBuildAtEachStep()
+        {
+            const int w = 7, h = 5;
+            TileData[,] tiles = Grid(w, h);
+            tiles[1, 1] = Wall(1, 1, 0);
+            tiles[2, 1] = Wall(2, 1, 0);
+            tiles[3, 1] = Wall(3, 1, 0);
+            tiles[2, 2] = Wall(2, 2, 0);
+
+            var state = new IncrementalStrips(tiles, w, h);
+
+            tiles[2, 1] = Wall(2, 1, 2);
+            AssertIncrementalMatchesFresh(tiles, w, h, state, new RectInt(2, 1, 1, 1));
+
+            tiles[2, 1] = Air(2, 1);
+            AssertIncrementalMatchesFresh(tiles, w, h, state, new RectInt(2, 1, 1, 1));
+        }
+
+        [Test]
+        public void PhysicsWorldService_RebuildRegion_UsesIncrementalGeometryRebuild()
+        {
+            string service = SourceLint.ReadStripped("Systems/Physics/PhysicsWorldService.cs");
+            string body = SourceLint.MethodBody(
+                service, "public void RebuildRegion(RoomInstance room, RectInt tileRegion)");
+
+            Assert.That(body, Does.Contain("geometry.RebuildRegion(tileRegion)"),
+                "PhysicsWorldService.RebuildRegion must delegate to the incremental geometry rebuild.");
+            Assert.That(body, Does.Not.Contain("BuildRoomGeometry"),
+                "RebuildRegion must not destroy and recreate every chain in the room.");
+        }
+
+        [Test]
+        public void RoomChainGeometry_RebuildRegion_UsesComputeAffectedStrips()
+        {
+            string geometry = SourceLint.ReadStripped("Systems/Physics/RoomChainGeometry.cs");
+            string body = SourceLint.MethodBody(geometry, "public void RebuildRegion(RectInt tileRegion)");
+
+            Assert.That(body, Does.Contain("RoomChainRunRules.ComputeAffectedStrips("),
+                "RoomChainGeometry.RebuildRegion must compute the affected strips before touching chains.");
+            Assert.That(body, Does.Not.Contain("DestroyExistingChains()"),
+                "an incremental rebuild must not destroy every chain in the room.");
+        }
+
         // ── Helpers ──────────────────────────────────────────────────────────────────────────
+
+        public readonly struct TaggedRun
+        {
+            public readonly ChainStripKey Key;
+            public readonly ChainRun Run;
+
+            public TaggedRun(ChainStripKey key, ChainRun run)
+            {
+                Key = key;
+                Run = run;
+            }
+        }
+
+        /// <summary>
+        /// Offline mirror of <see cref="RoomChainGeometry"/>'s incremental rebuild: tags every run
+        /// with its strip key, drops only affected strips, and re-emits them through the same
+        /// per-strip helpers the production builder uses. Lets the dependency math and the
+        /// multiset invariant be asserted without Box2D.
+        /// </summary>
+        private sealed class IncrementalStrips
+        {
+            private readonly int _width;
+            private readonly int _height;
+            private readonly TileData[,] _tiles;
+            private readonly List<TaggedRun> _runs = new List<TaggedRun>();
+            private readonly List<ChainRun> _scratch = new List<ChainRun>();
+
+            public IncrementalStrips(TileData[,] tiles, int width, int height)
+            {
+                _tiles = tiles;
+                _width = width;
+                _height = height;
+                RebuildAll();
+            }
+
+            public IReadOnlyList<TaggedRun> Runs => _runs;
+
+            private bool Solid(int x, int y) => IsSolid(_tiles, _width, _height, x, y);
+            private float Scale(int x, int y) => ScaleOf(_tiles, _width, _height, x, y);
+
+            private void RebuildAll()
+            {
+                _runs.Clear();
+                for (int y = 0; y < _height; y++) EmitRow(y, facingUp: true);
+                for (int y = 0; y < _height; y++) EmitRow(y, facingUp: false);
+                for (int x = 0; x < _width; x++) EmitColumn(x, leftSide: true);
+                for (int x = 0; x < _width; x++) EmitColumn(x, leftSide: false);
+            }
+
+            public int RebuildRegion(RectInt tileRegion)
+            {
+                AffectedStripRanges affected = RoomChainRunRules.ComputeAffectedStrips(
+                    _width, _height, tileRegion);
+                if (affected.IsEmpty) return 0;
+
+                int destroyed = 0;
+                int write = 0;
+                for (int i = 0; i < _runs.Count; i++)
+                {
+                    if (affected.Contains(_runs[i].Key))
+                    {
+                        destroyed++;
+                        continue;
+                    }
+                    if (write != i) _runs[write] = _runs[i];
+                    write++;
+                }
+                if (write < _runs.Count) _runs.RemoveRange(write, _runs.Count - write);
+
+                for (int y = affected.UpMin; y <= affected.UpMax; y++) EmitRow(y, facingUp: true);
+                for (int y = affected.DownMin; y <= affected.DownMax; y++) EmitRow(y, facingUp: false);
+                for (int x = affected.LeftMin; x <= affected.LeftMax; x++) EmitColumn(x, leftSide: true);
+                for (int x = affected.RightMin; x <= affected.RightMax; x++) EmitColumn(x, leftSide: false);
+
+                return destroyed;
+            }
+
+            private void EmitRow(int y, bool facingUp)
+            {
+                _scratch.Clear();
+                RoomChainRunRules.BuildHorizontalRunsForRow(
+                    _width, _height, y, Solid, Scale, facingUp, _scratch);
+                ChainBand band = facingUp ? ChainBand.HorizontalUp : ChainBand.HorizontalDown;
+                var key = new ChainStripKey(band, y);
+                for (int i = 0; i < _scratch.Count; i++) _runs.Add(new TaggedRun(key, _scratch[i]));
+            }
+
+            private void EmitColumn(int x, bool leftSide)
+            {
+                _scratch.Clear();
+                RoomChainRunRules.BuildVerticalRunsForColumn(
+                    _width, _height, x, Solid, Scale, leftSide, _scratch);
+                ChainBand band = leftSide ? ChainBand.VerticalLeft : ChainBand.VerticalRight;
+                var key = new ChainStripKey(band, x);
+                for (int i = 0; i < _scratch.Count; i++) _runs.Add(new TaggedRun(key, _scratch[i]));
+            }
+        }
+
+        private static void AssertIncrementalMatchesFresh(
+            TileData[,] tiles, int width, int height, IncrementalStrips incremental, RectInt region)
+        {
+            AffectedStripRanges affected = RoomChainRunRules.ComputeAffectedStrips(width, height, region);
+
+            List<string> unaffectedBefore = Signatures(incremental.Runs.Where(t => !affected.Contains(t.Key)));
+            int expectedDestroyed = incremental.Runs.Count(t => affected.Contains(t.Key));
+
+            int destroyed = incremental.RebuildRegion(region);
+            Assert.AreEqual(expectedDestroyed, destroyed,
+                "exactly the runs on affected strips may be destroyed; unaffected strips must be preserved.");
+
+            List<string> unaffectedAfter = Signatures(incremental.Runs.Where(t => !affected.Contains(t.Key)));
+            CollectionAssert.AreEqual(unaffectedBefore, unaffectedAfter,
+                "unaffected strips must retain the exact same runs, identities and relative order.");
+
+            var fresh = new IncrementalStrips(tiles, width, height);
+            CollectionAssert.AreEqual(
+                Signatures(fresh.Runs).OrderBy(s => s, System.StringComparer.Ordinal).ToList(),
+                Signatures(incremental.Runs).OrderBy(s => s, System.StringComparer.Ordinal).ToList(),
+                "the incremental rebuild's chain multiset must match a fresh full build 100%.");
+        }
+
+        private static List<string> Signatures(IEnumerable<TaggedRun> runs)
+        {
+            var result = new List<string>();
+            foreach (TaggedRun tagged in runs)
+            {
+                result.Add(string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    "{0}:{1}|{2:G9}|{3:G9}|{4:G9}|{5:G9}",
+                    tagged.Key.Band, tagged.Key.Index,
+                    tagged.Run.X0, tagged.Run.Y0, tagged.Run.X1, tagged.Run.Y1));
+            }
+            return result;
+        }
 
         private static TileData[,] Grid(int w, int h)
         {
@@ -728,6 +1066,15 @@ namespace PFE.Tests.EditMode.Systems.Physics
                 gridPosition = new Vector2Int(x, y),
                 physicsType = TilePhysicsType.Wall,
                 heightLevel = heightLevel
+            };
+        }
+
+        private static TileData Air(int x, int y)
+        {
+            return new TileData
+            {
+                gridPosition = new Vector2Int(x, y),
+                physicsType = TilePhysicsType.Air
             };
         }
 

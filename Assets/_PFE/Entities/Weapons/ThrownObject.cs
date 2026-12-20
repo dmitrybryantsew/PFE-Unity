@@ -266,7 +266,7 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private float ExplosionMultiplierFor(Collider2D other)
         {
-            var unit = other.GetComponent<PFE.Entities.Units.UnitController>();
+            var unit = other.GetComponentInParent<PFE.Entities.Units.UnitController>();
             if (unit == null) return 1f;
             return FactionRule.ExplosionMultiplier(
                 OwnerFaction, unit.Faction, unit.IsPlayer,

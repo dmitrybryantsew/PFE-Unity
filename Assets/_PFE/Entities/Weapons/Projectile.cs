@@ -309,12 +309,14 @@ namespace PFE.Entities.Weapons
         private float   _homingSpeed;
 
         /// <summary>
-        /// Fixed broad-phase scratch for <see cref="ApplyHoming"/> — the same non-allocating buffer
+        /// Growable broad-phase scratch for <see cref="ApplyHoming"/> — the same reusable-list
         /// pattern as <see cref="_unitBuffer"/>, replacing the per-tick array <c>OverlapCircleAll</c>
-        /// returned. Only read within one call, so it is local-only scratch.
+        /// returned. Grown on demand by the <c>List&lt;Collider2D&gt;</c> overload so a busy search
+        /// area cannot silently truncate real targets. Only read within one call, so it is
+        /// local-only scratch.
         /// </summary>
         [LocalOnly]
-        private readonly Collider2D[] _homingBuffer = new Collider2D[16];
+        private readonly List<Collider2D> _homingBuffer = new List<Collider2D>(32);
 
         /// <summary>
         /// Arc length flown since spawn, in <b>pixels</b> — AS3 <c>Bullet.dist</c>
@@ -421,11 +423,13 @@ namespace PFE.Entities.Weapons
         private readonly List<Collider2D> _unitColliders = new List<Collider2D>(8);
 
         /// <summary>
-        /// Broad-phase results. Fixed rather than grown: a bullet's swept box is at most ~40 px on a
-        /// side, so 32 overlapping colliders is far past anything a room produces, and a silently
-        /// truncated list would look exactly like the tunnelling this probe exists to fix.
+        /// Broad-phase results, reused across calls and grown on demand by Unity's
+        /// <c>OverlapArea(..., List&lt;Collider2D&gt;)</c> overload. A fixed array silently
+        /// truncates real colliders past its capacity in a busy room of triggers, pickups, props and
+        /// tiles, which looks exactly like the tunnelling this probe exists to fix.
         /// </summary>
-        private readonly Collider2D[]     _unitBuffer    = new Collider2D[32];
+        [LocalOnly]
+        private readonly List<Collider2D> _unitBuffer    = new List<Collider2D>(32);
 
         private static ContactFilter2D    _unitFilter;
         private static bool               _unitFilterBuilt;
@@ -1349,6 +1353,7 @@ namespace PFE.Entities.Weapons
             var minPx = new Vector2(Mathf.Min(fromPx.x, endPx.x), Mathf.Min(fromPx.y, endPx.y));
             var maxPx = new Vector2(Mathf.Max(fromPx.x, endPx.x), Mathf.Max(fromPx.y, endPx.y));
 
+            _unitBuffer.Clear();
             int count = Physics2D.OverlapArea(
                 minPx * TileQueryConstants.PixelToUnit,
                 maxPx * TileQueryConstants.PixelToUnit,
@@ -2306,8 +2311,10 @@ namespace PFE.Entities.Weapons
             // SmartBullet.as:34 — `!babah`: a detonated round no longer steers.
             if (_hasDetonated) return;
 
-            // Non-allocating broadphase query over a fixed buffer (was OverlapCircleAll's per-tick
-            // array). The radius matches the old 20-unit search — wider than a 48-tile room (19.2 u).
+            // Non-allocating broadphase query over a reusable growable buffer (was
+            // OverlapCircleAll's per-tick array, then a fixed array that could truncate in a busy
+            // room). The radius matches the old 20-unit search — wider than a 48-tile room (19.2 u).
+            _homingBuffer.Clear();
             int hitCount = Physics2D.OverlapCircle(
                 selfPosition, HomingSearchRadius, UnitFilter, _homingBuffer);
 
@@ -2331,7 +2338,7 @@ namespace PFE.Entities.Weapons
                 // round fired at close range picks its own shooter (or an ally) as the nearest
                 // IDamageable and steers back into the muzzle. Same predicate as the hit test, so
                 // "will not be hit" and "will not be tracked" cannot drift apart.
-                var candidate = hit.GetComponent<PFE.Entities.Units.UnitController>();
+                var candidate = hit.GetComponentInParent<PFE.Entities.Units.UnitController>();
                 if (candidate != null && !FactionRule.CanHitDirectly(OwnerFaction, candidate.Faction))
                     continue;
 
@@ -2408,7 +2415,7 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private bool FactionAllowsHit(Collider2D other)
         {
-            var unit = other.GetComponent<PFE.Entities.Units.UnitController>();
+            var unit = other.GetComponentInParent<PFE.Entities.Units.UnitController>();
             if (unit == null) return true;
             return FactionRule.CanHitDirectly(OwnerFaction, unit.Faction);
         }
@@ -2420,7 +2427,7 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private float ExplosionMultiplierFor(Collider2D other)
         {
-            var unit = other.GetComponent<PFE.Entities.Units.UnitController>();
+            var unit = other.GetComponentInParent<PFE.Entities.Units.UnitController>();
             if (unit == null) return 1f;
             return FactionRule.ExplosionMultiplier(
                 OwnerFaction, unit.Faction, unit.IsPlayer,

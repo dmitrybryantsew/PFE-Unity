@@ -115,6 +115,20 @@ namespace PFE.Systems.Physics
         private readonly List<Vector2[]> _chainPoints = new List<Vector2[]>();
 
         /// <summary>
+        /// The strip identity of each emitted chain, parallel to <see cref="_chains"/> by index.
+        /// An incremental rebuild destroys only the chains whose strip key is affected by a
+        /// mutated tile region, so every chain must remember which row or column produced it.
+        /// </summary>
+        private readonly List<ChainStripKey> _chainKeys = new List<ChainStripKey>();
+
+        /// <summary>
+        /// Reusable per-strip scratch for <see cref="BuildHorizontalRuns"/>,
+        /// <see cref="BuildVerticalRuns"/> and <see cref="RebuildRegion"/>, so a build or rebuild
+        /// does not allocate a fresh list per row or column.
+        /// </summary>
+        private readonly List<ChainRun> _scratchRuns = new List<ChainRun>();
+
+        /// <summary>
         /// The emitted chain vertices, in world units. Empty until <see cref="Build"/> has run, and
         /// emptied by <see cref="Destroy"/>. Read-only to callers; the arrays are owned by this
         /// builder and must not be mutated.
@@ -138,6 +152,14 @@ namespace PFE.Systems.Physics
 
         /// <summary>Total vertices across all chains emitted by the last <see cref="Build"/>.</summary>
         public int PointCount { get; private set; }
+
+        /// <summary>
+        /// Number of chains destroyed by the most recent <see cref="RebuildRegion"/> call, reset to
+        /// zero by <see cref="DestroyExistingChains"/> (and therefore by <see cref="Build"/> and
+        /// <see cref="Destroy"/>). Tests use it to prove an incremental rebuild left unaffected
+        /// strips alive rather than recreating the whole room.
+        /// </summary>
+        public int LastRebuildDestroyedChainCount { get; private set; }
 
         public RoomChainGeometry(ITileQueryService query, PhysicsWorld world)
         {
@@ -238,6 +260,8 @@ namespace PFE.Systems.Physics
             _chains.Clear();
             _chainBoundsUnits.Clear();
             _chainPoints.Clear();
+            _chainKeys.Clear();
+            LastRebuildDestroyedChainCount = 0;
         }
 
         /// <summary>
@@ -259,13 +283,9 @@ namespace PFE.Systems.Physics
 
         private void BuildHorizontalRuns(RoomInstance room, bool facingUp)
         {
-            List<ChainRun> runs = RoomChainRunRules.BuildHorizontalRuns(
-                room.width, room.height, IsSolidAt, HeightScaleAt, facingUp);
-
-            for (int i = 0; i < runs.Count; i++)
+            for (int y = 0; y < room.height; y++)
             {
-                ChainRun run = runs[i];
-                EmitChain(run.X0, run.Y0, run.X1, run.Y1);
+                EmitHorizontalStrip(room, y, facingUp);
             }
         }
 
@@ -273,14 +293,132 @@ namespace PFE.Systems.Physics
 
         private void BuildVerticalRuns(RoomInstance room, bool leftSide)
         {
-            List<ChainRun> runs = RoomChainRunRules.BuildVerticalRuns(
-                room.width, room.height, IsSolidAt, HeightScaleAt, leftSide);
-
-            for (int i = 0; i < runs.Count; i++)
+            for (int x = 0; x < room.width; x++)
             {
-                ChainRun run = runs[i];
-                EmitChain(run.X0, run.Y0, run.X1, run.Y1);
+                EmitVerticalStrip(room, x, leftSide);
             }
+        }
+
+        /// <summary>
+        /// Re-emits one horizontal band row into <see cref="_scratchRuns"/> and tags every emitted
+        /// chain with its <see cref="ChainStripKey"/>. Shared by the full build and the incremental
+        /// rebuild so both traverse the exact same per-strip rule.
+        /// </summary>
+        private void EmitHorizontalStrip(RoomInstance room, int y, bool facingUp)
+        {
+            _scratchRuns.Clear();
+            RoomChainRunRules.BuildHorizontalRunsForRow(
+                room.width, room.height, y, IsSolidAt, HeightScaleAt, facingUp, _scratchRuns);
+
+            ChainBand band = facingUp ? ChainBand.HorizontalUp : ChainBand.HorizontalDown;
+            EmitRuns(new ChainStripKey(band, y));
+        }
+
+        /// <summary>
+        /// Re-emits one vertical band column into <see cref="_scratchRuns"/> and tags every emitted
+        /// chain with its <see cref="ChainStripKey"/>.
+        /// </summary>
+        private void EmitVerticalStrip(RoomInstance room, int x, bool leftSide)
+        {
+            _scratchRuns.Clear();
+            RoomChainRunRules.BuildVerticalRunsForColumn(
+                room.width, room.height, x, IsSolidAt, HeightScaleAt, leftSide, _scratchRuns);
+
+            ChainBand band = leftSide ? ChainBand.VerticalLeft : ChainBand.VerticalRight;
+            EmitRuns(new ChainStripKey(band, x));
+        }
+
+        private void EmitRuns(ChainStripKey key)
+        {
+            for (int i = 0; i < _scratchRuns.Count; i++)
+            {
+                ChainRun run = _scratchRuns[i];
+                EmitChain(key, run.X0, run.Y0, run.X1, run.Y1);
+            }
+        }
+
+        /// <summary>
+        /// Rebuilds only the chain strips that can be affected by a mutation inside
+        /// <paramref name="tileRegion"/>.
+        ///
+        /// <para><b>Why strips.</b> Each horizontal run belongs to one row and each vertical run to
+        /// one column; a tile mutation can only change runs on rows/columns that read a mutated tile
+        /// or one of its direct neighbours. <see cref="RoomChainRunRules.ComputeAffectedStrips"/>
+        /// computes that exact dependency set, so every chain on an unaffected strip is left in
+        /// place (still owned by the same Box2D handles) and only the affected strips are destroyed
+        /// and re-emitted. Destroying one tile costs O(affected strips), not O(room).</para>
+        ///
+        /// <para><b>Invariant.</b> Because the affected strips are re-emitted through the same
+        /// per-row/per-column helpers as <see cref="Build"/>, the chain/point/shape counts and the
+        /// multiset of chains after this call are identical to a fresh build of the mutated
+        /// grid.</para>
+        /// </summary>
+        public void RebuildRegion(RectInt tileRegion)
+        {
+            RoomInstance room = _query.Room;
+            if (room == null || room.tiles == null) return;
+
+            AffectedStripRanges affected = RoomChainRunRules.ComputeAffectedStrips(
+                room.width, room.height, tileRegion);
+
+            if (affected.IsEmpty)
+            {
+                LastRebuildDestroyedChainCount = 0;
+                return;
+            }
+
+            // In-place write-cursor compaction: destroy affected chains, keep survivors in their
+            // original relative order, and trim the parallel lists once at the end.
+            int destroyedCount = 0;
+            int write = 0;
+            for (int i = 0; i < _chains.Count; i++)
+            {
+                if (affected.Contains(_chainKeys[i]))
+                {
+                    PhysicsChain chain = _chains[i];
+                    if (chain.isValid)
+                    {
+                        chain.Destroy(0);
+                    }
+
+                    ChainCount -= 1;
+                    PointCount -= _chainPoints[i].Length;
+                    destroyedCount++;
+                    continue;
+                }
+
+                if (write != i)
+                {
+                    _chains[write] = _chains[i];
+                    _chainBoundsUnits[write] = _chainBoundsUnits[i];
+                    _chainPoints[write] = _chainPoints[i];
+                    _chainKeys[write] = _chainKeys[i];
+                }
+                write++;
+            }
+
+            int removed = _chains.Count - write;
+            if (removed > 0)
+            {
+                _chains.RemoveRange(write, removed);
+                _chainBoundsUnits.RemoveRange(write, removed);
+                _chainPoints.RemoveRange(write, removed);
+                _chainKeys.RemoveRange(write, removed);
+            }
+
+            LastRebuildDestroyedChainCount = destroyedCount;
+
+            // HorizontalUp / HorizontalDown strips.
+            for (int y = affected.UpMin; y <= affected.UpMax; y++)
+                EmitHorizontalStrip(room, y, facingUp: true);
+            for (int y = affected.DownMin; y <= affected.DownMax; y++)
+                EmitHorizontalStrip(room, y, facingUp: false);
+
+            // VerticalLeft / VerticalRight strips.
+            for (int x = affected.LeftMin; x <= affected.LeftMax; x++)
+                EmitVerticalStrip(room, x, leftSide: true);
+            for (int x = affected.RightMin; x <= affected.RightMax; x++)
+                EmitVerticalStrip(room, x, leftSide: false);
         }
 
         // ── Emission ─────────────────────────────────────────────────────────────────────────
@@ -298,7 +436,7 @@ namespace PFE.Systems.Physics
         /// exactly the two edges Box2D throws away, so every edge of the <i>intended</i> surface ends
         /// up live. They cost two vertices and add no collision.</para>
         /// </summary>
-        private void EmitChain(float tileX0, float tileY0, float tileX1, float tileY1)
+        private void EmitChain(ChainStripKey key, float tileX0, float tileY0, float tileX1, float tileY1)
         {
             // Room-local tiles -> world pixels -> world units. The origin step is NOT optional:
             // ITileQueryService is a WORLD-PIXEL seam (see its "COORDINATE SPACE" note and
@@ -367,6 +505,7 @@ namespace PFE.Systems.Physics
             // The same array that was handed to ChainGeometry. Recorded only for a chain Box2D
             // accepted, so the debug view and the destroy list stay parallel by index.
             _chainPoints.Add(points);
+            _chainKeys.Add(key);
             ChainCount++;
             PointCount += points.Length;
         }
@@ -694,6 +833,96 @@ namespace PFE.Systems.Physics
         }
     }
 
+    /// <summary>The row/column band a <see cref="ChainStripKey"/> belongs to.</summary>
+    public enum ChainBand : byte
+    {
+        HorizontalUp,
+        HorizontalDown,
+        VerticalLeft,
+        VerticalRight,
+    }
+
+    /// <summary>
+    /// Identity of one chain strip: horizontal strips are indexed by row <c>y</c>, vertical strips
+    /// by column <c>x</c>. Used to decide which chains an incremental rebuild must replace.
+    /// </summary>
+    public readonly struct ChainStripKey : System.IEquatable<ChainStripKey>
+    {
+        public readonly ChainBand Band;
+        public readonly int Index;
+
+        public ChainStripKey(ChainBand band, int index)
+        {
+            Band = band;
+            Index = index;
+        }
+
+        public bool Equals(ChainStripKey other) => Band == other.Band && Index == other.Index;
+
+        public override bool Equals(object obj) => obj is ChainStripKey other && Equals(other);
+
+        public override int GetHashCode() => unchecked(((int)Band * 397) ^ Index);
+
+        public static bool operator ==(ChainStripKey left, ChainStripKey right) => left.Equals(right);
+
+        public static bool operator !=(ChainStripKey left, ChainStripKey right) => !left.Equals(right);
+    }
+
+    /// <summary>
+    /// Inclusive strip-index ranges affected by a tile mutation, one per <see cref="ChainBand"/>.
+    /// A band with no affected strips is represented by <c>min &gt; max</c>.
+    /// </summary>
+    public readonly struct AffectedStripRanges
+    {
+        public readonly int UpMin;
+        public readonly int UpMax;
+        public readonly int DownMin;
+        public readonly int DownMax;
+        public readonly int LeftMin;
+        public readonly int LeftMax;
+        public readonly int RightMin;
+        public readonly int RightMax;
+
+        public AffectedStripRanges(
+            int upMin, int upMax,
+            int downMin, int downMax,
+            int leftMin, int leftMax,
+            int rightMin, int rightMax)
+        {
+            UpMin = upMin;
+            UpMax = upMax;
+            DownMin = downMin;
+            DownMax = downMax;
+            LeftMin = leftMin;
+            LeftMax = leftMax;
+            RightMin = rightMin;
+            RightMax = rightMax;
+        }
+
+        public static AffectedStripRanges Empty =>
+            new AffectedStripRanges(1, 0, 1, 0, 1, 0, 1, 0);
+
+        public bool IsEmpty =>
+            UpMin > UpMax && DownMin > DownMax && LeftMin > LeftMax && RightMin > RightMax;
+
+        public bool Contains(ChainStripKey key)
+        {
+            switch (key.Band)
+            {
+                case ChainBand.HorizontalUp:
+                    return key.Index >= UpMin && key.Index <= UpMax;
+                case ChainBand.HorizontalDown:
+                    return key.Index >= DownMin && key.Index <= DownMax;
+                case ChainBand.VerticalLeft:
+                    return key.Index >= LeftMin && key.Index <= LeftMax;
+                case ChainBand.VerticalRight:
+                    return key.Index >= RightMin && key.Index <= RightMax;
+                default:
+                    return false;
+            }
+        }
+    }
+
     /// <summary>
     /// Pure run-extraction rules for <see cref="RoomChainGeometry"/>, including raised tiles
     /// (<c>heightLevel</c> / AS3 <c>zForm</c>).
@@ -780,6 +1009,52 @@ namespace PFE.Systems.Physics
         }
 
         /// <summary>
+        /// Computes the exact set of chain strips whose runs can change when any tile inside
+        /// <paramref name="tileRegion"/> (a half-open tile rectangle <c>[x, x+w) × [y, y+h)</c>) is
+        /// mutated. A horizontal run on row <c>y</c> reads tiles <c>(x, y)</c> and its vertical
+        /// neighbour, so a mutated rect affects row <c>y</c> when the rect touches <c>y</c> or
+        /// <c>y + 1</c>; the vertical dependency is symmetric. Each band is clamped to the grid and
+        /// an empty band is represented by <c>min &gt; max</c>.
+        /// </summary>
+        public static AffectedStripRanges ComputeAffectedStrips(int width, int height, RectInt tileRegion)
+        {
+            if (width <= 0 || height <= 0 || tileRegion.width <= 0 || tileRegion.height <= 0)
+                return AffectedStripRanges.Empty;
+
+            int xMin = System.Math.Max(0, tileRegion.x);
+            int yMin = System.Math.Max(0, tileRegion.y);
+            int xMax = System.Math.Min(width, tileRegion.x + tileRegion.width);
+            int yMax = System.Math.Min(height, tileRegion.y + tileRegion.height);
+
+            // A region disjoint from the room's grid on either axis cannot have mutated any tile
+            // inside the room, so no strip on either axis needs rebuilding.
+            if (xMin >= xMax || yMin >= yMax)
+                return AffectedStripRanges.Empty;
+
+            // HorizontalUp row y reads (x, y) and (x, y + 1): affected when y is mutated or y + 1 is.
+            int upMin = System.Math.Max(0, yMin - 1);
+            int upMax = System.Math.Min(height - 1, yMax - 1);
+
+            // HorizontalDown row y reads (x, y) and (x, y - 1): affected when y or y - 1 is mutated.
+            int downMin = System.Math.Max(0, yMin);
+            int downMax = System.Math.Min(height - 1, yMax);
+
+            // VerticalLeft col x reads (x, y) and (x - 1, y): affected when x or x - 1 is mutated.
+            int leftMin = System.Math.Max(0, xMin);
+            int leftMax = System.Math.Min(width - 1, xMax);
+
+            // VerticalRight col x reads (x, y) and (x + 1, y): affected when x or x + 1 is mutated.
+            int rightMin = System.Math.Max(0, xMin - 1);
+            int rightMax = System.Math.Min(width - 1, xMax - 1);
+
+            return new AffectedStripRanges(
+                upMin, upMax,
+                downMin, downMax,
+                leftMin, leftMax,
+                rightMin, rightMax);
+        }
+
+        /// <summary>
         /// Extracts horizontal runs for the whole grid. Consecutive cells merge only while their
         /// surface Y is identical, so a <c>heightLevel</c> change starts a new run. Row 0 is the
         /// bottom row and tile y increases upward, so "top of tile y" is <c>y + HeightScale</c>.
@@ -795,50 +1070,70 @@ namespace PFE.Systems.Physics
 
             for (int y = 0; y < height; y++)
             {
-                int runStart = -1;
-                float runSurfaceY = 0f;
-
-                for (int x = 0; x <= width; x++)
-                {
-                    bool exposed = false;
-                    float surfaceY = 0f;
-
-                    if (x < width && isSolid(x, y))
-                    {
-                        float ownHeightScale = heightScale(x, y);
-
-                        if (facingUp)
-                        {
-                            exposed = IsTopExposed(isSolid(x, y + 1), ownHeightScale);
-                            surfaceY = TopSurfaceTileY(y, ownHeightScale);
-                        }
-                        else
-                        {
-                            bool solidBelow = isSolid(x, y - 1);
-                            float belowHeightScale = solidBelow ? heightScale(x, y - 1) : 1f;
-                            exposed = IsBottomExposed(solidBelow, belowHeightScale);
-                            surfaceY = y;
-                        }
-                    }
-
-                    bool continues = exposed && runStart >= 0 && surfaceY == runSurfaceY;
-                    if (continues) continue;
-
-                    if (runStart >= 0)
-                    {
-                        runs.Add(new ChainRun(runStart, runSurfaceY, x, runSurfaceY));
-                        runStart = -1;
-                    }
-
-                    if (exposed)
-                    {
-                        runStart = x;
-                        runSurfaceY = surfaceY;
-                    }
-                }
+                BuildHorizontalRunsForRow(width, height, y, isSolid, heightScale, facingUp, runs);
             }
 
             return runs;
+        }
+
+        /// <summary>
+        /// Extracts the horizontal runs of a single row <paramref name="y"/> into
+        /// <paramref name="destination"/>. The per-strip half of <see cref="BuildHorizontalRuns"/>,
+        /// shared with <see cref="RoomChainGeometry.RebuildRegion"/> so a full build and an
+        /// incremental rebuild cannot diverge.
+        /// </summary>
+        public static void BuildHorizontalRunsForRow(
+            int width,
+            int height,
+            int y,
+            System.Func<int, int, bool> isSolid,
+            System.Func<int, int, float> heightScale,
+            bool facingUp,
+            List<ChainRun> destination)
+        {
+            if (y < 0 || y >= height) return;
+
+            int runStart = -1;
+            float runSurfaceY = 0f;
+
+            for (int x = 0; x <= width; x++)
+            {
+                bool exposed = false;
+                float surfaceY = 0f;
+
+                if (x < width && isSolid(x, y))
+                {
+                    float ownHeightScale = heightScale(x, y);
+
+                    if (facingUp)
+                    {
+                        exposed = IsTopExposed(isSolid(x, y + 1), ownHeightScale);
+                        surfaceY = TopSurfaceTileY(y, ownHeightScale);
+                    }
+                    else
+                    {
+                        bool solidBelow = isSolid(x, y - 1);
+                        float belowHeightScale = solidBelow ? heightScale(x, y - 1) : 1f;
+                        exposed = IsBottomExposed(solidBelow, belowHeightScale);
+                        surfaceY = y;
+                    }
+                }
+
+                bool continues = exposed && runStart >= 0 && surfaceY == runSurfaceY;
+                if (continues) continue;
+
+                if (runStart >= 0)
+                {
+                    destination.Add(new ChainRun(runStart, runSurfaceY, x, runSurfaceY));
+                    runStart = -1;
+                }
+
+                if (exposed)
+                {
+                    runStart = x;
+                    runSurfaceY = surfaceY;
+                }
+            }
         }
 
         /// <summary>
@@ -857,51 +1152,70 @@ namespace PFE.Systems.Physics
 
             for (int x = 0; x < width; x++)
             {
-                bool hasRun = false;
-                float runStart = 0f;
-                float runEnd = 0f;
-                int neighborX = leftSide ? x - 1 : x + 1;
-
-                for (int y = 0; y <= height; y++)
-                {
-                    bool exposed = false;
-                    float segmentStart = 0f;
-                    float segmentEnd = 0f;
-
-                    if (y < height && isSolid(x, y))
-                    {
-                        float ownHeightScale = heightScale(x, y);
-                        bool neighborSolid = isSolid(neighborX, y);
-                        float neighborHeightScale = neighborSolid ? heightScale(neighborX, y) : 0f;
-
-                        exposed = TryGetSideInterval(
-                            y, ownHeightScale, neighborSolid, neighborHeightScale,
-                            out segmentStart, out segmentEnd);
-                    }
-
-                    if (hasRun && exposed && segmentStart == runEnd)
-                    {
-                        runEnd = segmentEnd;
-                        continue;
-                    }
-
-                    if (hasRun)
-                    {
-                        float faceX = leftSide ? x : x + 1;
-                        runs.Add(new ChainRun(faceX, runStart, faceX, runEnd));
-                        hasRun = false;
-                    }
-
-                    if (exposed)
-                    {
-                        hasRun = true;
-                        runStart = segmentStart;
-                        runEnd = segmentEnd;
-                    }
-                }
+                BuildVerticalRunsForColumn(width, height, x, isSolid, heightScale, leftSide, runs);
             }
 
             return runs;
+        }
+
+        /// <summary>
+        /// Extracts the vertical runs of a single column <paramref name="x"/> into
+        /// <paramref name="destination"/>. The per-strip half of <see cref="BuildVerticalRuns"/>,
+        /// shared with <see cref="RoomChainGeometry.RebuildRegion"/>.
+        /// </summary>
+        public static void BuildVerticalRunsForColumn(
+            int width,
+            int height,
+            int x,
+            System.Func<int, int, bool> isSolid,
+            System.Func<int, int, float> heightScale,
+            bool leftSide,
+            List<ChainRun> destination)
+        {
+            if (x < 0 || x >= width) return;
+
+            bool hasRun = false;
+            float runStart = 0f;
+            float runEnd = 0f;
+            int neighborX = leftSide ? x - 1 : x + 1;
+
+            for (int y = 0; y <= height; y++)
+            {
+                bool exposed = false;
+                float segmentStart = 0f;
+                float segmentEnd = 0f;
+
+                if (y < height && isSolid(x, y))
+                {
+                    float ownHeightScale = heightScale(x, y);
+                    bool neighborSolid = isSolid(neighborX, y);
+                    float neighborHeightScale = neighborSolid ? heightScale(neighborX, y) : 0f;
+
+                    exposed = TryGetSideInterval(
+                        y, ownHeightScale, neighborSolid, neighborHeightScale,
+                        out segmentStart, out segmentEnd);
+                }
+
+                if (hasRun && exposed && segmentStart == runEnd)
+                {
+                    runEnd = segmentEnd;
+                    continue;
+                }
+
+                if (hasRun)
+                {
+                    float faceX = leftSide ? x : x + 1;
+                    destination.Add(new ChainRun(faceX, runStart, faceX, runEnd));
+                    hasRun = false;
+                }
+
+                if (exposed)
+                {
+                    hasRun = true;
+                    runStart = segmentStart;
+                    runEnd = segmentEnd;
+                }
+            }
         }
     }
 }

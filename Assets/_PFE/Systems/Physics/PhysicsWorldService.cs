@@ -185,19 +185,12 @@ namespace PFE.Systems.Physics
             // would resurrect geometry for a room that was deliberately released, or build it for
             // a room that was never activated — both of which would look like a leak rather than a
             // bug at the call site.
-            if (!_roomGeometry.ContainsKey(room)) return;
+            if (!_roomGeometry.TryGetValue(room, out RoomChainGeometry geometry)) return;
 
-            // Stage B: naive full rebuild — the region is accepted but not yet used.
-            //
-            // This is correct but coarse: destroying one tile destroys and re-creates every chain
-            // in the room (O(room) chains, not O(affected)). Stage B has no consumers, so there is
-            // no cost pressure yet, and a coarse rebuild cannot be subtly wrong the way a
-            // partial one can.
-            //
-            // Stage C: rebuild only the chain segments intersecting tileRegion. The region
-            // already carries a one-tile border (see RoomInstance.NotifyTilesMutated), which is
-            // what that incremental version will need.
-            BuildRoomGeometry(room);
+            // Incremental strip rebuild: only the chain strips whose runs read a mutated tile or
+            // its direct neighbour are destroyed and re-emitted, so a one-tile destruction costs
+            // O(affected strips) instead of destroying and recreating every chain in the room.
+            geometry.RebuildRegion(tileRegion);
         }
 
         public void SimTick(int tickIndex)

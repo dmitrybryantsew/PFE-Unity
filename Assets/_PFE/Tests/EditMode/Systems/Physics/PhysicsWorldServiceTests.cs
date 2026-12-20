@@ -248,6 +248,58 @@ namespace PFE.Tests.EditMode.Systems.Physics
                 "Restoring a room snapshot must notify tile mutation so active PhysicsWorldService chains rebuild.");
         }
 
+        /// <summary>
+        /// BUL-09: an incremental rebuild over a tight 1x1 region must produce the same geometry as
+        /// a fresh build of the mutated grid, while leaving the room's unaffected chains alive
+        /// instead of destroying and recreating every chain in the room.
+        /// </summary>
+        [Test]
+        public void IncrementalRebuild_TightRegion_MatchesFreshBuild_AndLeavesUnaffectedChainsAlive()
+        {
+            RoomInstance room = SyntheticRoomBuilder.BuildFromAscii(RoomWithShelf);
+
+            int incrementalShapes;
+            int beforeChains;
+            int afterChains;
+            int destroyed;
+
+            using (var service = new PhysicsWorldService())
+            {
+                service.BuildRoomGeometry(room);
+                RoomChainGeometry geometry = service.MirroredRooms[room];
+                beforeChains = geometry.ChainCount;
+                Assert.Greater(beforeChains, 0, "Precondition: the room produced chains.");
+
+                room.tiles[DestroyedTile.x, DestroyedTile.y].Destroy();
+                service.RebuildRegion(room, new RectInt(DestroyedTile.x, DestroyedTile.y, 1, 1));
+
+                destroyed = geometry.LastRebuildDestroyedChainCount;
+                afterChains = geometry.ChainCount;
+                incrementalShapes = service.World.counters.shapeCount;
+
+                Assert.Greater(destroyed, 0,
+                    "The destroyed tile's affected strips must have had chains to remove.");
+                Assert.Less(destroyed, beforeChains,
+                    "A 1x1 rebuild must not destroy every chain in the room; unaffected strips must survive.");
+            }
+
+            int referenceShapes;
+            int referenceChains;
+            using (var service = new PhysicsWorldService())
+            {
+                service.BuildRoomGeometry(room);
+                RoomChainGeometry geometry = service.MirroredRooms[room];
+                referenceShapes = service.World.counters.shapeCount;
+                referenceChains = geometry.ChainCount;
+            }
+
+            Assert.Greater(referenceShapes, 0, "Precondition: the mutated grid still produces geometry.");
+            Assert.AreEqual(referenceShapes, incrementalShapes,
+                "Incremental rebuild shape count must match a fresh build of the same grid exactly.");
+            Assert.AreEqual(referenceChains, afterChains,
+                "Incremental rebuild chain count must match a fresh build of the same grid exactly.");
+        }
+
         // ── Fixtures ─────────────────────────────────────────────────────────────────────────
 
         /// <summary>
