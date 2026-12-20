@@ -2,7 +2,9 @@ using System.Reflection;
 using NUnit.Framework;
 using UnityEngine;
 using PFE.Data.Definitions;
+using PFE.Entities.Enemies;
 using PFE.Entities.Enemies.Archetypes;
+using PFE.Entities.Enemies.Bosses;
 using PFE.Entities.Units;
 using PFE.Sim.Units;
 using PFE.Systems.Combat;
@@ -106,6 +108,37 @@ namespace PFE.Tests.Editor.Combat
                 "_localCorpse", BindingFlags.NonPublic | BindingFlags.Instance);
             Assert.IsNotNull(field, "the local fallback corpse record must exist");
             return (UnitCorpseData)field.GetValue(unit);
+        }
+
+        /// <summary>
+        /// The raw overkill accumulator, bypassing the <see cref="UnitStats.Overkill"/> getter's
+        /// positive-HP self-clear — the only way to prove a revive actually reset it.
+        /// </summary>
+        private static float RawOverkill(UnitStats stats)
+        {
+            FieldInfo field = typeof(UnitStats).GetField(
+                "_overkill", BindingFlags.NonPublic | BindingFlags.Instance);
+            Assert.IsNotNull(field, "the overkill accumulator must exist");
+            return (float)field.GetValue(stats);
+        }
+
+        private static Material DesintegrMaterialOf(UnitController unit)
+        {
+            FieldInfo field = typeof(UnitController).GetField(
+                "_desintegrMaterial", BindingFlags.NonPublic | BindingFlags.Instance);
+            Assert.IsNotNull(field, "the per-body dissolve material field must exist");
+            return (Material)field.GetValue(unit);
+        }
+
+        private static ZombieController CreateZombie(
+            out GameObject go, out UnitStats stats, out ZombieBrain brain)
+        {
+            go = new GameObject("CorpseLifecycleZombie");
+            var zombie = go.AddComponent<ZombieController>();
+            brain = go.GetComponent<ZombieBrain>();
+            stats = new UnitStats(100f, 0f);
+            zombie.Initialize(null, stats);
+            return zombie;
         }
 
         private void TickUntilRemoved()
@@ -550,6 +583,237 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(_unit.IsAlive, Is.True);
             Assert.That(_unit.IsCorpse, Is.False);
             Assert.That(_collider.enabled, Is.True);
+        }
+
+        // ── Fix 3: revive resets, no mid-dissolve resurrection, shader-less tip reset ──
+
+        [Test]
+        public void ReviveFromCorpse_ClearsDeathLatchAndOverkill_SoASecondDeathRaisesAndLeavesABody()
+        {
+            int died = 0;
+            _unit.Died += _ => died++;
+
+            KillUnit();
+            _unit.TakeDamage(150f);
+            Assert.That(died, Is.EqualTo(1), "precondition: the first death raised Died once");
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.Corpse));
+            Assert.That(RawOverkill(_stats), Is.EqualTo(150f).Within(1e-3f),
+                "precondition: the first body carries 150 overkill");
+
+            // The order ZombieController.Resurrect uses: write HP, then put the unit back on its feet.
+            _stats.CurrentHp.Value = _stats.MaxHp.Value;
+            _unit.ReviveFromCorpse();
+
+            Assert.That(_unit.IsAlive, Is.True);
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.None));
+            Assert.That(RawOverkill(_stats), Is.EqualTo(0f).Within(1e-3f),
+                "reviving must clear the stored overkill before any getter read");
+
+            // Second death: 160 damage takes the 100 HP and adds 60 overkill. With the stale 150
+            // still banked, the sum (210) crosses the 2x maxhp destroy threshold and the body would
+            // be burnt/removed instead of becoming a corpse. The latch would also swallow the raise.
+            _unit.TakeDamage(160f);
+
+            Assert.That(died, Is.EqualTo(2),
+                "the second lethal blow must raise Died — a stale death latch hides it");
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.Corpse),
+                "the second death must leave an ordinary corpse, not inherit the first body's overkill");
+            Assert.That(RawOverkill(_stats), Is.EqualTo(60f).Within(1e-3f),
+                "only the second death's own overkill is banked");
+
+            // Subsequent corpse hits must still work against the new body.
+            _unit.TakeDamage(10f);
+            Assert.That(RawOverkill(_stats), Is.EqualTo(70f).Within(1e-3f));
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.Corpse));
+            Assert.That(died, Is.EqualTo(2), "a corpse hit must not re-raise Died");
+        }
+
+        [Test]
+        public void ReviveFromCorpse_ClearsTheDissolveTip_WithoutADissolveMaterial()
+        {
+            _unit.TakeDamage(100f, DamageType.Cryo);
+
+            UnitCorpseData before = CorpseOf(_unit);
+            Assert.That(before.State, Is.EqualTo(CorpseState.Dissolving));
+            Assert.That(before.Tip, Is.EqualTo(DesintegrTip.Cryo));
+            Assert.That(DesintegrMaterialOf(_unit), Is.Null,
+                "fixture precondition: this headless unit never allocated a dissolve material");
+
+            _stats.CurrentHp.Value = _stats.MaxHp.Value;
+            _unit.ReviveFromCorpse();
+
+            UnitCorpseData after = CorpseOf(_unit);
+            Assert.That(after.State, Is.EqualTo(CorpseState.None));
+            Assert.That(after.Tip, Is.EqualTo(DesintegrTip.None),
+                "ReleaseDesintegrMaterial must clear the tip even when there is no material to release");
+            Assert.That(_unit.IsDissolvingCorpse, Is.False);
+        }
+
+        [Test]
+        public void ExterminateCorpse_ClearsTheDissolveTip_WithoutADissolveMaterial()
+        {
+            _unit.TakeDamage(100f, DamageType.Plasma);
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.Dissolving));
+            Assert.That(CorpseOf(_unit).Tip, Is.EqualTo(DesintegrTip.Plasma));
+            Assert.That(DesintegrMaterialOf(_unit), Is.Null,
+                "fixture precondition: this headless unit never allocated a dissolve material");
+
+            TickUntilRemoved();
+
+            UnitCorpseData record = CorpseOf(_unit);
+            Assert.That(record.State, Is.EqualTo(CorpseState.Removed));
+            Assert.That(record.Tip, Is.EqualTo(DesintegrTip.None),
+                "removal calls ReleaseDesintegrMaterial, which must clear the preset even with no material");
+        }
+
+        [Test]
+        public void Zombie_RevivesThenDiesASecondTime_EntersCorpseAgain()
+        {
+            GameObject go = null;
+            try
+            {
+                ZombieController zombie = CreateZombie(out go, out UnitStats stats, out ZombieBrain brain);
+                Assert.IsNotNull(brain, "RequireComponent must add the ZombieBrain");
+                zombie.SetCanResurrect(true, timer: 2);
+
+                int died = 0;
+                zombie.Died += _ => died++;
+
+                zombie.TakeDamage(100f);
+                Assert.That(zombie.IsAlive, Is.False);
+                Assert.That(died, Is.EqualTo(1));
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Corpse));
+
+                zombie.Resurrect();
+                Assert.That(zombie.IsAlive, Is.True);
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.None));
+
+                zombie.TakeDamage(100f);
+                Assert.That(zombie.IsAlive, Is.False);
+                Assert.That(died, Is.EqualTo(2),
+                    "the second death must raise Died — ReviveFromCorpse must clear the death latch");
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Corpse),
+                    "the second death must enter a fresh corpse");
+                Assert.That(zombie.CanBeHit, Is.True);
+
+                zombie.TakeDamage(25f);
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Corpse));
+                Assert.That(stats.Overkill, Is.EqualTo(25f).Within(1e-3f),
+                    "a corpse hit on the new body must still bank overkill");
+                Assert.That(died, Is.EqualTo(2));
+            }
+            finally
+            {
+                if (go != null) Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
+        public void Zombie_ReviveClearsOverkill_SoFireOnSecondDeathDoesNotBurnEarly()
+        {
+            GameObject go = null;
+            try
+            {
+                ZombieController zombie = CreateZombie(out go, out UnitStats stats, out _);
+                zombie.SetCanResurrect(true, timer: 2);
+
+                // 250 damage against 100 max HP leaves 150 overkill and still an ordinary corpse
+                // (150 < 2 x 100), so the revival path is reachable.
+                zombie.TakeDamage(250f);
+                Assert.That(zombie.IsAlive, Is.False);
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Corpse));
+                Assert.That(RawOverkill(stats), Is.EqualTo(150f).Within(1e-3f));
+
+                zombie.Resurrect();
+                Assert.That(zombie.IsAlive, Is.True);
+                Assert.That(RawOverkill(stats), Is.EqualTo(0f).Within(1e-3f),
+                    "ReviveFromCorpse must call ResetOverkill, not rely on a getter read that never happens");
+
+                // Second death: another 250 leaves 150 overkill. If the first death's 150 were still
+                // banked, the total 300 would equal 3 x maxhp and Fire would start a Burn dissolve.
+                zombie.TakeDamage(250f, DamageType.Fire);
+                Assert.That(RawOverkill(stats), Is.EqualTo(150f).Within(1e-3f),
+                    "only this death's overkill is banked");
+                Assert.That(stats.CorpseDestroyed, Is.False,
+                    "150 overkill is below the 2x maxhp destroy threshold");
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Corpse),
+                    "a stale 150 from the first death would push fire to 3x maxhp and burn the body");
+                Assert.That(CorpseOf(zombie).Tip, Is.EqualTo(DesintegrTip.None),
+                    "no dissolve preset should have been chosen");
+            }
+            finally
+            {
+                if (go != null) Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
+        public void Zombie_InDissolvingCorpse_DoesNotResurrect_AndCountdownDoesNotRun()
+        {
+            GameObject go = null;
+            try
+            {
+                ZombieController zombie = CreateZombie(out go, out UnitStats stats, out ZombieBrain brain);
+                zombie.SetCanResurrect(true, timer: 2);
+
+                zombie.TakeDamage(100f, DamageType.Plasma);
+                Assert.That(zombie.IsAlive, Is.False);
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Dissolving));
+                Assert.That(zombie.IsDissolvingCorpse, Is.True);
+
+                int timer = zombie.ResurrectTimer;
+                for (int tick = 0; tick < 5; tick++)
+                {
+                    brain.SimTick(tick + 1);
+                    zombie.UpdateResurrectTick();
+                }
+
+                Assert.That(zombie.IsAlive, Is.False,
+                    "a zombie burning in a dissolve must not stand back up");
+                Assert.That(zombie.ResurrectTimer, Is.EqualTo(timer),
+                    "the resurrection countdown must not advance while dissolving");
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Dissolving));
+
+                zombie.Resurrect();
+                Assert.That(zombie.IsAlive, Is.False,
+                    "Resurrect() must be a no-op while the corpse is dissolving");
+                Assert.That(stats.CurrentHp.Value, Is.EqualTo(0f).Within(1e-3f),
+                    "the guarded Resurrect must not write HP");
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Dissolving));
+            }
+            finally
+            {
+                if (go != null) Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
+        public void Boss_SecondLifeRevive_ClearsStaleOverkill()
+        {
+            var go = new GameObject("CorpseLifecycleBoss");
+            try
+            {
+                var boss = go.AddComponent<BossNecrController>();
+                var brain = go.GetComponent<BossNecrBrain>();
+                var stats = new UnitStats(100f, 0f);
+                boss.Initialize(null, stats);
+
+                // Alert keeps the revive's CombatChase transition from firing a death-alarm shout at
+                // whatever else happens to be in the edit-mode scene.
+                brain.SetState(EnemyAIState.Alert);
+
+                boss.TakeDamage(150f);
+
+                Assert.That(boss.IsAlive, Is.True, "BossNecr's first death must revive into phase 2");
+                Assert.That(stats.CurrentHp.Value, Is.EqualTo(BossNecrRules.HpAfterRevive(100f)).Within(1e-3f));
+                Assert.That(RawOverkill(stats), Is.EqualTo(0f).Within(1e-3f),
+                    "the second-life revive must clear the first death's 50 overkill");
+                Assert.That(CorpseOf(boss).State, Is.EqualTo(CorpseState.None));
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
         }
     }
 }

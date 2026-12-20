@@ -2959,6 +2959,7 @@ namespace PFE.Entities.Player
             if (stats != null)
             {
                 stats.CurrentHp.Value = CoopDeathRules.ReviveHealth(stats.MaxHp.Value);
+                stats.ResetOverkill();
             }
 
             // Only permadeath makes the revive cost something. Without it a revive is free and

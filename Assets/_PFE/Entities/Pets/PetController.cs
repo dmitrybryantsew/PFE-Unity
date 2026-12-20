@@ -492,6 +492,7 @@ namespace PFE.Entities.Pets
             if (_unitStats == null) return;
 
             _unitStats.CurrentHp.Value = PetRules.ResurrectHp(MaxHp);
+            _unitStats.ResetOverkill();
             _sost = SostAlive;
             _summoned = true;
 
@@ -586,6 +587,7 @@ namespace PFE.Entities.Pets
 
                 _unitStats.CurrentHp.Value = 0f;
                 _unitStats.CurrentHp.Value = PetRules.HealedHp(0f, MaxHp, amount);
+                _unitStats.ResetOverkill();
                 _sost = SostAlive;
                 _summoned = true;
                 _deathRaised = false;

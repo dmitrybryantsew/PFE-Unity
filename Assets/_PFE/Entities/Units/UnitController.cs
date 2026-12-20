@@ -6508,6 +6508,13 @@ namespace PFE.Entities.Units
         /// </summary>
         public bool IsCorpseRemoved => CorpseData.State == CorpseState.Removed;
 
+        /// <summary>
+        /// Whether the body is in an active dissolve — AS3's <c>sost == 3</c> with a live
+        /// <c>Desintegr</c>. A resurrecting zombie treats this like <see cref="IsCorpseRemoved"/>: the
+        /// body is already burning away and must not stand back up mid-dissolve.
+        /// </summary>
+        public bool IsDissolvingCorpse => CorpseData.State == CorpseState.Dissolving;
+
         // === Corpse lifecycle storage (thread J, Phase 2) ==========================================
         //
         // <b>Where the state lives: in the UnitWorld slot, not in fields on this class.</b> The four
@@ -8432,6 +8439,10 @@ namespace PFE.Entities.Units
         /// </remarks>
         private void ReleaseDesintegrMaterial()
         {
+            // The preset belongs to the corpse record, not to the material: a shader-less or headless
+            // unit never allocates one, and a revived body must still come back with no dissolve tip.
+            CorpseData.Tip = DesintegrTip.None;
+
             if (_desintegrMaterial == null)
             {
                 return;
@@ -8444,7 +8455,6 @@ namespace PFE.Entities.Units
 
             Destroy(_desintegrMaterial);
             _desintegrMaterial = null;
-            CorpseData.Tip = DesintegrTip.None;
         }
 
         /// <summary>
@@ -8455,16 +8465,24 @@ namespace PFE.Entities.Units
         /// <para><b>Required, not optional.</b> <see cref="ExterminateCorpse"/> turns off the collider
         /// and the rigidbody, so a revive that only wrote HP would leave an invisible, intangible unit
         /// that every damage source would skip — the same class of bug as the corpse itself, one state
-        /// over. <see cref="UnitStats.Overkill"/> clears itself when the HP goes positive, so the
-        /// budget does not need resetting here.</para>
+        /// over. The once-only death latch and the overkill budget are cleared here too: a revived
+        /// unit's next death must raise <see cref="RaiseDeath"/> and start a fresh body instead of
+        /// being swallowed by, or inheriting from, the previous death.</para>
         ///
-        /// <para><b>A half-finished dissolve is undone too.</b> The material goes back to the presenter's
-        /// and the tint to the base colour, or a revived boss would keep the erosion threshold it had
-        /// reached when it died.</para>
+        /// <para><b>A half-finished dissolve is undone too.</b> The material goes back to the presenter's,
+        /// the tint to the base colour and the dissolve preset to none, or a revived unit would keep
+        /// the erosion threshold or tip it had reached when it died.</para>
         /// </remarks>
         public void ReviveFromCorpse()
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
+
+            // Above the CorpseState.None early-out: ZombieController.Resurrect can be reached from a
+            // fixture whose HP was written to zero without EnterCorpse ever running, and the latch and
+            // overkill must be cleared for that revive as well.
+            ResetDeathLatch();
+            _unitStats?.ResetOverkill();
+
             if (CorpseData.State == CorpseState.None)
             {
                 return;

@@ -401,12 +401,12 @@ private float _overkill;
     /// that without going through <see cref="Heal"/> — <c>BossController.OnDeath</c>'s second life
     /// (<c>CurrentHp.Value = maxHp - 0.1</c>), <c>ZombieController.Resurrect</c>, the debug overlay's
     /// "Full HP". A stale accumulator would leave a revived unit carrying overkill it had already
-    /// spent, so it would die-destroy sooner the second time. Clearing it whenever the HP is positive
-    /// makes every one of those writes correct without touching any of them.</para>
+    /// spent, so it would die-destroy sooner the second time.</para>
     ///
-    /// <para>The getter therefore mutates. That is deliberate and it is the only place the rule can
-    /// live: the alternative is a `Reset()` call at each of the four writers, and the fifth writer
-    /// added later would silently miss it.</para>
+    /// <para>The getter clears the accumulator whenever it is read while HP is positive, but a write
+    /// alone does not read it: a revive that sets HP directly and is followed by another lethal hit
+    /// before any read would still add onto the old death's overkill. Every revive path therefore
+    /// calls <see cref="ResetOverkill"/> explicitly.</para>
     /// </remarks>
     public float Overkill
     {
@@ -419,6 +419,15 @@ private float _overkill;
 
             return _overkill;
         }
+    }
+
+    /// <summary>
+    /// Clear the accumulated overkill explicitly — the reset every revive path performs so a stale
+    /// accumulator from the previous death cannot shorten the next one. See <see cref="Overkill"/>.
+    /// </summary>
+    public void ResetOverkill()
+    {
+        _overkill = 0f;
     }
 
     /// <summary>

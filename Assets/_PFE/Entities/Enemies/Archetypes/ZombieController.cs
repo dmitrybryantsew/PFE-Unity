@@ -70,7 +70,9 @@ namespace PFE.Entities.Enemies.Archetypes
             // (`UnitZombie.as:219`). A body the player shot apart is `sost == 4`, and a destroyed body
             // cannot get up. Without this the corpse would dissolve and then stand back up out of
             // nothing, which is the one outcome the state machine exists to prevent.
-            if (IsCorpseRemoved) return;
+            // A dissolving body (`CorpseState.Dissolving`) is already burning away and is treated like
+            // a destroyed one: it must not resurrect mid-dissolve.
+            if (IsCorpseRemoved || IsDissolvingCorpse) return;
 
             _resurrectTimer--;
             if (_resurrectTimer <= 1)
@@ -81,6 +83,8 @@ namespace PFE.Entities.Enemies.Archetypes
 
         public void Resurrect()
         {
+            if (IsCorpseRemoved || IsDissolvingCorpse) return;
+
             _resurrectTimer = 300;
             if (_unitStats != null)
             {

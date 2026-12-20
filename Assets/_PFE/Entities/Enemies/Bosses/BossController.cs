@@ -85,6 +85,7 @@ namespace PFE.Entities.Enemies.Bosses
                 if (_unitStats != null)
                 {
                     _unitStats.CurrentHp.Value = HpAfterRevive(_unitStats.MaxHp.Value);
+                    _unitStats.ResetOverkill();
                 }
                 _brain.SetState(EnemyAIState.CombatChase);
                 return;

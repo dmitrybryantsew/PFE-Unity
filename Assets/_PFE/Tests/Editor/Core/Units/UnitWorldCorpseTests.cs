@@ -229,10 +229,9 @@ namespace PFE.Tests.Editor.Core.Units
             Assert.IsTrue(world.TryGetCorpse(handle, out UnitCorpseData data));
             Assert.That(data.State, Is.EqualTo(CorpseState.Removed));
             Assert.That(data.DissolveFrames, Is.EqualTo(0f), "exterminate resets the countdown");
-            Assert.That(data.Tip, Is.EqualTo(DesintegrTip.Burn),
-                "the preset survives extermination in a bare fixture: ReleaseDesintegrMaterial " +
-                "early-returns when no material was ever created, which is exactly the old " +
-                "field-coupled behaviour the facade preserves");
+            Assert.That(data.Tip, Is.EqualTo(DesintegrTip.None),
+                "extermination clears the dissolve preset even when no material was ever created " +
+                "(the shader-less/headless path) — a removed body must not keep a stale tip");
         }
 
         [Test]
@@ -253,6 +252,8 @@ namespace PFE.Tests.Editor.Core.Units
             Assert.IsTrue(world.TryGetCorpse(handle, out UnitCorpseData data));
             Assert.That(data.State, Is.EqualTo(CorpseState.None));
             Assert.That(data.DissolveFrames, Is.EqualTo(0f));
+            Assert.That(data.Tip, Is.EqualTo(DesintegrTip.None),
+                "ReviveFromCorpse calls ReleaseDesintegrMaterial, which clears the preset even with no material");
         }
 
         [Test]

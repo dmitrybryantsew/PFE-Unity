@@ -300,6 +300,13 @@ namespace PFE.Entities.Enemies.Archetypes
                 return;
             }
 
+            // A dissolving body is already burning away: treat it like a removed corpse for the
+            // resurrection countdown, and skip the spark shower as well.
+            if (zc.IsCorpseRemoved || zc.IsDissolvingCorpse)
+            {
+                return;
+            }
+
             // `if(sost == 3 && isRes && this.t_res < 20)` — three sparks per frame, scattered across the
             // body and up to 10 px above the feet.
             if (zc.ResurrectTimer < 20 && _resurrectSparksTicks != zc.ResurrectTimer && _controller != null)
