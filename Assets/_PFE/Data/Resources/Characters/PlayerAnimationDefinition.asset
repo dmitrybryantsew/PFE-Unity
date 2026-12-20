@@ -63230,7 +63230,7 @@ MonoBehaviour:
     useRunTail: 0
   - stateName: derg
     frameCount: 8
-    loopMode: 0
+    loopMode: 1
     loopStartFrame: 0
     loopEndFrame: -1
     frames:

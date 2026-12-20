@@ -42,6 +42,7 @@ namespace PFE.Editor.Importers.SWF
             { "plav",    (AnimationLoopMode.Loop, 0, -1) },         // Swim loop
             { "punch",   (AnimationLoopMode.ClampForever, 0, -1) }, // Stops at end
             { "kick",    (AnimationLoopMode.ClampForever, 0, -1) },
+            { "derg",    (AnimationLoopMode.ClampForever, 0, -1) }, // One-shot hit reaction
             { "die",     (AnimationLoopMode.ClampForever, 0, -1) },
             { "dieali",  (AnimationLoopMode.ClampForever, 0, -1) },
             { "res",     (AnimationLoopMode.ClampForever, 0, -1) },
