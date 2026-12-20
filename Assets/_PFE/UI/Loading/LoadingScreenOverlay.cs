@@ -86,7 +86,7 @@ namespace PFE.UI.Loading
         public static LoadingScreenOverlay GetOrCreate()
         {
             LoadingScreenOverlay existing = UnityEngine.Object.FindFirstObjectByType<LoadingScreenOverlay>();
-            if (existing != null)
+            if (existing != null && existing.gameObject != null)
             {
                 existing.EnsureBuilt();
                 return existing;
@@ -98,6 +98,16 @@ namespace PFE.UI.Loading
             LoadingScreenOverlay overlay = root.AddComponent<LoadingScreenOverlay>();
             overlay.EnsureBuilt();
             return overlay;
+        }
+
+        private static T GetOrAddComponent<T>(GameObject target) where T : Component
+        {
+            T component = target.GetComponent<T>();
+            if (component == null)
+            {
+                component = target.AddComponent<T>();
+            }
+            return component;
         }
 
         private void Awake()
@@ -481,21 +491,18 @@ namespace PFE.UI.Loading
         {
             if (_canvas != null) return;
 
-            _canvas = gameObject.GetComponent<Canvas>() ?? gameObject.AddComponent<Canvas>();
+            _canvas = GetOrAddComponent<Canvas>(gameObject);
             _canvas.renderMode = RenderMode.ScreenSpaceOverlay;
             _canvas.sortingOrder = short.MaxValue;
 
-            CanvasScaler scaler = gameObject.GetComponent<CanvasScaler>() ?? gameObject.AddComponent<CanvasScaler>();
+            CanvasScaler scaler = GetOrAddComponent<CanvasScaler>(gameObject);
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(LoadingScreenRules.StageWidth, LoadingScreenRules.StageHeight);
             scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
 
-            if (gameObject.GetComponent<GraphicRaycaster>() == null)
-            {
-                gameObject.AddComponent<GraphicRaycaster>();
-            }
+            GetOrAddComponent<GraphicRaycaster>(gameObject);
 
-            _rootGroup = gameObject.GetComponent<CanvasGroup>() ?? gameObject.AddComponent<CanvasGroup>();
+            _rootGroup = GetOrAddComponent<CanvasGroup>(gameObject);
             _rootGroup.blocksRaycasts = false;
             _rootGroup.interactable = true;
             _rootGroup.alpha = 0f;

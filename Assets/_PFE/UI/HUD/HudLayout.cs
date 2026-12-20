@@ -435,6 +435,43 @@ namespace PFE.UI.HUD
         /// indicator.</summary>
         public const float DialogueKeyScale = 1.7427979f;
 
+        // ── 1.04 Graphic Update dialogue casing (DLC/pfeUI.swf sprite 4797) ──
+        //
+        // The 1.04 Graphic Update replaces the pre-1.04 flat 1200x225 plate with a 1712x332 PipBuck
+        // casing (bitmap 5006 inside DefineShape4 4678). Measured directly from `DLC/pfeUI.swf`:
+        //
+        //   shape 4678   bounds x[-0.5..1711.5] y[-0.5..331.5], bitmap 5006 matrix translate (-0.5, -0.5)
+        //   sprite 4797  depth 1  shape 4678 (`Bezel`)   translate (-224.5, -4.5)  scale (1, 1)
+        //                depth 2  edit  4679 (`txt`)     translate (218.0, 39.0)   bounds 943.95 x 171.95
+        //                depth 3  clip  4796 (`portret`) translate (32.0, 32.0)    scale (1, 1)
+        //                depth 15 clip  548  (`lmb`)     translate (1121.55, 181.55) scale 1.7427979
+        //
+        // Bitmap (0, 0) therefore sits at (-224.5 - 0.5, -4.5 - 0.5) = (-225, -5) in `dial`-local
+        // coordinates (Flash Y-down). Its 1192x200 inner black screen (PNG x[221..1412], y[29..228])
+        // then lands at dial x[-4..1187], y[24..223], enclosing BOTH the portrait at (32, 32) on the
+        // left pocket shelf and the text field at (218, 39) to its right, while the left mounting
+        // bracket (PNG x[0..183]) and right cables (PNG x[1455..1712]) overhang symmetrically outside
+        // the 1200-wide window rect. Placing the bezel at (0, 0) instead shifted the entire casing
+        // 225 px to the right, leaving the portrait outside the black screen over the left bracket.
+
+        /// <summary>1.04 bezel bitmap top-left X inside <c>dial</c> (sprite 4797): -224.5 + (-0.5).</summary>
+        public const float DialogueBezelOffsetX = -225f;
+
+        /// <summary>1.04 bezel bitmap top-left Y inside <c>dial</c> (Flash Y-down): -4.5 + (-0.5).</summary>
+        public const float DialogueBezelOffsetY = -5f;
+
+        /// <summary>1.04 bezel top-left offset in uGUI coordinates (top-left anchored, Y-up).</summary>
+        public static Vector2 DialogueBezelLeftTopOffset() =>
+            new Vector2(DialogueBezelOffsetX, -DialogueBezelOffsetY);
+
+        /// <summary>1.04 <c>txt</c> (4679) top offset inside <c>dial</c> (sprite 4797) — 9 px lower
+        /// than pre-1.04's 30 px so the first line clears the casing's top bezel lip.</summary>
+        public const float DialogueBezelTextTop = 39f;
+
+        /// <summary>1.04 <c>lmb</c> (548) left offset inside <c>dial</c> (sprite 4797) — 23 px further
+        /// left than pre-1.04's 1144.55 so the indicator clears the curved right bezel.</summary>
+        public const float DialogueBezelKeyLeft = 1121.55f;
+
         // ── Notification toast (GUI.as:325-335) ───────────────────────────────
 
         /// <summary>Oracle margin: <c>275</c> on each side (<c>GUI.as:325,328</c>).</summary>

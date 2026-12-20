@@ -5,6 +5,7 @@ using PFE.Tests.Editor.Common;
 using PFE.UI.Loading;
 using PFE.UI.PipBuck;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace PFE.Tests.EditMode.UI
 {
@@ -173,6 +174,22 @@ namespace PFE.Tests.EditMode.UI
             Assert.That(outline, Is.Not.Null, "StoryClickPrompt_Outline.png must import as a Single Sprite.");
             Assert.That(outline.rect.width, Is.EqualTo(19f));
             Assert.That(outline.rect.height, Is.EqualTo(14f));
+        }
+
+        [Test]
+        public void GetOrCreate_BuildsRootWithRequiredCanvasComponents()
+        {
+            LoadingScreenOverlay overlay = LoadingScreenOverlay.GetOrCreate();
+
+            Assert.That(overlay, Is.Not.Null);
+            Assert.That(overlay.gameObject.name, Is.EqualTo("__PfeLoadingScreen"));
+
+            Canvas canvas = overlay.GetComponent<Canvas>();
+            Assert.That(canvas, Is.Not.Null, "__PfeLoadingScreen must have a valid Canvas.");
+            Assert.That(canvas.renderMode, Is.EqualTo(RenderMode.ScreenSpaceOverlay));
+            Assert.That(overlay.GetComponent<CanvasScaler>(), Is.Not.Null, "__PfeLoadingScreen must have a CanvasScaler.");
+            Assert.That(overlay.GetComponent<GraphicRaycaster>(), Is.Not.Null, "__PfeLoadingScreen must have a GraphicRaycaster.");
+            Assert.That(overlay.GetComponent<CanvasGroup>(), Is.Not.Null, "__PfeLoadingScreen must have a CanvasGroup.");
         }
 
         [Test]

@@ -439,6 +439,41 @@ namespace PFE.Tests.EditMode.UI
         }
 
         [Test]
+        public void DialogueBezel104_AlignsInnerScreenOverPortraitAndText()
+        {
+            // DLC/pfeUI.swf sprite 4797 places shape 4678 (1712x332 bitmap 5006, matrix (-0.5,-0.5))
+            // at (-224.5, -4.5), so the bitmap top-left sits at (-225, -5) in Flash Y-down, i.e.
+            // (-225, +5) in uGUI top-left coordinates. Placing it at (0, 0) instead shifts the casing
+            // 225 px to the right, leaving the portrait outside the screen over the left bracket.
+            Assert.AreEqual(-225f, HudLayout.DialogueBezelOffsetX, 0.0001f);
+            Assert.AreEqual(-5f, HudLayout.DialogueBezelOffsetY, 0.0001f);
+            Assert.AreEqual(new Vector2(-225f, 5f), HudLayout.DialogueBezelLeftTopOffset());
+            Assert.AreEqual(39f, HudLayout.DialogueBezelTextTop, 0.0001f, "sprite 4797 txt 4679 Y");
+            Assert.AreEqual(1121.55f, HudLayout.DialogueBezelKeyLeft, 0.01f, "sprite 4797 lmb 548 X");
+
+            // Inner black screen in Dialogue_Window.png is x[221..1412], y[29..228].
+            float screenLeft = HudLayout.DialogueBezelOffsetX + 221f;   // -4
+            float screenRight = HudLayout.DialogueBezelOffsetX + 1412f; // 1187
+            float screenTop = HudLayout.DialogueBezelOffsetY + 29f;     // 24
+            float screenBottom = HudLayout.DialogueBezelOffsetY + 228f; // 223
+
+            // Portrait artwork (161x161 at (32, 32)) must sit inside the black screen.
+            Assert.That(HudLayout.DialoguePortraitLeft, Is.GreaterThan(screenLeft));
+            Assert.That(HudLayout.DialoguePortraitTop, Is.GreaterThan(screenTop));
+            Assert.That(HudLayout.DialoguePortraitTop + 161f, Is.LessThan(screenBottom));
+
+            // 1.04 text field (943.95x171.95 at (218, 39)) must sit cleanly inside the black screen.
+            Assert.That(HudLayout.DialogueTextLeft, Is.GreaterThan(screenLeft));
+            Assert.That(HudLayout.DialogueTextLeft + HudLayout.DialogueTextWidth, Is.LessThan(screenRight));
+            Assert.That(HudLayout.DialogueBezelTextTop, Is.GreaterThan(screenTop));
+            Assert.That(HudLayout.DialogueBezelTextTop + HudLayout.DialogueTextHeight, Is.LessThan(screenBottom));
+
+            // 1.04 continue indicator (1121.55, 181.55) must sit inside the black screen.
+            Assert.That(HudLayout.DialogueBezelKeyLeft, Is.LessThan(screenRight));
+            Assert.That(HudLayout.DialogueKeyTop, Is.LessThan(screenBottom));
+        }
+
+        [Test]
         public void DialogueColours_AreTheSwfsOwn()
         {
             // Border: the first LINESTYLE2 on shape 4520 — RGBA(51, 204, 153, 255) = #33CC99, 20 twips.

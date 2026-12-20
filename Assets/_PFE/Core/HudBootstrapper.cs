@@ -1606,11 +1606,14 @@ namespace PFE.Core
         /// the stat cluster.</para>
         ///
         /// <para><b>The 1200 × 225 window rect is the pre-1.04 plate, deliberately kept.</b> The 1.04
-        /// Graphic Update wrapped the same window in a 1712 × 332 casing, but it did <i>not</i> move the
-        /// children: the portrait is still at (32,32) and the text still starts at ~218. Only the screen
-        /// moved, to (221,29), to clear the portrait. So the casing can be drawn at 1:1 over the existing
-        /// rect without touching one layout constant — and keeping the rect means the scale rule stays
-        /// the one the AS3 actually documents. See <c>PipBuckComposition.dialogueWindow</c>.</para>
+        /// Graphic Update (<c>DLC/pfeUI.swf</c> sprite 4797) wrapped the same 1200-wide dialogue
+        /// coordinates in a 1712 × 332 casing (shape 4678 / bitmap 5006) placed at <c>(-225, -5)</c>
+        /// so its 1192 × 200 inner black screen (PNG <c>x[221..1412], y[29..228]</c>) lands at
+        /// <c>dial</c> <c>x[-4..1187], y[24..223]</c> — enclosing BOTH the portrait at <c>(32, 32)</c>
+        /// inside the left pocket and the text field at <c>(218, 39)</c> to its right. Keeping the
+        /// 1200 × 225 rect keeps the <c>GUI.resizeScreen</c> centring/scaling rule exact. See
+        /// <see cref="HudLayout.DialogueBezelLeftTopOffset"/> and
+        /// <c>PipBuckComposition.dialogueWindow</c>.</para>
         /// </summary>
         private ScriptDialogueView BuildDialogue(Transform parent)
         {
@@ -1635,11 +1638,13 @@ namespace PFE.Core
             //     paint the world out exactly where the Steam build shows it through;
             //   * the 1 px #33CC99 border has to go, because it was a reconstruction of the OLD plate's
             //     LINESTYLE2 and would draw a green rectangle inside the new screen.
-            // The casing is drawn at 1:1 with its top-left on the window's top-left, so its 1193x200
-            // screen at (221,29) lands where the text field already starts (218,30 — the authored 3 px
-            // overlap is covered by the casing's own lip). It overflows the 1200x225 window rect to the
-            // right and bottom exactly as the Oracle's art does; the window is not masked, so the
-            // screen edge is what clips it.
+            // The casing is drawn at 1:1 with its top-left at (-225, -5) in Flash Y-down (uGUI (-225, +5),
+            // from DLC/pfeUI.swf sprite 4797 placing shape 4678 at (-224.5, -4.5) plus bitmap matrix
+            // (-0.5, -0.5)). That aligns its 1192x200 inner screen to dial x[-4..1187], y[24..223],
+            // putting the portrait at (32, 32) inside the left pocket and the text at (218, 39) to its
+            // right. Its left mounting bracket (x[-225..-42]) and right cables (x[1230..1487]) overhang
+            // symmetrically outside the 1200x225 rect; the window is not masked, so the screen edge clips
+            // them on 1200-1280px displays and reveals them gracefully on wider displays.
             Sprite dialogueWindowArt = _composition != null ? _composition.dialogueWindow : null;
             if (dialogueWindowArt != null)
             {
@@ -1647,7 +1652,7 @@ namespace PFE.Core
 
                 Image bezel = CreateRectImage("Bezel", window, Color.white,
                     anchor: new Vector2(0f, 1f), pivot: new Vector2(0f, 1f),
-                    anchoredPosition: Vector2.zero,
+                    anchoredPosition: HudLayout.DialogueBezelLeftTopOffset(),
                     size: new Vector2(dialogueWindowArt.rect.width, dialogueWindowArt.rect.height));
                 bezel.sprite = dialogueWindowArt;
                 bezel.preserveAspect = false;
@@ -1661,11 +1666,14 @@ namespace PFE.Core
                     HudLayout.DialogueBorderThickness);
             }
 
-            // Child `txt` (4521): a 944x172 field at (218,30) inside the 1200x225 plate, 16 px
-            // `_sans` in #00FF99, left-aligned, multiline, word-wrapped.
+            // Child `txt` (pre-1.04 4521 at (218, 30); 1.04 4679 at (218, 39)): a 944x172 field,
+            // 16 px `_sans` in #00FF99, left-aligned, multiline, word-wrapped.
+            float textTop = dialogueWindowArt != null
+                ? HudLayout.DialogueBezelTextTop
+                : HudLayout.DialogueTextTop;
             var windowTextRect = CreateRect("Text", window,
                 anchor: new Vector2(0f, 1f), pivot: new Vector2(0f, 1f),
-                anchoredPosition: OracleChildPosition(HudLayout.DialogueTextLeft, HudLayout.DialogueTextTop),
+                anchoredPosition: OracleChildPosition(HudLayout.DialogueTextLeft, textTop),
                 size: new Vector2(HudLayout.DialogueTextWidth, HudLayout.DialogueTextHeight));
 
             var windowText = windowTextRect.gameObject.AddComponent<Text>();
