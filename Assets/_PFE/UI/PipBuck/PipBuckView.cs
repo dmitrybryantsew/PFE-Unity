@@ -203,14 +203,17 @@ namespace PFE.UI.PipBuck
             rect.SetParent(_deviceRoot, false);
             rect.anchorMin = rect.anchorMax = new Vector2(0f, 1f);
             rect.pivot = new Vector2(0f, 1f);
-            rect.sizeDelta = new Vector2(600f, 28f);
-            Place(rect, PipElement.TopText);
+            rect.sizeDelta = new Vector2(PipBuckLayout.TopTextWidth, PipBuckLayout.TopTextHeight);
+            rect.anchoredPosition = new Vector2(PipBuckLayout.TopTextX, -PipBuckLayout.TopTextY);
 
             _topText = go.GetComponent<Text>();
             _topText.font = _font;
-            _topText.fontSize = 18;
+            _topText.fontSize = PipBuckLayout.TopTextFontSize;
             _topText.color = PfeUiColors.PageR0;
-            _topText.alignment = TextAnchor.MiddleLeft;
+            _topText.alignment = TextAnchor.UpperLeft;
+            _topText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _topText.verticalOverflow = VerticalWrapMode.Truncate;
+            _topText.supportRichText = true;
             _topText.raycastTarget = false;
             _topText.text = string.Empty;
         }
@@ -330,7 +333,7 @@ namespace PFE.UI.PipBuck
             vm.TopText.Subscribe(text =>
             {
                 if (_topText == null) return;
-                _topText.text = text ?? string.Empty;
+                _topText.text = PipSharedText.TopText(text);
             }).AddTo(_subscriptions);
 
             // The "no power" overlay. PipBuck.as:386-402. No shipped path reaches it — the port has no

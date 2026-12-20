@@ -293,22 +293,41 @@ namespace PFE.Systems.Telekinesis
         }
 
         /// <summary>
+        /// AS3 <c>Obj.norma(param1, param2)</c> (<c>Obj.as:248-257</c>) — <b>clamp at most</b>. When the
+        /// vector's length exceeds <paramref name="cap"/> it is scaled down to exactly that length;
+        /// otherwise it is left untouched. It never scales a short vector <i>up</i>.
+        /// </summary>
+        public static void Norma(float dx, float dy, float cap, out float x, out float y)
+        {
+            float lengthSquared = dx * dx + dy * dy;
+            if (lengthSquared > cap * cap && lengthSquared > 0f)
+            {
+                float length = (float)Math.Sqrt(lengthSquared);
+                float k = cap / length;
+                x = dx * k;
+                y = dy * k;
+                return;
+            }
+
+            x = dx;
+            y = dy;
+        }
+
+        /// <summary>
         /// The velocity impulse a throw adds — <c>UnitPlayer.as:1847-1879</c>.
         ///
         /// <para>The direction is
         /// <c>(teleObj.X - X, teleObj.Y - scY/2 - Y + scY/2 - 10)</c> — i.e. from the player's <b>eye</b>
         /// position to the object's <b>centre</b>, minus a 10 px upward bias so a throw does not skim the
-        /// floor. It is normalised to <c>throwForce</c>.</para>
+        /// floor. Its magnitude is capped at <c>throwForce</c> through <see cref="Norma"/>.</para>
         ///
         /// <para><b>A short wallet scales the throw down; it does not refuse it.</b> <c>:1862-1867</c>
         /// uses <c>throwForce * mana / cost</c> and zeroes mana, where the grab at <c>:1754</c> would have
         /// returned early. So a player who cannot afford the full throw still gets a weak one — and the
         /// object is released either way.</para>
         ///
-        /// <para><b>One degenerate case is guarded rather than reproduced.</b> AS3's <c>norma</c> divides
-        /// by the vector length, so an object sitting exactly on the player's eye position yields
-        /// <c>NaN</c>/<c>Infinity</c> — which would then be added to <c>dx</c> and propagate into
-        /// position. This returns a zero impulse instead.</para>
+        /// <para><b>AS3's <c>norma</c> only clamps down.</b> An object closer than the force cap keeps
+        /// its raw displacement vector rather than being scaled up to full speed.</para>
         /// </summary>
         public static void ThrowImpulse(float objectX, float objectY, float objectHalfHeight,
                                         float playerX, float playerY, float playerHalfHeight,
@@ -324,17 +343,7 @@ namespace PFE.Systems.Telekinesis
                 scale = throwForce * (mana / cost);
             }
 
-            float length = (float)Math.Sqrt(dx * dx + dy * dy);
-            if (length < 1e-6f)
-            {
-                impulseX = 0f;
-                impulseY = 0f;
-                return;
-            }
-
-            float k = scale / length;
-            impulseX = dx * k;
-            impulseY = dy * k;
+            Norma(dx, dy, scale, out impulseX, out impulseY);
         }
     }
 }

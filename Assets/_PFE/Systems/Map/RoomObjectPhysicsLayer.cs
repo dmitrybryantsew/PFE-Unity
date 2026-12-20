@@ -54,6 +54,17 @@ namespace PFE.Systems.Map
         public const float GroundFriction = 0.92f;
         public const float GroundStopPixelsPerFrame = 5f;
 
+        /// <summary>AS3 <c>Box.forces()</c> water damping — <c>dy *= 0.65; dx *= 0.65;</c> (<c>Box.as:902-911</c>).</summary>
+        public const float WaterDamping = 0.65f;
+
+        /// <summary>AS3 horizontal wall rebound — <c>if(dx &gt; 10) dx = -dx * 0.2;</c> (<c>Box.as:995-1030</c>).</summary>
+        public const float WallReboundSpeedPixelsPerFrame = 10f;
+        public const float WallReboundFactor = 0.2f;
+
+        /// <summary>AS3 floor bounce gate — <c>if(dy &lt; 5 || massa &gt; 1) dy = 0; else dy *= -0.2;</c> (<c>Box.as:1082-1089</c>).</summary>
+        public const float FloorBounceSpeedPixelsPerFrame = 5f;
+        public const float FloorBounceFactor = 0.2f;
+
         /// <summary>Stop threshold in the port's px/s units (<c>5 × 30 = 150</c>).</summary>
         public const float GroundStopPixelsPerSecond =
             GroundStopPixelsPerFrame * PFE.Core.SimClock.CanonicalTicksPerSecond;
@@ -852,8 +863,10 @@ namespace PFE.Systems.Map
             }
 
             MapObjectDynamicStateData state = obj.runtimeState.dynamicState;
-            state.isHeldByTelekinesis = false;
-            state.hasTelekineticTarget = false;
+            if (!state.isHeldByTelekinesis)
+            {
+                state.hasTelekineticTarget = false;
+            }
             state.velocity += deltaVelocity;
             state.isGrounded = false;
             state.isThrown = treatAsThrow && obj.CanBeThrown();
@@ -995,9 +1008,6 @@ namespace PFE.Systems.Map
             state.isHeldByTelekinesis = true;
             state.hasTelekineticTarget = true;
             state.telekineticTarget = targetPosition;
-            state.isThrown = false;
-            state.throwGraceTicks = 0;
-            state.velocity = Vector2.zero;
             state.isGrounded = false;
             state.telekineticHoldSpeedPerFrame = speedPerFrame > 0f ? speedPerFrame : 0f;
             state.telekineticHoldAccelPerFrame = accelPerFrame > 0f ? accelPerFrame : 0f;
@@ -1039,9 +1049,15 @@ namespace PFE.Systems.Map
             MapObjectDynamicStateData state = obj.runtimeState.dynamicState;
             state.isHeldByTelekinesis = false;
             state.hasTelekineticTarget = false;
-            state.velocity = releaseVelocity;
-            state.isThrown = treatAsThrow && obj.CanBeThrown();
-            state.throwGraceTicks = state.isThrown ? Mathf.Max(0, throwGraceTicks) : 0;
+            if (treatAsThrow)
+            {
+                // AS3 `teleObj.dx += vec.x; teleObj.dy += vec.y;` (UnitPlayer.as:1878-1879,
+                // UnitAlicorn.as:1242-1243, UnitBossAlicorn.as:697-698) — additive, so residual hold
+                // momentum survives the release. `isThrow = true` is unconditional for any held Box.
+                state.velocity += releaseVelocity;
+                state.isThrown = true;
+                state.throwGraceTicks = Mathf.Max(0, throwGraceTicks);
+            }
             state.isGrounded = false;
 
             // The release is a throw: velocity goes from zero to non-zero outside the step loop, so the
@@ -1383,13 +1399,23 @@ namespace PFE.Systems.Map
             FollowSupport(room, obj, state);
 
             Vector2 velocity = state.velocity;
+            bool inWater = IsPropInWater(room, obj);
 
-            velocity.y = IntegrateFallSpeed(velocity.y, deltaTime);
-
-            // There is no air damping in AS3 at all — the old AirDrag = 2 was an invented force and is
-            // gone. Ground friction applies only while in contact (Box.as:1090-1096).
-            if (state.isGrounded)
+            // AS3 `Box.forces()` — gravity is skipped entirely when `isPlav`, and water damping
+            // (0.65) takes precedence over the held-prop 0.8 (Box.as:891-911).
+            if (!inWater)
             {
+                velocity.y = IntegrateFallSpeed(velocity.y, deltaTime);
+            }
+
+            if (inWater)
+            {
+                velocity *= TelekinesisMath.DampingOverInterval(WaterDamping, deltaTime);
+            }
+            else if (state.isGrounded)
+            {
+                // There is no air damping in AS3 at all — the old AirDrag = 2 was an invented force and is
+                // gone. Ground friction applies only while in contact (Box.as:1090-1096).
                 velocity.x = ApplyGroundFriction(velocity.x, deltaTime);
             }
 
@@ -1488,12 +1514,13 @@ namespace PFE.Systems.Map
 
             // Box.forces() runs after the player's hold tick in AS3, so the damping is applied to the
             // just-nudged velocity. Exponent form because 0.8 is per FRAME, and this may be called at
-            // any rate -- the naive product would damp twice as often at 60 Hz.
-            velocity *= TelekinesisMath.DampingOverInterval(TelekinesisMath.LevitDamping, deltaTime);
+            // any rate -- the naive product would damp twice as often at 60 Hz. Water's 0.65 takes
+            // precedence over the levit 0.8 (Box.as:902-911).
+            float damping = IsPropInWater(room, obj) ? WaterDamping : TelekinesisMath.LevitDamping;
+            velocity *= TelekinesisMath.DampingOverInterval(damping, deltaTime);
 
             state.velocity = velocity;
             state.isGrounded = false;
-            state.isThrown = false;
 
             // A held object is not at rest. This is bookkeeping, not a gate: "already held" is asked
             // directly via IsHeldByTelekinesis, because the grab gate deliberately ignores `stay`.
@@ -1538,6 +1565,27 @@ namespace PFE.Systems.Map
             }
 
             Vector2 candidatePosition = obj.position + delta;
+
+            // AS3 `Box.as:973-983` — hitting either room edge clamps the prop and reverses its
+            // horizontal velocity rather than rejecting the move short of the edge.
+            if (!verticalAxis)
+            {
+                Vector2 sizePixels = obj.GetApproximatePixelSize();
+                float halfWidth = sizePixels.x * 0.5f;
+                float roomWidthPixels = room.width * WorldConstants.TILE_SIZE;
+
+                if (candidatePosition.x - halfWidth < 0f)
+                {
+                    candidatePosition.x = halfWidth;
+                    state.velocity = new Vector2(Mathf.Abs(state.velocity.x), state.velocity.y);
+                }
+                else if (candidatePosition.x + halfWidth >= roomWidthPixels)
+                {
+                    candidatePosition.x = roomWidthPixels - 1f - halfWidth;
+                    state.velocity = new Vector2(-Mathf.Abs(state.velocity.x), state.velocity.y);
+                }
+            }
+
             if (HasCollision(room, obj, candidatePosition, state.isHeldByTelekinesis, state.isThrown))
             {
                 // Record the refusal for the held prop so `tele probe` can name the blocking tile.
@@ -1560,7 +1608,8 @@ namespace PFE.Systems.Map
 
                 if (verticalAxis)
                 {
-                    if (delta.y < 0f)
+                    bool landedOnFloor = delta.y < 0f;
+                    if (landedOnFloor)
                     {
                         state.isGrounded = true;
 
@@ -1570,11 +1619,11 @@ namespace PFE.Systems.Map
                         PlayLandingSound(room, obj, state);
                     }
 
-                    state.velocity = new Vector2(state.velocity.x, 0f);
+                    ApplyVerticalCollisionResponse(obj, state, landedOnFloor);
                 }
                 else
                 {
-                    state.velocity = new Vector2(0f, state.velocity.y);
+                    ApplyHorizontalCollisionResponse(state);
                 }
 
                 state.isThrown = false;
@@ -1603,7 +1652,7 @@ namespace PFE.Systems.Map
                 // like one landing on a tile. Omitting it here would make the top of a stack silent.
                 PlayLandingSound(room, obj, state);
 
-                state.velocity = new Vector2(state.velocity.x, 0f);
+                ApplyVerticalCollisionResponse(obj, state, landedOnFloor: true);
 
                 // AS3 `Box.as:1069-1071`: `Y = _loc4_; Y1 = Y - scY; Y2 = Y;` — the prop's BOTTOM is
                 // placed on the support's TOP edge. `ObjectInstance.position.y` is the bottom in the
@@ -1642,6 +1691,59 @@ namespace PFE.Systems.Map
             }
 
             obj.position = ClampToRoomBounds(room, obj, candidatePosition);
+        }
+
+        /// <summary>
+        /// AS3 <c>Box.as:995-1030</c> — a horizontal wall hit rebounds at 20% when the prop is moving
+        /// faster than 10 px/frame, otherwise it stops dead.
+        /// </summary>
+        static void ApplyHorizontalCollisionResponse(MapObjectDynamicStateData state)
+        {
+            float reboundThreshold =
+                TelekinesisMath.PerFrameVelocityToPerSecond(WallReboundSpeedPixelsPerFrame);
+            state.velocity = Mathf.Abs(state.velocity.x) > reboundThreshold
+                ? new Vector2(-state.velocity.x * WallReboundFactor, state.velocity.y)
+                : new Vector2(0f, state.velocity.y);
+        }
+
+        /// <summary>
+        /// AS3 <c>Box.as:1082-1089</c> — a light prop falling faster than 5 px/frame bounces at 20%;
+        /// heavy props (massa &gt; 1) and slow contacts stop dead. Ceiling hits always stop dead.
+        /// </summary>
+        static void ApplyVerticalCollisionResponse(ObjectInstance obj, MapObjectDynamicStateData state, bool landedOnFloor)
+        {
+            if (!landedOnFloor)
+            {
+                state.velocity = new Vector2(state.velocity.x, 0f);
+                return;
+            }
+
+            float fallSpeedPerFrame = -state.velocity.y / TelekinesisMath.As3FramesPerSecond;
+            bool stopDead = fallSpeedPerFrame < FloorBounceSpeedPixelsPerFrame || obj.GetAs3Massa() > 1f;
+            state.velocity = stopDead
+                ? new Vector2(state.velocity.x, 0f)
+                : new Vector2(state.velocity.x, -state.velocity.y * FloorBounceFactor);
+        }
+
+        /// <summary>
+        /// AS3 <c>Box.checkWater()</c> (<c>Box.as:1144-1158</c>) — the <c>isPlav</c> sample, 45% of the
+        /// body height above its bottom. Room-local tile grid, Y up.
+        /// </summary>
+        static bool IsPropInWater(RoomInstance room, ObjectInstance obj)
+        {
+            if (room == null || room.tiles == null)
+            {
+                return false;
+            }
+
+            Vector2 sizePixels = obj.GetApproximatePixelSize();
+            float sampleX = obj.position.x;
+            float sampleY = obj.position.y + sizePixels.y * 0.45f;
+
+            int tileX = Mathf.FloorToInt(sampleX / WorldConstants.TILE_SIZE);
+            int tileY = Mathf.FloorToInt(sampleY / WorldConstants.TILE_SIZE);
+            TileData tile = room.GetTileAtCoord(new Vector2Int(tileX, tileY));
+            return tile != null && tile.hasWater;
         }
 
         /// <summary>

@@ -1,8 +1,13 @@
+using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 using PFE.Core;
 using PFE.Data.Definitions;
+using PFE.Entities.Player;
+using PFE.Entities.Units;
+using PFE.Systems.Combat;
 using PFE.Systems.Map;
+using PFE.Systems.Map.TileQuery;
 
 namespace PFE.Tests.Editor.Map
 {
@@ -406,6 +411,475 @@ namespace PFE.Tests.Editor.Map
             Assert.AreEqual(SimTickOrder.RoomState, heartbeat.TickOrder);
             Assert.Less(heartbeat.TickOrder, SimTickOrder.PlayerMotor,
                 "Room state must be established before anything moves inside it.");
+        }
+    }
+
+    /// <summary>
+    /// Pass 1 parity guards for the shared prop physics layer — AS3 <c>Box.as:570-1142</c> and
+    /// <c>UnitAlicorn</c>/<c>UnitBossAlicorn</c> telekinetic release.
+    /// </summary>
+    [TestFixture]
+    public class RoomObjectPhysicsLayerPass1Tests
+    {
+        private const float As3Frame = 1f / 30f;
+        private const float Tolerance = 1e-3f;
+
+        static RoomInstance MakeRoom()
+        {
+            var room = new RoomInstance
+            {
+                id = "test_room_0_0",
+                width = WorldConstants.ROOM_WIDTH,
+                height = WorldConstants.ROOM_HEIGHT,
+                landPosition = new Vector3Int(0, 0, 0)
+            };
+            room.InitializeTiles();
+            return room;
+        }
+
+        static ObjectInstance MakeProp(Vector2 position, string size = "1", string wid = "1")
+        {
+            var prop = new ObjectInstance
+            {
+                objectId = "woodbox",
+                objectType = "box",
+                position = position,
+                attributes = new List<MapObjectAttributeData>
+                {
+                    new MapObjectAttributeData { key = "size", value = size },
+                    new MapObjectAttributeData { key = "wid", value = wid },
+                    new MapObjectAttributeData { key = "tip", value = "box" },
+                },
+                runtimeState = new MapObjectRuntimeStateData()
+            };
+            prop.InitializeDynamicRuntimeState();
+            return prop;
+        }
+
+        static RoomInstance MakeRoomWithProp(Vector2 position, out ObjectInstance prop, string size = "1", string wid = "1")
+        {
+            RoomInstance room = MakeRoom();
+            prop = MakeProp(position, size, wid);
+            room.AddObject(prop);
+            return room;
+        }
+
+        [Test]
+        public void Grab_PreservesVelocityAndThrowFlags_AndDropPreservesMomentum()
+        {
+            RoomInstance room = MakeRoomWithProp(new Vector2(120f, 200f), out ObjectInstance prop);
+            RoomObjectPhysicsLayer layer = room.ObjectPhysicsLayer;
+            MapObjectDynamicStateData state = prop.runtimeState.dynamicState;
+            state.velocity = new Vector2(300f, -150f);
+            state.isThrown = true;
+            state.throwGraceTicks = 4;
+
+            Assert.IsTrue(layer.TrySetTelekineticHold(prop, new Vector2(200f, 240f), 16f, 4f, (int)FactionType.Monster));
+
+            Assert.AreEqual(300f, state.velocity.x, Tolerance, "AS3 upTeleObj never zeroes dx/dy.");
+            Assert.AreEqual(-150f, state.velocity.y, Tolerance);
+            Assert.IsTrue(state.isThrown, "grabbing must not clobber Box.isThrow");
+            Assert.AreEqual(4, state.throwGraceTicks, "grabbing must not clobber Box.t_throw");
+            Assert.IsFalse(state.isGrounded);
+            Assert.IsTrue(state.isHeldByTelekinesis);
+            Assert.AreEqual((int)FactionType.Monster, state.fracLevit);
+
+            Assert.IsTrue(layer.TryReleaseTelekineticHold(prop, Vector2.zero, treatAsThrow: false));
+            Assert.AreEqual(300f, state.velocity.x, Tolerance, "a plain drop preserves momentum");
+            Assert.AreEqual(-150f, state.velocity.y, Tolerance);
+            Assert.IsFalse(state.isHeldByTelekinesis);
+            Assert.IsFalse(state.hasTelekineticTarget);
+        }
+
+        [Test]
+        public void ThrowRelease_AddsReleaseVelocity_AndSetsIsThrownForAnyProp()
+        {
+            RoomInstance room = MakeRoomWithProp(new Vector2(120f, 200f), out ObjectInstance prop);
+            RoomObjectPhysicsLayer layer = room.ObjectPhysicsLayer;
+            MapObjectDynamicStateData state = prop.runtimeState.dynamicState;
+            state.velocity = new Vector2(300f, -150f);
+            layer.TrySetTelekineticHold(prop, new Vector2(200f, 240f), 16f, 4f, (int)FactionType.Monster);
+
+            Assert.IsTrue(layer.TryReleaseTelekineticHold(
+                prop, new Vector2(600f, 30f), treatAsThrow: true, throwGraceTicks: 0));
+
+            Assert.AreEqual(900f, state.velocity.x, Tolerance,
+                "AS3 `teleObj.dx += vec.x` is additive, not a replace");
+            Assert.AreEqual(-120f, state.velocity.y, Tolerance);
+            Assert.IsTrue(state.isThrown);
+            Assert.AreEqual(0, state.throwGraceTicks);
+
+            // M-07: AS3 sets isThrow = true for a Box regardless of capability. A large prop resolves
+            // to DynamicPassive, for which CanBeThrown() is false.
+            RoomInstance passiveRoom = MakeRoomWithProp(new Vector2(120f, 200f), out ObjectInstance passive, size: "6", wid: "6");
+            Assert.IsFalse(passive.CanBeThrown(), "precondition: DynamicPassive is not CanBeThrown()");
+            Assert.IsTrue(passiveRoom.ObjectPhysicsLayer.TryReleaseTelekineticHold(
+                passive, new Vector2(600f, 0f), treatAsThrow: true, throwGraceTicks: 0));
+            Assert.IsTrue(passive.runtimeState.dynamicState.isThrown,
+                "a telekinetic throw must set isThrown unconditionally, matching `if(teleObj is Box) isThrow = true`");
+        }
+
+        [Test]
+        public void TryApplyImpulse_DoesNotClearTheHeldFlagOrTarget()
+        {
+            RoomInstance room = MakeRoomWithProp(new Vector2(120f, 200f), out ObjectInstance prop);
+            RoomObjectPhysicsLayer layer = room.ObjectPhysicsLayer;
+            Assert.IsTrue(layer.TrySetTelekineticHold(prop, new Vector2(200f, 240f), 16f, 4f, (int)FactionType.Monster));
+            MapObjectDynamicStateData state = prop.runtimeState.dynamicState;
+            Assert.IsTrue(state.isHeldByTelekinesis);
+            Assert.IsTrue(state.hasTelekineticTarget);
+
+            Assert.IsTrue(layer.TryApplyImpulse(prop, new Vector2(600f, 0f), treatAsThrow: false));
+
+            Assert.IsTrue(state.isHeldByTelekinesis, "Box.as:767-769 adds dx/dy without clearing levit.");
+            Assert.IsTrue(state.hasTelekineticTarget, "the hold target must survive an impulse on a held prop");
+            Assert.AreEqual(600f, state.velocity.x, Tolerance);
+        }
+
+        [Test]
+        public void HorizontalWallHit_ReboundsAtPointTwo_AndClearsIsThrown()
+        {
+            RoomInstance room = MakeRoom();
+            room.tiles[4, 7] = new TileData
+            {
+                gridPosition = new Vector2Int(4, 7),
+                physicsType = TilePhysicsType.Wall
+            };
+            ObjectInstance prop = MakeProp(new Vector2(130f, 300f));
+            room.AddObject(prop);
+            MapObjectDynamicStateData state = prop.runtimeState.dynamicState;
+            state.velocity = new Vector2(330f, 0f);
+            state.isThrown = true;
+
+            room.ObjectPhysicsLayer.Update(room, As3Frame);
+
+            Assert.AreEqual(-66f, state.velocity.x, Tolerance,
+                "AS3 Box.as:1019-1022: dx > 10 rebounds as -dx * 0.2 (330 * -0.2)");
+            Assert.IsFalse(state.isThrown, "a wall collision clears isThrow (Box.as:1029)");
+        }
+
+        [Test]
+        public void HorizontalWallHit_AtOrBelowTenPixelsPerFrame_StopsDead()
+        {
+            RoomInstance room = MakeRoom();
+            room.tiles[4, 7] = new TileData
+            {
+                gridPosition = new Vector2Int(4, 7),
+                physicsType = TilePhysicsType.Wall
+            };
+            ObjectInstance prop = MakeProp(new Vector2(141f, 300f));
+            room.AddObject(prop);
+            MapObjectDynamicStateData state = prop.runtimeState.dynamicState;
+            state.velocity = new Vector2(300f, 0f); // 10 px/frame — not > 10
+
+            room.ObjectPhysicsLayer.Update(room, As3Frame);
+
+            Assert.AreEqual(0f, state.velocity.x, Tolerance,
+                "AS3 Box.as:1019-1026: dx > 10 strict, so exactly 10 px/frame stops dead");
+        }
+
+        [Test]
+        public void LightPropFloorLanding_BouncesAtPointTwo_WhileHeavyPropStopsDead()
+        {
+            RoomInstance room = MakeRoom();
+            room.tiles[2, 2] = new TileData
+            {
+                gridPosition = new Vector2Int(2, 2),
+                physicsType = TilePhysicsType.Wall
+            };
+            ObjectInstance light = MakeProp(new Vector2(100f, 126f));
+            light.runtimeState.dynamicState.velocity = new Vector2(0f, -300f);
+            room.AddObject(light);
+
+            room.ObjectPhysicsLayer.Update(room, As3Frame);
+
+            Assert.AreEqual(66f, light.runtimeState.dynamicState.velocity.y, Tolerance,
+                "falling 10 px/frame + 1 gravity = 11 px/frame > 5; massa 1 -> dy *= -0.2 (66 px/s up)");
+            Assert.IsTrue(light.runtimeState.dynamicState.isGrounded);
+
+            RoomInstance heavyRoom = MakeRoom();
+            heavyRoom.tiles[2, 2] = new TileData
+            {
+                gridPosition = new Vector2Int(2, 2),
+                physicsType = TilePhysicsType.Wall
+            };
+            ObjectInstance heavy = MakeProp(new Vector2(100f, 126f));
+            heavy.attributes.Add(new MapObjectAttributeData { key = "massa", value = "100" }); // 2.0 > 1
+            heavy.InitializeDynamicRuntimeState();
+            heavy.runtimeState.dynamicState.velocity = new Vector2(0f, -300f);
+            heavyRoom.AddObject(heavy);
+
+            heavyRoom.ObjectPhysicsLayer.Update(heavyRoom, As3Frame);
+
+            Assert.AreEqual(0f, heavy.runtimeState.dynamicState.velocity.y, Tolerance,
+                "Box.as:1082-1085: massa > 1 stops dead");
+        }
+
+        [Test]
+        public void RoomBoundary_LeftAndRight_ClampAndReverseHorizontalVelocity()
+        {
+            RoomInstance leftRoom = MakeRoomWithProp(new Vector2(25f, 300f), out ObjectInstance left);
+            left.runtimeState.dynamicState.velocity = new Vector2(-300f, 0f);
+            leftRoom.ObjectPhysicsLayer.Update(leftRoom, As3Frame);
+
+            Assert.AreEqual(20f, left.position.x, Tolerance, "X = scX/2");
+            Assert.Greater(left.runtimeState.dynamicState.velocity.x, 0f,
+                "AS3 Box.as:974-978: dx = Math.abs(dx)");
+            Assert.AreEqual(300f, left.runtimeState.dynamicState.velocity.x, Tolerance);
+
+            RoomInstance rightRoom = MakeRoomWithProp(new Vector2(1890f, 300f), out ObjectInstance right);
+            right.runtimeState.dynamicState.velocity = new Vector2(300f, 0f);
+            rightRoom.ObjectPhysicsLayer.Update(rightRoom, As3Frame);
+
+            const float roomWidthPixels = WorldConstants.ROOM_WIDTH * WorldConstants.TILE_SIZE;
+            Assert.AreEqual(roomWidthPixels - 1f - 20f, right.position.x, Tolerance,
+                "AS3 Box.as:979-983: X = spaceX*tileX - 1 - scX/2");
+            Assert.Less(right.runtimeState.dynamicState.velocity.x, 0f);
+            Assert.AreEqual(-300f, right.runtimeState.dynamicState.velocity.x, Tolerance);
+        }
+
+        [Test]
+        public void Water_CancelsGravityAndDampsAtPointSixFive()
+        {
+            RoomInstance room = MakeRoomWithProp(new Vector2(100f, 200f), out ObjectInstance prop);
+            room.tiles[2, 5].hasWater = true;
+            MapObjectDynamicStateData state = prop.runtimeState.dynamicState;
+            state.velocity = new Vector2(300f, -150f);
+
+            room.ObjectPhysicsLayer.Update(room, As3Frame);
+
+            Assert.AreEqual(195f, state.velocity.x, Tolerance, "300 * 0.65");
+            Assert.AreEqual(-97.5f, state.velocity.y, Tolerance,
+                "gravity is cancelled in water (not -180 * 0.65) and dy is damped by 0.65");
+        }
+
+        [Test]
+        public void WaterDamping_TakesPrecedenceOverLevitDamping_OnAHeldProp()
+        {
+            RoomInstance room = MakeRoomWithProp(new Vector2(100f, 200f), out ObjectInstance prop);
+            room.tiles[2, 5].hasWater = true;
+            RoomObjectPhysicsLayer layer = room.ObjectPhysicsLayer;
+            Vector2 centre = prop.GetApproximateBounds().center;
+            Assert.IsTrue(layer.TrySetTelekineticHold(prop, centre, 8f, 1f, 0));
+            MapObjectDynamicStateData state = prop.runtimeState.dynamicState;
+            state.velocity = new Vector2(300f, 0f);
+
+            layer.Update(room, As3Frame);
+
+            Assert.AreEqual(195f, state.velocity.x, Tolerance,
+                "Box.as:902-911: water's 0.65 replaces the levit 0.8 damping (which would leave 240)");
+        }
+    }
+
+    /// <summary>
+    /// Pass 1 guards for the unit side of the prop wiring, thrown-unit wall damage and the object
+    /// physics layer fallback.
+    /// </summary>
+    [TestFixture]
+    public class UnitObjectPhysicsLayerPass1Tests
+    {
+        private const float Tolerance = 1e-3f;
+
+        static RoomInstance MakeRoomWithProp(Vector2 propPosition, out ObjectInstance prop)
+        {
+            var room = new RoomInstance
+            {
+                id = "test_room_0_0",
+                width = WorldConstants.ROOM_WIDTH,
+                height = WorldConstants.ROOM_HEIGHT,
+                landPosition = new Vector3Int(0, 0, 0)
+            };
+            room.InitializeTiles();
+            prop = new ObjectInstance
+            {
+                objectId = "woodbox",
+                objectType = "box",
+                position = propPosition,
+                attributes = new List<MapObjectAttributeData>
+                {
+                    new MapObjectAttributeData { key = "size", value = "1" },
+                    new MapObjectAttributeData { key = "wid", value = "1" },
+                    new MapObjectAttributeData { key = "tip", value = "box" },
+                },
+                runtimeState = new MapObjectRuntimeStateData()
+            };
+            prop.InitializeDynamicRuntimeState();
+            room.AddObject(prop);
+            return room;
+        }
+
+        static UnitDefinition MakeDefinition()
+        {
+            var def = ScriptableObject.CreateInstance<UnitDefinition>();
+            def.id = "littlepip";
+            def.width = 0.5f;
+            def.height = 0.7f;
+            def.mass = 50f;
+            def.damage = 10;
+            return def;
+        }
+
+        [Test]
+        public void ObjectPhysicsLayer_FallsBackToTheRoomsLayer_WhenNoSpawnerStampRan()
+        {
+            RoomInstance room = MakeRoomWithProp(new Vector2(100f, 100f), out _);
+            var go = new GameObject("UnstampedUnit");
+            try
+            {
+                go.AddComponent<Rigidbody2D>();
+                go.AddComponent<BoxCollider2D>();
+                var unit = go.AddComponent<UnitController>();
+                Assert.IsNull(unit.GetComponent<UnitController>().ObjectPhysicsLayer,
+                    "precondition: no tile query / stamp means no layer yet");
+
+                unit.SetTileQuery(new UnifiedTileQueryService(room));
+
+                Assert.IsNotNull(room.ExistingObjectPhysicsLayer);
+                Assert.AreSame(room.ExistingObjectPhysicsLayer, unit.ObjectPhysicsLayer,
+                    "C-01: ObjectPhysicsLayer must fall back to Room.ExistingObjectPhysicsLayer " +
+                    "so a scene-prefab unit still sweeps props and traps.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
+        public void PlayerTarget_WithOnlyRoomFallback_TakesDamageAndKnockbackFromAFastProp()
+        {
+            RoomInstance room = MakeRoomWithProp(new Vector2(100f, 100f), out ObjectInstance prop);
+            var go = new GameObject("UnstampedPlayerTarget");
+            UnitDefinition def = MakeDefinition();
+            try
+            {
+                go.SetActive(false);
+                go.AddComponent<Rigidbody2D>().bodyType = RigidbodyType2D.Kinematic;
+                go.AddComponent<BoxCollider2D>();
+                go.AddComponent<PlayerController>();
+                go.SetActive(true);
+                go.transform.position = new Vector3(1f, 1f, 0f); // room-local feet (100, 100) px
+
+                var player = go.GetComponent<PlayerController>();
+                player.Initialize(def, new UnitStats(500f, 100f));
+                player.SetTileQuery(new UnifiedTileQueryService(room));
+
+                Assert.AreSame(room.ExistingObjectPhysicsLayer, player.ObjectPhysicsLayer,
+                    "precondition: the fallback is what is being exercised");
+
+                prop.runtimeState.dynamicState.velocity = new Vector2(0f, -450f); // 15 px/frame
+                float hpBefore = player.CurrentHealth;
+
+                player.SweepPropImpacts();
+
+                Assert.Less(player.CurrentHealth, hpBefore,
+                    "the fast overlapping prop must deal prop-impact damage (C-01)");
+                Assert.Greater(player.VelocityPixelsPerFrame.sqrMagnitude, 0f,
+                    "the momentum exchange must knock the player back");
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(def);
+            }
+        }
+
+        [Test]
+        public void TelekineticHoldState_StampsLevitationFracLevitAndGlow_AndLandingClearsFracLevit()
+        {
+            var go = new GameObject("HeldUnitState");
+            try
+            {
+                go.AddComponent<Rigidbody2D>();
+                var unit = go.AddComponent<UnitController>();
+
+                unit.SetTelekineticHoldState(30, FactionType.Monster, showAura: true);
+
+                Assert.AreEqual(30, unit.LevitationTicks);
+                Assert.IsTrue(unit.IsLevitated);
+                Assert.IsTrue(unit.IsHeldLevitated);
+                Assert.IsFalse(unit.IsSelfLevitated);
+                Assert.AreEqual((int)FactionType.Monster, unit.FracLevit);
+                Assert.IsTrue(unit.IsTelekinesisGlowActive);
+
+                unit.SetGrounded(true);
+                Assert.AreEqual(0, unit.FracLevit, "a landing clears AS3 fracLevit (Unit.as:2383)");
+                Assert.AreEqual(30, unit.LevitationTicks, "the landing itself does not zero levit");
+
+                unit.ClearTelekineticHoldState();
+                Assert.AreEqual(0, unit.LevitationTicks);
+                Assert.IsFalse(unit.IsLevitated);
+                Assert.AreEqual(0, unit.FracLevit);
+                Assert.IsFalse(unit.IsTelekinesisGlowActive);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
+        public void ThrowState_WallSlamGateThresholds_AndDamageFormula_MatchAs3()
+        {
+            Assert.IsTrue(UnitController.IsWallSlamImpact(
+                UnitController.WallSideRight, 30, 10f, new Vector2(12.1f, 0f)));
+            Assert.IsFalse(UnitController.IsWallSlamImpact(
+                UnitController.WallSideRight, 30, 10f, new Vector2(12f, 0f)),
+                "damWallSpeed is a strict comparison (dx > 12)");
+            Assert.IsTrue(UnitController.IsWallSlamImpact(
+                UnitController.WallSideLeft, 30, 10f, new Vector2(-12.1f, 0f)));
+            Assert.IsTrue(UnitController.IsWallSlamImpact(
+                UnitController.WallSideFloor, 30, 10f, new Vector2(0f, -12.1f)),
+                "AS3 falling dy > 12 maps to Unity vy < -12");
+            Assert.IsTrue(UnitController.IsWallSlamImpact(
+                UnitController.WallSideCeiling, 30, 10f, new Vector2(0f, 12.1f)),
+                "AS3 rising dy < -12 maps to Unity vy > 12");
+            Assert.IsFalse(UnitController.IsWallSlamImpact(
+                UnitController.WallSideRight, 0, 10f, new Vector2(20f, 0f)),
+                "t_throw must be positive");
+
+            Assert.AreEqual(20f, UnitController.WallSlamDamage(10f, new Vector2(24f, 0f)), Tolerance,
+                "sqrt(dx²+dy²) / 12 * damWall");
+
+            Assert.AreEqual(29, UnitController.TickThrowTicks(30));
+            Assert.AreEqual(0, UnitController.TickThrowTicks(1));
+            Assert.AreEqual(0, UnitController.TickThrowTicks(0), "countdown floors at zero");
+        }
+
+        [Test]
+        public void UnitController_ThrowTicksAndWallDamage_ApplyAndClearOnWallImpact()
+        {
+            var go = new GameObject("ThrownWallSlamTarget");
+            UnitDefinition def = MakeDefinition();
+            try
+            {
+                go.AddComponent<Rigidbody2D>();
+                go.AddComponent<BoxCollider2D>();
+                var unit = go.AddComponent<UnitController>();
+                unit.Initialize(def, new UnitStats(200f, 100f));
+                unit.SetThrowState(AlicornVariantRules.ThrownPlayerThrowTicks, 10f);
+
+                Assert.AreEqual(30, unit.ThrowTicks);
+                Assert.AreEqual(10f, unit.WallDamage, Tolerance);
+                float hpBefore = unit.CurrentHealth;
+
+                // 24 px/frame > 12; total magnitude 24 -> 24/12 * 10 = 20 damage.
+                unit.ApplyThrowWallImpact(UnitController.WallSideRight, new Vector2(24f, 0f));
+
+                Assert.AreEqual(0, unit.ThrowTicks, "damageWall zeroes t_throw (Unit.as:3997)");
+                Assert.AreEqual(hpBefore - 20f, unit.CurrentHealth, Tolerance,
+                    "Unit.as:4000-4001 physical wall damage");
+
+                unit.SetThrowState(5, 10f);
+                unit.ApplyThrowWallImpact(UnitController.WallSideRight, new Vector2(12f, 0f));
+                Assert.AreEqual(5, unit.ThrowTicks, "below the threshold nothing lands and t_throw is untouched");
+                Assert.AreEqual(hpBefore - 20f, unit.CurrentHealth, Tolerance);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(def);
+            }
         }
     }
 }

@@ -24,19 +24,16 @@ namespace PFE.UI.PipBuck.Pages
     /// <see cref="Step"/>. The only components it adds are two small relays that forward Unity's
     /// event-system callbacks back into it, because those callbacks can only arrive at a component.</para>
     ///
-    /// <para><b>The row art is missing, and the rows say so by their shape.</b> The Oracle's row clip is
-    /// <c>visPipStatItem</c> (<c>PipPageStat.as:33</c>) and it was not imported into the composition —
-    /// the same gap <c>PipPageInvView</c> records for <c>visPipInvItem</c>. So a row is two text
-    /// columns at coordinates the port chose, and the column offsets are tagged
-    /// <c>PORT CHOICE</c> below. What <i>is</i> attested and used verbatim is the row origin and pitch
-    /// (<c>PipPage.as:112-113</c>, through <see cref="PipBuckLayout.PageRowPosition"/>), the row count,
-    /// and every string on the page.</para>
+    /// <para><b>The row and pane geometry are the Oracle's.</b> The character sheet's row is
+    /// <c>visPipStatItem</c> (930): <c>back</c> is the shared 498 panel, <c>nazv</c> starts at visible
+    /// x=5 and <c>numb</c> moves per sub-page (525 / 215 / 500 / 335) — all at 16 px. The right pane is
+    /// <c>visPipInv</c>'s (the default page class, <c>PipPage.as:84-87</c>): centered 20 px title,
+    /// 14 px description and the 254x200 <c>skill</c> illustration shown on hover.</para>
     ///
-    /// <para><b>Two visual elements are stand-ins, and each says which.</b> The Oracle's skill rows
-    /// carry a twenty-pip bar (<c>progress.p1</c>..<c>p20</c>, <c>PipPageStat.as:527-544</c>) and its
-    /// health rows a proportional <c>hpbar</c> (<c>:555-559</c>); neither symbol was imported. The port
-    /// draws both as one continuous fill bar, which carries the same fraction. See
-    /// <see cref="BarWidth"/>.</para>
+    /// <para><b>The twenty-pip progress clip is rendered from the Oracle's shapes.</b> Regular and
+    /// milestone cells (<c>progress.p1</c>..<c>p20</c>, <c>PipPageStat.as:527-544</c>) use the three
+    /// frame colours of sprites 906/910 via <see cref="PipBuckPipArt"/>; the health sub-page keeps the
+    /// continuous <c>hpbar</c> stand-in at <see cref="BarWidth"/>.</para>
     /// </summary>
     public sealed class PipPageStatView : IPipPage
     {
@@ -45,94 +42,103 @@ namespace PFE.UI.PipBuck.Pages
 
         // ── Column geometry ───────────────────────────────────────────────────
         //
-        // PORT CHOICE. The Oracle positions these inside the row clip `visPipStatItem`, which was not
-        // imported, so there is no attested offset to read. What IS attested is the *value column's*
-        // per-sub-page x, which the Oracle assigns on the clip itself (PipPageStat.as:499, :509, :522,
-        // :545) — those three numbers ARE the Oracle's and are used as given. The name column's x and
-        // both widths are the port's, sized to the longest string each holds.
+        // The row's `nazv` field (899) is placed at x=7 with bounds Xmin=-2, i.e. a visible left edge
+        // at x=5; its visible box is 366 x 21.9 at y 1.05. `numb` (901) is 16 px too, moved per
+        // sub-page by setStatItem — 525 / 215 / 500 / 335 (PipPageStat.as:499, :509, :522, :545).
 
-        /// <summary>The name column's x, inside the row.</summary>
-        private const float NameX = 0f;
+        /// <summary>The name column's visible x, inside the row (authored 7 minus the 2 px gutter).</summary>
+        private const float NameX = 5f;
 
-        /// <summary>The name column's width — the longest param label, with room for its "-  " prefix.</summary>
-        private const float NameWidth = 330f;
+        /// <summary>The name field's visible width — 366 px (bounds Xmin -2 .. Xmax 364).</summary>
+        private const float NameWidth = 366f;
 
         /// <summary>The value column's x when the sub-page does not move it — <c>PipPageStat.as:499</c>.</summary>
-        private const float ValueXDefault = 335f;
+        private const float ValueXDefault = PipStatList.ValueXDefault;
 
         /// <summary>The value column's x on the Effects sub-page — <c>PipPageStat.as:509</c>.</summary>
-        private const float ValueXEffects = 500f;
+        private const float ValueXEffects = PipStatList.ValueXEffects;
 
         /// <summary>The value column's x on a <b>post-game</b> skill row — <c>PipPageStat.as:522</c>.</summary>
-        private const float ValueXPostSkill = 215f;
+        private const float ValueXPostSkill = PipStatList.ValueXPostSkill;
 
         /// <summary>The value column's x on a regular skill row — <c>PipPageStat.as:545</c>.</summary>
-        private const float ValueXSkill = 525f;
+        private const float ValueXSkill = PipStatList.ValueXSkill;
 
-        private const float ValueWidth = 260f;
+        /// <summary>The value field's visible width — 220 px (bounds Xmin -2 .. Xmax 220.45).</summary>
+        private const float ValueWidth = 220f;
+
+        /// <summary>Row text vertical box — authored y 3.05 minus the 2 px gutter, height 21.9.</summary>
+        private const float RowTextY = 1.05f;
+        private const float RowTextHeight = 21.9f;
+        private const int RowFontSize = 16;
+        private const int HeaderFontSize = 16;
+
+        // ── The Skills page's twenty-pip progress clip (sprite 916) ────────────
+
+        /// <summary><c>progress</c> is placed at (218.55, 12); p1 is its local origin, pitch 12 px.</summary>
+        private const float ProgressX0 = 218.55f;
+        private const float ProgressY = 12f;
+        private const float PipPitch = 12f;
+        private const float PipWidth = 11f;
+        private const float PipHeight = 21f;
+
+        /// <summary>Milestone numerals 1..5 are 14 px black text; field x = pip centre - 3.8, y 3.8.</summary>
+        private const float MilestoneTextXOffset = -3.8f;
+        private const float MilestoneTextY = 3.8f;
+        private const float MilestoneTextWidth = 14.75f;
+        private const float MilestoneTextHeight = 24.8f;
+        private const int MilestoneFontSize = 14;
 
         /// <summary>
-        /// The bar's width, under the value column.
-        ///
-        /// <para><b>A stand-in for two different un-imported symbols.</b> A skill row's bar is the
-        /// Oracle's twenty-pip <c>progress</c> clip and a health row's is <c>hpbar</c>; the port draws
-        /// both as one continuous fill of the same fraction. The difference a player would notice is
-        /// that the pips are discrete; the fraction, which is what the pips encode, is identical.</para>
+        /// The bar's width, under the value column — the health row's stand-in for the un-imported
+        /// <c>hpbar</c> clip. Skills no longer draw this bar; they draw the twenty pips instead.
         /// </summary>
         private const float BarWidth = 150f;
         private const float BarHeight = 5f;
         private const float BarY = 24f;
 
-        private const float EmptyTextX = 330f;
-        private const float EmptyTextY = 300f;
-        private const float BottomTextY = 660f;
+        private const float EmptyTextX = 19.5f;
+        private const float EmptyTextY = 86.15f;
+        private const float EmptyTextWidth = 571.5f;
+        private const float EmptyTextHeight = 72.9f;
+        private const int EmptyTextFontSize = 14;
+
+        private const float BottomTextX = 19.5f;
+        private const float BottomTextY = 653.1f;
+        private const float BottomTextWidth = 875.5f;
+        private const float BottomTextHeight = 24.1f;
+        private const int BottomTextFontSize = 18;
 
         /// <summary>
         /// Wide enough for the two columns — and narrow enough to leave the info pane its gutter.
         /// </summary>
-        /// <remarks>
-        /// <para><b>560, not 900.</b> The page used to run its rows the full width of the device because
-        /// it had no info pane to make room for. Now that it has one — the same pane the inventory page
-        /// uses, at the same coordinates — the rows have to stop where that pane begins, or a long perk
-        /// name would be drawn underneath the description of itself. <see cref="PipRowChrome.RowBackWidth"/>
-        /// is the value every other list page already uses (<c>PipPageMedView</c> sets its
-        /// <c>RowWidth</c> to exactly this), so this page stops being the one that invented a
-        /// number.</para>
-        /// </remarks>
         private const float RowWidth = PipRowChrome.RowBackWidth;
 
-        // ── The info pane ─────────────────────────────────────────────────────
+        // ── The info pane (visPipInv shared frame) ────────────────────────────
         //
-        // PORT CHOICE, and it is the one place this page deliberately departs from the Oracle: the
-        // Oracle's STAT page has NO info pane (`visPipStat` has no `info` child, PipPageStat.as never
-        // calls infoStr), because on that page the value column already carries the whole answer — a
-        // skill's level, a perk's rank. What it cannot carry is what a perk DOES.
-        //
-        // A perk's `description` field is empty on all 84 rows in AllData.as; everything a player can
-        // learn about one is in its `<eff>`/`<textvar>`/`<req>` children. Without a pane those are
-        // unreachable from this page, which is why the "what does this perk do" question had no
-        // in-game answer. The pane is the inventory page's, at its attested coordinates, filled by the
-        // same formatter — so the two pages cannot describe the same perk differently.
-        private const float InfoNameX = 631f;
-        private const float InfoNameY = 87f;
-        private const float InfoNameWidth = 283f;
-        private const float InfoNameHeight = 61f;
-        private const int   InfoNameFontSize = 22;
-        private const float InfoTextX = 626f;
-        private const float InfoTextDefaultY = 162.1f;
-        private const float InfoTextWidth = 286f;
-        private const float InfoTextBottom = 680f;   // PipPageInvView's own value — the same pane
-        private const int   InfoTextFontSize = 16;
+        // PipPageStat does not set pageClass, so the page uses visPipInv (PipPage.as:84-87) and its
+        // right pane IS the Oracle's, not a port addition: `nazv` (1014) is centered 20 px text; `info`
+        // (1013) is 14 px and moves from y 162.05 down to 380.05 when `setIco(5, id)` shows the
+        // 254x200 skill illustration at (657.7, 161.55) (PipPage.as:1096-1109).
 
-        // ── Row icons ─────────────────────────────────────────────────────────
-        //
-        // PORT CHOICE, and the reason is the row art rather than the icon. The Oracle draws a skill's
-        // icon in the page's `ico` holder on hover (`setIco(5, id)`, PipPageStat.as:571 → PipPage.as:
-        // 1096-1110), and it draws no perk icon anywhere at all. This page has no info pane, so the
-        // nearest surface the icon can appear on is the row itself — and since the row is drawn with
-        // the inventory's art (`visPipStatItem` was never imported), the icon takes the inventory row's
-        // own `trol` placement and the name takes its `nazv` column, which is what makes the pair look
-        // like one design instead of two.
+        private const float InfoNameX = 630.95f;
+        private const float InfoNameY = 85f;
+        private const float InfoNameWidth = 285f;
+        private const float InfoNameHeight = 63f;
+        private const int   InfoNameFontSize = 20;
+        private const float InfoTextX = 625.95f;
+        private const float InfoTextDefaultY = 162.05f;
+        private const float InfoTextSkillY = 380.05f;
+        private const float InfoTextWidth = 288f;
+        private const float InfoTextHeight = 474.9f;
+        private const int   InfoTextFontSize = 14;
+
+        private const float InfoSkillX = 657.7f;
+        private const float InfoSkillY = 161.55f;
+        private const float InfoSkillWidth = 254f;
+        private const float InfoSkillHeight = 200f;
+
+        // ── Row icons (perk picker's port addition only) ──────────────────────
 
         /// <summary><c>trol</c>'s centre inside the row — <c>PipPageInvView.RowIconCentre</c>.</summary>
         private static readonly Vector2 RowIconCentre = new Vector2(45f, 12f);
@@ -208,6 +214,28 @@ namespace PFE.UI.PipBuck.Pages
         public Action SkillsCommitted { get; set; }
 
         /// <summary>
+        /// The page's top help strip — <c>PipPage.setTopText("infoskills")</c> on Skills and an empty
+        /// string on every other sub-page (the shell converts the raw text to markup/newlines).
+        /// </summary>
+        public Action<string> TopTextChanged { get; set; }
+
+        /// <summary>
+        /// <c>World.w.gui.infoText(key)</c> — the HUD's corner message. The Skills page raises
+        /// <c>noSkillPoint</c> when a click finds no point left, and <c>noAct</c> when
+        /// <see cref="ActionsBlocked"/> is set.
+        /// </summary>
+        public Action<string> InfoTextRequested { get; set; }
+
+        /// <summary><c>pip.noAct</c> — blocks row clicks and accept while a cutscene owns input.</summary>
+        public Func<bool> ActionsBlocked { get; set; }
+
+        /// <summary>
+        /// <c>World.w.alicorn</c> — true while the player wears Alicorn Armor; selects the skill
+        /// pane's <c>id_al</c> rainbow description (<c>PipPageStat.as:718-726</c>).
+        /// </summary>
+        public Func<bool> AlicornProvider { get; set; }
+
+        /// <summary>
         /// <c>pip.snd(n)</c> — the device's four interface sounds (1 = click, 2 = page, 3 = confirm).
         /// The page raises the number and the device plays it, because the sound bank is the shell's;
         /// every Oracle branch that plays one does so at the click, not at the state change.
@@ -253,16 +281,18 @@ namespace PFE.UI.PipBuck.Pages
         private readonly Text[] _valueCells = new Text[PipStatList.VisibleRows];
         private readonly Image[] _rowBars = new Image[PipStatList.VisibleRows];
         private readonly Image[] _rowIcons = new Image[PipStatList.VisibleRows];
+        private readonly Image[][] _rowPips = new Image[PipStatList.VisibleRows][];
+        private readonly Text[][] _rowPipNumerals = new Text[PipStatList.VisibleRows][];
 
         private Text _headerName;
         private Text _headerValue;
         private Text _emptyText;
         private Text _bottomText;
 
-        // The info pane — nazv + info, the same pair (and the same coordinates) the inventory page
-        // uses. Built once, filled per hover.
+        // The info pane — nazv + skill art + info, filled per hover.
         private Text _infoName;
         private Text _infoText;
+        private Image _infoSkill;
 
         // ── The frame's two buttons (PipPageStat.as:63, :346-350, :446-448) ───
         //
@@ -281,9 +311,9 @@ namespace PFE.UI.PipBuck.Pages
         private int _subPage = PipStatList.MainSubPage;
         private int _scroll;
         private string _hoveredId = string.Empty;
+        private string _infoPaneId = string.Empty;
 
-        /// <summary>
-        /// The Skills page's pending allocation — the Oracle's <c>this.skills[id].lvl</c> copy, keyed by
+        /// <summary>The Skills page's pending allocation — the Oracle's <c>this.skills[id].lvl</c> copy, keyed by
         /// skill id and holding the <b>absolute</b> pending level. Only ids the player has raised appear
         /// here; everything else reads its stored level. Cleared whenever the sub-page changes, because
         /// <c>setSubPages</c> rebuilds that copy from <c>pers</c> on every visit
@@ -292,8 +322,24 @@ namespace PFE.UI.PipBuck.Pages
         private readonly Dictionary<string, int> _pendingSkillLevels =
             new Dictionary<string, int>(StringComparer.Ordinal);
 
+        /// <summary>
+        /// The <c>minlvl</c> baseline captured the first time a skill is allocated: the Oracle keeps it
+        /// in its own copy, so an external change to the stored level does not move the floor or the
+        /// commit delta until <c>setStatus</c> rebuilds.
+        /// </summary>
+        private readonly Dictionary<string, int> _skillMinLevels =
+            new Dictionary<string, int>(StringComparer.Ordinal);
+
         /// <summary>How many points the pending allocation has claimed — <c>this.skillPoint</c>.</summary>
         private int _pendingSkillSpent;
+
+        /// <summary>
+        /// Whether <c>butOk</c> has been revealed on the Skills page. The Oracle sets
+        /// <c>vis.butOk.visible = true</c> inside <c>selSkill</c> and never hides it again until
+        /// <c>setStatus</c> (<c>PipPageStat.as:752</c>), even after <c>unselSkill</c> brings the pending
+        /// spend back to zero.
+        /// </summary>
+        private bool _skillAcceptShown;
 
         /// <summary>
         /// The perk the player has picked on the level-up page — the Oracle's <c>this.selectedPerk</c>
@@ -329,6 +375,15 @@ namespace PFE.UI.PipBuck.Pages
         /// <summary>The scroll offset, in rows.</summary>
         public int ScrollOffset => _scroll;
 
+        /// <summary>How many points the pending skill allocation has claimed.</summary>
+        public int PendingSkillSpent => _pendingSkillSpent;
+
+        /// <summary>Whether the Skills page's accept button has been revealed and stays shown.</summary>
+        public bool SkillAcceptShown => _skillAcceptShown;
+
+        /// <summary>The row id the pointer last entered.</summary>
+        public string HoveredRowId => _hoveredId;
+
         /// <summary>The sub-tab row, for the device to hang its click handler off. See <see cref="SubPageClicked"/>.</summary>
         public PipSubTabBar SubTabs => _subTabs;
 
@@ -362,18 +417,20 @@ namespace PFE.UI.PipBuck.Pages
             {
                 _subPage = Mathf.Clamp(subPage, PipStatList.MainSubPage, PipStatList.PerkPickSubPage);
                 _scroll = 0;
-                _hoveredId = string.Empty;
 
                 // A pick made on the level-up page means nothing on any other sub-page, and the Oracle
                 // clears it on the way in (transOk, :1007-1012) — so it is cleared on any move rather
                 // than left to leak into a later visit.
                 _selectedPerk = string.Empty;
-
-                // `setSubPages` re-seeds `this.skills` from `pers` on every entry (:305-320), so an
-                // allocation the player walked away from is simply gone. Clearing it here is that
-                // rebuild: nothing was written, so nothing has to be undone.
-                ClearPendingAllocation();
             }
+
+            _hoveredId = string.Empty;
+            _infoPaneId = string.Empty;
+
+            // `setSubPages` re-seeds `this.skills` from `pers` on every setStatus call (:305-320) —
+            // including `onoff(1)`/SetPage(0) and any sub-tab press — so an allocation the player walked
+            // away from is simply gone, and the accept button is hidden again (:63).
+            ClearPendingAllocation();
 
             Rebuild();
         }
@@ -469,10 +526,10 @@ namespace PFE.UI.PipBuck.Pages
             // level with tabs".
             RectTransform header = CreateRowRect("HeaderRow", PipBuckLayout.PageHeaderPosition(), false);
 
-            _headerName = CreateCell(header, "HeaderName", NameX, NameWidth, 15,
-                PfeUiColors.PageYellow);
-            _headerValue = CreateCell(header, "HeaderValue", ValueXDefault, ValueWidth, 15,
-                PfeUiColors.PageYellow);
+            _headerName = CreateCell(header, "HeaderName", NameX, NameWidth, HeaderFontSize,
+                PfeUiColors.PageR0);
+            _headerValue = CreateCell(header, "HeaderValue", ValueXDefault, ValueWidth, HeaderFontSize,
+                PfeUiColors.PageR0);
         }
 
         /// <summary>
@@ -506,11 +563,9 @@ namespace PFE.UI.PipBuck.Pages
                 RectTransform rect = CreateRowRect("Row" + row, PipBuckLayout.PageRowPosition(row), true);
                 _rowRects[row] = rect;
 
-                // The Oracle's row `back`, behind everything else in the row. The character sheet's own
-                // clip is `visPipStatItem`, which was never imported, so the imported inventory row art
-                // (498) stands in — the same substitution the Info page already makes for `visPipQuestItem`
-                // (999). Without it the rows were transparent, which is why Status looked like a wall of
-                // floating text next to the inventory's banded list.
+                // The Oracle's row `back` (498), behind everything else in the row. `visPipStatItem`
+                // (930) uses the same shared 498 panel as the inventory/quest rows, so the imported
+                // inventoryRowBack sprite IS the Oracle's art rather than a stand-in.
                 //
                 // The width is the art's own 560, not this page's 900-px row rect: the Oracle's band ends
                 // just before the scrollbar, which sits at x 600 in page-root coordinates, so a
@@ -528,12 +583,66 @@ namespace PFE.UI.PipBuck.Pages
                 relay.Page = this;
                 relay.RowIndex = row;
 
-                _nameCells[row] = CreateCell(rect, "Name", NameX, NameWidth, 14, PfeUiColors.PageR0);
-                _valueCells[row] = CreateCell(rect, "Value", ValueXDefault, ValueWidth, 14,
+                _nameCells[row] = CreateCell(rect, "Name", NameX, NameWidth, RowFontSize, PfeUiColors.PageR0);
+                _valueCells[row] = CreateCell(rect, "Value", ValueXDefault, ValueWidth, RowFontSize,
                     PfeUiColors.PageR0);
 
                 _rowBars[row] = CreateBar(rect, row);
                 _rowIcons[row] = CreateRowIcon(rect);
+                CreatePipCells(rect, row);
+            }
+        }
+
+        /// <summary>
+        /// The row's twenty-pip progress clip (sprite 916): twenty 11x21 cells at a 12 px pitch plus
+        /// the five black milestone numerals (1..5) over pips 2, 5, 9, 14 and 20.
+        /// </summary>
+        private void CreatePipCells(RectTransform row, int rowIndex)
+        {
+            _rowPips[rowIndex] = new Image[PipStatList.MaxSkillLevel];
+            _rowPipNumerals[rowIndex] = new Text[PipStatList.MilestonePipIndices.Length];
+
+            for (int i = 0; i < PipStatList.MaxSkillLevel; i++)
+            {
+                int pipNumber = i + 1;
+
+                var go = new GameObject("p" + pipNumber, typeof(RectTransform), typeof(CanvasRenderer),
+                    typeof(Image));
+                var rect = (RectTransform)go.transform;
+                rect.SetParent(row, false);
+                rect.anchorMin = rect.anchorMax = new Vector2(0f, 1f);
+                rect.pivot = new Vector2(0.5f, 0.5f);
+                rect.sizeDelta = new Vector2(PipWidth, PipHeight);
+                rect.anchoredPosition = new Vector2(ProgressX0 + i * PipPitch, -ProgressY);
+
+                Image image = go.GetComponent<Image>();
+                image.raycastTarget = false;
+                image.preserveAspect = false;
+                image.enabled = false;
+                _rowPips[rowIndex][i] = image;
+
+                int milestoneNumber = PipStatList.MilestoneNumberFor(pipNumber);
+                if (milestoneNumber <= 0) continue;
+
+                var numGo = new GameObject("num" + milestoneNumber, typeof(RectTransform),
+                    typeof(CanvasRenderer), typeof(Text));
+                var numRect = (RectTransform)numGo.transform;
+                numRect.SetParent(row, false);
+                AnchorTopLeft(numRect);
+                numRect.sizeDelta = new Vector2(MilestoneTextWidth, MilestoneTextHeight);
+                Place(numRect, ProgressX0 + i * PipPitch + MilestoneTextXOffset, MilestoneTextY);
+
+                Text text = numGo.GetComponent<Text>();
+                text.font = _font;
+                text.fontSize = MilestoneFontSize;
+                text.color = Color.black;
+                text.alignment = TextAnchor.UpperLeft;
+                text.horizontalOverflow = HorizontalWrapMode.Overflow;
+                text.verticalOverflow = VerticalWrapMode.Overflow;
+                text.raycastTarget = false;
+                text.text = milestoneNumber.ToString();
+                numGo.SetActive(false);
+                _rowPipNumerals[rowIndex][milestoneNumber - 1] = text;
             }
         }
 
@@ -573,7 +682,7 @@ namespace PFE.UI.PipBuck.Pages
         private void BuildButtons()
         {
             _butOk = CreateFrameButton("butOk", PipInfoFrame.ConfirmButtonX, () => TransOk(), out _butOkLabel);
-            _butDef = CreateFrameButton("butDef", PipInfoFrame.ConfirmButtonX - PipInfoFrame.ButtonWidth - 10f,
+            _butDef = CreateFrameButton("butDef", PipInfoFrame.CancelButtonX,
                 GotoDef, out _butDefLabel);
 
             _butOk.gameObject.SetActive(false);
@@ -598,11 +707,11 @@ namespace PFE.UI.PipBuck.Pages
             Place(rect, x, PipInfoFrame.ButtonY);
 
             Image background = go.GetComponent<Image>();
-            Sprite art = _composition != null ? _composition.infoConfirmButton : null;
-            background.sprite = art != null
-                ? art
-                : _composition != null ? _composition.subCategoryButton : null;
-            background.color = _composition != null ? Color.white : new Color(0f, 0f, 0f, 0.01f);
+
+            // Symbol 508's exported PNG has the design-time "OK" baked in; the clean plate comes from
+            // PipBuckButtonArt so the Oracle's own caption is the only text on the button.
+            background.sprite = PipBuckButtonArt.GetSprite();
+            background.color = Color.white;
 
             var labelGo = new GameObject("text", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
             var labelRect = (RectTransform)labelGo.transform;
@@ -652,14 +761,8 @@ namespace PFE.UI.PipBuck.Pages
             var rect = (RectTransform)go.transform;
             rect.SetParent(parent, false);
             AnchorTopLeft(rect);
-            rect.sizeDelta = new Vector2(width, PipBuckLayout.PageRowPitch);
-
-            // y is 0 relative to `parent`, and `parent` is always a positioned row rect (see
-            // CreateRowRect). There used to be a `rowOrigin` parameter here that was passed a Flash
-            // position and never read — which is how the header ended up on the page root's corner with
-            // the sub-tabs. A parameter that is never read cannot be kept honest, so it is gone rather
-            // than documented.
-            rect.anchoredPosition = new Vector2(x, 0f);
+            rect.sizeDelta = new Vector2(width, RowTextHeight);
+            rect.anchoredPosition = new Vector2(x, -RowTextY);
 
             Text text = go.GetComponent<Text>();
             text.font = _font;
@@ -674,26 +777,30 @@ namespace PFE.UI.PipBuck.Pages
         }
 
         /// <summary>
-        /// The info pane — <c>nazv</c> and <c>info</c>, the two children of <c>visPipInv</c> the
-        /// inventory page fills from <c>infoItem</c>/<c>infoStr</c>, reused here at the same
-        /// coordinates. Built once, filled per hover.
+        /// The info pane — <c>nazv</c>, the skill illustration <c>skill</c> and <c>info</c>. The page
+        /// shares <c>visPipInv</c> (PipPageStat does not set pageClass), so all three are the Oracle's
+        /// own children at their own coordinates. Built once, filled per hover.
         /// </summary>
-        /// <remarks>
-        /// <para><b>This is the port's addition, not the Oracle's.</b> <c>visPipStat</c> has no info
-        /// pane — see the field block's note — so the coordinates are borrowed rather than ported.
-        /// Borrowing them is the point: a player who has read an item on the INV page and a perk on the
-        /// STAT page sees the description in the same place, at the same size, from the same
-        /// formatter.</para>
-        /// </remarks>
         private void BuildInfoPane()
         {
             _infoName = CreatePaneText("nazv", InfoNameX, InfoNameY, InfoNameWidth, InfoNameHeight,
-                InfoNameFontSize, TextAnchor.UpperRight);
+                InfoNameFontSize, TextAnchor.UpperCenter);
 
-            // The Oracle's own nazv field is right-aligned: its text hugs the pane's right edge, which
-            // is where scText (the pane's scrollbar) sits.
+            var skillGo = new GameObject("skill", typeof(RectTransform), typeof(CanvasRenderer),
+                typeof(Image));
+            var skillRect = (RectTransform)skillGo.transform;
+            skillRect.SetParent(_root, false);
+            AnchorTopLeft(skillRect);
+            skillRect.sizeDelta = new Vector2(InfoSkillWidth, InfoSkillHeight);
+            Place(skillRect, InfoSkillX, InfoSkillY);
+
+            _infoSkill = skillGo.GetComponent<Image>();
+            _infoSkill.preserveAspect = true;
+            _infoSkill.raycastTarget = false;
+            _infoSkill.enabled = false;
+
             _infoText = CreatePaneText("info", InfoTextX, InfoTextDefaultY, InfoTextWidth,
-                InfoTextBottom - InfoTextDefaultY, InfoTextFontSize, TextAnchor.UpperLeft);
+                InfoTextHeight, InfoTextFontSize, TextAnchor.UpperLeft);
             _infoText.supportRichText = true;   // the stat block arrives with <color> spans
         }
 
@@ -748,14 +855,41 @@ namespace PFE.UI.PipBuck.Pages
                 return;
             }
 
+            string id = row.Value.Id;
             _infoName.text = row.Value.Name;
-            _infoText.text = Describe(tip, row.Value.Id);
+            _infoText.text = Describe(tip, id);
+            _infoPaneId = id;
+
+            if (_subPage == PipStatList.SkillsSubPage)
+            {
+                Sprite art = SkillArtFor(id);
+                if (art != null && _infoSkill != null)
+                {
+                    _infoSkill.sprite = art;
+                    _infoSkill.enabled = true;
+                    MoveInfoText(InfoTextSkillY);
+                    return;
+                }
+            }
+
+            if (_infoSkill != null) _infoSkill.enabled = false;
+            MoveInfoText(InfoTextDefaultY);
+        }
+
+        private void MoveInfoText(float flashY)
+        {
+            if (_infoText == null) return;
+            _infoText.rectTransform.anchoredPosition = new Vector2(InfoTextX, -flashY);
+            _infoText.rectTransform.sizeDelta = new Vector2(InfoTextWidth, InfoTextHeight);
         }
 
         private void ClearInfoPane()
         {
             if (_infoName != null) _infoName.text = string.Empty;
             if (_infoText != null) _infoText.text = string.Empty;
+            if (_infoSkill != null) _infoSkill.enabled = false;
+            MoveInfoText(InfoTextDefaultY);
+            _infoPaneId = string.Empty;
         }
 
         /// <summary>The AllData element family a sub-page's rows belong to, or null for none.</summary>
@@ -783,23 +917,26 @@ namespace PFE.UI.PipBuck.Pages
                 red:           text => PipSharedText.Red(text),
                 massSpan:      text => PipSharedText.Mass(text),
                 hardInventory: HardInventoryProvider,
-                allData:       () => PipSharedText.AllData);
+                allData:       () => PipSharedText.AllData,
+                alicorn:       AlicornProvider,
+                rainbow:       text => PipSharedText.Rainbow(text));
 
             return formatter.Describe(tip, id);
         }
 
         private void BuildEmptyText()
-        {            var go = new GameObject("Empty", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+        {
+            var go = new GameObject("Empty", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
             var rect = (RectTransform)go.transform;
             rect.SetParent(_root, false);
             AnchorTopLeft(rect);
-            rect.sizeDelta = new Vector2(600f, 80f);
+            rect.sizeDelta = new Vector2(EmptyTextWidth, EmptyTextHeight);
             Place(rect, EmptyTextX, EmptyTextY);
 
             _emptyText = go.GetComponent<Text>();
             _emptyText.font = _font;
-            _emptyText.fontSize = 18;
-            _emptyText.color = PfeUiColors.PageOrange;
+            _emptyText.fontSize = EmptyTextFontSize;
+            _emptyText.color = PfeUiColors.PageR0;
             _emptyText.alignment = TextAnchor.UpperLeft;
             _emptyText.horizontalOverflow = HorizontalWrapMode.Wrap;
             _emptyText.raycastTarget = false;
@@ -812,14 +949,14 @@ namespace PFE.UI.PipBuck.Pages
             var rect = (RectTransform)go.transform;
             rect.SetParent(_root, false);
             AnchorTopLeft(rect);
-            rect.sizeDelta = new Vector2(RowWidth, 30f);
-            Place(rect, PipBuckLayout.PageRowX, BottomTextY);
+            rect.sizeDelta = new Vector2(BottomTextWidth, BottomTextHeight);
+            Place(rect, BottomTextX, BottomTextY);
 
             _bottomText = go.GetComponent<Text>();
             _bottomText.font = _font;
-            _bottomText.fontSize = 15;
+            _bottomText.fontSize = BottomTextFontSize;
             _bottomText.color = PfeUiColors.PageR0;
-            _bottomText.alignment = TextAnchor.MiddleLeft;
+            _bottomText.alignment = TextAnchor.UpperLeft;
             _bottomText.supportRichText = true;   // the counts arrive as <color> tags
             _bottomText.raycastTarget = false;
             _bottomText.text = string.Empty;
@@ -841,6 +978,7 @@ namespace PFE.UI.PipBuck.Pages
             // nothing about a click that has not been committed, and the row builder needs the number.
             // See PipStatSnapshot.PendingSkillLevels.
             _snapshot.PendingSkillLevels = _pendingSkillLevels;
+            _snapshot.PendingSkillMinLevels = _skillMinLevels;
             _snapshot.PendingSkillSpent = _pendingSkillSpent;
 
             _rows.Clear();
@@ -863,12 +1001,37 @@ namespace PFE.UI.PipBuck.Pages
             RefreshEmptyText(empty);
             RefreshBottomText();
             RefreshButtons();
+            RefreshTopText();
 
             // A rebuild means the list itself changed — a sub-page switch, a spent point, a committed
-            // perk. Whatever the pane was describing may not be on the page any more, and a stale
-            // description is worse than none: it would name a row the player can no longer see. The
-            // pane refills on the next hover, which is exactly when the Oracle's statInfo would run.
+            // perk. The pane is cleared and, if the pointer is still over a row that survived the
+            // rebuild, immediately refilled: leaving `_hoveredId` stale with an empty pane made the
+            // description vanish after every skill click until the pointer moved to another row.
+            string hovered = _hoveredId;
             ClearInfoPane();
+
+            if (!string.IsNullOrEmpty(hovered))
+            {
+                bool found = false;
+                for (int i = 0; i < _rows.Count; i++)
+                {
+                    if (string.Equals(_rows[i].Id, hovered, StringComparison.Ordinal))
+                    {
+                        RefreshInfoPane(_rows[i]);
+                        found = true;
+                        break;
+                    }
+                }
+
+                if (!found) _hoveredId = string.Empty;
+            }
+        }
+
+        private void RefreshTopText()
+        {
+            // `setSubPages` hides the strip at the top of setStatus and then Skills calls
+            // `setTopText("infoskills")` (PipPageStat.as:301). The shell resolves the markup.
+            TopTextChanged?.Invoke(PipStatList.TopTextFor(_subPage, TextTable));
         }
 
         private void RefreshSubTabs()
@@ -918,6 +1081,8 @@ namespace PFE.UI.PipBuck.Pages
             {
                 _headerValue.text = visible ? value : string.Empty;
                 _headerValue.gameObject.SetActive(visible);
+                ((RectTransform)_headerValue.transform).anchoredPosition =
+                    new Vector2(PipStatList.HeaderValueXFor(_subPage), -RowTextY);
             }
         }
 
@@ -939,42 +1104,48 @@ namespace PFE.UI.PipBuck.Pages
 
                 PipStatRow entry = _rows[entryIndex];
 
-                // The icon decides where the name sits, so both are written together: a row with an
-                // icon keeps the inventory's icon-then-name pair, and a row without one keeps this
-                // page's own name-at-the-left layout.
-                Sprite icon = IconFor(entry.Id);
-
-                if (_rowIcons[row] != null)
-                {
-                    _rowIcons[row].sprite = icon;
-                    _rowIcons[row].enabled = icon != null;
-                }
-
-                if (_nameCells[row] != null)
-                {
-                    ((RectTransform)_nameCells[row].transform).anchoredPosition =
-                        new Vector2(icon != null ? NameXWithIcon : NameX, 0f);
-
-                    _nameCells[row].text = entry.Name;
-                    _nameCells[row].color = new Color(PfeUiColors.PageR0.r, PfeUiColors.PageR0.g,
-                        PfeUiColors.PageR0.b, entry.Alpha);
-                }
-
-                if (_valueCells[row] != null)
-                {
-                    _valueCells[row].text = entry.Value;
-                    _valueCells[row].color = new Color(PfeUiColors.PageR0.r, PfeUiColors.PageR0.g,
-                        PfeUiColors.PageR0.b, entry.Alpha);
-
-                    // PipPageStat.as:499/509/522/545 — the Oracle moves the value column per sub-page,
-                    // and on the Skills page per *row* (a post-game skill's value carries a longer
-                    // string, so it starts further left). The numbers are the Oracle's own.
-                    ((RectTransform)_valueCells[row].transform).anchoredPosition =
-                        new Vector2(ValueColumnX(entry), 0f);
-                }
-
-                RefreshBar(row, entry);
+                RefreshRow(row, entry);
             }
+        }
+
+        private void RefreshRow(int row, PipStatRow entry)
+        {
+            // A skill row carries NO icon in the Oracle (`visPipStatItem` has only back/nazv/numb/
+            // progress/hpbar): the illustration belongs in the info pane's `skill` clip. The perk
+            // picker's dimmed rows are the one place the port still shows a row icon.
+            Sprite icon = _subPage == PipStatList.PerkPickSubPage ? IconFor(entry.Id) : null;
+
+            if (_rowIcons[row] != null)
+            {
+                _rowIcons[row].sprite = icon;
+                _rowIcons[row].enabled = icon != null;
+            }
+
+            if (_nameCells[row] != null)
+            {
+                ((RectTransform)_nameCells[row].transform).anchoredPosition =
+                    new Vector2(icon != null ? NameXWithIcon : NameX, -RowTextY);
+
+                _nameCells[row].text = entry.Name;
+                _nameCells[row].color = new Color(PfeUiColors.PageR0.r, PfeUiColors.PageR0.g,
+                    PfeUiColors.PageR0.b, entry.Alpha);
+            }
+
+            if (_valueCells[row] != null)
+            {
+                _valueCells[row].text = entry.Value;
+                _valueCells[row].color = new Color(PfeUiColors.PageR0.r, PfeUiColors.PageR0.g,
+                    PfeUiColors.PageR0.b, entry.Alpha);
+
+                // PipPageStat.as:499/509/522/545 — the Oracle moves the value column per sub-page,
+                // and on the Skills page per *row* (a post-game skill's value carries a longer
+                // string, so it starts further left). The numbers are on the row model.
+                ((RectTransform)_valueCells[row].transform).anchoredPosition =
+                    new Vector2(ValueColumnX(entry), -RowTextY);
+            }
+
+            RefreshPips(row, entry);
+            RefreshBar(row, entry);
         }
 
         /// <summary>Where a row's value column sits — the Oracle's per-sub-page (and per-row) x.</summary>
@@ -985,10 +1156,46 @@ namespace PFE.UI.PipBuck.Pages
             if (_subPage == PipStatList.SkillsSubPage)
             {
                 // `param2.post > 0` moves the value to 215, a regular skill's to 525.
-                return IsPostSkillRow(entry.Id) ? ValueXPostSkill : ValueXSkill;
+                return entry.IsPost || IsPostSkillRow(entry.Id) ? ValueXPostSkill : ValueXSkill;
             }
 
-            return ValueXDefault;
+            return entry.ValueX > 0f ? entry.ValueX : ValueXDefault;
+        }
+
+        private void RefreshPips(int row, PipStatRow entry)
+        {
+            Image[] pips = _rowPips[row];
+            Text[] numerals = _rowPipNumerals[row];
+            if (pips == null) return;
+
+            bool show = _subPage == PipStatList.SkillsSubPage && entry.ShowProgress;
+
+            for (int i = 0; i < pips.Length; i++)
+            {
+                int pipNumber = i + 1;
+                Image pip = pips[i];
+                if (pip == null) continue;
+
+                if (!show)
+                {
+                    pip.enabled = false;
+                    continue;
+                }
+
+                bool milestone = PipStatList.IsMilestonePip(pipNumber);
+                PipBuckPipArt.PipFill fill = PipBuckPipArt.FillFor(pipNumber, entry.MinLevel, entry.Level);
+                pip.sprite = PipBuckPipArt.GetSprite(milestone, fill);
+                pip.enabled = true;
+            }
+
+            if (numerals == null) return;
+            for (int m = 0; m < numerals.Length; m++)
+            {
+                Text numeral = numerals[m];
+                if (numeral == null) continue;
+                bool visible = show;
+                if (numeral.gameObject.activeSelf != visible) numeral.gameObject.SetActive(visible);
+            }
         }
 
         /// <summary>
@@ -1051,13 +1258,6 @@ namespace PFE.UI.PipBuck.Pages
         {
             if (_composition == null || string.IsNullOrEmpty(id)) return null;
 
-            if (_subPage == PipStatList.SkillsSubPage)
-            {
-                Sprite[] icons = _composition.skillIcons;
-                int index = PipBuckCompositionDefinition.SkillIconIndexFor(id);
-                return icons != null && index >= 0 && index < icons.Length ? icons[index] : null;
-            }
-
             if (_subPage == PipStatList.PerkPickSubPage)
             {
                 Sprite[] icons = _composition.perkIcons;
@@ -1066,6 +1266,19 @@ namespace PFE.UI.PipBuck.Pages
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// The 254x200 skill illustration from <c>vskill</c> (symbol 383) for the info pane's
+        /// <c>skill</c> clip (<c>PipPageStat.as:571</c> / <c>PipPage.as:1096-1109</c>).
+        /// </summary>
+        private Sprite SkillArtFor(string id)
+        {
+            if (_composition == null || string.IsNullOrEmpty(id)) return null;
+
+            Sprite[] icons = _composition.skillIcons;
+            int index = PipBuckCompositionDefinition.SkillIconIndexFor(id);
+            return icons != null && index >= 0 && index < icons.Length ? icons[index] : null;
         }
 
         /// <summary>
@@ -1088,9 +1301,9 @@ namespace PFE.UI.PipBuck.Pages
             switch (_subPage)
             {
                 case PipStatList.SkillsSubPage:
-                    // Nothing allocated means nothing to accept, and the Oracle's button only appears
-                    // inside `selSkill` — i.e. after a point has been placed.
-                    showOk = _pendingSkillSpent > 0;
+                    // :749-753 — `selSkill` sets `vis.butOk.visible = true` once and never hides it
+                    // again until `setStatus`; unspending back to zero leaves the button on screen.
+                    showOk = _skillAcceptShown;
                     okCaption = PipStatList.AcceptCaption(TextTable);
                     break;
 
@@ -1100,9 +1313,9 @@ namespace PFE.UI.PipBuck.Pages
                     break;
 
                 case PipStatList.PerkPickSubPage:
-                    // Unconditional, as the Oracle is: the accept refuses a missing selection by
-                    // closing the picker rather than by being disabled (:1016-1018).
-                    showOk = true;
+                    // :886-893 — the picker reveals `butOk` only when a row with alpha >= 1 is clicked;
+                    // `butDef` (cancel) and the accept caption are set at entry (:446-448).
+                    showOk = !string.IsNullOrEmpty(_selectedPerk);
                     showDef = true;
                     okCaption = PipStatList.AcceptCaption(TextTable);
                     defCaption = PipStatList.CancelCaption(TextTable);
@@ -1129,6 +1342,7 @@ namespace PFE.UI.PipBuck.Pages
             _subPage = PipStatList.PerkPickSubPage;
             _scroll = 0;
             _hoveredId = string.Empty;
+            _infoPaneId = string.Empty;
             _selectedPerk = string.Empty;
             ClearPendingAllocation();
             Rebuild();
@@ -1144,6 +1358,7 @@ namespace PFE.UI.PipBuck.Pages
             _subPage = PipStatList.PerksSubPage;
             _scroll = 0;
             _hoveredId = string.Empty;
+            _infoPaneId = string.Empty;
             _selectedPerk = string.Empty;
             ClearPendingAllocation();
             Rebuild();
@@ -1156,7 +1371,7 @@ namespace PFE.UI.PipBuck.Pages
             if (row == null) return;
 
             string id = row.Value.Id;
-            if (id == _hoveredId) return;
+            if (id == _hoveredId && id == _infoPaneId) return;
 
             _hoveredId = id;
 
@@ -1181,6 +1396,12 @@ namespace PFE.UI.PipBuck.Pages
         {
             PipStatRow? row = RowAt(rowIndex);
             if (row == null) return;
+
+            if (ActionsBlocked != null && ActionsBlocked())
+            {
+                InfoTextRequested?.Invoke("noAct");
+                return;
+            }
 
             // The Skills page's click is page state, so the page handles it before consulting any
             // command hook: `selSkill`/`unselSkill` move the page's own copy of the level and nothing
@@ -1229,45 +1450,62 @@ namespace PFE.UI.PipBuck.Pages
             if (_snapshot == null) return false;
             if (!TryFindSkill(skillId, out PipStatSkill skill)) return false;
 
+            // :884 / :974 — itemClick and itemRightClick always play `pip.snd(1)`, including a click
+            // that hits the cap or the floor and changes nothing.
+            SoundRequested?.Invoke(1);
+
             int level = _pendingSkillLevels.TryGetValue(skillId, out int pending) ? pending : skill.Level;
+            int minLevel = _skillMinLevels.TryGetValue(skillId, out int storedMin) ? storedMin : skill.Level;
 
             if (unspend)
             {
                 // :761-768 — `if(this.skills[id].lvl > this.skills[id].minlvl) { --lvl; ++skillPoint; }`.
-                // The floor is the level the sub-page opened on, which is `skill.Level` here: the
-                // Oracle's `minlvl` is that same stored value, snapshotted when the list was built.
-                if (level <= skill.Level) return true;
+                if (level <= minLevel) return true;
 
-                if (level - 1 == skill.Level) _pendingSkillLevels.Remove(skillId);
-                else _pendingSkillLevels[skillId] = level - 1;
+                if (level - 1 == minLevel)
+                {
+                    _pendingSkillLevels.Remove(skillId);
+                    _skillMinLevels.Remove(skillId);
+                }
+                else
+                {
+                    _pendingSkillLevels[skillId] = level - 1;
+                }
 
                 _pendingSkillSpent--;
                 if (_pendingSkillSpent < 0) _pendingSkillSpent = 0;
 
-                SoundRequested?.Invoke(1);
                 Rebuild();
                 return true;
             }
 
             // :746 — `if(pers.skillIsPost(id) && lvl < Pers.maxPostSkLvl || lvl < this.maxSkLvl)`. The
             // post arm is the wider one, so it dominates: a post skill runs to 100 and a regular one
-            // to 20. At the ceiling the Oracle does nothing at all — no sound, no message.
+            // to 20. At the ceiling the Oracle does nothing at all.
             int cap = skill.IsPost ? PipStatList.MaxPostSkillLevel : PipStatList.MaxSkillLevel;
             if (level >= cap) return true;
 
             // :748-757 — no point left is the one refusal the Oracle announces (`noSkillPoint`).
             if (_pendingSkillSpent >= _snapshot.SkillPoints)
             {
-                Debug.Log("[PipPageStatView] No skill point left to spend — the Oracle shows " +
-                          "`noSkillPoint` here (PipPageStat.as:755). The pending allocation already " +
-                          $"claims all {_snapshot.SkillPoints}.");
+                if (InfoTextRequested != null)
+                {
+                    InfoTextRequested.Invoke("noSkillPoint");
+                }
+                else
+                {
+                    Debug.Log("[PipPageStatView] No skill point left to spend — the Oracle shows " +
+                              "`noSkillPoint` here (PipPageStat.as:755). The pending allocation already " +
+                              $"claims all {_snapshot.SkillPoints}.");
+                }
                 return true;
             }
 
+            if (!_skillMinLevels.ContainsKey(skillId)) _skillMinLevels[skillId] = skill.Level;
             _pendingSkillLevels[skillId] = level + 1;
             _pendingSkillSpent++;
+            _skillAcceptShown = true;
 
-            SoundRequested?.Invoke(1);
             Rebuild();
             return true;
         }
@@ -1294,12 +1532,15 @@ namespace PFE.UI.PipBuck.Pages
 
         /// <summary>
         /// Drops the pending allocation without writing anything — the Oracle's implicit rebuild of
-        /// <c>this.skills</c> on every entry to the sub-page.
+        /// <c>this.skills</c> on every entry to the sub-page, which also hides <c>butOk</c> again
+        /// (<c>PipPageStat.as:63</c>).
         /// </summary>
         private void ClearPendingAllocation()
         {
             if (_pendingSkillLevels.Count > 0) _pendingSkillLevels.Clear();
+            if (_skillMinLevels.Count > 0) _skillMinLevels.Clear();
             _pendingSkillSpent = 0;
+            _skillAcceptShown = false;
         }
 
         /// <summary>
@@ -1321,7 +1562,10 @@ namespace PFE.UI.PipBuck.Pages
             {
                 if (!TryFindSkill(pair.Key, out PipStatSkill skill)) continue;
 
-                int delta = pair.Value - skill.Level;
+                int minLevel = _skillMinLevels.TryGetValue(pair.Key, out int baseline)
+                    ? baseline
+                    : skill.Level;
+                int delta = pair.Value - minLevel;
                 if (delta > 0) spends.Add(new PipSkillSpend(pair.Key, delta));
             }
 
@@ -1354,6 +1598,12 @@ namespace PFE.UI.PipBuck.Pages
         /// </summary>
         public bool TransOk()
         {
+            if (ActionsBlocked != null && ActionsBlocked())
+            {
+                InfoTextRequested?.Invoke("noAct");
+                return false;
+            }
+
             switch (_subPage)
             {
                 case PipStatList.SkillsSubPage:

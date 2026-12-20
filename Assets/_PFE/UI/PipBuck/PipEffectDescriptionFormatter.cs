@@ -54,6 +54,8 @@ namespace PFE.UI.PipBuck
         private readonly Func<string, string> _massSpan;
         private readonly Func<bool> _hardInventory;
         private readonly Func<string> _allData;
+        private readonly Func<bool> _alicorn;
+        private readonly Func<string, string> _rainbow;
 
         /// <param name="stats">
         /// The player's stat block, or <c>null</c>. Null is a real state — a sheet built before the
@@ -75,6 +77,8 @@ namespace PFE.UI.PipBuck
         /// The AllData source text. Injected rather than loaded because the original read it through
         /// <c>Resources.Load</c>, which no offline test can do.
         /// </param>
+        /// <param name="alicorn"><c>World.w.alicorn</c> — the skill pane's <c>id_al</c> variant.</param>
+        /// <param name="rainbow"><c>Res.rainbow</c> — the per-character colour wrap for <c>id_al</c>.</param>
         public PipEffectDescriptionFormatter(
             ICharacterStats stats,
             Func<string, string, int, string> resTxt,
@@ -83,7 +87,9 @@ namespace PFE.UI.PipBuck
             Func<string, string> red,
             Func<string, string> massSpan,
             Func<bool> hardInventory,
-            Func<string> allData)
+            Func<string> allData,
+            Func<bool> alicorn = null,
+            Func<string, string> rainbow = null)
         {
             _stats   = stats;
             _resTxt  = resTxt;
@@ -93,6 +99,8 @@ namespace PFE.UI.PipBuck
             _massSpan = massSpan;
             _hardInventory = hardInventory;
             _allData = allData;
+            _alicorn = alicorn;
+            _rainbow = rainbow;
         }
 
         private string Pip(string key) => _label != null ? _label(key) : key;
@@ -109,6 +117,16 @@ namespace PFE.UI.PipBuck
         /// <param name="dlvl">AS3 <c>dlvl</c>, added to the computed level. 0 for the inv page's calls.</param>
         public string Describe(string tip, string id, int dlvl = 0)
         {
+            if (tip == "skill" && _alicorn != null && _alicorn())
+            {
+                string alName = ResTxt("e", id + "_al", 0);
+                if (!string.IsNullOrEmpty(alName))
+                {
+                    string colored = _rainbow != null ? _rainbow(alName) : alName;
+                    return colored + "\n\n" + ResTxt("e", id + "_al", 1);
+                }
+            }
+
             string s = tip == "item" ? ResTxt("i", id, 1) : ResTxt("e", id, 1);
 
             // PipPage.as:256-259 — the `_ad` suffix marks an addiction's own variant id, and only the
@@ -133,7 +151,9 @@ namespace PFE.UI.PipBuck
             }
             else if (tip == "skill")
             {
-                lvl = _stats != null ? _stats.GetSkillTier(id) : 0;
+                // PipPage.as:283 — `pers.getSkLevel(pers.skills[id])`, the 0..5 tier ladder even for a
+                // post skill (whose row value uses getPostSkLevel's 0..10 ladder instead).
+                lvl = _stats != null ? PipStatList.SkillTier(_stats.GetSkillLevel(id)) : 0;
             }
             else if (Attr(dp.Attrs, "him") == "2")
             {
@@ -214,14 +234,14 @@ namespace PFE.UI.PipBuck
                     {
                         // One requirement covering two skills, satisfied by EITHER.
                         line += ResTxt("e", "smallguns", 0) + " " + Pip("or") + " " + ResTxt("e", "energy", 0);
-                        int small = _stats != null ? _stats.GetSkillTier("smallguns") : 0;
-                        int energy = _stats != null ? _stats.GetSkillTier("energy") : 0;
+                        int small = TierOf("smallguns");
+                        int energy = TierOf("energy");
                         if (small < reqLevel && energy < reqLevel) ok = false;
                     }
                     else
                     {
                         line += ResTxt("e", reqId, 0);
-                        if ((_stats != null ? _stats.GetSkillTier(reqId) : 0) < reqLevel) ok = false;
+                        if (TierOf(reqId) < reqLevel) ok = false;
                     }
 
                     line += ": " + reqLevel;
@@ -233,6 +253,9 @@ namespace PFE.UI.PipBuck
         }
 
         private string MassSpan(string text) => _massSpan != null ? _massSpan(text) : text;
+
+        private int TierOf(string skillId) =>
+            _stats != null ? PipStatList.SkillTier(_stats.GetSkillLevel(skillId)) : 0;
 
         /// <summary>
         /// <c>PipPage.addVar</c> (<c>PipPage.as:217-229</c>) — substitute a <c>&lt;textvar&gt;</c> node's

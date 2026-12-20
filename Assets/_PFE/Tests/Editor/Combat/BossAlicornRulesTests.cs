@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using PFE.Systems.Combat;
+using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.Editor.Combat
 {
@@ -471,6 +472,49 @@ namespace PFE.Tests.Editor.Combat
 
             // Near a wall: 60 * 0.6 = 36.
             Assert.AreEqual(36f, BossAlicornRules.ThrowSpeed(60f, 0f, nearWall: true), 1e-3f);
+
+            // The player's AS3 `Massa` is 1.0 (mass 50 / 50): the boss's full 60 px/frame throw.
+            Assert.AreEqual(60f, BossAlicornRules.ThrowSpeed(60f, 1f, nearWall: false), 1e-3f);
+            Assert.Less(BossAlicornRules.ThrowSpeed(60f, 50f, nearWall: false), 10f,
+                "Using the raw `mass` attribute (50) instead of AS3 Massa would give ~8.5 px/frame.");
+        }
+
+        [Test]
+        public void BossTelekineticThrow_UsesUnitMass_NotRawDefinitionMass_AndStampsThrowWindow()
+        {
+            string body = SourceLint.ReadStripped(
+                "Entities/Enemies/Archetypes/Alicorn/BossAlicornTelekinesis.cs");
+
+            Assert.That(body, Does.Contain("float unitMassa = _heldUnit.Mass;"),
+                "H-02: the boss's unit throw must use AS3 Massa (UnitController.Mass), not the raw mass attribute.");
+            Assert.That(body, Does.Not.Contain("Definition.mass"),
+                "The raw `mass` attribute is 50x AS3 Massa and gave ~8.5 px/frame instead of 60.");
+            Assert.That(body, Does.Contain("AlicornVariantRules.ThrownPlayerThrowTicks"),
+                "H-03: throwTele must stamp t_throw = 30 on the thrown player (UnitBossAlicorn.as:689).");
+            Assert.That(body, Does.Contain("self.MeleeDamage / AlicornVariantRules.ThrownPlayerWallDamageDivisor"),
+                "H-03: damWall = dam / 2 (UnitBossAlicorn.as:688).");
+            Assert.That(body, Does.Contain("AlicornVariantRules.LevitationForProp"),
+                "M-04: non-player held targets use levit = 2.");
+        }
+
+        [Test]
+        public void FamilyAlicornTelekineticThrow_UsesUnitMass_NotZero_AndStampsThrowWindow()
+        {
+            string body = SourceLint.ReadStripped(
+                "Entities/Enemies/Archetypes/Alicorn/AlicornTelekinesis.cs");
+
+            Assert.That(body, Does.Contain("massa: _heldUnit.Mass"),
+                "H-04: a unit throw must pass the target's Massa into ThrowImpulse, not 0.");
+            Assert.That(body, Does.Not.Contain("massa: 0f"),
+                "massa: 0f disabled the / sqrt(massa) arm for heavy pets and companions.");
+            Assert.That(body, Does.Contain("AlicornVariantRules.ThrownPlayerThrowTicks"),
+                "H-03: throwTele must stamp t_throw = 30 (UnitAlicorn.as:1234).");
+            Assert.That(body, Does.Contain("self.MeleeDamage / AlicornVariantRules.ThrownPlayerWallDamageDivisor"),
+                "H-03: damWall = dam / 2 (UnitAlicorn.as:1233).");
+            Assert.That(body, Does.Contain("AlicornVariantRules.LevitationForPlayer"),
+                "M-04: the player's levit comes from LevitationForPlayer.");
+            Assert.That(body, Does.Contain("AlicornVariantRules.LevitationForProp"),
+                "M-04: non-player targets use LevitationForProp (levit = 2).");
         }
 
         /// <summary><c>X &lt; 200 || X &gt; limX - 200</c>.</summary>

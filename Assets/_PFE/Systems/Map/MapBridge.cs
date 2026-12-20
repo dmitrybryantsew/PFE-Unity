@@ -711,6 +711,11 @@ public class MapBridge : MonoBehaviour
         if (tilePhysics != null)
         {
             tilePhysics.SetRoom(room);
+            var playerController = playerObj.GetComponent<PFE.Entities.Player.PlayerController>();
+            if (playerController != null)
+            {
+                playerController.SetObjectPhysicsLayer(room.ObjectPhysicsLayer);
+            }
             tilePhysics.SetPixelPosition(
                 spawnPosition.x * 100f,
                 spawnPosition.y * 100f);

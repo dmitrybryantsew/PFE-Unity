@@ -380,6 +380,20 @@ namespace PFE.UI.PipBuck
         }
 
         /// <summary>
+        /// <c>World.w.gui.infoText(key)</c> — pushes the localised HUD corner message, or does nothing
+        /// when the key is absent. Shared by the stat page (<c>noSkillPoint</c>, <c>noAct</c>) and the
+        /// info page.
+        /// </summary>
+        private void ShowInfoText(string key)
+        {
+            string line = PickupFeedbackRules.InfoLine(_text, key, null, null);
+            if (line == null) return;
+
+            InfoLogView log = FindFirstObjectByType<InfoLogView>(FindObjectsInactive.Include);
+            if (log != null) log.Push(line);
+        }
+
+        /// <summary>
         /// The Oracle's localisation document — the table <c>Res.pipText</c> and <c>Res.txt</c>
         /// resolve against (<c>Res.as:55-147</c>), loaded from <c>lang.xml</c>'s <c>en</c> entry by
         /// <c>TextLoader</c> (<c>World.as:531-539</c>).
@@ -429,14 +443,24 @@ namespace PFE.UI.PipBuck
                 // `pip.snd(1|2|3)` — the device's interface sounds, which the shell owns.
                 SoundRequested = index => _manager.Play(index),
 
+                // `setTopText("infoskills")` (PipPageStat.as:301) — the Skills sub-tab's top help strip.
+                TopTextChanged = text => _manager.ViewModel.TopText.Value = text ?? string.Empty,
+
+                // `World.w.gui.infoText("noSkillPoint" | "noAct")` — the HUD's corner message.
+                InfoTextRequested = ShowInfoText,
+
+                // `pip.noAct` — no port path disables the device during a cutscene yet.
+                ActionsBlocked = () => false,
+
+                // `World.w.alicorn` — the Alicorn Armor skill description variant (`id_al`).
+                AlicornProvider = () => ResolvePlayer() != null && ResolvePlayer().IsAlicornForm,
+
                 // ── The info pane's two inputs ──
                 //
-                // The STAT page has no pane in the Oracle (`visPipStat` has no `info` child), so this
-                // is the port's addition — but it is filled by the SAME formatter and from the SAME
-                // stat block as the inventory page's pane, which is the whole point: a perk's
-                // `<eff>`/`<textvar>`/`<req>` children are the only description it has (its
-                // `description` field is empty on all 84 rows), and before this pane they were
-                // unreachable from the one page that lists perks.
+                // PipPageStat does not set pageClass, so it uses visPipInv — the pane, the skill art
+                // and the description are the Oracle's own (PipPageStat.as:571, PipPage.as:1096-1109).
+                // The pane is filled by the SAME formatter and from the SAME stat block as the
+                // inventory page's pane.
                 PlayerStatsProvider = () => ResolvePlayer()?.CharacterStats,
 
                 // World.w.hardInv — gates the pane's mass line, same flag as the inventory's.
@@ -605,14 +629,7 @@ namespace PFE.UI.PipBuck
 
                 // `World.w.gui.infoText(key)` (PipPageInfo.as:721, :744, :756) — the HUD's corner
                 // message list, resolved through the same `f`-table lookup as the HUD's own handlers.
-                InfoTextRequested = key =>
-                {
-                    string line = PickupFeedbackRules.InfoLine(_text, key, null, null);
-                    if (line == null) return;
-
-                    InfoLogView log = FindFirstObjectByType<InfoLogView>(FindObjectsInactive.Include);
-                    if (log != null) log.Push(line);
-                },
+                InfoTextRequested = ShowInfoText,
 
                 // `game.beginMission(targetLand)` (PipPageInfo.as:762) and `pip.onoff(-1)` (:764).
                 TravelConfirmed = BeginMission,

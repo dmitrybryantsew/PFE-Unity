@@ -229,6 +229,29 @@ namespace PFE.UI.PipBuck
         /// <summary><c>visPipRItem</c> background shape (Steam 1272 / Oracle 1114), 151x25. One row of the status panel (fits inside the 161-wide <c>pr</c> panel at x=5 with 5 px margins on both sides).</summary>
         public static readonly Vector2 MonitorRowSize = new Vector2(151f, 25f);
 
+        // ── Top help strip — the visible text box of `toptext` (1152) ────────
+        //
+        // SWF sprite 1155 places symbol 1152 at (505.45, 5.0) and that sprite places its `txt`
+        // child (1151) at (-242.95, 6.70). The field's own bounds are Xmin -2 / Xmax 343.95 and
+        // Ymin -2 / Ymax 65.25, so the visible box is (260.5, 9.7) at 345.95 x 67.25, 16 px, HTML,
+        // word-wrapped. `PipElement.TopText` remains the symbol's registration anchor (505.4, 5) —
+        // the anchor table is the sprite placement, not the text's visible rect.
+
+        /// <summary>Visible left edge of the top help text inside the device, in pixels.</summary>
+        public const float TopTextX = 260.5f;
+
+        /// <inheritdoc cref="TopTextX"/>
+        public const float TopTextY = 9.7f;
+
+        /// <summary>Visible width of the top help text box (Xmax - Xmin = 345.95).</summary>
+        public const float TopTextWidth = 345.95f;
+
+        /// <summary>Visible height of the top help text box (Ymax - Ymin = 67.25).</summary>
+        public const float TopTextHeight = 67.25f;
+
+        /// <summary>The top help text's font size — 320 twips.</summary>
+        public const int TopTextFontSize = 16;
+
         // Status panel rows: PipBuck.as:131-144.
         public const int MonitorRowCount = 15;          // kolRItems = 15
         public const float MonitorRowX = 5f;

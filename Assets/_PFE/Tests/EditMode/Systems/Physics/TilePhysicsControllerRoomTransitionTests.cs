@@ -108,5 +108,27 @@ namespace PFE.Tests.EditMode.Systems.Physics
             Assert.DoesNotThrow(() => _motor.RepositionForRoom(null, new Vector3(1f, 2f, 0f)));
             Assert.IsNull(_motor.CurrentRoom);
         }
+
+        /// <summary>
+        /// H-01: AS3 <c>Unit.forces()</c> never hard-clamps an external impulse to <c>maxSpeed</c>; a
+        /// thrown crate's 30 px/frame knockback must survive the motor step instead of being truncated
+        /// to the 8 px/frame walk cap.
+        /// </summary>
+        [Test]
+        public void StepMotor_DoesNotTruncateAThirtyPixelPerFrameKnockbackToMaxSpeedX()
+        {
+            RoomInstance room = MakeRoom(0, 0);
+            room.InitializeTiles();
+            _motor.SetRoom(room);
+            _motor.SetPixelPosition(200f, 200f);
+            _motor.SetInput(1f, false);   // desired walk speed is clamped to maxSpeedX = 8
+            _motor.AddForce(30f, 0f);     // external knockback, px/frame
+
+            _motor.SimTick(0);
+
+            Assert.Greater(_motor.VelocityX, 8.5f,
+                "A 30 px/frame external impulse was truncated to maxSpeedX (8) by the motor's hard clamp; " +
+                "AS3 Unit.as:1967-1988 only brakes excess speed down while grounded.");
+        }
     }
 }

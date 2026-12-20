@@ -1,4 +1,6 @@
+using PFE.Data.Definitions;
 using PFE.Entities.Enemies.Bosses;
+using PFE.Entities.Player;
 using PFE.Entities.Units;
 using PFE.Systems.Combat;
 using PFE.Systems.Map;
@@ -139,12 +141,15 @@ namespace PFE.Entities.Enemies.Archetypes
                     continue;
                 }
 
-                Vector2 candidateCentre = candidate.GetApproximateBounds().center;
-                if (!BossAlicornRules.InTeleRange((candidateCentre - selfLocal).sqrMagnitude))
+                // AS3 `getRasst2(_loc1_)` measures origin to origin — both are bottom-centre.
+                Vector2 candidateBottom = candidate.position;
+                if (!BossAlicornRules.InTeleRange((candidateBottom - selfLocal).sqrMagnitude))
                 {
                     continue;
                 }
 
+                // AS3 `loc.isLine(X, Y - scY / 2, _loc1_.X, _loc1_.Y - _loc1_.scY / 2)`.
+                Vector2 candidateCentre = candidate.GetApproximateBounds().center;
                 if (!HasLineOfSight(self, origin, candidateCentre))
                 {
                     continue;
@@ -186,17 +191,30 @@ namespace PFE.Entities.Enemies.Archetypes
 
         bool GrabUnit(UnitController unit)
         {
-            // `upTeleObj` stamps `levit = 2` on anything that is not the player, and the player's
-            // stamp is `pers.teleEnemy`. Either way the target must not already be holding itself up,
-            // or the grip and the target's own levitation fight each other.
-            if (unit.IsFlyingUnit || unit.IsLevitated)
+            if (unit == null || !unit.IsAlive)
             {
                 return false;
             }
 
             _heldUnit = unit;
-            _heldUnit.SetLevitated(true);
+            StampUnitHold(unit);
             return true;
+        }
+
+        void StampUnitHold(UnitController unit)
+        {
+            UnitController self = Self;
+            int teleEnemy = unit is PlayerController player && player.CharacterStats != null
+                ? AlicornVariantRules.TeleEnemyTicks(player.CharacterStats.teleEnemy)
+                : AlicornVariantRules.DefaultTeleEnemy;
+            int levitationTicks = unit.IsPlayer
+                ? teleEnemy
+                : AlicornVariantRules.LevitationForProp;
+
+            unit.SetTelekineticHoldState(
+                levitationTicks,
+                self != null ? self.Faction : FactionType.Neutral,
+                showAura: true);
         }
 
         /// <summary>
@@ -287,9 +305,9 @@ namespace PFE.Entities.Enemies.Archetypes
                 return;
             }
 
-            if (!unit.IsLevitated)
+            if (!unit.IsLevitated || !unit.IsHeldLevitated)
             {
-                unit.SetLevitated(true);
+                StampUnitHold(unit);
             }
 
             Vector2 origin = _brain.TileQueryService != null ? _brain.TileQueryService.OriginPixel : Vector2.zero;
@@ -396,27 +414,26 @@ namespace PFE.Entities.Enemies.Archetypes
                 Vector2 unitLocal = ((Vector2)_heldUnit.transform.position * PixelsPerUnit) - origin;
 
                 // `_loc2_ = throwForce; if(teleObj.massa > 1) _loc2_ /= sqrt(massa);` (:663-667) applies
-                // to a **unit** as much as to a crate — `teleObj` is `celUnit` there. It happens to be a
-                // no-op for the player (`Obj.massa` defaults to 1 and `pony` has no `<phis>`, so `:1058`
-                // leaves it at 1), but not for a pet or a companion, whose `mass` is a real number.
-                float unitMassa = _heldUnit.Definition != null ? _heldUnit.Definition.mass : 1f;
+                // to a **unit** as much as to a crate — `teleObj` is `celUnit` there. `UnitController.Mass`
+                // is AS3's `Massa` (mass / 50): the player's 1.0, not the raw 50 attribute.
+                float unitMassa = _heldUnit.Mass;
                 float speed = BossAlicornRules.ThrowSpeed(
                     BossAlicornRules.ThrowForce, unitMassa, BossAlicornRules.IsNearWall(unitLocal.x, roomLimitX));
 
                 // `{x: 100 * storona, y: -30}` (:672-678) — a unit is always thrown the way the boss
                 // faces, never "at" anything. The magnitude is `norma`'s, i.e. the throw speed.
-                float length = Mathf.Sqrt(100f * 100f + 30f * 30f);
-                float k = speed / length;
-                float dx = 100f * (self.FacingDirection >= 0 ? 1f : -1f) * k;
-
-                // AS3 `y: -30` is up in a y-down space; the port's y is up, so it stays positive.
-                float dy = 30f * k;
+                float facing = self.FacingDirection >= 0 ? 1f : -1f;
+                TelekinesisMath.Norma(100f * facing, 30f, speed, out float dx, out float dy);
 
                 _heldUnit.AddVelocityPixelsPerFrame(new Vector2(dx, dy));
 
-                // `(teleObj as UnitPlayer).t_throw = 30` (:686-690) — the thrown player's own
-                // collision is treated as a projectile for 30 ticks. The port has no `t_throw`, so the
-                // impulse is all that lands; recorded in the boss doc rather than faked here.
+                // `if(teleObj is UnitPlayer) { damWall = dam / 2; t_throw = 30; }` (:686-690).
+                if (_heldUnit.IsPlayer)
+                {
+                    _heldUnit.SetThrowState(
+                        AlicornVariantRules.ThrownPlayerThrowTicks,
+                        self.MeleeDamage / AlicornVariantRules.ThrownPlayerWallDamageDivisor);
+                }
                 Drop();
                 return;
             }
@@ -434,11 +451,8 @@ namespace PFE.Entities.Enemies.Archetypes
                 Vector2 celLocal = TargetPoint(origin, selfLocal);
                 float dx = celLocal.x - bounds.center.x;
                 float dy = celLocal.y - bounds.center.y + Mathf.Abs(dx) / 4f;
-
-                float length = Mathf.Sqrt(dx * dx + dy * dy);
-                Vector2 impulse = length < 1e-4f
-                    ? Vector2.zero
-                    : new Vector2(dx, dy) * (speed / length);
+                TelekinesisMath.Norma(dx, dy, speed, out float impulseX, out float impulseY);
+                Vector2 impulse = new Vector2(impulseX, impulseY);
 
                 RoomObjectPhysicsLayer layer = room != null ? room.ExistingObjectPhysicsLayer : null;
 
@@ -483,11 +497,7 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             if (_heldUnit != null)
             {
-                if (_heldUnit.IsLevitated)
-                {
-                    _heldUnit.SetLevitated(false);
-                }
-
+                _heldUnit.ClearTelekineticHoldState();
                 _heldUnit = null;
             }
 

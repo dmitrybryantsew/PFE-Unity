@@ -1661,12 +1661,7 @@ namespace PFE.Systems.Inventory
             _magnetized = false;
             _levTargetRoomLocalPixels = targetRoomLocalPixels;
 
-            // AS3 keeps the loot's dx/dy across the grab — `actTele` only sets `levit` — but a pickup at
-            // rest has neither, and carrying over a fall's terminal 20 px/frame would make every grab of
-            // a mid-air item fling it past the cursor. Zeroing is the oracle's own resting case.
-            _vx = 0f;
-            _vy = 0f;
-
+            // AS3 `actTele` only sets `levit`; the pickup's existing dx/dy are preserved across the grab.
             // The levitation tick rides the same accumulator as the fall, so `_falling` is what keeps
             // Update() ticking. It is cleared on release, when the ordinary fall resumes.
             _falling = true;
@@ -1693,8 +1688,10 @@ namespace PFE.Systems.Inventory
             if (!_levitating) return;
 
             _levitating = false;
-            _vx = velocityPixelsPerSecond.x / TelekinesisMath.As3FramesPerSecond;
-            _vy = velocityPixelsPerSecond.y / TelekinesisMath.As3FramesPerSecond;
+            // AS3's throw is additive (`teleObj.dx += vec.x; teleObj.dy += vec.y`), and a drop carries
+            // the existing motion; a zero release velocity therefore preserves momentum.
+            _vx += velocityPixelsPerSecond.x / TelekinesisMath.As3FramesPerSecond;
+            _vy += velocityPixelsPerSecond.y / TelekinesisMath.As3FramesPerSecond;
 
             // `Loot.as:350` — `if(!stay)` runs the gravity/damping block. The oracle's loot has no `levit`
             // any more, so it falls from here, and `stay` is false because a carried item was never at

@@ -1,3 +1,5 @@
+using PFE.Data.Definitions;
+using PFE.Entities.Player;
 using PFE.Entities.Units;
 using PFE.Systems.Combat;
 using PFE.Systems.Map;
@@ -138,11 +140,7 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             if (_heldUnit != null)
             {
-                if (_heldUnit.IsLevitated)
-                {
-                    _heldUnit.SetLevitated(false);
-                }
-
+                _heldUnit.ClearTelekineticHoldState();
                 _heldUnit = null;
             }
 
@@ -200,8 +198,7 @@ namespace PFE.Entities.Enemies.Archetypes
                 return false;
             }
 
-            GrabProp(self, prop);
-            return true;
+            return GrabProp(self, prop);
         }
 
         /// <summary>
@@ -246,12 +243,16 @@ namespace PFE.Entities.Enemies.Archetypes
                     continue;
                 }
 
-                Vector2 candidateCentre = candidate.GetApproximateBounds().center;
-                if (!AlicornTelekinesisMath.InTeleRange((candidateCentre - selfLocal).sqrMagnitude))
+                // AS3 `getRasst2(_loc1_)` measures origin to origin — both are bottom-centre.
+                Vector2 candidateBottom = candidate.position;
+                if (!AlicornTelekinesisMath.InTeleRange((candidateBottom - selfLocal).sqrMagnitude))
                 {
                     continue;
                 }
 
+                // AS3 `loc.isLine(X, Y - scY / 2, _loc1_.X, _loc1_.Y - _loc1_.scY / 2)` — the ray goes
+                // from the caster's vertical centre to the prop's vertical centre.
+                Vector2 candidateCentre = candidate.GetApproximateBounds().center;
                 if (!HasLineOfSight(self, origin, candidateCentre))
                 {
                     continue;
@@ -294,26 +295,39 @@ namespace PFE.Entities.Enemies.Archetypes
 
         bool GrabUnit(UnitController unit)
         {
-            // AS3 refuses to grab something already levitating itself (`levit != 1` on the caster's
-            // side is a different check — see `upTeleObj`'s `levit = 2`). A flyer or a player mid-perk
-            // is not liftable, and grabbing one would leave a unit floating with no owner.
-            if (unit.IsFlyingUnit || unit.IsLevitated)
+            if (unit == null || !unit.IsAlive)
             {
                 return false;
             }
 
+            UnitController self = _brain != null ? _brain.SelfController : null;
             _heldUnit = unit;
-            _heldUnit.SetLevitated(true);
+            StampUnitHold(unit, self);
             return true;
         }
 
-        void GrabProp(UnitController self, ObjectInstance prop)
+        void StampUnitHold(UnitController unit, UnitController self)
+        {
+            int teleEnemy = unit is PlayerController player && player.CharacterStats != null
+                ? AlicornVariantRules.TeleEnemyTicks(player.CharacterStats.teleEnemy)
+                : AlicornVariantRules.DefaultTeleEnemy;
+            int levitationTicks = unit.IsPlayer
+                ? AlicornVariantRules.LevitationForPlayer(Tier, teleEnemy)
+                : AlicornVariantRules.LevitationForProp;
+
+            unit.SetTelekineticHoldState(
+                levitationTicks,
+                self != null ? self.Faction : FactionType.Neutral,
+                showAura: true);
+        }
+
+        bool GrabProp(UnitController self, ObjectInstance prop)
         {
             RoomInstance room = _brain.Room;
             RoomObjectPhysicsLayer layer = room != null ? room.ExistingObjectPhysicsLayer : null;
             if (layer == null)
             {
-                return;
+                return false;
             }
 
             AlicornTuning tuning = AlicornVariantRules.For(Tier);
@@ -324,10 +338,11 @@ namespace PFE.Entities.Enemies.Archetypes
             if (!layer.TrySetTelekineticHold(prop, target, tuning.TeleSpeed, tuning.TeleAccel,
                     (int)self.Faction))
             {
-                return;
+                return false;
             }
 
             _heldProp = prop;
+            return true;
         }
 
         // ── the hold ─────────────────────────────────────────────────────────────────────────────
@@ -357,9 +372,9 @@ namespace PFE.Entities.Enemies.Archetypes
             // `upTeleObj`'s `levit` stamp is re-asserted every tick, exactly as the zombie's pull does
             // (`UnitZombie.as:1176-1180`): a victim that was cleared by something else mid-pull would
             // otherwise sink out of the grip.
-            if (!unit.IsLevitated)
+            if (!unit.IsLevitated || !unit.IsHeldLevitated)
             {
-                unit.SetLevitated(true);
+                StampUnitHold(unit, self);
             }
 
             Vector2 origin = _brain.TileQueryService != null ? _brain.TileQueryService.OriginPixel : Vector2.zero;
@@ -486,16 +501,19 @@ namespace PFE.Entities.Enemies.Archetypes
                     celX: celLocal.x,
                     celY: celLocal.y,
                     throwForce: tuning.ThrowForce,
-                    massa: 0f,
+                    massa: _heldUnit.Mass,
                     out float impulseX,
                     out float impulseY);
 
                 _heldUnit.AddVelocityPixelsPerFrame(new Vector2(impulseX, impulseY));
 
-                // `(teleObj as UnitPlayer).t_throw = 30` (:1234) — the thrown player keeps a 30-tick
-                // throw window in which their own collision with the world is handled as a projectile.
-                // The port's `UnitController` has no `t_throw`, so the impulse is all that lands; see
-                // the gap note in the alicorn family doc.
+                // `if(teleObj is UnitPlayer) { damWall = dam / 2; t_throw = 30; }` (:1231-1235).
+                if (_heldUnit.IsPlayer)
+                {
+                    _heldUnit.SetThrowState(
+                        AlicornVariantRules.ThrownPlayerThrowTicks,
+                        self.MeleeDamage / AlicornVariantRules.ThrownPlayerWallDamageDivisor);
+                }
                 Drop();
                 return;
             }
@@ -542,10 +560,7 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             if (_heldUnit != null)
             {
-                // Our own stamp is `levit = 2` (IsLevitated), so it must NOT be part of this test: a
-                // held player is levitated by definition, and reading that back would drop them on the
-                // grab tick.
-                return _heldUnit.IsFlyingUnit;
+                return _heldUnit.IsFlyingUnit || _heldUnit.IsSelfLevitated;
             }
 
             return false;

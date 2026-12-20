@@ -23,12 +23,13 @@ namespace PFE.UI.PipBuck
     /// root, is built and destroyed with the page, and is different on every page. The Oracle keeps
     /// the two in different parents for exactly that reason.</para>
     ///
-    /// <para><b>Frames become tints.</b> The Oracle lights the current sub-tab by
+    /// <para><b>Frames become art swaps.</b> The Oracle lights the current sub-tab by
     /// <c>gotoAndStop(2)</c> and a signed one by <c>gotoAndStop(signs[n] + 2)</c>
-    /// (<c>PipPage.as:894-915</c>), so the button symbol has at least five frames. Only one was
-    /// imported (<c>butCatFon 1019</c>, the composition's <c>subCategoryButton</c>), so the port
-    /// renders the state as a background tint — the same substitution <c>PipPageInvView</c> already
-    /// makes, which is what keeps the inventory's row and this one looking alike.</para>
+    /// (<c>PipPage.as:894-915</c>). The imported PNGs for symbol 1011 carry the author's Russian
+    /// placeholder text, so the two backgrounds are rendered clean from shapes 1004/1007 by
+    /// <see cref="PipBuckSubTabArt"/> — frame 2 is the thicker <c>#006d40</c> border, not a yellow
+    /// tint. The sign frames 3..5 are pixel-identical to frame 1 in this build, so they render as the
+    /// resting button.</para>
     /// </summary>
     public sealed class PipSubTabBar
     {
@@ -141,7 +142,7 @@ namespace PFE.UI.PipBuck
                 rect.anchoredPosition = new Vector2(TabX0 + i * TabPitch, -TabY);
 
                 Image background = go.GetComponent<Image>();
-                background.sprite = buttonSprite;
+                background.sprite = PipBuckSubTabArt.GetSprite(false);
                 background.color = Color.white;
                 _backgrounds[i] = background;
 
@@ -156,7 +157,7 @@ namespace PFE.UI.PipBuck
 
                 Text label = labelGo.GetComponent<Text>();
                 label.font = font;
-                label.fontSize = 15;
+                label.fontSize = 20;
                 label.color = PfeUiColors.PageR0;
                 label.alignment = TextAnchor.MiddleCenter;
                 label.raycastTarget = false;
@@ -226,19 +227,20 @@ namespace PFE.UI.PipBuck
 
                 // PipPage.as:894-915 — frame 2 for the current sub-tab, `signs[n] + 2` for a signed
                 // one, frame 1 otherwise. The rule is asked for rather than re-implemented, so
-                // "the current tab wins over its own sign" cannot be got wrong here; frames above 2
-                // are the un-imported markers, and render as the resting frame.
+                // "the current tab wins over its own sign" cannot be got wrong here; frames 3..5 are
+                // pixel-identical to frame 1 in this build, so only frame 2 swaps the art.
                 int frame = PipSubTabs.FrameFor(slot, subPage, sign);
                 bool active = frame == PipSubTabs.ActiveFrame;
 
                 if (_backgrounds[i] != null)
                 {
-                    _backgrounds[i].color = active ? PfeUiColors.PageYellow : Color.white;
+                    _backgrounds[i].sprite = PipBuckSubTabArt.GetSprite(active);
+                    _backgrounds[i].color = Color.white;
                 }
 
                 if (_labels[i] != null)
                 {
-                    _labels[i].color = active ? PfeUiColors.PageDark : PfeUiColors.PageR0;
+                    _labels[i].color = PfeUiColors.PageR0;
                 }
             }
         }

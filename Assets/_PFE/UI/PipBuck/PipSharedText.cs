@@ -57,6 +57,42 @@ namespace PFE.UI.PipBuck
         public static string Pink(string text) =>
             "<color=" + Quote + FlashTextStyle.PagePink + Quote + ">" + text + SpanClose;
 
+        /// <summary>
+        /// <c>PipPage.setTopText</c>'s markup pass: <c>Res.txt(..., 0, true)</c> turns <c>[</c>/<c>]</c>
+        /// into the yellow style, then the page replaces <c>@</c> with a line break
+        /// (<c>PipPage.as:1496-1510</c>).
+        /// </summary>
+        public static string TopText(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return string.Empty;
+            return PfeTextFormatter.Format(raw, FlashStyleSheet.Page).Replace("@", "\n");
+        }
+
+        private static readonly string[] RainbowColours =
+        {
+            FlashTextStyle.PageRed, FlashTextStyle.PageOr, FlashTextStyle.PageYel,
+            FlashTextStyle.PageGreen, FlashTextStyle.PageBlu, FlashTextStyle.PagePurp,
+        };
+
+        /// <summary>
+        /// <c>Res.rainbow</c> (<c>Res.as:394-410</c>) — each character wrapped in the next of the six
+        /// style-sheet colours.
+        /// </summary>
+        public static string Rainbow(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+
+            var sb = new System.Text.StringBuilder(text.Length * 24);
+            for (int i = 0; i < text.Length; i++)
+            {
+                string hex = RainbowColours[i % RainbowColours.Length];
+                sb.Append("<color=").Append(Quote).Append(hex).Append(Quote).Append('>')
+                  .Append(text[i]).Append(SpanClose);
+            }
+
+            return sb.ToString();
+        }
+
         private static string _allData;
         private static bool _allDataRead;
 

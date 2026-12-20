@@ -1424,14 +1424,12 @@ namespace PFE.Systems.Physics
             }
 
             // 4. Clamp velocity
-            float horizontalClamp = dashTimer > 0f
-                ? Mathf.Max(maxSpeedX, Mathf.Abs(dashVelocity.x), Mathf.Abs(desiredHorizontalSpeed))
-                : Mathf.Max(maxSpeedX, Mathf.Abs(desiredHorizontalSpeed));
-            float verticalClamp = dashTimer > 0f
-                ? Mathf.Max(maxSpeedY, Mathf.Abs(dashVelocity.y))
-                : maxSpeedY;
-            dx = Mathf.Clamp(dx, -horizontalClamp, horizontalClamp);
-            dy = Mathf.Clamp(dy, -verticalClamp, verticalClamp);
+            //
+            // AS3 `Unit.forces()` does NOT clamp dx/dy to maxSpeed: external impulses (prop knockback,
+            // telekinetic throws, explosions, hits) may exceed it, and while grounded `stay` only
+            // brakes excess speed down toward maxSpeed (Unit.as:1967-1995). Locomotion still respects
+            // maxSpeedX through the desired speed in ApplyHorizontalMovement, and gravity's terminal
+            // speed is enforced in ApplyGravity.
 
             // 4b. The inhibitor slow — AS3 `if(slow > 0) { dx *= 0.75; dy *= 0.75; }`
             //     (Unit.as:2008-2012), which is the LAST thing `forces()` does before `run()` integrates
@@ -1701,7 +1699,13 @@ namespace PFE.Systems.Physics
                 {
                     // AS3 applies World.ddy once per 30 Hz frame, so accumulate proportionally to the
                     // frames this step covers. RateFramesPerStep is exactly 1f on the legacy path.
-                    dy -= globalGravity * gravityMult * gravityScale * tileGravity * RateFramesPerStep;
+                    // Gravity only accelerates until World.maxdy (Unit.as:1962); an external impulse
+                    // already faster than terminal is left alone rather than truncated.
+                    if (dy > -maxSpeedY)
+                    {
+                        dy = Mathf.Max(-maxSpeedY,
+                            dy - globalGravity * gravityMult * gravityScale * tileGravity * RateFramesPerStep);
+                    }
                 }
             }
         }
@@ -1945,10 +1949,12 @@ namespace PFE.Systems.Physics
                     if (moveX < 0f)
                     {
                         wallLeft = true;
+                        Unit?.ApplyThrowWallImpact(UnitController.WallSideLeft, new Vector2(dx, dy));
                     }
                     else if (moveX > 0f)
                     {
                         wallRight = true;
+                        Unit?.ApplyThrowWallImpact(UnitController.WallSideRight, new Vector2(dx, dy));
                     }
 
                     dx = 0;
@@ -1970,6 +1976,7 @@ namespace PFE.Systems.Physics
             {
                 if (CheckGroundCollisionAt(posX, newY, hw))
                 {
+                    Unit?.ApplyThrowWallImpact(UnitController.WallSideFloor, new Vector2(dx, dy));
                     newY = ResolveVerticalDown(posX, posY, newY, hw);
                     dy = 0;
                     isGrounded = true;
@@ -2050,6 +2057,7 @@ namespace PFE.Systems.Physics
             }
             else if (CheckCeilingCollisionAt(posX, newY, hw, hh))
             {
+                Unit?.ApplyThrowWallImpact(UnitController.WallSideCeiling, new Vector2(dx, dy));
                 dy = 0;
                 hitCeiling = true;
                 newY = ResolveVerticalUp(posX, posY, newY, hw, hh);
@@ -2802,7 +2810,8 @@ namespace PFE.Systems.Physics
         private bool CanFallThroughPlatformsNow => inputDown ||
             platformDropTimer > 0f ||
             dropThroughPlatforms ||
-            (isOnLadder && ladderInputY < -0.1f);
+            (isOnLadder && ladderInputY < -0.1f) ||
+            (Unit != null && Unit.ThrowTicks > 0);
 
         /// <summary>
         /// Check ground collision (walls and platforms below feet).

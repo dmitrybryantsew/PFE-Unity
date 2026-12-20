@@ -739,10 +739,10 @@ namespace PFE.UI.PipBuck.Pages
         /// </summary>
         private void BuildInfoPane()
         {
+            // Field 1014 is centre-aligned in the SWF (`align="2"`); the old right-alignment was a
+            // shared misreading of the same symbol the character sheet uses.
             _infoName = CreatePaneText("nazv", InfoNameX, InfoNameY, InfoNameWidth, InfoNameHeight,
-                InfoNameFontSize, TextAnchor.UpperRight);
-            // The Oracle's own nazv field is right-aligned: its text hugs the pane's right edge, which
-            // is where scText (the pane's scrollbar) sits.
+                InfoNameFontSize, TextAnchor.UpperCenter);
 
             var icoGo = new GameObject("ico", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
             _infoIco = icoGo.GetComponent<Image>();

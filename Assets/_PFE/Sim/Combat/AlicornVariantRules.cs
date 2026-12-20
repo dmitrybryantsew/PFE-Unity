@@ -117,6 +117,19 @@ namespace PFE.Systems.Combat
         /// <summary><c>Pers.teleEnemy = 60</c> (<c>Pers.as:245</c>) — the lift a grabbed <i>player</i> gets.</summary>
         public const int DefaultTeleEnemy = 60;
 
+        /// <summary>
+        /// <c>(teleObj as UnitPlayer).t_throw = 30</c> (<c>UnitAlicorn.as:1234</c>,
+        /// <c>UnitBossAlicorn.as:689</c>) — the thrown player's wall-slam window.
+        /// </summary>
+        public const int ThrownPlayerThrowTicks = 30;
+
+        /// <summary><c>damWall = dam / 2</c> (<c>UnitAlicorn.as:1233</c>, <c>UnitBossAlicorn.as:688</c>).</summary>
+        public const float ThrownPlayerWallDamageDivisor = 2f;
+
+        /// <summary><c>int(pers.teleEnemy)</c>, falling back to <see cref="DefaultTeleEnemy"/> when absent.</summary>
+        public static int TeleEnemyTicks(float teleEnemy)
+            => teleEnemy > 0f ? (int)teleEnemy : DefaultTeleEnemy;
+
         /// <summary><c>maxSpok = 75</c> when the land is alarmed, <c>30</c> otherwise (<c>:437-444</c>).</summary>
         public const int MaxSpokAlarmed = 75;
 

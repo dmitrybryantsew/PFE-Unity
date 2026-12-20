@@ -155,20 +155,7 @@ namespace PFE.Systems.Telekinesis
                 dy = celY - objectCentreY + Mathf.Abs(dx) / 4f;
             }
 
-            float length = Mathf.Sqrt(dx * dx + dy * dy);
-            if (length < 1e-4f)
-            {
-                // AS3's `norma` divides by the length, so a target sitting exactly on the held object
-                // yields NaN and the NaN is added to dx/dy. Guarded rather than reproduced: a NaN
-                // velocity propagates into the position and the prop vanishes.
-                impulseX = 0f;
-                impulseY = 0f;
-                return;
-            }
-
-            float k = speed / length;
-            impulseX = dx * k;
-            impulseY = dy * k;
+            TelekinesisMath.Norma(dx, dy, speed, out impulseX, out impulseY);
         }
 
         /// <summary>

@@ -18,13 +18,23 @@ namespace PFE.UI.PipBuck
         /// <summary>No bar on this row. The Oracle's <c>param2.bar == null</c>.</summary>
         public const float NoBar = -1f;
 
-        public PipStatRow(string id, string name, string value, float alpha = 1f, float bar = NoBar)
+        /// <summary>The Oracle's authored <c>numb.x</c>, and the column for every sub-page but Effects.</summary>
+        public const float DefaultValueX = 335f;
+
+        public PipStatRow(string id, string name, string value, float alpha = 1f, float bar = NoBar,
+            float minLevel = 0f, float level = 0f, bool isPost = false, bool showProgress = false,
+            float valueX = DefaultValueX)
         {
             Id = id ?? string.Empty;
             Name = name ?? string.Empty;
             Value = value ?? string.Empty;
             Alpha = alpha;
             Bar = bar;
+            MinLevel = minLevel;
+            Level = level;
+            IsPost = isPost;
+            ShowProgress = showProgress;
+            ValueX = valueX;
         }
 
         /// <summary>
@@ -49,6 +59,30 @@ namespace PFE.UI.PipBuck
 
         /// <summary>0..1 for the row's bar, or <see cref="NoBar"/> when the row has none.</summary>
         public float Bar { get; }
+
+        /// <summary>
+        /// A skill row's <c>param2.minlvl</c> — the committed level, which lights the pips in frame 2
+        /// (<c>PipPageStat.as:530-533</c>). Zero on every row that is not a skill.
+        /// </summary>
+        public float MinLevel { get; }
+
+        /// <summary>
+        /// A skill row's <c>param2.lvl</c> — the pending level, which lights the extra pips in frame 3
+        /// (<c>PipPageStat.as:534-537</c>). Zero on every row that is not a skill.
+        /// </summary>
+        public float Level { get; }
+
+        /// <summary>True for one of <c>attack</c>, <c>defense</c>, <c>knowl</c> — <c>Pers.skillIsPost</c>.</summary>
+        public bool IsPost { get; }
+
+        /// <summary>
+        /// Whether the Oracle shows the twenty-pip <c>progress</c> clip: every regular skill row, and
+        /// no post skill or non-skill row (<c>PipPageStat.as:513-546</c>).
+        /// </summary>
+        public bool ShowProgress { get; }
+
+        /// <summary>The row's <c>numb.x</c> — 525 / 215 on skills, 500 on Effects, 335 otherwise.</summary>
+        public float ValueX { get; }
 
         /// <summary>Whether the Oracle would set <c>hpbar.visible = true</c> for this row.</summary>
         public bool HasBar => Bar > NoBar;
@@ -393,6 +427,12 @@ namespace PFE.UI.PipBuck
         public IReadOnlyDictionary<string, int> PendingSkillLevels = NoPendingLevels;
 
         /// <summary>
+        /// The page's captured <c>minlvl</c> baseline per skill id — the Oracle's copy of the level the
+        /// sub-page opened on. Falls back to the stored level when absent (the no-pending case).
+        /// </summary>
+        public IReadOnlyDictionary<string, int> PendingSkillMinLevels = NoPendingLevels;
+
+        /// <summary>
         /// How many of <see cref="SkillPoints"/> the pending allocation has already committed to — the
         /// page's own <c>this.skillPoint</c> after <c>selSkill</c> decremented it (<c>:751</c>).
         ///
@@ -509,8 +549,43 @@ namespace PFE.UI.PipBuck
         /// <summary><c>Pers.maxSkLvl</c> — the pip bar's length for a regular skill (<c>Pers.as:11</c>).</summary>
         public const int MaxSkillLevel = 20;
 
+        /// <summary>The twenty pips' milestone positions — <c>PipPageStat.as:527-543</c> / sprite 916.</summary>
+        public static readonly int[] MilestonePipIndices = { 2, 5, 9, 14, 20 };
+
         /// <summary><c>Pers.postPersLevel</c> — below this level the three post-game skills are hidden (<c>Pers.as:17</c>).</summary>
         public const int PostSkillVisibleLevel = 20;
+
+        // ── The Oracle's per-row `numb.x` assignments (PipPageStat.as:499, :509, :522, :545) ──
+
+        public const float ValueXDefault = PipStatRow.DefaultValueX;
+        public const float ValueXEffects = 500f;
+        public const float ValueXPostSkill = 215f;
+        public const float ValueXSkill = 525f;
+
+        /// <summary>The milestone numeral (1..5) a pip carries, or 0 when it is not a milestone.</summary>
+        public static int MilestoneNumberFor(int pipNumber)
+        {
+            for (int i = 0; i < MilestonePipIndices.Length; i++)
+            {
+                if (MilestonePipIndices[i] == pipNumber) return i + 1;
+            }
+
+            return 0;
+        }
+
+        /// <summary>True for pips 2, 5, 9, 14 and 20 — the five milestone pips.</summary>
+        public static bool IsMilestonePip(int pipNumber) => MilestoneNumberFor(pipNumber) > 0;
+
+        /// <summary>The <c>numb.x</c> of the header row's value column per sub-page (<c>PipPageStat.as:367</c>).</summary>
+        public static float HeaderValueXFor(int subPage) =>
+            subPage == EffectsSubPage ? ValueXEffects : ValueXDefault;
+
+        /// <summary><c>setTopText("infoskills")</c> — the raw localisation string for sub-page 2, else empty.</summary>
+        public const string SkillsTopTextKey = "infoskills";
+
+        /// <summary>The top strip's raw key text for a sub-page: <c>infoskills</c> on Skills, empty otherwise.</summary>
+        public static string TopTextFor(int subPage, PipTextTable text) =>
+            subPage == SkillsSubPage ? Localise("p", SkillsTopTextKey, text) : string.Empty;
 
         // ── Reputation tiers — `Pers.rep1`…`rep4` / `repGood` (Pers.as:57-65) ──
         //
@@ -801,11 +876,21 @@ namespace PFE.UI.PipBuck
                     value = PipStatList.SkillTier(level).ToString();
                 }
 
-                // The pip bar's fill is the level over the cap, so a later renderer can draw the
-                // twenty pips the Oracle draws without re-deriving the rule (PipPageStat.as:527-544).
-                // It follows the pending level for the same reason the value does.
-                float bar = MaxSkillLevel > 0 ? (float)level / MaxSkillLevel : 0f;
-                rows.Add(new PipStatRow(skill.Id, name, value, 1f, bar));
+                // The pip clip's two states: `minlvl` is the committed level (frame 2) and `lvl` the
+                // pending level (frame 3). The view draws the twenty cells from these two numbers —
+                // `Bar` is a health-only field and is deliberately left NoBar on a skill row.
+                int minLevel = skill.Level;
+                if (s.PendingSkillMinLevels != null &&
+                    s.PendingSkillMinLevels.TryGetValue(skill.Id, out int capturedMin))
+                {
+                    minLevel = capturedMin;
+                }
+
+                bool isPost = skill.IsPost;
+
+                rows.Add(new PipStatRow(skill.Id, name, value, 1f, PipStatRow.NoBar,
+                    minLevel, level, isPost, showProgress: !isPost,
+                    valueX: isPost ? ValueXPostSkill : ValueXSkill));
             }
 
             return rows;
@@ -923,7 +1008,7 @@ namespace PFE.UI.PipBuck
                     name = Localise("e", "food", text);
                 }
 
-                rows.Add(new PipStatRow(id, name, value));
+                rows.Add(new PipStatRow(id, name, value, valueX: ValueXEffects));
             }
 
             return rows;

@@ -54,6 +54,18 @@ namespace PFE.Tests.EditMode.UI
             /// <summary>The same tier ladder <c>Pers.getSkLevel</c> uses, so a requirement reads right.</summary>
             public int GetSkillTier(string skillId)
             {
+                // Deliberately give post skills their 0..10 ladder here: the formatter must not
+                // consult GetSkillTier for descriptions, which use getSkLevel's capped 0..5 ladder.
+                if (skillId == "attack" || skillId == "defense" || skillId == "knowl")
+                {
+                    int postLevel = GetSkillLevel(skillId);
+                    if (postLevel < 5) return 0;
+                    int[] ceilings = { 5, 11, 18, 26, 35, 45, 56, 68, 82, 100 };
+                    int tier = 0;
+                    for (int i = 0; i < ceilings.Length; i++) if (postLevel >= ceilings[i]) tier = i + 1;
+                    return tier;
+                }
+
                 int lvl = GetSkillLevel(skillId);
                 if (lvl >= 20) return 5;
                 if (lvl >= 14) return 4;
@@ -78,7 +90,8 @@ namespace PFE.Tests.EditMode.UI
         /// forgot the wrapper would get the bare description back and look like a formatter bug.
         /// </remarks>
         private PipEffectDescriptionFormatter Make(string allData, bool hardInventory = false,
-                                                  string description = "DESC")
+                                                  string description = "DESC", bool alicorn = false,
+                                                  System.Func<string, string> rainbow = null)
         {
             string document = allData == null ? null : "<all>" + allData + "</all>";
 
@@ -90,7 +103,9 @@ namespace PFE.Tests.EditMode.UI
                 red:           text => R + text,
                 massSpan:      text => M + text,
                 hardInventory: () => hardInventory,
-                allData:       () => document);
+                allData:       () => document,
+                alicorn:       () => alicorn,
+                rainbow:       rainbow);
         }
 
         [SetUp]
@@ -356,6 +371,68 @@ namespace PFE.Tests.EditMode.UI
             StringAssert.Contains("SPEED: " + Y + "+20%", s,
                 "…but the element lookup used the stripped one, and himLevel 2 read n2 — which also " +
                 "proves the `him='1'` level branch ran instead of the default of 1.");
+        }
+
+        // ── Skills: getSkLevel's capped 0..5 tier, and the Alicorn variant ────────────────────────
+
+        /// <summary>
+        /// <c>effStr</c> computes a skill's description level with <c>getSkLevel</c>, which tops out at
+        /// 5 even for a post skill. <c>CharacterStats.GetSkillTier</c> returns the 0..10 post ladder,
+        /// so using it here picks the wrong <c>n&lt;lvl&gt;</c> effect line.
+        /// </summary>
+        [Test]
+        public void APostSkillDescription_UsesTheCappedZeroToFiveTier()
+        {
+            _stats.Skills["attack"] = 30;   // post tier 5 or 6, but getSkLevel(30) == 5
+            string all = "<skill id='attack'><textvar s1='x'/><eff id='flight' n5='capped' n10='post'/></skill>";
+
+            string s = Make(all, description: "DESC").Describe("skill", "attack");
+
+            StringAssert.Contains("FLIGHT: " + Y + "capped", s,
+                "PipPage.as:283 uses Pers.getSkLevel, whose ladder caps at 5.");
+            StringAssert.DoesNotContain("post", s,
+                "The post-skill 0..10 ladder (GetSkillTier) must not select n10 for a description.");
+        }
+
+        [Test]
+        public void APostSkillRequirement_ComparesTheCappedZeroToFiveTier()
+        {
+            _stats.Perks["sorted"] = 1;
+            _stats.Skills["attack"] = 30;   // getSkLevel == 5, post tier is above 5
+            string all = "<perk id='sorted'><req id='attack' lvl='6'/></perk>";
+
+            string s = Make(all).Describe("perk", "sorted");
+
+            StringAssert.Contains(R + "\nNAME:attack: 6", s,
+                "5 < 6, so the requirement must be unmet; the 0..10 post tier would have passed it.");
+        }
+
+        [Test]
+        public void AlicornSkillDescription_PrependsTheRainbowName_AndTheVariantText()
+        {
+            _stats.Skills["tele"] = 2;
+            string all = "<skill id='tele'><eff id='wings' n1='fast'/></skill>";
+
+            string s = Make(all, alicorn: true, rainbow: t => "<RAINBOW>" + t)
+                .Describe("skill", "tele");
+
+            StringAssert.StartsWith("<RAINBOW>NAME:tele_al\n\nDESC:tele_al", s,
+                "PipPageStat.as:718-722 wraps the `e` table's id_al name and shows its id_al description.");
+            StringAssert.DoesNotContain("wings", s,
+                "The `id_al` row is not an AllData skill element, so no effect lines follow.");
+        }
+
+        [Test]
+        public void WithoutAlicorn_TheSkillDescriptionUsesTheOrdinaryElement()
+        {
+            _stats.Skills["tele"] = 2;
+            string all = "<skill id='tele'><eff id='wings' n1='fast'/></skill>";
+
+            string s = Make(all, alicorn: false).Describe("skill", "tele");
+
+            StringAssert.Contains("DESC:tele", s);
+            StringAssert.Contains("WINGS: " + Y + "fast", s);
+            StringAssert.DoesNotContain("tele_al", s);
         }
     }
 }

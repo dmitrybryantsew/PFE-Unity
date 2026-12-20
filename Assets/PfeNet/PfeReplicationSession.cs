@@ -2675,6 +2675,7 @@ namespace PFE.Net
                 || PfeRemoteBodyRules.NeedsRoomRebind(_boundRoomId, roomId))
             {
                 player.SetTileQuery(new UnifiedTileQueryService(room));
+                player.SetObjectPhysicsLayer(room.ObjectPhysicsLayer);
                 _boundPlayer = player;
                 _boundRoomId = roomId;
                 _roomRebinds++;

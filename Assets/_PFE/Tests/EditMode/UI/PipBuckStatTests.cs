@@ -2,11 +2,16 @@
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
+using PFE.Data.Definitions;
 using PFE.Systems.RPG;
 using PFE.Systems.RPG.Data;
 using PFE.Tests.Editor.Common;
+using PFE.UI.Common;
 using PFE.UI.PipBuck;
+using PFE.UI.PipBuck.Pages;
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
 
 namespace PFE.Tests.EditMode.UI
 {
@@ -525,17 +530,157 @@ namespace PFE.Tests.EditMode.UI
         }
 
         [Test]
-        public void Skills_BarIsTheLevelOverTwenty()
+        public void Skills_RowCarriesCommittedAndPendingLevels_NotAContinuousBar()
         {
-            // :527-544 — the twenty pips. The port draws one continuous fill of the same fraction, so
-            // the fraction is the part worth pinning.
+            // :527-544 — the twenty pips encode `minlvl` (committed) and `lvl` (pending) separately;
+            // the old continuous `Bar = level / 20` lost that distinction entirely and is now reserved
+            // for the health rows' hpbar.
             var snapshot = Snapshot();
             snapshot.Skills = new[] { new PipStatSkill("melee", 15, false, 0, 0) };
 
             var rows = Rows(snapshot, PipStatList.SkillsSubPage);
+            PipStatRow row = rows.Single(r => r.Id == "melee");
 
-            Assert.That(rows.Single(r => r.Id == "melee").Bar, Is.EqualTo(0.75f).Within(1e-6f));
-            Assert.That(rows.Single(r => r.Id == "melee").HasBar, Is.True);
+            Assert.That(row.MinLevel, Is.EqualTo(15f));
+            Assert.That(row.Level, Is.EqualTo(15f));
+            Assert.That(row.ShowProgress, Is.True);
+            Assert.That(row.IsPost, Is.False);
+            Assert.That(row.ValueX, Is.EqualTo(PipStatList.ValueXSkill));
+            Assert.That(row.Bar, Is.EqualTo(PipStatRow.NoBar));
+            Assert.That(row.HasBar, Is.False);
+        }
+
+        [Test]
+        public void Skills_PostSkillRowHasNoPips_AndMovesValueTo215()
+        {
+            // :513-523 — `param2.post > 0` prints the level string at x=215 and leaves `progress`
+            // hidden; only the regular arm (:524-546) draws the pips at x=525.
+            var snapshot = Snapshot();
+            snapshot.Level = 20;
+            snapshot.Skills = new[] { new PipStatSkill("attack", 25, true, 3, 26) };
+
+            PipStatRow row = Rows(snapshot, PipStatList.SkillsSubPage).Single(r => r.Id == "attack");
+
+            Assert.That(row.IsPost, Is.True);
+            Assert.That(row.ShowProgress, Is.False);
+            Assert.That(row.ValueX, Is.EqualTo(PipStatList.ValueXPostSkill));
+        }
+
+        [Test]
+        public void Skills_MilestonesAreTheOraclesFivePipPositions()
+        {
+            // Sprite 916 places milestone pip 910 and a numeral at p2/p5/p9/p14/p20 only.
+            Assert.That(PipStatList.MilestonePipIndices,
+                Is.EqualTo(new[] { 2, 5, 9, 14, 20 }));
+            for (int pip = 1; pip <= PipStatList.MaxSkillLevel; pip++)
+            {
+                int expected = System.Array.IndexOf(PipStatList.MilestonePipIndices, pip) + 1;
+                Assert.That(PipStatList.MilestoneNumberFor(pip), Is.EqualTo(expected), "pip " + pip);
+            }
+        }
+
+        // ── Pip art, sub-tab art and the clean confirm plate (PipBuck*Art) ────
+
+        [Test]
+        public void PipArt_MatchesTheExportedShapeColours()
+        {
+            // Shapes 903/904/905 and 907/908/909 — 11x21 with a 1px #00FF99 stroke.
+            Assert.That(PipBuckPipArt.Width, Is.EqualTo(11));
+            Assert.That(PipBuckPipArt.Height, Is.EqualTo(21));
+            Assert.That(PipBuckPipArt.Sample(0, 0, false, PipBuckPipArt.PipFill.Unfilled),
+                Is.EqualTo(new Color32(0, 255, 153, 255)));
+
+            Assert.That(PipBuckPipArt.Sample(5, 10, false, PipBuckPipArt.PipFill.Unfilled),
+                Is.EqualTo(new Color32(0, 0, 0, 255)));
+            Assert.That(PipBuckPipArt.Sample(5, 10, false, PipBuckPipArt.PipFill.Committed),
+                Is.EqualTo(new Color32(0, 255, 153, 255)));
+            Assert.That(PipBuckPipArt.Sample(5, 10, false, PipBuckPipArt.PipFill.Pending),
+                Is.EqualTo(new Color32(0, 135, 81, 255)));
+
+            Assert.That(PipBuckPipArt.Sample(5, 10, true, PipBuckPipArt.PipFill.Unfilled),
+                Is.EqualTo(new Color32(0x51, 0x3A, 0x00, 255)));
+            Assert.That(PipBuckPipArt.Sample(5, 10, true, PipBuckPipArt.PipFill.Committed),
+                Is.EqualTo(new Color32(0xFF, 0xFC, 0x00, 255)));
+            Assert.That(PipBuckPipArt.Sample(5, 10, true, PipBuckPipArt.PipFill.Pending),
+                Is.EqualTo(new Color32(0xD2, 0xA2, 0x01, 255)));
+
+            Assert.That(PipBuckPipArt.FillFor(2, 2, 4), Is.EqualTo(PipBuckPipArt.PipFill.Committed));
+            Assert.That(PipBuckPipArt.FillFor(3, 2, 4), Is.EqualTo(PipBuckPipArt.PipFill.Pending));
+            Assert.That(PipBuckPipArt.FillFor(5, 2, 4), Is.EqualTo(PipBuckPipArt.PipFill.Unfilled));
+        }
+
+        [Test]
+        public void SubTabArt_HasTheTwoFrames_CleanOfPlaceholderText()
+        {
+            Assert.That(PipBuckSubTabArt.Width, Is.EqualTo(138));
+            Assert.That(PipBuckSubTabArt.Height, Is.EqualTo(32));
+
+            // Frame 2's 3px stroke covers row 2 solidly; frame 1's 1px stroke does not.
+            Color32 activeStroke = PipBuckSubTabArt.Sample(69, 2, true);
+            Assert.That(activeStroke, Is.EqualTo(new Color32(0, 255, 153, 255)));
+            Assert.That(PipBuckSubTabArt.Sample(69, 2, false).g, Is.LessThan(120));
+
+            // The export's baked "Оружие 1" is absent: no bright green glyph inside the centre.
+            for (int y = 6; y <= 26; y++)
+            {
+                for (int x = 30; x <= 108; x++)
+                {
+                    Color32 c = PipBuckSubTabArt.Sample(x, y, false);
+                    Assert.That(c.g, Is.LessThan(130), $"Baked text pixel at ({x},{y}).");
+                }
+            }
+        }
+
+        [Test]
+        public void ConfirmButtonArt_IsTheCleanShape506Plate_WithoutBakedOkText()
+        {
+            Assert.That(PipBuckButtonArt.Width, Is.EqualTo(187));
+            Assert.That(PipBuckButtonArt.Height, Is.EqualTo(28));
+            Assert.That(PipBuckButtonArt.Sample(0, 0), Is.EqualTo(new Color32(0, 255, 153, 255)));
+
+            // The centre band is the dark gradient; the exported symbol 508 had bright green "OK"
+            // glyph pixels there (~(0,255,153)).
+            for (int y = 7; y <= 21; y++)
+            {
+                for (int x = 60; x <= 127; x++)
+                {
+                    Color32 c = PipBuckButtonArt.Sample(x, y);
+                    Assert.That(c.g, Is.LessThan(45), $"Painted caption remnant at ({x},{y}).");
+                }
+            }
+        }
+
+        // ── The Skills page's top help strip and HUD message key ─────────────
+
+        [Test]
+        public void TopTextFor_SkillsIsInfoskills_OtherSubPagesAreEmpty()
+        {
+            Assert.That(PipStatList.TopTextFor(PipStatList.SkillsSubPage, PipTextTable.Empty),
+                Is.EqualTo("*pip_infoskills"));
+            Assert.That(PipStatList.TopTextFor(PipStatList.MainSubPage, PipTextTable.Empty),
+                Is.Empty);
+            Assert.That(PipStatList.TopTextFor(PipStatList.PerksSubPage, PipTextTable.Empty),
+                Is.Empty);
+        }
+
+        [Test]
+        public void Shipped_InfoskillsText_IsTheTwoLineHelpString()
+        {
+            Assert.That(PipStatList.TopTextFor(PipStatList.SkillsSubPage, Shipped),
+                Is.EqualTo("[click] - increase skill@[right click] - cancel"));
+        }
+
+        [Test]
+        public void TopTextMarkup_ConvertsBracketsToYellow_AndAtToNewline()
+        {
+            string raw = PipStatList.TopTextFor(PipStatList.SkillsSubPage, Shipped);
+
+            string formatted = PipSharedText.TopText(raw);
+
+            Assert.That(formatted, Is.EqualTo(
+                "<color=#FFFF33>click</color> - increase skill\n" +
+                "<color=#FFFF33>right click</color> - cancel"));
+            Assert.That(PipSharedText.TopText(string.Empty), Is.Empty);
         }
 
         // ── Sub-page 3: perks (PipPageStat.as:323-362) ───────────────────────
@@ -1489,6 +1634,345 @@ namespace PFE.Tests.EditMode.UI
                 "a free grant ignores requirements — the picker is where eligibility lives");
             Assert.That(_stats.AddPerk(unselectable.PerkId), Is.True,
                 "…and it ignores selectability too, which is how an NPC-only perk is granted");
+        }
+    }
+
+    /// <summary>
+    /// Pins the Skills page's view-side parity: the twenty-pip cells, the hover illustration and its
+    /// 380.05 description offset, the top help strip, the accept button's sticky visibility, and the
+    /// per-click sound/message feedback.
+    /// </summary>
+    [TestFixture]
+    public sealed class PipStatViewSkillsTests
+    {
+        private sealed class FakeSource : IPipStatSource
+        {
+            public PipStatSnapshot Snapshot = new PipStatSnapshot();
+            public readonly List<PipSkillSpend> Committed = new List<PipSkillSpend>();
+
+            public PipStatSnapshot Read() => Snapshot;
+            public bool TryCommitPerk(string perkId) => false;
+
+            public bool TrySpendSkillPoints(IReadOnlyList<PipSkillSpend> spends)
+            {
+                int total = 0;
+                foreach (PipSkillSpend spend in spends) total += spend.Points;
+                if (total <= 0 || total > Snapshot.SkillPoints) return false;
+
+                Committed.AddRange(spends);
+                Snapshot.SkillPoints -= total;
+                return true;
+            }
+        }
+
+        private const string SkillsTableXml = @"<all>
+  <pip id='infoskills'><n>[click] - increase skill@[right click] - cancel</n></pip>
+  <pip id='skillpoint'><n>Available skill points</n></pip>
+  <pip id='is1'><n>skill</n></pip>
+  <pip id='is2'><n>level</n></pip>
+</all>";
+
+        private readonly List<GameObject> _objects = new List<GameObject>();
+        private readonly List<UnityEngine.Object> _assets = new List<UnityEngine.Object>();
+
+        [TearDown]
+        public void TearDown()
+        {
+            foreach (GameObject go in _objects) if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            foreach (UnityEngine.Object asset in _assets) if (asset != null) UnityEngine.Object.DestroyImmediate(asset);
+            _objects.Clear();
+            _assets.Clear();
+        }
+
+        private PipPageStatView Build(FakeSource source, out Transform page,
+            out PipBuckCompositionDefinition composition)
+        {
+            var rootGo = new GameObject("PipStatViewTestRoot", typeof(RectTransform));
+            _objects.Add(rootGo);
+
+            composition = ScriptableObject.CreateInstance<PipBuckCompositionDefinition>();
+            _assets.Add(composition);
+            composition.skillIcons = new[] { MakeSprite(254, 200) };
+
+            var view = new PipPageStatView(source)
+            {
+                TextTable = PipTextTable.Parse(SkillsTableXml),
+            };
+            view.Configure(composition, null);
+            view.Build((RectTransform)rootGo.transform);
+
+            page = rootGo.transform.Find("PipStat Page");
+            Assert.That(page, Is.Not.Null, "PipStat Page was not built.");
+            return view;
+        }
+
+        private Sprite MakeSprite(int width, int height)
+        {
+            var texture = new Texture2D(width, height);
+            _assets.Add(texture);
+            Sprite sprite = Sprite.Create(texture, new Rect(0f, 0f, width, height),
+                new Vector2(0.5f, 0.5f));
+            _assets.Add(sprite);
+            return sprite;
+        }
+
+        private EventSystem MakeEventSystem()
+        {
+            var go = new GameObject("PipStatViewTestEventSystem", typeof(EventSystem));
+            _objects.Add(go);
+            return go.GetComponent<EventSystem>();
+        }
+
+        private static void HoverRow(Transform page, int row)
+        {
+            var relay = page.Find("Row" + row).GetComponent<IPointerEnterHandler>();
+            Assert.That(relay, Is.Not.Null, "Row" + row + " has no hover relay.");
+            relay.OnPointerEnter(null);
+        }
+
+        private static void ClickRow(Transform page, int row, bool right, EventSystem eventSystem)
+        {
+            var relay = page.Find("Row" + row).GetComponent<IPointerClickHandler>();
+            Assert.That(relay, Is.Not.Null, "Row" + row + " has no click relay.");
+            var data = new PointerEventData(eventSystem)
+            {
+                button = right ? PointerEventData.InputButton.Right : PointerEventData.InputButton.Left,
+            };
+            relay.OnPointerClick(data);
+        }
+
+        private static FakeSource SkillsSnapshot(int points, int level, int teleLevel = 0)
+        {
+            return new FakeSource
+            {
+                Snapshot = new PipStatSnapshot
+                {
+                    Level = level,
+                    SkillPoints = points,
+                    Skills = new List<PipStatSkill>
+                    {
+                        new PipStatSkill("tele", teleLevel, false, 0, 0),
+                        new PipStatSkill("melee", 2, false, 0, 0),
+                    },
+                },
+            };
+        }
+
+        [Test]
+        public void SkillsView_HasTwentyPipsAndFiveNumerals_NoIcon_AndCorrectRowGeometry()
+        {
+            FakeSource source = SkillsSnapshot(5, 1);
+            var view = Build(source, out Transform page, out _);
+            view.SetStatus(PipStatList.SkillsSubPage);
+
+            var row0 = page.Find("Row0");
+            Assert.That(row0, Is.Not.Null);
+
+            Text name = row0.Find("Name").GetComponent<Text>();
+            RectTransform nameRect = (RectTransform)name.transform;
+            Assert.That(name.fontSize, Is.EqualTo(16));
+            Assert.That(nameRect.anchoredPosition.x, Is.EqualTo(5f).Within(0.001f));
+            Assert.That(nameRect.anchoredPosition.y, Is.EqualTo(-1.05f).Within(0.001f));
+            Assert.That(nameRect.sizeDelta.x, Is.EqualTo(366f).Within(0.001f));
+            Assert.That(nameRect.sizeDelta.y, Is.EqualTo(21.9f).Within(0.001f));
+
+            Assert.That(row0.Find("trol").GetComponent<Image>().enabled, Is.False,
+                "The Oracle's visPipStatItem has no row icon for skills.");
+            Assert.That(row0.Find("Bar").GetComponent<Image>().enabled, Is.False,
+                "Skills no longer draw the continuous fill bar.");
+
+            for (int pip = 1; pip <= PipStatList.MaxSkillLevel; pip++)
+            {
+                Transform pipTransform = row0.Find("p" + pip);
+                Assert.That(pipTransform, Is.Not.Null, "Missing pip p" + pip);
+                Assert.That(pipTransform.GetComponent<Image>().enabled, Is.True);
+                RectTransform rect = (RectTransform)pipTransform;
+                Assert.That(rect.sizeDelta.x, Is.EqualTo(11f).Within(0.001f));
+                Assert.That(rect.sizeDelta.y, Is.EqualTo(21f).Within(0.001f));
+                Assert.That(rect.anchoredPosition.x,
+                    Is.EqualTo(218.55f + (pip - 1) * 12f).Within(0.001f));
+                Assert.That(rect.anchoredPosition.y, Is.EqualTo(-12f).Within(0.001f));
+            }
+
+            for (int m = 1; m <= 5; m++)
+            {
+                Transform numeral = row0.Find("num" + m);
+                Assert.That(numeral, Is.Not.Null, "Missing milestone numeral " + m);
+                Assert.That(numeral.gameObject.activeSelf, Is.True);
+                Assert.That(numeral.GetComponent<Text>().fontSize, Is.EqualTo(14));
+                Assert.That(numeral.GetComponent<Text>().color, Is.EqualTo(Color.black));
+            }
+
+            Text value = row0.Find("Value").GetComponent<Text>();
+            Assert.That(value.fontSize, Is.EqualTo(16));
+            Assert.That(((RectTransform)value.transform).anchoredPosition.x,
+                Is.EqualTo(525f).Within(0.001f));
+
+            Text headerName = page.Find("HeaderRow/HeaderName").GetComponent<Text>();
+            Text headerValue = page.Find("HeaderRow/HeaderValue").GetComponent<Text>();
+            Assert.That(headerName.fontSize, Is.EqualTo(16));
+            Assert.That(headerValue.fontSize, Is.EqualTo(16));
+            Assert.That(headerName.color, Is.EqualTo(PfeUiColors.PageR0));
+            Assert.That(headerValue.color, Is.EqualTo(PfeUiColors.PageR0));
+            Assert.That(((RectTransform)headerValue.transform).anchoredPosition.x,
+                Is.EqualTo(335f).Within(0.001f));
+        }
+
+        [Test]
+        public void SkillsView_PostSkillRowHasNoPips_AndValueSitsAt215()
+        {
+            FakeSource source = new FakeSource
+            {
+                Snapshot = new PipStatSnapshot
+                {
+                    Level = 20,
+                    SkillPoints = 1,
+                    Skills = new List<PipStatSkill>
+                    {
+                        new PipStatSkill("attack", 25, true, 3, 26),
+                        new PipStatSkill("tele", 0, false, 0, 0),
+                    },
+                },
+            };
+            var view = Build(source, out Transform page, out _);
+            view.SetStatus(PipStatList.SkillsSubPage);
+
+            var postRow = page.Find("Row0");
+            for (int pip = 1; pip <= PipStatList.MaxSkillLevel; pip++)
+            {
+                Assert.That(postRow.Find("p" + pip).GetComponent<Image>().enabled, Is.False,
+                    "A post skill hides `progress` (PipPageStat.as:513-523).");
+            }
+            Assert.That(postRow.Find("num1").gameObject.activeSelf, Is.False);
+            Assert.That(
+                ((RectTransform)postRow.Find("Value").transform).anchoredPosition.x,
+                Is.EqualTo(215f).Within(0.001f));
+
+            var regularRow = page.Find("Row1");
+            Assert.That(regularRow.Find("p1").GetComponent<Image>().enabled, Is.True);
+        }
+
+        [Test]
+        public void SkillsView_TopText_AndHoverIllustration_AndStickyAccept_AndHoverRefill()
+        {
+            FakeSource source = SkillsSnapshot(5, 1);
+            var view = Build(source, out Transform page, out PipBuckCompositionDefinition composition);
+
+            var sounds = new List<int>();
+            var messages = new List<string>();
+            string top = null;
+            view.SoundRequested = id => sounds.Add(id);
+            view.InfoTextRequested = key => messages.Add(key);
+            view.TopTextChanged = text => top = text;
+
+            view.SetStatus(PipStatList.SkillsSubPage);
+            Assert.That(top, Is.EqualTo("[click] - increase skill@[right click] - cancel"),
+                "setTopText(\"infoskills\") supplies the raw two-line help strip.");
+
+            HoverRow(page, 0);
+
+            Text title = page.Find("nazv").GetComponent<Text>();
+            RectTransform titleRect = (RectTransform)title.transform;
+            Assert.That(title.fontSize, Is.EqualTo(20));
+            Assert.That(title.alignment, Is.EqualTo(TextAnchor.UpperCenter));
+            Assert.That(titleRect.anchoredPosition.x, Is.EqualTo(630.95f).Within(0.001f));
+            Assert.That(titleRect.anchoredPosition.y, Is.EqualTo(-85f).Within(0.001f));
+
+            Text info = page.Find("info").GetComponent<Text>();
+            RectTransform infoRect = (RectTransform)info.transform;
+            Assert.That(info.fontSize, Is.EqualTo(14));
+            Assert.That(infoRect.sizeDelta.x, Is.EqualTo(288f).Within(0.001f));
+            Assert.That(infoRect.anchoredPosition.y, Is.EqualTo(-380.05f).Within(0.001f),
+                "setIco(5, id) moves `info` to ico.y + 220 when the skill art is visible.");
+
+            Image skill = page.Find("skill").GetComponent<Image>();
+            RectTransform skillRect = (RectTransform)skill.transform;
+            Assert.That(skill.enabled, Is.True);
+            Assert.That(skill.sprite, Is.SameAs(composition.skillIcons[0]));
+            Assert.That(skillRect.sizeDelta.x, Is.EqualTo(254f).Within(0.001f));
+            Assert.That(skillRect.sizeDelta.y, Is.EqualTo(200f).Within(0.001f));
+            Assert.That(skillRect.anchoredPosition.x, Is.EqualTo(657.7f).Within(0.001f));
+            Assert.That(skillRect.anchoredPosition.y, Is.EqualTo(-161.55f).Within(0.001f));
+
+            EventSystem eventSystem = MakeEventSystem();
+            Transform butOk = page.Find("butOk");
+            Assert.That(butOk.gameObject.activeSelf, Is.False);
+
+            // Left click: spend one point, reveal Accept, play the click, and refill the pane that the
+            // rebuild clears (the old _hoveredId early-out left it blank).
+            ClickRow(page, 0, right: false, eventSystem);
+            Assert.That(view.PendingSkillSpent, Is.EqualTo(1));
+            Assert.That(view.SkillAcceptShown, Is.True);
+            Assert.That(butOk.gameObject.activeSelf, Is.True);
+            Assert.That(sounds, Is.EqualTo(new[] { 1 }));
+            Assert.That(skill.enabled, Is.True, "Hover pane must survive the rebuild.");
+            Assert.That(infoRect.anchoredPosition.y, Is.EqualTo(-380.05f).Within(0.001f));
+
+            // Right click: unspend back to zero. The Oracle never hides butOk until setStatus.
+            ClickRow(page, 0, right: true, eventSystem);
+            Assert.That(view.PendingSkillSpent, Is.EqualTo(0));
+            Assert.That(view.SkillAcceptShown, Is.True);
+            Assert.That(butOk.gameObject.activeSelf, Is.True);
+            Assert.That(sounds, Is.EqualTo(new[] { 1, 1 }));
+
+            // Re-entering the page (SetStatus(0)) re-seeds the pending copy and hides Accept.
+            view.SetStatus(0);
+            Assert.That(view.PendingSkillSpent, Is.EqualTo(0));
+            Assert.That(view.SkillAcceptShown, Is.False);
+            Assert.That(butOk.gameObject.activeSelf, Is.False);
+        }
+
+        [Test]
+        public void SkillsView_NoPointAndNoAct_RaiseHudMessages_AndClickSoundPlaysEvenAtNoOp()
+        {
+            FakeSource source = SkillsSnapshot(0, 1, teleLevel: 0);
+            var view = Build(source, out Transform page, out _);
+            var sounds = new List<int>();
+            var messages = new List<string>();
+            view.SoundRequested = id => sounds.Add(id);
+            view.InfoTextRequested = key => messages.Add(key);
+            view.SetStatus(PipStatList.SkillsSubPage);
+
+            EventSystem eventSystem = MakeEventSystem();
+            ClickRow(page, 0, right: false, eventSystem);
+            Assert.That(messages, Is.EqualTo(new[] { "noSkillPoint" }));
+            Assert.That(sounds, Is.EqualTo(new[] { 1 }),
+                "itemClick plays pip.snd(1) whether or not the point could be spent.");
+            Assert.That(view.PendingSkillSpent, Is.EqualTo(0));
+
+            messages.Clear();
+            view.ActionsBlocked = () => true;
+            ClickRow(page, 0, right: false, eventSystem);
+            ClickRow(page, 0, right: true, eventSystem);
+            Assert.That(messages, Is.EqualTo(new[] { "noAct", "noAct" }));
+            Assert.That(sounds, Is.EqualTo(new[] { 1 }),
+                "A blocked click returns before the sound (PipPageStat.as:867-871).");
+        }
+
+        [Test]
+        public void SkillsView_AcceptCommitsTheCapturedBaselineDelta()
+        {
+            FakeSource source = SkillsSnapshot(5, 1);
+            var view = Build(source, out Transform page, out _);
+            var sounds = new List<int>();
+            int committedCount = 0;
+            view.SoundRequested = id => sounds.Add(id);
+            view.SkillsCommitted = () => committedCount++;
+            view.SetStatus(PipStatList.SkillsSubPage);
+
+            EventSystem eventSystem = MakeEventSystem();
+            ClickRow(page, 0, right: false, eventSystem);
+            ClickRow(page, 0, right: false, eventSystem);   // tele 0 -> 2
+
+            Assert.That(view.TransOk(), Is.True);
+            Assert.That(source.Committed.Count, Is.EqualTo(1));
+            Assert.That(source.Committed[0].SkillId, Is.EqualTo("tele"));
+            Assert.That(source.Committed[0].Points, Is.EqualTo(2));
+            Assert.That(source.Snapshot.SkillPoints, Is.EqualTo(3));
+            Assert.That(committedCount, Is.EqualTo(1));
+            Assert.That(sounds, Is.EqualTo(new[] { 1, 1, 3 }),
+                "Two clicks plus the accept's pip.snd(3).");
+            Assert.That(view.SkillAcceptShown, Is.False);
         }
     }
 }

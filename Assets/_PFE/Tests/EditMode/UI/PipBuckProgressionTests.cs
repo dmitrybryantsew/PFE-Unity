@@ -64,17 +64,18 @@ namespace PFE.Tests.EditMode.UI
         /// that updated only the bar would show "0" beside a bar that says otherwise.
         /// </summary>
         [Test]
-        public void APendingPoint_RaisesTheTierAndTheBar_WithoutTouchingTheStoredLevel()
+        public void APendingPoint_RaisesTheTierAndThePendingLevel_WithoutTouchingTheStoredLevel()
         {
             PipStatSnapshot s = Skills(3);
             s.PendingSkillLevels = new Dictionary<string, int> { { "melee", 3 } };
 
             PipStatRow row = RowFor(s, "melee");
 
-            // `Pers.getSkLevel(3)` is tier 1 (>=2), and the bar is the level over the twenty-pip cap.
+            // `Pers.getSkLevel(3)` is tier 1 (>=2); the pip clip colours i <= MinLevel committed
+            // (frame 2) and MinLevel < i <= Level pending (frame 3).
             Assert.AreEqual("1", row.Value, "The value is the TIER, not the level (:526).");
-            Assert.AreEqual(3f / PipStatList.MaxSkillLevel, row.Bar, 1e-5f,
-                "The bar follows the pending level — it is the same twenty pips the Oracle lights.");
+            Assert.AreEqual(2f, row.MinLevel, "The stored level is minlvl — committed pips.");
+            Assert.AreEqual(3f, row.Level, "The pending level is lvl — the extra pending pip.");
             Assert.AreEqual(2, s.Skills[0].Level,
                 "The snapshot's stored level is untouched: a click is page state until the accept.");
         }
@@ -86,7 +87,31 @@ namespace PFE.Tests.EditMode.UI
             PipStatRow row = RowFor(Skills(3), "melee");
 
             Assert.AreEqual("1", row.Value);
-            Assert.AreEqual(2f / PipStatList.MaxSkillLevel, row.Bar, 1e-5f);
+            Assert.AreEqual(2f, row.MinLevel);
+            Assert.AreEqual(2f, row.Level);
+            Assert.IsTrue(row.ShowProgress);
+        }
+
+        /// <summary>
+        /// The pending copy keeps its own <c>minlvl</c>: if the stored level changes under a live
+        /// allocation, what was committed at page entry stays committed and only the delta is pending.
+        /// </summary>
+        [Test]
+        public void APendingAllocation_KeepsItsCapturedMinLevel_WhenTheStoredLevelMoves()
+        {
+            PipStatSnapshot s = Skills(3);
+            s.PendingSkillLevels = new Dictionary<string, int> { { "melee", 4 } };
+            s.PendingSkillMinLevels = new Dictionary<string, int> { { "melee", 2 } };
+            s.Skills = new List<PipStatSkill>
+            {
+                new PipStatSkill("melee", 3, false, 0, 0),
+                new PipStatSkill("tele", 0, false, 0, 0),
+            };
+
+            PipStatRow row = RowFor(s, "melee");
+
+            Assert.AreEqual(2f, row.MinLevel, "minlvl is the captured baseline, not the moved stored 3.");
+            Assert.AreEqual(4f, row.Level);
         }
 
         /// <summary>

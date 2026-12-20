@@ -1132,6 +1132,12 @@ namespace PFE.Systems.Map.Streaming
                 motor.RepositionForRoom(toRoom, spawnPos);
             }
 
+            var playerController = player.GetComponent<PFE.Entities.Player.PlayerController>();
+            if (playerController != null && toRoom != null)
+            {
+                playerController.SetObjectPhysicsLayer(toRoom.ObjectPhysicsLayer);
+            }
+
             // Snap camera directly to player in the new room — or to the room centre when the
             // room-static camera is enabled. Same one-frame-flash reason as ApplyRestoredRoom.
             Camera mainCam = Camera.main;

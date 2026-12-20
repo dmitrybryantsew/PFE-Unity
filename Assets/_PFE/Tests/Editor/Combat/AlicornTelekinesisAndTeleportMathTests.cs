@@ -205,8 +205,7 @@ namespace PFE.Tests.Editor.Combat
         [Test]
         public void ThrowImpulse_IsZero_WhenTheTargetSitsOnTheObject()
         {
-            // AS3's `norma` would divide by zero and add NaN to the velocity. A NaN position makes the
-            // prop disappear, which is a worse failure than a throw that does not happen.
+            // AS3's `norma` leaves a zero-length vector at zero (there is nothing to scale down).
             AlicornTelekinesisMath.ThrowImpulse(
                 targetIsUnit: false, facing: 1,
                 objectX: 100f, objectCentreY: 100f, celX: 100f, celY: 100f,
@@ -215,6 +214,83 @@ namespace PFE.Tests.Editor.Combat
 
             Assert.AreEqual(0f, ix);
             Assert.AreEqual(0f, iy);
+        }
+
+        [Test]
+        public void ThrowImpulse_ForAShortPropThrow_KeepsTheRawVector_NotScaledUpToThrowForce()
+        {
+            // AS3 `Obj.norma` only scales DOWN when length > cap; a target closer than throwForce
+            // keeps its raw displacement vector (Obj.as:248-257). This is the C-04 parity rule.
+            AlicornTelekinesisMath.ThrowImpulse(
+                targetIsUnit: false, facing: 1,
+                objectX: 0f, objectCentreY: 0f, celX: 5f, celY: 0f,
+                throwForce: 30f, massa: 1f,
+                out float ix, out float iy);
+
+            Assert.AreEqual(5f, ix, 1e-3f);
+            Assert.AreEqual(1.25f, iy, 1e-3f, "raw vector plus the |dx|/4 upward bias");
+            Assert.Less(Mathf.Sqrt(ix * ix + iy * iy), 30f,
+                "norma must not scale a short throw up to throwForce");
+        }
+
+        [Test]
+        public void TelekinesisMath_Norma_ClampsAtMost_AndNeverScalesUp()
+        {
+            TelekinesisMath.Norma(3f, 4f, 10f, out float shortX, out float shortY);
+            Assert.AreEqual(3f, shortX, 1e-4f);
+            Assert.AreEqual(4f, shortY, 1e-4f, "length 5 <= cap 10 keeps the raw vector");
+
+            TelekinesisMath.Norma(6f, 8f, 5f, out float longX, out float longY);
+            Assert.AreEqual(3f, longX, 1e-4f);
+            Assert.AreEqual(4f, longY, 1e-4f, "length 10 > cap 5 is scaled down to 5");
+
+            TelekinesisMath.Norma(0f, 0f, 30f, out float zeroX, out float zeroY);
+            Assert.AreEqual(0f, zeroX);
+            Assert.AreEqual(0f, zeroY);
+        }
+
+        [Test]
+        public void PlayerThrowImpulse_ShortVector_IsNotScaledUp_AndLongVector_IsCappedAtThrowForce()
+        {
+            // object (10, 0), player eye (0, 0): dx = 10, dy = -10, length ≈ 14.14 < throwForce 30.
+            TelekinesisMath.ThrowImpulse(
+                objectX: 10f, objectY: 0f, objectHalfHeight: 0f,
+                playerX: 0f, playerY: 0f, playerHalfHeight: 0f,
+                throwForce: 30f, mana: 1000f, cost: 100f,
+                out float shortX, out float shortY);
+            Assert.AreEqual(10f, shortX, 1e-3f);
+            Assert.AreEqual(-10f, shortY, 1e-3f, "raw vector kept when length < throwForce");
+
+            // Far object: length ~1000 > 30 -> capped to 30 but not normalised up from a short vector.
+            TelekinesisMath.ThrowImpulse(
+                objectX: 1000f, objectY: 0f, objectHalfHeight: 0f,
+                playerX: 0f, playerY: 0f, playerHalfHeight: 0f,
+                throwForce: 30f, mana: 1000f, cost: 0f,
+                out float farX, out float farY);
+            Assert.AreEqual(30f, Mathf.Sqrt(farX * farX + farY * farY), 1e-3f);
+            Assert.Greater(farX, 0f);
+            Assert.Less(farY, 0f, "the 10 px upward bias in AS3 y-down maps to negative Unity y here");
+        }
+
+        [Test]
+        public void PlayerThrowImpulse_PartialMana_CapsAtTheScaledForce_WithoutScalingAShortVectorUp()
+        {
+            TelekinesisMath.ThrowImpulse(
+                objectX: 10f, objectY: 0f, objectHalfHeight: 0f,
+                playerX: 0f, playerY: 0f, playerHalfHeight: 0f,
+                throwForce: 30f, mana: 50f, cost: 100f,
+                out float shortX, out float shortY);
+            Assert.AreEqual(10f, shortX, 1e-3f);
+            Assert.AreEqual(-10f, shortY, 1e-3f,
+                "scaled cap is 15; length 14.14 is still below it, so norma keeps the raw vector");
+
+            TelekinesisMath.ThrowImpulse(
+                objectX: 1000f, objectY: 0f, objectHalfHeight: 0f,
+                playerX: 0f, playerY: 0f, playerHalfHeight: 0f,
+                throwForce: 30f, mana: 50f, cost: 100f,
+                out float farX, out float farY);
+            Assert.AreEqual(15f, Mathf.Sqrt(farX * farX + farY * farY), 1e-3f,
+                "scale = throwForce * mana / cost = 15");
         }
 
         // ── findBox's gates (:1143-1157) ────────────────────────────────────────────────────────

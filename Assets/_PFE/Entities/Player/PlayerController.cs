@@ -56,6 +56,14 @@ namespace PFE.Entities.Player
                     : TileQueryConstants.PlayerPorogGrounded)
                 : TileQueryConstants.PlayerPorogJump;
 
+        /// <summary>
+        /// AS3 <c>UnitPlayer.as:466</c> — <c>neujazMax = this.pers.neujazMax</c> — which is the
+        /// difficulty-scaled <see cref="PFE.Entities.Units.ContactInvulnerabilityMath.PlayerMaxTicks"/>:
+        /// 30 by default, 20 at difficulty 3 and 15 at difficulty 4.
+        /// </summary>
+        protected override int ContactInvulnerabilityMaxTicks =>
+            PFE.Entities.Units.ContactInvulnerabilityMath.PlayerMaxTicks(GlobalDifficulty.Value);
+
         [Header("Player Specifics")]
         [SerializeField]
         [Tooltip("Should the player always face the mouse cursor?")]
