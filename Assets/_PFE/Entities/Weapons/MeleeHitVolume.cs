@@ -258,7 +258,12 @@ namespace PFE.Entities.Weapons
         {
             if (DoorPropAtPixel(px, py) != null) return true;
 
-            TileData tile = GridTileAtPixel(px, py);
+            ITileQueryService query = OwnerQuery;
+            if (query == null || query.Room == null) return false;
+
+            Vector2 localPx = new Vector2(px, py) - query.OriginPixel;
+            Vector2Int coord = WorldCoordinates.PixelToTile(localPx);
+            TileData tile = query.Room.GetTileAtCoord(coord);
 
             // Wall covers phis == 1 and phis == 2 (a closed grate is level-2 solid: a blade stops on
             // it exactly as the oracle's phis == 2 says, where a bullet flies through). Platforms and
@@ -268,10 +273,10 @@ namespace PFE.Entities.Weapons
                 return false;
             }
 
-            Vector2 localPx = LocalPixel(px, py, out _);
-            Rect bounds = tile.GetBounds();
-            return localPx.x >= bounds.xMin && localPx.x <= bounds.xMax &&
-                   localPx.y >= bounds.yMin && localPx.y <= bounds.yMax;
+            // Raised (heightLevel) tiles are solid only in their lower part; the hollow upper air is
+            // not a surface a blade can hit, matching AS3's phX1..phY2 bounds test.
+            return ProjectilePhysicsMath.IsPointInsideSolidTileBounds(
+                coord.x, coord.y, tile.HeightScale, localPx);
         }
 
         // The grid tile containing a world-pixel position, through the wielder's room binding —
@@ -300,38 +305,47 @@ namespace PFE.Entities.Weapons
         /// this question inside <c>Bullet.run()</c>'s unit loop and, on a "yes", sets
         /// <c>this.off = true; return</c> — the swing is cancelled outright, not merely deflected.
         ///
-        /// <para><b>The segment's two ends, and the one place this is an approximation.</b> AS3 walks
+        /// <para><b>The segment's origin and its two ends.</b> AS3 walks
         /// <c>Weapon.isLine(X, Y)</c> → <c>owner.loc.isLine(weaponX, weaponY, bulletX, bulletY)</c>
         /// (<c>Weapon.as:1658-1665</c>), i.e. from the <i>weapon's sprung position</i> to the point the
         /// blade has reached. This volume is never told the weapon's position — <see cref="BindMove"/>
-        /// carries the two tips and nothing else — so the segment starts at the <b>wielder's body
-        /// centre</b> and ends at the <b>target's collider centre</b>.</para>
-        ///
-        /// <para>That substitution is deliberately the <i>short</i> one: the blade base hovers out
-        /// toward the aim point, so the oracle's segment is always at least as long as this one. The
-        /// gate therefore fails <b>open</b> — it can miss a wall the oracle would have caught (a blade
-        /// base that has swung past a corner), but it cannot invent a block that the oracle would not
-        /// have made. A gate that blocks a legitimate hit is worse than the bug it fixes, and this file
-        /// has no offline coverage: <c>MeleeHitVolume</c> is a <c>MonoBehaviour</c> and every fixture
-        /// that touches one dies with an <c>ECall</c>. The arithmetic itself is covered by
-        /// <see cref="MeleeLineOfSightMath"/>; only this binding is play-test-only.</para>
+        /// carries the two tips and nothing else — so the check walks:
+        /// (a) the wielder's <b>upper torso</b> (<see cref="MeleeLineOfSightMath.InteractionEyePointPx"/>,
+        /// matching AS3's upper-body origin rather than the unit's feet) to the
+        /// <b>target's collider centre</b>, and (b) the same torso point to the blade's
+        /// <c>transform.position</c> (the swept midpoint this volume was moved to). If either segment
+        /// crosses a solid wall or closed door the swing is blocked.</para>
         ///
         /// <para><b>A closed door counts, and that is the oracle's answer.</b> AS3's <c>Box.initDoor</c>
         /// stamps a door's cells <c>phis == 1</c> (<c>Box.as:666</c>), so <c>isLine</c> stops on a closed
         /// door. The port has no tile on those cells (they are <c>_</c> in the shipped room maps), so the
         /// door box's own surface stands in for them — the same substitution
         /// <see cref="IsSurfaceAtPixel"/> already makes for the tile sweep, and for the same reason:
-        /// without it the swing passes through a shut door exactly as a bullet did.</para>
+        /// without it the swing passes through a shut door exactly as a bullet did. A swing aimed at
+        /// the door itself still damages it through <see cref="SweepTilesForImpact"/>, which runs on
+        /// the swept tip path independently of this unit-hit gate.</para>
         /// </summary>
         private bool IsLineBlockedTo(Collider2D target)
         {
             ResolveOwner();
             if (_ownerUnit == null || OwnerQuery == null || OwnerQuery.Room == null) return false;
 
-            Vector2 fromPx = (Vector2)_ownerUnit.transform.position * TileQueryConstants.UnitToPixel;
-            Vector2 toPx   = (Vector2)target.bounds.center      * TileQueryConstants.UnitToPixel;
+            UnitDefinition stats = _ownerUnit.Stats;
+            float bodyHeight = stats != null && stats.Height > 0f ? stats.Height : 0.7f;
+            Vector2 ownerFeetPx = new Vector2(_ownerUnit.transform.position.x, _ownerUnit.FeetWorldY)
+                                  * TileQueryConstants.UnitToPixel;
+            Vector2 fromPx = MeleeLineOfSightMath.InteractionEyePointPx(
+                ownerFeetPx, bodyHeight * TileQueryConstants.UnitToPixel);
 
-            return MeleeLineOfSightMath.IsBlocked(fromPx.x, fromPx.y, toPx.x, toPx.y, IsLineBlockingAtPixel);
+            Vector2 toPx = (Vector2)target.bounds.center * TileQueryConstants.UnitToPixel;
+            if (MeleeLineOfSightMath.IsBlocked(fromPx.x, fromPx.y, toPx.x, toPx.y, IsLineBlockingAtPixel))
+            {
+                return true;
+            }
+
+            Vector2 bladePosPx = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+            return MeleeLineOfSightMath.IsBlocked(
+                fromPx.x, fromPx.y, bladePosPx.x, bladePosPx.y, IsLineBlockingAtPixel);
         }
 
         /// <summary>
@@ -360,15 +374,12 @@ namespace PFE.Entities.Weapons
                     // AS3 tests the sample against the tile's physical bounds (phX1..phX2), not
                     // against its cell. For a full wall they coincide; the test is kept because a
                     // `Solid` cell that is not a full box exists (a form row), and the oracle's
-                    // answer there is "the point missed the shape".
-                    if (tile != null)
+                    // answer there is "the point missed the shape". Raised heightLevel tiles are
+                    // also handled here so their hollow upper air does not block a swing.
+                    if (tile != null && ProjectilePhysicsMath.IsPointInsideSolidTileBounds(
+                            coord.x, coord.y, tile.HeightScale, localPx))
                     {
-                        Rect bounds = tile.GetBounds();
-                        if (localPx.x >= bounds.xMin && localPx.x <= bounds.xMax &&
-                            localPx.y >= bounds.yMin && localPx.y <= bounds.yMax)
-                        {
-                            return true;
-                        }
+                        return true;
                     }
                 }
             }

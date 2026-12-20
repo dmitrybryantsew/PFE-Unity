@@ -247,6 +247,80 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                     new Vector2(100f, 0f), 70f, new Vector2(105f, 50f), px => true),
                 "n == 1 for a segment shorter than one 9 px sub-step: the loop does not run (AS3).");
         }
+
+        // ── ClampAimToFirstWall — AS3 WClub.lineCel() / UnitPlayer.lineCel() ──
+
+        [Test]
+        public void ClampAim_NullPredicateReturnsTheAimUnchanged()
+        {
+            var origin = new Vector2(0f, 20f);
+            var aim = new Vector2(160f, 40f);
+
+            Vector2 result = MeleeLineOfSightMath.ClampAimToFirstWall(origin, aim, null);
+
+            Assert.AreEqual(aim.x, result.x, 1e-5f);
+            Assert.AreEqual(aim.y, result.y, 1e-5f);
+        }
+
+        [Test]
+        public void ClampAim_OpenCorridorReturnsTheAimUnchanged()
+        {
+            var origin = new Vector2(0f, 20f);
+            var aim = new Vector2(260f, 45f);
+
+            Vector2 result = MeleeLineOfSightMath.ClampAimToFirstWall(origin, aim, px => false);
+
+            Assert.AreEqual(aim.x, result.x, 1e-5f,
+                "An unobstructed path leaves the aim cell exactly at the cursor, as UnitPlayer.lineCel() does.");
+            Assert.AreEqual(aim.y, result.y, 1e-5f);
+        }
+
+        [Test]
+        public void ClampAim_OneTileWallClampsAtOrBeforeTheWall_NeverPastItsFarFace()
+        {
+            var origin = new Vector2(0f, 20f);
+            var aim = new Vector2(160f, 20f);
+
+            Vector2 result = MeleeLineOfSightMath.ClampAimToFirstWall(origin, aim, SolidTile(2, 0));
+
+            Assert.That(result.x, Is.GreaterThanOrEqualTo(80f),
+                "The aim must reach the wall's near face (x = 80) so a swing can damage the tile.");
+            Assert.That(result.x, Is.LessThanOrEqualTo(120f),
+                "The blade must never land past the wall's far face (x = 120).");
+            Assert.That(result.x, Is.LessThan(aim.x),
+                "The raw cursor beyond the wall must be clamped back.");
+        }
+
+        [Test]
+        public void ClampAim_MultiTileWallStopsAtTheFirstWall()
+        {
+            var origin = new Vector2(0f, 20f);
+            var aim = new Vector2(300f, 20f);
+
+            Vector2 result = MeleeLineOfSightMath.ClampAimToFirstWall(
+                origin, aim,
+                px => px.x >= 80f && px.x <= 160f && px.y >= 0f && px.y <= 40f);
+
+            Assert.That(result.x, Is.LessThan(120f),
+                "The clamp stops inside the first wall tile (80..120), not past the second (up to 160).");
+            Assert.That(result.x, Is.GreaterThanOrEqualTo(80f),
+                "The clamped sample lies on the first wall.");
+        }
+
+        [Test]
+        public void ClampAim_ReturnsTheFirstBlockingSample()
+        {
+            // 90 px is 11 sub-steps of 90/11. The samples are 8.18, 16.36, 24.55, 32.73, 40.91...
+            // The wall begins at 40, so the fifth sample is the first blocker.
+            var origin = new Vector2(0f, 0f);
+            var aim = new Vector2(90f, 0f);
+
+            Vector2 result = MeleeLineOfSightMath.ClampAimToFirstWall(origin, aim, px => px.x >= 40f);
+
+            Assert.AreEqual(90f * 5f / 11f, result.x, 1e-4f,
+                "UnitPlayer.lineCel() leaves celX/celY at the blocking sample itself.");
+            Assert.AreEqual(0f, result.y, 1e-4f);
+        }
     }
 
     /// <summary>
@@ -264,6 +338,9 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         private const string VolumePath = "Entities/Weapons/MeleeHitVolume.cs";
         private const string PlayerControllerPath = "Entities/Player/PlayerController.cs";
         private const string PlayerActionInteractorPath = "Entities/Player/PlayerActionInteractor.cs";
+        private const string MeleeControllerPath = "Sim/Weapons/Controllers/MeleeWeaponController.cs";
+        private const string PlayerLoadoutPath = "Systems/Weapons/PlayerWeaponLoadout.cs";
+        private const string EnemyMountPath = "Systems/Weapons/EnemyWeaponMount.cs";
 
         private static string ReadNet(string fileName)
         {
@@ -419,6 +496,68 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "The host helper delegates to the shared isLine arithmetic.");
             Assert.That(helper, Does.Contain("IsDoorBox()"),
                 "Only a door box's own cells are exempt from blocking its own interaction.");
+        }
+
+        [Test]
+        public void MeleeWeaponController_ExposesIsSolidWallAtWorld_AndClampsAimThroughTheLine()
+        {
+            string source = SourceLint.ReadStripped(MeleeControllerPath);
+
+            Assert.That(source, Does.Contain("public Func<Vector2, bool> IsSolidWallAtWorld"),
+                "The rigs need a property to hand the lineCel() tile lookup to the controller.");
+
+            string aim = SourceLint.MethodBody(source, "private void UpdateAimCell(");
+            Assert.That(aim, Does.Contain("MeleeLineOfSightMath.ClampAimToFirstWall("),
+                "AS3 WClub.as:258 / :276 clamps celX/celY through lineCel(); without this call the " +
+                "blade aim still crosses a wall.");
+            Assert.That(aim, Does.Contain("IsSolidWallAtWorld"),
+                "The clamp must use the rig-supplied wall probe.");
+        }
+
+        [Test]
+        public void PlayerWeaponLoadout_AndEnemyWeaponMount_WireIsSolidWallAtWorld()
+        {
+            string loadout = SourceLint.ReadStripped(PlayerLoadoutPath);
+            Assert.That(loadout, Does.Contain("IsSolidWallAtWorld = IsSolidTileAtWorld"),
+                "The player's melee controller must receive the solid-tile probe WALL-01 added.");
+
+            string mount = SourceLint.ReadStripped(EnemyMountPath);
+            Assert.That(mount, Does.Contain("IsSolidWallAtWorld = IsSolidTileAtWorld"),
+                "The enemy's melee controller must receive a TileQuery-backed wall probe.");
+            Assert.That(mount, Does.Contain("private bool IsSolidTileAtWorld(Vector2 worldUnits)"),
+                "The enemy probe must be backed by the owner's TileQuery with a null-safe fallback.");
+        }
+
+        [Test]
+        public void MeleeHitVolume_IsLineBlockedTo_UsesUpperTorsoAndBothSegments()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(VolumePath), "private bool IsLineBlockedTo(Collider2D target)");
+
+            Assert.That(body, Does.Contain("InteractionEyePointPx("),
+                "The isLine origin is the upper torso (AS3 `Y - scY * 0.75`), not the unit's feet.");
+            Assert.That(body, Does.Not.Contain("(Vector2)_ownerUnit.transform.position *"),
+                "The old feet-origin segment let a swing pass over a low wall.");
+            Assert.That(body, Does.Contain("FeetWorldY"),
+                "The eye point is built from the feet plus body height * 0.75.");
+            Assert.That(body, Does.Contain("target.bounds.center"),
+                "The torso-to-target segment must still be checked.");
+            Assert.That(body, Does.Contain("bladePosPx"),
+                "AS3 also checks the torso-to-blade segment (`Weapon.isLine(bullet.X, bullet.Y)`).");
+        }
+
+        [Test]
+        public void MeleeHitVolume_TilePredicates_UseRaisedTileBounds()
+        {
+            string source = SourceLint.ReadStripped(VolumePath);
+
+            string linePredicate = SourceLint.MethodBody(source, "private bool IsLineBlockingAtPixel(float px, float py)");
+            Assert.That(linePredicate, Does.Contain("ProjectilePhysicsMath.IsPointInsideSolidTileBounds("),
+                "A heightLevel tile's hollow upper air must not block a swing.");
+
+            string surfacePredicate = SourceLint.MethodBody(source, "private bool IsSurfaceAtPixel(float px, float py)");
+            Assert.That(surfacePredicate, Does.Contain("ProjectilePhysicsMath.IsPointInsideSolidTileBounds("),
+                "A swing must not damage the hollow upper air of a heightLevel tile.");
         }
     }
 }

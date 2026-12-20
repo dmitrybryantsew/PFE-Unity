@@ -126,5 +126,46 @@ namespace PFE.Systems.Weapons
         {
             return IsBlocked(InteractionEyePointPx(ownerFeetPx, bodyHeightPx), targetCentrePx, isBlockingAtPx);
         }
+
+        /// <summary>
+        /// AS3 <c>WClub.lineCel()</c> (<c>WClub.as:208-230</c>) / <c>UnitPlayer.lineCel()</c>
+        /// (<c>UnitPlayer.as:2966-2990</c>) — clamp the aim point to the first blocking sample along
+        /// the segment from the weapon's origin, so the blade never reaches through a wall.
+        ///
+        /// <para>Both oracle versions walk the sub-step grid at <c>World.maxdelta</c> and, on the first
+        /// sample that lands inside a solid cell's physical bounds, leave the cell at <b>that blocking
+        /// sample</b> and return failure (0). The aim point itself is therefore the near face of the
+        /// wall — far enough for the tile sweep to damage the wall the swing hit, never far enough to
+        /// reach an enemy behind it.</para>
+        ///
+        /// <para>The final sample (<paramref name="aimPx"/>) is included here, so an aim point that is
+        /// itself inside a wall is also clamped instead of being accepted. When no sample blocks, the
+        /// original aim point is returned unchanged, matching <c>UnitPlayer.lineCel()</c>'s success
+        /// path.</para>
+        /// </summary>
+        public static Vector2 ClampAimToFirstWall(
+            Vector2 originPx, Vector2 aimPx,
+            Func<Vector2, bool> isBlockingAtPx,
+            float maxDeltaPx = UnitSweepMath.MaxDeltaPx)
+        {
+            if (isBlockingAtPx == null) return aimPx;
+
+            float dx = aimPx.x - originPx.x;
+            float dy = aimPx.y - originPx.y;
+            float step = maxDeltaPx > 0f ? maxDeltaPx : UnitSweepMath.MaxDeltaPx;
+            int steps = Math.Max(1, (int)Math.Floor(Math.Max(Math.Abs(dx), Math.Abs(dy)) / step) + 1);
+
+            for (int i = 1; i <= steps; i++)
+            {
+                double t = (double)i / steps;
+                Vector2 samplePx = new Vector2(
+                    (float)(originPx.x + dx * t),
+                    (float)(originPx.y + dy * t));
+
+                if (isBlockingAtPx(samplePx)) return samplePx;
+            }
+
+            return aimPx;
+        }
     }
 }

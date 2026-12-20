@@ -7,6 +7,7 @@ using PFE.Entities.Weapons;
 using PFE.Systems.Audio;
 using PFE.Systems.Combat;
 using PFE.Systems.Inventory;
+using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Weapons.Controllers;
 using PFE.Core.Profiling;
@@ -533,7 +534,37 @@ namespace PFE.Systems.Weapons
             }
 
             melee.HitVolume = _meleeVolume;
+            melee.IsSolidWallAtWorld = IsSolidTileAtWorld;
             _meleeVolume.SetActive(false);
+        }
+
+        /// <summary>
+        /// Whether a solid wall tile covers a world-space point — the enemy side of
+        /// <see cref="MeleeWeaponController.IsSolidWallAtWorld"/>'s <c>lineCel()</c> aim clamp
+        /// (<c>WClub.as:258</c> / <c>:276</c>). Backed by the owner's <c>TileQuery</c>, with a
+        /// null-safe open-ground answer when the mount has no unit or room.
+        /// </summary>
+        private bool IsSolidTileAtWorld(Vector2 worldUnits)
+        {
+            if (_owner == null) _owner = GetComponentInParent<UnitController>();
+            ITileQueryService query = _owner != null ? _owner.TileQuery : null;
+            if (query == null || query.Room == null)
+            {
+                return false;
+            }
+
+            Vector2 worldPx = worldUnits * TileQueryConstants.UnitToPixel;
+            Vector2 localPx = worldPx - query.OriginPixel;
+            Vector2Int coord = WorldCoordinates.PixelToTile(localPx);
+
+            if (query.ClassifySurface(coord) != SurfaceKind.Solid)
+            {
+                return false;
+            }
+
+            TileData tile = query.Room.GetTileAtCoord(coord);
+            return tile != null && ProjectilePhysicsMath.IsPointInsideSolidTileBounds(
+                coord.x, coord.y, tile.HeightScale, localPx);
         }
 
         /// <summary>Aim the weapon at a world-space point (AS3 <c>celX</c>/<c>celY</c>).</summary>

@@ -4,6 +4,7 @@ using UnityEngine;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Systems.Combat;
+using PFE.Systems.Map.TileQuery;
 
 namespace PFE.Systems.Weapons.Controllers
 {
@@ -15,10 +16,13 @@ namespace PFE.Systems.Weapons.Controllers
     /// swept geometry, and the damage/knock shape (<c>meleeDamMult</c> on damage only, knock =
     /// <c>storona, -0.2</c>).</para>
     ///
-    /// <para><b>The <c>lineCel()</c> tile clamp on the aim cell is the one remaining approximation</b>
-    /// (<c>WClub.as:258</c> / <c>:276</c>): it needs a tile query this controller does not have, so a
-    /// cell inside a wall is not clamped. The <c>isLine</c> gate that used to be listed beside it is
-    /// <b>landed</b> — see below.</para>
+    /// <para><b>The <c>lineCel()</c> tile clamp on the aim cell is implemented</b>
+    /// (<c>WClub.as:258</c> / <c>:276</c>): the rig supplies
+    /// <see cref="IsSolidWallAtWorld"/> (a wall/closed-door probe wired by
+    /// <c>PlayerWeaponLoadout</c> and <c>EnemyWeaponMount</c>), and <see cref="UpdateAimCell"/>
+    /// clamps the aim through <see cref="PFE.Systems.Weapons.MeleeLineOfSightMath.ClampAimToFirstWall"/>.
+    /// When the property is null the clamp fails open, so controller unit tests stay pure. The
+    /// <c>isLine</c> hit gate is <b>landed</b> beside it — see below.</para>
     ///
     /// <para><b>The <c>isLine</c> gate lives in <c>MeleeHitVolume</c>, not here.</b> Every WClub weapon
     /// sets <c>checkLine = true</c> on its bullet (<c>WClub.as:161-162</c>), and <c>Bullet.run()</c> then
@@ -218,6 +222,14 @@ namespace PFE.Systems.Weapons.Controllers
         // Typed as the interface so EditMode tests can substitute a recording stub; the real
         // MeleeHitVolume caches its collider in Awake, which never runs for AddComponent in EditMode.
         public IMeleeHitVolume HitVolume { get; set; }
+
+        /// <summary>
+        /// "Is this world-space point (Unity units) inside a solid wall tile or closed door?" —
+        /// the tile lookup behind AS3's <c>lineCel()</c> aim clamp (<c>WClub.as:258</c> / <c>:276</c>).
+        /// Supplied per rig by <c>PlayerWeaponLoadout</c> and <c>EnemyWeaponMount</c>; null (the
+        /// default, and every pure controller test) fails open so a swing's aim is left untouched.
+        /// </summary>
+        public Func<Vector2, bool> IsSolidWallAtWorld { get; set; }
 
         /// <summary>
         /// The owner's <b>body</b>, for the three things the melee spring reads off <c>owner</c> that
@@ -561,11 +573,10 @@ namespace PFE.Systems.Weapons.Controllers
         /// an arc about the weapon's own position and the <i>tip</i> is what should land on the
         /// cursor. The facing has <b>hysteresis</b>: it only flips once the cursor is more than
         /// <c>100*storona</c> behind the body, so a swing that sweeps across the character does not
-        /// turn the weapon round mid-arc. Note AS3 also runs <c>lineCel()</c> here and ignores its
-        /// return value, using only its side effect (clamping the cell to the first solid tile). The
-        /// port has no tile query on this path, so a cell inside a wall is not clamped — the last
-        /// remaining piece of the melee wall story, and a different one from the <c>isLine</c> hit gate
-        /// (which is landed in <c>MeleeHitVolume</c>).</para>
+        /// turn the weapon round mid-arc. A raw cursor inside or beyond a wall is clamped to the
+        /// first blocking sample by <see cref="IsSolidWallAtWorld"/> +
+        /// <see cref="PFE.Systems.Weapons.MeleeLineOfSightMath.ClampAimToFirstWall"/> before any of
+        /// this runs, matching AS3's <c>lineCel()</c> side effect (<c>WClub.as:258</c>).</para>
         ///
         /// <para><b>mtip 1 — thrust</b> (<c>:265-279</c>). The cell is captured from the cursor
         /// <b>once per attack</b> and then frozen for the whole swing, so a thrust commits to the
@@ -580,6 +591,18 @@ namespace PFE.Systems.Weapons.Controllers
         /// </summary>
         private void UpdateAimCell(Vector2 holdPoint, Vector2 aimTarget, float bodyX, float bodyFacing)
         {
+            // AS3's lineCel() aim clamp (WClub.as:258 / :276): sample from the weapon's origin to
+            // the raw cursor and stop at the first wall so the blade cannot pass through it.
+            if (IsSolidWallAtWorld != null)
+            {
+                Vector2 originPx = new Vector2(State.X, State.Y) * TileQueryConstants.UnitToPixel;
+                Vector2 aimPx    = aimTarget * TileQueryConstants.UnitToPixel;
+                Vector2 clampedPx = MeleeLineOfSightMath.ClampAimToFirstWall(
+                    originPx, aimPx,
+                    px => IsSolidWallAtWorld(px * TileQueryConstants.PixelToUnit));
+                aimTarget = clampedPx * TileQueryConstants.PixelToUnit;
+            }
+
             if (_def.meleeType == MeleeType.Horizontal)
             {
                 _storona = MeleeSpringMath.SwingFacing(aimTarget.x, bodyX, bodyFacing,

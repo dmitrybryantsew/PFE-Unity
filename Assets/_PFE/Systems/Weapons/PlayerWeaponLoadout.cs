@@ -625,6 +625,7 @@ namespace PFE.Systems.Weapons
             if (_current is MeleeWeaponController meleeCtrl)
             {
                 meleeCtrl.HitVolume = _meleeHitVolume;
+                meleeCtrl.IsSolidWallAtWorld = IsSolidTileAtWorld;
                 _meleeHitVolume?.SetActive(false);   // ensure disabled until first swing
             }
             else
