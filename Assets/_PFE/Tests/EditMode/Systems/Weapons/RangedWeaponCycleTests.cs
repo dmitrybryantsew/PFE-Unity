@@ -379,6 +379,24 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         }
 
         [Test]
+        public void HoldingTheTrigger_WithAutomaticTrigger_FiresAtTheWeaponCadence()
+        {
+            // AS3 Weapon.as:339-342 sets `auto = true` on every non-player weapon, and
+            // EnemyWeaponMount.Initialize mirrors that with AutomaticTrigger. A held trigger on a
+            // semi-auto enemy weapon therefore streams at rapid cadence instead of firing once.
+            using var rig = new Rig(MakeDef(rapid: 10f));
+            Assert.IsFalse(rig.Def.IsAuto, "Fixture premise: rapid 10 is a semi-auto weapon.");
+            rig.State.AutomaticTrigger = true;
+
+            int plans = HoldFor(rig, 90);
+
+            Assert.Greater(plans, 1,
+                "With AutomaticTrigger (AS3 auto=true) a held trigger must fire repeatedly, not once.");
+            Assert.Greater(rig.State.CurrentAmmo, 0, "The magazine must still be tracked.");
+            Assert.Less(rig.State.CurrentAmmo, 29, "Each shot consumes a round.");
+        }
+
+        [Test]
         public void ReleasingAndPressingAgain_FiresASecondTime()
         {
             using var rig = new Rig(MakeDef(rapid: 10f));

@@ -389,6 +389,24 @@ namespace PFE.Tests.Editor.Core
                 "their announced ammo is ignored — and the mount reports itself armed and healthy.");
         }
 
+        [Test]
+        public void EnemyMountSetsAutomaticTrigger_ForNonPlayerWeapons()
+        {
+            // CMB-01 / Weapon.as:339-342 — every non-player weapon is constructed with
+            // `this.auto = true`, so the semi-auto click debounce never blocks an enemy. The mount
+            // must set it for every non-player owner while leaving remote player bodies (IsPlayer)
+            // on the click-edge debounce their FireHeld commands rely on.
+            string mount = ReadPfe(MountPath);
+            string init = SourceLint.MethodBody(mount, "public void Initialize(");
+
+            AssertContains(init, "IsPlayer",
+                "The automatic-trigger rule must be gated on the owner being the player, matching " +
+                "Weapon.as:339 `if(!param1.player)`.");
+            AssertContains(init, "AutomaticTrigger = true",
+                "EnemyWeaponMount.Initialize must set WeaponRuntimeState.AutomaticTrigger for " +
+                "non-player mounts; without it enemies with rapid > 6 fire once per trigger window.");
+        }
+
         // ── Host: the same gun, not merely the same weapon id ────────────────────────────────
         //
         // The announced sheet repeats every half second while a peer fires (the magazine and the wear

@@ -311,6 +311,17 @@ namespace PFE.Systems.Weapons
                 return;
             }
 
+            // ── AS3 `Weapon.as:339-342` — every non-player weapon is `auto = true` at construction ─
+            //
+            // The oracle sets `this.auto = true` when `!owner.player`, which bypasses the click-edge
+            // debounce (`Weapon.as:1297-1302`) for every enemy weapon. The local player arms through
+            // PlayerWeaponLoadout, but remote player bodies (PfeRemotePlayerUnit, `IsPlayer`) also use
+            // this mount and must keep the debounce their FireHeld input commands expect.
+            if (_owner == null || !_owner.IsPlayer)
+            {
+                _controller.State.AutomaticTrigger = true;
+            }
+
             // ── AS3 `Weapon.krep` — set once, at construction, exactly where the oracle sets it ────
             //
             // `Weapon.as:499-501` copies `owner.weaponKrep` onto the weapon while the weapon is being
@@ -529,22 +540,10 @@ namespace PFE.Systems.Weapons
         /// port's stand-in for the oracle's per-instance <c>weapon.auto = true</c>.
         /// </summary>
         /// <remarks>
-        /// <para><b>Two callers, for two different oracle reasons.</b></para>
-        /// <list type="bullet">
-        /// <item><description><c>UnitNPCController</c> — an NPC's trigger is pushed on every frame
-        /// (<c>UnitNPC.as:570-577</c>), and a semi-auto weapon's <c>t_auto</c> debounce is refreshed
-        /// by every push, so without this the NPC fires once per engagement and then holds a trigger
-        /// that can never re-arm. See <see cref="WeaponRuntimeState.AutomaticTrigger"/> for the
-        /// frame-by-frame trace.</description></item>
-        /// <item><description><c>TrapController.BindTurretParts</c> — <c>UnitTurret</c>'s constructor
-        /// sets <c>currentWeapon.auto = true</c> outright (<c>UnitTurret.as:130</c>), overriding the
-        /// row default of <c>rapid &lt;= 6</c>. Four of the eight turret rows are slower than that,
-        /// and a semi-automatic mount under a held trigger fires <b>exactly once</b> and then stares —
-        /// the reported turret stall.</description></item>
-        /// </list>
-        /// <para><b>Not set for raiders, deliberately.</b> Their <c>attack()</c> call is gated on
-        /// <c>isrnd(0.1)</c> (<c>UnitRaider.as:1521</c>), which leaves <c>t_auto</c> the gap it needs to
-        /// expire; giving them automatic fire would replace an authored cadence with the weapon's.</para>
+        /// <para><b>Idempotent helper.</b> <see cref="Initialize"/> already applies the oracle's
+        /// construction rule (<c>Weapon.as:339-342</c>) by setting this flag on every non-player
+        /// mount, so the explicit calls from <c>UnitNPCController</c>, <c>BossController</c> and
+        /// <c>TrapController</c> are belt-and-braces rather than the only producer.</para>
         /// </remarks>
         public void MarkAutomaticTrigger()
         {

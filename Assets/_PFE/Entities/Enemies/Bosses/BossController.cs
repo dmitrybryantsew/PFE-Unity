@@ -937,10 +937,9 @@ namespace PFE.Entities.Enemies.Bosses
         /// <para>That is the reported "she attacks too rarely — one bullet, one lightning". It hit
         /// <c>alilight2</c> (rapid 20), <c>aliblade</c> (10) and <c>alipsy2</c> (30); <c>alimray</c>
         /// (rapid 1) was already <c>auto</c> by the <c>rapid &lt;= 6</c> rule and so was the only one of
-        /// the four that kept firing. The call is per-mount and idempotent, and it is here rather than
-        /// in <see cref="EnemyWeaponMount.Initialize"/> because the raider family deliberately keeps
-        /// the debounce (its <c>attack()</c> is <c>isrnd(0.1)</c>-gated, which is the gap the debounce
-        /// needs) — see <see cref="EnemyWeaponMount.MarkAutomaticTrigger"/>.</para>
+        /// the four that kept firing. <c>EnemyWeaponMount.Initialize</c> now applies the same
+        /// <c>Weapon.as:339-342</c> rule to every non-player mount, so the call here is idempotent
+        /// belt-and-braces; <c>MarkAutomaticTrigger</c> remains for the controllers that call it.</para>
         /// </remarks>
         void EquipBossWeapons()
         {
