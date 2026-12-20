@@ -1270,11 +1270,23 @@ namespace PFE.UI.PipBuck
 
             if (TryGet(alias, id, razd, out string text)) return text;
 
+            if (razd != 0) return string.Empty;
+
+            return MarkerFor(alias, id);
+        }
+
+        /// <summary>
+        /// The Oracle's missing-key marker (<c>Res.as:89-97</c>): <c>*table_id</c>, using the full
+        /// table name (<c>e</c> → <c>*eff_food</c>, <c>p</c> → <c>*pip_drunk3</c>), and empty for the
+        /// <c>obj</c> table or an unknown alias.
+        /// </summary>
+        public static string MarkerFor(string alias, string id)
+        {
+            if (string.IsNullOrEmpty(id)) return string.Empty;
+
             // Res.as:89-92 — the `obj` table never reports a miss, because an unnamed object is
             // legal and common; every other table says so loudly.
             if (alias == "o") return string.Empty;
-
-            if (razd != 0) return string.Empty;
 
             string table = TableFor(alias);
             return table == null ? string.Empty : "*" + table + "_" + id;

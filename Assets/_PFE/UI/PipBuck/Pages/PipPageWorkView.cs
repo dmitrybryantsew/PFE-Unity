@@ -837,13 +837,48 @@ namespace PFE.UI.PipBuck.Pages
         /// </summary>
         private string MessageFor(in WorkbenchResult result, string rowName)
         {
+            return FormatMessage(TextTable, result, rowName);
+        }
+
+        public static string FormatMessage(
+            PipTextTable text,
+            in WorkbenchResult result,
+            string rowName)
+        {
             if (string.IsNullOrEmpty(result.MessageKey)) return string.Empty;
 
-            string text = Key(result.MessageKey, result.MessageKey);
-            string arg1 = result.Arg1.Length > 0 ? DisplayName(result.Arg1) : rowName;
-            if (!string.IsNullOrEmpty(arg1)) text = text.Replace("@1", arg1);
-            if (result.Arg2.Length > 0) text = text.Replace("@2", result.Arg2);
-            return text;
+            string message = ResolvePipKey(text, result.MessageKey, result.MessageKey);
+
+            string arg1;
+            switch (result.MessageKey)
+            {
+                case "needSkill":
+                    arg1 = !string.IsNullOrEmpty(result.Arg1)
+                        ? ResolveSkillName(text, result.Arg1)
+                        : rowName;
+                    break;
+
+                case "created":
+                case "created2":
+                case "created3":
+                case "created4":
+                case "repairWeapon":
+                case "repair":
+                    arg1 = !string.IsNullOrEmpty(rowName)
+                        ? rowName
+                        : ResolveItemName(text, result.Arg1);
+                    break;
+
+                default:
+                    arg1 = !string.IsNullOrEmpty(result.Arg1)
+                        ? ResolveItemName(text, result.Arg1)
+                        : rowName;
+                    break;
+            }
+
+            if (!string.IsNullOrEmpty(arg1)) message = message.Replace("@1", arg1);
+            if (!string.IsNullOrEmpty(result.Arg2)) message = message.Replace("@2", result.Arg2);
+            return message;
         }
 
         // ── Naming ────────────────────────────────────────────────────────────
@@ -870,38 +905,40 @@ namespace PFE.UI.PipBuck.Pages
             }
         }
 
-        /// <summary>
-        /// A message argument, rendered through the four tables the oracle's <c>Res.txt</c> can answer
-        /// from — weapon, armour, item, then the skill table <c>e</c> (which is what
-        /// <c>needSkill</c>'s <c>@1</c> is, <c>PipPageWork.as:376</c>). First hit wins; otherwise the id
-        /// is shown as-is.
-        /// </summary>
-        private string DisplayName(string arg)
+        private string SkillName(string skillId) => ResolveSkillName(TextTable, skillId);
+
+        public static string ResolveSkillName(PipTextTable text, string skillId)
         {
-            if (string.IsNullOrEmpty(arg)) return string.Empty;
+            if (string.IsNullOrEmpty(skillId)) return string.Empty;
 
-            string text = TextTable != null ? TextTable.Text("w", arg) : null;
-            if (!string.IsNullOrEmpty(text)) return text;
+            if (text != null && text.TryGet("e", skillId, 0, out string name) && !string.IsNullOrEmpty(name))
+            {
+                return name;
+            }
 
-            text = TextTable != null ? TextTable.Text("a", arg) : null;
-            if (!string.IsNullOrEmpty(text)) return text;
-
-            text = TextTable != null ? TextTable.Text("i", arg) : null;
-            if (!string.IsNullOrEmpty(text)) return text;
-
-            text = TextTable != null ? TextTable.Text("e", arg) : null;
-            if (!string.IsNullOrEmpty(text)) return text;
-
-            return arg;
+            return skillId;
         }
 
-        private string SkillName(string skillId) => DisplayName(skillId);
-
-        private string Key(string id, string fallback)
+        private static string ResolveItemName(PipTextTable text, string id)
         {
-            string text = TextTable != null ? TextTable.Pip(id) : null;
-            return string.IsNullOrEmpty(text) || text.StartsWith("*", StringComparison.Ordinal) ? fallback : text;
+            if (string.IsNullOrEmpty(id)) return string.Empty;
+            if (text == null) return id;
+
+            if (text.TryGet("w", id, 0, out string name) && !string.IsNullOrEmpty(name)) return name;
+            if (text.TryGet("a", id, 0, out name) && !string.IsNullOrEmpty(name)) return name;
+            if (text.TryGet("i", id, 0, out name) && !string.IsNullOrEmpty(name)) return name;
+            return id;
         }
+
+        private static string ResolvePipKey(PipTextTable text, string id, string fallback)
+        {
+            string value = text != null ? text.Pip(id) : null;
+            return string.IsNullOrEmpty(value) || value.StartsWith("*", StringComparison.Ordinal)
+                ? fallback
+                : value;
+        }
+
+        private string Key(string id, string fallback) => ResolvePipKey(TextTable, id, fallback);
 
         // ── Helpers ───────────────────────────────────────────────────────────
 

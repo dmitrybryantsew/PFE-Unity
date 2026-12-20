@@ -118,10 +118,10 @@ namespace PFE.Data.Definitions
         public int xpReward;
 
         [Header("Display")]
-        [Tooltip("Display name (from <n> tag in XML)")]
+        [Tooltip("Editor/debug cache only. Runtime unit names resolve through the `unit` localisation table.")]
         public string displayName;
 
-        public override string DisplayName => displayName ?? id;
+        public override string DisplayName => string.IsNullOrEmpty(displayName) ? id : displayName;
 
         #region Physics (phis tag)
 

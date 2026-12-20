@@ -433,10 +433,26 @@ namespace PFE.Entities.Units
             }
         }
 
-        /// <summary>AS3 <c>inter.active</c> — a hidden NPC cannot be walked up to (<c>Unit.as:1845</c>).</summary>
-        public string DisplayName => _persona != null && !string.IsNullOrEmpty(_persona.aliasName)
-            ? _persona.aliasName
-            : _npcId;
+        /// <summary>
+        /// AS3 <c>UnitNPC.as:117-124</c>: <c>Res.txt("u", npcXML.@name)</c> when the persona names a
+        /// localisation key, otherwise <c>Res.txt("u", npcId)</c>.
+        /// </summary>
+        public string DisplayName => ResolveDisplayName(
+            _persona != null ? _persona.aliasName : string.Empty,
+            _npcId,
+            PFE.UI.Common.PfeTextTableProvider.Shared);
+
+        public static string ResolveDisplayName(
+            string aliasName,
+            string npcId,
+            PFE.UI.PipBuck.PipTextTable text)
+        {
+            string key = !string.IsNullOrEmpty(aliasName) ? aliasName : npcId;
+            if (string.IsNullOrEmpty(key)) return string.Empty;
+            if (text == null || text.IsEmpty) return key;
+
+            return text.Text("u", key);
+        }
 
         // ── The seams the spawner uses ─────────────────────────────────────────────────────────────
 

@@ -11,11 +11,12 @@ namespace PFE.Systems.Interaction
     /// optional: a thing can be interactable and anonymous, and the prompt then shows only the action
     /// text.</para>
     ///
-    /// <para><b>What "the name" means.</b> AS3 reads <c>celObj.nazv</c> — the object's display name off
-    /// its <c>AllData</c> row, not its id. The port resolves the same value from the object's
-    /// definition (<c>MapObjectDefinition.displayName</c>, set by <c>MapObjectDefinitionImporter</c>),
-    /// falling back to the id when a definition has no name, so an unnamed object still labels
-    /// something.</para>
+    /// <para><b>What "the name" means.</b> AS3 reads <c>celObj.nazv</c> — the object's display name
+    /// resolved through the localisation document by its constructor (<c>Box.as:256-376</c>,
+    /// <c>CheckPoint.as:50</c>, <c>Unit.as:999</c>, <c>Mine.as:109</c>), with placement overrides where
+    /// the Oracle honours them. The port resolves the same values at runtime through
+    /// <c>MapObjectNameResolver</c> and <c>PipTextTable</c>, falling back to a raw key only where the
+    /// Oracle itself would.</para>
     /// </summary>
     public interface IInteractableName
     {

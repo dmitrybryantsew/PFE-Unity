@@ -164,7 +164,7 @@ namespace PFE.Systems.Map.Rendering
             string rawTr = unit.GetAttribute("tr", string.Empty);
             if (!string.IsNullOrEmpty(rawTr)) int.TryParse(rawTr, out variantTr);
             int mineDifficulty = MineObject.ComputeRoomMineDifficulty(roomDiff, variantTr, UnityEngine.Random.value);
-            mine.ConfigureDisarm(mineDifficulty, weapon.displayName);
+            mine.ConfigureDisarm(mineDifficulty);
             mine.BindSourceRecord(unit);
 
             if (damageSystem != null)

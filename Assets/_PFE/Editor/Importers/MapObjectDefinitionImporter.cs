@@ -7,6 +7,7 @@ using UnityEngine;
 using PFE.Data.Definitions;
 using PFE.Systems.Map;
 using PFE.Systems.Map.DataMigration;
+using PFE.UI.PipBuck;
 
 namespace PFE.Editor.Importers
 {
@@ -40,6 +41,9 @@ namespace PFE.Editor.Importers
 
             EnsureDirectoryExists(outputDirectory);
             EnsureDirectoryExists(Path.GetDirectoryName(catalogAssetPath));
+
+            _englishTableLoaded = false;
+            _englishTable = null;
 
             AllDataParser parser = new AllDataParser();
             parser.LoadFile(sourcePath);
@@ -117,7 +121,8 @@ namespace PFE.Editor.Importers
                 out string normalizedTip);
 
             definition.objectId = entry.id;
-            definition.displayName = ResolveDisplayName(entry);
+            definition.nameKey = ResolveNameKey(entry);
+            definition.displayName = ResolveDisplayName(definition.nameKey);
             definition.legacyTip = entry.GetAttr("tip", "");
             definition.family = family;
             definition.defaultPlacementType = placementType;
@@ -168,21 +173,53 @@ namespace PFE.Editor.Importers
             definition.legacyAttributes = MapObjectDataUtility.BuildAttributes(entry.attributes, "id");
         }
 
-        static string ResolveDisplayName(ParsedEntry entry)
+        static PipTextTable _englishTable;
+        static bool _englishTableLoaded;
+
+        static string ResolveNameKey(ParsedEntry entry)
         {
-            string attributeName = entry.GetAttr("n", "");
-            if (!string.IsNullOrWhiteSpace(attributeName))
+            string nazv = entry.GetAttr("nazv", "");
+            return !string.IsNullOrWhiteSpace(nazv) ? nazv.Trim() : entry.id;
+        }
+
+        static string ResolveDisplayName(string nameKey)
+        {
+            PipTextTable table = EnglishTable();
+            if (table == null)
             {
-                return attributeName.Trim();
+                return nameKey;
             }
 
-            ParsedEntry nameChild = entry.GetChild("n");
-            if (nameChild != null && !string.IsNullOrWhiteSpace(nameChild.innerText))
+            return table.TryGet("o", nameKey, 0, out string name) && !string.IsNullOrEmpty(name)
+                ? name
+                : string.Empty;
+        }
+
+        static PipTextTable EnglishTable()
+        {
+            if (_englishTableLoaded) return _englishTable;
+            _englishTableLoaded = true;
+
+            string path = Path.Combine(
+                Application.dataPath,
+                "_PFE",
+                "Data",
+                "Resources",
+                "Localisation",
+                "text_en.xml");
+
+            if (!File.Exists(path)) return _englishTable = null;
+
+            try
             {
-                return nameChild.innerText.Trim();
+                _englishTable = PipTextTable.Parse(File.ReadAllText(path));
+            }
+            catch (System.Exception)
+            {
+                _englishTable = null;
             }
 
-            return entry.id;
+            return _englishTable;
         }
 
         static void EnsureDirectoryExists(string directoryPath)

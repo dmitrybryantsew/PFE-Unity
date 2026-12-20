@@ -1384,9 +1384,10 @@ namespace PFE.Systems.Map
         /// agrees with the definition and is written for the same reason — the placement is the record
         /// that the oracle's own attributes were these.</para>
         ///
-        /// <para><b><c>nazv</c> is <c>Res.txt("m", pid)</c></b> in AS3, and the port has no localisation
-        /// table, so — following the precedent set for effect definitions — the raw id is stored in its
-        /// place rather than an invented display string.</para>
+        /// <para><b><c>nazv</c> is <c>Res.txt("m", pid)</c></b> in AS3. The placement keeps the prob id
+        /// verbatim for AS3 attribute parity; the runtime presenter resolves the visible prompt through
+        /// the <c>map</c> table using the placement <c>prob</c> attribute
+        /// (<see cref="PFE.Systems.Map.Rendering.MapObjectNameResolver"/>).</para>
         ///
         /// <para><b>Known divergence.</b> AS3 picks a <i>random</i> spawn point
         /// (<c>Location.as:2130</c>); this picks the first, which is what <see cref="PlaceExit"/> does
@@ -1395,8 +1396,8 @@ namespace PFE.Systems.Map
         /// <param name="doorObjectId">AS3 <c>did</c> — <c>doorprob</c> or <c>doorboss</c>.</param>
         /// <param name="probId">AS3 <c>pid</c> — the prob room this door opens into.</param>
         /// <param name="displayName">
-        /// AS3 <c>nazv</c>. Defaults to <paramref name="probId"/>, the port's substitute for
-        /// <c>Res.txt("m", pid)</c>.
+        /// AS3 <c>nazv</c>. Defaults to <paramref name="probId"/>; the runtime prompt resolves
+        /// <c>Res.txt("m", pid)</c> from the placement <c>prob</c> attribute at display time.
         /// </param>
         /// <returns>The placed object, or <c>null</c> when nothing was placed.</returns>
         public static ObjectInstance PlaceProbDoor(

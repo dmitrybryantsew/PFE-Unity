@@ -252,7 +252,7 @@ namespace PFE.Tests.EditMode.UI
         {
             // The labels are the Oracle's own pipText lookups (:107/:122/:137/:152/:167), so the
             // assertions run against a table carrying those five keys at their shipped values —
-            // PipTextTable.Empty would render the missing-key marker "*p_head", which is the faithful
+            // PipTextTable.Empty would render the missing-key marker "*pip_head", which is the faithful
             // answer for a document without the key but not what this fixture is about.
             PipTextTable text = PipTextTable.Parse(@"<all>
   <pip id='head'><n>Head</n></pip>

@@ -114,9 +114,9 @@ namespace PFE.Tests.EditMode.UI
             s.PendingSkillLevels = new Dictionary<string, int> { { "attack", 26 } };
             string after = RowFor(s, "attack").Value;
 
-            Assert.AreEqual("25  (+1)  *p_level: 3", before,
+            Assert.AreEqual("25  (+1)  *pip_level: 3", before,
                 "The stored row is the source's own tier and target, verbatim.");
-            Assert.AreEqual("26  (+9)  *p_level: 4", after,
+            Assert.AreEqual("26  (+9)  *pip_level: 4", after,
                 "At 26 the tier becomes 4 and its ceiling 35 — a stale target would still read (+1).");
         }
 
@@ -205,9 +205,9 @@ namespace PFE.Tests.EditMode.UI
         [Test]
         public void TheThreeCaptions_UseTheOraclesOwnTablesAndKeys()
         {
-            Assert.AreEqual("*p_accept", PipStatList.AcceptCaption(null));
-            Assert.AreEqual("*p_choose", PipStatList.ChooseCaption(null));
-            Assert.AreEqual("*g_cancel", PipStatList.CancelCaption(null),
+            Assert.AreEqual("*pip_accept", PipStatList.AcceptCaption(null));
+            Assert.AreEqual("*pip_choose", PipStatList.ChooseCaption(null));
+            Assert.AreEqual("*gui_cancel", PipStatList.CancelCaption(null),
                 "`cancel` is a gui key, not a pip one (:447) — the two tables are not interchangeable.");
         }
 

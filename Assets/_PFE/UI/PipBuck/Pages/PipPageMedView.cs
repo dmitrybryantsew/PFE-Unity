@@ -708,8 +708,8 @@ namespace PFE.UI.PipBuck.Pages
         /// </summary>
         private string Localise(string alias, string id)
         {
-            if (TextTable != null && TextTable.TryGet(alias, id, 0, out string value)) return value;
-            return "*" + alias + "_" + id;
+            if (TextTable != null) return TextTable.Text(alias, id);
+            return PipTextTable.MarkerFor(alias, id);
         }
 
         private static RectTransform CreateRect(string name, Transform parent)

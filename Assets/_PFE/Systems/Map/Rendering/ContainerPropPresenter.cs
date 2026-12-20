@@ -9,6 +9,8 @@ using PFE.Systems.Interaction;
 using PFE.Systems.Inventory;
 using PFE.Systems.Loot;
 using PFE.Systems.Security;
+using PFE.UI.Common;
+using PFE.UI.PipBuck;
 using UnityEngine;
 
 namespace PFE.Systems.Map.Rendering
@@ -156,20 +158,17 @@ namespace PFE.Systems.Map.Rendering
 
         /// <summary>
         /// The container's display name — AS3 <c>celObj.nazv</c>, the first line of the world-anchored
-        /// interaction prompt. Read from the object's definition; falls back to the object id so an
-        /// unnamed container still labels something.
+        /// interaction prompt. Resolved through the Oracle's <c>obj</c>/<c>map</c> localisation tables
+        /// with placement <c>name</c>/<c>prob</c> overrides (<c>Box.as:256-376</c>).
         /// </summary>
-        public string DisplayName
-        {
-            get
-            {
-                string named = _objectInstance != null && _objectInstance.definition != null
-                    ? _objectInstance.definition.displayName
-                    : null;
+        public string DisplayName => ResolveDisplayName(_objectInstance, PfeTextTableProvider.Shared);
 
-                if (!string.IsNullOrEmpty(named)) return named;
-                return _objectInstance != null ? _objectInstance.objectId : string.Empty;
-            }
+        public static string ResolveDisplayName(ObjectInstance obj, PipTextTable text)
+        {
+            return MapObjectNameResolver.Resolve(
+                obj,
+                obj != null ? obj.definition : null,
+                text);
         }
 
         /// <summary>Frames the action key must be held — AS3 <c>Interact.t_action</c>, authored as

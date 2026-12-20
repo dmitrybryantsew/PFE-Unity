@@ -2160,7 +2160,7 @@ namespace PFE.UI.PipBuck.Pages
         private string Pip(string key)
         {
             if (TextTable != null) return TextTable.Pip(key);
-            return "*" + key;
+            return PipTextTable.MarkerFor("p", key);
         }
 
         // ── Interaction ───────────────────────────────────────────────────────

@@ -291,16 +291,10 @@ namespace PFE.Editor.Importers
                         SetPrivateField(unit, "xpReward", xp);
                     }
 
-                    // Parse display name from <n> tag
-                    var nameMatch = Regex.Match(unitContent, @"<n>\s*([^<]+)\s*</n>");
-                    if (nameMatch.Success)
-                    {
-                        SetPrivateField(unit, "displayName", nameMatch.Groups[1].Value.Trim());
-                    }
-                    else
-                    {
-                        SetPrivateField(unit, "displayName", id);
-                    }
+                    // The runtime unit name comes from the `unit` localisation table keyed by id
+                    // (AS3 Unit.as:997-1000). Keep the id here as the editor/debug cache; the
+                    // AllData `<n>` text is Russian and would bake a single language into the asset.
+                    SetPrivateField(unit, "displayName", id);
 
                     // Defaults FIRST, then the XML on top of them.
                     //

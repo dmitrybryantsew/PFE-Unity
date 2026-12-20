@@ -341,10 +341,15 @@ namespace PFE.Data.Definitions.Campaign
         [Tooltip("Parts the repair consumes — AS3 <rep id kol> children (NPC.as:514-542).")]
         public List<NpcRepairRequirement> repairRequirements = new List<NpcRepairRequirement>();
 
-        // IGameContent implementation
+        // IGameContent implementation.
         string IGameContent.ContentId => npcId;
         ContentType IGameContent.ContentType => ContentType.Campaign;
         public override string DataId => npcId;
+
+        /// <summary>
+        /// The raw alias/id key. Editor/debug only: runtime NPC prompts resolve this key through the
+        /// <c>unit</c> localisation table in <c>UnitNPCController.DisplayName</c> (<c>UnitNPC.as:117-124</c>).
+        /// </summary>
         public override string DisplayName => string.IsNullOrEmpty(aliasName) ? npcId : aliasName;
 
         [Header("Dialogue Tree")]

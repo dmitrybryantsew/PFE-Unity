@@ -777,8 +777,8 @@ namespace PFE.UI.PipBuck
         /// </summary>
         private static string Localise(string alias, string id, PipTextTable text)
         {
-            if (text != null && text.TryGet(alias, id, 0, out string value)) return value;
-            return "*" + alias + "_" + id;
+            if (text != null) return text.Text(alias, id);
+            return PipTextTable.MarkerFor(alias, id);
         }
     }
 }

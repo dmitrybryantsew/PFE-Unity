@@ -87,8 +87,8 @@ namespace PFE.Tests.Editor.Map
         }
 
         /// <summary>
-        /// <c>nazv</c> is <c>Res.txt("m", pid)</c> in AS3. The port has no localisation table, so the raw
-        /// prob id is stored instead — and a caller may override it.
+        /// <c>nazv</c> is <c>Res.txt("m", pid)</c> in AS3. The placement keeps the prob id verbatim for
+        /// attribute parity; the runtime presenter resolves the localized name from <c>prob</c>.
         /// </summary>
         [Test]
         public void PlaceProbDoor_DisplayNameDefaultsToTheProbId_AndCanBeOverridden()

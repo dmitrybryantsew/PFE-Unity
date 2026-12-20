@@ -778,7 +778,7 @@ namespace PFE.UI.PipBuck.Pages
             var formatter = new PipEffectDescriptionFormatter(
                 stats:         PlayerStatsProvider != null ? PlayerStatsProvider() : null,
                 resTxt:        (alias, key, razd) => TextTable != null ? TextTable.Text(alias, key, razd) : string.Empty,
-                label:         key => TextTable != null ? TextTable.Pip(key) : "*" + key,
+                label:         key => TextTable != null ? TextTable.Pip(key) : PipTextTable.MarkerFor("p", key),
                 yellow:        text => PipSharedText.Yel(text),
                 red:           text => PipSharedText.Red(text),
                 massSpan:      text => PipSharedText.Mass(text),

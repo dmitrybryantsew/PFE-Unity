@@ -28,7 +28,12 @@ namespace PFE.Entities.Units
             get
             {
                 UnitDefinition def = Definition;
-                return def != null && !string.IsNullOrEmpty(def.displayName) ? def.displayName : "captive";
+                if (def == null || string.IsNullOrEmpty(def.id))
+                {
+                    return "captive";
+                }
+
+                return PFE.UI.Common.PfeTextTableProvider.Shared.Text("u", def.id);
             }
         }
 

@@ -17,13 +17,32 @@ namespace PFE.Data.Definitions
         [Header("Identity")]
         [Tooltip("Original AS3 object id.")]
         public string objectId;
-        [Tooltip("Human-readable display name when known.")]
+        [Tooltip("Localisation key in the obj table (AS3 AllData @nazv); read by the runtime name resolver.")]
+        public string nameKey;
+        [Tooltip("Editor-readable display cache only. Runtime prompts resolve through the localisation table.")]
         public string displayName;
 
         string IGameContent.ContentId => objectId;
         ContentType IGameContent.ContentType => ContentType.MapObjectDefinition;
 
         public string ID => objectId;
+
+        /// <summary>
+        /// The key the Oracle looks up in the <c>obj</c> table (<c>Box.as:256-263</c>): the
+        /// definition's <c>nazv</c> when authored, otherwise the object id.
+        /// </summary>
+        public string GetNameKey()
+        {
+            if (!string.IsNullOrWhiteSpace(nameKey))
+            {
+                return nameKey.Trim();
+            }
+
+            string authored = GetAttribute("nazv", null);
+            return !string.IsNullOrWhiteSpace(authored)
+                ? authored.Trim()
+                : (objectId ?? string.Empty);
+        }
 
         [Header("Classification")]
         [Tooltip("Original legacy tip classification from AllData.as.")]

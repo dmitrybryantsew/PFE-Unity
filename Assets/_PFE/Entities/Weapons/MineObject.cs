@@ -1171,9 +1171,26 @@ namespace PFE.Entities.Weapons
 
         // ── IHoldInteractable & IInteractableName (AS3 Mine.as:206-210, 261-275 & Interact.as:911-979) ─
 
-        public string DisplayName => !string.IsNullOrEmpty(_displayName)
-            ? _displayName
-            : (!string.IsNullOrEmpty(_weaponId) ? _weaponId : name);
+        public string DisplayName => ResolveDisplayName(
+            PFE.UI.Common.PfeTextTableProvider.Shared,
+            _weaponId,
+            _displayName,
+            name);
+
+        public static string ResolveDisplayName(
+            PFE.UI.PipBuck.PipTextTable text,
+            string weaponId,
+            string explicitName,
+            string fallbackName)
+        {
+            if (!string.IsNullOrEmpty(explicitName)) return explicitName;
+            if (!string.IsNullOrEmpty(weaponId))
+            {
+                return text != null ? text.Text("w", weaponId) : weaponId;
+            }
+
+            return fallbackName ?? string.Empty;
+        }
 
         public string ActionText => "Disarm";
 

@@ -16,6 +16,8 @@ using PFE.Systems.Map.Serialization;
 using PFE.Systems.Physics;
 using PFE.Systems.Security;
 using PFE.Sim.Campaign;
+using PFE.UI.Common;
+using PFE.UI.PipBuck;
 
 namespace PFE.Systems.Map.Rendering
 {
@@ -723,21 +725,25 @@ namespace PFE.Systems.Map.Rendering
 
         /// <summary>
         /// The door's display name — AS3 <c>celObj.nazv</c>, the first line of the world-anchored
-        /// interaction prompt (<c>GUI.as:1286</c>). Read from the object's definition, which
-        /// <c>MapObjectDefinitionImporter</c> fills from the <c>AllData</c> row's own name; falls back to
-        /// the object id so an unnamed door still labels something rather than rendering a blank line.
+        /// interaction prompt (<c>GUI.as:1286</c>). Resolved through the Oracle's <c>obj</c>/<c>map</c>
+        /// localisation tables with placement <c>name</c>/<c>prob</c> overrides (<c>Box.as:256-376</c>).
         /// </summary>
-        public string DisplayName
-        {
-            get
-            {
-                string named = _objectInstance != null && _objectInstance.definition != null
-                    ? _objectInstance.definition.displayName
-                    : null;
+        public string DisplayName => ResolveDisplayName(_objectInstance, PfeTextTableProvider.Shared);
 
-                if (!string.IsNullOrEmpty(named)) return named;
-                return _objectInstance != null ? _objectInstance.objectId : string.Empty;
-            }
+        public static string ResolveDisplayName(ObjectInstance obj, PipTextTable text)
+        {
+            return MapObjectNameResolver.Resolve(
+                obj,
+                obj != null ? obj.definition : null,
+                text,
+                IsCheckpointPlacement(obj));
+        }
+
+        static bool IsCheckpointPlacement(ObjectInstance obj)
+        {
+            return obj != null &&
+                   (string.Equals(obj.objectType, "checkpoint", StringComparison.OrdinalIgnoreCase) ||
+                    (obj.definition != null && obj.definition.family == MapObjectFamily.Checkpoint));
         }
 
         /// <summary>

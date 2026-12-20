@@ -525,19 +525,21 @@ namespace PFE.UI.PipBuck.Pages
         }
 
         /// <summary>
-        /// The land's display name — AS3 <c>Res.txt("m", land)</c> (<c>PipPageOpt.as:67</c>). Resolved
-        /// through the campaign catalogue, which is where the imported <c>landName</c> lives; the raw
-        /// id is the fallback so a save naming an unloaded land still reads as something.
+        /// The land's display name — AS3 <c>Res.txt("m", land)</c> (<c>PipPageOpt.as:67</c>), resolved
+        /// from the language-selected <c>map</c> table. The generated <c>LandDefinition.landName</c> is
+        /// an editor cache and is not displayed.
         /// </summary>
-        private static string LandLabel(string landId)
+        public static string LandLabel(string landId)
+        {
+            return ResolveLandLabel(PfeTextTableProvider.Shared, landId);
+        }
+
+        public static string ResolveLandLabel(PipTextTable text, string landId)
         {
             if (string.IsNullOrEmpty(landId)) return string.Empty;
+            if (text == null) return landId;
 
-            CampaignManager campaign = CampaignManager.Current;
-            LandDefinition definition = campaign != null ? campaign.Catalog?.GetLand(landId) : null;
-            return definition != null && !string.IsNullOrEmpty(definition.DisplayName)
-                ? definition.DisplayName
-                : landId;
+            return text.Text("m", landId);
         }
 
         private void OnSlotClicked(int slot)

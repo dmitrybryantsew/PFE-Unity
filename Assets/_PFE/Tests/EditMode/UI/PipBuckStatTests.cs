@@ -175,7 +175,7 @@ namespace PFE.Tests.EditMode.UI
 
             var rows = Rows(snapshot, PipStatList.MainSubPage);
 
-            Assert.That(ValueOf(rows, "reput"), Is.EqualTo("0 (*p_reput0)"));
+            Assert.That(ValueOf(rows, "reput"), Is.EqualTo("0 (*pip_reput0)"));
         }
 
         [Test]
@@ -201,7 +201,7 @@ namespace PFE.Tests.EditMode.UI
 
                 var rows = Rows(snapshot, PipStatList.MainSubPage);
 
-                Assert.That(ValueOf(rows, "reput"), Is.EqualTo(reputation + " (*p_reput" + tier + ")"),
+                Assert.That(ValueOf(rows, "reput"), Is.EqualTo(reputation + " (*pip_reput" + tier + ")"),
                     "reputation " + reputation + " should read the reput" + tier + " caption");
             }
         }
@@ -318,7 +318,7 @@ namespace PFE.Tests.EditMode.UI
 
             PipStatRow od = rows.Single(r => r.Id == "od");
             Assert.That(od.Name, Does.StartWith("-  "));
-            Assert.That(od.Name, Does.EndWith("*p_od"));   // the empty table's missing-key marker
+            Assert.That(od.Name, Does.EndWith("*pip_od"));   // the empty table's missing-key marker
         }
 
         // ── The four @tip formats (PipPageStat.as:122-162) ───────────────────
@@ -493,7 +493,7 @@ namespace PFE.Tests.EditMode.UI
             var rows = Rows(snapshot, PipStatList.SkillsSubPage);
 
             // PipTextTable.Empty has no `level` key, so the caption degrades to the Oracle's marker.
-            Assert.That(ValueOf(rows, "attack"), Is.EqualTo("25  (+1)  *p_level: 3"));
+            Assert.That(ValueOf(rows, "attack"), Is.EqualTo("25  (+1)  *pip_level: 3"));
         }
 
         [Test]
@@ -556,7 +556,7 @@ namespace PFE.Tests.EditMode.UI
             var rows = Rows(snapshot, PipStatList.PerksSubPage);
 
             // sort 1 first, then sort 2 ordered by name. With PipTextTable.Empty every name degrades
-            // to "*e_<id>", which still orders by id — so the expectation is stated in ids.
+            // to "*eff_<id>", which still orders by id — so the expectation is stated in ids.
             Assert.That(Ids(rows), Is.EqualTo(new[] { "beta", "alpha", "zeta" }));
         }
 
@@ -624,7 +624,7 @@ namespace PFE.Tests.EditMode.UI
             var rows = Rows(snapshot, PipStatList.EffectsSubPage);
 
             Assert.That(ValueOf(rows, "drunk"), Is.EqualTo("∞"));
-            Assert.That(rows[0].Name, Is.EqualTo("*p_drunk3"));
+            Assert.That(rows[0].Name, Is.EqualTo("*pip_drunk3"));
         }
 
         [Test]
@@ -640,7 +640,7 @@ namespace PFE.Tests.EditMode.UI
 
             var rows = Rows(snapshot, PipStatList.EffectsSubPage);
 
-            Assert.That(rows[0].Name, Is.EqualTo("*e_food"));
+            Assert.That(rows[0].Name, Is.EqualTo("*eff_food"));
         }
 
         [Test]
@@ -650,7 +650,7 @@ namespace PFE.Tests.EditMode.UI
 
             Assert.That(Rows(snapshot, PipStatList.EffectsSubPage), Is.Empty);
             Assert.That(PipStatList.EmptyTextFor(PipStatList.EffectsSubPage, snapshot, PipTextTable.Empty),
-                Is.EqualTo("*p_emptyeff"));
+                Is.EqualTo("*pip_emptyeff"));
         }
 
         [Test]
@@ -714,7 +714,7 @@ namespace PFE.Tests.EditMode.UI
             var rows = Rows(HealthSnapshot(), PipStatList.HealthSubPage);
 
             PipStatRow head = rows.Single(r => r.Id == "statHead1");
-            Assert.That(head.Name, Is.EqualTo("   *p_head"));
+            Assert.That(head.Name, Is.EqualTo("   *pip_head"));
             Assert.That(head.Value, Is.EqualTo("150/200"));
 
             PipStatRow mana = rows.Single(r => r.Id == "statMana0");
@@ -742,7 +742,7 @@ namespace PFE.Tests.EditMode.UI
             var rows = Rows(HealthSnapshot(), PipStatList.HealthSubPage);
 
             PipStatRow organism = rows.Single(r => r.Id == "organism");
-            Assert.That(organism.Name, Is.EqualTo("*p_organism:"));
+            Assert.That(organism.Name, Is.EqualTo("*pip_organism:"));
             Assert.That(organism.Value, Is.Empty);
             Assert.That(organism.HasBar, Is.False);
         }
@@ -844,7 +844,7 @@ namespace PFE.Tests.EditMode.UI
 
             Assert.That(Rows(snapshot, PipStatList.HealthSubPage), Is.Empty);
             Assert.That(PipStatList.EmptyTextFor(PipStatList.HealthSubPage, snapshot, PipTextTable.Empty),
-                Is.EqualTo("*p_emptymed"));
+                Is.EqualTo("*pip_emptymed"));
         }
 
         [Test]
@@ -863,7 +863,7 @@ namespace PFE.Tests.EditMode.UI
 
             Assert.That(Ids(rows), Does.Contain("jet"));
             Assert.That(Ids(rows), Does.Not.Contain("medx"));
-            Assert.That(ValueOf(rows, "jet"), Is.EqualTo("40% (*p_ad2)"));
+            Assert.That(ValueOf(rows, "jet"), Is.EqualTo("40% (*pip_ad2)"));
         }
 
         [Test]
@@ -875,7 +875,7 @@ namespace PFE.Tests.EditMode.UI
 
             var rows = Rows(snapshot, PipStatList.HealthSubPage);
 
-            Assert.That(ValueOf(rows, "jet"), Is.EqualTo("99% (*p_ad3)"));
+            Assert.That(ValueOf(rows, "jet"), Is.EqualTo("99% (*pip_ad3)"));
         }
 
         [Test]
@@ -979,9 +979,9 @@ namespace PFE.Tests.EditMode.UI
             Assert.That(main, Is.EqualTo((string.Empty, string.Empty)));
             Assert.That(health, Is.EqualTo((string.Empty, string.Empty)));
 
-            Assert.That(skills, Is.EqualTo(("*p_is1", "*p_is2")));
-            Assert.That(perks, Is.EqualTo(("*p_is5", "*p_is2")));
-            Assert.That(effects, Is.EqualTo(("*p_is3", "*p_is4")));
+            Assert.That(skills, Is.EqualTo(("*pip_is1", "*pip_is2")));
+            Assert.That(perks, Is.EqualTo(("*pip_is5", "*pip_is2")));
+            Assert.That(effects, Is.EqualTo(("*pip_is3", "*pip_is4")));
         }
 
         [Test]
@@ -1002,7 +1002,7 @@ namespace PFE.Tests.EditMode.UI
             snapshot.GameTime = "1:26:04";
 
             Assert.That(PipStatList.BottomText(snapshot, PipStatList.MainSubPage, PipTextTable.Empty),
-                Is.EqualTo("*p_tgame: 1:26:04"));
+                Is.EqualTo("*pip_tgame: 1:26:04"));
         }
 
         [Test]
@@ -1017,9 +1017,9 @@ namespace PFE.Tests.EditMode.UI
 
             // The count is wrapped in the Oracle's `pink()`. Asserted by structure rather than by hex,
             // so this test does not restate the colour table it is not testing.
-            Assert.That(skills, Does.StartWith("*p_skillpoint: <color=#"));
+            Assert.That(skills, Does.StartWith("*pip_skillpoint: <color=#"));
             Assert.That(skills, Does.Contain(">5</color>"));
-            Assert.That(perks, Does.StartWith("*p_perkpoint: <color=#"));
+            Assert.That(perks, Does.StartWith("*pip_perkpoint: <color=#"));
             Assert.That(perks, Does.Contain(">2</color>"));
         }
 
@@ -1030,12 +1030,12 @@ namespace PFE.Tests.EditMode.UI
             var snapshot = Snapshot();
 
             Assert.That(PipStatList.BottomText(snapshot, PipStatList.PerkPickSubPage, PipTextTable.Empty),
-                Is.EqualTo("*p_chooseperk"));
+                Is.EqualTo("*pip_chooseperk"));
 
             snapshot.SelectedPerk = "dexter";
             string picked = PipStatList.BottomText(snapshot, PipStatList.PerkPickSubPage, PipTextTable.Empty);
             Assert.That(picked, Does.StartWith("<color=#"));
-            Assert.That(picked, Does.Contain("*e_dexter"));
+            Assert.That(picked, Does.Contain("*eff_dexter"));
         }
 
         [Test]
@@ -1064,7 +1064,7 @@ namespace PFE.Tests.EditMode.UI
 
             string strip = PipStatList.BottomText(snapshot, PipStatList.HealthSubPage, PipTextTable.Empty);
 
-            Assert.That(strip, Does.StartWith("*p_healpotions: "));
+            Assert.That(strip, Does.StartWith("*pip_healpotions: "));
             Assert.That(strip, Does.Contain(">6</color>"));
         }
 
@@ -1077,7 +1077,7 @@ namespace PFE.Tests.EditMode.UI
 
             string strip = PipStatList.BottomText(snapshot, PipStatList.HealthSubPage, PipTextTable.Empty);
 
-            Assert.That(strip, Does.StartWith("*i_antiradin: "));
+            Assert.That(strip, Does.StartWith("*item_antiradin: "));
             Assert.That(strip, Does.Contain(">3</color>"));
         }
 
@@ -1092,7 +1092,7 @@ namespace PFE.Tests.EditMode.UI
 
             string strip = PipStatList.BottomText(snapshot, PipStatList.HealthSubPage, PipTextTable.Empty);
 
-            Assert.That(strip, Does.StartWith("*i_antiradin: "));
+            Assert.That(strip, Does.StartWith("*item_antiradin: "));
             Assert.That(strip, Does.Contain(">0</color>"));
         }
 
@@ -1172,7 +1172,7 @@ namespace PFE.Tests.EditMode.UI
         [Test]
         public void Shipped_EveryParamLabelAndGateKeyExists()
         {
-            // 41 labels and the two gate keys the table carries. A missing one shows as "*p_<id>" on
+            // 41 labels and the two gate keys the table carries. A missing one shows as "*pip_<id>" on
             // screen, which reads as a translation problem rather than a missing row in the document.
             foreach (PipStatParam param in PipStatList.ParamTable)
             {
@@ -1202,7 +1202,7 @@ namespace PFE.Tests.EditMode.UI
         {
             // The row's value is `Res.guiText("dif" + globalDif)` (:83), and the `gui` table is the one
             // the alias "g" maps to. Looking it up in `pip` would return nothing and the row would read
-            // "*p_dif2" — the failure mode this test exists for.
+            // "*pip_dif2" — the failure mode this test exists for.
             for (int level = 0; level <= 4; level++)
             {
                 Assert.That(Shipped.TryGet("g", "dif" + level, 0, out _), Is.True,

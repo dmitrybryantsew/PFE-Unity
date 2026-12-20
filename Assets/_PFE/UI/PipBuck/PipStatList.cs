@@ -1236,10 +1236,10 @@ namespace PFE.UI.PipBuck
         /// </summary>
         private static string Localise(string alias, string id, PipTextTable text)
         {
-            if (TryLocalise(alias, id, text, out string value)) return value;
+            if (text != null) return text.Text(alias, id);
 
-            // Res.as:120-130 — the Oracle's own "this key is missing" marker.
-            return "*" + alias + "_" + id;
+            // Res.as:89-97 — the Oracle's own "this key is missing" marker.
+            return PipTextTable.MarkerFor(alias, id);
         }
 
         /// <summary>
