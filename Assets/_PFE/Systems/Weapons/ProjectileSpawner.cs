@@ -215,17 +215,10 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public void SpawnFromPlans(IReadOnlyList<ShotPlan> plans)
         {
-            if (_currentDef == null)
-            {
-                if (_debugSettings?.LogProjectileSpawning == true)
-                    Debug.LogWarning("[ProjectileSpawner] SpawnFromPlans called with no current weapon.");
-                return;
-            }
-
             if (plans.Count == 0) return;
 
             if (_debugSettings?.LogProjectileSpawning == true)
-                Debug.Log($"[ProjectileSpawner] SpawnFromPlans weapon='{_currentDef.weaponId}' count={plans.Count}.");
+                Debug.Log($"[ProjectileSpawner] SpawnFromPlans weapon='{ResolvePlanWeapon(plans[0])?.weaponId ?? _currentDef?.weaponId}' count={plans.Count}.");
 
             foreach (var plan in plans)
             {
@@ -253,12 +246,27 @@ namespace PFE.Systems.Weapons
         {
             if (!plan.Cues.SpawnMuzzleFlash) return;
             if (_particleEmitter == null) return;
-            if (_currentDef == null || string.IsNullOrEmpty(_currentDef.muzzleFlareId)) return;
+            WeaponDefinition def = ResolvePlanDefinition(plan);
+            if (def == null || string.IsNullOrEmpty(def.muzzleFlareId)) return;
 
             _particleEmitter.Emit(
-                _currentDef.muzzleFlareId,
+                def.muzzleFlareId,
                 new Vector3(plan.WorldPosition.x, plan.WorldPosition.y, 0f));
         }
+
+        /// <summary>
+        /// The weapon that produced this plan. A throw-slot plan carries the throwable's own
+        /// definition on <see cref="DamageContext.Weapon"/> while the spawner's <c>_currentDef</c> is
+        /// still the gun in hand — reading <c>_currentDef</c> for a throwable gave the grenade the
+        /// gun's radius/visual/flags and, with a typical gun's zero radius, a silent detonation.
+        /// </summary>
+        public static IWeaponStats ResolvePlanWeapon(ShotPlan plan, IWeaponStats fallback)
+            => plan.Damage.Weapon ?? fallback;
+
+        private IWeaponStats ResolvePlanWeapon(ShotPlan plan) => ResolvePlanWeapon(plan, _currentDef);
+
+        private WeaponDefinition ResolvePlanDefinition(ShotPlan plan)
+            => plan.Damage.Weapon as WeaponDefinition ?? _currentDef;
 
         /// <summary>
         /// Spend the shot's noise — AS3 <c>Unit.makeNoise(weap.noise, true)</c>, reached from
@@ -485,6 +493,13 @@ namespace PFE.Systems.Weapons
                 return;
             }
 
+            WeaponDefinition def = ResolvePlanDefinition(plan);
+            if (def == null)
+            {
+                Debug.LogWarning("[ProjectileSpawner] SpawnProjectile aborted because the plan carries no weapon definition.");
+                return;
+            }
+
             // ── A client does not fire its own bullets ────────────────────────────────────────────
             //
             // Both machines run this whole stack, so a joined client's trigger used to produce a local
@@ -516,16 +531,16 @@ namespace PFE.Systems.Weapons
                 // conversion lives in ProjectileFactory, and repeating it here is how the
                 // `* fps/PPU` vs `/PPU` idiom got mixed up in the first place.
                 Debug.Log(
-                    $"[ProjectileSpawner] Spawning projectile weapon='{_currentDef.weaponId}' " +
+                    $"[ProjectileSpawner] Spawning projectile weapon='{def.weaponId}' " +
                     $"origin={plan.Origin} kind={plan.Kind} pos={spawnPos} dir={dir} " +
-                    $"speedPxPerFrame={_currentDef.projectileSpeed:0.###}.");
+                    $"speedPxPerFrame={def.projectileSpeed:0.###}.");
             }
 
             // Pass the shot's own penetration budget (weapon probiv + ammo probiv, clamped) rather
             // than letting the factory read the definition's: a debug-swapped or ammo-fed round has to
             // penetrate at the value the shot actually carries, and the definition is shared by every
             // wielder of that weapon. See DamageContext.PenetrationChance.
-            Projectile proj = _factory.Create(_currentDef, spawnPos, dir,
+            Projectile proj = _factory.Create(def, spawnPos, dir,
                 penetrationOverride: plan.Damage.PenetrationChance,
                 explRadiusMultiplier: OwnerExplosionRadiusMultiplier(),
                 // AS3 `Weapon.as:1509-1513` — only a `distExpl` weapon snapshots the owner's aim
@@ -535,7 +550,7 @@ namespace PFE.Systems.Weapons
             if (proj == null)
             {
                 if (_debugSettings?.LogProjectileSpawning == true)
-                    Debug.LogWarning($"[ProjectileSpawner] Factory returned null for weapon '{_currentDef.weaponId}'.");
+                    Debug.LogWarning($"[ProjectileSpawner] Factory returned null for weapon '{def.weaponId}'.");
                 return;
             }
 
@@ -544,7 +559,7 @@ namespace PFE.Systems.Weapons
             // `vis.@spring`, for the stretched-beam view — read off the definition here for the same
             // reason the rest of the shot is (see ShotPlan's "Where projectile physics went"): the
             // spawner owns the definition, and a per-shot copy would be a second place to get it wrong.
-            proj.SetSpringMode(_currentDef.springMode);
+            proj.SetSpringMode(def.springMode);
 
             // …and the way back to the gun, for the beam's post-impact re-anchor (`Bullet.as:233-237`).
             // Handed over on every shot rather than at construction, because the presenter it reads is
@@ -572,9 +587,10 @@ namespace PFE.Systems.Weapons
 
         private void SpawnThrownObject(ShotPlan plan)
         {
-            if (SuppressPhysicsProjectiles)
+            WeaponDefinition def = ResolvePlanDefinition(plan);
+            if (def == null)
             {
-                SuppressedRounds++;
+                Debug.LogWarning("[ProjectileSpawner] SpawnThrownObject aborted because the plan carries no weapon definition.");
                 return;
             }
 
@@ -603,17 +619,22 @@ namespace PFE.Systems.Weapons
             // The interned weapon id, so the record says which grenade this is. A thrown object's art
             // is the weapon's own (`WThrow.as:38 vBullet = vWeapon`), so it resolves against the weapon
             // table — the same table `ProjectileFactory` stamps a fired round from.
-            obj.SetDefinitionId(ContentInternContext.Weapons.GetKeyOrDefault(_currentDef.weaponId));
+            obj.SetDefinitionId(ContentInternContext.Weapons.GetKeyOrDefault(def.weaponId));
+
+            // A spawn point at a doorway or room edge can sit outside the mirrored room rectangle even
+            // though the owner has a valid room; hand over the same room query the mine path uses so
+            // the throw still joins the sim instead of free-flying with no gravity, tile probe or fuse.
+            obj.SetTileQuery(ResolveTileQuery());
 
             obj.Initialize(
                 initialVelocity: plan.ThrowVelocity,
                 fuseFrames:      plan.FuseFrames,
-                explRadius:      _currentDef.explRadius / 100f * OwnerExplosionRadiusMultiplier(),
+                explRadius:      def.explRadius / 100f * OwnerExplosionRadiusMultiplier(),
                 // `bumc`, i.e. <phis bumc> — NOT isPhysBullet. Those are different attributes on
                 // different nodes (vis@phisbul selects the archetype; phis@bumc decides contact
                 // detonation) and their weapon sets do not overlap, so reading the wrong one meant
                 // acidgr and molotov never detonated on contact.
-                bumc:            _currentDef.bumc,
+                bumc:            def.bumc,
                 // AS3's thrown-object constants come from WThrow, not from the bullet class's own
                 // defaults. Passed explicitly rather than left to Initialize's defaults so the
                 // source is visible at the call site.
@@ -632,25 +653,25 @@ namespace PFE.Systems.Weapons
                 // the per-weapon override `Bullet.explVis()` reads first (Weapon.as:623-625); the damage
                 // type selects the fallback arm of the table. Omitting them made every throwable detonate
                 // silently: the damage landed, the visual and the sound did not.
-                damageType:      _currentDef.damageType,
-                visExpl:         _currentDef.visExpl,
+                damageType:      def.damageType,
+                visExpl:         def.visExpl,
                 // AS3 `WThrow.as:196 (b as PhisBullet).sndHit = this.sndFall` — the weapon's
                 // `<snd fall>`, played on every tile contact. Omitting it made every grenade land
                 // silently; the mines carry the same attribute (`fall='fall_metal_small'`).
-                soundFall:       _currentDef.soundFall,
+                soundFall:       def.soundFall,
                 // The blast's SHAPE and PULSE COUNT — `char.@expltip` / `char.@explkol`, copied to the
                 // bullet by `Weapon.setBullet` (`Weapon.as:1676/:1678`). `explKol` above 1 is the
                 // sustained damage area: fgren/molotov (10), gasgr/acidgr (12). Omitting both left every
                 // blast a single pulse of the default shape, which is the owner-reported "no damage
                 // area".
-                explTip:         _currentDef.explTip,
-                explKol:         _currentDef.explKol,
+                explTip:         def.explTip,
+                explKol:         def.explKol,
                 // The blast's tile half. `setBullet` copies `destroy` and `tipDecal` onto the bullet for
                 // every weapon kind (`Weapon.as:1676`), so a thrown grenade carries them exactly as a
                 // fired round does — without them it detonated for unit damage only and left the wall
                 // untouched, which is the whole visible half of the blast.
-                destroyTiles:    _currentDef.destroyTiles,
-                decalType:       _currentDef.decalType);
+                destroyTiles:    def.destroyTiles,
+                decalType:       def.decalType);
 
             obj.SetDamageContext(StampOwner(plan.Damage));
 
@@ -659,14 +680,15 @@ namespace PFE.Systems.Weapons
             // with `vis<weaponId>` — the same symbol the weapon has in hand. Every throwable's
             // <vis> block is `tipdec`/`icomult` only, with no `vbul`, so `projectileVisual` is the
             // wrong family for all of them.
-            obj.ApplyVisual(_currentDef.weaponVisual);
+            obj.ApplyVisual(def.weaponVisual);
         }
 
         private void SpawnMineOrDetonate(ShotPlan plan)
         {
-            if (SuppressPhysicsProjectiles)
+            WeaponDefinition def = ResolvePlanDefinition(plan);
+            if (def == null)
             {
-                SuppressedRounds++;
+                Debug.LogWarning("[ProjectileSpawner] SpawnMineOrDetonate aborted because the plan carries no weapon definition.");
                 return;
             }
 
@@ -674,7 +696,7 @@ namespace PFE.Systems.Weapons
             if (plan.FuseFrames == 0 && !plan.IsMine)
             {
                 // AS3 `WThrow.detonator()` (`WThrow.as:297-312`) iterates `loc.units` — current room only.
-                MineObject.DetonateAll(_currentDef.weaponId, ResolveTileQuery()?.Room);
+                MineObject.DetonateAll(def.weaponId, ResolveTileQuery()?.Room);
                 return;
             }
 
@@ -699,30 +721,30 @@ namespace PFE.Systems.Weapons
             mine.AssignEntityId(mineEntityId);
 
             // Same stamp, same table, same reason as the throwable above.
-            mine.SetDefinitionId(ContentInternContext.Weapons.GetKeyOrDefault(_currentDef.weaponId));
+            mine.SetDefinitionId(ContentInternContext.Weapons.GetKeyOrDefault(def.weaponId));
 
             mine.Initialize(
-                weaponId:     _currentDef.weaponId,
-                explRadius:   _currentDef.explRadius / 100f * OwnerExplosionRadiusMultiplier(),
+                weaponId:     def.weaponId,
+                explRadius:   def.explRadius / 100f * OwnerExplosionRadiusMultiplier(),
                 fuseFrames:   plan.FuseFrames,
                 armingFrames: 75,                 // AS3 WThrow.as:157 — hardcoded, not data
-                sensPx:       _currentDef.sens,   // AS3 Mine.sens; 0 = radio-only (x37)
-                maxHp:        _currentDef.maxDurability,
+                sensPx:       def.sens,           // AS3 Mine.sens; 0 = radio-only (x37)
+                maxHp:        def.maxDurability,
                 // The blast's presentation. AS3 `Unit.explosion()` sets `weapId = this.id` on a throwaway
                 // Bullet, so the mine's blast reads the PLACING weapon's `visexpl` and damage type — the
                 // same pair the projectile and thrown-object paths carry.
-                damageType:   _currentDef.damageType,
-                visExpl:      _currentDef.visExpl,
+                damageType:   def.damageType,
+                visExpl:      def.visExpl,
                 // AS3 `Mine.as:118 this.sndSens = node.snd.@sens` — the arming beep, played every
                 // 5 ticks while counting down (`:340-343`). Only the eight mine rows carry it.
-                soundSens:    _currentDef.soundSens,
+                soundSens:    def.soundSens,
                 // The blast's tile half — `destroy`/`tipdec` of the placing weapon, the same pair the
                 // throwable carries. A mine detonates through a throwaway Bullet, so it sweeps tiles too.
-                destroyTiles: _currentDef.destroyTiles,
-                decalType:    _currentDef.decalType);
+                destroyTiles: def.destroyTiles,
+                decalType:    def.decalType);
 
             // AS3 `WThrow.as:160` — player-placed mines always have `inter.mine = 1`.
-            mine.ConfigureDisarm(1);
+            mine.ConfigureDisarm(1, def.displayName);
 
             // AS3 `WThrow.as:169-173`, the `sapper` perk, and it is ONE branch with two halves:
             //
@@ -749,7 +771,7 @@ namespace PFE.Systems.Weapons
             // `Mine.as:98` resolves the view as `Res.getVis("vis" + id, vismine)` — the placing
             // weapon's own symbol again, so the mine is drawn with the same art family as the
             // throwable that placed it.
-            mine.ApplyVisual(_currentDef.weaponVisual);
+            mine.ApplyVisual(def.weaponVisual);
 
             // The mine is a Unit in AS3, so it needs the room's tile grid: to fall (`isLaz`,
             // Unit.as:1962) and to answer the placement retry's `collisionAll()` (Unit.as:2541).

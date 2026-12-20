@@ -579,7 +579,12 @@ namespace PFE.Systems.Physics
             if (room == null || room.tiles == null) return false;
 
             TileData tile = room.GetTileAtCoord(tileCoord);
-            return tile != null && tile.physicsType == TilePhysicsType.Wall;
+            // `PhisBullet` tests `phis == 1` exactly; `phis == 2` is carried as `levelTwoSolid`
+            // (closed grate) and must stay transparent, as must a runtime ghost wall.
+            return tile != null
+                && tile.physicsType == TilePhysicsType.Wall
+                && !tile.levelTwoSolid
+                && !tile.IsGhostWall;
         }
 
         // ── AABB collision check (for ITileQueryService.CheckCollision) ───────────────────

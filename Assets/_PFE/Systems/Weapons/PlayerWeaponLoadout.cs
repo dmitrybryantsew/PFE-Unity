@@ -314,6 +314,9 @@ namespace PFE.Systems.Weapons
         /// </summary>
         private IWeaponController _throwController;
 
+        /// <summary>True when the grenade slot was assigned explicitly (not auto-filled by Equip).</summary>
+        private bool _throwSlotExplicit;
+
         /// <summary>Set by <see cref="ThrowGrenade"/>, consumed by the next <c>FixedUpdate</c>.</summary>
         private bool _throwRequested;
 
@@ -667,12 +670,21 @@ namespace PFE.Systems.Weapons
             // that throwing and firing a grenade-as-active-weapon keep separate cooldowns; the shared
             // form would need `EndAttack` on the throw to be conditional on the attack key still being
             // held, and getting that wrong silently kills a held trigger.
-            if (def.weaponType == WeaponType.Thrown && _throwController == null)
+            if (def.weaponType == WeaponType.Thrown)
             {
-                // The same tier as the weapon just equipped: AS3 shares ONE `Weapon` object between
-                // `currentWeapon` and `throwWeapon` (:3693-3696), so the grenade slot fires the tier the
-                // player picked up rather than the base row.
-                EquipThrow(effective);
+                if (!_throwSlotExplicit)
+                {
+                    // The same tier as the weapon just equipped: AS3 shares ONE `Weapon` object between
+                    // `currentWeapon` and `throwWeapon` (:3693-3696), so the grenade slot fires the tier the
+                    // player picked up rather than the base row.
+                    EquipThrow(effective, explicitAssignment: false);
+                }
+
+                if (_ammoSource != null)
+                {
+                    _current.State.CurrentAmmo = Mathf.Max(0,
+                        _ammoSource.GetAmmoCount(ThrownAmmoRule.AmmoIdFor(_current.State.ResolvedAmmoType, effective.weaponId)));
+                }
             }
 
             Debug.Log($"[PlayerWeaponLoadout] Equipped '{def.weaponId}'" +
@@ -692,7 +704,30 @@ namespace PFE.Systems.Weapons
         /// why a player with no <c>bomb</c> in the bag gets a silent no-throw rather than infinite
         /// grenades.</para>
         /// </remarks>
-        public void EquipThrow(WeaponDefinition def)
+        public void EquipThrow(WeaponDefinition def) => EquipThrow(def, explicitAssignment: true);
+
+        /// <summary>Arm the grenade slot by weapon id (e.g. favourite slot 29 or a debug command).</summary>
+        public bool EquipThrowById(string weaponId)
+        {
+            if (string.IsNullOrEmpty(weaponId)) return false;
+
+            WeaponDefinition def = null;
+            if (_ammoSource is PlayerInventory inventory && inventory.Inventory != null)
+                def = inventory.Inventory.GetWeapon(weaponId)?.WeaponDefinition;
+
+            if (def == null &&
+                !ResourcesWeaponDefinitionProvider.Shared.TryGetWeapon(weaponId, out def))
+            {
+                return false;
+            }
+
+            if (def == null || def.weaponType != WeaponType.Thrown) return false;
+
+            EquipThrow(def);
+            return _throwController != null;
+        }
+
+        private void EquipThrow(WeaponDefinition def, bool explicitAssignment)
         {
             if (def == null) return;
 
@@ -705,6 +740,8 @@ namespace PFE.Systems.Weapons
             }
 
             _throwController?.Dispose();
+            _throwRequested = false;
+            _throwSlotExplicit = explicitAssignment;
 
             if (_ownerUnit == null)
                 _ownerUnit = GetComponentInParent<PFE.Entities.Units.UnitController>();
@@ -712,6 +749,12 @@ namespace PFE.Systems.Weapons
             FactionType ownerFaction = _ownerUnit != null ? _ownerUnit.Faction : FactionType.Neutral;
 
             _throwController = _factory?.Create(def, ownerFaction);
+            if (_throwController != null)
+            {
+                Vector2 hold = ResolveHoldPoint(def);
+                _throwController.State.X = hold.x;
+                _throwController.State.Y = hold.y;
+            }
 
             Debug.Log(_throwController != null
                 ? $"[PlayerWeaponLoadout] Grenade slot armed with '{def.weaponId}' (AS3 throwWeapon)."
@@ -1411,7 +1454,13 @@ namespace PFE.Systems.Weapons
 
             _throwController.Tick(Time.fixedDeltaTime, holdPoint, hornPoint, _aimTarget);
 
-            if (fire) _throwController.EndAttack();
+            bool processed = !(_throwController is ThrownWeaponController thrown) || thrown.ProcessedFlashFrame;
+            if (fire)
+            {
+                if (processed) _throwController.EndAttack();
+                // A 0-frame tick must not drop the press: keep the attack held and retry next FixedUpdate.
+                else _throwRequested = true;
+            }
 
             _throwPlans.Clear();
             _throwPlans.AddRange(_throwController.FlushShotPlans());
@@ -1676,6 +1725,10 @@ namespace PFE.Systems.Weapons
             _soundService?.StopLoop(_prepSoundKey);
             _current?.Dispose();
             _current = null;
+            _throwController?.Dispose();
+            _throwController = null;
+            _throwRequested = false;
+            _throwSlotExplicit = false;
             _punchController?.Dispose();
             _punchController = null;
             _weaponPresenter?.ClearState();

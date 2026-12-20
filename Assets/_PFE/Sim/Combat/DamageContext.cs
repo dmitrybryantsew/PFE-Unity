@@ -747,7 +747,8 @@ namespace PFE.Systems.Weapons
             float ownerCritChance = 0f,
             float? ownerCritMultiplier = null,
             IWeaponStatSource ownerStats = null,
-            string perkFamily = null)
+            string perkFamily = null,
+            float thrownSkillConf = 1f)
         {
             // ── Ammo fire-time fold (AS3 Weapon.setAmmo, Weapon.as:1746-1809) ───────────────────
             //
@@ -944,6 +945,12 @@ namespace PFE.Systems.Weapons
             float shotCritChance = def.critChance + ownerCritChance + perkCritAdd;
             float shotCritMultiplier = (ownerCritMultiplier ?? def.critMultiplier) + critDamPlus;
 
+            // WThrow.as:185-186 inlines its own damage expressions and never applies ammoDamage:
+            // `b.damage = (damage + damAdd) * damMult * (1 + (_loc1_-1)*0.5)` and the same shape
+            // for `b.damageExpl`, with `skillConf` applied only to the explosion term (:186).
+            float thrownAmmoDamage = isThrown ? 1f : ammoDamage;
+            float explosionSkillConf = isThrown ? thrownSkillConf : 1f;
+
             return new DamageContext(
                 ownerId:           EntityId.Empty,
                 weapon:            def,
@@ -962,14 +969,14 @@ namespace PFE.Systems.Weapons
                 // (Weapon.as:979), times `pers.gunsDamMult` for skills 2/3/4 (:980-983), times
                 // `pers.spellsDamMult` for WMagic (WMagic.as:97). Without it every skill, perk,
                 // effect and the Alicorn Armor's x5 was invisible to the shot.
-                baseDamage:        (def.baseDamage + perkDamageAdd) * ammoDamage * damageSkillFactor
+                baseDamage:        (def.baseDamage + perkDamageAdd) * thrownAmmoDamage * damageSkillFactor
                                    * skillPlusDamage * ownerDamageMultiplier * perkDamageMult,
                 // AS3 :1520 `b.damageExpl = resultDamage(this.damageExpl, _loc1_)` — the same
                 // resultDamage shape as the direct hit, and notably WITHOUT `* ammoDamage`. That
                 // includes `damAdd`: `resultDamage` adds it to whatever p1 it is handed, so a
                 // `commando` weapon's blast carries the same flat addend its bullet does.
                 explosionDamage:   (def.explosionDamage + perkDamageAdd) * damageSkillFactor
-                                   * skillPlusDamage * ownerDamageMultiplier * perkDamageMult,
+                                   * explosionSkillConf * skillPlusDamage * ownerDamageMultiplier * perkDamageMult,
                 armorMultiplier:   ammoArmor,
                 // AS3 :1672 `param1.pier = this.pier + this.pierAdd + this.ammoPier`.
                 piercing:          def.piercing + perkPierceAdd + ammoPierce,

@@ -315,6 +315,22 @@ namespace PFE.Systems.Inventory
                 // `this`, not `_inventory`: the loadout must consume through the command seam, or the
                 // most frequent mutation in the game would bypass it.
                 _loadout.AmmoSource = this;
+                BindThrowSlotFromFavourites();
+            }
+        }
+
+        /// <summary>AS3 `UnitPlayer.as:434-439` — `throwWeapon = invent.weapons[fav[29]]`.</summary>
+        private void BindThrowSlotFromFavourites()
+        {
+            if (_loadout == null || _inventory == null) return;
+
+            foreach (KeyValuePair<string, int> favourite in _inventory.FavoriteSlots)
+            {
+                if (favourite.Value == 29 && !string.IsNullOrEmpty(favourite.Key) &&
+                    _loadout.EquipThrowById(favourite.Key))
+                {
+                    return;
+                }
             }
         }
 
@@ -431,6 +447,7 @@ namespace PFE.Systems.Inventory
             foreach (string id in StartingLoadout.ArmorIds) GrantArmour(id);
             foreach (StartingLoadout.Stack stack in StartingLoadout.Items) GrantItem(stack);
             foreach (StartingLoadout.Favourite favourite in StartingLoadout.Favourites) GrantFavourite(favourite);
+            BindThrowSlotFromFavourites();
         }
 
         /// <summary>

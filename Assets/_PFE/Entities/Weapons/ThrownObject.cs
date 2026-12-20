@@ -7,6 +7,7 @@ using PFE.Systems.Combat;
 using PFE.Systems.Weapons;
 using PFE.Sim.State;
 using PFE.Core.Messages;
+using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.TileQuery;
 using MessagePipe;
@@ -386,6 +387,15 @@ namespace PFE.Entities.Weapons
         /// <summary>True while this instance is registered on SimLoop and must be unregistered.</summary>
         private bool _registeredOnSimLoop;
 
+        /// <summary>Fallback room supplied by the spawner when the spawn point is outside a mirrored room rect.</summary>
+        private ITileQueryService _fallbackTileQuery;
+
+        /// <summary>
+        /// Canonical 30 Hz frame accumulator; keeps flight/fuse at the oracle's rate at 60/90/120 Hz.
+        /// </summary>
+        [Authoritative]
+        private float _frameAccumulator;
+
         /// <summary>Set by <see cref="SimTick"/>, consumed by <see cref="LateUpdate"/>.</summary>
         private bool _viewDirty;
 
@@ -634,18 +644,29 @@ namespace PFE.Entities.Weapons
             // velocity factor — not the acceleration one, and not the identity.
             _spinDxAtSpawnPx = _velocity.x / ProjectilePhysicsMath.VelocityScale;
 
-            _rb.linearVelocity = _velocity;
+            // The sim owns flight; a kinematic body left with the launch velocity keeps moving on
+            // its own if registration fails, which is the reported "no collision, no fuse, endless
+            // flight". Zero it here and let LateUpdate write the simulated position.
+            if (_rb != null) _rb.linearVelocity = Vector2.zero;
 
             // ── Hand this flight to the sim ─────────────────────────────────────────────────────
             _simState            = default;
             _probe               = null;
             _tileQuery           = null;
+            _frameAccumulator    = 0f;
             _viewDirty           = false;
             _pendingDetonate     = false;
             _pendingReturnToPool = false;
 
             RegisterOnSimLoop();
         }
+
+        /// <summary>
+        /// Hand this throw the room's tile query before <see cref="Initialize"/>. Used as a fallback
+        /// when the spawn point is outside every mirrored room rectangle (a doorway or room edge):
+        /// the throw still has tile collisions and a fuse instead of free-flying unsimulated.
+        /// </summary>
+        public void SetTileQuery(ITileQueryService tileQuery) => _fallbackTileQuery = tileQuery;
 
         public void SetDamageContext(DamageContext ctx)
         {
@@ -670,22 +691,41 @@ namespace PFE.Entities.Weapons
         {
             if (_simLoop == null || _simClock == null)
             {
-                WarnStayOnLegacyPath("SimLoop/SimClock is unavailable");
+                FailRegistration("SimLoop/SimClock is unavailable");
                 return;
             }
 
             // `transform` is readable here: Initialize is called from the spawner, not from a tick.
             Vector2 spawnWorldPx = (Vector2)_spawnPosition * TileQueryConstants.UnitToPixel;
 
-            if (_physicsWorld == null ||
-                !_physicsWorld.TryGetRoomTileQueryAt(spawnWorldPx, out PFE.Systems.Physics.RoomTileQuery room))
+            ITileQueryService service = null;
+            Rect bounds = default;
+
+            if (_physicsWorld != null &&
+                _physicsWorld.TryGetRoomTileQueryAt(spawnWorldPx, out PFE.Systems.Physics.RoomTileQuery room))
             {
-                WarnStayOnLegacyPath($"spawn point {spawnWorldPx} px is outside every mirrored room");
+                service = room.Service;
+                bounds = room.WorldBoundsPx;
+            }
+            else if (_fallbackTileQuery != null && _fallbackTileQuery.Room != null)
+            {
+                service = _fallbackTileQuery;
+                Vector2 originPx = service.OriginPixel;
+                RoomInstance roomInstance = service.Room;
+                bounds = new Rect(
+                    originPx.x, originPx.y,
+                    roomInstance.width * TileQueryConstants.TileSize,
+                    roomInstance.height * TileQueryConstants.TileSize);
+            }
+
+            if (service == null)
+            {
+                FailRegistration($"spawn point {spawnWorldPx} px is outside every mirrored room");
                 return;
             }
 
-            _probe = new ThrownTileProbe(room.Service, room.WorldBoundsPx);
-            _tileQuery = room.Service;
+            _probe = new ThrownTileProbe(service, bounds);
+            _tileQuery = service;
 
             // AS3-native state: position in world pixels, velocity in px/frame. The conversion
             // happens exactly here and in LateUpdate, and nowhere else.
@@ -700,9 +740,23 @@ namespace PFE.Entities.Weapons
             _registeredOnSimLoop = true;
         }
 
-        private void WarnStayOnLegacyPath(string reason)
+        private void FailRegistration(string reason)
         {
-            if (_debugSettings?.LogProjectileLifecycle != true) return;
+            _registeredOnSimLoop = false;
+            _frameAccumulator = 0f;
+
+            // Never leave an unregistered object with a live kinematic velocity, tile-less and with no
+            // ticker: that is exactly the reported "no collision, no fuse, flies forever" failure.
+            if (_rb != null)
+            {
+                _rb.linearVelocity = Vector2.zero;
+                _rb.position = _spawnPosition;
+            }
+
+            var collider = GetComponent<Collider2D>();
+            if (collider != null) collider.enabled = false;
+
+            _pendingReturnToPool = true;
 
             Debug.LogWarning(
                 $"[ThrownObject] '{name}' could not join the sim because {reason}; it will not " +
@@ -736,63 +790,79 @@ namespace PFE.Entities.Weapons
             // inside a tick, mid-iteration of the tickable list — would take the whole loop down.
             if (!FlipActive || _probe == null) return;
 
-            // ── The sustained blast ───────────────────────────────────────────────────────────────
-            //
-            // A detonated object with a pulse train still to run is a live object, but not a moving
-            // one: it is frozen at the blast point and its only job is to keep detonating. It is
-            // deliberately stepped by neither the physics nor the fuse — AS3 gets the same result by
-            // only decrementing `liv` while `expl_t == 0` (`PhisBullet.as:108-115`).
-            if (_pulseActive)
+            // ThrownObjectPhysics is per-30Hz-frame arithmetic: every velocity, gravity, bounce and
+            // fuse count is per canonical frame. SimClock may tick at 60 / 90 / 120 Hz, so accumulate
+            // the canonical frames this tick represents and run the 30 Hz step only for whole frames.
+            float simDt = _simClock != null
+                ? _simClock.SimDt
+                : 1f / SimClock.CanonicalTicksPerSecond;
+            int canonicalFrames =
+                ThrownObjectPhysics.ConsumeCanonicalFrames(ref _frameAccumulator, simDt);
+
+            for (int frame = 0; frame < canonicalFrames; frame++)
             {
-                _pulsesElapsed++;
+                // ── The sustained blast ───────────────────────────────────────────────────────────
+                //
+                // A detonated object with a pulse train still to run is a live object, but not a moving
+                // one: it is frozen at the blast point and its only job is to keep detonating. It is
+                // deliberately stepped by neither the physics nor the fuse — AS3 gets the same result by
+                // only decrementing `liv` while `expl_t == 0` (`PhisBullet.as:108-115`).
+                if (_pulseActive)
+                {
+                    _pulsesElapsed++;
 
-                int due = ExplosionPulseRules.PulseDueAt(_explKol, _pulsesElapsed);
-                if (due >= 0) _pendingPulse = due;
+                    int due = ExplosionPulseRules.PulseDueAt(_explKol, _pulsesElapsed);
+                    if (due >= 0) _pendingPulse = due;
 
-                // Checked after the pulse, so the last pulse runs on the same tick the train ends.
-                if (ExplosionPulseRules.IsFinished(_explKol, _pulsesElapsed))
+                    // Checked after the pulse, so the last pulse runs on the same tick the train ends.
+                    if (ExplosionPulseRules.IsFinished(_explKol, _pulsesElapsed))
+                    {
+                        _pendingReturnToPool = true;
+                        break;
+                    }
+
+                    continue;
+                }
+
+                // No dt anywhere in here, and that is the point: ThrownObjectPhysics is per-frame
+                // arithmetic, so a "delta time" would be a unit error, not a refinement. The rate comes
+                // from SimLoop stepping this once per canonical frame.
+                ThrownObjectPhysics.Step(
+                    ref _simState, _probe, _skok, _tormoz, _brakePxPerFrame2, _bumc, _sticky);
+
+                // AS3's five tile-contact sound sites (PhisBullet.as:246/267/290/321/336). The step
+                // records the request instead of emitting it — a tick may no more play a sound than it
+                // may resolve damage — and the read has to happen BEFORE the `Detonated` early-return
+                // below, because a `bumc` object sounds on its way into the blast (`:319-322`).
+                if (_simState.ContactSoundSpeedPxPerFrame > 0f)
+                    PlayContactSound(_simState.ContactSoundSpeedPxPerFrame);
+
+                _viewDirty = true;
+
+                // A contact detonation (`bumc`) is resolved by the view pass: it plays a sound, resolves
+                // damage over an overlap query and may release a pooled object — none of which a tick may
+                // do while the tickable list is being iterated.
+                if (_simState.Detonated)
+                {
+                    _pendingDetonate = true;
+                    break;
+                }
+
+                // AS3 `vse` (`PhisBullet.as:234-238`/`:309-313`): the object left the room.
+                if (_simState.Removed)
+                {
                     _pendingReturnToPool = true;
+                    break;
+                }
 
-                return;
-            }
-
-            // No dt anywhere in here, and that is the point: ThrownObjectPhysics is per-frame
-            // arithmetic, so a "delta time" would be a unit error, not a refinement. The rate comes
-            // from SimLoop stepping this once per canonical frame.
-            ThrownObjectPhysics.Step(
-                ref _simState, _probe, _skok, _tormoz, _brakePxPerFrame2, _bumc, _sticky);
-
-            // AS3's five tile-contact sound sites (PhisBullet.as:246/267/290/321/336). The step
-            // records the request instead of emitting it — a tick may no more play a sound than it
-            // may resolve damage — and the read has to happen BEFORE the `Detonated` early-return
-            // below, because a `bumc` object sounds on its way into the blast (`:319-322`).
-            if (_simState.ContactSoundSpeedPxPerFrame > 0f)
-                PlayContactSound(_simState.ContactSoundSpeedPxPerFrame);
-
-            _viewDirty = true;
-
-            // A contact detonation (`bumc`) is resolved by the view pass: it plays a sound, resolves
-            // damage over an overlap query and may release a pooled object — none of which a tick may
-            // do while the tickable list is being iterated.
-            if (_simState.Detonated)
-            {
-                _pendingDetonate = true;
-                return;
-            }
-
-            // AS3 `vse` (`PhisBullet.as:234-238`/`:309-313`): the object left the room.
-            if (_simState.Removed)
-            {
-                _pendingReturnToPool = true;
-                return;
-            }
-
-            // AS3 PhisBullet.as:108-124. The decrement is AFTER the move, so a 75-frame fuse gets 72
-            // moves and then explodes — matching `liv` reaching 3 on the 72nd frame.
-            _fuseTicks--;
-            if (_fuseTicks <= 0)
-            {
-                _pendingDetonate = true;
+                // AS3 PhisBullet.as:108-124. The decrement is AFTER the move, so a 75-frame fuse gets 72
+                // moves and then explodes — matching `liv` reaching 3 on the 72nd frame.
+                _fuseTicks--;
+                if (_fuseTicks <= 0)
+                {
+                    _pendingDetonate = true;
+                    break;
+                }
             }
         }
 
@@ -818,7 +888,15 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private void LateUpdate()
         {
-            if (!FlipActive) return;
+            if (!FlipActive)
+            {
+                if (_pendingReturnToPool)
+                {
+                    _pendingReturnToPool = false;
+                    ReturnToPool();
+                }
+                return;
+            }
 
             if (_viewDirty)
             {
@@ -1050,15 +1128,11 @@ namespace PFE.Entities.Weapons
             var passThrough = other.GetComponent<IProjectilePassThrough>();
             if (passThrough != null && passThrough.PassesProjectiles) return;
 
-            // Damageable — detonate on contact if bumc, otherwise ignore (fuse handles it).
-            // A same-faction unit is not a contact at all: no detonation, no bounce (AS3
-            // PhisBullet.sensor(), weapon/PhisBullet.as:151).
+            // AS3 PhisBullet has no unit collision: `bumc` detonates only from the tile contact
+            // branches in `PhisBullet.run()` (or the `sensor` perk), never from overlapping a unit.
+            // The perk's point-in-box test lives in SensorTouchesFoe above.
             var dmg = other.GetComponent<IDamageable>();
-            if (dmg != null)
-            {
-                if (_bumc && FactionAllowsContact(other)) Detonate();
-                return;
-            }
+            if (dmg != null) return;
 
             // Tiles have no colliders to report anything — this callback only ever resolves entity
             // hits (above) and non-tile solids (below): doors and props, whose colliders survive.
@@ -1201,10 +1275,25 @@ namespace PFE.Entities.Weapons
         /// <para><b>A pulse with no shape deals no damage but still draws.</b> AS3's two
         /// <c>if</c>s in <c>explRun</c> are independent of <c>explVis</c>, which always runs — so an
         /// <c>explTip</c> outside 1/2/3 still emits its visuals. No shipped weapon is in that state.</para>
+        ///
+        /// <para><b>The shape travels on the hit, not in this loop.</b> Everything AS3's two shapes
+        /// disagree about — the per-target radius, the throw, the airborne gas skip — is decided here
+        /// from <see cref="ExplosionPulseRules.ShapeFor"/> and then <i>carried</i> to
+        /// <see cref="PendingDamage.Explosion"/>; the geometry and the knock roll stay in
+        /// <see cref="DamageSystem"/>, which is the only place that has the target. Enumerating an
+        /// overlap is this method's whole job.</para>
         /// </remarks>
         private void RunPulse(int pulseIndex)
         {
             Vector3 centre = transform.position;
+
+            // Which of AS3's two shapes this pulse runs. It is AS3 `explRun()`'s multiplexer
+            // (`Bullet.as:711-717`) and it decides three things the resolver cannot infer from the
+            // weapon: whether the radius widens per target, whether the pulse throws, and whether an
+            // `explTip 3` gas cloud may catch an airborne target.
+            ExplosionShape shape = ExplosionPulseRules.ShapeFor(_explTip, pulseIndex);
+            bool isBlastShape = (shape & ExplosionShape.Blast) != 0;
+            bool isGasShape   = (shape & ExplosionShape.Gas) != 0;
 
             // AS3 `explRun()` (`Bullet.as:707-710`): `if(this.destroy > 0) this.explDestroy()` runs on
             // **every** pulse and is not gated on the blast's shape — a gas-only pulse still chews the
@@ -1214,6 +1303,14 @@ namespace PFE.Entities.Weapons
 
             if (ExplosionPulseRules.DamagesAt(_explTip, pulseIndex))
             {
+                // AS3 `explBlast()`'s child bullets carry the weapon's `otbros`
+                // (`Weapon.setBullet():1671`), and `explGas()` carries none because it never reaches
+                // `otbros`. So the throw strength is the shot's own `@knock`, and only a blast-shaped
+                // pulse gets it.
+                float blastKnockback = isBlastShape && _hasDamageContext
+                    ? _damageContext.Knockback
+                    : 0f;
+
                 Collider2D[] hits = Physics2D.OverlapCircleAll(centre, _explRadius);
                 foreach (var hit in hits)
                 {
@@ -1225,15 +1322,22 @@ namespace PFE.Entities.Weapons
                     // docs/AUDIT_corpse_damage_and_piercing_2026-10-18.md.
                     if (damageable == null || !damageable.CanBeHit) continue;
 
+                    // AS3 `explGas():758` — `if(!(explTip == 3 && !_loc1_.stay))`. Only an `explTip 3`
+                    // cloud is floor-bound; a pure `explTip 2` gas round catches what it catches.
+                    if (isGasShape && !ExplosionPulseRules.GasCatches(_explTip, damageable.IsGrounded))
+                        continue;
+
                     if (_hasDamageContext && _damageSystem != null)
                     {
                         // Report, do not resolve. The per-target faction multiplier is computed here
-                        // because it needs this collider; the falloff and the formula live in
-                        // DamageSystem.
+                        // because it needs this collider; the per-target radius, the falloff, the
+                        // throw and the formula all live in DamageSystem.
                         _damageSystem.Report(PendingDamage.Explosion(
                             _damageContext, damageable,
                             hit.transform.position, centre, _explRadius,
-                            factionMultiplier: ExplosionMultiplierFor(hit)));
+                            factionMultiplier: ExplosionMultiplierFor(hit),
+                            blastKnockback: blastKnockback,
+                            isBlastShape: isBlastShape));
                     }
                     else
                     {
@@ -1388,6 +1492,8 @@ namespace PFE.Entities.Weapons
             UnregisterFromSimLoop();
             _probe               = null;
             _tileQuery           = null;
+            _fallbackTileQuery   = null;
+            _frameAccumulator    = 0f;
             _simState            = default;
             _viewDirty           = false;
             _pendingDetonate     = false;

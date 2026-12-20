@@ -648,6 +648,10 @@ namespace PFE.UI.HUD
             var ammo = AmmoSource;
             if (ammo == null) return "-- / --";
 
+            // AS3 `GUI.setWeapon` (GUI.as:864-875) sets ammo.text = "" for tip == 4 throwables.
+            if (playerLoadout?.Current?.State?.Def?.weaponType == PFE.Data.Definitions.WeaponType.Thrown)
+                return string.Empty;
+
             return $"{ammo.Value} / {MagazineSize}";
         }
 

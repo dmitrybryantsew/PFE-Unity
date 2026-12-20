@@ -223,7 +223,11 @@ namespace PFE.Systems.Inventory
             maxHealth = WeaponVariantStats.MaxDurability(weaponRow, variantLevel);
             currentHealth = (health == float.MaxValue || health > maxHealth) ? maxHealth : health;
             currentAmmo = ammo;
-            loadedAmmoType = weaponRow.ammoType ?? "";
+            // WThrow's `ammo = id` (WThrow.as:42): a throwable's stock is the item row with the
+            // weapon's own id, so the PipBuck's rounds column must key on the weapon id.
+            loadedAmmoType = weaponRow.weaponType == WeaponType.Thrown
+                ? weaponRow.weaponId
+                : weaponRow.ammoType ?? "";
             respect = respectState;
             variant = variantLevel;
         }

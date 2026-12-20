@@ -206,7 +206,9 @@ namespace PFE.UI.PipBuck
                     // AmmoColumnText for the two-branch rule and why `hold` is not already inside the
                     // bag total.
                     Extra = AmmoColumnText(inventory, weapon.LoadedAmmoType, weapon.CurrentAmmo),
-                    ExtraTip = AmmoTip(inventory, weapon.LoadedAmmoType),
+                    ExtraTip = definition != null && definition.weaponType == WeaponType.Thrown
+                        ? string.Empty
+                        : AmmoTip(inventory, weapon.LoadedAmmoType),
 
                     Favorite = FavoriteLabel(inventory, id),
                 });

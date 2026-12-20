@@ -127,7 +127,12 @@ namespace PFE.Systems.Combat
                 // plan (the spawner's aim snapshot), null for every non-distExpl shot so the bullet
                 // keeps the `-100000` sentinel (`Bullet.as:47-49`) and the fuse never fires.
                 distExpl:       weapon.distExpl,
-                distExplTarget: distExplTarget);
+                distExplTarget: distExplTarget,
+                // AS3 `Bullet.explTip`, from `<char expltip>` (`Weapon.as:152`, copied by
+                // `setBullet():1676`). One of the three values the blast's *shape* owns — the
+                // per-target radius and the throw — and therefore a fact about the round, not about
+                // the definition the resolver could read back later.
+                explTip:        weapon.explTip);
 
             // AS3 gives every weapon with no `vbul` the `visualBullet` default (Weapon.as:521-525) —
             // see ProjectileVisualDefaults. Without this a null definition reaches ApplyVisual, which

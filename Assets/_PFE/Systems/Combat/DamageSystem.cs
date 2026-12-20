@@ -405,7 +405,7 @@ namespace PFE.Systems.Combat
             DamageContext ctx = hit.Context;
 
             float incoming = hit.IsExplosion
-                ? ExplosionDamageFor(ctx, hit)
+                ? ExplosionDamageFor(ctx, hit, target)
                 : ctx.BaseDamage;
 
             // AS3 `if(param1.damage > 0)` wraps the whole hit block and falls through to `return 0` when
@@ -847,10 +847,11 @@ namespace PFE.Systems.Combat
         /// the flag rather than <c>IsExplosion</c>: a blast damages through <c>Bullet.explRun</c>, which
         /// calls
         /// <c>unit.damage()</c> directly, and a prop impact through <c>Unit.udarBox</c>
-        /// (<c>:4237</c>), which does the same — neither reaches <c>:4091</c>. (AS3's blasts <i>do</i>
-        /// push, but by a separate mechanism: <c>explBlast</c> spawns a radial child bullet per unit,
-        /// aimed away from the centre with <c>knockx = dx / vel</c>. The port does not model that; it is a
-        /// missing feature, and inventing blast knockback here would be a different wrong answer.)</para>
+        /// (<c>:4237</c>), which does the same — neither reaches <c>:4091</c>. AS3's blast-shaped blasts
+        /// <i>do</i> push, but by a separate mechanism — <c>explBlast</c> spawns a radial child bullet
+        /// per unit, aimed away from the centre with <c>knockx = dx / vel</c> — and that is
+        /// <see cref="ApplyBlastKnockback"/>'s job, not this one's. Folding it in here would give a gas
+        /// cloud (`explGas` never calls `otbros`) and a crate impact the throw they must not have.</para>
         ///
         /// <para><b>Why the <c>IsExplosion</c> form was wrong even though it looked right.</b> It produced
         /// the correct answer for the one non-<c>udarBullet</c> caller that existed when it was written,
@@ -888,7 +889,13 @@ namespace PFE.Systems.Combat
             // flag that means "reached `damage()` without `udarBullet`" is the one that means "no
             // throw" — see the remarks. Returning on `IsExplosion` instead would let a crate impact
             // (`udarBox`) take this draw.
-            if (hit.ReachedDamageWithoutUdarBullet) return;
+            if (hit.ReachedDamageWithoutUdarBullet)
+            {
+                // The blast shape still throws, through the child bullet `explBlast` spawns. The two
+                // mechanisms are alternatives, not layers: a hit takes either this draw or that one.
+                ApplyBlastKnockback(hit, target, rng);
+                return;
+            }
 
             // AS3 `Unit.otbros():4245-4248` returns BEFORE the draw, so this test has to come first.
             if (target.IsInvulnerable) return;
@@ -908,6 +915,87 @@ namespace PFE.Systems.Combat
             if (impulse.sqrMagnitude <= 0f) return;
 
             target.ApplyKnockback(impulse);
+        }
+
+        /// <summary>
+        /// Applies AS3's <b>blast</b> throw — the push an <c>explBlast()</c> pulse gives every target it
+        /// catches, through the radial child bullet it spawns (<c>weapon/Bullet.as:796-838</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The oracle's mechanism, in full.</b> <c>explBlast()</c> walks the room's units and,
+        /// for each one inside <c>explRadius + scX</c>, calls <c>explBullet()</c> (<c>:807-838</c>). That
+        /// helper builds a <c>Bullet</c> aimed away from the blast centre with</para>
+        /// <code>
+        /// dx = (targetX - X) / d * param3 / 3;      // :849-850
+        /// dy = ((targetY - scY/2) - Y) / d * param3 / 3;
+        /// vel = param3 * (1 + d / param3 * 4) / 3;  // :848
+        /// knockx = dx / vel;                        // :851-852
+        /// </code>
+        /// <para>so the direction is the unit vector away from the centre and its magnitude is
+        /// <c>1 / (1 + 4d/r)</c> — <see cref="ExplosionBlastRules.KnockScale"/>. The child then reaches
+        /// <c>udarBullet</c>, which calls <c>this.otbros(param1)</c> (<c>Unit.as:4091</c>) and adds
+        /// <c>knockx * otbros * (0.8..1.2) * knocked / massa</c> to the target's velocity
+        /// (<c>:4249-4256</c>). This method performs exactly that composition.</para>
+        ///
+        /// <para><b>Three gates, each with its own reason.</b></para>
+        /// <list type="bullet">
+        ///   <item><description><b>Blast shape only.</b> <c>explGas()</c> damages through
+        ///     <c>unit.damage()</c> and never spawns a child bullet, so a gas pulse does not push. The
+        ///     flag is <see cref="PendingDamage.IsBlastShape"/>.</description></item>
+        ///   <item><description><b>Inside the per-target radius.</b> A target <c>explBlast</c> did not
+        ///     catch has no child bullet, and therefore takes <b>no draw</b> — so the radius test comes
+        ///     before the roll, exactly as the oracle's loop does.</description></item>
+        ///   <item><description><b>Not invulnerable.</b> Both blast loops skip <c>_loc1_.invulner</c>
+        ///     before they build anything (<c>:809</c>), which is stricter than <c>otbros</c>'s own
+        ///     early return — here it means no draw either.</description></item>
+        /// </list>
+        ///
+        /// <para><b>The roll is taken even when <c>otbros</c> is zero.</b> A blast weapon authored with
+        /// no <c>@knock</c> still spawns its child bullet, so the oracle still spends this draw — the
+        /// zero only arrives at the final multiply. Short-circuiting on <c>BlastKnockback == 0</c> would
+        /// desynchronise the shared combat stream for every later hit in the same tick, which is
+        /// invisible in gameplay and fatal to replication.</para>
+        ///
+        /// <para><b>The player's <c>norma(…, 10)</c> is not needed.</b> <c>explBlast():827-834</c>
+        /// re-normalises the vector to magnitude 10 for the player, but <c>norma</c> only ever
+        /// <i>shrinks</i> (<c>Obj.as:251</c>) and this magnitude is at most 1. See
+        /// <see cref="ExplosionBlastRules"/>'s remarks.</para>
+        /// </remarks>
+        private static void ApplyBlastKnockback(in PendingDamage hit, IDamageable target,
+                                                IRngService rng)
+        {
+            if (!hit.IsBlastShape) return;
+
+            // AS3's two blast loops skip an invulnerable target before it ever gets a child bullet.
+            if (target.IsInvulnerable) return;
+
+            float radius = EffectiveBlastRadius(hit, target);
+
+            // `explBlast` skips an airborne-only read and measures to the target's mid-height — the
+            // same anchor the falloff uses, so a target cannot be damaged by a blast that did not
+            // catch it.
+            Vector3 offset = BlastAnchorFor(target, hit.ImpactPosition) - hit.ExplosionCentre;
+            float distance = offset.magnitude;
+
+            if (!ExplosionBlastRules.Catches(distance, radius)) return;
+            if (rng == null) return;
+
+            float scale = KnockbackMath.Roll(rng, target.Knocked, target.Mass);
+            float speedUnitsPerSecond = hit.BlastKnockback
+                                      * ExplosionBlastRules.KnockScale(distance, radius)
+                                      * scale
+                                      * TileQueryConstants.PerFrameVelocityToUnitsPerSecond;
+
+            if (speedUnitsPerSecond <= 0f) return;
+
+            // AS3 divides by the distance twice here and produces NaN at dead centre. A stable axis is
+            // the only sane answer for a target occupying the blast origin: it is a real push (that
+            // target is inside the blast), just not a radial one.
+            Vector2 direction = distance > 0f
+                ? new Vector2(offset.x, offset.y) / distance
+                : Vector2.up;
+
+            target.ApplyKnockback(direction * speedUnitsPerSecond);
         }
 
         /// <summary>
@@ -961,7 +1049,7 @@ namespace PFE.Systems.Combat
                 && MaxHealthOf(target) > 0f)
             {
                 float chance = hit.IsExplosion
-                    ? ExplosionDamageFor(ctx, hit) / MaxHealthOf(target)
+                    ? ExplosionDamageFor(ctx, hit, target) / MaxHealthOf(target)
                     : ctx.BaseDamage / MaxHealthOf(target);
                 contusionRolled = rng.NextFloat() < chance;
             }
@@ -1040,20 +1128,29 @@ namespace PFE.Systems.Combat
         /// <c>d = 0</c> and <c>d = r</c> — which is precisely why every existing fixture passed while
         /// the middle of every blast was wrong, and why the fix needed a test at <c>d = r/2</c> rather
         /// than more tests at the ends.</para>
+        ///
+        /// <para><b><c>r</c> is per target for a blast-shaped pulse</b> — see
+        /// <see cref="EffectiveBlastRadius"/>. AS3's <c>explBlast()</c> hands
+        /// <c>explRadius + _loc3_.scX</c> to the child bullet it spawns (<c>:813</c>), and the child's
+        /// <c>explBullet()</c> then applies the identical plateau against that sum
+        /// (<c>:844-861</c>). Only <c>explGas()</c> compares against the bare radius, which is why the
+        /// widening is gated on the <i>shape</i> rather than applied to every blast.</para>
         /// </summary>
-        private static float ExplosionDamageFor(in DamageContext ctx, in PendingDamage hit)
+        private static float ExplosionDamageFor(in DamageContext ctx, in PendingDamage hit,
+                                               IDamageable target)
         {
             if (ctx.ExplosionDamage <= 0f)
                 return 0f;
 
-            float radius = hit.ExplosionRadius;
+            float radius = EffectiveBlastRadius(hit, target);
 
             // AS3's `if(_loc4_ < this.explRadius)` gate. A non-positive radius therefore matches
             // nothing — the oracle's answer for a blast with no radius, rather than a full-strength
             // point hit.
             if (radius <= 0f) return 0f;
 
-            float distance = Vector3.Distance(hit.ImpactPosition, hit.ExplosionCentre);
+            float distance = Vector3.Distance(BlastAnchorFor(target, hit.ImpactPosition),
+                                              hit.ExplosionCentre);
             if (distance >= radius) return 0f;
 
             float falloff = distance > radius * 0.5f
@@ -1061,6 +1158,85 @@ namespace PFE.Systems.Combat
                 : 1f;
 
             return ctx.ExplosionDamage * falloff * hit.FactionMultiplier;
+        }
+
+        /// <summary>
+        /// The radius a blast is resolved against <b>for this target</b> — AS3
+        /// <c>explRadius + _loc3_.scX</c> (<c>weapon/Bullet.as:813</c>) for a blast-shaped pulse, and
+        /// the bare radius for a gas one (<c>explGas():768</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why the widening is gated on the shape.</b> AS3's two blast shapes disagree on
+        /// purpose: <c>explBlast()</c> builds a child bullet per unit with the target's own width folded
+        /// into the radius, while <c>explGas()</c> loops units itself and compares a single radius. The
+        /// port models both as one reported hit, so the asymmetry has to travel on the hit
+        /// (<see cref="PendingDamage.IsBlastShape"/>) instead of falling out of the control flow.</para>
+        ///
+        /// <para><b>A target with no answer gets the bare radius.</b> Mines and crates carry no sprite
+        /// box; widening by zero is the same answer AS3 gives a <c>Box</c>, which has no <c>scX</c> in
+        /// its blast loop.</para>
+        /// </remarks>
+        private static float EffectiveBlastRadius(in PendingDamage hit, IDamageable target)
+            => hit.IsBlastShape
+                ? ExplosionBlastRules.PerTargetRadius(hit.ExplosionRadius, TargetWidthUnits(target))
+                : hit.ExplosionRadius;
+
+        /// <summary>
+        /// The target's collision-box width in Unity units — AS3 <c>Unit.scX</c>, from
+        /// <c>&lt;phis sX&gt;</c>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b><see cref="IBloodSpraySource"/> is the right read, not the collider.</b> It already
+        /// exposes the oracle's own <c>scX</c>/<c>scY</c> in AS3 pixels (see its remarks), which is
+        /// exactly the quantity <c>explBlast()</c> adds to the radius. The collider fallback exists for
+        /// a damageable that is not a unit — a mine or a prop — where "how wide is the thing the blast
+        /// sees" is the only question that has an answer.</para>
+        /// </remarks>
+        private static float TargetWidthUnits(IDamageable target)
+        {
+            if (target is IBloodSpraySource source)
+            {
+                Vector2 pixels = source.SpriteSizePixels;
+                if (pixels.x > 0f) return pixels.x * TileQueryConstants.PixelToUnit;
+            }
+
+            if (target is Component component &&
+                component.TryGetComponent(out Collider2D collider) && collider != null)
+            {
+                return collider.bounds.size.x;
+            }
+
+            return 0f;
+        }
+
+        /// <summary>
+        /// The point a blast measures from and throws toward — AS3
+        /// <c>(_loc3_.X, _loc3_.Y - _loc3_.scY / 2)</c>, the target's <i>mid-height</i>
+        /// (<c>weapon/Bullet.as:760-762</c>, <c>:811-812</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Not the target's origin.</b> A unit's <c>transform.position</c> is its feet
+        /// (<c>IBloodSpraySource.WorldPosition</c>'s remarks establish that <c>Y</c> is the bottom of
+        /// AS3's box), so measuring from it makes a blast at floor level look horizontal and a blast
+        /// above the target look further away than the oracle says. Half the sprite height is the
+        /// oracle's own correction.</para>
+        ///
+        /// <para><paramref name="fallback"/> — the reported impact position — is used for a target with
+        /// no sprite box (mines, crates, test doubles), where the origin <i>is</i> the whole body.</para>
+        /// </remarks>
+        private static Vector3 BlastAnchorFor(IDamageable target, Vector3 fallback)
+        {
+            if (target is IBloodSpraySource source)
+            {
+                Vector2 pixels = source.SpriteSizePixels;
+                if (pixels.y > 0f)
+                {
+                    return source.WorldPosition + new Vector3(
+                        0f, pixels.y * TileQueryConstants.PixelToUnit * 0.5f, 0f);
+                }
+            }
+
+            return fallback;
         }
 
         /// <summary>

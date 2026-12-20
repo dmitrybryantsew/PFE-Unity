@@ -53,7 +53,7 @@ namespace PFE.Entities.Weapons
     /// have.</para>
     /// </summary>
     [RequireComponent(typeof(Collider2D))]
-    public sealed class MineObject : MonoBehaviour, IDamageable, IHoldInteractable, IInteractableName, PFE.Systems.Replication.ISimTransientStateSource
+    public sealed class MineObject : MonoBehaviour, IDamageable, IHoldInteractable, IInteractableName, ISimTickable, PFE.Systems.Replication.ISimTransientStateSource
     {
         // ── Static registry for radio detonation ─────────────────────────────
 
@@ -173,6 +173,12 @@ namespace PFE.Entities.Weapons
 
         /// <summary>Seconds until the next proximity scan — the seconds form of <c>aiN % 4</c>.</summary>
         private float _senseTimer;
+
+        /// <summary>True while registered on SimLoop; FixedUpdate is only the fixture fallback then.</summary>
+        private bool _registeredOnSimLoop;
+
+        /// <summary>Canonical 30 Hz frame accumulator for SimTick.</summary>
+        private float _canonicalAccum;
 
         /// <summary>
         /// AS3 <c>aiState</c>. <c>1</c> = armed and scanning, <c>2</c> = activated and counting down.
@@ -331,6 +337,8 @@ namespace PFE.Entities.Weapons
         [Inject] private PFE.Systems.Particles.Adapters.RoomParticleEmitter _particles;
         [Inject] private PFE.Systems.Particles.IParticleTileWater            _particleTileWater;
         [Inject] private PFE.Core.Rng.IRngService                            _rng;
+        [Inject] private SimLoop                                             _simLoop;
+        [Inject] private SimClock                                            _simClock;
 #pragma warning restore CS0649
 
         public Action<MineObject> OnReturnToPool { get; set; }
@@ -438,6 +446,7 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private void OnDestroy()
         {
+            UnregisterFromSimLoop();
             _allMines.Remove(this);
             if (EntityId.IsValid) PFE.Core.RuntimeEntityIdContext.Unregister(this);
             EntityId = PFE.Core.Ids.EntityId.Empty;
@@ -451,7 +460,11 @@ namespace PFE.Entities.Weapons
             if (!_allMines.Contains(this)) _allMines.Add(this);
         }
 
-        private void OnDisable() => _allMines.Remove(this);
+        private void OnDisable()
+        {
+            UnregisterFromSimLoop();
+            _allMines.Remove(this);
+        }
 
         private void Awake() => EnsureBody();
 
@@ -542,15 +555,14 @@ namespace PFE.Entities.Weapons
             _decalType    = decalType;
 
             int fuse = fuseFrames > 0 ? fuseFrames : DefaultFuseFrames;
-            _explTimer = fuse * fuseScale / SimClock.FramesPerSecond;
 
             // AS3 `WThrow.as:155 explTime *= 0.3` applied to an `int` (Mine.as:20) TRUNCATES, so
-            // `time='15'` gives 4 frames, not 4.5 — and 4 is what the beep's modulo counts down. The
-            // seconds timer above is the same duration and is what fires the mine; this is the one the
-            // cadence reads. See `_explTicks`.
+            // `time='15'` gives 4 frames, not 4.5. The integer tick count is authoritative; the
+            // seconds field below is derived from it for the snapshot and display.
             _explTicks = Mathf.FloorToInt(fuse * fuseScale);
+            _explTimer = _explTicks / (float)SimClock.FramesPerSecond;
 
-            _armingTimer = armingFrames / SimClock.FramesPerSecond;
+            _armingTimer = armingFrames / (float)SimClock.FramesPerSecond;
 
             // 0 is meaningful — it is x37's "never proximity-trigger" — so only a negative falls back
             // to the declaration default. An absent attribute is already 100 by way of the importer.
@@ -577,6 +589,41 @@ namespace PFE.Entities.Weapons
             _lastInteractingStats = null;
 
             if (!_allMines.Contains(this)) _allMines.Add(this);
+            _canonicalAccum = 0f;
+            RegisterOnSimLoop();
+        }
+
+        /// <summary>Canonical tick order — the mine is a Unit in AS3, so it steps with units and AI.</summary>
+        public int TickOrder => SimTickOrder.UnitsAndAi;
+
+        private void RegisterOnSimLoop()
+        {
+            if (_simLoop == null || _simClock == null || _registeredOnSimLoop) return;
+            _simLoop.Register(this);
+            _registeredOnSimLoop = true;
+        }
+
+        private void UnregisterFromSimLoop()
+        {
+            if (!_registeredOnSimLoop) return;
+            _simLoop?.Unregister(this);
+            _registeredOnSimLoop = false;
+        }
+
+        /// <summary>One sim tick: advance whole canonical 30 Hz frames, matching Mine.control().</summary>
+        public void SimTick(int tickIndex)
+        {
+            if (_detonated) return;
+
+            float frameScale = _simClock != null ? _simClock.SimDt * SimClock.FramesPerSecond : 1f;
+            _canonicalAccum += frameScale;
+
+            while (_canonicalAccum >= 1f)
+            {
+                _canonicalAccum -= 1f;
+                Step(1f / SimClock.FramesPerSecond);
+                if (_detonated || _pendingDetonate) break;
+            }
         }
 
         public void SetDamageContext(DamageContext ctx)
@@ -664,8 +711,15 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private void FixedUpdate()
         {
-            float dt = Time.fixedDeltaTime;
-            Step(dt);
+            if (_registeredOnSimLoop) return;
+
+            _canonicalAccum += Time.fixedDeltaTime * SimClock.FramesPerSecond;
+            while (_canonicalAccum >= 1f)
+            {
+                _canonicalAccum -= 1f;
+                Step(1f / SimClock.FramesPerSecond);
+                if (_detonated || _pendingDetonate) break;
+            }
         }
 
         /// <summary>
@@ -717,19 +771,19 @@ namespace PFE.Entities.Weapons
             {
                 // AS3 Mine.control():340-345. The beep test runs BEFORE the decrement — the oracle
                 // tests, then `--explTime` — so the tick that beeps is the one whose remaining count
-                // is exactly 3, not 4. Order matters: swapping them shifts the beep a tick and, on a
-                // 4-tick fuse, moves it to the very last frame before the blast.
+                // is exactly 3, not 4. The integer `_explTicks` is the oracle's int and fires the
+                // mine: a 15-frame fuse scaled by 0.3 truncates to 4 ticks.
                 if (ShouldBeep(_explTicks))
                     PlayArmingBeep();
 
-                // AS3 decrements here and tests afterwards, outside the branch — so the countdown is
-                // what kills it, but the test itself runs every frame.
-                _explTimer -= dt;
-                if (_explTicks > 0) _explTicks--;
-            }
+                if (_explTicks > 0)
+                    _explTicks--;
 
-            if (_explTimer <= 0f)
-                _pendingDetonate = true;
+                _explTimer = _explTicks / (float)SimClock.FramesPerSecond;
+
+                if (_explTicks <= 0)
+                    _pendingDetonate = true;
+            }
         }
 
         // ── Body (AS3 `Unit.forces()` + `Unit.run()`) ─────────────────────────
@@ -1352,10 +1406,18 @@ namespace PFE.Entities.Weapons
 
                     if (_hasDamageContext && _damageSystem != null)
                     {
+                        // Shape and throw: AS3 `Mine.dropLoot()` calls
+                        // `explosion(damage1, tipDamage, explRadius, 0, otbros1, …)`
+                        // (`Mine.as:256-259`), i.e. `explKol = 0` and the weapon's own
+                        // `<char knock>` as `otbros` (`Unit.explosion():3328-3347`). With no
+                        // `explKol` the round is the blast shape (`explTip` stays 1), so a mine
+                        // widens the radius per target and throws like a grenade.
                         _damageSystem.Report(PendingDamage.Explosion(
                             _damageContext, damageable,
                             hit.transform.position, centre, _explRadius,
-                            factionMultiplier: 1f));
+                            factionMultiplier: 1f,
+                            blastKnockback: _damageContext.Knockback,
+                            isBlastShape: true));
                     }
                     else
                     {
@@ -1465,6 +1527,8 @@ namespace PFE.Entities.Weapons
 
         public void ResetMine()
         {
+            UnregisterFromSimLoop();
+            _canonicalAccum   = 0f;
             _detonated        = false;
             _pendingDetonate  = false;
             _hasDamageContext = false;

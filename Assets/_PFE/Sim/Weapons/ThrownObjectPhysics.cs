@@ -1,4 +1,5 @@
 using UnityEngine;
+using PFE.Core;
 using PFE.Systems.Map.TileQuery;
 
 namespace PFE.Systems.Weapons
@@ -194,6 +195,46 @@ namespace PFE.Systems.Weapons
         /// <c>X = phX2 + 1</c> (<c>PhisBullet.as:252</c>), <c>Y = phY1 - 1</c> (<c>:325</c>).
         /// </summary>
         public const float FaceOffsetPx = 1f;
+
+        /// <summary>
+        /// Tolerance for the whole-frame test in <see cref="ConsumeCanonicalFrames"/>. A rate whose
+        /// canonical increment is a repeating fraction accumulates to something like
+        /// <c>0.99999994</c> instead of <c>1.0</c> — at 90 Hz, <c>3 × (1/90 × 30)</c> — and a raw
+        /// floor would slip a tick. The epsilon absorbs that drift without ever bridging a real gap.
+        /// </summary>
+        public const float FrameAccumulatorEpsilon = 1e-5f;
+
+        /// <summary>
+        /// Advances a canonical 30 Hz frame accumulator by one simulation tick and returns how many
+        /// whole canonical frames are due, carrying the remainder to the next tick.
+        ///
+        /// <para><b>Why an accumulator for a per-frame model.</b> <c>PhisBullet</c> is a 30 Hz frame
+        /// model: every velocity, gravity, bounce and fuse count is per canonical frame, and
+        /// <see cref="Step"/> must run exactly once per canonical frame and nowhere else. But
+        /// <see cref="SimClock"/> can tick at 60 / 90 / 120 Hz, so one port tick represents
+        /// <c>SimDt * 30</c> canonical frames — <c>1</c> at 30 Hz, <c>0.5</c> at 60 Hz, <c>1/3</c> at
+        /// 90 Hz and <c>0.25</c> at 120 Hz. Accumulating and stepping whole frames keeps one second
+        /// of wall time at exactly 30 canonical frames at every supported rate.</para>
+        /// </summary>
+        /// <param name="accumulator">Fractional canonical-frame carry between ticks.</param>
+        /// <param name="simDt">Seconds advanced by one tick (<see cref="SimClock.SimDt"/>).</param>
+        /// <param name="epsilon">Whole-frame tolerance; defaults to
+        /// <see cref="FrameAccumulatorEpsilon"/>.</param>
+        public static int ConsumeCanonicalFrames(ref float accumulator, float simDt,
+                                                float epsilon = FrameAccumulatorEpsilon)
+        {
+            accumulator += simDt * SimClock.CanonicalTicksPerSecond;
+
+            int frames = Mathf.FloorToInt(accumulator + epsilon);
+            if (frames < 0) frames = 0;
+
+            accumulator -= frames;
+
+            // The epsilon may have credited a frame a hair early; never carry a negative remainder.
+            if (accumulator < 0f) accumulator = 0f;
+
+            return frames;
+        }
 
         /// <summary>
         /// <c>PhisBullet.as:82-95</c>. One sub-step when both axes are under

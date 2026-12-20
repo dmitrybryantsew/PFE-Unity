@@ -7,14 +7,14 @@ namespace PFE.Systems.Weapons
     /// (<c>weapon/Bullet.as:711-717</c>).
     /// </summary>
     /// <remarks>
-    /// <para><b>The port treats both shapes as the same reported AoE hit, and that is a deliberate
-    /// simplification, not an oversight.</b> AS3's <c>explBlast()</c> (<c>:796-838</c>) spawns one
-    /// child <c>Bullet</c> per unit — aimed at it, with knockback — while <c>explGas()</c>
-    /// (<c>:747-794</c>) damages directly with no knockback. The port has no child bullets on the
-    /// explosion path, and its <c>PendingDamage.Explosion</c> already carries
-    /// <c>ReachedDamageWithoutUdarBullet: true</c>, which <c>DamageSystem.ApplyKnockback</c> returns
-    /// on — so a blast applies <b>no</b> knockback today either way. The two shapes therefore differ
-    /// only in the one refinement noted on <see cref="ExplosionShape.Gas"/>.</para>
+    /// <para><b>The two shapes still resolve as one reported AoE hit, but they no longer behave
+    /// identically.</b> AS3's <c>explBlast()</c> (<c>:796-838</c>) spawns one child <c>Bullet</c> per
+    /// unit — aimed at it, with a per-target radius and knockback — while <c>explGas()</c>
+    /// (<c>:747-794</c>) damages directly with no knockback at a single radius. The port does not spawn
+    /// child bullets, so the two facts that difference produces are carried on the reported hit
+    /// instead: its radius (see <see cref="ExplosionBlastRules.PerTargetRadius"/>) and its throw
+    /// (<c>PendingDamage.BlastKnockback</c>, read by <c>DamageSystem</c>). Both are zero for a gas
+    /// pulse, which is the oracle's own answer.</para>
     /// </remarks>
     [Flags]
     public enum ExplosionShape
@@ -28,12 +28,13 @@ namespace PFE.Systems.Weapons
         /// <summary>
         /// AS3 <c>explGas()</c> — direct damage, no knockback.
         ///
-        /// <para><b>One refinement is not modelled.</b> A gas pulse that belongs to an
+        /// <para><b>One refinement belongs to this shape alone:</b> a gas pulse that belongs to an
         /// <c>explTip == 3</c> round skips any target that is <i>not</i> resting on the ground
         /// (<c>:758</c>, <c>if(!(this.explTip == 3 &amp;&amp; !_loc1_.stay))</c>) — a gas cloud catches
-        /// things on the floor and misses things in the air. The port has no per-unit "resting on the
-        /// floor" flag to test, so every gas pulse damages everything in radius. Only two weapons are
-        /// affected (<c>acidgr</c>, <c>zombiacid</c>) and only against airborne targets.</para>
+        /// things on the floor and misses things in the air. It is a decision, so it lives in
+        /// <see cref="ExplosionPulseRules.GasCatches"/> rather than in each caller; the target's
+        /// <c>stay</c> is <c>IDamageable.IsGrounded</c>, the same read the <c>D_SPARK</c> rule uses.
+        /// </para>
         /// </summary>
         Gas = 2,
     }
@@ -168,5 +169,24 @@ namespace PFE.Systems.Weapons
         /// <summary>Whether this pulse deals any damage at all.</summary>
         public static bool DamagesAt(int explTip, int pulseIndex)
             => ShapeFor(explTip, pulseIndex) != ExplosionShape.None;
+
+        /// <summary>
+        /// Whether a <b>gas</b> pulse catches a target — AS3 <c>explGas()</c>'s one target-side gate
+        /// (<c>weapon/Bullet.as:758</c>):
+        /// <code>
+        /// if(!(this.explTip == 3 &amp;&amp; !_loc1_.stay))
+        /// </code>
+        /// <para>Only an <c>explTip == 3</c> round carries it: its first pulse is a blast and its later
+        /// pulses are a gas cloud, and that cloud only affects things standing on the ground. An
+        /// <c>explTip == 2</c> round is pure gas and catches airborne targets like anything else — the
+        /// attribute is what decides, not the shape.</para>
+        ///
+        /// <para><b><paramref name="targetIsGrounded"/> is AS3's <c>stay</c></b>, which the port already
+        /// answers on <c>IDamageable.IsGrounded</c> for the <c>D_SPARK</c> halving rule. A target that
+        /// cannot answer reports <c>true</c>, so an unknown body is caught rather than silently made
+        /// immune.</para>
+        /// </summary>
+        public static bool GasCatches(int explTip, bool targetIsGrounded)
+            => !(explTip == 3 && !targetIsGrounded);
     }
 }

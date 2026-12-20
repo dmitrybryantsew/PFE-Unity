@@ -293,7 +293,9 @@ namespace PFE.Systems.Weapons
             // touched the colour, and left the new weapon drawn fully transparent — permanently, since
             // only another thrown weapon would ever clear it. Reported as: "I select acidgr then
             // minigun (or any other weapon) — its graphics disappear."
-            bool hideForThrow = WeaponVisMath.HidesHeldSprite(_def.weaponType, _state.TAttack);
+            bool hasThrowStock = _def.weaponType != WeaponType.Thrown || _state.CurrentAmmo > 0;
+            bool hideForThrow = WeaponVisMath.HidesHeldSprite(
+                _def.weaponType, _state.TAttack, hasThrowStock);
             _spriteRenderer.color = hideForThrow
                 ? new Color(1f, 1f, 1f, 0f)
                 : Color.white;
@@ -417,8 +419,8 @@ namespace PFE.Systems.Weapons
         /// </summary>
         /// <param name="weaponType">The <b>currently equipped</b> weapon's type.</param>
         /// <param name="tAttack">That weapon's attack countdown, in frames.</param>
-        public static bool HidesHeldSprite(WeaponType weaponType, int tAttack)
-            => weaponType == WeaponType.Thrown && tAttack > 0;
+        public static bool HidesHeldSprite(WeaponType weaponType, int tAttack, bool hasAmmo = true)
+            => weaponType == WeaponType.Thrown && (tAttack > 0 || !hasAmmo);
 
         /// <summary>AS3 <c>vis.scaleX</c>: <c>-1</c> facing left, <c>1</c> facing right.</summary>
         public static float VisScaleX(bool facingLeft) => facingLeft ? -1f : 1f;

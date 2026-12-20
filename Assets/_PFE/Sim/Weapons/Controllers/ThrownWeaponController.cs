@@ -90,6 +90,33 @@ namespace PFE.Systems.Weapons.Controllers
         private float   _frameAccum;
         private bool    _attackHeld;
         private Vector2 _lastAimTarget;
+        private float   _skillConf = 1f;
+
+        /// <summary>True when the most recent <see cref="Tick"/> actually ran a flash frame.</summary>
+        public bool ProcessedFlashFrame { get; private set; }
+
+        /// <summary>
+        /// AS3 <c>WThrow.attack()</c>'s own skill gate (<c>WThrow.as:79-105</c>): <c>lvlNoUse</c> for
+        /// mines/sticky bombs refuses any deficit, and the ordinary arc throw scales by 0.75 / 0.5 at
+        /// gaps 1 and 2 and refuses beyond. 1 = no penalty, 0 = refused.
+        /// </summary>
+        public static float ResolveSkillConfidence(int weaponLevel, int ownerSkillTier, bool lvlNoUse)
+        {
+            if (ownerSkillTier == HitAvoidance.UnknownOwnerSkillLevel) return 1f;
+
+            int gap = weaponLevel - ownerSkillTier;
+            if (lvlNoUse)
+                return gap > 0 ? 0f : 1f;
+
+            if (gap <= 0) return 1f;
+            if (gap == 1) return 0.75f;
+            if (gap == 2) return 0.5f;
+            return 0f;
+        }
+
+        private int OwnerSkillTier => _statSource != null
+            ? _statSource.OwnerWeaponSkillLevel(_def.skillLevel)
+            : HitAvoidance.UnknownOwnerSkillLevel;
 
         /// <summary>
         /// The player's inventory, for the half of <c>WThrow.getAmmo()</c> that AS3 gives to
@@ -240,14 +267,31 @@ namespace PFE.Systems.Weapons.Controllers
 
         public void Tick(float dt, Vector2 holdPoint, Vector2 hornPoint, Vector2 aimTarget)
         {
+            ProcessedFlashFrame = false;
             _frameAccum += dt * SimClock.FramesPerSecond;
             int frames = Mathf.FloorToInt(_frameAccum);
             _frameAccum -= frames;
 
             for (int i = 0; i < frames; i++)
+            {
+                ProcessedFlashFrame = true;
                 TickOneFlashFrame(holdPoint, aimTarget);
+            }
 
+            SyncCurrentAmmo();
             State.NotifyChanged();
+        }
+
+        private void SyncCurrentAmmo()
+        {
+            if (_npcOwner)
+            {
+                State.CurrentAmmo = Mathf.Max(0, _kolAmmo);
+            }
+            else if (_ammoSource != null)
+            {
+                State.CurrentAmmo = Mathf.Max(0, _ammoSource.GetAmmoCount(AmmoId));
+            }
         }
 
         public IReadOnlyList<ShotPlan> FlushShotPlans()
@@ -332,10 +376,17 @@ namespace PFE.Systems.Weapons.Controllers
                 return;
             }
 
+            // AS3 `WThrow.attack()` (:78-106) runs its own skill gate after the debounce and before
+            // the ammo check. A refused throw leaves t_attack untouched and consumes nothing.
+            float skillConf = ResolveSkillConfidence(
+                _def.weaponLevel, OwnerSkillTier, lvlNoUse: _def.throwTip > 0);
+            if (skillConf <= 0f) return;
+
             // AS3 arms t_attack only when the ammo check passes; a failure leaves the weapon silent
             // rather than refusing outright.
             if (!ConsumeAmmo()) return;
 
+            _skillConf = skillConf;
             State.TAttack = Mathf.RoundToInt(_def.rapid);
         }
 
@@ -367,43 +418,30 @@ namespace PFE.Systems.Weapons.Controllers
             // shot. Read from ResolvedAmmoType so a debug ammo swap actually changes the throw.
             IAmmoStats ammo = _ammoResolver?.Resolve(State.ResolvedAmmoType);
 
-            // skillConf is AS3's level-deficit penalty, set by WThrow.attack()'s own gate (:78-106).
-            // 1 until that gate is ported — see the class note.
-            const float skillConf = 1f;
+            // WThrow.attack()'s own gate sets skillConf; it is 1 for a rig with no owner stats.
+            float skillConf = _skillConf;
+
+            bool isMinePlacement = _def.throwTip == 1;
 
             DamageContext damCtx = DamageContext.FromWeapon(
                 _def, State.OwnerFaction,
-                // WThrow's damage shape is its own, and `FromWeapon` now encodes it from
-                // `weaponType == Thrown`: `(damage + damAdd) * damMult * (1 + (_loc1_-1)*0.5)`
-                // (WThrow.as:185-186) — HALF the skill bonus, no skillPlusDam, no wear term, and a
-                // precision that goes through `setBullet` without the owner's precMult at all.
-                //
-                // So the multiplier is passed and the factory halves it. It used to be withheld
-                // entirely, which was recorded as a known gap; the effect was that throwing skill
-                // moved a grenade's velocity (`getVel` takes `_loc1_ * skillConf`) but never its
-                // damage.
                 weaponSkillMultiplier: WeaponSkill,
-                ammo: ammo,
-                // `damMult`'s base half is NOT part of that shape difference: WThrow uses the base
-                // `damMult`, so `Pers.allDamMult` scales a grenade exactly as it scales a
-                // bullet (Weapon.as:979). Read live, so a mid-run perk or the Alicorn Armor moves it.
-                ownerDamageMultiplier: AllDamMult,
-                // Weapon.setBullet:1696-1698 — `b.critDamMult = 1` is then overwritten for a
-                // physical throw (:195), but the crit CHANCE the bullet carries is the owner's, and
-                // an explosive throw's blast keeps the full crit multiplier.
+                ammo: isMinePlacement ? null : ammo,
+                // AS3 `WThrow.as:154-156` scales a placed mine's `damage1` only by the halved skill
+                // factor (and `sapper` later), never by global/perk damage multipliers.
+                ownerDamageMultiplier: isMinePlacement ? 1f : AllDamMult,
                 ownerCritChance:     _statSource != null ? _statSource.CritCh : 0f,
                 ownerCritMultiplier: _statSource != null ? _statSource.CritDamMult : (float?)null,
-                // The weapon's perk family (Weapon.setPers:999-1041). WThrow calls setBullet, so the
-                // `Pier`/`Knock`/`Critch` terms reach a grenade through the same payload fields a
-                // bullet uses; `Dam`/`Det` ride the damage expression above.
-                ownerStats: _statSource,
-                perkFamily: State.PerkFamily);
+                ownerStats: isMinePlacement ? null : _statSource,
+                perkFamily: isMinePlacement ? null : State.PerkFamily,
+                thrownSkillConf: skillConf);
 
             ShotCues cues = new ShotCues(
                 playShootSound:   !string.IsNullOrEmpty(_def.soundShoot),
                 spawnShellCasing: false,
                 spawnMuzzleFlash: false,
-                makeNoise:        _def.noiseRadius > 0f,
+                // WThrow.shoot overrides Weapon.shoot without calling super, so it never calls makeNoise.
+                makeNoise:        false,
                 noiseRadius:      _def.noiseRadius / PpuScale,
                 shineRadius:      0);
 
@@ -483,6 +521,7 @@ namespace PFE.Systems.Weapons.Controllers
             // AS3 keeps WThrow's vis on frame 1: `vis.gotoAndStop(1)` in the constructor.
             State.TAuto   = 3;
             State.NoteShot();
+            _skillConf = 1f;
         }
 
         /// <summary>
@@ -635,8 +674,7 @@ namespace PFE.Systems.Weapons.Controllers
             switch (outcome)
             {
                 case ThrownAmmoRule.Outcome.ConsumeInventory:
-                    _ammoSource.ConsumeAmmo(AmmoId, 1);
-                    return true;
+                    return _ammoSource.ConsumeAmmo(AmmoId, 1) >= 1;
 
                 case ThrownAmmoRule.Outcome.ConsumeCounter:
                     _kolAmmo--;

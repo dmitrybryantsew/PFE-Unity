@@ -40,6 +40,17 @@ namespace PFE.Systems.Combat
         public const float BombRadiusPixels = 200f;
 
         /// <summary>
+        /// The charge's blast throw strength — AS3 <c>Bullet.iExpl()</c>'s hard-coded
+        /// <c>this.otbros = 10</c> (<c>weapon/Bullet.as:698</c>), which every <c>iExpl</c> caller
+        /// inherits, including <c>UnitDamager.iExpl()</c> (<c>UnitDamager.as:351</c>).
+        ///
+        /// <para><b>Not the weapon's <c>@knock</c>.</b> <c>iExpl</c> overwrites whatever the bullet's
+        /// constructor set, so the charge pushes at a flat 10 regardless of the satchel's own data —
+        /// the same value a mine and a trap blast get.</para>
+        /// </summary>
+        public const float BombOtbros = 10f;
+
+        /// <summary>
         /// <c>new Bullet(this, X, Y - 20, null, false)</c> — <c>UnitDamager.as:349</c>, the arm taken when
         /// <c>currentWeapon</c> is null (a tip-3 damager never builds one).
         ///

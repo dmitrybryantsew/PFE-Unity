@@ -50,6 +50,53 @@ namespace PFE.Systems.Combat
         public readonly float FactionMultiplier;
 
         /// <summary>
+        /// The <b>blast shape's</b> throw strength — AS3 <c>Bullet.otbros</c> as the child bullet
+        /// <c>explBlast()</c> spawns carries it (<c>weapon/Bullet.as:862</c>, from
+        /// <c>Weapon.setBullet():1671</c> or <c>Unit.explosion()</c>'s <c>param5</c>,
+        /// <c>Unit.as:3345</c>). Zero means this blast does not push.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why it is not <see cref="DamageContext.Knockback"/>.</b> That field is the
+        /// <i>direct-hit</i> throw <c>udarBullet</c> applies. A blast reaches <c>damage()</c> without
+        /// <c>udarBullet</c> — so it takes no direct throw at all — and pushes through a separate
+        /// mechanism: one radial child bullet per target, whose <c>knockx/knocky</c> are
+        /// <c>dx / vel</c> and whose own <c>otbros</c> is what gets multiplied in
+        /// (<c>Unit.as:4255-4256</c>). The two values coincide for a weapon blast and <b>do not</b> for
+        /// a mine: <c>Mine.dropLoot()</c> passes its own <c>otbros1</c> into
+        /// <c>Unit.explosion()</c> (<c>Mine.as:258</c>), and an <c>iExpl</c> blast hard-codes
+        /// <c>10</c> (<c>Bullet.as:698</c>). Keeping it per-hit also lets a <b>gas</b> pulse carry
+        /// zero, which is the oracle: <c>explGas()</c> never calls <c>otbros</c>.</para>
+        ///
+        /// <para><b>The magnitude is computed, not copied.</b> The child-bullet direction is a unit
+        /// vector scaled by <c>1 / (1 + 4d/r)</c>, so this field is the <i>ceiling</i> — what a target
+        /// at the blast centre would receive. <c>DamageSystem</c> applies the distance falloff
+        /// (<see cref="PFE.Systems.Combat.ExplosionBlastRules.KnockScale"/>) and the oracle's own
+        /// <c>otbros</c> jitter, in the same order the child bullet would.</para>
+        /// </remarks>
+        public readonly float BlastKnockback;
+
+        /// <summary>
+        /// Whether this blast-shaped hit runs AS3's <c>explBlast()</c> rather than <c>explGas()</c> —
+        /// the one bit of <see cref="PFE.Systems.Weapons.ExplosionShape"/> the resolver needs.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>What it changes, and what it does not.</b> It does not change the damage formula:
+        /// both shapes apply the same plateau falloff to <c>ExplosionDamage</c> with the same spread
+        /// draw. It changes two geometry facts the oracle's two functions disagree about:</para>
+        /// <list type="bullet">
+        ///   <item><description><b>The radius is per target.</b> <c>explBlast()</c> passes
+        ///     <c>explRadius + _loc3_.scX</c> (<c>Bullet.as:813</c>); <c>explGas()</c> compares an
+        ///     unwidened <c>explRadius</c> (<c>:768</c>). See
+        ///     <c>DamageSystem.EffectiveBlastRadius</c>.</description></item>
+        ///   <item><description><b>Only a blast throws.</b> <c>explBlast()</c> spawns a child bullet per
+        ///     unit and that bullet reaches <c>Unit.otbros()</c>; <c>explGas()</c> calls
+        ///     <c>unit.damage()</c> directly and never does (<c>:747-794</c>). See
+        ///     <see cref="BlastKnockback"/>.</description></item>
+        /// </list>
+        /// </remarks>
+        public readonly bool IsBlastShape;
+
+        /// <summary>
         /// How far the round had flown when it reported this hit, in <b>pixels</b> — AS3
         /// <c>Bullet.dist</c>. The one hit-time input to
         /// <see cref="HitAvoidance.RollsHit"/>; everything else about avoidance is a property of the
@@ -165,6 +212,8 @@ namespace PFE.Systems.Combat
             Vector3 explosionCentre,
             float explosionRadius,
             float factionMultiplier,
+            float blastKnockback,
+            bool isBlastShape,
             float travelDistancePixels,
             bool reachedDamageWithoutUdarBullet,
             bool skipsDamageVariance,
@@ -177,6 +226,8 @@ namespace PFE.Systems.Combat
             ExplosionCentre               = explosionCentre;
             ExplosionRadius               = explosionRadius;
             FactionMultiplier             = factionMultiplier;
+            BlastKnockback                = blastKnockback;
+            IsBlastShape                  = isBlastShape;
             TravelDistancePixels          = travelDistancePixels;
             ReachedDamageWithoutUdarBullet = reachedDamageWithoutUdarBullet;
             SkipsDamageVariance           = skipsDamageVariance;
@@ -203,6 +254,8 @@ namespace PFE.Systems.Combat
                                  explosionCentre: impactPosition,
                                  explosionRadius: 0f,
                                  factionMultiplier: 1f,
+                                 blastKnockback: 0f,
+                                 isBlastShape: false,
                                  travelDistancePixels: travelDistancePixels,
                                  reachedDamageWithoutUdarBullet: false,
                                  skipsDamageVariance: false,
@@ -227,6 +280,8 @@ namespace PFE.Systems.Combat
                                  explosionCentre: impactPosition,
                                  explosionRadius: 0f,
                                  factionMultiplier: 1f,
+                                 blastKnockback: 0f,
+                                 isBlastShape: false,
                                  travelDistancePixels: 0f,
                                  reachedDamageWithoutUdarBullet: true,
                                  skipsDamageVariance: true,
@@ -236,6 +291,22 @@ namespace PFE.Systems.Combat
         /// An AoE blast against one target in range. The caller has already enumerated the overlap and
         /// computed the per-target <paramref name="factionMultiplier"/>; the system owns the falloff.
         /// </summary>
+        /// <param name="explosionRadius">
+        /// The blast's <b>nominal</b> radius, as the weapon authors it. The resolver widens it per
+        /// target when <paramref name="isBlastShape"/> is set — AS3
+        /// <c>explRadius + _loc3_.scX</c> (<c>Bullet.as:813</c>) — because the target's own width is a
+        /// property of the target, not of the blast, and a caller that had to fold it in would have to
+        /// re-derive the same geometry in three places.
+        /// </param>
+        /// <param name="blastKnockback">
+        /// AS3 <c>otbros</c> for the blast shape — see <see cref="BlastKnockback"/>. <c>0</c> for a gas
+        /// pulse and for a blast authored with no <c>@knock</c>.
+        /// </param>
+        /// <param name="isBlastShape">
+        /// <c>explBlast</c> rather than <c>explGas</c> — see <see cref="IsBlastShape"/>. The caller
+        /// derives it from <see cref="PFE.Systems.Weapons.ExplosionPulseRules.ShapeFor"/>, because only
+        /// it knows which pulse of a train this hit belongs to.
+        /// </param>
         /// <remarks>
         /// <para><b>A blast is never subject to hit avoidance, and that is the oracle.</b> AS3's
         /// explosion path (<c>Bullet.explRun</c>, <c>weapon/Bullet.as:763-789</c>) calls
@@ -258,12 +329,16 @@ namespace PFE.Systems.Combat
             Vector3 targetPosition,
             Vector3 explosionCentre,
             float explosionRadius,
-            float factionMultiplier = 1f)
+            float factionMultiplier = 1f,
+            float blastKnockback = 0f,
+            bool isBlastShape = false)
             => new PendingDamage(context, target, targetPosition,
                                  isExplosion: true,
                                  explosionCentre: explosionCentre,
                                  explosionRadius: explosionRadius,
                                  factionMultiplier: factionMultiplier,
+                                 blastKnockback: blastKnockback,
+                                 isBlastShape: isBlastShape,
                                  travelDistancePixels: 0f,
                                  reachedDamageWithoutUdarBullet: true,
                                  skipsDamageVariance: false,

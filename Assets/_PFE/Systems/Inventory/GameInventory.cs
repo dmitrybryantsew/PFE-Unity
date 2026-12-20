@@ -966,8 +966,18 @@ namespace PFE.Systems.Inventory
             if (string.IsNullOrEmpty(ammoType) || amount <= 0) return 0;
             if (!items.TryGetValue(ammoType, out var item)) return 0;
             int actual = Mathf.Min(amount, item.Quantity);
-            if (actual > 0)
-                RemoveItem(ammoType, actual);
+            if (actual <= 0) return 0;
+
+            // AS3 `UnitPlayer.getInvAmmo` (`UnitPlayer.as:3716-3744`) subtracts from `items[id].kol`
+            // and leaves the row at 0; it does not delete the stack. Keeping the row matters for a
+            // throwable whose `ammo = id` — the slot/UI can still resolve the id after the last throw.
+            item.Quantity -= actual;
+            if (item.Quantity <= 0) item.Quantity = 0;
+            CalculateMass();
+
+            if (item.Quantity == 0 && item.VaultQuantity == 0)
+                OnItemRemoved?.Invoke(item);
+
             return actual;
         }
 

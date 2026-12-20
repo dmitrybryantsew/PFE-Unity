@@ -1,8 +1,11 @@
+using System;
 using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
+using PFE.Core;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Weapons;
+using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.EditMode.Systems.Weapons
 {
@@ -473,7 +476,257 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.GreaterOrEqual(state.ContactCount, 1);
         }
 
+        // ── Non-30 Hz cadence (BUL-04) ───────────────────────────────────────────────────────
+        //
+        // PhisBullet is a 30 Hz frame model, but SimClock may tick at 60 / 90 / 120 Hz. SimTick
+        // accumulates canonical frames (SimDt × 30) and runs the 30 Hz step only for whole frames,
+        // so one second of wall time advances exactly 30 canonical frames at every supported rate.
+
+        [Test]
+        public void CanonicalFrames_At30Hz_RunsExactlyOneFramePerTick()
+        {
+            var clock = new SimClock(SimClock.CanonicalTicksPerSecond);
+            float accumulator = 0f;
+
+            for (int tick = 0; tick < 30; tick++)
+            {
+                int frames = ThrownObjectPhysics.ConsumeCanonicalFrames(ref accumulator, clock.SimDt);
+                Assert.AreEqual(1, frames,
+                    $"tick {tick}: a 30 Hz clock must run exactly one canonical 30 Hz frame per tick.");
+            }
+
+            Assert.AreEqual(0f, accumulator, 1e-5f,
+                "The canonical rate must leave no fractional carry behind.");
+        }
+
+        [Test]
+        public void CanonicalFrames_At60Hz_60TicksProduceExactly30Frames()
+        {
+            var clock = new SimClock(60);
+            float accumulator = 0f;
+            int total = 0;
+
+            for (int tick = 0; tick < 60; tick++)
+            {
+                int frames = ThrownObjectPhysics.ConsumeCanonicalFrames(ref accumulator, clock.SimDt);
+                total += frames;
+                Assert.AreEqual(tick % 2 == 1 ? 1 : 0, frames,
+                    $"tick {tick}: 60 Hz accumulates half a frame per tick and steps every second tick.");
+            }
+
+            Assert.AreEqual(30, total, "60 ticks at 60 Hz must advance exactly 30 canonical frames.");
+            Assert.AreEqual(0f, accumulator, 1e-5f);
+        }
+
+        [Test]
+        public void CanonicalFrames_At90Hz_90TicksProduceExactly30Frames_NoFloatingPointSlip()
+        {
+            // 3 × (1/90 × 30) = 0.99999994 in float without the epsilon — the exact rate that slips
+            // a tick if the accumulator floors the raw sum.
+            var clock = new SimClock(90);
+            float accumulator = 0f;
+            int total = 0;
+
+            for (int tick = 0; tick < 90; tick++)
+            {
+                int frames = ThrownObjectPhysics.ConsumeCanonicalFrames(ref accumulator, clock.SimDt);
+                total += frames;
+                Assert.AreEqual(tick % 3 == 2 ? 1 : 0, frames,
+                    $"tick {tick}: 90 Hz accumulates one third of a frame per tick.");
+            }
+
+            Assert.AreEqual(30, total, "90 ticks at 90 Hz must advance exactly 30 canonical frames.");
+            Assert.AreEqual(0f, accumulator, 1e-5f);
+        }
+
+        [Test]
+        public void CanonicalFrames_At120Hz_120TicksProduceExactly30Frames()
+        {
+            var clock = new SimClock(120);
+            float accumulator = 0f;
+            int total = 0;
+
+            for (int tick = 0; tick < 120; tick++)
+            {
+                int frames = ThrownObjectPhysics.ConsumeCanonicalFrames(ref accumulator, clock.SimDt);
+                total += frames;
+                Assert.AreEqual(tick % 4 == 3 ? 1 : 0, frames,
+                    $"tick {tick}: 120 Hz accumulates a quarter frame per tick.");
+            }
+
+            Assert.AreEqual(30, total, "120 ticks at 120 Hz must advance exactly 30 canonical frames.");
+            Assert.AreEqual(0f, accumulator, 1e-5f);
+        }
+
+        [Test]
+        public void Flight_At60Hz_Matches30Hz_DistanceBounceAndFuseExpiry()
+        {
+            AssertFlightMatchesCanonical(60, 60);
+        }
+
+        [Test]
+        public void Flight_At90Hz_Matches30Hz_DistanceBounceAndFuseExpiry()
+        {
+            AssertFlightMatchesCanonical(90, 90);
+        }
+
+        [Test]
+        public void Flight_At120Hz_Matches30Hz_DistanceBounceAndFuseExpiry()
+        {
+            AssertFlightMatchesCanonical(120, 120);
+        }
+
+        [Test]
+        public void SourceLint_ThrownObjectSimTick_Gates30HzThroughFrameAccumulator()
+        {
+            const string path = "Entities/Weapons/ThrownObject.cs";
+            string stripped = SourceLint.ReadStripped(path);
+
+            string simTick = SourceLint.MethodBody(stripped, "public void SimTick(");
+            StringAssert.Contains("_frameAccumulator", simTick,
+                "SimTick must carry canonical frames through _frameAccumulator.");
+            StringAssert.Contains("ConsumeCanonicalFrames", simTick,
+                "SimTick must gate the 30 Hz step on the canonical frame accumulator.");
+
+            int gate = simTick.IndexOf("ConsumeCanonicalFrames", StringComparison.Ordinal);
+            int step = simTick.IndexOf("ThrownObjectPhysics.Step(", StringComparison.Ordinal);
+            Assert.That(gate, Is.GreaterThanOrEqualTo(0));
+            Assert.That(step, Is.GreaterThan(gate),
+                "The 30 Hz physics step must run behind the accumulator gate, not before it.");
+            Assert.That(simTick.IndexOf("for (", StringComparison.Ordinal), Is.GreaterThan(gate),
+                "Whole canonical frames must be stepped in a loop.");
+
+            string[] lines = stripped.Split('\n');
+            int field = -1;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i].Contains("private float _frameAccumulator;"))
+                {
+                    field = i;
+                    break;
+                }
+            }
+
+            Assert.That(field, Is.GreaterThan(0), "_frameAccumulator declaration not found.");
+            StringAssert.Contains("[Authoritative", lines[field - 1],
+                "_frameAccumulator must carry [Authoritative].");
+
+            string initialize = SourceLint.MethodBody(stripped, "public void Initialize(");
+            Assert.That(System.Text.RegularExpressions.Regex.IsMatch(initialize,
+                    @"_frameAccumulator\s*=\s*0f"),
+                "Initialize must reset _frameAccumulator for a fresh throw.");
+
+            string reset = SourceLint.MethodBody(stripped, "public void ResetThrownObject(");
+            Assert.That(System.Text.RegularExpressions.Regex.IsMatch(reset,
+                    @"_frameAccumulator\s*=\s*0f"),
+                "ResetThrownObject must reset _frameAccumulator for a recycled throw.");
+        }
+
         // ── Helpers ──────────────────────────────────────────────────────────────────────────
+
+        private sealed class FlightResult
+        {
+            public ThrownObjectState State;
+            public int CanonicalSteps;
+            public int FuseTicksRemaining;
+            public bool FuseExpired;
+            public int ProbeQueries;
+        }
+
+        private static GridProbe MakeFlightProbe()
+        {
+            GridProbe probe = new GridProbe();
+            probe.SetSolid(0, 0);
+            probe.SetSolid(1, 0);
+            return probe;
+        }
+
+        private static FlightResult RunFlight(int ticksPerSecond, int tickCount, int fuseFrames)
+        {
+            var clock = new SimClock(ticksPerSecond);
+            GridProbe probe = MakeFlightProbe();
+            float accumulator = 0f;
+            ThrownObjectState state = At(20f, 140f, 1.5f, 0f);
+            int fuseTicks = fuseFrames;
+            int steps = 0;
+            bool fuseExpired = false;
+
+            for (int tick = 0; tick < tickCount; tick++)
+            {
+                int frames = ThrownObjectPhysics.ConsumeCanonicalFrames(ref accumulator, clock.SimDt);
+
+                for (int f = 0; f < frames; f++)
+                {
+                    ThrownObjectPhysics.Step(ref state, probe, Skok, Tormoz, Brake, false);
+                    steps++;
+
+                    if (state.Detonated || state.Removed) break;
+
+                    fuseTicks--;
+                    if (fuseTicks <= 0)
+                    {
+                        fuseExpired = true;
+                        break;
+                    }
+                }
+
+                if (fuseExpired || state.Detonated || state.Removed) break;
+            }
+
+            return new FlightResult
+            {
+                State = state,
+                CanonicalSteps = steps,
+                FuseTicksRemaining = fuseTicks,
+                FuseExpired = fuseExpired,
+                ProbeQueries = probe.Queries.Count,
+            };
+        }
+
+        private static void AssertFlightMatchesCanonical(int ticksPerSecond, int tickCount)
+        {
+            // Fuse expiry: the 20-frame fuse burns for exactly 20 canonical steps, including the
+            // floor bounce before it expires, at every rate.
+            FlightResult fuseReference = RunFlight(30, 30, fuseFrames: 20);
+            FlightResult fuseResult = RunFlight(ticksPerSecond, tickCount, fuseFrames: 20);
+
+            Assert.AreEqual(20, fuseReference.CanonicalSteps,
+                "Precondition: a 20-frame fuse burns for 20 canonical steps.");
+            Assert.AreEqual(1, fuseReference.State.ContactCount,
+                "Precondition: the scenario must bounce off the floor before the fuse expires.");
+            Assert.IsTrue(fuseReference.FuseExpired);
+            AssertFlightEquivalent(fuseReference, fuseResult, ticksPerSecond, tickCount);
+
+            // Long fuse: the full 30 canonical frames of one wall-clock second must run, so the
+            // tick count converts to exactly 30 canonical steps.
+            FlightResult fullReference = RunFlight(30, 30, fuseFrames: 100);
+            FlightResult fullResult = RunFlight(ticksPerSecond, tickCount, fuseFrames: 100);
+
+            Assert.AreEqual(30, fullReference.CanonicalSteps);
+            Assert.AreEqual(30, fullResult.CanonicalSteps,
+                $"{ticksPerSecond} Hz over {tickCount} ticks must run exactly 30 canonical 30 Hz steps.");
+            Assert.IsFalse(fullReference.FuseExpired);
+            AssertFlightEquivalent(fullReference, fullResult, ticksPerSecond, tickCount);
+        }
+
+        private static void AssertFlightEquivalent(
+            FlightResult reference, FlightResult result, int ticksPerSecond, int tickCount)
+        {
+            Assert.AreEqual(reference.CanonicalSteps, result.CanonicalSteps,
+                $"{ticksPerSecond} Hz must run the same canonical step count as 30 Hz.");
+            Assert.AreEqual(reference.FuseExpired, result.FuseExpired,
+                $"{ticksPerSecond} Hz must expire the fuse on the same canonical frame.");
+            Assert.AreEqual(reference.FuseTicksRemaining, result.FuseTicksRemaining);
+            Assert.AreEqual(reference.State.PositionPx.x, result.State.PositionPx.x, 1e-4f,
+                $"{ticksPerSecond} Hz over {tickCount} ticks must cover the same x distance.");
+            Assert.AreEqual(reference.State.PositionPx.y, result.State.PositionPx.y, 1e-4f,
+                $"{ticksPerSecond} Hz must cover the same y distance and bounce height.");
+            Assert.AreEqual(reference.State.VelocityPxPerFrame.x, result.State.VelocityPxPerFrame.x, 1e-4f);
+            Assert.AreEqual(reference.State.VelocityPxPerFrame.y, result.State.VelocityPxPerFrame.y, 1e-4f);
+            Assert.AreEqual(reference.State.ContactCount, result.State.ContactCount);
+            Assert.AreEqual(reference.ProbeQueries, result.ProbeQueries,
+                $"{ticksPerSecond} Hz must make the same tile queries — no extra or missed sub-step.");
+        }
 
         private static ThrownObjectState At(float xPx, float yPx, float dxPxPerFrame, float dyPxPerFrame)
         {
