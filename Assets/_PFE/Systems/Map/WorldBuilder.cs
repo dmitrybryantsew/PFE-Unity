@@ -925,7 +925,8 @@ namespace PFE.Systems.Map
                 // conf 0/1/2 offsets, Land.as:960-974), so the land-scoped value is 0 and the per-cell
                 // offset is added by BuildRandomWorld.
                 difficultyOffset: 0f,
-                noHolesPlace: land.isProcedural);
+                noHolesPlace: land.isProcedural,
+                postMusic: land.postMusic);
         }
 
         /// <summary>
@@ -1136,7 +1137,8 @@ namespace PFE.Systems.Map
                         landConfig: plan.Conf,
                         landDifLevel: landContext.LandDifLevel,
                         difficultyOffset: cell.DifficultyOffset,
-                        noHolesPlace: true));
+                        noHolesPlace: true,
+                        postMusic: landContext.PostMusic));
 
                     landMap.AddRoom(room, pos);
 

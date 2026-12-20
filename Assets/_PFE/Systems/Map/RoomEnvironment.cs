@@ -12,6 +12,12 @@ namespace PFE.Systems.Map
         // Audio
         public string musicTrack = ""; // empty = keep current track; set to a valid ID from MusicCatalog
 
+        /// <summary>
+        /// AS3 <c>Location.postMusic</c> — lands with <c>options postmusic='1'</c> suppress enemy
+        /// combat music in their rooms (<c>Unit.as:4715</c>).
+        /// </summary>
+        public bool postMusic = false;
+
         // Visual
         public string colorScheme = "";
         public string backgroundColorScheme = "";

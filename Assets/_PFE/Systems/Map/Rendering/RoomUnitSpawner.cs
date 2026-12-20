@@ -527,6 +527,7 @@ namespace PFE.Systems.Map.Rendering
 
         IProjectileFactory _projectileFactory;
         ISoundService      _soundService;
+        IMusicService      _musicService;
         UnitViewRegistry   _unitViewRegistry;
         EliteEnemyRegistry _eliteRegistry;
         PfeDebugSettings   _debugSettings;
@@ -1047,6 +1048,7 @@ namespace PFE.Systems.Map.Rendering
 
             try { _projectileFactory = _resolver.Resolve<IProjectileFactory>(); } catch { _projectileFactory = null; }
             try { _soundService      = _resolver.Resolve<ISoundService>(); }      catch { _soundService      = null; }
+            try { _musicService      = _resolver.Resolve<IMusicService>(); }      catch { _musicService      = null; }
             // Thread E: the view/elite registries are container singletons now, resolved the same
             // try/catch way — a scene without the registration (or a fixture without a container) spawns
             // units that simply never appear in either list, which is the honest containerless answer.
@@ -1054,6 +1056,26 @@ namespace PFE.Systems.Map.Rendering
             try { _eliteRegistry     = _resolver.Resolve<EliteEnemyRegistry>(); } catch { _eliteRegistry     = null; }
             try { _debugSettings     = _resolver.Resolve<PfeDebugSettings>(); }   catch { _debugSettings     = null; }
             try { _rng               = _resolver.Resolve<PFE.Core.Rng.IRngService>(); } catch { _rng         = null; }
+        }
+
+        /// <summary>
+        /// Attach AS3 <c>Unit.sndMusic</c> combat music to an enemy (GFX-01). The unit's definition
+        /// already carries <c>musicTrack</c>; bosses outrank ordinary enemies (AS3
+        /// <c>Unit.setCel</c> gives them the high-priority claim), and a land with
+        /// <c>postmusic='1'</c> suppresses combat music entirely (<c>!loc.postMusic</c>).
+        /// </summary>
+        void AttachCombatMusicEmitter(EnemyController enemy, UnitDefinition definition)
+        {
+            if (enemy == null || definition == null) return;
+            if (string.IsNullOrEmpty(definition.musicTrack)) return;
+            if (_room != null && _room.environment != null && _room.environment.postMusic) return;
+            if (enemy.GetComponent<UnitCombatMusicEmitter>() != null) return;
+            if (_musicService == null) return;
+
+            int priority = enemy is BossController ? 10000 : 1;
+            var emitter = enemy.gameObject.AddComponent<UnitCombatMusicEmitter>();
+            emitter.Initialize(_musicService, definition.musicTrack, priority);
+            enemy.SetCombatMusicEmitter(emitter);
         }
 
         /// <summary>
@@ -1094,6 +1116,7 @@ namespace PFE.Systems.Map.Rendering
                 {
                     enemy.SetWeaponServices(
                         _projectileFactory, _resolver, _soundService, _debugSettings, _rng);
+                    AttachCombatMusicEmitter(enemy, enemy.Definition);
                 }
             }
         }
@@ -1871,6 +1894,8 @@ namespace PFE.Systems.Map.Rendering
                     enemyController.SetLocationVisibilityMultiplier(
                         _room.environment != null ? _room.environment.visibilityMultiplier : 1f);
                 }
+
+                AttachCombatMusicEmitter(enemyController, definition);
             }
 
             // The seam UnitController.Initialize documents as the missing one: without it the unit has

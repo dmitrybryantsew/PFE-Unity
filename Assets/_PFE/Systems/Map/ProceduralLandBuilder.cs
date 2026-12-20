@@ -384,7 +384,8 @@ namespace PFE.Systems.Map
                         landConfig: baseCtx.LandConfig,
                         landDifLevel: baseCtx.LandDifLevel,
                         difficultyOffset: baseCtx.DifficultyOffset + difficultyOffset,
-                        noHolesPlace: baseCtx.NoHolesPlace);
+                        noHolesPlace: baseCtx.NoHolesPlace,
+                        postMusic: baseCtx.PostMusic);
                 }
                 return roomGenerator.GenerateRoom(template, position, cellContext);
             }

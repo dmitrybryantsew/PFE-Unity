@@ -25,6 +25,32 @@ namespace PFE.Entities.Enemies
 
         public EnemyBrain Brain => _brain;
 
+        private UnitCombatMusicEmitter _combatMusicEmitter;
+
+        /// <summary>
+        /// Attach the combat-music emitter created by the spawner (AS3 <c>Unit.sndMusic</c>).
+        /// Syncs immediately against the brain's current state.
+        /// </summary>
+        public void SetCombatMusicEmitter(UnitCombatMusicEmitter emitter)
+        {
+            _combatMusicEmitter = emitter;
+            SyncCombatMusic(_brain != null ? _brain.CurrentState : EnemyAIState.Idle);
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.setCel</c> raises combat music on acquiring the player and
+        /// <c>Snd.t_combat</c> fades back to ambient once the fight ends. The port's proxy for
+        /// "engaged" is the brain's external alert level.
+        /// </summary>
+        public void OnAIStateChanged(EnemyAIState state) => SyncCombatMusic(state);
+
+        private void SyncCombatMusic(EnemyAIState state)
+        {
+            if (_combatMusicEmitter == null) return;
+            bool engaged = EnemyAlertLevelMath.FromState(state) == EnemyAlertLevel.Engaged;
+            _combatMusicEmitter.SetAware(engaged);
+        }
+
         /// <summary>Forward the AS3 <c>alarma</c> call to the brain (see <see cref="UnitController.Alarma"/>).</summary>
         public override void Alarma(float sourceX = -1f, float sourceY = -1f)
         {
@@ -746,6 +772,7 @@ namespace PFE.Entities.Enemies
             {
                 _brain.SetState(EnemyAIState.Dead);
             }
+            _combatMusicEmitter?.SetAware(false);
         }
 
         /// <summary>

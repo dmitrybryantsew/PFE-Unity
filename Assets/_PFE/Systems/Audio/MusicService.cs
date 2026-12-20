@@ -45,6 +45,10 @@ namespace PFE.Systems.Audio
         private readonly SortedDictionary<int, string> _combatQueue =
             new SortedDictionary<int, string>(Comparer<int>.Create((a, b) => b.CompareTo(a))); // descending
 
+        // Number of live claims per priority. Several enemies share priority 1 (AS3 `sndMusicPrior`),
+        // so releasing one must not silence the remaining ones.
+        private readonly Dictionary<int, int> _combatClaims = new Dictionary<int, int>();
+
         // ---- Crossfade cancellation ----
         private CancellationTokenSource _fadeCts;
 
@@ -89,12 +93,24 @@ namespace PFE.Systems.Audio
 
         public void PlayCombat(string trackId, int priority)
         {
+            _combatClaims.TryGetValue(priority, out int claims);
+            _combatClaims[priority] = claims + 1;
             _combatQueue[priority] = trackId;
             RefreshActiveTrack();
         }
 
         public void ReleaseCombat(int priority)
         {
+            if (_combatClaims.TryGetValue(priority, out int claims))
+            {
+                if (claims > 1)
+                {
+                    _combatClaims[priority] = claims - 1;
+                    return;
+                }
+                _combatClaims.Remove(priority);
+            }
+
             _combatQueue.Remove(priority);
             RefreshActiveTrack();
         }
@@ -120,6 +136,7 @@ namespace PFE.Systems.Audio
             _activeTrackId = null;
             _ambientTrackId = null;
             _combatQueue.Clear();
+            _combatClaims.Clear();
         }
 
         // ---------------------------------------------------------------

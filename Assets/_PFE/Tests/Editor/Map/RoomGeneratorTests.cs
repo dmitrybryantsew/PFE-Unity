@@ -262,6 +262,14 @@ namespace PFE.Tests.Editor.Map
 
             Assert.AreEqual("test_music", room.environment.musicTrack);
             Assert.AreEqual(1, room.environment.waterType);
+
+            // AS3 Location.postMusic is copied from the land (Location.as:378); the room must carry
+            // it so enemy combat music is suppressed in postmusic lands (Unit.as:4715).
+            var postMusicLand = new LocationBuildContext(
+                biome: 0, landConfig: -1, landDifLevel: 0f, postMusic: true);
+            RoomInstance postMusicRoom = generator.GenerateRoom(
+                templates[0], new Vector3Int(0, 0, 0), postMusicLand);
+            Assert.IsTrue(postMusicRoom.environment.postMusic);
         }
 
         [Test]

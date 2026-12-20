@@ -20,11 +20,26 @@ namespace PFE.Systems.Audio
         [SerializeField] private string _trackId;
 
         [Tooltip("Higher priority overrides lower. Boss > elite > normal enemy > ambient.")]
-        [SerializeField] [Range(1, 200)] private int _priority = 10;
+        [SerializeField] [Range(1, 10000)] private int _priority = 10;
 
         [Inject] private IMusicService _music;
 
         private bool _isActive;
+
+        /// <summary>
+        /// Bind the emitter to a music service and a track without going through VContainer.
+        /// Spawned enemies are built with <c>AddComponent</c>, which never injects.
+        /// </summary>
+        public void Initialize(IMusicService music, string trackId, int priority)
+        {
+            _music = music;
+            _trackId = trackId;
+            _priority = priority;
+        }
+
+        public string TrackId => _trackId;
+
+        public int Priority => _priority;
 
         private void OnDisable()
         {

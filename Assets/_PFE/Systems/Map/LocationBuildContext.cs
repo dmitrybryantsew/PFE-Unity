@@ -55,18 +55,27 @@ namespace PFE.Systems.Map
         /// </summary>
         public readonly bool NoHolesPlace;
 
+        /// <summary>
+        /// AS3 <c>Location.postMusic</c> (<c>Location.as:378</c>), copied from the land's
+        /// <c>options postmusic='1'</c>. When true, enemies in this room do not raise combat music
+        /// (<c>Unit.as:4715</c>: <c>if(this.sndMusic &amp;&amp; !loc.postMusic)</c>).
+        /// </summary>
+        public readonly bool PostMusic;
+
         public LocationBuildContext(
             int biome,
             int landConfig,
             float landDifLevel,
             float difficultyOffset = 0f,
-            bool noHolesPlace = false)
+            bool noHolesPlace = false,
+            bool postMusic = false)
         {
             Biome = biome;
             LandConfig = landConfig;
             LandDifLevel = landDifLevel;
             DifficultyOffset = difficultyOffset;
             NoHolesPlace = noHolesPlace;
+            PostMusic = postMusic;
         }
 
         /// <summary>Unknown land — see the type remarks. Every field sentinelled or zero.</summary>

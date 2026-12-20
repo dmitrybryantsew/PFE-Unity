@@ -564,6 +564,7 @@ namespace PFE.Entities.Enemies
 
             EnemyAIState previousState = _currentState;
             _currentState = newState;
+            (_controller as EnemyController)?.OnAIStateChanged(newState);
 
             switch (newState)
             {

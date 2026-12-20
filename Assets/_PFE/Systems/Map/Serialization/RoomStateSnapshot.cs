@@ -1463,6 +1463,7 @@ namespace PFE.Systems.Map.Serialization
     public class RoomEnvironmentSnapshot
     {
         public string musicTrack;
+        public bool postMusic;
         public string colorScheme;
         public string backgroundColorScheme;
         public string backgroundWall;
@@ -1491,6 +1492,7 @@ namespace PFE.Systems.Map.Serialization
             return new RoomEnvironmentSnapshot
             {
                 musicTrack = environment.musicTrack,
+                postMusic = environment.postMusic,
                 colorScheme = environment.colorScheme,
                 backgroundColorScheme = environment.backgroundColorScheme,
                 backgroundWall = environment.backgroundWall,
@@ -1519,6 +1521,7 @@ namespace PFE.Systems.Map.Serialization
             if (environment == null) return;
 
             environment.musicTrack = musicTrack;
+            environment.postMusic = postMusic;
             environment.colorScheme = colorScheme;
             environment.backgroundColorScheme = backgroundColorScheme;
             environment.backgroundWall = backgroundWall;

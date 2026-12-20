@@ -256,6 +256,7 @@ namespace PFE.Systems.Map
             room.environment = new RoomEnvironment
             {
                 musicTrack = template.environment.musicTrack,
+                postMusic = context.PostMusic,
                 colorScheme = template.environment.colorScheme,
                 backgroundColorScheme = template.environment.backgroundColorScheme,
                 backgroundWall = template.environment.backgroundWall,
