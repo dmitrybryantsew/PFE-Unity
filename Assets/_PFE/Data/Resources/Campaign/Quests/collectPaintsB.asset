@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 59cf33d85e6a4ed8a14714c8ffa7559d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: PFE.Data::PFE.Data.Definitions.Campaign.QuestDefinition
-  dataVersion: 1
+  dataVersion: 2
   gameVersion: 0.1.0
   questId: collectPaintsB
   questTitle: Collectpaintsb
@@ -23,61 +23,134 @@ MonoBehaviour:
   rewardSp: 0
   rewardPay: 0
   rewardReputation: 1
+  rewards:
+  - itemId: battle_comp
+    count: 3
+    trigger: 
+    set: 
+  - itemId: money
+    count: 500
+    trigger: 
+    set: 
+  trigger: colors2
+  triggerSet: 
+  endDialogueId: 
+  beginDialogueId: 
+  endScript: 
+  deposits: []
   stages:
   - stageIndex: 1
     descriptionKey: collectPaintsB_stage_1
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: p_gray
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 2
     descriptionKey: collectPaintsB_stage_2
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: p_purple
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 3
     descriptionKey: collectPaintsB_stage_3
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: p_orange
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 4
     descriptionKey: collectPaintsB_stage_4
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: p_brown
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 5
     descriptionKey: collectPaintsB_stage_5
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: p_lblue
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 6
     descriptionKey: collectPaintsB_stage_6
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: p_khaki
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 7
     descriptionKey: collectPaintsB_stage_7
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: p_dgreen
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 8
     descriptionKey: collectPaintsB_stage_8
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: 
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: vendor_armor
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   nextQuestId: 
+  nextQuestIds: []
+  schemaVersion: 2

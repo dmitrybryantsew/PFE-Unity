@@ -78,6 +78,25 @@ namespace PFE.Systems.Campaign
         /// <summary>AS3 <c>coltip</c> — 1 means the target is a weapon rather than an item
         /// (<c>Quest.as:396-410</c>).</summary>
         public int ColTip;
+
+        /// <summary>AS3 <c>report</c> — the NPC this stage is reported to (<c>Quest.chReport</c>).</summary>
+        public string ReportNpcId = "";
+
+        /// <summary>AS3 <c>pay</c> — caps paid per unit handed in by this give stage.</summary>
+        public int Pay;
+
+        /// <summary>AS3 <c>us</c> — <c>canBeUse</c>: a completed collect stage stays done when the
+        /// item is consumed instead of reopening (<c>Quest.as:371-381</c>).</summary>
+        public bool CanBeUse;
+    }
+
+    /// <summary>One <c>&lt;deposit&gt;</c> row — applied when a quest is granted or reactivated.</summary>
+    public struct QuestDeposit
+    {
+        public string ItemId;
+        public int Count;
+        public string Trigger;
+        public string Set;
     }
 
     /// <summary>
@@ -170,8 +189,14 @@ namespace PFE.Systems.Campaign
         /// <c>checkQuests</c>/<c>incQuests</c> visit this quest at all (<c>Game.as:641</c>).</summary>
         public bool IsCheck;
 
-        /// <summary>AS3 <c>@next</c> — the quest granted when this one closes.</summary>
+        /// <summary>Legacy single next id (the first entry of <see cref="NextQuestIds"/>).</summary>
         public string NextQuestId = "";
+
+        /// <summary>AS3 <c>@next</c> — every quest granted when this one closes.</summary>
+        public List<string> NextQuestIds = new List<string>();
+
+        /// <summary>AS3 <c>xml.deposit</c> — item/trigger grants applied on accept.</summary>
+        public List<QuestDeposit> Deposits = new List<QuestDeposit>();
 
         /// <summary>
         /// AS3 <c>this.xml.reward</c> — the parent's <c>&lt;reward&gt;</c> children, paid on close
@@ -304,8 +329,11 @@ namespace PFE.Systems.Campaign
         /// <summary>Authored script to run on close — AS3 <c>Quest.as:704-707</c>.</summary>
         public string EndScript;
 
-        /// <summary>The chained quest to grant — AS3 <c>@next</c>.</summary>
+        /// <summary>The chained quest to grant — AS3 <c>@next</c> (first of the list).</summary>
         public string NextQuestId;
+
+        /// <summary>Every chained quest to grant — AS3 <c>@next</c> children.</summary>
+        public List<string> NextQuestIds;
 
         /// <summary>
         /// The <c>&lt;reward&gt;</c> rows to pay — AS3 <c>Quest.as:661-689</c>. Applied by the caller
@@ -320,6 +348,29 @@ namespace PFE.Systems.Campaign
         /// <see cref="QuestRules.CloseParent"/> and not in <c>CloseSub</c>.
         /// </summary>
         public List<QuestWithdrawal> Withdrawals;
+    }
+
+    /// <summary>Result of a <c>chReport</c> probe or commit.</summary>
+    public struct QuestReportResult
+    {
+        public bool Reportable;
+        public bool Closed;
+        public string QuestId;
+        public string SubId;
+        public bool ParentClosed;
+        public QuestCloseOutcome Outcome;
+    }
+
+    /// <summary>Result of a <c>chGive</c> probe or commit.</summary>
+    public struct QuestGiveResult
+    {
+        public bool Giveable;
+        public bool Committed;
+        public List<QuestWithdrawal> Withdrawals;
+        public int CapsPayout;
+        public List<string> ClosedSubIds;
+        public bool ParentClosed;
+        public QuestCloseOutcome Outcome;
     }
 
     /// <summary>
@@ -470,6 +521,7 @@ namespace PFE.Systems.Campaign
                 outcome.EndDial = parent.EndDial;
                 outcome.EndScript = parent.EndScript;
                 outcome.NextQuestId = parent.NextQuestId;
+                outcome.NextQuestIds = parent.NextQuestIds;
                 outcome.Rewards = parent.Rewards;
                 outcome.Withdrawals = parent.Withdrawals;
             }
@@ -539,6 +591,7 @@ namespace PFE.Systems.Campaign
             outcome.EndDial = facts.EndDial;
             outcome.EndScript = facts.EndScript;
             outcome.NextQuestId = facts.NextQuestId;
+            outcome.NextQuestIds = facts.NextQuestIds ?? new List<string>();
             outcome.Rewards = facts.Rewards ?? new List<QuestReward>();
             outcome.Withdrawals = CollectWithdrawals(facts);
             return outcome;
@@ -727,11 +780,19 @@ namespace PFE.Systems.Campaign
                         sub.State = (int)QuestState.Done;
                         if (facts.Subs != null && HasResultSub(facts)) IsResult(facts, runtime);
                     }
+                    else if (factsSub.CanBeUse)
+                    {
+                        if (sub.State < (int)QuestState.Done)
+                        {
+                            sub.State = (int)QuestState.Active;
+                        }
+                        else
+                        {
+                            sub.Est = factsSub.Kol;
+                        }
+                    }
                     else
                     {
-                        // `canBeUse` is not modelled: no `<q us="1">` exists in the shipped quest data,
-                        // and inventing the arm would make the state machine claim behaviour nothing
-                        // exercises. A sub without it simply stays in progress.
                         sub.State = (int)QuestState.Active;
                     }
                 }
@@ -757,6 +818,185 @@ namespace PFE.Systems.Campaign
             }
 
             return changed;
+        }
+
+        /// <summary>
+        /// AS3 <c>Quest.chReport</c> probe (<c>Quest.as:499-530</c>): whether this NPC can accept the
+        /// report for this quest right now.
+        /// </summary>
+        public static bool CanReport(QuestFacts facts, QuestRuntimeState runtime, string npcId)
+        {
+            return Report(facts, runtime, npcId, commit: false).Reportable;
+        }
+
+        /// <summary>
+        /// AS3 <c>Quest.chReport(npcId, commit)</c> (<c>Quest.as:499-530</c>).
+        /// </summary>
+        public static QuestReportResult Report(QuestFacts facts, QuestRuntimeState runtime, string npcId,
+                                               bool commit)
+        {
+            var result = new QuestReportResult { QuestId = facts?.QuestId ?? "" };
+            if (facts?.Subs == null || runtime?.Subs == null || string.IsNullOrEmpty(npcId)) return result;
+            if (runtime.State == (int)QuestState.Done) return result;
+
+            bool allDone = true;
+            QuestSubFacts candidate = null;
+
+            for (int i = 0; i < facts.Subs.Count; i++)
+            {
+                QuestSubFacts factsSub = facts.Subs[i];
+                if (factsSub == null) continue;
+
+                if (!string.IsNullOrEmpty(factsSub.ReportNpcId) &&
+                    string.Equals(factsSub.ReportNpcId, npcId, StringComparison.Ordinal))
+                {
+                    candidate = factsSub;
+                }
+                else
+                {
+                    QuestSubState sub = runtime.FindSub(factsSub.SubId);
+                    if (sub != null && sub.State < (int)QuestState.Done && !factsSub.Optional)
+                    {
+                        allDone = false;
+                    }
+                }
+            }
+
+            if (!allDone || candidate == null) return result;
+
+            result.Reportable = true;
+            result.SubId = candidate.SubId;
+            if (!commit) return result;
+
+            QuestSubState candidateState = runtime.FindSub(candidate.SubId);
+            if (candidateState != null)
+            {
+                if (candidateState.State < (int)QuestState.Done)
+                {
+                    candidateState.State = (int)QuestState.Done;
+                }
+
+                result.Closed = true;
+            }
+
+            if (runtime.State == (int)QuestState.Active && AllRequiredSubsDone(facts, runtime))
+            {
+                QuestCloseOutcome parent = CloseParent(facts, runtime);
+                result.ParentClosed = parent.Closed;
+                result.Outcome = parent;
+                result.Closed = result.Closed || parent.Closed;
+            }
+            else
+            {
+                result.Outcome = new QuestCloseOutcome
+                {
+                    Closed = result.Closed,
+                    IsParent = false,
+                    QuestId = facts.QuestId,
+                    SubId = result.SubId,
+                };
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// AS3 <c>Quest.chGive</c> probe (<c>Quest.as:444-497</c>): whether any give stage can accept
+        /// items right now. Side-effect free.
+        /// </summary>
+        public static bool CanGive(QuestFacts facts, QuestRuntimeState runtime, Func<string, int> countOf)
+        {
+            return Give(facts, runtime, countOf, commit: false).Giveable;
+        }
+
+        /// <summary>
+        /// AS3 <c>Quest.chGive(param1, commit)</c> (<c>Quest.as:444-497</c>). A single commit hands in
+        /// every available give stage, pays <c>pay * count</c> caps and closes the completed stages.
+        /// </summary>
+        public static QuestGiveResult Give(QuestFacts facts, QuestRuntimeState runtime,
+                                           Func<string, int> countOf, bool commit)
+        {
+            var result = new QuestGiveResult
+            {
+                Committed = commit,
+                Withdrawals = new List<QuestWithdrawal>(),
+                ClosedSubIds = new List<string>(),
+            };
+
+            if (facts?.Subs == null || runtime?.Subs == null) return result;
+            if (runtime.State == (int)QuestState.Done) return result;
+
+            for (int i = 0; i < facts.Subs.Count; i++)
+            {
+                QuestSubFacts factsSub = facts.Subs[i];
+                if (factsSub == null) continue;
+                if (string.IsNullOrEmpty(factsSub.Give)) continue;
+                if (string.IsNullOrEmpty(factsSub.Collect)) continue;
+
+                QuestSubState sub = runtime.FindSub(factsSub.SubId);
+                if (sub == null) continue;
+
+                int remaining = factsSub.Kol - sub.Gived;
+                if (remaining <= 0) continue;
+
+                int held = countOf != null ? countOf(factsSub.Collect) : sub.Est;
+                if (held <= 0) continue;
+
+                int amount = held > remaining ? remaining : held;
+                if (amount <= 0) continue;
+
+                result.Giveable = true;
+                if (!commit) continue;
+
+                result.Withdrawals.Add(new QuestWithdrawal
+                {
+                    Id = factsSub.Collect,
+                    Count = amount,
+                    ColTip = 0,
+                });
+
+                sub.Gived += amount;
+                if (factsSub.Pay > 0) result.CapsPayout += amount * factsSub.Pay;
+                sub.Est = 0;
+
+                if (sub.Gived >= factsSub.Kol)
+                {
+                    sub.State = (int)QuestState.Done;
+                    result.ClosedSubIds.Add(sub.SubId);
+                }
+            }
+
+            if (!commit) return result;
+
+            int before = runtime.State;
+
+            // AS3 parent chGive calls this.check(null). Re-evaluate the other stages against the same
+            // inventory probe; a kill/unit sub whose id has no inventory row is left alone (the
+            // previous value of incQuests must survive).
+            if (countOf != null)
+            {
+                Check(facts, runtime, countOf, null, id => countOf(id) > 0);
+            }
+
+            if (before != (int)QuestState.Done && runtime.State == (int)QuestState.Done)
+            {
+                result.ParentClosed = true;
+                result.Outcome = ParentPayout(facts);
+            }
+            else
+            {
+                result.Outcome = new QuestCloseOutcome
+                {
+                    Closed = result.ClosedSubIds.Count > 0,
+                    IsParent = false,
+                    QuestId = facts.QuestId,
+                    SubId = result.ClosedSubIds.Count > 0
+                        ? result.ClosedSubIds[result.ClosedSubIds.Count - 1]
+                        : string.Empty,
+                };
+            }
+
+            return result;
         }
 
         /// <summary>

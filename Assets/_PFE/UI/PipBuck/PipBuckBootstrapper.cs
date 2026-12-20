@@ -675,6 +675,9 @@ namespace PFE.UI.PipBuck
                 // `pip.snd(3)` after a transaction (PipPageVend.as:920-924). The sound belongs to the
                 // device, so the page raises it and the manager plays it.
                 TransactionCommitted = () => _manager.Play(3),
+
+                // `pip.snd(1)` on a vendor quest row click (PipPageVend.as:881).
+                QuestCommitted = () => _manager.Play(1),
             };
 
             vendPage.Configure(_composition, _font, _text);
@@ -1387,7 +1390,11 @@ namespace PFE.UI.PipBuck
             {
                 PlayerNameProvider = ResolvePlayerName,
                 GlobalDifficultyProvider = ResolveDifficulty,
-                ReputationProvider = null,
+                ReputationProvider = () =>
+                {
+                    var player = ResolvePlayer();
+                    return player != null && player.CharacterStats != null ? player.CharacterStats.Reputation : 0;
+                },
                 GameTimeProvider = null,
                 MedicineDisabledProvider = null,
 

@@ -1243,6 +1243,9 @@ namespace PFE.Core
             PFE.Systems.Map.Generation.ProbRoomFeedback.InfoShown += OnProbInfo;
             PFE.Systems.Map.Generation.ProbRoomFeedback.RoomClosed += OnProbRoomClosed;
 
+            PFE.Systems.Campaign.QuestFeedbackFeed.LineShown -= OnQuestFeedbackLine;
+            PFE.Systems.Campaign.QuestFeedbackFeed.LineShown += OnQuestFeedbackLine;
+
             // The co-op death model's own line, on the same label and for the same reason: the player
             // has to be told they are down and how long is left, and the publisher is an entity with no
             // container access. Unsubscribed first for the same double-draw reason as above.
@@ -1316,6 +1319,11 @@ namespace PFE.Core
             _sound?.PlayQuestComplete();
         }
 
+        private void OnQuestFeedbackLine(string line)
+        {
+            if (!string.IsNullOrEmpty(line)) _infoLog?.Push(line);
+        }
+
         /// <summary>
         /// One accepted take. The two halves are independent by design: <see cref="ItemPickedUpMessage.InfoLine"/>
         /// is null for armour and spells, which the oracle shows as a label with no list entry
@@ -1346,6 +1354,7 @@ namespace PFE.Core
             PFE.Systems.Map.Generation.ProbRoomFeedback.BannerShown -= OnProbBanner;
             PFE.Systems.Map.Generation.ProbRoomFeedback.InfoShown -= OnProbInfo;
             PFE.Systems.Map.Generation.ProbRoomFeedback.RoomClosed -= OnProbRoomClosed;
+            PFE.Systems.Campaign.QuestFeedbackFeed.LineShown -= OnQuestFeedbackLine;
             PFE.Systems.Campaign.CoopDeathFeedback.MessageShown -= OnCoopDeathMessage;
             PFE.Systems.Map.EnvironmentHazardFeedback.InfoShown -= OnEnvironmentInfo;
             _landBuildSubscription?.Dispose();

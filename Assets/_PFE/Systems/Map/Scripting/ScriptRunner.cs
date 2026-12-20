@@ -305,6 +305,35 @@ namespace PFE.Systems.Map.Scripting
         }
 
         /// <summary>
+        /// Starts a single-action <c>dialog</c> script for <paramref name="dialogueId"/> — the port's
+        /// equivalent of <c>GUI.dialog(id)</c> (GUI.as:1717-1721) used by quest <c>begdial</c>/<c>enddial</c>.
+        /// </summary>
+        public bool RunDialogue(string dialogueId)
+        {
+            if (string.IsNullOrEmpty(dialogueId)) return false;
+
+            var action = new MapObjectScriptActionData
+            {
+                act = "dialog",
+                val = dialogueId,
+            };
+
+            var running = new RunningScript
+            {
+                Room = null,
+                Owner = null,
+                UnitOwner = null,
+                Actions = new List<MapObjectScriptActionData> { action },
+                Ncom = 0,
+            };
+
+            Execute(null, null, null, action, running);
+            running.Tcom = FramesOf(action);
+            _running.Add(running);
+            return true;
+        }
+
+        /// <summary>
         /// The in-flight instance for this exact script, or <c>null</c>.
         ///
         /// <para>Identity is <b>room + owner reference + unit owner + the action list itself</b>.

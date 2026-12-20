@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 59cf33d85e6a4ed8a14714c8ffa7559d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: PFE.Data::PFE.Data.Definitions.Campaign.QuestDefinition
-  dataVersion: 1
+  dataVersion: 2
   gameVersion: 0.1.0
   questId: collectBooks
   questTitle: Collectbooks
@@ -23,26 +23,60 @@ MonoBehaviour:
   rewardSp: 0
   rewardPay: 0
   rewardReputation: 2
+  rewards:
+  - itemId: book_alicorn
+    count: 1
+    trigger: 
+    set: 
+  trigger: 
+  triggerSet: 
+  endDialogueId: vendor_mage_quest2
+  beginDialogueId: vendor_mage_quest1
+  endScript: 
+  deposits: []
   stages:
   - stageIndex: 1
     descriptionKey: collectBooks_stage_1
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: lbook
     requiredItemCount: 50
     turnInItemId: vendor_mage
+    reportNpcId: 
+    pay: 150
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 2
     descriptionKey: collectBooks_stage_2
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: book_cm
     requiredItemCount: 5
     turnInItemId: vendor_mage
+    reportNpcId: 
+    pay: 500
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 3
     descriptionKey: collectBooks_stage_3
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: 
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: vendor_mage
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   nextQuestId: 
+  nextQuestIds: []
+  schemaVersion: 2

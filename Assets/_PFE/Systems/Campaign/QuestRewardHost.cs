@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using PFE.Data.Definitions;
+using PFE.Data.Definitions.Campaign;
 using PFE.Systems.Inventory;
 using PFE.Systems.RPG;
+using PFE.UI.PipBuck;
 using UnityEngine;
 
 namespace PFE.Systems.Campaign
@@ -35,6 +37,8 @@ namespace PFE.Systems.Campaign
         private readonly Func<CharacterStats> _stats;
         private readonly Func<PlayerInventory> _inventory;
         private readonly Action<string> _report;
+        private readonly IQuestFeedbackHost _feedback;
+        private readonly PipTextTable _text;
 
         /// <summary>Keys already reported, so a payout that is genuinely unimplemented does not fill the
         /// console once per quest.</summary>
@@ -43,11 +47,15 @@ namespace PFE.Systems.Campaign
         public QuestRewardHost(
             Func<CharacterStats> stats = null,
             Func<PlayerInventory> inventory = null,
-            Action<string> report = null)
+            Action<string> report = null,
+            IQuestFeedbackHost feedback = null,
+            PipTextTable text = null)
         {
             _stats = stats;
             _inventory = inventory;
             _report = report ?? (message => Debug.LogWarning(message));
+            _feedback = feedback;
+            _text = text;
         }
 
         /// <summary>XP granted through this host. For tests and the debug overlay.</summary>
@@ -62,42 +70,51 @@ namespace PFE.Systems.Campaign
         /// <summary>Item rows actually removed. For tests.</summary>
         public int ItemsWithdrawn { get; private set; }
 
-        /// <summary>AS3 <c>addSkillPoint</c> / <c>expa</c> (<c>Quest.as:645-652</c>).</summary>
+        /// <summary>Reputation granted through this host. For tests.</summary>
+        public int ReputationGranted { get; private set; }
+
+        /// <summary>AS3 <c>addSkillPoint</c> / <c>expa</c> / <c>rep +=</c> (<c>Quest.as:645-656</c>).</summary>
         public void GrantQuestRewards(string questId, int xp, int sp, int reputation)
         {
-            if (xp != 0 || sp != 0)
+            if (xp == 0 && sp == 0 && reputation == 0) return;
+
+            CharacterStats stats = _stats?.Invoke();
+            if (stats == null)
             {
-                CharacterStats stats = _stats?.Invoke();
-                if (stats == null)
+                if (xp != 0 || sp != 0)
                 {
                     ReportOnce("(player stats)",
                         $"[QuestRewardHost] quest '{questId}' owes {xp} xp and {sp} sp, but no " +
                         "CharacterStats is reachable, so the payout was dropped.");
                 }
-                else
-                {
-                    if (xp != 0)
-                    {
-                        XpGranted += xp;
-                        stats.AddXp(xp);
-                    }
 
-                    if (sp != 0)
-                    {
-                        SkillPointsGranted += sp;
-                        stats.GrantSkillPoints(sp);
-                    }
+                if (reputation != 0)
+                {
+                    ReportOnce("(reputation)",
+                        $"[QuestRewardHost] quest '{questId}' owes {reputation} reputation, but no " +
+                        "CharacterStats is reachable, so it was dropped. AS3 adds it to " +
+                        "World.w.pers.rep (Quest.as:653-656).");
                 }
+
+                return;
+            }
+
+            if (xp != 0)
+            {
+                XpGranted += xp;
+                stats.AddXp(xp);
+            }
+
+            if (sp != 0)
+            {
+                SkillPointsGranted += sp;
+                stats.GrantSkillPoints(sp);
             }
 
             if (reputation != 0)
             {
-                // No reputation system exists to receive this. Reported by name — the same choice
-                // ScriptRunner makes for `pers.rep >= pers.repGood` (ScriptRunner.cs:508).
-                ReportOnce("(reputation)",
-                    $"[QuestRewardHost] quest '{questId}' owes {reputation} reputation, but the port has " +
-                    "no reputation system, so it was dropped. AS3 adds it to World.w.pers.rep " +
-                    "(Quest.as:653-656).");
+                ReputationGranted += reputation;
+                stats.AddReputation(reputation);
             }
         }
 
@@ -132,19 +149,46 @@ namespace PFE.Systems.Campaign
                 int count = reward.Count <= 0 ? 1 : reward.Count;
                 ItemsGranted++;
 
-                ItemDefinition item = inventory.ResolveItem(reward.ItemId);
+                CampaignDataParser.SplitVariant(reward.ItemId, out string baseId, out int variant);
+
+                ItemDefinition item = inventory.ResolveItem(baseId);
                 if (item != null)
                 {
+                    if (item.IsArmour)
+                    {
+                        EnsureArmorGranted(inventory, baseId, item);
+                        _feedback?.Reward(baseId, 1);
+                        continue;
+                    }
+
                     inventory.Inventory?.AddItem(item, count);
+
+                    if (string.Equals(item.legacyTip, PFE.Systems.Inventory.InventoryCategoryRules.ExplosiveTip,
+                                      StringComparison.Ordinal))
+                    {
+                        EnsureWeaponGranted(inventory, baseId, 0);
+                    }
+
+                    _feedback?.Reward(baseId, count);
                     continue;
                 }
 
-                WeaponDefinition weapon = inventory.ResolveWeapon(reward.ItemId);
+                WeaponDefinition weapon = inventory.ResolveWeapon(baseId);
                 if (weapon != null)
                 {
                     // AS3 hands the weapon to `invent.take`, which routes a weapon id to the weapon
                     // dictionary. `AddWeapon` is the port's equivalent; it takes an id, not a row.
-                    inventory.Inventory?.AddWeapon(reward.ItemId);
+                    // AS3 forces a weapon's kol to 1 regardless of the reward row's @kol.
+                    inventory.Inventory?.AddWeapon(baseId, float.MaxValue, 0, WeaponRespect.Active, variant);
+                    _feedback?.Reward(baseId, 1);
+                    continue;
+                }
+
+                ItemDefinition armor = inventory.Inventory?.ArmorDefinitionResolver?.Invoke(baseId);
+                if (armor != null && armor.IsArmour)
+                {
+                    EnsureArmorGranted(inventory, baseId, armor);
+                    _feedback?.Reward(baseId, 1);
                     continue;
                 }
 
@@ -153,8 +197,25 @@ namespace PFE.Systems.Campaign
                 // reasons and the id is the actionable part.
                 ReportOnce("reward:" + reward.ItemId,
                     $"[QuestRewardHost] quest '{questId}' rewards '{reward.ItemId}' x{count}, but no " +
-                    "item or weapon definition with that id exists in the port's tables.");
+                    "item, weapon or armour definition with that id exists in the port's tables.");
             }
+        }
+
+        private void EnsureWeaponGranted(PlayerInventory inventory, string baseId, int variant)
+        {
+            GameInventory bag = inventory?.Inventory;
+            if (bag == null || string.IsNullOrEmpty(baseId)) return;
+            if (bag.Weapons.ContainsKey(baseId)) return;
+            if (inventory.ResolveWeapon(baseId) == null) return;
+            bag.AddWeapon(baseId, float.MaxValue, 0, WeaponRespect.Active, variant);
+        }
+
+        private static void EnsureArmorGranted(PlayerInventory inventory, string baseId, ItemDefinition armor)
+        {
+            GameInventory bag = inventory?.Inventory;
+            if (bag == null || armor == null || string.IsNullOrEmpty(baseId)) return;
+            if (bag.Armors.ContainsKey(baseId)) return;
+            bag.AddArmor(baseId);
         }
 
         /// <summary>
@@ -188,6 +249,7 @@ namespace PFE.Systems.Campaign
                     if (inventory.Inventory != null && inventory.Inventory.RemoveItem(withdrawal.Id, count))
                     {
                         ItemsWithdrawn++;
+                        _feedback?.Withdraw(withdrawal.Id, count);
                     }
                 }
                 else if (withdrawal.ColTip == 1)
@@ -195,6 +257,7 @@ namespace PFE.Systems.Campaign
                     if (inventory.Inventory != null && inventory.Inventory.RemoveWeapon(withdrawal.Id))
                     {
                         ItemsWithdrawn++;
+                        _feedback?.Withdraw(withdrawal.Id, 1);
                     }
                 }
                 // Any other colTip: the Oracle's two `if`s both fall through, so nothing happens.

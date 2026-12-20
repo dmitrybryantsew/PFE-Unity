@@ -246,9 +246,9 @@ namespace PFE.UI.PipBuck
                         Skill = task.skill ?? "",
                         SkillLevel = task.skillLevel,
 
-                        // See PipVendorTaskFacts.HasSkillLevel: the Oracle gates on both attributes
-                        // being present, and an absent `skill` already skips the arm.
-                        HasSkillLevel = !string.IsNullOrEmpty(task.skill),
+                        // An absent `skilln` disables the skill arm; the stale-asset fallback treats
+                        // a positive serialized skillLevel as present.
+                        HasSkillLevel = task.hasSkillLevel || task.skillLevel > 0,
 
                         Manual = task.manual == "1",
                     });

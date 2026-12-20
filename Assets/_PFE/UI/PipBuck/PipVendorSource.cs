@@ -55,12 +55,24 @@ namespace PFE.UI.PipBuck
         /// (<c>PipPageVend.as:829-850</c>).</param>
         List<VendorRepairRow> RepairRows(float vendorMult, float armorMult);
 
-        /// <summary>The quest's state in the Oracle's numbering: 0 absent, 1 in progress, 2 done,
-        /// 3 reportable, 4 giveable.</summary>
-        int QuestState(string questId);
+        /// <summary>The quest's state in the Oracle's numbering: 0 absent/not started, 1 in progress,
+        /// 2 done, 3 reportable, 4 giveable.</summary>
+        int QuestState(string questId, string npcId = "");
 
         /// <summary>The quest's display name, or null to fall back to the id.</summary>
         string QuestName(string questId);
+
+        /// <summary>Player level for the vendor task land gate (<c>pers.level</c>).</summary>
+        int PlayerLevel { get; }
+
+        /// <summary>Land facts for the vendor task land gate, or null for an unknown land.</summary>
+        PipTaskLandFacts Land(string landId);
+
+        /// <summary>Authored quest facts, or null when the campaign does not know the quest.</summary>
+        QuestFacts QuestFacts(string questId);
+
+        /// <summary>Live quest runtime state, or null when the quest is not in the journal.</summary>
+        QuestRuntimeState QuestRuntime(string questId);
 
         /// <summary>
         /// A skill's level, for the quest board's <c>skill</c>/<c>skilln</c> gate
@@ -94,7 +106,7 @@ namespace PFE.UI.PipBuck
 
         /// <summary>The quest row's click — <c>addQuest</c> for a new task, the give/report pair for
         /// one already in the journal (<c>PipPageVend.as:861-880</c>).</summary>
-        void ActivateQuest(string questId, int state);
+        void ActivateQuest(string questId, int state, string npcId = "");
     }
 
     /// <summary>
@@ -529,16 +541,12 @@ namespace PFE.UI.PipBuck
         /// give/report readiness, so 1 is reported for both. The consequence is named on the page: the
         /// Quests sub-tab's "!" sign cannot light from this source yet.</para>
         /// </summary>
-        public int QuestState(string questId)
+        public int QuestState(string questId, string npcId = "")
         {
             CampaignManager campaign = CampaignProvider?.Invoke();
             if (campaign == null || string.IsNullOrEmpty(questId)) return 0;
 
-            if (!campaign.TryGetQuestState(questId, out int state, out _, out _)) return 0;
-
-            if (state == (int)PFE.Systems.Campaign.QuestState.Done) return 2;
-            if (state == (int)PFE.Systems.Campaign.QuestState.Active) return 1;
-            return 4;   // known but not begun — the vendor can give it
+            return campaign.GetVendorQuestState(questId, npcId, PlayerStock);
         }
 
         public string QuestName(string questId)
@@ -548,6 +556,55 @@ namespace PFE.UI.PipBuck
 
             QuestDefinition quest = campaign.Catalog?.GetQuest(questId);
             return string.IsNullOrEmpty(quest?.questTitle) ? null : quest.questTitle;
+        }
+
+        public int PlayerLevel
+        {
+            get
+            {
+                CharacterStats stats = _stats?.Invoke();
+                return stats != null ? stats.Level : 0;
+            }
+        }
+
+        public PipTaskLandFacts Land(string landId)
+        {
+            if (string.IsNullOrEmpty(landId)) return null;
+            CampaignManager campaign = CampaignProvider?.Invoke();
+            LandDefinition definition = campaign?.Catalog?.GetLand(landId);
+            if (definition == null) return null;
+
+            bool access = false;
+            bool visited = false;
+            if (campaign.LandStates != null &&
+                campaign.LandStates.TryGet(landId, out PFE.Systems.Campaign.LandRuntimeState state) &&
+                state != null)
+            {
+                access = state.access;
+                visited = state.visited;
+            }
+
+            return new PipTaskLandFacts
+            {
+                Access = access,
+                Visited = visited,
+                Difficulty = definition.baseDifficulty,
+            };
+        }
+
+        public QuestFacts QuestFacts(string questId)
+        {
+            CampaignManager campaign = CampaignProvider?.Invoke();
+            return campaign != null && !string.IsNullOrEmpty(questId)
+                ? campaign.GetQuestFacts(questId)
+                : null;
+        }
+
+        public QuestRuntimeState QuestRuntime(string questId)
+        {
+            CampaignManager campaign = CampaignProvider?.Invoke();
+            if (campaign == null || string.IsNullOrEmpty(questId)) return null;
+            return campaign.TryGetQuestRuntime(questId, out QuestRuntimeState runtime) ? runtime : null;
         }
 
         /// <summary>
@@ -560,16 +617,20 @@ namespace PFE.UI.PipBuck
             return stats != null && !string.IsNullOrEmpty(skillId) ? stats.GetSkillLevel(skillId) : 0;
         }
 
-        public void ActivateQuest(string questId, int state)
+        public void ActivateQuest(string questId, int state, string npcId = "")
         {
             CampaignManager campaign = CampaignProvider?.Invoke();
             if (campaign == null || string.IsNullOrEmpty(questId)) return;
 
             // PipPageVend.as:861-880 — an existing quest runs chGive + chReport; a new one is added.
-            // The port has no chGive/chReport pair; the closest honest equivalent for an in-progress
-            // quest is a re-evaluation of its collection gates, which is what `CheckQuests` does.
-            if (state == 4) campaign.AddQuest(questId);
-            else if (state == 1 || state == 3) campaign.CheckQuests(PlayerStock);
+            if (state == 0 || !campaign.TryGetQuestRuntime(questId, out _))
+            {
+                campaign.AddQuest(questId);
+                return;
+            }
+
+            campaign.GiveQuestItems(questId, true, PlayerStock);
+            campaign.ReportQuest(questId, npcId, true);
         }
 
         // ── mutations ─────────────────────────────────────────────────────────

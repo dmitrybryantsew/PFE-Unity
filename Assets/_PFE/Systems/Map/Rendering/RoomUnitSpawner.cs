@@ -120,6 +120,11 @@ namespace PFE.Systems.Map.Rendering
                 ["vendor"] = typeof(UnitNPCController),
                 ["doctor"] = typeof(UnitNPCController),
 
+                // Captives — AS3 `UnitCaptive`, free interaction only (`UnitCaptive.as:108-136`).
+                [UnitCaptiveController.ControllerId] = typeof(UnitCaptiveController),
+                ["UnitCaptive"] = typeof(UnitCaptiveController),
+                ["captive"] = typeof(UnitCaptiveController),
+
                 // ── The archetype collapse ──────────────────────────────────────────────────────────
                 //
                 // Every family below routes to ONE controller per archetype. The per-class leaf

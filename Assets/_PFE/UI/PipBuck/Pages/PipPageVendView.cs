@@ -6,6 +6,7 @@ using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using PFE.Data.Definitions;
 using PFE.Data.Definitions.Campaign;
+using PFE.Systems.Campaign;
 using PFE.Systems.Trade;
 using PFE.UI.Common;
 
@@ -119,6 +120,9 @@ namespace PFE.UI.PipBuck.Pages
 
         /// <summary>Raised after a transaction lands, so the device can play <c>pip.snd(3)</c>.</summary>
         public Action TransactionCommitted { get; set; }
+
+        /// <summary>Raised after a quest row click, so the device can play <c>pip.snd(1)</c>.</summary>
+        public Action QuestCommitted { get; set; }
 
         private readonly PipSubTabBar _subTabs = new PipSubTabBar();
 
@@ -677,21 +681,82 @@ namespace PFE.UI.PipBuck.Pages
             {
                 VendorTaskEntry task = _vendor.Xml.tasks[i];
                 if (task == null || string.IsNullOrEmpty(task.taskId)) continue;
+                if (!IsTaskEligible(task)) continue;
 
-                int state = _source.QuestState(task.taskId);
-
-                // PipPageVend.as:382-396 — a task gated on a skill the player lacks is not listed.
-                if (!string.IsNullOrEmpty(task.skill) && task.skillLevel > 0 &&
-                    _source.SkillLevel(task.skill) < task.skillLevel) continue;
+                int state = _source.QuestState(task.taskId, _npcId);
+                string title = PipMessageBody.Build(TextTable, task.taskId, 0);
+                if (string.IsNullOrEmpty(title)) title = _source.QuestName(task.taskId);
+                if (string.IsNullOrEmpty(title)) title = task.taskId;
 
                 _questRows.Add(new VendorQuestRow
                 {
                     Id = task.taskId,
-                    Name = _source.QuestName(task.taskId) ?? task.taskId,
+                    Name = title,
                     State = state,
-                    CanActivate = state == 1 || state == 3 || state == 4
+                    CanActivate = true
                 });
             }
+
+            SortQuestRows();
+        }
+
+        private bool IsTaskEligible(VendorTaskEntry task)
+        {
+            if (task == null || _source == null) return false;
+
+            var facts = new PipVendorTaskFacts
+            {
+                TaskId = task.taskId,
+                LandId = task.land ?? "",
+                Trigger = task.trigger ?? "",
+                Skill = task.skill ?? "",
+                SkillLevel = task.skillLevel,
+                HasSkillLevel = task.hasSkillLevel || task.skillLevel > 0,
+                Manual = task.manual == "1",
+            };
+
+            return PipQuestJournal.CheckVendorTask(
+                facts,
+                _source.PlayerLevel,
+                _source.Land,
+                name => _source.TriggerIsOne(name) ? 1 : 0,
+                _source.SkillLevel);
+        }
+
+        private static int QuestSortKey(int state)
+        {
+            switch (state)
+            {
+                case 0: return 0;
+                case 3:
+                case 4: return 1;
+                case 1: return 2;
+                case 2: return 3;
+                default: return 4;
+            }
+        }
+
+        private void SortQuestRows()
+        {
+            for (int i = 1; i < _questRows.Count; i++)
+            {
+                VendorQuestRow row = _questRows[i];
+                int j = i - 1;
+                while (j >= 0 && CompareQuestRows(_questRows[j], row) > 0)
+                {
+                    _questRows[j + 1] = _questRows[j];
+                    j--;
+                }
+
+                _questRows[j + 1] = row;
+            }
+        }
+
+        private static int CompareQuestRows(VendorQuestRow a, VendorQuestRow b)
+        {
+            int bySort = QuestSortKey(a.State).CompareTo(QuestSortKey(b.State));
+            if (bySort != 0) return bySort;
+            return string.CompareOrdinal(a.Id ?? "", b.Id ?? "");
         }
 
         /// <summary>
@@ -748,10 +813,18 @@ namespace PFE.UI.PipBuck.Pages
         /// </summary>
         private bool HasReportableQuest()
         {
-            for (int i = 0; i < _questRows.Count; i++)
+            if (_vendor?.Xml?.tasks == null || string.IsNullOrEmpty(_npcId) || _source == null) return false;
+
+            for (int i = 0; i < _vendor.Xml.tasks.Count; i++)
             {
-                if (_questRows[i].State == 3 || _questRows[i].State == 4) return true;
+                VendorTaskEntry task = _vendor.Xml.tasks[i];
+                if (task == null || string.IsNullOrEmpty(task.taskId)) continue;
+                if (!IsTaskEligible(task)) continue;
+
+                int state = _source.QuestState(task.taskId, _npcId);
+                if (state == 0 || state == 3 || state == 4) return true;
             }
+
             return false;
         }
 
@@ -783,7 +856,7 @@ namespace PFE.UI.PipBuck.Pages
                                    Key("repprice", "repair price") };
 
                 default:
-                    return new[] { Key("quests", "quests"), Key("state", "state"), string.Empty, string.Empty };
+                    return new[] { string.Empty, string.Empty, string.Empty, string.Empty };
             }
         }
 
@@ -866,7 +939,7 @@ namespace PFE.UI.PipBuck.Pages
                 default:
                 {
                     VendorQuestRow row = _questRows[index];
-                    return new[] { row.Name, QuestStateText(row.State), string.Empty, string.Empty };
+                    return new[] { row.Name, string.Empty, string.Empty, QuestStateText(row.State) };
                 }
             }
         }
@@ -875,10 +948,10 @@ namespace PFE.UI.PipBuck.Pages
         {
             switch (state)
             {
-                case 1: return Key("questactive", "in progress");
-                case 2: return Key("questdone", "done");
-                case 3: return Key("questready", "ready");
-                case 4: return Key("questnew", "new");
+                case 1: return Key("perform", "in progress");
+                case 2: return Key("done", "done");
+                case 3: return Key("surr", "all ready");
+                case 4: return Key("progress", "some progress");
                 default: return string.Empty;
             }
         }
@@ -933,7 +1006,7 @@ namespace PFE.UI.PipBuck.Pages
                 case VendorSubPage.Buy: _emptyText.text = Key("emptybuy", "Nothing for sale."); break;
                 case VendorSubPage.Sell: _emptyText.text = Key("emptysell", "Nothing to sell."); break;
                 case VendorSubPage.Repair: _emptyText.text = Key("emptyrep", "Nothing to repair."); break;
-                default: _emptyText.text = Key("emptytask", "No quests."); break;
+                default: _emptyText.text = Key("emptytasks", "No quests."); break;
             }
         }
 
@@ -1089,12 +1162,43 @@ namespace PFE.UI.PipBuck.Pages
                 {
                     VendorQuestRow row = _questRows[_hoveredRow];
                     _infoName.text = row.Name;
-                    sb.Append(QuestStateText(row.State)).Append('\n');
+
+                    QuestFacts facts = _source.QuestFacts(row.Id);
+                    QuestRuntimeState runtime = _source.QuestRuntime(row.Id);
+                    string flash;
+                    if (facts != null && runtime != null)
+                    {
+                        flash = PipQuestJournal.BuildDetail(facts, runtime, TextTable);
+                    }
+                    else
+                    {
+                        flash = PipMessageBody.Build(TextTable, row.Id, 1);
+                        if (string.IsNullOrEmpty(flash)) flash = PipMessageBody.Build(TextTable, row.Id, 0);
+                    }
+
+                    string prompt = QuestPromptFor(row.State);
+                    if (!string.IsNullOrEmpty(prompt))
+                    {
+                        flash = (flash ?? string.Empty) + "\n\n" + PipPageMarkup.InlineOrange(prompt);
+                    }
+
+                    sb.Append(PfeTextFormatter.FormatSpans(flash, FlashStyleSheet.Page, null));
                     break;
                 }
             }
 
             _infoText.text = sb.ToString();
+        }
+
+        private string QuestPromptFor(int state)
+        {
+            switch (state)
+            {
+                case 0: return Key("actTake", "Press to accept a mission");
+                case 3: return Key("actSurr", "Press to finish the quest and get a reward");
+                case 4: return Key("actGive", "Press to give items");
+                default: return string.Empty;
+            }
         }
 
         // ── Interaction ───────────────────────────────────────────────────────
@@ -1271,9 +1375,10 @@ namespace PFE.UI.PipBuck.Pages
             VendorQuestRow row = _questRows[index];
             if (!row.CanActivate) return;
 
-            _source.ActivateQuest(row.Id, row.State);
+            _source.ActivateQuest(row.Id, row.State, _npcId);
             _message = null;
-            TransactionCommitted?.Invoke();
+            if (QuestCommitted != null) QuestCommitted.Invoke();
+            else TransactionCommitted?.Invoke();
         }
 
         private VendorStock FindStock(string rid)

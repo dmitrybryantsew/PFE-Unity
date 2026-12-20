@@ -106,6 +106,10 @@ internal static class CampaignAndScriptingInstaller
         // assumption: `endscr` occurs ZERO times across every `<quest>` in GameData.as, so the seam has
         // no quest-side caller to serve. CampaignManager already reports by name when an `endscr` does
         // not run, so a future authored one cannot go silent.
+        builder.Register<IQuestFeedbackHost>(_ => new QuestFeedbackHost(
+                PFE.UI.Common.PfeTextTableProvider.Shared), Lifetime.Singleton);
+        builder.Register<IQuestDialogueHost>(_ => new ScriptQuestDialogueHost(), Lifetime.Singleton);
+
         builder.Register<QuestRewardHost>(Lifetime.Singleton)
             .As<IQuestRewardHost>()
             .WithParameter<Func<PFE.Systems.RPG.CharacterStats>>(_ => () =>
@@ -118,7 +122,11 @@ internal static class CampaignAndScriptingInstaller
                 PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
                 return player != null ? player.GetComponent<PFE.Systems.Inventory.PlayerInventory>() : null;
             })
-            .WithParameter<Action<string>>(_ => null);
+            .WithParameter<Action<string>>(_ => null)
+            .WithParameter<IQuestFeedbackHost>(resolver =>
+                resolver.TryResolve<IQuestFeedbackHost>(out IQuestFeedbackHost feedback) ? feedback : null)
+            .WithParameter<PFE.UI.PipBuck.PipTextTable>(resolver =>
+                PFE.UI.Common.PfeTextTableProvider.Shared);
 
         // The vendor stocking seam — AS3's `LootGen.getRandom` + `Item` table lookup, both reached
         // through the port's existing loot roller and item catalog rather than reimplemented.
@@ -140,7 +148,11 @@ internal static class CampaignAndScriptingInstaller
             .AsSelf()
             .WithParameter<IQuestRewardHost>(resolver =>
                 resolver.TryResolve<IQuestRewardHost>(out IQuestRewardHost rewards) ? rewards : null)
-            .WithParameter<IQuestScriptHost>(_ => null);
+            .WithParameter<IQuestScriptHost>(_ => null)
+            .WithParameter<IQuestDialogueHost>(resolver =>
+                resolver.TryResolve<IQuestDialogueHost>(out IQuestDialogueHost dialogue) ? dialogue : null)
+            .WithParameter<IQuestFeedbackHost>(resolver =>
+                resolver.TryResolve<IQuestFeedbackHost>(out IQuestFeedbackHost feedback) ? feedback : null);
 
         // The vendor restock inputs — AS3 `Pers.limitBuys` (`Pers.as:317`, default 1) and
         // `Pers.barterLvl` (`Pers.as:315`, default 0), read by `Game.refillVendors` (`Game.as:508-525`)

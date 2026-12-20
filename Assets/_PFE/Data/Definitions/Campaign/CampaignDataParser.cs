@@ -176,6 +176,25 @@ namespace PFE.Data.Definitions.Campaign
                 questDef.triggerSet = node.Attributes?["triggerset"]?.Value?.Trim() ?? string.Empty;
                 questDef.endDialogueId = node.Attributes?["enddial"]?.Value?.Trim() ?? string.Empty;
                 questDef.beginDialogueId = node.Attributes?["begdial"]?.Value?.Trim() ?? string.Empty;
+                questDef.endScript = node.Attributes?["endscr"]?.Value?.Trim() ?? string.Empty;
+                questDef.schemaVersion = QuestDefinition.CurrentSchemaVersion;
+
+                // `<deposit>` children — `Quest.deposit` (Quest.as:308-341), applied on grant.
+                questDef.deposits.Clear();
+                XmlNodeList depositNodes = node.SelectNodes("./deposit");
+                if (depositNodes != null)
+                {
+                    foreach (XmlNode depositNode in depositNodes)
+                    {
+                        questDef.deposits.Add(new QuestDepositDefinition
+                        {
+                            itemId = depositNode.Attributes?["id"]?.Value?.Trim() ?? string.Empty,
+                            count = ParseInt(depositNode.Attributes?["kol"]?.Value, 1),
+                            trigger = depositNode.Attributes?["trigger"]?.Value?.Trim() ?? string.Empty,
+                            set = depositNode.Attributes?["set"]?.Value?.Trim() ?? string.Empty,
+                        });
+                    }
+                }
 
                 // `<reward>` children — the payout half of close() (Quest.as:661-689). Two payloads
                 // share the element: an item grant (`@id` + optional `@kol`) and a trigger write
@@ -217,6 +236,9 @@ namespace PFE.Data.Definitions.Campaign
                             requiredItemId = stageNode.Attributes?["collect"]?.Value?.Trim() ?? string.Empty,
                             requiredItemCount = ParseInt(stageNode.Attributes?["kol"]?.Value, 1),
                             turnInItemId = stageNode.Attributes?["give"]?.Value?.Trim() ?? string.Empty,
+                            reportNpcId = stageNode.Attributes?["report"]?.Value?.Trim() ?? string.Empty,
+                            pay = ParseInt(stageNode.Attributes?["pay"]?.Value, 0),
+                            canBeUse = stageNode.Attributes?["us"]?.Value == "1",
                             // `@del` is read only inside the `if(@collect.length())` block
                             // (Quest.as:140-156), so a `del` on a stage with no `collect` is dead data.
                             // Recorded as authored rather than pre-filtered — the rules read it only
@@ -232,8 +254,18 @@ namespace PFE.Data.Definitions.Campaign
                     }
                 }
 
-                XmlNode nextNode = node.SelectSingleNode("./next");
-                questDef.nextQuestId = nextNode?.Attributes?["id"]?.Value?.Trim() ?? string.Empty;
+                questDef.nextQuestIds.Clear();
+                XmlNodeList nextNodes = node.SelectNodes("./next");
+                if (nextNodes != null)
+                {
+                    foreach (XmlNode nextNode in nextNodes)
+                    {
+                        string nextId = nextNode.Attributes?["id"]?.Value?.Trim() ?? string.Empty;
+                        if (!string.IsNullOrEmpty(nextId)) questDef.nextQuestIds.Add(nextId);
+                    }
+                }
+
+                questDef.nextQuestId = questDef.nextQuestIds.Count > 0 ? questDef.nextQuestIds[0] : string.Empty;
 
                 results.Add(questDef);
             }
@@ -476,6 +508,7 @@ namespace PFE.Data.Definitions.Campaign
                             taskId = task.Attributes?["id"]?.Value?.Trim() ?? string.Empty,
                             skill = task.Attributes?["skill"]?.Value?.Trim() ?? string.Empty,
                             skillLevel = ParseInt(task.Attributes?["skilln"]?.Value, 0),
+                            hasSkillLevel = task.Attributes?["skilln"] != null,
                             land = task.Attributes?["land"]?.Value?.Trim() ?? string.Empty,
                             trigger = task.Attributes?["trigger"]?.Value?.Trim() ?? string.Empty,
                             manual = task.Attributes?["man"]?.Value?.Trim() ?? string.Empty

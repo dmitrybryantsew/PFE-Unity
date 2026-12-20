@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using NUnit.Framework;
 using PFE.Core.Rng;
+using PFE.Data.Definitions.Campaign;
+using PFE.Systems.Campaign;
 using PFE.Systems.Trade;
 using PFE.UI.PipBuck;
 using PFE.UI.PipBuck.Pages;
@@ -56,6 +58,12 @@ namespace PFE.Tests.EditMode.UI
             public readonly Dictionary<string, int> PlayerStockById = new Dictionary<string, int>();
             public readonly List<(string itemId, int count)> Removed = new List<(string, int)>();
 
+            public readonly Dictionary<string, int> QuestStatesById = new Dictionary<string, int>();
+            public readonly Dictionary<string, string> QuestNamesById = new Dictionary<string, string>();
+            public readonly List<(string questId, int state, string npcId)> Activated =
+                new List<(string, int, string)>();
+            public int PlayerLevelValue = 10;
+
             public VendorPageContext Context => Ctx;
             public float BarterMultiplier => 1f;
 
@@ -68,8 +76,14 @@ namespace PFE.Tests.EditMode.UI
             public List<VendorSellRow> SellRows() => new List<VendorSellRow>(Sell);
             public List<VendorRepairRow> RepairRows(float vendorMult, float armorMult)
                 => new List<VendorRepairRow>();
-            public int QuestState(string questId) => 0;
-            public string QuestName(string questId) => null;
+            public int QuestState(string questId, string npcId = "")
+                => QuestStatesById.TryGetValue(questId, out int state) ? state : 0;
+            public string QuestName(string questId)
+                => QuestNamesById.TryGetValue(questId, out string name) ? name : questId;
+            public int PlayerLevel => PlayerLevelValue;
+            public PipTaskLandFacts Land(string landId) => null;
+            public QuestFacts QuestFacts(string questId) => null;
+            public QuestRuntimeState QuestRuntime(string questId) => null;
             public int SkillLevel(string skillId) => 0;
 
             public bool AddPurchased(string itemId, int count, int variant = 0) => true;
@@ -89,7 +103,8 @@ namespace PFE.Tests.EditMode.UI
 
             public void ReceiveCaps(int amount) => Ctx.Caps += amount;
             public bool RepairItem(string rid, float amount) => true;
-            public void ActivateQuest(string questId, int state) { }
+            public void ActivateQuest(string questId, int state, string npcId = "")
+                => Activated.Add((questId, state, npcId));
 
             public bool OwnsScheme(string itemId) => false;
             public bool OwnsWeaponVariantAtLeast(string itemId, int variant) => false;
@@ -145,6 +160,19 @@ namespace PFE.Tests.EditMode.UI
 
         private static VendorRuntime EmptyVendor()
             => new VendorRuntime(1, VendorKind.Vendor, 0, new ConstantRng(), new EmptyItems());
+
+        private VendorRuntime QuestVendor(params string[] questIds)
+        {
+            var definition = ScriptableObject.CreateInstance<VendorDefinition>();
+            definition.vendorId = "vendor";
+            foreach (string questId in questIds)
+            {
+                definition.tasks.Add(new VendorTaskEntry { taskId = questId });
+            }
+            _cleanup.Add(definition);
+
+            return new VendorRuntime(definition, new ConstantRng(), new EmptyItems());
+        }
 
         private static Text Cell(Transform page, int row, int column)
         {
@@ -328,6 +356,47 @@ namespace PFE.Tests.EditMode.UI
 
             Assert.That(rig.Page.Find("bottext").GetComponent<Text>().text,
                 Is.EqualTo("Caps: 200 (-200; 0 left)"));
+        }
+
+        [Test]
+        public void Quests_TakingOfferedQuest_ClickActivatesWithNotStartedState()
+        {
+            Rig rig = Build();
+            rig.Source.QuestStatesById["questOffer"] = 0;
+            rig.Source.QuestNamesById["questOffer"] = "Help the Camp";
+
+            VendorRuntime vendor = QuestVendor("questOffer");
+            rig.View.Open(vendor, "npc1", "npc");
+            rig.View.SetStatus((int)VendorSubPage.Quests);
+
+            Assert.AreEqual("Help the Camp", Cell(rig.Page, 0, 0).text);
+            Assert.AreEqual(string.Empty, Cell(rig.Page, 0, 3).text,
+                "An offered quest shows no state caption before it is in the journal.");
+
+            ClickRow(rig.Page, 0);
+
+            Assert.AreEqual(1, rig.Source.Activated.Count);
+            Assert.AreEqual(("questOffer", 0, "npc1"), rig.Source.Activated[0]);
+        }
+
+        [Test]
+        public void Quests_CompletingReadyQuest_ClickReportsWithStateThree()
+        {
+            Rig rig = Build();
+            rig.Source.QuestStatesById["questReady"] = 3;
+            rig.Source.QuestNamesById["questReady"] = "Clear the Anthills";
+
+            VendorRuntime vendor = QuestVendor("questReady");
+            rig.View.Open(vendor, "npc1", "npc");
+            rig.View.SetStatus((int)VendorSubPage.Quests);
+
+            Assert.AreEqual("Clear the Anthills", Cell(rig.Page, 0, 0).text);
+            Assert.AreEqual("all ready", Cell(rig.Page, 0, 3).text);
+
+            ClickRow(rig.Page, 0);
+
+            Assert.AreEqual(1, rig.Source.Activated.Count);
+            Assert.AreEqual(("questReady", 3, "npc1"), rig.Source.Activated[0]);
         }
     }
 }

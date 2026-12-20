@@ -95,6 +95,9 @@ namespace PFE.Data.Definitions.Campaign
         [Tooltip("Minimum skill level for the gate — AS3 task.@skilln")]
         public int skillLevel = 0;
 
+        [Tooltip("Whether task.@skilln was present; an absent skilln disables the skill gate")]
+        public bool hasSkillLevel = false;
+
         [Tooltip("Land that must be reachable — AS3 task.@land ('' = absent)")]
         public string land = "";
 

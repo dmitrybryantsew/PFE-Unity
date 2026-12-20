@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 59cf33d85e6a4ed8a14714c8ffa7559d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: PFE.Data::PFE.Data.Definitions.Campaign.QuestDefinition
-  dataVersion: 1
+  dataVersion: 2
   gameVersion: 0.1.0
   questId: collectCanter
   questTitle: Collectcanter
@@ -23,33 +23,74 @@ MonoBehaviour:
   rewardSp: 0
   rewardPay: 0
   rewardReputation: 1
+  rewards:
+  - itemId: s_potion_dexter
+    count: 1
+    trigger: 
+    set: 
+  trigger: 
+  triggerSet: 
+  endDialogueId: 
+  beginDialogueId: 
+  endScript: 
+  deposits: []
   stages:
   - stageIndex: 1
     descriptionKey: collectCanter_stage_1
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: pinkslime
     requiredItemCount: 14
     turnInItemId: vendor_zebr
+    reportNpcId: 
+    pay: 10
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 2
     descriptionKey: collectCanter_stage_2
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: dsoul
     requiredItemCount: 4
     turnInItemId: vendor_zebr
+    reportNpcId: 
+    pay: 40
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 3
     descriptionKey: collectCanter_stage_3
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: whorn
     requiredItemCount: 2
     turnInItemId: vendor_zebr
+    reportNpcId: 
+    pay: 100
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 4
     descriptionKey: collectCanter_stage_4
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: 
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: vendor_zebr
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   nextQuestId: 
+  nextQuestIds: []
+  schemaVersion: 2

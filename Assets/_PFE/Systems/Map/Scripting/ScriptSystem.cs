@@ -177,9 +177,27 @@ namespace PFE.Systems.Map.Scripting
 
         public void Initialize() => Current = this;
 
+        private ScriptRunner _dialogueRunner;
+
+        /// <summary>
+        /// Plays a dialogue id through the script runner's dialog walk — the port of <c>GUI.dialog(id)</c>.
+        /// </summary>
+        public bool PlayDialogue(string dialogueId)
+        {
+            if (string.IsNullOrEmpty(dialogueId)) return false;
+            if (_dialogueRunner == null)
+            {
+                _dialogueRunner = CreateRunner(null);
+                Register(_dialogueRunner);
+            }
+
+            return _dialogueRunner.RunDialogue(dialogueId);
+        }
+
         public void Dispose()
         {
             if (ReferenceEquals(Current, this)) Current = null;
+            _dialogueRunner = null;
             for (int i = _runners.Count - 1; i >= 0; i--)
             {
                 _runners[i]?.Abort();

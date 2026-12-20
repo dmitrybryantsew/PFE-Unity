@@ -42,8 +42,18 @@ namespace PFE.Data.Definitions.Campaign
         [Tooltip("Quantity of item required (kol attribute in AS3)")]
         public int requiredItemCount = 1;
 
-        [Tooltip("Item required to hand in or deliver (give attribute in AS3)")]
+        [Tooltip("Give marker / NPC or faction id required to hand in this stage (give attribute in AS3; " +
+                 "not an item id — chGive only tests it for presence)")]
         public string turnInItemId = "";
+
+        [Tooltip("NPC id this stage is reported to (report attribute in AS3, chReport)")]
+        public string reportNpcId = "";
+
+        [Tooltip("Caps paid per unit handed in by this give stage (pay attribute in AS3, chGive)")]
+        public int pay = 0;
+
+        [Tooltip("Keep a completed collect stage done when the item is consumed (us attribute in AS3, canBeUse)")]
+        public bool canBeUse = false;
 
         [Tooltip("The collected items are withdrawn from the inventory when the parent closes " +
                  "(del attribute in AS3, Quest.as:148-151)")]
@@ -56,6 +66,26 @@ namespace PFE.Data.Definitions.Campaign
         [Tooltip("The objective is revealed only once every earlier stage is done " +
                  "(result attribute in AS3, Quest.as:185-192)")]
         public bool isResult = false;
+    }
+
+    /// <summary>
+    /// One <c>&lt;deposit&gt;</c> child of a quest, applied when the quest is granted or reactivated
+    /// (<c>Quest.deposit</c>, <c>Quest.as:308-341</c>).
+    /// </summary>
+    [Serializable]
+    public class QuestDepositDefinition
+    {
+        [Tooltip("Item id granted on accept (deposit @id; empty for a trigger-only row)")]
+        public string itemId = "";
+
+        [Tooltip("Quantity granted (deposit @kol; absent means 1)")]
+        public int count = 1;
+
+        [Tooltip("Trigger written on accept (deposit @trigger)")]
+        public string trigger = "";
+
+        [Tooltip("Trigger value written (deposit @set; absent means \"1\")")]
+        public string set = "";
     }
 
     /// <summary>
@@ -156,13 +186,28 @@ namespace PFE.Data.Definitions.Campaign
         [Tooltip("Dialogue id played when the quest is granted (begdial attribute in AS3, Quest.as:124-127)")]
         public string beginDialogueId = "";
 
+        [Tooltip("Script id run when the quest closes (endscr attribute in AS3, Quest.as:132-135)")]
+        public string endScript = "";
+
+        [Header("Deposits")]
+        [Tooltip("<deposit> children applied when the quest is granted (Quest.deposit)")]
+        public List<QuestDepositDefinition> deposits = new List<QuestDepositDefinition>();
+
         [Header("Stages / Sub-Objectives")]
         [Tooltip("Ordered sequence of quest objectives")]
         public List<QuestStageDefinition> stages = new List<QuestStageDefinition>();
 
         [Header("Chained Follow-Up Quest")]
-        [Tooltip("Quest ID automatically granted upon completing this quest (next attribute in AS3)")]
+        [Tooltip("Legacy single next id; mirrors the first entry of nextQuestIds")]
         public string nextQuestId = "";
+
+        [Tooltip("Quest ids granted upon completing this quest (next attributes in AS3)")]
+        public List<string> nextQuestIds = new List<string>();
+
+        [Tooltip("Schema/importer version the asset was generated with")]
+        public int schemaVersion = CurrentSchemaVersion;
+
+        public const int CurrentSchemaVersion = 2;
 
         protected override bool OnValidateData()
         {

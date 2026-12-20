@@ -69,4 +69,26 @@ namespace PFE.Systems.Campaign
         /// </summary>
         bool RunAuthoredScript(string scriptId);
     }
+
+    /// <summary>
+    /// Plays a quest's <c>begdial</c> / <c>enddial</c> through the dialogue presenter.
+    /// </summary>
+    public interface IQuestDialogueHost
+    {
+        bool PlayDialogue(string dialogueId);
+    }
+
+    /// <summary>
+    /// The HUD feedback seam for <c>GUI.infoText</c> calls made by the quest subsystem
+    /// (<c>addTask</c>, <c>doneTask</c>, <c>doneStage</c>, <c>withdraw</c>, <c>reward</c>, <c>takeMoney</c>).
+    /// </summary>
+    public interface IQuestFeedbackHost
+    {
+        void AddTask(string questId);
+        void DoneTask(string questId);
+        void DoneStage(string questId, string subId);
+        void Withdraw(string itemId, int count);
+        void Reward(string itemId, int count);
+        void TakeMoney(int amount);
+    }
 }

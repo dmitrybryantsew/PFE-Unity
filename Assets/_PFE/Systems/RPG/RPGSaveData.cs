@@ -19,6 +19,7 @@ namespace PFE.Systems.RPG
         public int skillPoints;
         public int perkPoints;
         public int perkPointsExtra;
+        public int reputation;
 
         /// <summary>
         /// AS3 <c>Pers.levelSkAdd</c> — this character learns slowly: three skill points per level
@@ -107,6 +108,7 @@ namespace PFE.Systems.RPG
                 skillPoints = stats.SkillPoints,
                 perkPoints = stats.PerkPoints,
                 perkPointsExtra = stats.PerkPointsExtra,
+                reputation = stats.Reputation,
                 slowLearner = stats.SlowLearner,
                 maxHp = stats.MaxHp,
                 maxMana = stats.MaxMana,

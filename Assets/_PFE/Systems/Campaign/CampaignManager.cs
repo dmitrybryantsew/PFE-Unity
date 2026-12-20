@@ -225,6 +225,10 @@ namespace PFE.Systems.Campaign
         /// quest's <c>endscr</c> needs (<c>Quest.as:704-707</c>). Optional and reported when absent.
         /// </summary>
         private readonly IQuestScriptHost _questHooks;
+        private readonly IQuestDialogueHost _questDialogue;
+        private readonly IQuestFeedbackHost _questFeedback;
+
+        public Func<string, int> QuestItemCountProvider { get; set; }
 
         /// <summary>
         /// The item-table seam a vendor's <c>setRndBuys</c> rolls against, and the stream it rolls on —
@@ -253,7 +257,9 @@ namespace PFE.Systems.Campaign
             IPublisher<VendorOpenedMessage> vendorOpenedPublisher = null,
             IPublisher<ClinicOpenedMessage> clinicOpenedPublisher = null,
             IVendorItemSource vendorItems = null,
-            PFE.Core.Rng.IRngService vendorRng = null)
+            PFE.Core.Rng.IRngService vendorRng = null,
+            IQuestDialogueHost questDialogue = null,
+            IQuestFeedbackHost questFeedback = null)
         {
             _transitionSubscriber = transitionSubscriber;
             _transitionPublisher = transitionPublisher;
@@ -266,6 +272,8 @@ namespace PFE.Systems.Campaign
             _events = events;
             _questRewards = questRewards;
             _questHooks = questHooks;
+            _questDialogue = questDialogue;
+            _questFeedback = questFeedback;
 
             // No engine call here. A null catalogue is a legitimate state (headless, tests, a host with
             // no authored content) and every reader guards for it; the Resources fallback happens on the
@@ -1833,12 +1841,15 @@ namespace PFE.Systems.Campaign
                 if (QuestRules.Activate(existing))
                 {
                     Debug.Log($"[CampaignManager] Quest '{questId}' is now in progress.");
+                    _questFeedback?.AddTask(questId);
                     PublishQuestStateChanged(existing, (int)QuestState.NotStarted, (int)QuestState.Active);
                     QuestWritten?.Invoke(questId);
 
                     // A quest whose subs are already satisfied closes the moment it is granted — that is
                     // how a "collect 3" objective completed before the quest was given resolves at once.
                     if (QuestRules.IsClosed(existing)) CloseQuest(questId, null);
+                    ApplyQuestDeposits(questId, facts);
+                    PlayQuestDialogue(facts?.BegDial, checkProb: true);
                 }
 
                 return existing;
@@ -1862,12 +1873,58 @@ namespace PFE.Systems.Campaign
 
             if (runtime.State == (int)QuestState.Active)
             {
+                _questFeedback?.AddTask(questId);
                 PublishQuestStateChanged(runtime, (int)QuestState.NotStarted, (int)QuestState.Active);
+                ApplyQuestDeposits(questId, facts);
+                PlayQuestDialogue(facts.BegDial, checkProb: true);
                 if (QuestRules.IsClosed(runtime)) CloseQuest(questId, null);
             }
 
             QuestWritten?.Invoke(questId);
             return runtime;
+        }
+
+        private void ApplyQuestDeposits(string questId, QuestFacts facts)
+        {
+            if (facts?.Deposits == null || facts.Deposits.Count == 0) return;
+
+            List<QuestReward> items = null;
+            for (int i = 0; i < facts.Deposits.Count; i++)
+            {
+                QuestDeposit deposit = facts.Deposits[i];
+                if (!string.IsNullOrEmpty(deposit.Trigger))
+                {
+                    SetTrigger(deposit.Trigger, TriggerValue.FromString(
+                        string.IsNullOrEmpty(deposit.Set) ? "1" : deposit.Set));
+                }
+
+                if (string.IsNullOrEmpty(deposit.ItemId)) continue;
+                (items ??= new List<QuestReward>()).Add(new QuestReward
+                {
+                    ItemId = deposit.ItemId,
+                    Count = deposit.Count <= 0 ? 1 : deposit.Count,
+                });
+            }
+
+            if (items == null) return;
+
+            if (_questRewards != null)
+            {
+                _questRewards.GrantQuestItems(questId, items);
+            }
+            else
+            {
+                Debug.LogWarning(
+                    $"[CampaignManager] Quest '{questId}' deposits {items.Count} item row(s) on accept, " +
+                    "but no IQuestRewardHost is wired, so they were dropped.");
+            }
+        }
+
+        private void PlayQuestDialogue(string dialogueId, bool checkProb)
+        {
+            if (string.IsNullOrEmpty(dialogueId) || _questDialogue == null) return;
+            if (checkProb && _currentLand.Value != null && _currentLand.Value.isProbLand) return;
+            _questDialogue.PlayDialogue(dialogueId);
         }
 
         /// <summary>
@@ -1930,6 +1987,140 @@ namespace PFE.Systems.Campaign
             }
 
             ApplyQuestClose(outcome, previousState);
+        }
+
+        /// <summary>
+        /// AS3 <c>Quest.chReport(npcId, commit)</c> — report turn-in through a vendor NPC.
+        /// </summary>
+        public QuestReportResult ReportQuest(string questId, string npcId, bool commit = true)
+        {
+            var empty = new QuestReportResult { QuestId = questId ?? "" };
+            if (string.IsNullOrEmpty(questId) || string.IsNullOrEmpty(npcId)) return empty;
+
+            QuestFacts facts = GetQuestFacts(questId);
+            if (facts == null || !_questRuntime.TryGetValue(questId, out QuestRuntimeState runtime) || runtime == null)
+            {
+                return empty;
+            }
+
+            int previousState = runtime.State;
+            QuestReportResult result = QuestRules.Report(facts, runtime, npcId, commit);
+            if (!commit || !result.Closed) return result;
+
+            if (result.ParentClosed && !string.IsNullOrEmpty(result.SubId))
+            {
+                _questFeedback?.DoneStage(questId, result.SubId);
+            }
+
+            ApplyQuestClose(result.Outcome, previousState);
+            return result;
+        }
+
+        /// <summary>
+        /// AS3 <c>Quest.chGive(npcId, commit)</c> — hand in available give-stage items, paying per-unit
+        /// caps and closing completed stages.
+        /// </summary>
+        public QuestGiveResult GiveQuestItems(string questId, bool commit = true,
+                                              Func<string, int> countOf = null)
+        {
+            var empty = new QuestGiveResult
+            {
+                Withdrawals = new List<QuestWithdrawal>(),
+                ClosedSubIds = new List<string>(),
+            };
+            if (string.IsNullOrEmpty(questId)) return empty;
+
+            QuestFacts facts = GetQuestFacts(questId);
+            if (facts == null || !_questRuntime.TryGetValue(questId, out QuestRuntimeState runtime) || runtime == null)
+            {
+                return empty;
+            }
+
+            Func<string, int> probe = countOf ?? QuestItemCountProvider;
+            int previousState = runtime.State;
+            QuestGiveResult result = QuestRules.Give(facts, runtime, probe, commit);
+            if (!commit) return result;
+
+            if (result.Withdrawals != null && result.Withdrawals.Count > 0)
+            {
+                if (_questRewards != null)
+                {
+                    _questRewards.WithdrawQuestItems(questId, result.Withdrawals);
+                }
+                else
+                {
+                    Debug.LogWarning(
+                        $"[CampaignManager] Quest '{questId}' hands in {result.Withdrawals.Count} item " +
+                        "stack(s), but no IQuestRewardHost is wired, so they were left in the inventory.");
+                }
+            }
+
+            if (result.CapsPayout > 0)
+            {
+                if (_questRewards != null)
+                {
+                    _questRewards.GrantQuestItems(questId, new List<QuestReward>
+                    {
+                        new QuestReward { ItemId = "money", Count = result.CapsPayout, Set = "1" },
+                    });
+                }
+                else
+                {
+                    Debug.LogWarning(
+                        $"[CampaignManager] Quest '{questId}' pays {result.CapsPayout} caps on hand-in, " +
+                        "but no IQuestRewardHost is wired, so the payout was dropped.");
+                }
+            }
+
+            if (result.ParentClosed)
+            {
+                if (result.ClosedSubIds != null)
+                {
+                    for (int i = 0; i < result.ClosedSubIds.Count; i++)
+                    {
+                        _questFeedback?.DoneStage(questId, result.ClosedSubIds[i]);
+                    }
+                }
+
+                ApplyQuestClose(result.Outcome, previousState);
+            }
+            else if (result.ClosedSubIds != null && result.ClosedSubIds.Count > 0)
+            {
+                for (int i = 0; i < result.ClosedSubIds.Count; i++)
+                {
+                    _questFeedback?.DoneStage(questId, result.ClosedSubIds[i]);
+                }
+
+                PublishQuestStateChanged(runtime, previousState, runtime.State,
+                    result.ClosedSubIds[result.ClosedSubIds.Count - 1]);
+                QuestWritten?.Invoke(questId);
+            }
+            else if (result.Giveable)
+            {
+                QuestWritten?.Invoke(questId);
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The vendor Quests-tab state mapping: 0 absent/not started, 1 active, 2 done, 3 reportable
+        /// at this NPC, 4 giveable. Report takes precedence over give, matching <c>PipPageVend.as</c>.
+        /// </summary>
+        public int GetVendorQuestState(string questId, string npcId, Func<string, int> countOf = null)
+        {
+            if (string.IsNullOrEmpty(questId)) return 0;
+
+            QuestFacts facts = GetQuestFacts(questId);
+            if (facts == null) return 0;
+            if (!_questRuntime.TryGetValue(questId, out QuestRuntimeState runtime) || runtime == null) return 0;
+
+            if (runtime.State == (int)QuestState.Done) return 2;
+            if (runtime.State != (int)QuestState.Active) return 0;
+
+            if (QuestRules.CanReport(facts, runtime, npcId)) return 3;
+            if (QuestRules.CanGive(facts, runtime, countOf ?? QuestItemCountProvider)) return 4;
+            return 1;
         }
 
         /// <summary>
@@ -2024,11 +2215,13 @@ namespace PFE.Systems.Campaign
             {
                 Debug.Log($"[CampaignManager] Quest '{outcome.QuestId}' completed " +
                           $"(xp {outcome.Xp}, sp {outcome.Sp}, rep {outcome.Rep}).");
+                _questFeedback?.DoneTask(outcome.QuestId);
             }
             else
             {
                 Debug.Log($"[CampaignManager] Quest '{outcome.QuestId}' closed sub-objective " +
                           $"'{outcome.SubId}'.");
+                _questFeedback?.DoneStage(outcome.QuestId, outcome.SubId);
             }
 
             // ── AS3 close() order, reproduced ────────────────────────────────────────────────────
@@ -2084,13 +2277,26 @@ namespace PFE.Systems.Campaign
                 runtime?.State ?? previousState, outcome.IsParent ? null : outcome.SubId);
             QuestWritten?.Invoke(outcome.QuestId);
 
+            // AS3 `if(this.endDial) { ... gui.dialog(this.endDial); }` (Quest.as:699-703).
+            if (!string.IsNullOrEmpty(outcome.EndDial))
+            {
+                PlayQuestDialogue(outcome.EndDial, checkProb: false);
+            }
+
             // AS3 `if(this.endScript != null) World.w.game.runScript(this.endScript);` (:704-707).
             if (!string.IsNullOrEmpty(outcome.EndScript))
             {
                 _questHooks?.RunAuthoredScript(outcome.EndScript);
             }
 
-            if (!string.IsNullOrEmpty(outcome.NextQuestId))
+            if (outcome.NextQuestIds != null && outcome.NextQuestIds.Count > 0)
+            {
+                for (int i = 0; i < outcome.NextQuestIds.Count; i++)
+                {
+                    if (!string.IsNullOrEmpty(outcome.NextQuestIds[i])) AddQuest(outcome.NextQuestIds[i]);
+                }
+            }
+            else if (!string.IsNullOrEmpty(outcome.NextQuestId))
             {
                 AddQuest(outcome.NextQuestId);
             }
@@ -2209,8 +2415,47 @@ namespace PFE.Systems.Campaign
                 Trigger = definition.trigger ?? "",
                 TriggerSet = string.IsNullOrEmpty(definition.triggerSet) ? "1" : definition.triggerSet,
                 EndDial = definition.endDialogueId ?? "",
+                EndScript = definition.endScript ?? "",
                 BegDial = definition.beginDialogueId ?? "",
             };
+
+            if (definition.nextQuestIds != null && definition.nextQuestIds.Count > 0)
+            {
+                for (int i = 0; i < definition.nextQuestIds.Count; i++)
+                {
+                    if (!string.IsNullOrEmpty(definition.nextQuestIds[i]))
+                    {
+                        facts.NextQuestIds.Add(definition.nextQuestIds[i]);
+                    }
+                }
+            }
+
+            if (facts.NextQuestIds.Count == 0 && !string.IsNullOrEmpty(definition.nextQuestId))
+            {
+                facts.NextQuestIds.Add(definition.nextQuestId);
+            }
+
+            if (facts.NextQuestIds.Count > 0)
+            {
+                facts.NextQuestId = facts.NextQuestIds[0];
+            }
+
+            if (definition.deposits != null)
+            {
+                for (int i = 0; i < definition.deposits.Count; i++)
+                {
+                    QuestDepositDefinition deposit = definition.deposits[i];
+                    if (deposit == null) continue;
+
+                    facts.Deposits.Add(new QuestDeposit
+                    {
+                        ItemId = deposit.itemId ?? "",
+                        Count = deposit.count <= 0 ? 1 : deposit.count,
+                        Trigger = deposit.trigger ?? "",
+                        Set = string.IsNullOrEmpty(deposit.set) ? "1" : deposit.set,
+                    });
+                }
+            }
 
             if (definition.rewards != null)
             {
@@ -2246,6 +2491,9 @@ namespace PFE.Systems.Campaign
                         Collect = stage.requiredItemId ?? "",
                         Kol = stage.requiredItemCount <= 0 ? 1 : stage.requiredItemCount,
                         Give = stage.turnInItemId ?? "",
+                        ReportNpcId = stage.reportNpcId ?? "",
+                        Pay = stage.pay,
+                        CanBeUse = stage.canBeUse,
                         // `del` / `coltip` / `result` — the three sub attributes that had fields on
                         // QuestSubFacts and no writer, so the close-side withdrawal and the whole
                         // result-reveal pass were unreachable. `isResult` on the PARENT is re-derived

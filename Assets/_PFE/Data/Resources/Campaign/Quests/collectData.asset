@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 59cf33d85e6a4ed8a14714c8ffa7559d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: PFE.Data::PFE.Data.Definitions.Campaign.QuestDefinition
-  dataVersion: 1
+  dataVersion: 2
   gameVersion: 0.1.0
   questId: collectData
   questTitle: Collectdata
@@ -23,40 +23,96 @@ MonoBehaviour:
   rewardSp: 0
   rewardPay: 0
   rewardReputation: 2
+  rewards:
+  - itemId: money
+    count: 2000
+    trigger: 
+    set: 
+  - itemId: amul_phis
+    count: 1
+    trigger: 
+    set: 
+  trigger: 
+  triggerSet: 
+  endDialogueId: vendor_mech_quest3
+  beginDialogueId: vendor_mech_quest2
+  endScript: 
+  deposits:
+  - itemId: s_mod_hacker
+    count: 1
+    trigger: 
+    set: 
   stages:
   - stageIndex: 1
     descriptionKey: collectData_stage_1
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: 
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 2
     descriptionKey: collectData_stage_2
     isHidden: 0
+    isInvisible: 0
     isOptional: 1
     requiredItemId: bdpass
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 1
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 3
     descriptionKey: collectData_stage_3
     isHidden: 0
+    isInvisible: 0
     isOptional: 1
     requiredItemId: mod_hacker
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 4
     descriptionKey: collectData_stage_4
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: data_eqd
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 1
+    collectTip: 0
+    isResult: 0
   - stageIndex: 5
     descriptionKey: collectData_stage_5
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: 
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: vendor_mech
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   nextQuestId: 
+  nextQuestIds: []
+  schemaVersion: 2

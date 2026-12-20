@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 59cf33d85e6a4ed8a14714c8ffa7559d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: PFE.Data::PFE.Data.Definitions.Campaign.QuestDefinition
-  dataVersion: 1
+  dataVersion: 2
   gameVersion: 0.1.0
   questId: collectDatast
   questTitle: Collectdatast
@@ -23,12 +23,32 @@ MonoBehaviour:
   rewardSp: 0
   rewardPay: 0
   rewardReputation: 1
+  rewards:
+  - itemId: amul_energ
+    count: 1
+    trigger: 
+    set: 
+  trigger: 
+  triggerSet: 
+  endDialogueId: 
+  beginDialogueId: 
+  endScript: 
+  deposits: []
   stages:
   - stageIndex: 1
     descriptionKey: collectDatast_stage_1
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: datast
     requiredItemCount: 8
     turnInItemId: vendor_sr
+    reportNpcId: 
+    pay: 500
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   nextQuestId: 
+  nextQuestIds: []
+  schemaVersion: 2

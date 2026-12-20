@@ -1009,6 +1009,14 @@ namespace PFE.Systems.RPG
         /// </summary>
         [HideInInspector] public int security = 0;
         [HideInInspector] public int repair = 0;
+        [HideInInspector] public int rep = 0;
+
+        public int Reputation => rep;
+
+        public void AddReputation(int amount)
+        {
+            rep += amount;
+        }
 
         /// <summary>
         /// AS3 <c>Pers.repairMult</c> (<c>Pers.as:249</c>, <b>0.25</b>) — how much of a component's
@@ -5581,6 +5589,7 @@ namespace PFE.Systems.RPG
             skillPoints = data.skillPoints;
             perkPoints = data.perkPoints;
             perkPointsExtra = data.perkPointsExtra;
+            rep = data.reputation;
 
             // The character's own learning rate, before anything reads the curve. It is a property of
             // the sheet now, not of the run, so a restored character keeps the trait it was created

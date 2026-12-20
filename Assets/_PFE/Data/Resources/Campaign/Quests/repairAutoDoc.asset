@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 59cf33d85e6a4ed8a14714c8ffa7559d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: PFE.Data::PFE.Data.Definitions.Campaign.QuestDefinition
-  dataVersion: 1
+  dataVersion: 2
   gameVersion: 0.1.0
   questId: repairAutoDoc
   questTitle: Repairautodoc
@@ -23,19 +23,46 @@ MonoBehaviour:
   rewardSp: 0
   rewardPay: 0
   rewardReputation: 2
+  rewards:
+  - itemId: gel
+    count: 5000
+    trigger: 
+    set: 
+  trigger: autodoc_rep
+  triggerSet: 
+  endDialogueId: vendor_medic_quest2
+  beginDialogueId: vendor_medic_quest1
+  endScript: 
+  deposits: []
   stages:
   - stageIndex: 1
     descriptionKey: repairAutoDoc_stage_1
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: 
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: 
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   - stageIndex: 2
     descriptionKey: repairAutoDoc_stage_2
     isHidden: 0
+    isInvisible: 0
     isOptional: 0
     requiredItemId: 
     requiredItemCount: 1
     turnInItemId: 
+    reportNpcId: vendor_medic
+    pay: 0
+    canBeUse: 0
+    deleteOnClose: 0
+    collectTip: 0
+    isResult: 0
   nextQuestId: 
+  nextQuestIds: []
+  schemaVersion: 2
