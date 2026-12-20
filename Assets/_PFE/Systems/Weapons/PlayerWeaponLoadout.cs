@@ -856,6 +856,16 @@ namespace PFE.Systems.Weapons
         {
             if (_punchController == null) return false;
 
+            // AS3 `UnitPlayer.as:2377` requires `t_work == 0`: a press while the hooves are still
+            // swinging is refused, not queued behind the current strike. `_punchRequested` is also
+            // checked because a press may already be waiting for a flash frame (50 Hz FixedUpdate vs
+            // the 30 Hz cadence); latching twice would lose the first one's edge.
+            if (_punchRequested || _punchController.IsBusy) return false;
+
+            // Same interface gate the tick applies: a press captured while the world is suspended
+            // must not sit armed and fire the instant a menu closes.
+            if (IsWorldPaused) return false;
+
             _punchRequested = true;
             _punchKick      = runHeld;
 
@@ -890,8 +900,6 @@ namespace PFE.Systems.Weapons
             _punchController.Owner = ResolveHoofOwnerFrame();
 
             bool fire = _punchRequested;
-            _punchRequested = false;
-
             if (fire)
             {
                 _punchController.Kick = _punchKick;
@@ -900,8 +908,16 @@ namespace PFE.Systems.Weapons
 
             _punchController.Tick(Time.fixedDeltaTime, holdPoint, hornPoint, _aimTarget);
 
-            // One press, one strike — AS3 clears `keyPunch` inside the block (:2384).
-            if (fire) _punchController.EndAttack();
+            // One press, one strike — AS3 clears `keyPunch` inside the block (:2384). But only once
+            // the controller has actually run a flash frame: a 50 Hz FixedUpdate against the 30 Hz
+            // cadence processes zero frames on roughly two ticks in five, and clearing on those dropped
+            // the press entirely (the ~40% report). `ProcessedFlashFrame` is the exact mirror of
+            // ThrownWeaponController's latch; the request stays armed until the strike was seen.
+            if (fire && _punchController.ProcessedFlashFrame)
+            {
+                _punchRequested = false;
+                _punchController.EndAttack();
+            }
 
             string strikeSound = _punchController.ConsumeStrikeSound();
             if (!string.IsNullOrEmpty(strikeSound))

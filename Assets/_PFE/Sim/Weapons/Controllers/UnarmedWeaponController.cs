@@ -62,9 +62,26 @@ namespace PFE.Systems.Weapons.Controllers
         public Action<string> Log { get; set; }
         private readonly IWeaponStats _def;
 
+        /// <summary>
+        /// True when the most recent <see cref="Tick"/> actually ran at least one flash frame.
+        /// Mirrors <see cref="ThrownWeaponController.ProcessedFlashFrame"/>: a <c>FixedUpdate</c> at
+        /// 50 Hz against the 30 Hz flash cadence can process zero frames, and the caller must not
+        /// clear its pending press on a tick the weapon never saw.
+        /// </summary>
+        public bool ProcessedFlashFrame { get; private set; }
+
+        /// <summary>
+        /// True while a strike is still in flight — AS3 <c>t_work &gt; 0</c> / <c>t_attack &gt; 0</c>,
+        /// or the sweep's waypoints are still being walked. A fresh press must be refused rather than
+        /// queued: the oracle's <c>keyPunch</c> arm requires <c>t_work == 0</c>.
+        /// </summary>
+        public bool IsBusy => State.TAttack > 0 || HasActiveSegments;
+
+        /// <summary>True while the fixed line path of a strike is still being bound one frame at a time.</summary>
+        public bool HasActiveSegments => _segments != null;
+
         private float _frameAccum;
         private bool  _attackHeld;
-        private bool  _attackJustPressed;
         private Vector2 _lastAimTarget;
         private Vector2 _lastHoldPoint;
 
@@ -171,25 +188,24 @@ namespace PFE.Systems.Weapons.Controllers
 
         // ── IWeaponController ─────────────────────────────────────────────────
 
-        public void BeginAttack()
-        {
-            _attackHeld        = true;
-            _attackJustPressed = true;
-        }
+        public void BeginAttack() => _attackHeld = true;
 
         public void EndAttack() => _attackHeld = false;
         public void StartReload() { }
 
         public void Tick(float dt, Vector2 holdPoint, Vector2 hornPoint, Vector2 aimTarget)
         {
+            ProcessedFlashFrame = false;
             _frameAccum += dt * SimClock.FramesPerSecond;
             int frames = Mathf.FloorToInt(_frameAccum);
             _frameAccum -= frames;
 
             for (int i = 0; i < frames; i++)
+            {
+                ProcessedFlashFrame = true;
                 TickOneFlashFrame(holdPoint, aimTarget);
+            }
 
-            _attackJustPressed = false;
             State.NotifyChanged();
         }
 
@@ -256,14 +272,10 @@ namespace PFE.Systems.Weapons.Controllers
         /// </summary>
         private void RunAttack()
         {
-            // Single-shot debounce (non-auto fists — tap timing). `AutomaticTrigger` is AS3's
-            // `attack(true)`; see WeaponRuntimeState.AutomaticTrigger.
-            bool isAuto = _def.IsAuto;
-            if (!isAuto && State.TAuto > 0 && !State.AutomaticTrigger)
-            {
-                State.TAuto = 3;
-                return;
-            }
+            // No `t_auto` click debounce here: AS3 `WKick.attack()` (`WKick.as:110-117`) sets
+            // `t_attack = rapid` unconditionally when `t_attack <= 0`. The base `Weapon.attack()`
+            // debounce does not run — WKick overrides the method and never calls super — so a fresh
+            // strike must not be swallowed just because `State.TAuto` happens to be positive.
 
             // AS3 `UnitPlayer.as:2379` assigns `kick` immediately before `attack()`, so the mode is
             // fixed for the whole swing even if the run key is released mid-animation.

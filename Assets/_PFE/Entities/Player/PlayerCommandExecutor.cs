@@ -86,6 +86,30 @@ namespace PFE.Entities.Player
             /// <summary>Whether the world is frozen by an interface (PipBuck/S.A.T.S. modal).</summary>
             bool WorldPaused { get; }
 
+            /// <summary>
+            /// AS3 <c>stay</c> — the body is standing on something. The punch arm requires it
+            /// (<c>UnitPlayer.as:2377</c>): a strike is thrown from the ground, not mid-air.
+            /// </summary>
+            bool IsGrounded { get; }
+
+            /// <summary>
+            /// AS3 <c>!loc.base</c> — a base land (safe room) forbids striking
+            /// (<c>UnitPlayer.as:2377</c>). The port's equivalent is the campaign's base-land flag.
+            /// </summary>
+            bool InBaseRoom { get; }
+
+            /// <summary>
+            /// AS3 <c>!this.lurked</c> — a player holding cover cannot punch
+            /// (<c>UnitPlayer.as:2377</c>).
+            /// </summary>
+            bool IsLurked { get; }
+
+            /// <summary>
+            /// AS3 <c>!World.w.alicorn</c> — the alicorn sequence swaps the punch for
+            /// <c>alicornPort()</c> (<c>UnitPlayer.as:2372-2375</c>), so the hoof strike must not run.
+            /// </summary>
+            bool IsAlicorn { get; }
+
             /// <summary>AS3 <c>ctr.keyAction</c> — the action/interact key is currently held.</summary>
             bool ActionHeld { get; }
 
@@ -371,7 +395,19 @@ namespace PFE.Entities.Player
         /// <param name="kicked">AS3's `keyRun` sampled at the press — the back kick versus the front strike.</param>
         public void PunchPressed(bool kicked)
         {
+            // AS3 `UnitPlayer.as:2377` names the whole gate:
+            //   `keyPunch && !World.w.alicorn && stay && t_work == 0 && !isSit && !_loc1_ && !_loc2_
+            //    && !loc.base && !this.lurked && this.attackForever <= 0 && Boolean(this.atkPoss)`
+            // The `t_work == 0` half lives in `PlayerWeaponLoadout.Punch` (it owns the controller's
+            // strike window), and `_loc1_`/`_loc2_` are the potion locks whose `atkPoss` twin is the
+            // AttackPossible term below. Everything else is a player-control gate and belongs here.
+            if (!_context.ControlActive || _context.WorldPaused) return;
             if (_context.IsDowned) return;
+            if (!_context.IsGrounded) return;
+            if (_context.InBaseRoom) return;
+            if (_context.IsLurked) return;
+            if (_context.IsAlicorn) return;
+
             // AS3 `:2377` gates the whole block on `attackForever <= 0 && Boolean(this.atkPoss)` —
             // the `vote` effect and the shadow potion both lock striking out, the same pair the
             // grenade arm honours (:2186).

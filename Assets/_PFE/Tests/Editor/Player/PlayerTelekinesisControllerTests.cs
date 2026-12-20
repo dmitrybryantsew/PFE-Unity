@@ -1454,6 +1454,10 @@ namespace PFE.Tests.Editor.Player
             public bool IsDowned => false;
             public bool ControlActive => true;
             public bool WorldPaused => false;
+            public bool IsGrounded => true;
+            public bool InBaseRoom => false;
+            public bool IsLurked => false;
+            public bool IsAlicorn => false;
             public bool ActionHeld => false;
             public PFE.Systems.Interaction.IInteractable FindCursorTarget() => null;
             public PFE.Systems.Interaction.IInteractable FindInteractTarget() => null;

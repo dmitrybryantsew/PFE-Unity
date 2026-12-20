@@ -1977,6 +1977,14 @@ namespace PFE.Entities.Player
 
             public bool WorldPaused => _owner.WorldPaused;
 
+            public bool IsGrounded => _owner.IsGrounded;
+
+            public bool InBaseRoom => _owner.IsInBaseLand;
+
+            public bool IsLurked => _owner._lurk != null && _owner._lurk.IsLurked;
+
+            public bool IsAlicorn => _owner.IsAlicornForm;
+
             public bool ActionHeld =>
                 _owner._input != null && _owner._input.Interact != null && _owner._input.Interact.IsPressed();
 
@@ -2534,6 +2542,27 @@ namespace PFE.Entities.Player
         /// keeps the port honest if a mod ever authors one.</para>
         /// </summary>
         public bool AttackPossible => _characterStats == null || _characterStats.atkPoss != 0;
+
+        /// <summary>
+        /// AS3 <c>World.w.loc.base</c> — the player is standing in a base land (safe room).
+        ///
+        /// <para><b>Why a land flag and not a room flag.</b> <c>loc</c> is the land, not the room, and
+        /// the oracle's base definition lives on the land's <c>tip</c> (<c>CampaignManager.IsBaseLandTip</c>).
+        /// The per-room geometry carries no such bit, so asking the room would invent one.</para>
+        ///
+        /// <para><b>No campaign means "not base".</b> Between lands there is no <c>loc</c> at all, and
+        /// the oracle's own guards start with <c>World.w.loc &amp;&amp;</c>; the punch gate treats that as
+        /// "not in a safe room" rather than locking the hooves out mid-boot.</para>
+        /// </summary>
+        public bool IsInBaseLand
+        {
+            get
+            {
+                PFE.Systems.Campaign.CampaignManager campaign =
+                    _pendingCampaign ?? PFE.Systems.Campaign.CampaignManager.Current;
+                return campaign != null && campaign.IsCurrentLandBase;
+            }
+        }
 
         /// <summary>
         /// Apply damage to the player.

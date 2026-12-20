@@ -16,6 +16,16 @@ namespace PFE.Core.Input
         public ButtonBinding dash     = new ButtonBinding("<Keyboard>/leftShift",  "",                      "<Gamepad>/buttonEast");
         public ButtonBinding teleport = new ButtonBinding("<Keyboard>/q",          "",                      "<Gamepad>/leftShoulder");
 
+        /// <summary>
+        /// AS3 <c>Ctr.as:19</c> binds <c>keyRun</c> to <c>Keyboard.SHIFT</c> — which is <b>both</b>
+        /// shift keys. The configured <see cref="dash"/> binding is the primary one (Left Shift by
+        /// default); <c>InputReader</c> adds this path as a second binding so Right Shift + F throws
+        /// the back hooves exactly as the oracle does. It is a constant rather than a serialized
+        /// field on purpose: adding it to an existing <c>PfeInputSettings.asset</c> would leave every
+        /// already-saved asset without the binding.
+        /// </summary>
+        public const string RightShiftBindingPath = "<Keyboard>/rightShift";
+
         // R, because that is AS3's own default: <key id='keyReload' def={Keyboard.R}/> (inter/Ctr.as:24).
         // Drives two things: the magazine reload, and — for a radio throwable — the detonator
         // (UnitPlayer.as:2358). See ReloadMessage.

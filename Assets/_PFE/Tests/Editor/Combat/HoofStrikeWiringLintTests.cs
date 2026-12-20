@@ -889,5 +889,181 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(throwBody, Does.Contain("ResolveHoldPoint(_throwController.State?.Def)"),
                 "TickThrowWeapon must pass its own weapon definition (AS3 Weapon.as:919 setWeaponPos(this.tip))");
         }
+
+        // ── 10. The dropped press: the request must survive a zero-frame tick ───
+        //
+        // Play-test report 2026-12-20: F/Buckhooves "works about 60% of the time". The cause is
+        // cadence, not the strike: FixedUpdate runs at 50 Hz and the weapon's flash frame at 30 Hz, so
+        // two ticks in five process zero frames — and TickPunch used to clear the pending press on
+        // them anyway. The latch is now ThrownWeaponController's ProcessedFlashFrame contract.
+
+        /// <summary>
+        /// <c>TickPunch</c> must clear <c>_punchRequested</c> and release the trigger only after the
+        /// controller reports that it actually ran a flash frame.
+        /// </summary>
+        [Test]
+        public void TickPunch_HoldsTheRequestUntilAFlashFrameWasProcessed()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(LoadoutPath), "private void TickPunch()");
+
+            Assert.That(body, Does.Contain("_punchController.Tick"),
+                "positive control: this has to be TickPunch's real body");
+
+            int ticked  = body.IndexOf("_punchController.Tick", System.StringComparison.Ordinal);
+            int guard   = body.IndexOf("_punchController.ProcessedFlashFrame", System.StringComparison.Ordinal);
+            int cleared = body.IndexOf("_punchRequested = false", System.StringComparison.Ordinal);
+
+            Assert.That(guard, Is.GreaterThanOrEqualTo(0),
+                "the press must stay armed across a zero-frame tick: 50 Hz FixedUpdate vs a 30 Hz " +
+                "cadence drops ~40% of presses otherwise");
+            Assert.That(cleared, Is.GreaterThan(ticked),
+                "positive control: the release still has to happen, after the tick");
+            Assert.That(guard, Is.LessThan(cleared),
+                "clearing the request must be conditional on ProcessedFlashFrame, not on `fire` alone");
+        }
+
+        /// <summary>
+        /// <c>Punch</c> must refuse a press while the hooves are mid-strike — AS3's
+        /// <c>t_work == 0</c> term (<c>UnitPlayer.as:2377</c>) — and it must do so <b>before</b> it
+        /// latches the request or starts the swing animation.
+        /// </summary>
+        [Test]
+        public void Punch_RefusesAPressWhileTheHoovesAreBusy()
+        {
+            string body = SourceLint.MethodBody(
+                SourceLint.ReadStripped(LoadoutPath), "public bool Punch(bool runHeld)");
+
+            Assert.That(body, Does.Contain("_punchController == null"),
+                "positive control: this has to be Punch's real body");
+
+            int busy  = body.IndexOf("_punchController.IsBusy", System.StringComparison.Ordinal);
+            int latch = body.IndexOf("_punchRequested = true", System.StringComparison.Ordinal);
+            int anim  = body.IndexOf("TriggerStrikeAnimation", System.StringComparison.Ordinal);
+
+            Assert.That(busy, Is.GreaterThanOrEqualTo(0),
+                "a press during an active strike is refused, not queued behind it (AS3 t_work == 0)");
+            Assert.That(latch, Is.GreaterThan(busy),
+                "the busy check has to come before the request is latched");
+            Assert.That(anim, Is.GreaterThan(latch),
+                "and the strike animation must only start for a press that was actually accepted");
+        }
+
+        // ── 11. Keyboard.SHIFT is both shifts ─────────────────────────────────
+
+        private const string InputReaderPath = "Core/Input/InputReader.cs";
+        private const string InputSettingsPath = "Core/Input/PfeInputSettings.cs";
+
+        /// <summary>
+        /// AS3 binds <c>keyRun</c> to <c>Keyboard.SHIFT</c> (<c>Ctr.as:19</c>), which is the
+        /// <b>left and right</b> key. The port's Dash action only carried the configured primary
+        /// (Left Shift by default), so Right Shift + F could never throw the back kick.
+        ///
+        /// <para>The path is a constant on <see cref="PfeInputSettings"/> rather than a serialized
+        /// field: an asset saved before this change would otherwise never receive it.</para>
+        /// </summary>
+        [Test]
+        public void InputReader_AddsRightShiftAsASecondRunKey()
+        {
+            string reader = SourceLint.ReadStripped(InputReaderPath);
+            string settings = SourceLint.ReadStripped(InputSettingsPath);
+
+            Assert.That(reader, Does.Contain("Dash = BuildButtonAction("),
+                "positive control: this has to be the Dash binding block");
+            Assert.That(reader, Does.Contain("PfeInputSettings.RightShiftBindingPath"),
+                "InputReader must add the Right Shift binding beside the configured dash binding");
+            Assert.That(settings, Does.Contain("RightShiftBindingPath ="),
+                "the path has to be declared once, in the settings type both sides read");
+        }
+    }
+
+    /// <summary>
+    /// Pins the AS3 input/state gate on <c>PlayerCommandExecutor.PunchPressed</c>
+    /// (<c>UnitPlayer.as:2377</c>) and the context members it reads.
+    ///
+    /// <para><b>Why a lint.</b> <c>PlayerCommandExecutor</c> is plain C# and constructible offline,
+    /// but its gate reads a context seam; the fixture below proves the <i>source</i> of the gate —
+    /// that every term the oracle names is actually consulted, in the executor and implemented from
+    /// the player's own state — which a test double cannot show.</para>
+    /// </summary>
+    [TestFixture]
+    public sealed class PlayerCommandExecutorPunchGateLintTests
+    {
+        private const string ExecutorPath = "Entities/Player/PlayerCommandExecutor.cs";
+        private const string ControllerPath = "Entities/Player/PlayerController.cs";
+
+        [Test]
+        public void PunchPressed_EnforcesEveryAs3InputAndStateGate()
+        {
+            string source = SourceLint.ReadStripped(ExecutorPath);
+            string body = SourceLint.MethodBody(source, "public void PunchPressed(bool kicked)");
+
+            Assert.That(body, Does.Contain("_loadout.Punch"),
+                "positive control: this has to be PunchPressed's real body");
+
+            foreach (string gate in new[]
+                     {
+                         "_context.IsDowned",
+                         "_context.ControlActive",
+                         "_context.WorldPaused",
+                         "_context.IsGrounded",
+                         "_context.InBaseRoom",
+                         "_context.IsLurked",
+                         "_context.IsAlicorn",
+                         "_context.AttackForever",
+                         "_context.AttackPossible",
+                     })
+            {
+                Assert.That(body, Does.Contain(gate),
+                    $"PunchPressed must enforce {gate}: AS3 `UnitPlayer.as:2377` refuses the strike " +
+                    "unless `!alicorn && stay && t_work == 0 && !loc.base && !lurked && " +
+                    "attackForever <= 0 && atkPoss` and the control block is active.");
+            }
+        }
+
+        [Test]
+        public void TheContext_DeclaresThePreconditionsTheExecutorReads()
+        {
+            string source = SourceLint.ReadStripped(ExecutorPath);
+            string iface = SourceLint.MethodBody(source, "public interface IPlayerContext");
+
+            Assert.That(iface, Does.Contain("bool ControlActive"),
+                "positive control: this has to be the context interface");
+
+            foreach (string member in new[]
+                     {
+                         "bool IsGrounded",
+                         "bool InBaseRoom",
+                         "bool IsLurked",
+                         "bool IsAlicorn",
+                     })
+            {
+                Assert.That(iface, Does.Contain(member),
+                    $"IPlayerContext must expose {member} for the punch gate; the AS3 condition " +
+                    "names it and a host-side body needs the same question answered.");
+            }
+        }
+
+        [Test]
+        public void PlayerController_AnswersEachGateFromLivePlayerState()
+        {
+            string controller = SourceLint.ReadStripped(ControllerPath);
+
+            Assert.That(controller, Does.Contain("public bool IsInBaseLand"),
+                "positive control: the base-land answer has to exist on the player");
+
+            foreach (string impl in new[]
+                     {
+                         "public bool IsGrounded => _owner.IsGrounded;",
+                         "public bool InBaseRoom => _owner.IsInBaseLand;",
+                         "public bool IsLurked => _owner._lurk != null && _owner._lurk.IsLurked;",
+                         "public bool IsAlicorn => _owner.IsAlicornForm;",
+                     })
+            {
+                Assert.That(controller, Does.Contain(impl),
+                    $"PlayerCommandContext must answer {impl} from the controller's live state, not " +
+                    "from a copied flag that can go stale.");
+            }
+        }
     }
 }

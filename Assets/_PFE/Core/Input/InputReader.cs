@@ -227,6 +227,12 @@ namespace PFE.Core.Input
             Dash = BuildButtonAction("Dash", s?.dash,
                 "<Keyboard>/leftShift", "", "<Gamepad>/buttonEast");
 
+            // AS3 `Ctr.as:19` binds `keyRun` to `Keyboard.SHIFT`, which is BOTH shift keys. The
+            // configured `dash` binding is the primary (Left Shift by default); Right Shift is added
+            // here unconditionally so an already-serialized settings asset — or a rebind — cannot
+            // leave the back-hoof kick unreachable from the right side of the keyboard.
+            AddBindingIfMissing(Dash, PfeInputSettings.RightShiftBindingPath);
+
             // AS3 `Ctr.as:31` — `<key id='keyTele' def={Keyboard.Q} alt='rmb'/>`. The right mouse
             // button is the alternate telekinesis/teleport key; it is NOT an Interact binding.
             Teleport = BuildButtonAction("Teleport", s?.teleport,
@@ -308,6 +314,24 @@ namespace PFE.Core.Input
             // `def={Keyboard.V} alt='mmb'` — the only interface key whose alternate is a mouse button.
             SatsToggle = BuildButtonAction("SatsToggle", s?.satsToggle,
                 "<Keyboard>/v", "<Mouse>/middleButton", "");
+        }
+
+        /// <summary>
+        /// Add a binding path to <paramref name="action"/> unless it is already there. Used for the
+        /// second Shift that AS3's single <c>Keyboard.SHIFT</c> covers: the configured primary may
+        /// already name it, and a duplicate would hold two controls for one action.
+        /// </summary>
+        private static void AddBindingIfMissing(InputAction action, string path)
+        {
+            if (action == null || string.IsNullOrEmpty(path)) return;
+
+            foreach (InputBinding binding in action.bindings)
+            {
+                if (string.Equals(binding.path, path, StringComparison.OrdinalIgnoreCase))
+                    return;
+            }
+
+            action.AddBinding(path);
         }
 
         private InputAction BuildButtonAction(string name, ButtonBinding b,

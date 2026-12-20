@@ -1,5 +1,9 @@
 using NUnit.Framework;
+using UnityEngine;
+using PFE.Data.Definitions;
+using PFE.Systems.Combat;
 using PFE.Systems.Weapons;
+using PFE.Systems.Weapons.Controllers;
 
 namespace PFE.Tests.EditMode.Systems.Weapons
 {
@@ -203,7 +207,141 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.AreEqual("m_med", HoofStrikeRules.PunchSound);
         }
 
+        // ── Press cadence (the ~40% dropped-press fix) ────────────────────────
+
+        /// <summary>
+        /// AS3 runs its flash frame at 30 Hz, while Unity's <c>FixedUpdate</c> runs at 50 Hz. With
+        /// <c>dt = 0.02f</c> the accumulator advances 0.6 frames per tick, so a tick processes
+        /// <b>zero</b> flash frames on two of every five. The old <c>TickPunch</c> cleared
+        /// <c>_punchRequested</c> unconditionally and dropped the press on exactly those ticks.
+        ///
+        /// <para>This drives the real hold-until-<c>ProcessedFlashFrame</c> loop from every one of the
+        /// five accumulator phases and requires a strike from all five — the "0% dropped" claim is
+        /// only true if the residue does not decide the outcome.</para>
+        /// </summary>
+        [Test]
+        public void A50HzFixedUpdate_FiresEveryPress_AcrossAllFiveCadencePhases()
+        {
+            int fired = 0;
+
+            for (int phase = 0; phase < 5; phase++)
+            {
+                if (RunOnePressWithCadenceResidue(phase) > 0) fired++;
+            }
+
+            Assert.AreEqual(5, fired,
+                "Every one of the five 50 Hz→30 Hz accumulator phases must produce a strike. " +
+                "Clearing `_punchRequested` on a zero-frame tick is the ~40% dropped-press report.");
+        }
+
+        /// <summary>
+        /// The other half of the AS3 gate: while a strike is in flight the hooves are busy
+        /// (<c>t_attack &gt; 0</c> / the sweep's waypoints), so a new press must be refused rather
+        /// than queued. <c>PlayerWeaponLoadout.Punch</c> reads exactly this property.
+        /// </summary>
+        [Test]
+        public void IsBusy_IsTrueDuringAStrike_AndFalseOnceTheSweepFinishes()
+        {
+            UnarmedWeaponController ctrl = NewController();
+            Vector2 hold = Vector2.zero;
+
+            Assert.IsFalse(ctrl.IsBusy, "an idle pair of hooves must accept a press");
+
+            ctrl.BeginAttack();
+            ctrl.Tick(1f / 30f, hold, hold, Vector2.right);
+
+            Assert.IsTrue(ctrl.IsBusy,
+                "the first flash frame arms t_attack, so a second press in the same window is refused");
+
+            ctrl.EndAttack();
+            for (int i = 0; i < 40; i++) ctrl.Tick(1f / 30f, hold, hold, Vector2.right);
+
+            Assert.IsFalse(ctrl.IsBusy,
+                "after the strike window and its five-line sweep are spent the hooves are idle again");
+        }
+
+        /// <summary>
+        /// <c>WKick.attack()</c> has no <c>t_auto</c> click debounce (<c>WKick.as:110-117</c>): it
+        /// sets <c>t_attack = rapid</c> whenever <c>t_attack &lt;= 0</c> and never calls the base
+        /// <c>Weapon.attack()</c>. The port's removed branch refreshed <c>t_auto</c> and returned, so
+        /// a held trigger could never fire at all. Seeding <c>TAuto</c> high pins its absence.
+        /// </summary>
+        [Test]
+        public void ATAutoCooldown_DoesNotSwallowAFreshStrike()
+        {
+            WeaponRuntimeState state = NewState();
+            state.TAuto = 999;   // the removed debounce would refresh this forever and never fire
+
+            var ctrl = new UnarmedWeaponController(state);
+            Vector2 hold = Vector2.zero;
+
+            ctrl.BeginAttack();
+            for (int i = 0; i < 16; i++) ctrl.Tick(1f / 30f, hold, hold, Vector2.right);
+
+            Assert.GreaterOrEqual(state.ShotsFired, 1,
+                "a positive t_auto is the base Weapon.attack() debounce; WKick overrides attack() " +
+                "and never runs it, so the hoof must still strike");
+        }
+
         // ── Helpers ───────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// A punch row as data, not a <c>ScriptableObject</c>: this fixture runs in the offline
+        /// harness, where <c>ScriptableObject.CreateInstance</c> throws an ECall <c>SecurityException</c>
+        /// before the first assertion. <c>WeaponSpec</c> is the pure-C# implementation of the same
+        /// interface the controller reads.
+        /// </summary>
+        private static WeaponRuntimeState NewState()
+        {
+            var spec = new WeaponSpec
+            {
+                weaponId   = "test_punch",
+                weaponType = WeaponType.Internal,
+                punch      = 1,
+                rapid      = 13f,
+                baseDamage = 10f,
+                knockback  = 5f,
+            };
+
+            return new WeaponRuntimeState(spec);
+        }
+
+        private static UnarmedWeaponController NewController() => new UnarmedWeaponController(NewState());
+
+        /// <summary>
+        /// One press, starting from a chosen accumulator phase, driven exactly as
+        /// <c>PlayerWeaponLoadout.TickPunch</c> drives a real controller: hold <c>BeginAttack</c>
+        /// until a flash frame was processed, then release. Returns the strikes that actually fired.
+        /// </summary>
+        private static int RunOnePressWithCadenceResidue(int idleTicks)
+        {
+            UnarmedWeaponController ctrl = NewController();
+            Vector2 hold = Vector2.zero;
+            Vector2 aim  = Vector2.right;
+
+            // Walk the 50 Hz accumulator to the requested phase before the press lands.
+            for (int i = 0; i < idleTicks; i++) ctrl.Tick(0.02f, hold, hold, aim);
+
+            ctrl.BeginAttack();
+            bool requested = true;
+
+            // Ticks until the press was seen AND the strike's fire frame has run. The request is
+            // released on a processed frame; the timer then carries the strike to impact on its own.
+            for (int i = 0; i < 64 && (requested || ctrl.State.ShotsFired == 0); i++)
+            {
+                ctrl.Tick(0.02f, hold, hold, aim);
+
+                if (requested && ctrl.ProcessedFlashFrame)
+                {
+                    requested = false;
+                    ctrl.EndAttack();
+                }
+            }
+
+            int shots = ctrl.State.ShotsFired;
+            ctrl.Dispose();
+            return shots;
+        }
 
         private static float[] Heights(HoofSegment[] segs)
         {
