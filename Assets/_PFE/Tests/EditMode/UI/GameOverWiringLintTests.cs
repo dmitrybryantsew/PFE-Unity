@@ -405,6 +405,23 @@ namespace PFE.Tests.EditMode.UI
         }
 
         [Test]
+        public void ScriptedAndEndingMusic_ReachTheMusicService()
+        {
+            string hostSource = SourceLint.ReadStripped("Systems/Map/Scripting/ScriptPresentationHost.cs");
+            string playMusic = SourceLint.MethodBody(hostSource, "public void PlayMusic(");
+
+            Assert.That(playMusic, Does.Contain("_music.PlayTrack(trackId, loops)"),
+                "music/music_rep must drive the music service instead of reporting an unconsumed verb.");
+            Assert.That(playMusic, Does.Not.Contain("ReportUnconsumed"));
+
+            string overlaySource = SourceLint.ReadStripped(OverlayPath);
+            Assert.That(overlaySource, Does.Contain("_presentation.PlayMusic(cue, cueLoops)"),
+                "the ending/game-over cue must reach the presentation host.");
+            Assert.That(overlaySource, Does.Contain("HardcoreDeathMusic ? 1 : 0"),
+                "harddie is playMusic(\"harddie\", 1) — one play; the ending track loops.");
+        }
+
+        [Test]
         public void RepGoodThreshold_MatchesTheHudTier()
         {
             Assert.That(EndgameRules.RepGoodThreshold, Is.EqualTo(PipStatList.ReputationGood),

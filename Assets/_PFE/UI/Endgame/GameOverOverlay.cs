@@ -401,7 +401,13 @@ namespace PFE.UI.Endgame
             }
 
             string cue = _logic.MusicCue;
-            if (!string.IsNullOrEmpty(cue) && _presentation != null) _presentation.PlayMusic(cue, 0);
+            if (!string.IsNullOrEmpty(cue) && _presentation != null)
+            {
+                // `harddie` is `Snd.playMusic("harddie", 1)` — one play (UnitPlayer.as:3448).
+                // The ending track is `Snd.playMusic("music_fall_2")` — the default looping cue.
+                int cueLoops = cue == EndgameRules.HardcoreDeathMusic ? 1 : 0;
+                _presentation.PlayMusic(cue, cueLoops);
+            }
         }
 
         private static string PlayerName()

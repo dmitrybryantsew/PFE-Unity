@@ -39,6 +39,8 @@ namespace PFE.Systems.Audio
         // ---- State ----
         private string _ambientTrackId;
         private string _activeTrackId;
+        private bool _activeTrackLoops = true;
+        private int _switchGeneration;
 
         // Combat priority queue: priority → trackId. Multiple entries at different priorities.
         // Highest priority value wins.
@@ -91,6 +93,16 @@ namespace PFE.Systems.Audio
                 SwitchTo(trackId);
         }
 
+        public void PlayTrack(string trackId, int loops)
+        {
+            if (string.IsNullOrEmpty(trackId)) return;
+
+            // AS3 playMusic replaces the current music and resets the base track that combat
+            // falls back to when t_combat expires.
+            _ambientTrackId = trackId;
+            SwitchTo(trackId, loops <= 0, loops);
+        }
+
         public void PlayCombat(string trackId, int priority)
         {
             _combatClaims.TryGetValue(priority, out int claims);
@@ -134,9 +146,11 @@ namespace PFE.Systems.Audio
             _trackA.Stop();
             _trackB.Stop();
             _activeTrackId = null;
+            _activeTrackLoops = true;
             _ambientTrackId = null;
             _combatQueue.Clear();
             _combatClaims.Clear();
+            _switchGeneration++;
         }
 
         // ---------------------------------------------------------------
@@ -160,10 +174,10 @@ namespace PFE.Systems.Audio
             return null;
         }
 
-        private void SwitchTo(string trackId)
+        private void SwitchTo(string trackId, bool loop = true, int plays = 1)
         {
             if (string.IsNullOrEmpty(trackId)) return;
-            if (trackId == _activeTrackId) return; // already playing
+            if (trackId == _activeTrackId && loop == _activeTrackLoops) return; // already playing
 
             if (_catalog == null || !_catalog.TryGet(trackId, out var clip))
             {
@@ -172,10 +186,12 @@ namespace PFE.Systems.Audio
             }
 
             _activeTrackId = trackId;
-            CrossfadeTo(clip).Forget();
+            _activeTrackLoops = loop;
+            int generation = ++_switchGeneration;
+            CrossfadeTo(clip, trackId, generation, loop, plays).Forget();
         }
 
-        private async UniTaskVoid CrossfadeTo(AudioClip clip)
+        private async UniTaskVoid CrossfadeTo(AudioClip clip, string trackId, int generation, bool loop, int plays)
         {
             CancelFade();
             _fadeCts = new CancellationTokenSource();
@@ -187,7 +203,7 @@ namespace PFE.Systems.Audio
             // Prepare the incoming track
             fadeIn.clip = clip;
             fadeIn.volume = 0f;
-            fadeIn.loop = true;
+            fadeIn.loop = loop;
             fadeIn.Play();
 
             // Swap active designation immediately so SwitchTo won't restart mid-fade
@@ -213,6 +229,44 @@ namespace PFE.Systems.Audio
             fadeOut.Stop();
             fadeOut.clip = null;
             fadeIn.volume = _musicVolume;
+
+            if (loop) return;
+
+            // Finite cue (AS3 playMusic(val, n)): let the clip finish and replay for the remaining
+            // repeat count, then clear the active id so the same track can be triggered again.
+            int remainingPlays = Mathf.Max(1, plays) - 1;
+            float remaining = Mathf.Max(0f, clip.length - _crossfadeDuration);
+
+            while (true)
+            {
+                float elapsedSinceStart = 0f;
+                while (elapsedSinceStart < remaining)
+                {
+                    if (token.IsCancellationRequested) return;
+                    elapsedSinceStart += Time.unscaledDeltaTime;
+                    await UniTask.Yield(PlayerLoopTiming.Update, token);
+                }
+
+                if (token.IsCancellationRequested) return;
+
+                if (remainingPlays > 0)
+                {
+                    fadeIn.Play();
+                    remainingPlays--;
+                    remaining = clip.length;
+                    continue;
+                }
+
+                fadeIn.Stop();
+                fadeIn.clip = null;
+                break;
+            }
+
+            if (_switchGeneration == generation && _activeTrackId == trackId)
+            {
+                _activeTrackId = null;
+                _activeTrackLoops = true;
+            }
         }
 
         private void CancelFade()

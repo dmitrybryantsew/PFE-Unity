@@ -22,6 +22,14 @@ namespace PFE.Systems.Audio
         void PlayAmbient(string trackId);
 
         /// <summary>
+        /// Play a scripted or ending track, replacing the current music.
+        /// Matches AS3 <c>Snd.playMusic(val, n)</c>: <paramref name="loops"/> &lt;= 0 loops
+        /// indefinitely (the oracle's default of 10000 loops); a positive value is a finite cue
+        /// that plays that many times (e.g. <c>music_fall_1</c> with <c>n="1"</c>, or <c>harddie</c>).
+        /// </summary>
+        void PlayTrack(string trackId, int loops);
+
+        /// <summary>
         /// Register a combat music claim. If priority is higher than the currently
         /// active music, this track fades in immediately.
         /// Multiple callers can hold simultaneous claims; highest priority wins.

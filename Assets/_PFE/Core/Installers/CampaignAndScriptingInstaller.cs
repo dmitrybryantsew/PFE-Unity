@@ -258,6 +258,10 @@ internal static class CampaignAndScriptingInstaller
         builder.Register<ScriptPresentationHost>(Lifetime.Singleton)
             .WithParameter<PipTextTable>(_ => PFE.UI.Common.PfeTextTableProvider.Shared)
             .WithParameter<Action<string>>(_ => null)
+            // `music` / `music_rep` play through the scene's MusicService. Resolved lazily because
+            // the installer runs before the scene's AudioManager is registered in some fixtures.
+            .WithParameter<PFE.Systems.Audio.IMusicService>(resolver =>
+                resolver.TryResolve<PFE.Systems.Audio.IMusicService>(out var music) ? music : null)
             // `landlevel`'s two numbers — AS3 `game.lands[val].dif` and `pers.level`
             // (Script.as:288-292). A factory for the same reason `stats` below is one: the land comes
             // from the campaign and the level from a scene MonoBehaviour, and neither may exist when

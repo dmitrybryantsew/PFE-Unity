@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using MessagePipe;
 using PFE.Core.Messages;
+using PFE.Systems.Audio;
 using PFE.UI.PipBuck;
 using UnityEngine;
 
@@ -38,6 +39,7 @@ namespace PFE.Systems.Map.Scripting
         private readonly IPublisher<ScriptOverlayMessage> _overlayPublisher;
         private readonly PipTextTable _text;
         private readonly Action<string> _report;
+        private readonly IMusicService _music;
 
         /// <summary>
         /// AS3 <c>game.lands[val].dif</c> and <c>pers.level</c> for the <c>landlevel</c> panel —
@@ -73,7 +75,8 @@ namespace PFE.Systems.Map.Scripting
             IPublisher<ScriptControlLockMessage> controlPublisher = null,
             IPublisher<ScriptOverlayMessage> overlayPublisher = null,
             Action<string> report = null,
-            Func<string, LandLevelFacts?> landLevel = null)
+            Func<string, LandLevelFacts?> landLevel = null,
+            IMusicService music = null)
         {
             _text = text ?? PipTextTable.Empty;
             _promptPublisher = promptPublisher;
@@ -82,6 +85,7 @@ namespace PFE.Systems.Map.Scripting
             _overlayPublisher = overlayPublisher;
             _report = report ?? (message => Debug.LogWarning(message));
             _landLevel = landLevel;
+            _music = music;
         }
 
         /// <summary>Whether the HUD bar is currently told to draw. Read by tests and by a later
@@ -330,7 +334,26 @@ namespace PFE.Systems.Map.Scripting
 
         public void TurnPlayer(bool faceRight) => ReportUnconsumed("turn", faceRight ? "1" : "0");
 
-        public void PlayMusic(string trackId, int loops) => ReportUnconsumed("music", trackId);
+        /// <summary>
+        /// AS3 <c>music val, n</c> / <c>music_rep val</c> (<c>Script.as:337-353</c>) →
+        /// <c>Snd.playMusic(val, n)</c>. <paramref name="loops"/> is the authored <c>@n</c>: 0 means
+        /// the oracle's default (repeat indefinitely), a positive count is a finite cue. Both
+        /// verbs replace whatever is playing.
+        /// </summary>
+        public void PlayMusic(string trackId, int loops)
+        {
+            if (string.IsNullOrEmpty(trackId)) return;
+
+            if (_music == null)
+            {
+                ReportOnce("music",
+                    $"[ScriptPresentationHost] `music` '{trackId}' cannot play: no IMusicService is " +
+                    "wired. Check the ScriptPresentationHost registration in CampaignAndScriptingInstaller.");
+                return;
+            }
+
+            _music.PlayTrack(trackId, loops);
+        }
 
         public void ClearCameraIntro() => ReportUnconsumed("show", null);
 
