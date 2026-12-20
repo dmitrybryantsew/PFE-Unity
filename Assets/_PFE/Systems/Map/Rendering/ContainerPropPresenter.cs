@@ -658,8 +658,15 @@ namespace PFE.Systems.Map.Rendering
 
                     // A weapon is one instance with its own condition, magazine and respect state, so the
                     // count is 1 whatever the roll asked for — AS3 forces weapons to kol 1 (Item.as:176-178).
+                    //
+                    // `Variant` and `Condition` ride along, exactly as on enemy drops: the roller computes
+                    // the `^N` tier and `sost`, and `Invent.take` builds the instance with
+                    // `hp = round(char[v].@maxhp * sost * multHP)` (Invent.as:1068-1075). Dropping them
+                    // made a container's unique `lsword^1` arrive as a base `lsword` at 100% condition.
                     Vector3 weaponWhere = transform.position;
                     if (WorldItemPickup.Spawn(weapon, 1, weaponWhere, autoCollect: true,
+                                              variant: roll.Variant,
+                                              condition: roll.Condition * roll.HpMultiplier,
                                               jump: true, room: _room,
                                               fallSoundId: FallSoundFor(true, LootTips.Weapon, roll.ItemId),
                                               soundService: _soundService) != null)

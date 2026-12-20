@@ -1,6 +1,7 @@
 using NUnit.Framework;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
+using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.Editor.Loot
 {
@@ -58,6 +59,22 @@ namespace PFE.Tests.Editor.Loot
             Assert.AreEqual("chest", ContainerRule.ResolveCont("chest", "case"));
             Assert.AreEqual("case", ContainerRule.ResolveCont(string.Empty, "case"));
             Assert.AreEqual(string.Empty, ContainerRule.ResolveCont(null, null));
+        }
+
+        [Test]
+        public void SpillRolls_CarriesTheRollsVariantAndConditionIntoTheWeaponPickup()
+        {
+            // AS3: a container weapon roll keeps its `^N` variant and rolled `sost`; Invent.take builds
+            // `hp = round(char[v].@maxhp * sost * multHP)` (Invent.as:1068-1075). Dropping either made
+            // a chest's `lsword^1` spawn as a base `lsword` at 100% condition — enemy drops already
+            // pass both, and SpillRolls must do the same.
+            string source = SourceLint.ReadStripped("Systems/Map/Rendering/ContainerPropPresenter.cs");
+            string spill = SourceLint.MethodBody(source,
+                "private int SpillRolls(GameObject user, LootContext ctx)");
+            Assert.That(spill, Does.Contain("variant: roll.Variant"),
+                "Container-rolled weapons must keep their ^N variant (the roller strips it into LootRoll.Variant).");
+            Assert.That(spill, Does.Contain("condition: roll.Condition * roll.HpMultiplier"),
+                "Container-rolled weapons must keep their rolled condition × lootBroken HpMultiplier.");
         }
     }
 }
