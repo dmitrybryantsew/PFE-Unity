@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using PFE.Core;
@@ -461,6 +461,203 @@ namespace PFE.Systems.Weapons.Controllers
                 meleeCurrTip:  impactPos));
 
             _pendingSound = _kick ? HoofStrikeRules.KickSound : HoofStrikeRules.PunchSound;
+            State.NoteShot();
+        }
+    }
+
+    /// <summary>
+    /// The scorpion's punch — AS3 <c>WPunch</c> (<c>weapon/WPunch.as</c>), mounted by
+    /// <c>UnitMonstrik</c> for <c>scorp1</c>/<c>scorp2</c>/<c>scorp3</c> (<c>:45-65</c>) as
+    /// <c>new WPunch(this, "scorppunch" | "scorp2punch" | "scorp3punch")</c>.
+    ///
+    /// <para><b>It emits a real <c>Bullet</c>.</b> <c>WPunch.actions()</c> calls the inherited
+    /// <c>Weapon.shoot()</c> on the <c>rapid - 5</c> frame (<c>WPunch.as:28</c>), then stamps the
+    /// bullet with <c>liv = 5</c> (<c>:46</c>), <c>probiv = 1</c> (<c>:62</c>) and plays
+    /// <c>"m_med"</c> (<c>:60</c>). Those four facts are carried on the emitted
+    /// <see cref="ShotPlan"/>; the projectile pipeline applies them.</para>
+    ///
+    /// <para><b>No click debounce.</b> <c>WPunch.attack()</c> overrides the base method and never
+    /// calls it: <c>if(t_attack &lt;= 0) t_attack = rapid; return true;</c> (<c>WPunch.as:67-74</c>).
+    /// The base <c>Weapon.attack()</c> <c>t_auto</c> debounce therefore does not run for a punch.</para>
+    ///
+    /// <para><b>What is deliberately not ported.</b> <c>WPunch.zadok</c> is declared
+    /// (<c>WPunch.as:10</c>) and read (<c>:47</c>) but never assigned anywhere in the oracle, so
+    /// its back-hit branch is dead code (<see cref="HoofStrikeRules"/> records the same fact).</para>
+    /// </summary>
+    public sealed class PunchWeaponController : IWeaponController
+    {
+        // ── Constants (WPunch.as) ─────────────────────────────────────────────
+
+        /// <summary><c>if(t_attack == rapid - 5)</c> — <c>WPunch.as:28</c>.</summary>
+        public const int FireFrameOffset = 5;
+
+        /// <summary><c>b.liv = 5</c> — five canonical 30 Hz frames (<c>WPunch.as:46</c>).</summary>
+        public const int BulletLifetimeFrames = 5;
+
+        /// <summary><c>b.probiv = 1</c> — pierces units without stopping (<c>WPunch.as:62</c>).</summary>
+        public const float BulletPenetration = 1f;
+
+        /// <summary><c>Snd.ps("m_med", …)</c> — <c>WPunch.as:60</c>.</summary>
+        public const string StrikeSoundId = "m_med";
+
+        private const float PpuScale = 100f;
+
+        // ── State ─────────────────────────────────────────────────────────────
+
+        public WeaponRuntimeState State { get; }
+        public Action<string> Log { get; set; }
+        private readonly IWeaponStats _def;
+        private readonly IWeaponStatSource _statSource;
+        private readonly List<ShotPlan> _plans = new();
+
+        /// <summary>
+        /// True when the most recent <see cref="Tick"/> ran at least one flash frame. Mirrors
+        /// <see cref="ThrownWeaponController.ProcessedFlashFrame"/>: a 50 Hz <c>FixedUpdate</c>
+        /// against the 30 Hz flash cadence can process zero frames.
+        /// </summary>
+        public bool ProcessedFlashFrame { get; private set; }
+
+        /// <summary>True while <c>t_attack &gt; 0</c> — the punch is still winding down.</summary>
+        public bool IsBusy => State.TAttack > 0;
+
+        private float _frameAccum;
+        private bool _attackHeld;
+        private string _pendingSound;
+
+        private float WeaponSkill => _statSource != null
+            ? _statSource.WeaponSkillMultiplier(_def.skillLevel)
+            : 1f;
+
+        private float AllDamMult => _statSource != null ? _statSource.AllDamMult : 1f;
+
+        // ── Constructor ───────────────────────────────────────────────────────
+
+        public PunchWeaponController(WeaponRuntimeState state, IWeaponStatSource statSource = null)
+        {
+            State = state;
+            _def = state.Def;
+            _statSource = statSource;
+        }
+
+        // ── IWeaponController ─────────────────────────────────────────────────
+
+        public void BeginAttack() => _attackHeld = true;
+
+        public void EndAttack() => _attackHeld = false;
+
+        public void StartReload() { }
+
+        public void Tick(float dt, Vector2 holdPoint, Vector2 hornPoint, Vector2 aimTarget)
+        {
+            ProcessedFlashFrame = false;
+            _frameAccum += dt * SimClock.FramesPerSecond;
+            int frames = Mathf.FloorToInt(_frameAccum);
+            _frameAccum -= frames;
+
+            for (int i = 0; i < frames; i++)
+            {
+                ProcessedFlashFrame = true;
+                TickOneFlashFrame(holdPoint, aimTarget);
+            }
+
+            State.NotifyChanged();
+        }
+
+        public IReadOnlyList<ShotPlan> FlushShotPlans()
+        {
+            if (_plans.Count == 0) return System.Array.Empty<ShotPlan>();
+            var result = new List<ShotPlan>(_plans);
+            _plans.Clear();
+            return result;
+        }
+
+        public void Dispose() => State.Dispose();
+
+        /// <summary>
+        /// The AS3 sound id of the punch that fired, or null. Cleared on read so a caller that ticks
+        /// twice in one frame cannot play it twice.
+        /// </summary>
+        public string ConsumeStrikeSound()
+        {
+            string s = _pendingSound;
+            _pendingSound = null;
+            return s;
+        }
+
+        // ── Per-flash-frame ────────────────────────────────────────────────────
+
+        private void TickOneFlashFrame(Vector2 holdPoint, Vector2 aimTarget)
+        {
+            // AS3 `WPunch.actions()` — `owner.setPunchWeaponPos(this)` refreshes X/Y from the body,
+            // then the aim target picks `rot` (WPunch.as:30-40).
+            State.X = holdPoint.x;
+            State.Y = holdPoint.y;
+
+            Vector2 toAim = aimTarget - holdPoint;
+            if (toAim.sqrMagnitude > 1e-6f)
+                State.Rot = Mathf.Atan2(toAim.y, toAim.x);
+
+            State.Ready = true;
+
+            // ── attack() (WPunch.as:67-74) ───────────────────────────────────
+            // No `t_auto` click debounce: WPunch overrides attack() and never calls the base method.
+            if (_attackHeld && State.TAttack <= 0)
+                State.TAttack = Mathf.Max(1, Mathf.RoundToInt(_def.rapid));
+
+            // ── actions() (WPunch.as:24-28) ──────────────────────────────────
+            // Decrement first, then test the decremented value — matching the oracle's order,
+            // and only while a punch is actually active (so rapid <= FireFrameOffset cannot re-fire idle).
+            if (State.TAttack > 0)
+            {
+                State.TAttack--;
+
+                if (State.TAttack == Mathf.Max(0, Mathf.RoundToInt(_def.rapid) - FireFrameOffset))
+                    FirePunch(holdPoint);
+            }
+
+            State.IsShoot = false;
+            State.WasAttack = State.IsAttack;
+            State.IsAttack = false;
+        }
+
+        // ── shoot() ──────────────────────────────────────────────────────────
+
+        private void FirePunch(Vector2 holdPoint)
+        {
+            // AS3 `b.retDam = true` (WPunch.as:63) — returning damage is wired onto DamageContext
+            // in HOOF-03; the punch's flag is recorded here so it is not lost in the meantime.
+            DamageContext dmgCtx = DamageContext.FromWeapon(
+                _def,
+                State.OwnerFaction,
+                weaponSkillMultiplier: WeaponSkill,
+                critInvisChance: _statSource != null ? _statSource.CritInvis : 0f,
+                desintegrChance: _statSource != null ? _statSource.Desintegr : 0f,
+                ownerDamageMultiplier: AllDamMult,
+                ownerCritChance: _statSource != null ? _statSource.CritCh : 0f,
+                ownerCritMultiplier: _statSource != null ? _statSource.CritDamMult : (float?)null,
+                ownerStats: _statSource,
+                perkFamily: State.PerkFamily);
+
+            _plans.Add(new ShotPlan(
+                origin:        ShotOrigin.HoldPoint,
+                worldPosition: holdPoint,
+                angleRad:      State.Rot,
+                kind:          ShotKind.Projectile,
+                damage:        dmgCtx,
+                pelletIndex:   0,
+                totalPellets:  1,
+                cues:          new ShotCues(
+                                   playShootSound:   false,   // the strike sample is the controller's (m_med)
+                                   spawnShellCasing: false,
+                                   spawnMuzzleFlash: false,
+                                   // `scorppunch*` author no `<snd noise>`: noiseRadius is 0.
+                                   makeNoise:        _def.noiseRadius > 0f,
+                                   noiseRadius:      _def.noiseRadius / PpuScale,
+                                   shineRadius:      0),
+                lifetimeFramesOverride: BulletLifetimeFrames,
+                penetrationOverride:    BulletPenetration));
+
+            _pendingSound = StrikeSoundId;
             State.NoteShot();
         }
     }

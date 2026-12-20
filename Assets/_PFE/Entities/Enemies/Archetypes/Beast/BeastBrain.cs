@@ -734,13 +734,32 @@ namespace PFE.Entities.Enemies.Archetypes
                 // No noise. `scorppunch` / `scorp2punch` / `scorp3punch` author no `<snd noise>`,
                 // so in the oracle a scorpion punch is SILENT (Weapon.noise = 0, Weapon.as:214).
                 // `MakeNoise(120, true)` contradicted the data it was standing in for.
-                _controller.TryContactAttack(_blackboard.TargetUnit, 1.8f);
+                UnitController target = _blackboard.TargetUnit;
+                Vector2 aimWorld = TargetBodyCentre(target);
+                if (_controller is BeastController beast && beast.TryFireScorpionPunch(aimWorld))
+                    return;
+
+                // Fallback for a unit-less test rig where no EnemyWeaponMount / weapon asset exists.
+                _controller.TryContactAttack(target, 1.8f);
                 return;
             }
 
             // Contact pressure attack
             float scale = (_isScorpion && _familyState == 3) ? 1.5f : 1f;
             _controller.TryContactAttack(_blackboard.TargetUnit, scale);
+        }
+
+        /// <summary>
+        /// The target's body centre in world units — AS3's aim point for the scorpion punch. Null
+        /// target falls back to the brain's own position so the aim call cannot dereference a body
+        /// that is not there.
+        /// </summary>
+        private Vector2 TargetBodyCentre(UnitController target)
+        {
+            if (target == null) return transform.position;
+
+            float height = target.Stats != null && target.Stats.Height > 0f ? target.Stats.Height : 0.7f;
+            return new Vector2(target.transform.position.x, target.FeetWorldY + height * 0.5f);
         }
 
         /// <summary>

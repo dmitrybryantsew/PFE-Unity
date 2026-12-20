@@ -79,8 +79,9 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         [Test]
         public void PunchGreaterThanZero_IsUnarmed()
         {
-            Assert.AreEqual(typeof(UnarmedWeaponController), ControllerFor(WeaponType.Internal, punch: 1),
-                "AS3 reaches WPunch only through punch > 0 (Weapon.as:383-385); tip alone never selects it.");
+            Assert.AreEqual(typeof(PunchWeaponController), ControllerFor(WeaponType.Internal, punch: 1),
+                "AS3 reaches WPunch only through punch > 0 (Weapon.as:383-385); tip alone never selects it. " +
+                "WPunch is the scorpion's projectile punch, not WKick's hoof strike.");
         }
 
         [Test]

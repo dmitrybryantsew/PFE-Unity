@@ -1106,6 +1106,172 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(tickPunch, Does.Not.Contain("_soundService?.Play(strikeSound, holdPoint)"),
                 "the old hold-point playback placed the hoof sound at the wrong body height");
         }
+
+        // ── 13. HOOF-04: WPunch (scorpion punch) plumbing ─────────────────────
+        //
+        // WPunch.as:28-64 emits a standard Bullet via Weapon.shoot(), then stamps b.liv = 5,
+        // b.probiv = 1, b.retDam = true and plays m_med. The bullet flags ride ShotPlan into the
+        // spawner, the factory and Projectile; the mount plays the hard-coded strike sample; the
+        // scorpion's BeastController/BeastBrain fire the mounted punch.
+
+        private const string ShotPlanPath         = "Sim/Weapons/ShotPlan.cs";
+        private const string ProjectilePath       = "Entities/Weapons/Projectile.cs";
+        private const string ProjectileFactoryPath = "Systems/Combat/ProjectileFactory.cs";
+        private const string ProjectileSpawnerPath = "Systems/Weapons/ProjectileSpawner.cs";
+        private const string BeastControllerPath  = "Entities/Enemies/Archetypes/Beast/BeastController.cs";
+        private const string BeastBrainPath       = "Entities/Enemies/Archetypes/Beast/BeastBrain.cs";
+        private const string EnemyWeaponMountPath = "Systems/Weapons/EnemyWeaponMount.cs";
+
+        /// <summary>
+        /// <see cref="PunchWeaponController"/> mirrors <c>WPunch.as</c> constants and emits a
+        /// <see cref="ShotKind.Projectile"/> plan carrying the post-<c>shoot()</c> bullet stamps.
+        /// </summary>
+        [Test]
+        public void PunchWeaponController_EmitsTheAs3PunchShot_AndIsRoutedByTheFactory()
+        {
+            string unarmed = SourceLint.ReadStripped(UnarmedControllerPath);
+
+            Assert.That(unarmed, Does.Contain("public sealed class PunchWeaponController : IWeaponController"),
+                "AS3 WPunch lives beside WKick's controller (same namespace, no new .cs file).");
+            Assert.That(unarmed, Does.Contain("FireFrameOffset = 5"), "WPunch.as:28 — rapid - 5.");
+            Assert.That(unarmed, Does.Contain("BulletLifetimeFrames = 5"), "WPunch.as:46 — b.liv = 5.");
+            Assert.That(unarmed, Does.Contain("BulletPenetration = 1f"), "WPunch.as:62 — b.probiv = 1.");
+            Assert.That(unarmed, Does.Contain("StrikeSoundId ="), "WPunch.as:60 — m_med.");
+
+            string fire = SourceLint.MethodBody(unarmed, "private void FirePunch(Vector2 holdPoint)");
+            Assert.That(fire, Does.Contain("DamageContext.FromWeapon("),
+                "positive control: the punch builds its shot context here.");
+            Assert.That(fire, Does.Contain("perkFamily: State.PerkFamily"),
+                "the punch must pass the weapon's perk family like every other shot.");
+            Assert.That(fire, Does.Contain("ownerStats: _statSource"),
+                "the punch must pass the owner stats the perk channel reads.");
+            Assert.That(fire, Does.Contain("ShotKind.Projectile"),
+                "WPunch calls Weapon.shoot() and emits a Bullet, not a MeleeSweep.");
+            Assert.That(fire, Does.Contain("lifetimeFramesOverride: BulletLifetimeFrames"),
+                "b.liv = 5 must reach the ShotPlan.");
+            Assert.That(fire, Does.Contain("penetrationOverride:    BulletPenetration"),
+                "b.probiv = 1 must reach the ShotPlan.");
+
+            string factory = SourceLint.ReadStripped(FactoryPath);
+            Assert.That(factory, Does.Contain("new PunchWeaponController(state, _statSource)"),
+                "punch > 0 must route to AS3 WPunch, not the player's WKick controller.");
+        }
+
+        /// <summary>
+        /// <c>ShotPlan → ProjectileSpawner → ProjectileFactory → Projectile.Initialize</c>: the
+        /// lifetime and penetration overrides must be carried and applied end to end.
+        /// </summary>
+        [Test]
+        public void ProjectileFactory_And_InitializeHonorLifetimeAndPenetrationOverrides()
+        {
+            string plan = SourceLint.ReadStripped(ShotPlanPath);
+            Assert.That(plan, Does.Contain("public readonly int LifetimeFramesOverride;"),
+                "ShotPlan must carry the per-shot b.liv override (WPunch.as:46).");
+            Assert.That(plan, Does.Contain("public readonly float PenetrationOverride;"),
+                "ShotPlan must carry the per-shot b.probiv override (WPunch.as:62).");
+            Assert.That(plan, Does.Contain("int lifetimeFramesOverride = 0"),
+                "the plan constructor takes the lifetime override optionally (source-compatible).");
+            Assert.That(plan, Does.Contain("float penetrationOverride  = -1f"),
+                "the plan constructor takes the penetration override optionally, default -1f.");
+
+            string spawner = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectileSpawnerPath), "private void SpawnProjectile(ShotPlan plan)");
+            Assert.That(spawner, Does.Contain("plan.PenetrationOverride >= 0f"),
+                "the spawner must prefer the plan's penetration override over the definition's.");
+            Assert.That(spawner, Does.Contain("penetrationOverride: shotPenetration"),
+                "…and hand the chosen penetration to the factory.");
+            Assert.That(spawner, Does.Contain("lifetimeFramesOverride: plan.LifetimeFramesOverride"),
+                "the spawner must forward the plan's lifetime override to the factory.");
+
+            string factorySource = SourceLint.ReadStripped(ProjectileFactoryPath);
+            Assert.That(factorySource, Does.Contain("int lifetimeFramesOverride = 0"),
+                "ProjectileFactory.Create must accept the optional lifetime override.");
+            string create = SourceLint.MethodBody(
+                factorySource,
+                "public Projectile Create(WeaponDefinition weapon, Vector3 position, Vector2 direction,");
+            Assert.That(create, Does.Contain("penetration: penetrationOverride ?? weapon.penetration"),
+                "the factory must honor penetrationOverride over weapon.penetration.");
+            Assert.That(create, Does.Contain("lifetimeFramesOverride: lifetimeFramesOverride"),
+                "…and forward the lifetime override into Projectile.Initialize.");
+
+            string projectileSource = SourceLint.ReadStripped(ProjectilePath);
+            Assert.That(projectileSource, Does.Contain("int   lifetimeFramesOverride = 0"),
+                "Projectile.Initialize must accept the optional lifetime override.");
+            string init = SourceLint.MethodBody(
+                projectileSource,
+                "public void Initialize(float damage, float speed, Vector2 direction,");
+            Assert.That(init, Does.Contain("if (lifetimeFramesOverride > 0)"),
+                "a positive frame count overrides the normal lifetime.");
+            Assert.That(init, Does.Contain("_lifetimeTimer = lifetimeFramesOverride / SimClock.FramesPerSecond;"),
+                "AS3 b.liv = 5 is five canonical 30 Hz frames (WPunch.as:46).");
+            Assert.That(init, Does.Contain("_penetration  = Mathf.Clamp01(penetration);"),
+                "the penetration override is clamped to the 0..1 probiv budget.");
+        }
+
+        /// <summary>
+        /// The scorpions mount their <c>WPunch</c> on an <see cref="EnemyWeaponMount"/>, and the brain
+        /// fires it before falling back to contact damage.
+        /// </summary>
+        [Test]
+        public void BeastControllerAndBrain_WireTheScorpionPunch()
+        {
+            string controller = SourceLint.ReadStripped(BeastControllerPath);
+
+            Assert.That(controller, Does.Contain("public static string ScorpionPunchWeaponId(string unitId)"),
+                "the pure unit-id mapping helper must exist.");
+            Assert.That(controller, Does.Contain("string weaponId = ScorpionPunchWeaponId(def.id);"),
+                "EnsurePunchWeapon must resolve the scorpion's WPunch weapon id from the unit id.");
+            Assert.That(controller, Does.Contain("PunchMount = EquipWeapon(weaponId);"),
+                "the weapon id must be mounted on EnemyWeaponMount.");
+            Assert.That(controller, Does.Contain("public bool TryFireScorpionPunch(Vector2 aimTargetWorld)"),
+                "the brain must have a fire entry point that reports whether a punch mount armed.");
+            Assert.That(controller, Does.Contain("EnsurePunchWeapon();"),
+                "Initialize / OnWeaponServicesReady must ensure the punch mount.");
+
+            string controllerWithStrings = SourceLint.StripCommentsKeepStrings(System.IO.File.ReadAllText(
+                System.IO.Path.Combine(SourceLint.ProjectRoot(), "Assets", "_PFE", BeastControllerPath)));
+            foreach (string token in new[]
+                     {
+                         "\"scorp1\"", "\"scorppunch\"",
+                         "\"scorp2\"", "\"scorp2punch\"",
+                         "\"scorp3\"", "\"scorp3punch\"",
+                     })
+            {
+                Assert.That(controllerWithStrings, Does.Contain(token),
+                    $"UnitMonstrik.as:45-65 — {token} must be in ScorpionPunchWeaponId's table.");
+            }
+
+            string attack = SourceLint.MethodBody(
+                SourceLint.ReadStripped(BeastBrainPath), "protected override void ExecuteAttackAction()");
+            Assert.That(attack, Does.Contain("if (_isScorpion && _tPunch <= 0)"),
+                "UnitMonstrik.as:500-508 — the scorpion punch arm.");
+            Assert.That(attack, Does.Contain("TryFireScorpionPunch("),
+                "the brain must fire the mounted WPunch instead of a raw contact hit.");
+
+            int fire = attack.IndexOf("TryFireScorpionPunch(", System.StringComparison.Ordinal);
+            int fallback = attack.IndexOf("_controller.TryContactAttack(target, 1.8f)", System.StringComparison.Ordinal);
+            Assert.That(fire, Is.GreaterThanOrEqualTo(0));
+            Assert.That(fallback, Is.GreaterThan(fire),
+                "contact damage is only the fallback when TryFireScorpionPunch returns false.");
+        }
+
+        /// <summary>
+        /// <c>WPunch.as:60</c> plays the hard-coded <c>m_med</c> sample at the owner's body position;
+        /// the enemy mount must consume <see cref="PunchWeaponController.ConsumeStrikeSound"/> for it.
+        /// </summary>
+        [Test]
+        public void EnemyWeaponMount_PlaysThePunchStrikeSoundAtTheOwnerBody()
+        {
+            string tick = SourceLint.MethodBody(
+                SourceLint.ReadStripped(EnemyWeaponMountPath), "public void Tick(float dt)");
+
+            Assert.That(tick, Does.Contain("_controller is PunchWeaponController punch"),
+                "positive control: the mount must detect the punch controller.");
+            Assert.That(tick, Does.Contain("punch.ConsumeStrikeSound()"),
+                "WPunch.as:60 plays m_med on the fire frame; the enemy mount must consume that cue.");
+            Assert.That(tick, Does.Contain("_sound.Play(strikeSound, bodyPosition"),
+                "the strike sound plays at the owner body position (Snd.ps(\"m_med\", X, Y)).");
+        }
     }
 
     /// <summary>

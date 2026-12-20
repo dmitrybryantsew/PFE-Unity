@@ -1,3 +1,4 @@
+using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
 using PFE.Systems.Map;
@@ -80,6 +81,30 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </remarks>
         public EnemyWeaponMount SpitMount { get; private set; }
 
+        /// <summary>
+        /// The scorpion's <c>WPunch</c> — AS3 <c>UnitMonstrik</c> builds
+        /// <c>currentWeapon = new WPunch(this, "scorppunch" | "scorp2punch" | "scorp3punch")</c>
+        /// (<c>UnitMonstrik.as:45-65</c>). Null for every non-scorpion and for a rig with no weapon
+        /// services or no weapon asset.
+        /// </summary>
+        [LocalOnly]
+        public EnemyWeaponMount PunchMount { get; private set; }
+
+        /// <summary>
+        /// The AS3 weapon id a scorpion's <c>WPunch</c> is constructed with (<c>UnitMonstrik.as:49</c>,
+        /// <c>:56</c>, <c>:63</c>). Pure and static so it is testable offline.
+        /// </summary>
+        public static string ScorpionPunchWeaponId(string unitId)
+        {
+            switch (unitId)
+            {
+                case "scorp1": return "scorppunch";
+                case "scorp2": return "scorp2punch";
+                case "scorp3": return "scorp3punch";
+                default:       return null;
+            }
+        }
+
         protected override void Awake()
         {
             base.Awake();
@@ -105,6 +130,7 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             base.Initialize(definition, stats);
             EnsureSpitWeapon();
+            EnsurePunchWeapon();
         }
 
         /// <summary>
@@ -112,7 +138,11 @@ namespace PFE.Entities.Enemies.Archetypes
         /// container that arrived after the first room, hands the factory over after
         /// <c>Initialize</c>.
         /// </summary>
-        protected override void OnWeaponServicesReady() => EnsureSpitWeapon();
+        protected override void OnWeaponServicesReady()
+        {
+            EnsureSpitWeapon();
+            EnsurePunchWeapon();
+        }
 
         /// <summary>
         /// Mount the definition's first weapon as <see cref="SpitMount"/>, if this is a slime.
@@ -142,6 +172,43 @@ namespace PFE.Entities.Enemies.Archetypes
             if (string.IsNullOrEmpty(weaponId)) return;
 
             SpitMount = EquipWeapon(weaponId);
+        }
+
+        /// <summary>
+        /// Mount the scorpion's <c>WPunch</c> when this unit is <c>scorp1</c>/<c>scorp2</c>/<c>scorp3</c>.
+        /// The weapon id comes from the unit id via <see cref="ScorpionPunchWeaponId"/>; a non-scorpion,
+        /// a rig without weapon services, or a missing asset leaves <see cref="PunchMount"/> null and
+        /// <see cref="TryFireScorpionPunch"/> returns false so the brain falls back to contact damage.
+        /// </summary>
+        public void EnsurePunchWeapon()
+        {
+            if (PunchMount != null) return;
+            if (Stats == null || !HasWeaponServices) return;
+
+            UnitDefinition def = Definition;
+            if (def == null) return;
+
+            string weaponId = ScorpionPunchWeaponId(def.id);
+            if (string.IsNullOrEmpty(weaponId)) return;
+
+            PunchMount = EquipWeapon(weaponId);
+        }
+
+        /// <summary>
+        /// Fire the scorpion's <c>WPunch</c> at a world-space aim point — AS3
+        /// <c>currentWeapon.attack()</c> in the <c>aiState == 3</c> punch arm
+        /// (<c>UnitMonstrik.as:500-508</c>). Returns <c>false</c> when no punch mount is armed (a
+        /// unit-less test rig or missing weapon asset).
+        /// </summary>
+        public bool TryFireScorpionPunch(Vector2 aimTargetWorld)
+        {
+            EnsurePunchWeapon();
+            EnemyWeaponMount mount = PunchMount;
+            if (mount == null || !mount.IsArmed) return false;
+
+            mount.SetAimTarget(aimTargetWorld);
+            mount.FireOnce();
+            return true;
         }
 
         /// <summary>

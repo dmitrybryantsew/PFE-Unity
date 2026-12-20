@@ -332,7 +332,8 @@ namespace PFE.Tests.Editor.Combat
                                      float? penetrationOverride = null,
                                      float explRadiusMultiplier = 1f,
                                      Vector2? distExplTarget = null,
-                                     bool fromWall = false) => null;
+                                     bool fromWall = false,
+                                     int lifetimeFramesOverride = 0) => null;
 
             /// <summary>Nothing to warm: this wrapper instantiates per call and holds no pool.</summary>
             public void Prewarm() { }

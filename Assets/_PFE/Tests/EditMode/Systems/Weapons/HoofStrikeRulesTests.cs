@@ -349,6 +349,146 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "the kick's noise is impact-only as well.");
         }
 
+        // ── HOOF-04: WPunch (scorpion punch) ───────────────────────────────────
+
+        /// <summary>
+        /// <c>WPunch.actions()</c> (<c>WPunch.as:24-64</c>): decrements <c>t_attack</c>, fires at
+        /// <c>rapid - 5</c>, emits a standard <c>Bullet</c> via <c>Weapon.shoot()</c>, then stamps
+        /// <c>b.liv = 5</c>, <c>b.probiv = 1</c>, <c>b.retDam = true</c> and plays <c>"m_med"</c>.
+        /// </summary>
+        [Test]
+        public void PunchWeaponController_FiresAtRapidMinusFive_WithAs3OverridesAndSound()
+        {
+            Assert.AreEqual(5, PunchWeaponController.FireFrameOffset, "WPunch.as:28 — rapid - 5");
+            Assert.AreEqual(5, PunchWeaponController.BulletLifetimeFrames, "WPunch.as:46 — b.liv = 5");
+            Assert.AreEqual(1f, PunchWeaponController.BulletPenetration, "WPunch.as:62 — b.probiv = 1");
+            Assert.AreEqual("m_med", PunchWeaponController.StrikeSoundId, "WPunch.as:60 — Snd.ps(\"m_med\")");
+
+            const float rapid = 15f;
+            WeaponRuntimeState state = NewScorpPunchState(rapid);
+            var ctrl = new PunchWeaponController(state);
+
+            Vector2 hold = new Vector2(2f, 1.5f);
+            Vector2 aim  = new Vector2(4f, 3f);
+
+            ctrl.BeginAttack();
+
+            // rapid=15: tick 1 decrements 15→14 … tick 5 decrements 11→10 == rapid - 5.
+            for (int i = 0; i < 4; i++)
+            {
+                ctrl.Tick(1f / 30f, hold, hold, aim);
+                Assert.AreEqual(0, state.ShotsFired,
+                    $"the punch must not fire before t_attack == rapid - 5 (after tick {i + 1} t_attack={state.TAttack}).");
+            }
+
+            ctrl.Tick(1f / 30f, hold, hold, aim);
+
+            Assert.AreEqual(1, state.ShotsFired, "WPunch.as:28 fires at t_attack == rapid - 5.");
+            Assert.AreEqual((int)rapid - PunchWeaponController.FireFrameOffset, state.TAttack,
+                "after the fire frame t_attack is still counting down from rapid - 5.");
+
+            IReadOnlyList<ShotPlan> plans = ctrl.FlushShotPlans();
+            Assert.AreEqual(1, plans.Count, "one punch emits one projectile plan.");
+
+            ShotPlan plan = plans[0];
+            Assert.AreEqual(ShotKind.Projectile, plan.Kind,
+                "WPunch calls the inherited Weapon.shoot(), emitting a standard Bullet — not a MeleeSweep.");
+            Assert.AreEqual(ShotOrigin.HoldPoint, plan.Origin);
+            Assert.AreEqual(hold, plan.WorldPosition);
+            Assert.AreEqual(Mathf.Atan2(aim.y - hold.y, aim.x - hold.x), plan.AngleRad, 1e-4f,
+                "WPunch.as:32-39 aims the punch at the cursor.");
+            Assert.AreEqual(5, plan.LifetimeFramesOverride, "WPunch.as:46 writes b.liv = 5.");
+            Assert.AreEqual(1f, plan.PenetrationOverride, "WPunch.as:62 writes b.probiv = 1.");
+            Assert.IsFalse(plan.Cues.PlayShootSound,
+                "the strike audio is the controller's hard-coded m_med, not the row's sndShoot.");
+            Assert.IsFalse(plan.Cues.SpawnShellCasing);
+            Assert.IsFalse(plan.Cues.SpawnMuzzleFlash);
+            Assert.IsFalse(plan.Cues.MakeNoise,
+                "scorppunch* author no <snd noise>: noiseRadius is 0, so the punch is silent.");
+            Assert.AreEqual(0, plan.Cues.ShineRadius);
+
+            Assert.AreEqual("m_med", ctrl.ConsumeStrikeSound(), "WPunch.as:60 plays m_med on the fire frame.");
+            Assert.IsNull(ctrl.ConsumeStrikeSound(), "the strike sound is readable once.");
+
+            ctrl.Dispose();
+        }
+
+        /// <summary>
+        /// <c>WPunch.attack()</c> overrides the base method and never calls it
+        /// (<c>WPunch.as:67-74</c>): <c>t_attack = rapid; return true;</c>. The base
+        /// <c>Weapon.attack()</c> <c>t_auto</c> click debounce therefore must not swallow a punch.
+        /// </summary>
+        [Test]
+        public void PunchWeaponController_HasNoTAutoClickDebounce()
+        {
+            WeaponRuntimeState state = NewScorpPunchState(15f);
+            state.TAuto = 999;   // the base Weapon.attack() debounce would refresh this forever
+
+            var ctrl = new PunchWeaponController(state);
+            Vector2 hold = Vector2.zero;
+
+            ctrl.BeginAttack();
+            for (int i = 0; i < 6; i++) ctrl.Tick(1f / 30f, hold, hold, Vector2.right);
+
+            Assert.GreaterOrEqual(state.ShotsFired, 1,
+                "a positive t_auto must not block WPunch.attack() (WPunch.as:67-74 overrides it).");
+            ctrl.Dispose();
+        }
+
+        /// <summary>
+        /// The 30 Hz flash cadence against a 50 Hz <c>FixedUpdate</c>: a tick can process zero
+        /// canonical frames. <see cref="PunchWeaponController.ProcessedFlashFrame"/> reports whether
+        /// one ran, and a held trigger still fires once the frames accumulate.
+        /// </summary>
+        [Test]
+        public void PunchWeaponController_RespectsProcessedFlashFrame_At50Hz()
+        {
+            WeaponRuntimeState state = NewScorpPunchState(15f);
+            var ctrl = new PunchWeaponController(state);
+
+            // 0.02 s × 30 Hz = 0.6 canonical frames — no frame on this tick.
+            ctrl.Tick(0.02f, Vector2.zero, Vector2.zero, Vector2.right);
+            Assert.IsFalse(ctrl.ProcessedFlashFrame, "0.6 frames accumulated — no canonical frame ran.");
+            Assert.AreEqual(0, state.TAttack, "a zero-frame tick must not advance t_attack.");
+
+            ctrl.BeginAttack();
+            int zeroFrameTicks = 0;
+
+            for (int i = 0; i < 20 && state.ShotsFired == 0; i++)
+            {
+                ctrl.Tick(0.02f, Vector2.zero, Vector2.zero, Vector2.right);
+                if (!ctrl.ProcessedFlashFrame) zeroFrameTicks++;
+            }
+
+            Assert.Greater(zeroFrameTicks, 0, "control: the 50 Hz cadence really produces zero-frame ticks.");
+            Assert.AreEqual(1, state.ShotsFired,
+                "the held trigger still fires on the canonical frame where t_attack == rapid - 5.");
+            ctrl.Dispose();
+        }
+
+        /// <summary>
+        /// AS3 <c>Weapon.create()</c> dispatches <c>punch &gt; 0 → WPunch</c> (<c>Weapon.as:383-385</c>).
+        /// That is the scorpions' projectile punch, distinct from the player's <c>WKick</c>
+        /// <see cref="UnarmedWeaponController"/> that <c>PlayerWeaponLoadout</c> builds directly.
+        /// </summary>
+        [Test]
+        public void WeaponControllerFactory_RoutesPunchGreaterThanZero_ToPunchWeaponController()
+        {
+            WeaponDefinition def = PFE.Tests.Editor.Core.OfflineScriptableObject.Create<WeaponDefinition>();
+            def.weaponId   = "scorppunch";
+            def.weaponType = WeaponType.Internal;
+            def.punch      = 1;
+            def.rapid      = 15f;
+            def.baseDamage = 12f;
+
+            var factory = new WeaponControllerFactory();
+            IWeaponController controller = factory.Create(def);
+
+            Assert.IsInstanceOf<PunchWeaponController>(controller,
+                "punch > 0 is AS3 WPunch — not the player's WKick UnarmedWeaponController.");
+            controller.Dispose();
+        }
+
         // ── Helpers ───────────────────────────────────────────────────────────
 
         /// <summary>
@@ -373,6 +513,22 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         }
 
         private static UnarmedWeaponController NewController() => new UnarmedWeaponController(NewState());
+
+        private static WeaponRuntimeState NewScorpPunchState(float rapid)
+        {
+            var spec = new WeaponSpec
+            {
+                weaponId   = "scorppunch",
+                weaponType = WeaponType.Internal,
+                punch      = 1,
+                rapid      = rapid,
+                baseDamage = 12f,
+                knockback  = 16f,
+                noiseRadius = 0f,
+            };
+
+            return new WeaponRuntimeState(spec);
+        }
 
         /// <summary>
         /// One press, starting from a chosen accumulator phase, driven exactly as
@@ -449,6 +605,35 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             for (int i = 0; i < 10; i++) ctrl.Tick(1f / 30f, hold, hold, Vector2.right);
             ctrl.Dispose();
             return vol;
+        }
+    }
+
+    /// <summary>
+    /// Pins the beast family's scorpion <c>WPunch</c> mounting table — AS3
+    /// <c>UnitMonstrik.as:45-65</c> gives each scorpion its own punch weapon id.
+    /// </summary>
+    [TestFixture]
+    public class BeastScorpionPunchTests
+    {
+        [Test]
+        public void ScorpionPunchWeaponId_MapsOnlyTheThreeScorpions()
+        {
+            Assert.AreEqual("scorppunch",
+                PFE.Entities.Enemies.Archetypes.BeastController.ScorpionPunchWeaponId("scorp1"),
+                "UnitMonstrik.as:49 — scorp1 mounts new WPunch(this, \"scorppunch\").");
+            Assert.AreEqual("scorp2punch",
+                PFE.Entities.Enemies.Archetypes.BeastController.ScorpionPunchWeaponId("scorp2"),
+                "UnitMonstrik.as:56 — scorp2 mounts scorp2punch.");
+            Assert.AreEqual("scorp3punch",
+                PFE.Entities.Enemies.Archetypes.BeastController.ScorpionPunchWeaponId("scorp3"),
+                "UnitMonstrik.as:63 — scorp3 mounts scorp3punch.");
+
+            foreach (string id in new[] { "rat", "molerat", "tarakan", "scorp", "scorp4", "", null })
+            {
+                Assert.IsNull(
+                    PFE.Entities.Enemies.Archetypes.BeastController.ScorpionPunchWeaponId(id),
+                    $"'{id}' is not one of the three scorpion ids (UnitMonstrik.as:45-65).");
+            }
         }
     }
 }

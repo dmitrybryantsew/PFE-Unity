@@ -17,7 +17,7 @@ namespace PFE.Systems.Weapons
     ///   tip == 12       → WPaint  → no Unity counterpart (see below)
     ///   tip == 4        → WThrow  → ThrownWeaponController
     ///   tip == 5        → WMagic  → MagicWeaponController
-    ///   punch > 0       → WPunch  → UnarmedWeaponController
+    ///   punch > 0       → WPunch  → PunchWeaponController
     ///   everything else → Weapon  → RangedWeaponController
     ///
     /// The last two lines are the whole point of this class. **tip alone never selects WPunch** —
@@ -223,8 +223,8 @@ namespace PFE.Systems.Weapons
                     break;
 
                 default:                        // tip 0 (Internal), 2 (Guns), 3 (BigGun), and anything >= 6
-                    controller = def.IsUnarmed  // punch > 0 → WPunch; tip alone never selects it
-                        ? new UnarmedWeaponController(state, _statSource)
+                    controller = def.IsUnarmed  // punch > 0 → WPunch (projectile punch); tip alone never selects it
+                        ? new PunchWeaponController(state, _statSource)
                         : new RangedWeaponController(state, _debugSettings, _ammoSource, _rng, _statSource, _ammoResolver);
                     break;
             }
@@ -232,7 +232,16 @@ namespace PFE.Systems.Weapons
             // PFE.Sim must not name UnityEngine.Debug, so each controller writes through this delegate
             // instead. Ranged gates every line on LogWeaponControllerDiagnostics itself; magic's four
             // refusal lines were dev-build only, so its delegate exists only where that gate did.
-            if (!(controller is MagicWeaponController) || Debug.isDebugBuild)
+            //
+            // `Debug.isDebugBuild` is a native ECall, which makes the factory impossible to exercise
+            // offline; the preprocessor constants are the same answer (editor / development build)
+            // without touching the engine.
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            const bool isDebugBuild = true;
+#else
+            const bool isDebugBuild = false;
+#endif
+            if (!(controller is MagicWeaponController) || isDebugBuild)
             {
                 controller.Log = Debug.Log;
             }

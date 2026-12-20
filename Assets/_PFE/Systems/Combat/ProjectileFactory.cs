@@ -52,7 +52,8 @@ namespace PFE.Systems.Combat
                                  float? penetrationOverride = null,
                                  float explRadiusMultiplier = 1f,
                                  Vector2? distExplTarget = null,
-                                 bool fromWall = false)
+                                 bool fromWall = false,
+                                 int lifetimeFramesOverride = 0)
         {
             if (weapon == null)
             {
@@ -140,7 +141,10 @@ namespace PFE.Systems.Combat
                 explKol:        weapon.explKol,
                 // AS3 `Weapon.as:1479-1491` — the per-weapon `fromWall` flag (set by its owner on
                 // `alilight`, `UnitAlicorn.as:150`) arms `Bullet.inWall` when the spawn cell is solid.
-                fromWall:       fromWall);
+                fromWall:       fromWall,
+                // AS3 `b.liv` written after `Weapon.shoot()` — e.g. `WPunch.as:46` (`b.liv = 5`).
+                // 0 keeps the normal lifetime; the punch passes its five-frame count.
+                lifetimeFramesOverride: lifetimeFramesOverride);
 
             // AS3 gives every weapon with no `vbul` the `visualBullet` default (Weapon.as:521-525) —
             // see ProjectileVisualDefaults. Without this a null definition reaches ApplyVisual, which

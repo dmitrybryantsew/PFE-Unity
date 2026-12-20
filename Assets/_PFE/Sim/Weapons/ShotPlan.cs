@@ -147,6 +147,21 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public readonly bool FromWall;
 
+        /// <summary>
+        /// Per-shot lifetime override, in canonical 30 Hz frames — AS3 <c>b.liv</c> written after
+        /// <c>Weapon.shoot()</c>, e.g. <c>WPunch.as:46</c> (<c>b.liv = 5</c>). <c>0</c> keeps the
+        /// projectile's normal lifetime (<see cref="ProjectilePhysicsMath.DefaultLifetimeSeconds"/>).
+        /// </summary>
+        public readonly int LifetimeFramesOverride;
+
+        /// <summary>
+        /// Per-shot penetration budget override — AS3 <c>b.probiv</c> written after
+        /// <c>Weapon.shoot()</c>, e.g. <c>WPunch.as:62</c> (<c>b.probiv = 1</c>). A value
+        /// <c>&gt;= 0f</c> replaces the weapon definition's <c>penetration</c>; the default
+        /// <c>-1f</c> leaves every existing caller on the definition's value.
+        /// </summary>
+        public readonly float PenetrationOverride;
+
         // ── Constructor ───────────────────────────────────────────────────────
 
         public ShotPlan(
@@ -166,7 +181,9 @@ namespace PFE.Systems.Weapons
             bool sticky           = false,
             bool distExpl         = false,
             Vector2 distExplTarget = default,
-            bool fromWall         = false)
+            bool fromWall         = false,
+            int lifetimeFramesOverride = 0,
+            float penetrationOverride  = -1f)
         {
             Origin         = origin;
             WorldPosition  = worldPosition;
@@ -185,6 +202,8 @@ namespace PFE.Systems.Weapons
             DistExpl       = distExpl;
             DistExplTarget = distExplTarget;
             FromWall       = fromWall;
+            LifetimeFramesOverride = lifetimeFramesOverride;
+            PenetrationOverride    = penetrationOverride;
         }
     }
 

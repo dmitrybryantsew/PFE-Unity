@@ -2513,6 +2513,55 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "the clamped spawn position must be computed before the projectile is created.");
         }
 
+        // ── HOOF-04: per-shot lifetime / penetration overrides (WPunch.as:46, :62) ─────────────
+
+        [Test]
+        public void PunchShot_OverridesLiveForFiveCanonicalFrames_AndPenetrateAtOne()
+        {
+            // WPunch.as:46 `b.liv = 5` is five 30 Hz frames = 0.1667 s.
+            Assert.AreEqual(5f / 30f, 5f / PFE.Core.SimClock.FramesPerSecond, 1e-6f,
+                "five canonical frames divided by FramesPerSecond — the conversion Initialize uses.");
+            Assert.AreEqual(5f / PFE.Core.SimClock.FramesPerSecond,
+                ProjectilePhysicsMath.DefaultLifetimeSeconds * 5f / ProjectilePhysicsMath.DefaultLifetimeFrames,
+                1e-6f, "the lifetime scale is the same FramesPerSecond constant as the default lifetime.");
+
+            string plan = SourceLint.ReadStripped(ShotPlanPath);
+            Assert.That(plan, Does.Contain("public readonly int LifetimeFramesOverride;"));
+            Assert.That(plan, Does.Contain("public readonly float PenetrationOverride;"));
+            Assert.That(plan, Does.Contain("LifetimeFramesOverride = lifetimeFramesOverride;"));
+            Assert.That(plan, Does.Contain("PenetrationOverride    = penetrationOverride;"));
+
+            string init = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectilePath),
+                "public void Initialize(float damage, float speed, Vector2 direction,");
+
+            int normal = init.IndexOf("_lifetimeTimer = DefaultLifetime;", System.StringComparison.Ordinal);
+            int overridden = init.IndexOf("if (lifetimeFramesOverride > 0)", System.StringComparison.Ordinal);
+            int assign = init.IndexOf("_lifetimeTimer = lifetimeFramesOverride / SimClock.FramesPerSecond;",
+                System.StringComparison.Ordinal);
+
+            Assert.That(normal, Is.GreaterThanOrEqualTo(0),
+                "positive control: the normal lifetime assignment must still be there.");
+            Assert.That(overridden, Is.GreaterThan(normal),
+                "the override must run after normal lifetime init so it wins.");
+            Assert.That(assign, Is.GreaterThan(overridden),
+                "a positive frame count sets _lifetimeTimer to frames / FramesPerSecond.");
+            Assert.That(init, Does.Contain("_penetration  = Mathf.Clamp01(penetration);"),
+                "penetrationOverride reaches the clamped probiv budget.");
+
+            string create = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectileFactoryPath),
+                "public Projectile Create(WeaponDefinition weapon, Vector3 position, Vector2 direction,");
+            Assert.That(create, Does.Contain("penetration: penetrationOverride ?? weapon.penetration"),
+                "penetrationOverride replaces weapon.penetration.");
+            Assert.That(create, Does.Contain("lifetimeFramesOverride: lifetimeFramesOverride"),
+                "the factory forwards the lifetime override into Initialize.");
+
+            string contract = SourceLint.ReadStripped(ProjectileFactoryContract);
+            Assert.That(contract, Does.Contain("int lifetimeFramesOverride = 0"),
+                "IProjectileFactory must expose the optional lifetime override.");
+        }
+
         private static bool HasMarkerAbove(string source, string fieldDeclaration, string marker)
         {
             string[] lines = source.Split('\n');

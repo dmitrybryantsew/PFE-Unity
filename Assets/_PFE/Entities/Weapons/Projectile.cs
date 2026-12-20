@@ -1877,7 +1877,10 @@ namespace PFE.Entities.Weapons
                                // AS3 `Bullet.explKol`, from `<char explkol>` (`Weapon.as:154`, copied by
                                // `setBullet():1678`). Optional and defaulted to one pulse so every existing
                                // caller stays source-compatible; the factory passes the definition's value.
-                               int   explKol      = 1)
+                               int   explKol      = 1,
+                               // AS3 `b.liv` written after `Weapon.shoot()` — e.g. `WPunch.as:46`
+                               // (`b.liv = 5`, five canonical 30 Hz frames). 0 keeps the normal lifetime.
+                               int   lifetimeFramesOverride = 0)
         {
             _damage       = damage;
             _destroyTiles = destroyTiles;
@@ -2004,6 +2007,13 @@ namespace PFE.Entities.Weapons
             {
                 _brakeRadiusPx = 0f;
                 _lifetimeTimer = DefaultLifetime;
+            }
+
+            if (lifetimeFramesOverride > 0)
+            {
+                // AS3 `b.liv` override — `WPunch.as:46` sets `b.liv = 5` after `shoot()`, i.e. five
+                // canonical 30 Hz frames. Applied after the normal lifetime init so the override wins.
+                _lifetimeTimer = lifetimeFramesOverride / SimClock.FramesPerSecond;
             }
 
             _rb.linearVelocity = _velocity;

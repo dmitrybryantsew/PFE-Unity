@@ -43,11 +43,17 @@ namespace PFE.Systems.Combat
         /// does not detonate on that wall (<c>Bullet.as:478-496</c>). Default <c>false</c> keeps every
         /// other caller source-compatible.
         /// </param>
+        /// <param name="lifetimeFramesOverride">
+        /// Per-shot lifetime in canonical 30 Hz frames — AS3 <c>b.liv</c> written after a shot
+        /// (<c>WPunch.as:46</c>: <c>b.liv = 5</c>). <c>0</c> keeps the projectile's normal lifetime,
+        /// so every existing caller stays source-compatible.
+        /// </param>
         Projectile Create(WeaponDefinition weapon, Vector3 position, Vector2 direction,
                           float? penetrationOverride = null,
                           float explRadiusMultiplier = 1f,
                           Vector2? distExplTarget = null,
-                          bool fromWall = false);
+                          bool fromWall = false,
+                          int lifetimeFramesOverride = 0);
 
         /// <summary>
         /// Low-level overload: explicit template, for editor tooling and tests. Prefer the

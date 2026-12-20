@@ -1000,13 +1000,16 @@ namespace PFE.Systems.Weapons
             if (_firing || _fireOnce) _controller.BeginAttack();
             else                      _controller.EndAttack();
 
+            _controller.Tick(dt, hold, hold, aim);
+
             // Consumed by the tick that read it, so the NEXT tick takes `EndAttack` — the two-tick
             // press/release a real click makes. Not cleared inside `FireOnce`, because the read is what
-            // makes the press count; and not cleared on the early returns above, so a pulse armed while
-            // the mount cannot tick is deferred to the next tick rather than silently dropped.
-            _fireOnce = false;
-
-            _controller.Tick(dt, hold, hold, aim);
+            // makes the press count; not cleared on the early returns above; and for PunchWeaponController,
+            // held across zero-flash-frame 50 Hz ticks so a scorpion punch is never silently dropped.
+            if (!(_controller is PunchWeaponController punchFrame) || punchFrame.ProcessedFlashFrame)
+            {
+                _fireOnce = false;
+            }
 
             _plans.Clear();
 
@@ -1016,6 +1019,19 @@ namespace PFE.Systems.Weapons
             // floor. The other controllers return an empty array on the common path anyway.
             if (_controller is RangedWeaponController flushRanged) flushRanged.FlushShotPlans(_plans);
             else                                                       _plans.AddRange(_controller.FlushShotPlans());
+
+            // The scorpion's WPunch plays a hard-coded `m_med` on its fire frame (WPunch.as:60). The
+            // player path consumes that through ConsumeStrikeSound; the enemy mount does the same,
+            // at the owner's body position (AS3 Snd.ps("m_med", X, Y)).
+            if (_controller is PunchWeaponController punch)
+            {
+                string strikeSound = punch.ConsumeStrikeSound();
+                if (!string.IsNullOrEmpty(strikeSound) && _sound != null)
+                {
+                    Vector2 bodyPosition = _owner != null ? _owner.transform.position : transform.position;
+                    _sound.Play(strikeSound, bodyPosition);
+                }
+            }
 
             if (_plans.Count == 0) return;
 

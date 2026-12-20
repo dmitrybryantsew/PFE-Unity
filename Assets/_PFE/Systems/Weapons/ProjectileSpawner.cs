@@ -582,8 +582,15 @@ namespace PFE.Systems.Weapons
             // than letting the factory read the definition's: a debug-swapped or ammo-fed round has to
             // penetrate at the value the shot actually carries, and the definition is shared by every
             // wielder of that weapon. See DamageContext.PenetrationChance.
+            //
+            // A plan-level override wins: `WPunch.as:62` writes `b.probiv = 1` on the punch bullet
+            // after `shoot()`, independently of the definition's `penetration`.
+            float? shotPenetration = plan.PenetrationOverride >= 0f
+                ? plan.PenetrationOverride
+                : plan.Damage.PenetrationChance;
+
             Projectile proj = _factory.Create(def, spawnPos, dir,
-                penetrationOverride: plan.Damage.PenetrationChance,
+                penetrationOverride: shotPenetration,
                 explRadiusMultiplier: OwnerExplosionRadiusMultiplier(),
                 // AS3 `Weapon.as:1509-1513` — only a `distExpl` weapon snapshots the owner's aim
                 // target onto the bullet (`celX/celY`). The plan carries the controller's aim
@@ -591,7 +598,9 @@ namespace PFE.Systems.Weapons
                 distExplTarget: plan.DistExpl ? plan.DistExplTarget : (Vector2?)null,
                 // AS3 `Weapon.as:1479-1491` — a `fromWall` weapon (`UnitAlicorn.as:150`) arms
                 // `Bullet.inWall` when its round spawns inside solid geometry.
-                fromWall: plan.FromWall);
+                fromWall: plan.FromWall,
+                // AS3 `b.liv` override — `WPunch.as:46` (`b.liv = 5`). 0 keeps the normal lifetime.
+                lifetimeFramesOverride: plan.LifetimeFramesOverride);
             if (proj == null)
             {
                 if (_debugSettings?.LogProjectileSpawning == true)
