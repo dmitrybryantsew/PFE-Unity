@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using NUnit.Framework;
 using PFE.Systems.Weapons;
 using PFE.Tests.Editor.Common;
+using UnityEngine;
 
 namespace PFE.Tests.EditMode.Systems.Weapons
 {
@@ -157,6 +158,95 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "A surface between the last sample and the tip is not seen by `isLine` — the tip's own " +
                 "tile contact owns that case.");
         }
+
+        private static Func<Vector2, bool> SolidTile(int tx, int ty, float heightScale = 1f)
+        {
+            return p => ProjectilePhysicsMath.IsPointInsideSolidTileBounds(tx, ty, heightScale, p);
+        }
+
+        [Test]
+        public void InteractionEyePointIsSeventyFivePercentAboveTheFeet()
+        {
+            Assert.AreEqual(0.75f, MeleeLineOfSightMath.InteractionEyeHeightFraction, 1e-6f,
+                "AS3 UnitPlayer.as:1931 starts the sight line at `Y - scY * 0.75`.");
+
+            Vector2 eye = MeleeLineOfSightMath.InteractionEyePointPx(new Vector2(120f, 80f), 100f);
+
+            Assert.AreEqual(120f, eye.x, 1e-4f);
+            Assert.AreEqual(155f, eye.y, 1e-4f,
+                "Y-up mirror of `Y - scY * 0.75`: feet + bodyHeight * 0.75.");
+        }
+
+        [Test]
+        public void AClearCorridorDoesNotBlockInteraction()
+        {
+            bool blocked = MeleeLineOfSightMath.IsInteractionBlocked(
+                new Vector2(100f, 0f), 70f, new Vector2(260f, 20f), px => false);
+
+            Assert.IsFalse(blocked,
+                "An unobstructed line from the player's eye (52.5 px) to a button or chest must pass.");
+        }
+
+        [Test]
+        public void AOneTileWallBetweenPlayerAndTargetBlocksInteraction()
+        {
+            bool blocked = MeleeLineOfSightMath.IsInteractionBlocked(
+                new Vector2(100f, 0f), 70f, new Vector2(260f, 20f), SolidTile(4, 0));
+
+            Assert.IsTrue(blocked,
+                "A solid wall tile between the player and a chest must reject the interaction, as " +
+                "AS3 Location.isLine does before actAction runs.");
+        }
+
+        [Test]
+        public void ARaisedWallBelowTheEyeLineDoesNotBlockInteraction()
+        {
+            Vector2 feet = new Vector2(100f, 0f);
+            Vector2 target = new Vector2(260f, 20f);
+
+            Assert.IsFalse(
+                MeleeLineOfSightMath.IsInteractionBlocked(feet, 70f, target, SolidTile(4, 0, 0.5f)),
+                "A heightLevel-2 tile only fills the lower half of the cell, below the sight line.");
+
+            Assert.IsTrue(
+                MeleeLineOfSightMath.IsInteractionBlocked(feet, 70f, target, SolidTile(4, 0, 1f)),
+                "A full-height tile does cross the same line — the bounds test, not the cell, decides.");
+        }
+
+        [Test]
+        public void ATargetDoorsOwnCellIsExemptButAnInterveningWallStillBlocks()
+        {
+            Vector2 feet = new Vector2(100f, 0f);
+            Vector2 doorCentre = new Vector2(220f, 20f);
+
+            Func<Vector2, bool> closedDoor = SolidTile(5, 0);
+            Assert.IsTrue(MeleeLineOfSightMath.IsInteractionBlocked(feet, 70f, doorCentre, closedDoor),
+                "Pre-condition: a closed door's own solid cell would block a raw isLine.");
+
+            Func<Vector2, bool> exemptOwnDoor = p =>
+                !(p.x >= 200f && p.x <= 240f) && closedDoor(p);
+
+            Assert.IsFalse(
+                MeleeLineOfSightMath.IsInteractionBlocked(feet, 70f, doorCentre, exemptOwnDoor),
+                "AS3 Location.as:2380 skips a tile whose `door == param5`, so a closed door does not " +
+                "block interacting with itself.");
+
+            Func<Vector2, bool> wallPlusExemptDoor = p =>
+                (p.x >= 160f && p.x <= 200f && p.y >= 0f && p.y <= 40f) || exemptOwnDoor(p);
+
+            Assert.IsTrue(
+                MeleeLineOfSightMath.IsInteractionBlocked(feet, 70f, doorCentre, wallPlusExemptDoor),
+                "Only the target door's own cells are exempt: a wall between player and door still blocks.");
+        }
+
+        [Test]
+        public void AShortInteractionSegmentIsNeverBlocked()
+        {
+            Assert.IsFalse(
+                MeleeLineOfSightMath.IsInteractionBlocked(
+                    new Vector2(100f, 0f), 70f, new Vector2(105f, 50f), px => true),
+                "n == 1 for a segment shorter than one 9 px sub-step: the loop does not run (AS3).");
+        }
     }
 
     /// <summary>
@@ -172,6 +262,17 @@ namespace PFE.Tests.EditMode.Systems.Weapons
     public sealed class MeleeLineOfSightWiringLintTests
     {
         private const string VolumePath = "Entities/Weapons/MeleeHitVolume.cs";
+        private const string PlayerControllerPath = "Entities/Player/PlayerController.cs";
+        private const string PlayerActionInteractorPath = "Entities/Player/PlayerActionInteractor.cs";
+
+        private static string ReadNet(string fileName)
+        {
+            string fullPath = System.IO.Path.Combine(
+                SourceLint.ProjectRoot(), "Assets", "PfeNet", fileName);
+            Assert.IsTrue(System.IO.File.Exists(fullPath),
+                "Lint target missing: " + fullPath + ". If the file moved, this fixture must be updated.");
+            return SourceLint.StripCommentsAndStrings(System.IO.File.ReadAllText(fullPath));
+        }
 
         /// <summary>
         /// The gate must sit inside <c>OnTriggerEnter2D</c>, <b>before</b> the damage report — a check
@@ -242,6 +343,82 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "Melee surface hit test must require TilePhysicsType.Wall (phis 1 or 2).");
             Assert.That(body, Does.Not.Contain("TilePhysicsType.Stair"),
                 "Ladders carry phis == 0 in AS3 and must not consume a melee swing's tile-hit budget.");
+        }
+
+        [Test]
+        public void PlayerController_FiltersCursorAndInteractThroughTheInteractionLineGate()
+        {
+            string source = SourceLint.ReadStripped(PlayerControllerPath);
+
+            string cursor = SourceLint.MethodBody(source, "private IInteractable FindCursorTarget()");
+            Assert.That(cursor, Does.Contain("HasInteractionLineOfSight(hit, cursorInteractable)"),
+                "AS3 UnitPlayer.as:1931 rejects a cursor target when `!loc.isLine(...)` — the HUD " +
+                "prompt, [E] interact and LMB click-interact all hang off FindCursorTarget.");
+
+            string interact = SourceLint.MethodBody(source,
+                "private bool BeginOrPerformInteract(IInteractable target)");
+            Assert.That(interact, Does.Contain("HasInteractionLineOfSight("),
+                "The direct interact path must not bypass the cursor's line-of-sight filter.");
+            Assert.That(interact, Does.Contain("return false;"),
+                "A blocked interact must refuse the target rather than fall through to Interact().");
+
+            string helper = SourceLint.MethodBody(source,
+                "private bool HasInteractionLineOfSight(Vector3 targetWorldPos, IInteractable target, Collider2D targetCollider)");
+            Assert.That(helper, Does.Contain("MeleeLineOfSightMath.IsInteractionBlocked("),
+                "The helper delegates to the shared 9 px isLine arithmetic.");
+
+            string predicate = SourceLint.MethodBody(source,
+                "private static bool IsInteractionBlockingAtPx(");
+            Assert.That(predicate, Does.Contain("SurfaceKind.Solid"),
+                "`Location.isLine` tests `phis == 1`; SurfaceKind.Solid is that and only that.");
+            Assert.That(predicate, Does.Contain("TileData.NoDoorOcclusion"),
+                "A target door's own stamped cell is exempt (AS3 tile.door != param5).");
+        }
+
+        [Test]
+        public void PlayerActionInteractor_HoldContinuationChecksTheInteractionLineGate()
+        {
+            string source = SourceLint.ReadStripped(PlayerActionInteractorPath);
+
+            string canContinue = SourceLint.MethodBody(source, "private bool CanContinueHold(HoldTarget target)");
+            Assert.That(canContinue, Does.Contain("HasHoldLineOfSight(target)"),
+                "A hold must be abandoned when a wall or closing door comes between actor and target.");
+
+            string helper = SourceLint.MethodBody(source, "private static bool HasHoldLineOfSight(HoldTarget target)");
+            Assert.That(helper, Does.Contain("MeleeLineOfSightMath.IsInteractionBlocked("),
+                "The hold guard uses the same isLine arithmetic as the source gate.");
+        }
+
+        [Test]
+        public void PfeInteractSink_ValidatesHostInteractionsThroughTheLineGate()
+        {
+            string sink = ReadNet("PfeInteractSink.cs");
+
+            Assert.That(sink, Does.Contain("MeleeLineOfSightMath.IsInteractionBlocked("),
+                "The host must not apply a peer's interact edge through a solid wall or closed door.");
+
+            string apply = SourceLint.MethodBody(sink,
+                "public void Apply(uint peerId, byte slot, in SimInteractRequest request)");
+            Assert.That(apply, Does.Contain("HasObjectInteractionLineOfSight(room, body, obj, null)"),
+                "The container open path must consult the line gate.");
+
+            string door = SourceLint.MethodBody(sink, "private void ApplyDoor(");
+            Assert.That(door, Does.Contain("HasObjectInteractionLineOfSight("),
+                "The door toggle path must consult the line gate.");
+
+            string world = SourceLint.MethodBody(sink, "private void ApplyWorldObject(");
+            Assert.That(world, Does.Contain("HasObjectInteractionLineOfSight("),
+                "The non-door world object path must consult the line gate.");
+
+            string unit = SourceLint.MethodBody(sink, "private void ApplyUnit(");
+            Assert.That(unit, Does.Contain("HasUnitInteractionLineOfSight("),
+                "The unit-target (NPC) path must consult the line gate.");
+
+            string helper = SourceLint.MethodBody(sink, "private static bool HasObjectInteractionLineOfSight(");
+            Assert.That(helper, Does.Contain("MeleeLineOfSightMath.IsInteractionBlocked("),
+                "The host helper delegates to the shared isLine arithmetic.");
+            Assert.That(helper, Does.Contain("IsDoorBox()"),
+                "Only a door box's own cells are exempt from blocking its own interaction.");
         }
     }
 }

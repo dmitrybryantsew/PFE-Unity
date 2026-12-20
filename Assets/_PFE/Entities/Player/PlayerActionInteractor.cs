@@ -1,6 +1,11 @@
 using UnityEngine;
 using PFE.Core;
+using PFE.Entities.Units;
 using PFE.Systems.Interaction;
+using PFE.Systems.Map;
+using PFE.Systems.Map.Rendering;
+using PFE.Systems.Map.TileQuery;
+using PFE.Systems.Weapons;
 
 namespace PFE.Entities.Player
 {
@@ -294,7 +299,80 @@ namespace PFE.Entities.Player
                 return false;
             }
 
+            if (!HasHoldLineOfSight(target))
+            {
+                return false;
+            }
+
             return target.Target.CanInteract(target.User);
+        }
+
+        private static bool HasHoldLineOfSight(HoldTarget target)
+        {
+            UnitController user = target.User.GetComponent<UnitController>();
+            ITileQueryService query = user != null ? user.TileQuery : null;
+            if (query == null || query.Room == null)
+            {
+                return true;
+            }
+
+            Vector2 ownerFeetPx = new Vector2(target.User.transform.position.x, user.FeetWorldY)
+                                  * TileQueryConstants.UnitToPixel;
+            float bodyHeight = user.Stats != null && user.Stats.Height > 0f ? user.Stats.Height : 0.7f;
+            float bodyHeightPx = bodyHeight * TileQueryConstants.UnitToPixel;
+
+            Component targetComponent = target.Target as Component;
+            Collider2D targetCollider = targetComponent != null ? targetComponent.GetComponent<Collider2D>() : null;
+            Vector3 targetCentre = targetCollider != null ? targetCollider.bounds.center : target.WorldPosition;
+            Vector2 targetCentrePx = new Vector2(targetCentre.x, targetCentre.y) * TileQueryConstants.UnitToPixel;
+
+            DoorPropPresenter targetDoor = target.Target as DoorPropPresenter;
+            bool exemptDoorCells = targetDoor != null && targetDoor.IsDoorBox;
+
+            return !MeleeLineOfSightMath.IsInteractionBlocked(
+                ownerFeetPx, bodyHeightPx, targetCentrePx,
+                px => IsHoldBlockingAtPx(query, px, exemptDoorCells, targetCollider));
+        }
+
+        private static bool IsHoldBlockingAtPx(
+            ITileQueryService query, Vector2 worldPx, bool exemptDoorCells, Collider2D targetCollider)
+        {
+            Vector2 localPx = worldPx - query.OriginPixel;
+            Vector2Int coord = WorldCoordinates.PixelToTile(localPx);
+
+            if (query.ClassifySurface(coord) != SurfaceKind.Solid)
+            {
+                return false;
+            }
+
+            TileData tile = query.Room.GetTileAtCoord(coord);
+            if (tile == null || !ProjectilePhysicsMath.IsPointInsideSolidTileBounds(
+                    coord.x, coord.y, tile.HeightScale, localPx))
+            {
+                return false;
+            }
+
+            if (exemptDoorCells && tile.doorOcclusion != TileData.NoDoorOcclusion
+                && TargetCoversPixel(targetCollider, worldPx))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static bool TargetCoversPixel(Collider2D targetCollider, Vector2 worldPx)
+        {
+            if (targetCollider == null)
+            {
+                return false;
+            }
+
+            Vector2 worldUnits = worldPx * TileQueryConstants.PixelToUnit;
+            const float slack = 0.02f;
+            Bounds bounds = targetCollider.bounds;
+            return worldUnits.x >= bounds.min.x - slack && worldUnits.x <= bounds.max.x + slack &&
+                   worldUnits.y >= bounds.min.y - slack && worldUnits.y <= bounds.max.y + slack;
         }
 
         private void OnEnable()

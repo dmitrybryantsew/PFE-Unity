@@ -1,4 +1,5 @@
 using System;
+using UnityEngine;
 
 namespace PFE.Systems.Weapons
 {
@@ -97,6 +98,33 @@ namespace PFE.Systems.Weapons
             }
 
             return false;
+        }
+
+        public const float InteractionEyeHeightFraction = 0.75f;
+
+        public static Vector2 InteractionEyePointPx(Vector2 ownerFeetPx, float bodyHeightPx)
+        {
+            return new Vector2(ownerFeetPx.x, ownerFeetPx.y + bodyHeightPx * InteractionEyeHeightFraction);
+        }
+
+        public static bool IsBlocked(
+            Vector2 fromPx, Vector2 toPx,
+            Func<Vector2, bool> isBlockingAtPx,
+            float maxDeltaPx = UnitSweepMath.MaxDeltaPx)
+        {
+            if (isBlockingAtPx == null) return false;
+
+            return IsBlocked(
+                fromPx.x, fromPx.y, toPx.x, toPx.y,
+                (x, y) => isBlockingAtPx(new Vector2(x, y)),
+                maxDeltaPx);
+        }
+
+        public static bool IsInteractionBlocked(
+            Vector2 ownerFeetPx, float bodyHeightPx, Vector2 targetCentrePx,
+            Func<Vector2, bool> isBlockingAtPx)
+        {
+            return IsBlocked(InteractionEyePointPx(ownerFeetPx, bodyHeightPx), targetCentrePx, isBlockingAtPx);
         }
     }
 }

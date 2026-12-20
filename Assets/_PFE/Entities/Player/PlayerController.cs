@@ -3590,7 +3590,8 @@ namespace PFE.Entities.Player
                 if (hit == null || hit.gameObject == gameObject) continue;
 
                 IInteractable cursorInteractable = hit.GetComponent<IInteractable>() ?? hit.GetComponentInParent<IInteractable>();
-                if (cursorInteractable != null && cursorInteractable.CanInteract(gameObject))
+                if (cursorInteractable != null && cursorInteractable.CanInteract(gameObject)
+                    && HasInteractionLineOfSight(hit, cursorInteractable))
                 {
                     Vector2 closestPt = hit.ClosestPoint(playerPos);
                     float distSq = (closestPt - playerPos).sqrMagnitude;
@@ -3650,6 +3651,13 @@ namespace PFE.Entities.Player
                 return false;
             }
 
+            Component targetComponent = target as Component;
+            if (targetComponent != null &&
+                !HasInteractionLineOfSight(targetComponent.transform.position, target))
+            {
+                return false;
+            }
+
             if (target is IHoldInteractable hold)
             {
                 int holdFrames = PlayerActionInteractor.ResolveHoldFrames(hold, gameObject);
@@ -3665,6 +3673,94 @@ namespace PFE.Entities.Player
 
             target.Interact(gameObject);
             return true;
+        }
+
+        private bool HasInteractionLineOfSight(Collider2D targetCollider, IInteractable target)
+        {
+            Vector3 targetWorldPos;
+            if (targetCollider != null)
+            {
+                targetWorldPos = targetCollider.bounds.center;
+            }
+            else if (target is Component targetComponent)
+            {
+                targetWorldPos = targetComponent.transform.position;
+            }
+            else
+            {
+                return true;
+            }
+
+            return HasInteractionLineOfSight(targetWorldPos, target, targetCollider);
+        }
+
+        private bool HasInteractionLineOfSight(Vector3 targetWorldPos, IInteractable target)
+        {
+            Component targetComponent = target as Component;
+            Collider2D targetCollider = targetComponent != null ? targetComponent.GetComponent<Collider2D>() : null;
+            Vector3 targetCentre = targetCollider != null ? targetCollider.bounds.center : targetWorldPos;
+            return HasInteractionLineOfSight(targetCentre, target, targetCollider);
+        }
+
+        private bool HasInteractionLineOfSight(Vector3 targetWorldPos, IInteractable target, Collider2D targetCollider)
+        {
+            ITileQueryService query = TileQuery;
+            if (query == null || query.Room == null)
+            {
+                return true;
+            }
+
+            Vector2 ownerFeetPx = new Vector2(transform.position.x, FeetWorldY) * TileQueryConstants.UnitToPixel;
+            float bodyHeight = Definition != null && Definition.Height > 0f ? Definition.Height : 0.7f;
+            float bodyHeightPx = bodyHeight * TileQueryConstants.UnitToPixel;
+            Vector2 targetCentrePx = new Vector2(targetWorldPos.x, targetWorldPos.y)
+                                     * TileQueryConstants.UnitToPixel;
+
+            return !MeleeLineOfSightMath.IsInteractionBlocked(
+                ownerFeetPx, bodyHeightPx, targetCentrePx,
+                px => IsInteractionBlockingAtPx(query, px, target, targetCollider));
+        }
+
+        private static bool IsInteractionBlockingAtPx(
+            ITileQueryService query, Vector2 worldPx, IInteractable target, Collider2D targetCollider)
+        {
+            Vector2 localPx = worldPx - query.OriginPixel;
+            Vector2Int coord = WorldCoordinates.PixelToTile(localPx);
+
+            if (query.ClassifySurface(coord) != SurfaceKind.Solid)
+            {
+                return false;
+            }
+
+            TileData tile = query.Room.GetTileAtCoord(coord);
+            if (tile == null || !ProjectilePhysicsMath.IsPointInsideSolidTileBounds(
+                    coord.x, coord.y, tile.HeightScale, localPx))
+            {
+                return false;
+            }
+
+            if (target is PFE.Systems.Map.Rendering.DoorPropPresenter door && door.IsDoorBox
+                && tile.doorOcclusion != TileData.NoDoorOcclusion
+                && TargetCoversPixel(targetCollider, worldPx))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static bool TargetCoversPixel(Collider2D targetCollider, Vector2 worldPx)
+        {
+            if (targetCollider == null)
+            {
+                return false;
+            }
+
+            Vector2 worldUnits = worldPx * TileQueryConstants.PixelToUnit;
+            const float slack = 0.02f;
+            Bounds bounds = targetCollider.bounds;
+            return worldUnits.x >= bounds.min.x - slack && worldUnits.x <= bounds.max.x + slack &&
+                   worldUnits.y >= bounds.min.y - slack && worldUnits.y <= bounds.max.y + slack;
         }
 
         // Public getters

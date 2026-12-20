@@ -8,7 +8,9 @@ using PFE.Systems.Interaction;
 using PFE.Systems.Loot;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
+using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Security;
+using PFE.Systems.Weapons;
 using UnityEngine;
 
 namespace PFE.Net
@@ -163,6 +165,15 @@ namespace PFE.Net
                 return;
             }
 
+            if (!HasObjectInteractionLineOfSight(room, body, obj, null))
+            {
+                RefusedOpens++;
+                LastRefusal = "open: blocked by wall or closed door" +
+                              " (room 0x" + request.RoomHash.ToString("X16") +
+                              ", object " + request.ObjectIndex + ", peer " + peerId + ")";
+                return;
+            }
+
             bool applied;
             using (SimAuthorityContext.EnterRemoteActorInteract())
             {
@@ -211,6 +222,15 @@ namespace PFE.Net
                 return;
             }
 
+            if (!HasObjectInteractionLineOfSight(room, body, obj, door))
+            {
+                RefusedDoorToggles++;
+                LastRefusal = "door: blocked by wall or closed door" +
+                              " (room 0x" + request.RoomHash.ToString("X16") +
+                              ", object " + request.ObjectIndex + ", peer " + peerId + ")";
+                return;
+            }
+
             bool applied;
             using (SimAuthorityContext.EnterRemoteActorInteract())
             {
@@ -251,6 +271,15 @@ namespace PFE.Net
             {
                 RefusedWorldInteracts++;
                 LastRefusal = "world: " + SimHostWorldInteractRules.Describe(verdict) +
+                              " (room 0x" + request.RoomHash.ToString("X16") +
+                              ", object " + request.ObjectIndex + ", peer " + peerId + ")";
+                return;
+            }
+
+            if (!HasObjectInteractionLineOfSight(room, body, obj, door))
+            {
+                RefusedWorldInteracts++;
+                LastRefusal = "world: blocked by wall or closed door" +
                               " (room 0x" + request.RoomHash.ToString("X16") +
                               ", object " + request.ObjectIndex + ", peer " + peerId + ")";
                 return;
@@ -308,12 +337,127 @@ namespace PFE.Net
                 return;
             }
 
+            if (bodyFound && targetFound && body.Room != null
+                && !HasUnitInteractionLineOfSight(body.Room, body, unit))
+            {
+                RefusedUnitInteracts++;
+                LastRefusal = "unit: blocked by wall or closed door" +
+                              " (unit 0x" + request.EntityHash.ToString("X16") +
+                              ", peer " + peerId + ")";
+                return;
+            }
+
             using (SimAuthorityContext.EnterRemoteActorInteract())
             {
                 interactable.Interact(actor);
             }
             AppliedUnitInteracts++;
             LastRefusal = "none";
+        }
+
+        private static bool HasObjectInteractionLineOfSight(
+            RoomInstance room, PfeRemoteBody body, ObjectInstance obj, DoorPropPresenter door)
+        {
+            if (body == null || body.Unit == null || room == null || room.tiles == null || obj == null)
+            {
+                return true;
+            }
+
+            UnitController unit = body.Unit;
+            ITileQueryService query = ResolveHostTileQuery(unit, room);
+            if (query == null)
+            {
+                return true;
+            }
+
+            Vector2 ownerFeetPx = new Vector2(unit.transform.position.x, unit.FeetWorldY)
+                                  * TileQueryConstants.UnitToPixel;
+            float bodyHeight = unit.Stats != null && unit.Stats.Height > 0f ? unit.Stats.Height : 0.7f;
+            float bodyHeightPx = bodyHeight * TileQueryConstants.UnitToPixel;
+
+            Vector2 sizePx = obj.GetApproximatePixelSize();
+            Vector2 targetCentrePx = obj.position + query.OriginPixel
+                                     + new Vector2(0f, sizePx.y * 0.5f);
+
+            bool exemptDoorCells = door != null && obj.IsDoorBox();
+            int txMin = 0, txMax = -1, tyMin = 0, tyMax = -1;
+            if (exemptDoorCells)
+            {
+                door.GetCoveredTileRange(out txMin, out txMax, out tyMin, out tyMax);
+            }
+
+            return !MeleeLineOfSightMath.IsInteractionBlocked(
+                ownerFeetPx, bodyHeightPx, targetCentrePx,
+                px => IsInteractionBlockingAtPx(query, px, exemptDoorCells, txMin, txMax, tyMin, tyMax));
+        }
+
+        private static bool HasUnitInteractionLineOfSight(
+            RoomInstance room, PfeRemoteBody body, UnitController target)
+        {
+            if (body == null || body.Unit == null || target == null || room == null || room.tiles == null)
+            {
+                return true;
+            }
+
+            UnitController unit = body.Unit;
+            ITileQueryService query = ResolveHostTileQuery(unit, room);
+            if (query == null)
+            {
+                return true;
+            }
+
+            Vector2 ownerFeetPx = new Vector2(unit.transform.position.x, unit.FeetWorldY)
+                                  * TileQueryConstants.UnitToPixel;
+            float bodyHeight = unit.Stats != null && unit.Stats.Height > 0f ? unit.Stats.Height : 0.7f;
+            float bodyHeightPx = bodyHeight * TileQueryConstants.UnitToPixel;
+
+            float targetHeight = target.Stats != null && target.Stats.Height > 0f ? target.Stats.Height : 0.7f;
+            Vector2 targetCentrePx = new Vector2(
+                target.transform.position.x, target.FeetWorldY + targetHeight * 0.5f)
+                * TileQueryConstants.UnitToPixel;
+
+            return !MeleeLineOfSightMath.IsInteractionBlocked(
+                ownerFeetPx, bodyHeightPx, targetCentrePx,
+                px => IsInteractionBlockingAtPx(query, px, false, 0, -1, 0, -1));
+        }
+
+        private static ITileQueryService ResolveHostTileQuery(UnitController unit, RoomInstance room)
+        {
+            ITileQueryService query = unit != null ? unit.TileQuery : null;
+            if (query != null && ReferenceEquals(query.Room, room))
+            {
+                return query;
+            }
+
+            return new UnifiedTileQueryService(room);
+        }
+
+        private static bool IsInteractionBlockingAtPx(
+            ITileQueryService query, Vector2 worldPx,
+            bool exemptDoorCells, int txMin, int txMax, int tyMin, int tyMax)
+        {
+            Vector2 localPx = worldPx - query.OriginPixel;
+            Vector2Int coord = WorldCoordinates.PixelToTile(localPx);
+
+            if (query.ClassifySurface(coord) != SurfaceKind.Solid)
+            {
+                return false;
+            }
+
+            TileData tile = query.Room.GetTileAtCoord(coord);
+            if (tile == null || !ProjectilePhysicsMath.IsPointInsideSolidTileBounds(
+                    coord.x, coord.y, tile.HeightScale, localPx))
+            {
+                return false;
+            }
+
+            if (exemptDoorCells && tile.doorOcclusion != TileData.NoDoorOcclusion
+                && coord.x >= txMin && coord.x <= txMax && coord.y >= tyMin && coord.y <= tyMax)
+            {
+                return false;
+            }
+
+            return true;
         }
 
         /// <summary>
