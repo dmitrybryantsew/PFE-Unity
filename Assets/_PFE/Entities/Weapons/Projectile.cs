@@ -1130,8 +1130,7 @@ namespace PFE.Entities.Weapons
 
             Vector2 facing = _velocity.sqrMagnitude > 0.0001f ? _velocity.normalized : Vector2.right;
 
-            bool centreSolid = TryRoomTileAt(fromPx, out TileData centreTile, out _)
-                               && ProjectileOcclusionRule.BlocksProjectile(centreTile);
+            bool centreSolid = IsSolidBlockingPoint(fromPx, out _, out _);
 
             // AS3 weapon/Bullet.as:478-496 — a `fromWall` round spawned inside a solid tile keeps
             // `inWall` true and suppresses the tile hit while its centre remains inside that wall.
@@ -1142,6 +1141,20 @@ namespace PFE.Entities.Weapons
             {
                 _tileContactActive = false;
                 return false;
+            }
+
+            // AS3 Bullet.as:476 tests the bullet's point against the tile cell: a centre inside a
+            // solid projectile-occluding tile ALWAYS hits that tile. The chain mirror only emits
+            // hollow edge chains, so TrySweepTiles misses the interior of a multi-tile solid block
+            // and a shot spawned inside one would otherwise fly out the far side.
+            if (centreSolid)
+            {
+                if (_tileContactActive) return false;
+
+                _tileContactActive = true;
+                _lastContactNormal = Vector2.zero;
+                contactPx          = fromPx;
+                return true;
             }
 
             bool touching = _physicsWorld.TrySweepTiles(
@@ -1307,9 +1320,13 @@ namespace PFE.Entities.Weapons
         // The grid tile at a world-pixel point, with the room that owns it. False when the point is
         // outside every mirrored room (no tile semantics to consult) or the cell is unbuilt.
         private bool TryRoomTileAt(Vector2 probePx, out TileData tile, out RoomInstance room)
+            => TryRoomTileAt(probePx, out tile, out room, out _);
+
+        private bool TryRoomTileAt(Vector2 probePx, out TileData tile, out RoomInstance room, out Vector2 localPx)
         {
             tile = null;
             room = null;
+            localPx = probePx;
 
             if (_physicsWorld == null ||
                 !_physicsWorld.TryGetRoomTileQueryAt(
@@ -1321,9 +1338,38 @@ namespace PFE.Entities.Weapons
 
             ITileQueryService query = roomQuery.Service;
             room = query.Room;
-            Vector2 localPx = probePx - query.OriginPixel;
+            localPx = probePx - query.OriginPixel;
             tile = room.GetTileAtCoord(WorldCoordinates.PixelToTile(localPx));
             return tile != null;
+        }
+
+        // Whether a world-pixel point is inside the solid part of a projectile-occluding tile.
+        // AS3 Bullet.as:476 tests the bullet's point against the tile's phX1..phY2 bounds; a raised
+        // tile's upper air must not read as solid.
+        private bool IsSolidBlockingPoint(Vector2 worldPx, out TileData tile, out RoomInstance room)
+        {
+            if (!TryRoomTileAt(worldPx, out tile, out room, out Vector2 localPx))
+            {
+                return false;
+            }
+
+            if (!ProjectileOcclusionRule.BlocksProjectile(tile))
+            {
+                tile = null;
+                room = null;
+                return false;
+            }
+
+            Vector2Int coord = WorldCoordinates.PixelToTile(localPx);
+            if (!ProjectilePhysicsMath.IsPointInsideSolidTileBounds(
+                    coord.x, coord.y, tile.HeightScale, localPx))
+            {
+                tile = null;
+                room = null;
+                return false;
+            }
+
+            return true;
         }
 
         // Walks the forward half of the capsule from `fromPx` to `fromPx + facing * halfLength`,
@@ -1349,8 +1395,7 @@ namespace PFE.Entities.Weapons
             {
                 float distancePx = Mathf.Min(halfLengthPx, i * stepPx);
                 Vector2 probePx  = fromPx + dir * distancePx;
-                if (!TryRoomTileAt(probePx, out TileData tile, out RoomInstance room)) continue;
-                if (!ProjectileOcclusionRule.BlocksProjectile(tile)) continue;
+                if (!IsSolidBlockingPoint(probePx, out TileData tile, out RoomInstance room)) continue;
 
                 solidPx   = probePx;
                 solidTile = tile;
@@ -2001,16 +2046,19 @@ namespace PFE.Entities.Weapons
                     // this.b.inWall = true; }`. A round spawned inside solid geometry starts latched
                     // inside that wall and is not detonated by it (Bullet.as:478-496).
                     TileData spawnTile = null;
+                    bool spawnSolid = false;
                     ITileQueryService spawnQuery = room.Service;
                     if (spawnQuery != null && spawnQuery.Room != null)
                     {
                         Vector2 localSpawnPx = spawnPx - spawnQuery.OriginPixel;
-                        spawnTile = spawnQuery.Room.GetTileAtCoord(
-                            WorldCoordinates.PixelToTile(localSpawnPx));
+                        Vector2Int spawnCoord = WorldCoordinates.PixelToTile(localSpawnPx);
+                        spawnTile = spawnQuery.Room.GetTileAtCoord(spawnCoord);
+                        spawnSolid = ProjectileOcclusionRule.BlocksProjectile(spawnTile)
+                                     && ProjectilePhysicsMath.IsPointInsideSolidTileBounds(
+                                            spawnCoord.x, spawnCoord.y, spawnTile.HeightScale, localSpawnPx);
                     }
 
-                    _inWall = ProjectilePhysicsMath.ShouldArmInWall(
-                        fromWall, ProjectileOcclusionRule.BlocksProjectile(spawnTile));
+                    _inWall = ProjectilePhysicsMath.ShouldArmInWall(fromWall, spawnSolid);
                 }
             }
 

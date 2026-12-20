@@ -1161,5 +1161,77 @@ namespace PFE.Systems.Weapons
             if (centreIsSolid) return InitialOverlapOutcome.HitCentre;
             return forwardHalfHasSolid ? InitialOverlapOutcome.HitForward : InitialOverlapOutcome.Ignore;
         }
+
+        // ── Solid tile bounds & barrel wall clamp (Bullet.as:476) ─────────────────────────────
+
+        /// <summary>
+        /// Whether a room-local pixel point lies inside the solid part of a tile, matching AS3
+        /// <c>Tile</c>'s <c>phX1/phX2/phY1/phY2</c> bounds and <c>TileData.GetBounds()</c>:
+        /// <c>[tileX * 40, (tileX + 1) * 40]</c> on X and <c>[tileY * 40, tileY * 40 + 40 * heightScale]</c>
+        /// on Y (Y-up room-local pixels).
+        /// </summary>
+        /// <param name="tileX">Room-local tile column.</param>
+        /// <param name="tileY">Room-local tile row in the Y-up room grid.</param>
+        /// <param name="heightScale">The tile's solid height fraction: <c>1 - clamp(heightLevel, 0, 3) * 0.25</c>.</param>
+        /// <param name="localPx">Room-local pixel point.</param>
+        public static bool IsPointInsideSolidTileBounds(int tileX, int tileY, float heightScale, Vector2 localPx)
+        {
+            const float size = TileQueryConstants.TileSize;
+            float xMin = tileX * size;
+            float xMax = xMin + size;
+            float yMin = tileY * size;
+            float yMax = yMin + size * Mathf.Clamp(heightScale, 0f, 1f);
+
+            return localPx.x >= xMin && localPx.x <= xMax
+                && localPx.y >= yMin && localPx.y <= yMax;
+        }
+
+        /// <summary>
+        /// Walks the barrel segment from the owner's torso (<paramref name="barrelStartPx"/>) to the
+        /// muzzle (<paramref name="muzzlePx"/>) and returns the first point where the segment crosses
+        /// a solid tile. A long barrel can poke completely through a one-tile wall so its muzzle ends
+        /// in air on the far side; clamping the spawn to the first wall tile makes the round hit that
+        /// wall instead of flying through it.
+        /// </summary>
+        /// <param name="barrelStartPx">Torso origin, world pixels.</param>
+        /// <param name="muzzlePx">Muzzle position, world pixels.</param>
+        /// <param name="isSolidPx">Solid-tile point predicate, or <c>null</c> when no tile grid is available.</param>
+        /// <param name="clampedPx">The first solid sample, or <paramref name="muzzlePx"/> when nothing was hit.</param>
+        /// <param name="stepPx">Sampling step along the barrel, pixels.</param>
+        /// <returns>True when the barrel segment crossed a solid tile.</returns>
+        public static bool TryClampBarrelToFirstSolid(Vector2 barrelStartPx, Vector2 muzzlePx,
+            System.Func<Vector2, bool> isSolidPx, out Vector2 clampedPx, float stepPx = 4f)
+        {
+            clampedPx = muzzlePx;
+            if (isSolidPx == null) return false;
+
+            Vector2 delta = muzzlePx - barrelStartPx;
+            float dist = delta.magnitude;
+            if (dist <= 1e-4f)
+            {
+                if (isSolidPx(muzzlePx))
+                {
+                    clampedPx = muzzlePx;
+                    return true;
+                }
+                return false;
+            }
+
+            int steps = Mathf.Max(1, Mathf.CeilToInt(dist / Mathf.Max(1f, stepPx)));
+            for (int i = 1; i <= steps; i++)
+            {
+                Vector2 samplePx = i == steps
+                    ? muzzlePx
+                    : Vector2.Lerp(barrelStartPx, muzzlePx, i / (float)steps);
+
+                if (isSolidPx(samplePx))
+                {
+                    clampedPx = samplePx;
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 }

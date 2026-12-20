@@ -519,8 +519,53 @@ namespace PFE.Systems.Weapons
                 return;
             }
 
-            Vector2 dir      = new Vector2(Mathf.Cos(plan.AngleRad), Mathf.Sin(plan.AngleRad));
-            Vector3 spawnPos = new Vector3(plan.WorldPosition.x, plan.WorldPosition.y, 0f);
+            Vector2 dir        = new Vector2(Mathf.Cos(plan.AngleRad), Mathf.Sin(plan.AngleRad));
+            Vector2 spawnUnits = plan.WorldPosition;
+
+            // A long weapon barrel can poke completely through a one-tile wall so its muzzle lands
+            // in open air on the far side, where the trailing wall is classified as a rear-cap
+            // overlap and ignored. Clamp a non-fromWall shot to the first solid tile the barrel
+            // crosses so its centre spawns inside that wall and resolves the hit (Bullet.as:476).
+            if (!plan.FromWall)
+            {
+                UnitController ownerUnit = ResolveOwnerUnit();
+                ITileQueryService tileQuery = ownerUnit != null && ownerUnit.TileQuery != null
+                    ? ownerUnit.TileQuery
+                    : ResolveTileQuery();
+                if (ownerUnit != null && tileQuery != null && tileQuery.Room != null)
+                {
+                    UnitDefinition stats = ownerUnit.Stats;
+                    float bodyHeight = stats != null && stats.Height > 0f ? stats.Height : 0.7f;
+
+                    // AS3 UnitPlayer.as:3542 — the barrel starts at the owner's torso.
+                    Vector2 torsoUnits = new Vector2(
+                        ownerUnit.transform.position.x,
+                        ownerUnit.FeetWorldY + bodyHeight * 0.7f);
+                    Vector2 torsoPx = torsoUnits * TileQueryConstants.UnitToPixel;
+                    Vector2 muzzlePx = spawnUnits * TileQueryConstants.UnitToPixel;
+                    Vector2 originPx = tileQuery.OriginPixel;
+                    RoomInstance room = tileQuery.Room;
+
+                    bool IsSolidAtPx(Vector2 px)
+                    {
+                        Vector2 localPx = px - originPx;
+                        Vector2Int coord = WorldCoordinates.PixelToTile(localPx);
+                        if (tileQuery.ClassifySurface(coord) != SurfaceKind.Solid) return false;
+
+                        TileData tile = room.GetTileAtCoord(coord);
+                        return tile != null && ProjectilePhysicsMath.IsPointInsideSolidTileBounds(
+                            coord.x, coord.y, tile.HeightScale, localPx);
+                    }
+
+                    if (ProjectilePhysicsMath.TryClampBarrelToFirstSolid(
+                            torsoPx, muzzlePx, IsSolidAtPx, out Vector2 clampedPx))
+                    {
+                        spawnUnits = clampedPx * TileQueryConstants.PixelToUnit;
+                    }
+                }
+            }
+
+            Vector3 spawnPos = new Vector3(spawnUnits.x, spawnUnits.y, 0f);
 
             if (_debugSettings?.LogProjectileSpawning == true)
             {

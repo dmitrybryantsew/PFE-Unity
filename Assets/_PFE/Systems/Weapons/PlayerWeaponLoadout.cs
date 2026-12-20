@@ -10,6 +10,8 @@ using PFE.Systems.Audio;
 using PFE.Systems.Combat;
 using PFE.Systems.Inventory;
 using PFE.Systems.Magic;
+using PFE.Systems.Map;
+using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Weapons.Controllers;
 
 namespace PFE.Systems.Weapons
@@ -1486,6 +1488,34 @@ namespace PFE.Systems.Weapons
         }
 
         /// <summary>
+        /// Whether a solid wall tile covers a world-space point — AS3 <c>loc.getAbsTile(x, y).phis == 1</c>
+        /// as read by the hold-point and magic-horn clamps (<c>UnitPlayer.as:3532-3535, 3568-3578</c>).
+        /// Tests both the cell surface kind and the tile's raised-tile solid bounds, so the empty
+        /// upper air of a <c>heightLevel</c> tile does not read as solid.
+        /// </summary>
+        private bool IsSolidTileAtWorld(Vector2 worldUnits)
+        {
+            ITileQueryService query = _ownerUnit != null ? _ownerUnit.TileQuery : null;
+            if (query == null || query.Room == null)
+            {
+                return false;
+            }
+
+            Vector2 worldPx = worldUnits * TileQueryConstants.UnitToPixel;
+            Vector2 localPx = worldPx - query.OriginPixel;
+            Vector2Int coord = WorldCoordinates.PixelToTile(localPx);
+
+            if (query.ClassifySurface(coord) != SurfaceKind.Solid)
+            {
+                return false;
+            }
+
+            TileData tile = query.Room.GetTileAtCoord(coord);
+            return tile != null && ProjectilePhysicsMath.IsPointInsideSolidTileBounds(
+                coord.x, coord.y, tile.HeightScale, localPx);
+        }
+
+        /// <summary>
         /// Where the held weapon sits this tick — the port of AS3 <c>UnitPlayer.setWeaponPos</c>.
         ///
         /// <para><b>Why the derived point wins.</b> AS3 has no hold-point marker: the point is computed
@@ -1547,10 +1577,9 @@ namespace PFE.Systems.Weapons
                 SwappingWeapon = false,
             };
 
-            // No tile predicate: the loadout has no room reference, and the two clamps that use it
-            // only pull the weapon back off a wall it would otherwise poke into. Passing null means
-            // they never fire, which is AS3's result in open ground.
-            return WeaponHoldPointMath.Resolve(inputs, isSolidAt: null);
+            // AS3 UnitPlayer.as:3532-3535 — the hold-point and 15 px ahead probes pull the weapon
+            // back onto the body when either point lands in a solid wall tile.
+            return WeaponHoldPointMath.Resolve(inputs, isSolidAt: IsSolidTileAtWorld);
         }
 
         /// <summary>
@@ -1623,17 +1652,15 @@ namespace PFE.Systems.Weapons
 
                 UnitDefinition boneStats = _ownerUnit.Stats;
 
-                // No tile predicate, for the same reason ResolveHoldPoint passes none: the loadout has
-                // no room reference. A null predicate means AS3's wall guard never fires, which is its
-                // own open-ground result. Wiring it is a one-argument change once the loadout can reach
-                // the land.
+                // AS3 UnitPlayer.as:3568-3578 — a horn bone inside a solid tile drops to the
+                // oracle's `Y - 35`/`Y - 75` px fallback height.
                 return WeaponHoldPointMath.ResolveMagicHorn(
                     hornBone,
                     ownerX:      _ownerUnit.transform.position.x,
                     ownerFeetY:  _ownerUnit.FeetWorldY,
                     bodyHeight:  boneStats != null && boneStats.Height > 0f ? boneStats.Height : 0.7f,
                     isSitting:   false,          // the port has no seated state
-                    isSolidAt:   null);
+                    isSolidAt:   IsSolidTileAtWorld);
             }
 
             if (_ownerUnit == null)

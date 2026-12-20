@@ -2310,6 +2310,209 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "vis.@phisbul is an AS3 blend-mode hint (Weapon.as:619-622), not a physics-body switch.");
         }
 
+        // ── WALL-01: solid tile bounds, barrel wall clamp & point-in-solid hit ────────────────
+
+        [Test]
+        public void IsPointInsideSolidTileBounds_FullTile_MatchesTileBoundsInclusive()
+        {
+            // Tile (2,3) at heightScale 1 occupies x [80,120], y [120,160] in room-local pixels.
+            Assert.IsTrue(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(2, 3, 1f, new Vector2(100f, 140f)));
+            Assert.IsTrue(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(2, 3, 1f, new Vector2(80f, 120f)),
+                "the tile's min edges are inclusive (AS3 X >= phX1 && Y >= phY1).");
+            Assert.IsTrue(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(2, 3, 1f, new Vector2(120f, 160f)),
+                "the tile's max edges are inclusive (AS3 X <= phX2 && Y <= phY2).");
+
+            Assert.IsFalse(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(2, 3, 1f, new Vector2(79.9f, 140f)));
+            Assert.IsFalse(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(2, 3, 1f, new Vector2(120.1f, 140f)));
+            Assert.IsFalse(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(2, 3, 1f, new Vector2(100f, 119.9f)));
+            Assert.IsFalse(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(2, 3, 1f, new Vector2(100f, 160.1f)));
+        }
+
+        [Test]
+        public void IsPointInsideSolidTileBounds_RaisedTiles_SolidOnlyInLowerPart()
+        {
+            // heightLevel 1,2,3 removes a quarter of the cell from the top; solid top drops by 10/20/30 px.
+            Assert.AreEqual(0.75f, 1f - 1 * 0.25f, Tolerance);
+            Assert.IsTrue(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(0, 0, 0.75f, new Vector2(20f, 30f)),
+                "heightLevel 1 solid top is y = 30.");
+            Assert.IsTrue(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(0, 0, 0.75f, new Vector2(20f, 20f)));
+            Assert.IsFalse(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(0, 0, 0.75f, new Vector2(20f, 30.1f)),
+                "heightLevel 1's upper 10 px is empty air.");
+
+            Assert.IsTrue(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(0, 0, 0.5f, new Vector2(20f, 20f)),
+                "heightLevel 2 solid top is y = 20.");
+            Assert.IsFalse(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(0, 0, 0.5f, new Vector2(20f, 20.1f)));
+
+            Assert.IsTrue(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(0, 0, 0.25f, new Vector2(20f, 10f)),
+                "heightLevel 3 solid top is y = 10.");
+            Assert.IsFalse(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(0, 0, 0.25f, new Vector2(20f, 10.1f)));
+            Assert.IsFalse(ProjectilePhysicsMath.IsPointInsideSolidTileBounds(0, 0, 0.25f, new Vector2(20f, 35f)),
+                "the empty upper air of a raised tile must never read as solid.");
+        }
+
+        [Test]
+        public void TryClampBarrelToFirstSolid_NullPredicateOrClearAir_ReturnsFalseAtMuzzle()
+        {
+            Vector2 start = new Vector2(0f, 150f);
+            Vector2 muzzle = new Vector2(87.5f, 150f);
+
+            Assert.IsFalse(ProjectilePhysicsMath.TryClampBarrelToFirstSolid(
+                start, muzzle, null, out Vector2 clampedNull));
+            Assert.AreEqual(muzzle, clampedNull, "with no predicate the muzzle is left untouched.");
+
+            Assert.IsFalse(ProjectilePhysicsMath.TryClampBarrelToFirstSolid(
+                start, muzzle, _ => false, out Vector2 clampedAir));
+            Assert.AreEqual(muzzle, clampedAir);
+        }
+
+        [Test]
+        public void TryClampBarrelToFirstSolid_OneTileWall_ClampsInsideFirstWallTile()
+        {
+            // Torso at x=0, muzzle at x=87.5; one 40 px wall tile occupies x [40,80].
+            Vector2 start = new Vector2(0f, 150f);
+            Vector2 muzzle = new Vector2(87.5f, 150f);
+
+            bool clamped = ProjectilePhysicsMath.TryClampBarrelToFirstSolid(
+                start, muzzle, p => p.x >= 40f && p.x <= 80f, out Vector2 hitPx);
+
+            Assert.IsTrue(clamped, "the barrel crosses the wall tile between torso and muzzle.");
+            Assert.That(hitPx.x, Is.GreaterThanOrEqualTo(40f));
+            Assert.That(hitPx.x, Is.LessThanOrEqualTo(44f),
+                "the first sample inside the wall is within one 4 px step of the entry edge.");
+            Assert.That(hitPx.x, Is.LessThan(80f), "the clamp lands inside the first wall tile, not past it.");
+        }
+
+        [Test]
+        public void TryClampBarrelToFirstSolid_MuzzleAlreadyInsideWall_ClampsToEntryEdge()
+        {
+            Vector2 start = new Vector2(0f, 150f);
+            Vector2 muzzle = new Vector2(60f, 150f);
+
+            bool clamped = ProjectilePhysicsMath.TryClampBarrelToFirstSolid(
+                start, muzzle, p => p.x >= 40f, out Vector2 hitPx);
+
+            Assert.IsTrue(clamped);
+            Assert.That(hitPx.x, Is.GreaterThanOrEqualTo(40f));
+            Assert.That(hitPx.x, Is.LessThanOrEqualTo(44f),
+                "the clamp reports the entry side of the wall, not the muzzle buried inside it.");
+        }
+
+        [Test]
+        public void TryClampBarrelToFirstSolid_ThickWall_ClampsToFirstWallTileNotLaterTiles()
+        {
+            Vector2 start = new Vector2(0f, 150f);
+            Vector2 muzzle = new Vector2(200f, 150f);
+
+            // A 3-tile-thick wall spanning x [40,160].
+            bool clamped = ProjectilePhysicsMath.TryClampBarrelToFirstSolid(
+                start, muzzle, p => p.x >= 40f && p.x <= 160f, out Vector2 hitPx);
+
+            Assert.IsTrue(clamped);
+            Assert.That(hitPx.x, Is.GreaterThanOrEqualTo(40f));
+            Assert.That(hitPx.x, Is.LessThanOrEqualTo(44f));
+            Assert.That(hitPx.x, Is.LessThan(80f), "the first wall tile is the one at x [40,80].");
+        }
+
+        [Test]
+        public void TryClampBarrelToFirstSolid_ZeroLengthBarrel_ReturnsTrueOnlyInsideSolid()
+        {
+            Vector2 inside = new Vector2(60f, 150f);
+            Assert.IsTrue(ProjectilePhysicsMath.TryClampBarrelToFirstSolid(
+                inside, inside, _ => true, out Vector2 clampedInside));
+            Assert.AreEqual(inside, clampedInside, "zero-length barrel inside solid clamps to its own point.");
+
+            Assert.IsFalse(ProjectilePhysicsMath.TryClampBarrelToFirstSolid(
+                inside, inside, _ => false, out Vector2 clampedAir));
+            Assert.AreEqual(inside, clampedAir);
+        }
+
+        [Test]
+        public void TryClampBarrelToFirstSolid_SolidOnlyAtMuzzle_IncludesEndpoint()
+        {
+            Vector2 start = new Vector2(0f, 150f);
+            Vector2 muzzle = new Vector2(87.5f, 150f);
+
+            bool clamped = ProjectilePhysicsMath.TryClampBarrelToFirstSolid(
+                start, muzzle, p => p == muzzle, out Vector2 hitPx);
+
+            Assert.IsTrue(clamped, "i == steps samples the muzzle endpoint itself.");
+            Assert.AreEqual(muzzle, hitPx);
+        }
+
+        [Test]
+        public void WALL01_Loadout_HoldAndHornPointsPassSolidTilePredicate()
+        {
+            string loadout = SourceLint.ReadStripped("Systems/Weapons/PlayerWeaponLoadout.cs");
+
+            string hold = SourceLint.MethodBody(loadout, "private Vector2 ResolveHoldPoint(IWeaponStats weaponDef = null)");
+            Assert.That(hold, Does.Contain("isSolidAt: IsSolidTileAtWorld"),
+                "ResolveHoldPoint must pass the real tile predicate, not null (AS3 UnitPlayer.as:3532-3535).");
+            Assert.That(hold, Does.Not.Contain("isSolidAt: null"),
+                "the stale no-tile-predicate wiring must not survive.");
+
+            string horn = SourceLint.MethodBody(loadout, "private Vector2 ResolveHornPoint()");
+            Assert.That(horn, Does.Contain("IsSolidTileAtWorld"),
+                "ResolveHornPoint must pass the tile predicate for AS3 UnitPlayer.as:3568-3578.");
+            Assert.That(horn, Does.Not.Contain("isSolidAt:   null"));
+
+            string probe = SourceLint.MethodBody(loadout, "private bool IsSolidTileAtWorld(Vector2 worldUnits)");
+            Assert.That(probe, Does.Contain("SurfaceKind.Solid"),
+                "the predicate must narrow to phis == 1 (SurfaceKind.Solid), excluding grates/platforms.");
+            Assert.That(probe, Does.Contain("IsPointInsideSolidTileBounds("),
+                "the predicate must check the tile's raised-tile solid bounds, not only the cell.");
+        }
+
+        [Test]
+        public void WALL01_Projectile_TileContactHitsSolidCentreBeforeHollowSweep()
+        {
+            string source = SourceLint.ReadStripped(ProjectilePath);
+            string body = SourceLint.MethodBody(
+                source, "private bool TryTileContact(Vector2 fromPx, Vector2 deltaPx, out Vector2 contactPx)");
+
+            Assert.That(body, Does.Contain("IsSolidBlockingPoint(fromPx"),
+                "centreSolid must use the bounds-aware solid check.");
+            Assert.That(body, Does.Contain("if (centreSolid)"),
+                "a centre inside a solid tile must report the hit directly (AS3 Bullet.as:476).");
+            Assert.That(body, Does.Contain("contactPx          = fromPx;"),
+                "the point-in-solid hit reports at the shot's own position.");
+
+            int centreHit = body.IndexOf("if (centreSolid)", System.StringComparison.Ordinal);
+            int sweep = body.IndexOf("_physicsWorld.TrySweepTiles(", System.StringComparison.Ordinal);
+            Assert.That(centreHit, Is.GreaterThanOrEqualTo(0));
+            Assert.That(sweep, Is.GreaterThan(centreHit),
+                "the point-in-solid hit must precede TrySweepTiles so hollow Box2D chain interiors cannot drop it.");
+
+            string init = SourceLint.MethodBody(
+                source, "public void Initialize(float damage, float speed, Vector2 direction,");
+            Assert.That(init, Does.Contain("IsPointInsideSolidTileBounds("),
+                "the fromWall/_inWall spawn check must use the same bounds-aware solid test as TryTileContact.");
+
+            string forward = SourceLint.MethodBody(
+                source, "private bool TryFindSolidTileAlongForwardHalf(");
+            Assert.That(forward, Does.Contain("IsSolidBlockingPoint(probePx"),
+                "the forward half probe must use the bounds-aware solid check for raised tiles.");
+        }
+
+        [Test]
+        public void WALL01_ProjectileSpawner_ClampsNonFromWallBarrelBeforeFactoryCreate()
+        {
+            string spawn = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectileSpawnerPath), "private void SpawnProjectile(ShotPlan plan)");
+
+            Assert.That(spawn, Does.Contain("if (!plan.FromWall)"),
+                "fromWall rounds arm inWall and must not be pulled back (Weapon.as:1479-1491).");
+            Assert.That(spawn, Does.Contain("ProjectilePhysicsMath.TryClampBarrelToFirstSolid("),
+                "non-fromWall shots must clamp the barrel segment to the first solid tile crossed.");
+            Assert.That(spawn, Does.Contain("IsPointInsideSolidTileBounds("),
+                "the clamp predicate must honour raised-tile solid bounds.");
+
+            int clamp = spawn.IndexOf("TryClampBarrelToFirstSolid(", System.StringComparison.Ordinal);
+            int create = spawn.IndexOf("_factory.Create(", System.StringComparison.Ordinal);
+            Assert.That(clamp, Is.GreaterThanOrEqualTo(0));
+            Assert.That(create, Is.GreaterThan(clamp),
+                "the clamped spawn position must be computed before the projectile is created.");
+        }
+
         private static bool HasMarkerAbove(string source, string fieldDeclaration, string marker)
         {
             string[] lines = source.Split('\n');
