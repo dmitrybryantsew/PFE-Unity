@@ -88,6 +88,27 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         void Fly(float thrustX, float thrustY);
 
+        /// <summary>
+        /// AS3 <c>turnX</c> — the wall side the physics step reported on its last move, consumed
+        /// once: <c>1</c> was a left-wall hit, <c>-1</c> a right-wall hit, <c>0</c> none
+        /// (<c>Unit.as:2064-2082</c>).
+        /// </summary>
+        int ConsumeTurnX();
+
+        /// <summary>
+        /// AS3 <c>turnY</c> — the vertical contact the physics step reported, consumed once:
+        /// <c>1</c> was a ceiling hit, <c>-1</c> a floor hit, <c>0</c> none
+        /// (<c>Unit.as:2404-2467</c>, AS3's down-positive convention).
+        /// </summary>
+        int ConsumeTurnY();
+
+        /// <summary>
+        /// AS3's <c>dx = aiDx = 0; dy = aiDy = 0</c> — the bat's ceiling roost
+        /// (<c>UnitBat.as:239-240</c>). Zeroes the unit's current velocity through the physics seam
+        /// so it works on both the motor and the motor-less driver.
+        /// </summary>
+        void ClearVelocity();
+
         /// <summary>The brain's <c>ApplyFacing</c> — writes both the controller and the blackboard.</summary>
         void ApplyFacing(int direction);
 

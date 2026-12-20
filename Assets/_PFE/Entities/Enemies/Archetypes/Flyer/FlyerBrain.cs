@@ -5,7 +5,6 @@ using PFE.Systems.Campaign;
 using PFE.Systems.Combat;
 using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
-using PFE.Systems.Physics;
 using PFE.Systems.Weapons;
 using UnityEngine;
 
@@ -91,9 +90,6 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>AS3 <c>accel</c> — the per-frame thrust added to <c>dx</c>/<c>dy</c>.</summary>
         protected float _accel = 2f;
 
-        /// <summary>AS3 <c>brake</c> — the flyer's deadzone, <c>0.3</c> in the shipped rows.</summary>
-        protected float _brake = 0.3f;
-
         /// <summary>
         /// The live <c>maxSpeed</c> handed to the flight brake. AS3 rewrites <c>maxSpeed</c> every frame
         /// from the state; the physics step has to read the same value or a charge/dive is clamped to a
@@ -108,6 +104,13 @@ namespace PFE.Entities.Enemies.Archetypes
         /// would shrink every bloat by up to 27 % and re-roll it each time.
         /// </summary>
         bool _speedJittered;
+
+        /// <summary>
+        /// The definition id the jitter was applied to. A repeat tuning call with the same id must not
+        /// touch <c>_maxSpeed</c>; a different definition is a genuinely different body and re-jitters
+        /// the whole walk/run pair together (see <see cref="FlyerControlMath.ShouldRejitter"/>).
+        /// </summary>
+        string _jitteredDefinitionId;
 
         // The active family module — resolved from _kind by SyncModule, the same composition seam the
         // trap family uses. Never accessed without going through SyncModule first.
@@ -163,11 +166,19 @@ namespace PFE.Entities.Enemies.Archetypes
             _kind = UnitArchetypeRules.FlyerKindFor(def.id);
             SyncModule();
 
-            _maxSpeed = def.moveSpeed > 0f ? def.moveSpeed : 5f;
+            // The brake itself is resolved by the controller seam (`ApplyFlightBrakeToPixels`) from
+            // the same definition's `braking`, so the brain no longer keeps its own copy.
             _accel = def.Acceleration > 0f ? def.Acceleration : 2f;
-            _brake = UnitFlyPhysics.ResolveBrake(def.braking);
 
-            if (_speedJittered)
+            // ── The jitter guard must come BEFORE any write to `_maxSpeed` ──────────────────────────
+            //
+            // `Awake`, `Initialize` and `OnDefinitionAssigned` all reach this method. The old body
+            // assigned `_maxSpeed = def.moveSpeed` above the early return, so every repeat call reset
+            // the walk speed to the raw definition value while `_runSpeed` kept the jitter — the two
+            // diverged by up to 10 %, and the bat's `runSpeed = maxSpeed * 2` invariant with them.
+            // The jitter is the oracle's CONSTRUCTOR fact (`UnitBloat.as:64`, `UnitBat.as:44`), so it
+            // is applied once per definition id and never re-derived from a matching repeat call.
+            if (!FlyerControlMath.ShouldRejitter(_speedJittered, _jitteredDefinitionId, def.id))
             {
                 return;
             }
@@ -176,18 +187,12 @@ namespace PFE.Entities.Enemies.Archetypes
             // `walkSpeed = maxSpeed; runSpeed = maxSpeed * 2` (`:66-70`).
             // `UnitBat.as:44` — `maxSpeed += Math.random() * 2 - 1`, then the same two lines (`:45-46`).
             // Two different jitters, both applied once, both before the walk/run split.
-            if (_kind == FlyerKind.Bloat)
-            {
-                _maxSpeed *= 0.9f + UnityEngine.Random.value * 0.2f;
-            }
-            else if (_kind == FlyerKind.Bat)
-            {
-                _maxSpeed += UnityEngine.Random.value * 2f - 1f;
-            }
-
-            _runSpeed = def.runSpeed > 0f ? def.runSpeed : _maxSpeed * 2f;
+            float baseSpeed = def.moveSpeed > 0f ? def.moveSpeed : 5f;
+            _maxSpeed = FlyerControlMath.JitteredMaxSpeed(_kind, baseSpeed, UnityEngine.Random.value);
+            _runSpeed = FlyerControlMath.ResolveRunSpeed(def.runSpeed, _maxSpeed);
             _speedCap = _maxSpeed;
             _speedJittered = true;
+            _jitteredDefinitionId = def.id;
         }
 
         /// <summary>
@@ -381,20 +386,32 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </param>
         protected void Fly(float thrustX, float thrustY)
         {
-            Vector2 velocity = _controller.VelocityPixelsPerFrame;
+            if (_controller == null)
+            {
+                return;
+            }
 
             // `forces()` runs BEFORE `control()` in AS3, so the cap and the deadzone act on the velocity
             // the previous frame left behind and this frame's thrust is added afterwards. Doing it the
             // other way round would zero the thrust itself whenever it was under `brake`, and a bat's
             // state-6 thrust of 6 px/frame would survive while a bloat's 1.4 would not.
-            velocity = UnitFlyPhysics.ApplyBrake(velocity, _speedCap, _brake, 1f);
+            //
+            // The brake goes through the controller's seam, not `UnitFlyPhysics.ApplyBrake` directly,
+            // for three reasons: it resolves the same maxSpeed/brake the driver would (including this
+            // tick's `_speedCap`), it honours AS3's `t_throw` gate (Unit.as:1936), and it uses the
+            // tick's real rate frames instead of a hard-coded 30 Hz frame.
+            _controller.SetFlySpeedCapPixelsPerFrame(_speedCap);
+            Vector2 velocity = _controller.ApplyFlightBrakeToPixels(
+                _controller.VelocityPixelsPerFrame, _controller.FlightBrakeRateFrames);
+
             velocity.x += thrustX;
             velocity.y += thrustY;
 
-            // The physics step applies the same brake again on the value it is handed. Handing it the live
-            // cap is what makes that second pass a no-op instead of a clamp back to the definition's walk
-            // speed.
-            _controller.SetFlySpeedCapPixelsPerFrame(_speedCap);
+            // The driver must not brake a second time on the value it is handed: the thrust above has
+            // already survived this tick's `forces()`. The mark is consumed by whichever gravity arm
+            // runs next (UnitController.ApplyGravity here, TilePhysicsController.ApplyGravity on the
+            // motor path), so the brake executes exactly once per tick in the oracle's order.
+            _controller.MarkFlightBrakeAppliedByBrain();
 
             // ── Why the velocity is ASSIGNED as well as commanded ────────────────────────────────
             //
@@ -589,6 +606,9 @@ namespace PFE.Entities.Enemies.Archetypes
 
         void IFlyerModuleHost.ApplyStep(in FlyerStep step) => ApplyStep(step);
         void IFlyerModuleHost.Fly(float thrustX, float thrustY) => Fly(thrustX, thrustY);
+        int IFlyerModuleHost.ConsumeTurnX() => _controller != null ? _controller.ConsumeTurnX() : 0;
+        int IFlyerModuleHost.ConsumeTurnY() => _controller != null ? _controller.ConsumeTurnY() : 0;
+        void IFlyerModuleHost.ClearVelocity() => _controller?.ClearVelocity();
         void IFlyerModuleHost.ApplyFacing(int direction) => ApplyFacing(direction);
         void IFlyerModuleHost.StopMovement() => StopMovement();
 

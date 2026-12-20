@@ -31,6 +31,8 @@ namespace PFE.Entities.Enemies.Archetypes
 
             Host.SpeedCap = FlyerControlMath.BloatMaxSpeed(Host.FamilyState, Host.MaxSpeed, Host.RunSpeed);
 
+            ApplyTurnFeedback();
+
             // `dx += this.aiDx * accel + Math.random() * 2 - 1;` and the same for dy (`:276-277`). The
             // jitter is ±1 px/frame against a thrust of `accel * 0.7` = 1.4, which is why a bloat wobbles
             // rather than tracking a line — it is the oracle's own noise, not a decoration.
@@ -56,6 +58,31 @@ namespace PFE.Entities.Enemies.Archetypes
             // `var _loc1_ = attKorp(celUnit);` (`:306`) — contact damage, every tick, self-gated on the
             // AABB overlap and the target's i-frames.
             Host.TryContactAttack(Host.Blackboard.TargetUnit, 1f);
+        }
+
+        /// <summary>
+        /// <c>UnitBloat.as:265-275</c> — consume the physics step's wall/floor/ceiling contacts,
+        /// turn the drift vector into the surface, and let the facing follow the wall. Runs before
+        /// the thrust, exactly as the oracle's <c>control()</c> does.
+        /// </summary>
+        void ApplyTurnFeedback()
+        {
+            int turnX = Host.ConsumeTurnX();
+            int turnY = Host.ConsumeTurnY();
+            if (turnX == 0 && turnY == 0)
+            {
+                return;
+            }
+
+            FlyerTurnResponse response =
+                FlyerControlMath.BloatTurn(turnX, turnY, Host.SteerX, Host.SteerY);
+
+            Host.SteerX = response.DirX;
+            Host.SteerY = response.DirY;
+            if (response.Facing != 0)
+            {
+                Host.ApplyFacing(response.Facing);
+            }
         }
 
         /// <summary>

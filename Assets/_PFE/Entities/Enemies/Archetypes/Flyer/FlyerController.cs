@@ -55,6 +55,16 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         protected override bool IsFlying => Brain != null && Brain.IsFlying;
 
+        /// <summary>
+        /// AS3 <c>elast</c> — <c>UnitBat.as:47</c> sets it to <c>0.5</c>, and nothing else in the
+        /// family does: <c>UnitBloat</c> keeps the base <c>0</c>, and <c>Unit.as:4371</c> zeroes it
+        /// on death, so a corpse stops bouncing. The physics drivers read this through
+        /// <see cref="UnitController.WallElasticityValue"/> and reflect a wall hit by it
+        /// (<c>Unit.as:2069-2080</c>); a zero elasticity is the dead stop every other unit gets.
+        /// </summary>
+        protected override float WallElasticity =>
+            IsAlive && Brain != null && Brain.Kind == FlyerKind.Bat ? 0.5f : 0f;
+
         // ── UnitBloat death facts (the deleted BloatController) ───────────────────────────────────
 
         /// <summary>

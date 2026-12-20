@@ -387,6 +387,10 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public int EmitCalls { get; private set; }
             public UnitController ChildToEmit { get; set; }
 
+            public int PendingTurnX { get; set; }
+            public int PendingTurnY { get; set; }
+            public int ClearVelocityCalls { get; private set; }
+
             public void ApplyStep(in FlyerStep step)
             {
                 Steps.Add(step);
@@ -405,6 +409,23 @@ namespace PFE.Tests.Editor.Entities.Enemies
             }
 
             public void Fly(float thrustX, float thrustY) => Flies.Add(new Vector2(thrustX, thrustY));
+
+            public int ConsumeTurnX()
+            {
+                int turn = PendingTurnX;
+                PendingTurnX = 0;
+                return turn;
+            }
+
+            public int ConsumeTurnY()
+            {
+                int turn = PendingTurnY;
+                PendingTurnY = 0;
+                return turn;
+            }
+
+            public void ClearVelocity() => ClearVelocityCalls++;
+
             public void ApplyFacing(int direction) => Facings.Add(direction);
             public void StopMovement() => StopMovementCalls++;
             public void TryContactAttack(UnitController target, float damageScale) => ContactScales.Add(damageScale);

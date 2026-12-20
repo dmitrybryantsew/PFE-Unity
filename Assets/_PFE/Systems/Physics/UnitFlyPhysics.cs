@@ -53,9 +53,14 @@ namespace PFE.Systems.Physics
     /// <c>UnitDataImporter.ParseMovement</c>'s brake read), and <c>&lt;unit id='npc'&gt;</c> is one of
     /// those rows, so the live path gets the absorbing brake.</para>
     ///
-    /// <para>The two drivers therefore call this from where the oracle calls <c>forces()</c>: the
-    /// motor-less path from <c>UnitController.ApplyGravity</c>, the motor from
-    /// <c>TilePhysicsController.ApplyGravity</c> — both above the unit's own <c>TickControl</c>.</para>
+    /// <para><b>Who calls this, and once per tick.</b> A flyer driven by <c>FlyerBrain</c> applies
+    /// the brake itself, pre-thrust, from the brain's <c>control()</c>, and marks the tick so the
+    /// physics driver does not repeat it (<c>UnitController.ConsumeFlightBrakeAppliedByBrain</c>).
+    /// A flyer with no such brain — the fly-to-waypoint NPC verb, a griffin, a pet, a boss — still
+    /// gets exactly one brake from its driver: the motor-less path from
+    /// <c>UnitController.ApplyGravity</c>, the motor from <c>TilePhysicsController.ApplyGravity</c>.
+    /// Two brakes in one tick would decay the fresh thrust a second time
+    /// (<c>0.7 * (0.7 * v + thrust)</c> instead of <c>0.7 * v + thrust</c>).</para>
     /// </summary>
     public static class UnitFlyPhysics
     {
@@ -110,9 +115,11 @@ namespace PFE.Systems.Physics
         /// per step regardless.
         /// </param>
         /// <remarks>
-        /// The <c>t_throw</c> gate (<c>Unit.as:1936</c>) — "a thrown unit keeps its momentum" — is not
-        /// modelled, because the port has no throw timer on a unit; a thrown unit here is a
-        /// <c>RoomObjectPhysicsLayer</c> prop, not a <c>Unit</c>. Recorded rather than invented.
+        /// The <c>t_throw</c> gate (<c>Unit.as:1936</c>) — "a thrown unit keeps its momentum" — is
+        /// <b>not</b> part of this pure helper: it takes only numbers. The gate is applied by the
+        /// caller's seam, <c>UnitController.ApplyFlightBrakeToPixels</c>, which returns the velocity
+        /// untouched while <c>ThrowTicks &gt; 0</c> (<c>UnitController.cs</c>, the throw block). Every
+        /// live path goes through that seam, so a thrown unit does keep its momentum.
         /// </remarks>
         public static Vector2 ApplyBrake(Vector2 velocityPixelsPerFrame, float maxSpeed, float brake,
             float rateFrames)

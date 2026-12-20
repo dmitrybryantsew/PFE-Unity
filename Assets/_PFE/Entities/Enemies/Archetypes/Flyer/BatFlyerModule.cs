@@ -44,6 +44,8 @@ namespace PFE.Entities.Enemies.Archetypes
                 Host.SpeedCap = cap.Value;
             }
 
+            ApplyTurnFeedback();
+
             if (FlyerControlMath.BatThrusts(Host.FamilyState))
             {
                 // `dx += this.aiDx * accel + Math.random() * 2 - 1;` (`:259-260`), and `* 3` in the dive
@@ -63,6 +65,43 @@ namespace PFE.Entities.Enemies.Archetypes
             }
 
             ExecuteAttacks();
+        }
+
+        /// <summary>
+        /// <c>UnitBat.as:229-248</c> — consume the physics step's wall/floor/ceiling contacts. A
+        /// wall reverses the steering vector and the facing; a floor or an ordinary ceiling
+        /// reverses the vertical component; a <b>wandering</b> bat that hits the ceiling roosts
+        /// instead — velocity zeroed and <c>aiSpok = aiState = 0</c>.
+        /// </summary>
+        void ApplyTurnFeedback()
+        {
+            int turnX = Host.ConsumeTurnX();
+            int turnY = Host.ConsumeTurnY();
+            if (turnX == 0 && turnY == 0)
+            {
+                return;
+            }
+
+            FlyerTurnResponse response = FlyerControlMath.BatTurn(
+                turnX, turnY, Host.SteerX, Host.SteerY, Host.FamilyState);
+
+            Host.SteerX = response.DirX;
+            Host.SteerY = response.DirY;
+            if (response.Facing != 0)
+            {
+                Host.ApplyFacing(response.Facing);
+            }
+
+            if (response.ClearVelocity)
+            {
+                Host.ClearVelocity();
+            }
+
+            if (response.Roost)
+            {
+                _awareness = 0;
+                Host.FamilyState = FlyerControlMath.BatIdle;
+            }
         }
 
         /// <summary>

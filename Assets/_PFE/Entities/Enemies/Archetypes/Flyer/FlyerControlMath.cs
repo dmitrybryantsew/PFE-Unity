@@ -223,6 +223,118 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>The thrust multiplier for a bat state — <c>3</c> in the dive, <c>1</c> otherwise.</summary>
         public static float BatThrustFactor(int state) => state == BatDive ? BatDiveThrustFactor : 1f;
 
+        // ── turnX / turnY collision feedback (Unit.as:2064-2082, :2404-2467) ────────────────────
+
+        /// <summary>
+        /// <c>Unit.as:2064-2082</c> — a flyer that touches a wall turns its steering vector away from
+        /// the wall: <c>storona = turnX</c>, <c>aiDx = Math.abs(aiDx) * turnX</c>, then the latch is
+        /// cleared. The physics driver latches <c>turnX = 1</c> on a left-wall hit and <c>-1</c> on a
+        /// right-wall hit (AS3's convention, which is why the sign flips there), so this is the
+        /// pure expression of <c>UnitBloat.as:265-270</c>.
+        /// </summary>
+        public static FlyerTurnResponse BloatTurn(int turnX, int turnY, float aiDx, float aiDy)
+        {
+            int facing = 0;
+            float dx = aiDx;
+            float dy = aiDy;
+
+            if (turnX != 0)
+            {
+                facing = turnX;
+                dx = Mathf.Abs(dx) * turnX;
+            }
+
+            if (turnY != 0)
+            {
+                dy = Mathf.Abs(dy) * turnY;
+            }
+
+            return new FlyerTurnResponse(facing, dx, dy, clearVelocity: false, roost: false);
+        }
+
+        /// <summary>
+        /// <c>UnitBat.as:229-248</c> — the wall half is the bloat's, but the vertical half has the
+        /// roost: a wandering bat (<c>aiState == 1</c>) that touches the <b>ceiling</b>
+        /// (<c>turnY == 1</c>) stops dead and goes back to state 0, clearing its awareness. Every
+        /// other vertical hit reverses <c>aiDy</c> like the bloat.
+        /// </summary>
+        /// <remarks>
+        /// Y is AS3's down-positive convention throughout: <c>turnY == 1</c> is a ceiling hit and
+        /// <c>turnY == -1</c> a floor hit. The physics drivers latch exactly those signs; the port
+        /// negates the vector only inside <see cref="FlyerBrain"/>'s thrust call.
+        /// </remarks>
+        public static FlyerTurnResponse BatTurn(int turnX, int turnY, float aiDx, float aiDy, int aiState)
+        {
+            int facing = 0;
+            float dx = aiDx;
+            float dy = aiDy;
+
+            if (turnX != 0)
+            {
+                facing = turnX;
+                dx = Mathf.Abs(dx) * turnX;
+            }
+
+            if (turnY != 0)
+            {
+                if (turnY == 1 && aiState == BatWander)
+                {
+                    return new FlyerTurnResponse(0, 0f, 0f, clearVelocity: true, roost: true);
+                }
+
+                dy = Mathf.Abs(dy) * turnY;
+            }
+
+            return new FlyerTurnResponse(facing, dx, dy, clearVelocity: false, roost: false);
+        }
+
+        // ── Construction-time speed tuning (UnitBloat.as:64, UnitBat.as:44) ─────────────────────
+
+        /// <summary>
+        /// The one jitter each family applies in its constructor, before the walk/run split:
+        /// <c>UnitBloat.as:64</c> multiplies by <c>0.9 + random * 0.2</c>; <c>UnitBat.as:44</c> adds
+        /// <c>random * 2 - 1</c>. Pure so the multiplier and the addend can be asserted instead of
+        /// living inside a <c>MonoBehaviour</c> whose <c>Random.value</c> cannot run offline.
+        /// </summary>
+        public static float JitteredMaxSpeed(FlyerKind kind, float definitionMoveSpeed, float roll)
+        {
+            if (kind == FlyerKind.Bloat)
+            {
+                return definitionMoveSpeed * (0.9f + roll * 0.2f);
+            }
+
+            if (kind == FlyerKind.Bat)
+            {
+                return definitionMoveSpeed + roll * 2f - 1f;
+            }
+
+            return definitionMoveSpeed;
+        }
+
+        /// <summary>
+        /// <c>walkSpeed = maxSpeed; runSpeed = maxSpeed * 2</c> — the definition's authored run speed
+        /// wins when it has one, otherwise it is twice the (already jittered) walk speed.
+        /// </summary>
+        public static float ResolveRunSpeed(float definitionRunSpeed, float jitteredMaxSpeed)
+            => definitionRunSpeed > 0f ? definitionRunSpeed : jitteredMaxSpeed * 2f;
+
+        /// <summary>
+        /// Whether <see cref="FlyerBrain.ApplyDefinitionTuning"/> may (re)apply the constructor jitter.
+        ///
+        /// <para><b>The bug this makes unrepeatable.</b> The tuning method runs from <c>Awake</c>,
+        /// <c>Initialize</c> and <c>OnDefinitionAssigned</c>, and the old body wrote
+        /// <c>maxSpeed = definition.moveSpeed</c> <i>above</i> the <c>_speedJittered</c> early return.
+        /// Every repeat call therefore reset the jittered walk speed to the raw definition value while
+        /// leaving the jittered run speed alone — the two drifted apart by up to 10 % and the bat's
+        /// <c>runSpeed = maxSpeed * 2</c> invariant broke silently.</para>
+        ///
+        /// <para>Re-jittering is only correct when the unit's definition actually changed: the
+        /// definition id is the identity this class is composed from, so a matching id is the same
+        /// body and the constructor fact must survive.</para>
+        /// </summary>
+        public static bool ShouldRejitter(bool alreadyJittered, string jitteredDefinitionId, string definitionId)
+            => !alreadyJittered || jitteredDefinitionId != definitionId;
+
         /// <summary>
         /// One expiry of the bloat's <c>aiTCh</c> with a target in sight — the
         /// <c>if(celUnit)</c> arm of <c>UnitBloat.as:223-240</c>.
@@ -495,6 +607,35 @@ namespace PFE.Entities.Enemies.Archetypes
             DirY = dirY;
             Facing = facing;
             RedrawDirection = redrawDirection;
+        }
+    }
+
+    /// <summary>
+    /// One application of AS3's <c>turnX</c>/<c>turnY</c> feedback: the steering vector after the
+    /// reversal, the facing the wall imposes, and the two side effects only the bat has.
+    /// </summary>
+    public readonly struct FlyerTurnResponse
+    {
+        /// <summary>The new <c>storona</c>, or <c>0</c> when no wall was touched.</summary>
+        public readonly int Facing;
+
+        /// <summary>The new <c>aiDx</c>/<c>aiDy</c>, still in AS3's Y-down convention.</summary>
+        public readonly float DirX;
+        public readonly float DirY;
+
+        /// <summary><c>UnitBat.as:239-240</c>'s <c>dx = aiDx = 0; dy = aiDy = 0</c>.</summary>
+        public readonly bool ClearVelocity;
+
+        /// <summary>The bat's ceiling roost: <c>aiSpok = aiState = 0</c> (<c>UnitBat.as:241</c>).</summary>
+        public readonly bool Roost;
+
+        public FlyerTurnResponse(int facing, float dirX, float dirY, bool clearVelocity, bool roost)
+        {
+            Facing = facing;
+            DirX = dirX;
+            DirY = dirY;
+            ClearVelocity = clearVelocity;
+            Roost = roost;
         }
     }
 }

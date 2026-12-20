@@ -4348,7 +4348,22 @@ namespace PFE.Entities.Units
             // ground brake to bleed it off, a flyer whose thrust is never capped accelerates for ever.
             if (IsFlying)
             {
-                ApplyFlightBrake();
+                // ── The brake runs exactly once per tick, and the flyer brain already ran it ───────
+                //
+                // AS3's order is `forces() → control() → run()` (Unit.as:1806-1809): the 0.7 cap and
+                // the brake deadzone are applied to the PREVIOUS frame's velocity, then `control()`
+                // adds this frame's thrust. `FlyerBrain.Fly` — the port's `control()` — applies that
+                // brake before it adds thrust and then marks the tick, so repeating it here would
+                // decay the freshly-added thrust a second time (`0.7 * (0.7 * v + thrust)`). That
+                // double brake is the bug this flag removes; a flyer whose brain did NOT brake (a
+                // griffin, a pet, a boss, the fly-to-waypoint NPC verb) still gets the driver's brake,
+                // which is the pre-existing behaviour for every one of them.
+                if (!ConsumeFlightBrakeAppliedByBrain())
+                {
+                    ApplyFlightBrake();
+                }
+
+                ApplyFlyerContactFeedback();
                 return;
             }
 
@@ -4454,6 +4469,171 @@ namespace PFE.Entities.Units
         protected void ApplyFlightBrake()
         {
             As3VelocityPixelsPerFrame = ApplyFlightBrakeToPixels(As3VelocityPixelsPerFrame, 1f);
+        }
+
+        /// <summary>
+        /// The number of canonical 30 Hz frames one step covers — the same number the motor scales
+        /// its own damping by.
+        ///
+        /// <para><b>Why the flyer brain needs it.</b> <c>FlyerBrain.Fly</c> now applies the flight
+        /// brake itself, pre-thrust, so it has to use the rate the physics driver would have used.
+        /// The motor's <c>CanonicalRateFramesPerStep</c> is the authority when a motor owns the
+        /// step; without one the unit's step is the sim clock's, i.e. exactly one AS3 frame.</para>
+        /// </summary>
+        public float FlightBrakeRateFrames =>
+            _cachedTilePhysics != null ? _cachedTilePhysics.CanonicalRateFramesPerStep : 1f;
+
+        // ── turnX / turnY — AS3's collision feedback (Unit.as:2064-2082, :2404-2467) ────────────
+        //
+        // The physics driver latches what it hit; the family module consumes the latch on the NEXT
+        // tick. That one-tick latency is the oracle's: `control()` reads the latch `run()` set on the
+        // previous frame. Signs are AS3's, not the port's y-up ones: turnX = 1 is a left-wall hit,
+        // turnX = -1 a right-wall hit, turnY = 1 a ceiling hit and turnY = -1 a floor hit.
+
+        [LocalOnly(Note = "AS3 turnX; transient collision feedback consumed by the flyer brain")]
+        int _turnX;
+
+        [LocalOnly(Note = "AS3 turnY; transient collision feedback consumed by the flyer brain")]
+        int _turnY;
+
+        [LocalOnly(Note = "The brain applied this tick's flight brake pre-thrust; drivers must not repeat it")]
+        bool _brainAppliedFlightBrake;
+
+        /// <summary>Record a wall hit for the next tick's flyer steering.</summary>
+        public void LatchTurnX(int direction)
+        {
+            if (direction != 0)
+            {
+                _turnX = direction > 0 ? 1 : -1;
+            }
+        }
+
+        /// <summary>Record a floor (<c>-1</c>) or ceiling (<c>1</c>) hit for the next tick's steering.</summary>
+        public void LatchTurnY(int direction)
+        {
+            if (direction != 0)
+            {
+                _turnY = direction > 0 ? 1 : -1;
+            }
+        }
+
+        /// <summary>Take the pending wall contact, clearing it — <c>turnX = 0</c> in AS3's <c>control()</c>.</summary>
+        public int ConsumeTurnX()
+        {
+            int turn = _turnX;
+            _turnX = 0;
+            return turn;
+        }
+
+        /// <summary>Take the pending vertical contact, clearing it — <c>turnY = 0</c> in AS3's <c>control()</c>.</summary>
+        public int ConsumeTurnY()
+        {
+            int turn = _turnY;
+            _turnY = 0;
+            return turn;
+        }
+
+        /// <summary>
+        /// <c>FlyerBrain.Fly</c> has applied this tick's <c>forces()</c> brake. The driver consumes
+        /// this and skips its own copy; see <see cref="ApplyGravity"/>.
+        /// </summary>
+        public void MarkFlightBrakeAppliedByBrain() => _brainAppliedFlightBrake = true;
+
+        /// <summary>Whether the flyer brain already braked this tick; consumes the mark.</summary>
+        public bool ConsumeFlightBrakeAppliedByBrain()
+        {
+            bool applied = _brainAppliedFlightBrake;
+            _brainAppliedFlightBrake = false;
+            return applied;
+        }
+
+        /// <summary>
+        /// <c>UnitBat.as:239-240</c>'s <c>dx = aiDx = 0; dy = aiDy = 0</c>, through the velocity seam
+        /// that works on both drivers. Also clears a pending motor command, so a motor cannot ramp the
+        /// body back toward the speed it was just told to forget.
+        /// </summary>
+        public void ClearVelocity()
+        {
+            SetVelocityPixelsPerFrame(Vector2.zero);
+
+            if (_cachedTilePhysics != null)
+            {
+                _cachedTilePhysics.SetDesiredHorizontalSpeed(0f);
+                _cachedTilePhysics.SetDesiredVerticalSpeed(0f);
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.elast</c> (<c>Unit.as:242</c>, zeroed on death at <c>:4371</c>) — the fraction
+        /// of the horizontal speed a wall hit returns. <c>0</c> is the shipped default and a dead
+        /// stop; <see cref="PFE.Entities.Enemies.Archetypes.FlyerController"/> answers <c>0.5</c> for a
+        /// live <c>UnitBat</c> (<c>UnitBat.as:47</c>).
+        /// </summary>
+        protected virtual float WallElasticity => 0f;
+
+        /// <summary>The physics-facing read of <see cref="WallElasticity"/>, for the motor.</summary>
+        public float WallElasticityValue => WallElasticity;
+
+        /// <summary>
+        /// The motor-less half of AS3's floor/ceiling feedback. A flyer never reaches the grounded
+        /// gravity arm above, so the two vertical contacts are latched here: the ground probe already
+        /// answered the floor this step, and the tile directly above the head answers the ceiling.
+        /// The Y velocity is zeroed on contact exactly as <c>Unit.as:2261</c>/<c>:2416</c> does.
+        /// </summary>
+        void ApplyFlyerContactFeedback()
+        {
+            Vector2 velocity = As3VelocityPixelsPerFrame;
+
+            if (velocity.y < 0f && _isGrounded)
+            {
+                LatchTurnY(-1);
+                velocity.y = 0f;
+                As3VelocityPixelsPerFrame = velocity;
+                return;
+            }
+
+            if (velocity.y > 0f && IsSolidAboveHead())
+            {
+                LatchTurnY(1);
+                velocity.y = 0f;
+                As3VelocityPixelsPerFrame = velocity;
+            }
+        }
+
+        /// <summary>
+        /// Whether a solid wall tile sits immediately above this unit's body — the motor-less
+        /// counterpart of <c>TilePhysicsController.CheckCeilingCollisionAt</c>. Sampled at the two
+        /// body edges one pixel above the head, so a unit flush against a ceiling does not read the
+        /// row it is already standing under.
+        /// </summary>
+        bool IsSolidAboveHead()
+        {
+            if (_tileQuery == null || _collider == null)
+            {
+                return false;
+            }
+
+            Bounds bounds = _collider.bounds;
+            Vector2 origin = _tileQuery.OriginPixel;
+            float unitsToPixels = TileQueryConstants.UnitToPixel;
+
+            float topPixelY = bounds.max.y * unitsToPixels + 1f;
+            int tileY = Mathf.FloorToInt((topPixelY - origin.y) / TileQueryConstants.TileSize);
+
+            int firstTileX = Mathf.FloorToInt(
+                (bounds.min.x * unitsToPixels + 1f - origin.x) / TileQueryConstants.TileSize);
+            int lastTileX = Mathf.FloorToInt(
+                (bounds.max.x * unitsToPixels - 1f - origin.x) / TileQueryConstants.TileSize);
+
+            for (int x = firstTileX; x <= lastTileX; x++)
+            {
+                if (_tileQuery.IsSolidAt(new Vector2Int(x, tileY)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -4797,7 +4977,16 @@ namespace PFE.Entities.Units
 
             if (resolution.Blocked)
             {
-                SetVelocityX(0f);
+                // AS3 `Unit.as:2069-2080` / `:2225`: a wall writes `turnX` and reflects `dx` by
+                // `elast`. `elast` is 0 for every shipped unit, so the reflection is a dead stop for
+                // everything except a live bat (`UnitBat.as:47`, also pinned in FlyerController).
+                // The position response is unchanged — UnitWallMotion has already clamped the body
+                // flush to the wall face; this only decides what velocity is carried out of it.
+                bool hitLeftWall = deltaXUnits < 0f;
+                LatchTurnX(hitLeftWall ? 1 : -1);
+
+                float reflected = Mathf.Abs(_velocity.x) * WallElasticity;
+                SetVelocityX(hitLeftWall ? reflected : -reflected);
             }
 
             return resolution;
