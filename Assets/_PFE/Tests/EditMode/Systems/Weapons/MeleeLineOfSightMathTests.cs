@@ -358,8 +358,13 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         [Test]
         public void TheTriggerAsksTheLineQuestionBeforeItDamages()
         {
-            string body = SourceLint.MethodBody(
-                SourceLint.ReadStripped(VolumePath), "private void OnTriggerEnter2D(Collider2D other)");
+            string source = SourceLint.ReadStripped(VolumePath);
+
+            string trigger = SourceLint.MethodBody(source, "private void OnTriggerEnter2D(Collider2D other)");
+            Assert.That(trigger, Does.Contain("TryApplyUnitHit(other)"),
+                "the trigger and the synchronous segment sweep must share the one unit-hit path.");
+
+            string body = SourceLint.MethodBody(source, "private void TryApplyUnitHit(Collider2D other)");
 
             Assert.That(body, Does.Contain("IsLineBlockedTo(other)"),
                 "AS3 cancels the swing outright (`this.off = true; return`, Bullet.as:517-519) — the " +

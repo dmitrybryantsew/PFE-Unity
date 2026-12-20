@@ -975,6 +975,137 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(settings, Does.Contain("RightShiftBindingPath ="),
                 "the path has to be declared once, in the settings type both sides read");
         }
+
+        // ── 12. HOOF-02: synchronous sweeps, dedup, dedicated volume, impact noise ──
+
+        /// <summary>
+        /// The hooves must own a dedicated <see cref="MeleeHitVolume"/> rather than borrowing the
+        /// equipped melee weapon's <c>_meleeHitVolume</c>. Sharing one volume let equipping or
+        /// swinging a melee weapon clobber an in-flight hoof strike (and vice versa), whereas AS3
+        /// gives <c>WKick</c> its own <c>Bullet</c> beside the held weapon (<c>UnitPlayer.as:431</c>).
+        /// </summary>
+        [Test]
+        public void PlayerWeaponLoadout_GivesTheHoovesADedicatedHitVolume()
+        {
+            string source = SourceLint.ReadStripped(LoadoutPath);
+
+            Assert.That(source, Does.Contain("private MeleeHitVolume _hoofHitVolume;"),
+                "positive control: the dedicated hoof volume field must exist");
+            Assert.That(source, Does.Contain("ResolveHoofHitVolume()"),
+                "the dedicated hoof volume must be built/resolved at runtime");
+
+            string resolve = SourceLint.MethodBody(source, "private MeleeHitVolume ResolveHoofHitVolume()");
+            Assert.That(resolve, Does.Contain("SweepThickness"),
+                "the dedicated hoof volume must narrow its sweep thickness (0.08 = 8 px)");
+
+            string build = SourceLint.MethodBody(source, "private void BuildPunchWeapon()");
+            Assert.That(build, Does.Contain("CreateHoofStrike"),
+                "positive control: this has to be BuildPunchWeapon's real body");
+            Assert.That(build, Does.Contain("_punchController.HitVolume = _hoofHitVolume"),
+                "the hooves must drive their own volume, not the melee weapon's shared one");
+            Assert.That(build, Does.Not.Contain("_punchController.HitVolume = _meleeHitVolume"),
+                "sharing _meleeHitVolume lets an equipped melee swing clobber an active hoof strike");
+        }
+
+        /// <summary>
+        /// <c>MeleeHitVolume</c> must keep AS3's per-swing target dedup (<c>Bullet.parr</c>) and resolve
+        /// unit hits synchronously inside <c>BindMove</c> (matching <c>Bullet.bindMove</c> calling
+        /// <c>run()</c> immediately), so all five hoof lines resolve on the single fire frame.
+        /// </summary>
+        [Test]
+        public void MeleeHitVolume_DedupsTargetsPerSwing_AndSweepsUnitsSynchronously()
+        {
+            string source = SourceLint.ReadStripped(HitVolumePath);
+
+            Assert.That(source, Does.Contain("_hitTargetsThisSwing"),
+                "positive control: the per-swing target set must exist (AS3 Bullet.parr)");
+
+            string active = SourceLint.MethodBody(source, "public void SetActive(bool active)");
+            Assert.That(active, Does.Contain("_hitTargetsThisSwing.Clear()"),
+                "the target dedup must reset on each swing's enable edge");
+
+            string bind = SourceLint.MethodBody(source, "public void BindMove(Vector2 prevTip, Vector2 currTip)");
+            Assert.That(bind, Does.Contain("SweepUnitsAlongSegment(prevTip, currTip)"),
+                "BindMove must resolve unit contacts immediately, not wait for a physics step");
+
+            string sweep = SourceLint.MethodBody(source,
+                "private void SweepUnitsAlongSegment(Vector2 prevTip, Vector2 currTip)");
+            Assert.That(sweep, Does.Contain("Physics2D.OverlapCapsule("),
+                "the synchronous unit sweep must query the capsule overlap");
+            Assert.That(sweep, Does.Contain("TryApplyUnitHit("),
+                "every found collider must go through the shared unit-hit path");
+
+            string hit = SourceLint.MethodBody(source, "private void TryApplyUnitHit(Collider2D other)");
+            Assert.That(hit, Does.Contain("_hitTargetsThisSwing.Add(damageable)"),
+                "a unit may be hit at most once per swing even when several lines cross it");
+            Assert.That(hit, Does.Contain("damageable.CanBeHit"),
+                "corpse parity: gate on CanBeHit, not IsAlive");
+
+            int gate = hit.IndexOf("IsLineBlockedTo(other)", System.StringComparison.Ordinal);
+            int add  = hit.IndexOf("_hitTargetsThisSwing.Add(damageable)", System.StringComparison.Ordinal);
+            Assert.That(gate, Is.GreaterThanOrEqualTo(0),
+                "positive control: the wall LoS gate has to remain in the shared hit path");
+            Assert.That(add, Is.GreaterThan(gate),
+                "the dedup must come AFTER the LoS gate, so a blocked corner line cannot consume " +
+                "the target's one hit before a clear line reaches it");
+        }
+
+        /// <summary>
+        /// The hoof/melee noise (400 px for the punch) is <c>Unit.crash(bullet)</c>'s
+        /// <c>makeNoise(weap.noise, true)</c>, reached only from the tile/door arm of
+        /// <c>Bullet.run</c>. An empty swing must stay silent.
+        /// </summary>
+        [Test]
+        public void MeleeHitVolume_EmitsNoiseOnlyOnTileOrDoorImpact()
+        {
+            string source = SourceLint.ReadStripped(HitVolumePath);
+
+            string sweep = SourceLint.MethodBody(source,
+                "private void SweepTilesForImpact(Vector2 prevTip, Vector2 currTip)");
+            Assert.That(sweep, Does.Contain("noiseRadius"),
+                "the impact noise radius comes from the weapon definition");
+            Assert.That(sweep, Does.Contain("MakeNoise("),
+                "it must go through the same UnitController.MakeNoise path as projectile noise");
+
+            int latch = sweep.IndexOf("_tileHitThisSwing = true", System.StringComparison.Ordinal);
+            int noise = sweep.IndexOf("MakeNoise(", System.StringComparison.Ordinal);
+            Assert.That(latch, Is.GreaterThanOrEqualTo(0),
+                "positive control: the one-tile latch is still there");
+            Assert.That(noise, Is.GreaterThan(latch),
+                "noise must fire only after a surface was actually hit, not on an empty swing");
+
+            string unarmed = SourceLint.ReadStripped(UnarmedControllerPath);
+            string melee = SourceLint.ReadStripped("Sim/Weapons/Controllers/MeleeWeaponController.cs");
+            Assert.That(unarmed, Does.Contain("makeNoise:        false"),
+                "hoof plans must not announce noise on an empty swing");
+            Assert.That(melee, Does.Contain("makeNoise:        false"),
+                "melee plans must not announce noise on an empty swing");
+        }
+
+        /// <summary>
+        /// The hoof probe must answer <c>HoofTileProbe.Missing</c> when there is no room/query, and
+        /// the strike sound must play at the owner's body position (AS3 <c>WKick.as:30-31, :81, :105</c>).
+        /// </summary>
+        [Test]
+        public void PlayerWeaponLoadout_ProbesMissingTilesAndPlaysHoofSoundAtTheBody()
+        {
+            string source = SourceLint.ReadStripped(LoadoutPath);
+
+            string probe = SourceLint.MethodBody(source,
+                "private HoofTileProbe ProbeTileForHoofStrike(Vector2 world)");
+            Assert.That(probe, Does.Contain("HoofTileProbe.Missing"),
+                "a null room/query must answer Missing (getAbsTile null), not (exists=true, 0)");
+            Assert.That(probe, Does.Not.Contain("new HoofTileProbe(true, 0f)"),
+                "the old null-room fallback marked air as existing with threshold 0");
+            Assert.That(probe, Does.Contain("TryProbeDoorProp("),
+                "closed doors/barricades carry their own threshold on the prop");
+
+            string tickPunch = SourceLint.MethodBody(source, "private void TickPunch()");
+            Assert.That(tickPunch, Does.Contain("_ownerUnit.transform.position"),
+                "AS3 WKick plays the strike sample at owner.X/owner.Y");
+            Assert.That(tickPunch, Does.Not.Contain("_soundService?.Play(strikeSound, holdPoint)"),
+                "the old hold-point playback placed the hoof sound at the wrong body height");
+        }
     }
 
     /// <summary>

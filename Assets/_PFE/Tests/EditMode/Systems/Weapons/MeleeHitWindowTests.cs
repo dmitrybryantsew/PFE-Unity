@@ -2,6 +2,7 @@
 using NUnit.Framework;
 using UnityEngine;
 using PFE.Data.Definitions;
+using PFE.Systems.Combat;
 using PFE.Systems.Weapons;
 using PFE.Systems.Weapons.Controllers;
 
@@ -97,16 +98,19 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             }
         }
 
-        private static WeaponDefinition MakeDef(MeleeType type, float rapid, float minReach, float reach)
+        private static WeaponSpec MakeDef(MeleeType type, float rapid, float minReach, float reach)
         {
-            var def = ScriptableObject.CreateInstance<WeaponDefinition>();
-            def.weaponId      = $"test_melee_{type}";
-            def.weaponType    = WeaponType.Melee;
-            def.meleeType     = type;
-            def.rapid         = rapid;
-            def.meleeDlina    = reach;      // AS3 phis@long
-            def.meleeMinDlina = minReach;   // AS3 phis@minlong
-            return def;
+            // WeaponSpec, not ScriptableObject.CreateInstance<WeaponDefinition>: the offline
+            // harness throws ECall before the first assertion on any Unity object allocation.
+            return new WeaponSpec
+            {
+                weaponId      = $"test_melee_{type}",
+                weaponType    = WeaponType.Melee,
+                meleeType     = type,
+                rapid         = rapid,
+                meleeDlina    = reach,      // AS3 phis@long
+                meleeMinDlina = minReach,   // AS3 phis@minlong
+            };
         }
 
         /// <summary>
@@ -150,7 +154,6 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 ctrl.Tick(Dt, hold, hold, aim);
 
             ctrl.Dispose();
-            UnityEngine.Object.DestroyImmediate(def);
             return vol;
         }
 
@@ -184,7 +187,6 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             }
 
             ctrl.Dispose();
-            UnityEngine.Object.DestroyImmediate(def);
             return log;
         }
 

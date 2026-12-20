@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using VContainer;
 using PFE.Data.Definitions;
@@ -9,6 +10,7 @@ using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Particles;
 using PFE.Systems.Weapons;
+using PFE.Core;
 using PFE.Core.Messages;
 using MessagePipe;
 
@@ -55,6 +57,26 @@ namespace PFE.Entities.Weapons
         /// strike window, i.e. one per swing.</para>
         /// </summary>
         private bool _tileHitThisSwing;
+
+        /// <summary>
+        /// AS3's <c>Bullet.parr</c> (<c>Bullet.as:392-409</c>; cleared by <c>WKick.as:45</c>): the set
+        /// of targets already struck by this swing, so multiple sweep lines crossing one unit hit it
+        /// at most once. Cleared on the enable edge with the tile latch.
+        /// </summary>
+        [LocalOnly]
+        private readonly HashSet<IDamageable> _hitTargetsThisSwing = new HashSet<IDamageable>();
+
+        /// <summary>Reusable buffer for <see cref="Physics2D.OverlapCapsule"/> in the synchronous sweep.</summary>
+        [LocalOnly]
+        private readonly List<Collider2D> _sweepUnitBuffer = new List<Collider2D>(16);
+
+        /// <summary>
+        /// Thickness of the swept capsule, in world units. Club swings keep the fat 0.2 default; the
+        /// dedicated hoof volume narrows it to 8 px (<c>0.08f</c>) so its sweep approximates AS3's
+        /// point/bullet sweep instead of a wide box.
+        /// </summary>
+        [LocalOnly]
+        public float SweepThickness { get; set; } = 0.2f;
 
         private CapsuleCollider2D _collider;
         private bool _isActive;
@@ -131,17 +153,56 @@ namespace PFE.Entities.Weapons
             Vector2 mid    = (prevTip + currTip) * 0.5f;
             float   length = Vector2.Distance(prevTip, currTip);
             float   angle  = Mathf.Atan2(currTip.y - prevTip.y, currTip.x - prevTip.x) * Mathf.Rad2Deg;
+            float   thickness = SweepThickness > 0f ? SweepThickness : 0.2f;
 
             transform.position = new Vector3(mid.x, mid.y, transform.position.z);
             transform.rotation = Quaternion.Euler(0f, 0f, angle);
 
-            // Resize capsule to span the swept distance, minimum width 0.15 units.
-            _collider.size      = new Vector2(Mathf.Max(length, 0.15f), 0.2f);
+            // Resize capsule to span the swept distance at the configured sweep thickness.
+            _collider.size      = new Vector2(Mathf.Max(length, thickness), thickness);
             _collider.direction = CapsuleDirection2D.Horizontal;
 
             // Tiles are resolved separately: a tile is not an IDamageable, so the trigger above can
             // never see one. See SweepTilesForImpact.
             SweepTilesForImpact(prevTip, currTip);
+
+            // Resolve unit contacts synchronously on the same frame as the bind, matching AS3
+            // Bullet.bindMove (Bullet.as:280-309), which calls run() immediately in a sub-step loop.
+            // This is what lets a hoof strike bind all of its lines and close on the single fire frame
+            // without losing the earlier lines to a physics step that never sees them. The
+            // per-swing dedup in TryApplyUnitHit still lets a long-lived club window fire
+            // OnTriggerEnter2D afterwards without double-hitting.
+            SweepUnitsAlongSegment(prevTip, currTip);
+        }
+
+        /// <summary>
+        /// Ask Unity's physics world for the colliders along the swept capsule and apply unit hits
+        /// immediately. Runs right after the capsule has been positioned for this segment.
+        /// </summary>
+        private void SweepUnitsAlongSegment(Vector2 prevTip, Vector2 currTip)
+        {
+            if (!_isActive) return;
+
+            Vector2 mid    = (prevTip + currTip) * 0.5f;
+            float   length = Vector2.Distance(prevTip, currTip);
+            float   angle  = Mathf.Atan2(currTip.y - prevTip.y, currTip.x - prevTip.x) * Mathf.Rad2Deg;
+            float   thickness = SweepThickness > 0f ? SweepThickness : 0.2f;
+
+            var filter = new ContactFilter2D { useTriggers = true };
+            int hitCount = Physics2D.OverlapCapsule(
+                mid,
+                new Vector2(Mathf.Max(length, thickness), thickness),
+                CapsuleDirection2D.Horizontal,
+                angle,
+                filter,
+                _sweepUnitBuffer);
+
+            for (int i = 0; i < hitCount; i++)
+            {
+                Collider2D hit = _sweepUnitBuffer[i];
+                if (hit == null || hit == _collider) continue;
+                TryApplyUnitHit(hit);
+            }
         }
 
         // ── Tile destruction ──────────────────────────────────────────────────
@@ -216,6 +277,21 @@ namespace PFE.Entities.Weapons
             // `if(!this.tilehit ...)`, and a solid surface AS3 would have sounded is still this sweep's
             // answer even when no damage lands.
             PlaySurfaceImpactSound(doorProp, tile, hitWorld);
+
+            // AS3 tile arm order: popadalo(mat) → sound(mat) → weap.crash() → owner.crash(this) →
+            // loc.hitTile(...) (Bullet.as:480-491). owner.crash(bullet) is makeNoise(weap.noise, true)
+            // (Unit.as:3281-3286), and it is reached only from this tile/door arm — an empty swing
+            // never goes through Weapon.shoot(), so it never shouts.
+            float noiseRadius = _damageContext.Weapon != null
+                ? _damageContext.Weapon.noiseRadius / TileQueryConstants.UnitToPixel
+                : 0f;
+            if (noiseRadius > 0f)
+            {
+                ResolveOwner();
+                int noisePixels = Mathf.RoundToInt(noiseRadius * TileQueryConstants.UnitToPixel);
+                if (_ownerUnit != null && noisePixels > 0)
+                    _ownerUnit.MakeNoise(noisePixels, isEvent: true);
+            }
 
             DecalType decal = _hasDamageContext && _damageContext.Weapon != null
                 ? _damageContext.Weapon.decalType
@@ -440,7 +516,11 @@ namespace PFE.Entities.Weapons
         /// </summary>
         public void SetActive(bool active)
         {
-            if (active) _tileHitThisSwing = false;
+            if (active)
+            {
+                _tileHitThisSwing = false;
+                _hitTargetsThisSwing.Clear();
+            }
 
             _isActive              = active;
             _collider.enabled      = active;
@@ -481,7 +561,26 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private void OnTriggerEnter2D(Collider2D other)
         {
-            if (!_isActive || (other.isTrigger && other.GetComponent<MineObject>() == null)) return;
+            if (!_isActive) return;
+
+            var damageable = other.GetComponent<IDamageable>();
+            // `CanBeHit` — AS3's contact attack reaches `Unit.udarUnit` (`:4125`) with no state test
+            // at all, so a blade damages a corpse exactly as it damages a live unit. `IsAlive` here
+            // made corpses immune to melee while bullets were merely stopped by them.
+            if (damageable == null || !damageable.CanBeHit) return;
+
+            TryApplyUnitHit(other);
+        }
+
+        /// <summary>
+        /// The shared unit-hit path for both the Unity trigger callback and the synchronous segment
+        /// sweep. Applies the mine/trigger filter, <c>CanBeHit</c> gate, faction filter, wall LoS
+        /// gate and per-swing target dedup (<c>Bullet.parr</c>).
+        /// </summary>
+        private void TryApplyUnitHit(Collider2D other)
+        {
+            if (!_isActive || other == null) return;
+            if (other.isTrigger && other.GetComponent<MineObject>() == null) return;
 
             var damageable = other.GetComponent<IDamageable>();
             // `CanBeHit` — AS3's contact attack reaches `Unit.udarUnit` (`:4125`) with no state test
@@ -494,6 +593,7 @@ namespace PFE.Entities.Weapons
             if (_ownerUnit != null)
             {
                 UnitController targetUnit = other.GetComponentInParent<UnitController>();
+                if (targetUnit == _ownerUnit) return;
                 if (targetUnit != null
                     && !FactionRule.CanHitDirectly(_ownerUnit.Faction, targetUnit.Faction))
                 {
@@ -505,6 +605,12 @@ namespace PFE.Entities.Weapons
             // <see cref="IsLineBlockedTo"/> for the oracle and for why the segment starts at the
             // wielder's body rather than at the blade.
             if (IsLineBlockedTo(other)) return;
+
+            // AS3's `b.parr` (Bullet.as:392-409, cleared at WKick.as:45): a unit is hit at most once
+            // per swing even when several sweep lines cross it. Checked after the LoS gate so a
+            // blocked corner segment cannot consume the target's one hit before a clear segment
+            // reaches it.
+            if (!_hitTargetsThisSwing.Add(damageable)) return;
 
             if (_hasDamageContext && _damageSystem != null)
             {

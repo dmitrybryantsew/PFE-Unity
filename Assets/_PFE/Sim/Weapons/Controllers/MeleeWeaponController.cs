@@ -915,7 +915,9 @@ namespace PFE.Systems.Weapons.Controllers
                 playShootSound:   !string.IsNullOrEmpty(_def.soundShoot),
                 spawnShellCasing: false,
                 spawnMuzzleFlash: false,
-                makeNoise:        _def.noiseRadius > 0f,
+                // AS3 melee noise fires from `Unit.crash(bullet)` on a tile/door impact (Bullet.as:482-486),
+                // never on the swing itself; MeleeHitVolume.SweepTilesForImpact emits it.
+                makeNoise:        false,
                 noiseRadius:      _def.noiseRadius / PpuScale,
                 shineRadius:      0);
 

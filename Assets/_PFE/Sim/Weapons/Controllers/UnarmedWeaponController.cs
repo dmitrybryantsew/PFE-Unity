@@ -37,8 +37,11 @@ namespace PFE.Systems.Weapons.Controllers
     ///
     /// <para><b>Delivery.</b> One <see cref="ShotKind.MeleeSweep"/> plan per strike carries the damage
     /// context to <see cref="IMeleeHitVolume"/> (the same seam <c>MeleeWeaponController</c> uses), and
-    /// the controller then walks the segment list through <c>BindMove</c>, one segment per flash frame,
-    /// exactly as the oracle's bullet walks its waypoints. Nothing here becomes a projectile:
+    /// on the single fire frame the controller opens the volume, binds every line through
+    /// <c>BindMove</c> in oracle order, and closes it again. That mirrors AS3 <c>WKick.actions()</c>
+    /// (<c>WKick.as:71-104</c>): all <c>bindMove</c> calls execute in one pass, and
+    /// <c>Bullet.bindMove</c> (<c>Bullet.as:280-309</c>) calls <c>run()</c> immediately for each line
+    /// rather than spreading them across later frames. Nothing here becomes a projectile:
     /// <c>ProjectileSpawner</c> ignores <c>MeleeSweep</c>.</para>
     ///
     /// <para><b>Owner multipliers (WKick.as:47-54, :69).</b> WIRED: <c>punchDamMult</c> scales both
@@ -71,14 +74,12 @@ namespace PFE.Systems.Weapons.Controllers
         public bool ProcessedFlashFrame { get; private set; }
 
         /// <summary>
-        /// True while a strike is still in flight — AS3 <c>t_work &gt; 0</c> / <c>t_attack &gt; 0</c>,
-        /// or the sweep's waypoints are still being walked. A fresh press must be refused rather than
-        /// queued: the oracle's <c>keyPunch</c> arm requires <c>t_work == 0</c>.
+        /// True while a strike is still in flight — AS3 <c>t_work &gt; 0</c> / <c>t_attack &gt; 0</c>.
+        /// The sweep itself completes synchronously on the fire frame, so the timer is the whole busy
+        /// window. A fresh press must be refused rather than queued: the oracle's <c>keyPunch</c> arm
+        /// requires <c>t_work == 0</c>.
         /// </summary>
-        public bool IsBusy => State.TAttack > 0 || HasActiveSegments;
-
-        /// <summary>True while the fixed line path of a strike is still being bound one frame at a time.</summary>
-        public bool HasActiveSegments => _segments != null;
+        public bool IsBusy => State.TAttack > 0;
 
         private float _frameAccum;
         private bool  _attackHeld;
@@ -101,14 +102,14 @@ namespace PFE.Systems.Weapons.Controllers
         /// hit volume out from under the animation.</summary>
         private bool _kick;
 
-        /// <summary>The path this strike is walking, in feet-relative AS3 px. Null outside a strike.</summary>
-        private HoofSegment[] _segments;
-
-        /// <summary>Index of the next segment to bind. AS3's bullet advances its waypoint list.</summary>
-        private int _nextSegment;
-
         /// <summary>The AS3 sound id of the strike that just fired, or null. Read once by the caller.</summary>
         private string _pendingSound;
+
+        /// <summary>
+        /// True only between the synchronous open and close of a strike window inside <see cref="Shoot"/>.
+        /// Used by <see cref="Dispose"/> to close the volume defensively if disposal ever lands mid-strike.
+        /// </summary>
+        private bool _volumeOpen;
 
         // ── Owner inputs ──────────────────────────────────────────────────────
 
@@ -217,7 +218,16 @@ namespace PFE.Systems.Weapons.Controllers
             return result;
         }
 
-        public void Dispose() => State.Dispose();
+        public void Dispose()
+        {
+            if (_volumeOpen)
+            {
+                _volumeOpen = false;
+                HitVolume?.SetActive(false);
+            }
+
+            State.Dispose();
+        }
 
         /// <summary>
         /// The AS3 sound id of the strike that fired this tick — <c>m_big</c> for the kick,
@@ -300,10 +310,6 @@ namespace PFE.Systems.Weapons.Controllers
             if (State.TAttack == Mathf.RoundToInt(_def.rapid) - HoofStrikeRules.FireFrameOffset)
                 Shoot();
 
-            // The bullet walks its waypoint list one segment per frame (`Bullet.bindMove` →
-            // `run()`), so the volume visits each line in the oracle's order.
-            StepSegments();
-
             if (State.TRet   > 0) State.TRet--;
             if (State.TShoot > 0) State.TShoot--;
             if (State.TAuto  > 0) State.TAuto--;
@@ -344,10 +350,10 @@ namespace PFE.Systems.Weapons.Controllers
             }
 
             // ── The path ────────────────────────────────────────────────────────────────────
-            // Handed a zero origin: the rules return feet-relative pixels, and BindSegment adds the
+            // Handed a zero origin: the rules return feet-relative pixels, and the bind loop adds the
             // body back. Same arithmetic the oracle does with absolute X/Y, one conversion less.
-            _segments    = HoofStrikeRules.Segments(_kick, overLowTile, x: 0f, feetY: 0f, storona: _storona);
-            _nextSegment = 0;
+            HoofSegment[] segments = HoofStrikeRules.Segments(
+                _kick, overLowTile, x: 0f, feetY: 0f, storona: _storona);
 
             // ── Damage (WKick.as:47-49, :66-70) ─────────────────────────────────────────────
             // AS3 stamps the two hit procs on the bullet at fire time, like any weapon.
@@ -389,27 +395,47 @@ namespace PFE.Systems.Weapons.Controllers
                 dmgCtx = dmgCtx.WithDestroyTiles(KickDestroy);
 
             // ── Arm the volume ──────────────────────────────────────────────────────────────
-            // AS3 sets `b.tilehit = false` and `b.off = false` here; the port's equivalent latch is
-            // cleared by SetActive(true) (see MeleeHitVolume).
+            // AS3 sets `b.tilehit = false`, `b.off = false` and `b.parr = null` here; the port's
+            // equivalents are cleared by SetActive(true) (see MeleeHitVolume).
             //
             // The PAYLOAD goes on before the window opens, and that order is the fix for "the kick
-            // cannot break anything". This controller binds its first line in the same tick it
-            // publishes its plan (StepSegments below), while PlayerWeaponLoadout only forwards a
-            // plan's damage to the volume at the END of that tick — so before this line existed the
-            // first line of every strike swept with the *previous* strike's payload, and the first
-            // strike of a run swept with none at all (SweepTilesForImpact returns early on
-            // `!_hasDamageContext`). For the back kick that first line is the low one, the only line
-            // that can reach a wall, so a kick after a punch spent its one tile hit on the punch's
-            // destroy=4 instead of Pers.kickDestroy=30, and the opening kick of a run did nothing at
-            // all. The loadout's forward is now a second, identical write.
+            // cannot break anything". The controller sweeps every line inside this same tick, while
+            // PlayerWeaponLoadout only forwards a plan's damage at the END of that tick — so before
+            // this line existed the first line of every strike swept with the *previous* strike's
+            // payload, and the first strike of a run swept with none at all
+            // (SweepTilesForImpact returns early on `!_hasDamageContext`). For the back kick that
+            // first line is the low one, the only line that can reach a wall, so a kick after a punch
+            // spent its one tile hit on the punch's destroy=4 instead of Pers.kickDestroy=30, and the
+            // opening kick of a run did nothing at all. The loadout's forward is now a second,
+            // identical write for the melee volume; the hooves use their own dedicated volume.
             HitVolume?.SetDamageContext(dmgCtx);
             HitVolume?.SetActive(true);
+            _volumeOpen = true;
+
+            // ── The sweep (WKick.as:71-104) ─────────────────────────────────────────────────
+            // All lines are bound in oracle order on this single fire frame. AS3's `bindMove`
+            // (Bullet.as:280-309) calls `run()` synchronously for each line's sub-steps, so nothing
+            // is deferred to later frames; MeleeHitVolume resolves both tiles and units immediately.
+            for (int i = 0; i < segments.Length; i++)
+            {
+                HoofSegment seg = segments[i];
+
+                // Feet-relative px → world units. `FromY` is `-height` (AS3 writes `Y - h` with Y
+                // down), so subtracting it moves the line UP in Unity.
+                Vector2 from = new Vector2(bodyX + seg.FromX / PpuScale, feetY - seg.FromY / PpuScale);
+                Vector2 to   = new Vector2(bodyX + seg.ToX   / PpuScale, feetY - seg.ToY   / PpuScale);
+
+                HitVolume?.BindMove(from, to);
+            }
+
+            _volumeOpen = false;
+            HitVolume?.SetActive(false);
 
             // ── Publish ─────────────────────────────────────────────────────────────────────
-            // The plan carries the damage context to the volume through PlayerWeaponLoadout, the same
-            // way a club's does. WorldPosition is the far end of the first line — where the hooves are
-            // at the moment of impact, used by impact effects and the debug overlay.
-            HoofSegment first = _segments[0];
+            // The plan keeps the damage context visible to the loadout and observers, the same way a
+            // club's does. WorldPosition is the far end of the first line — where the hooves are at
+            // the moment of impact, used by impact effects and the debug overlay.
+            HoofSegment first = segments[0];
             Vector2 impactPos = new Vector2(
                 bodyX + first.FromX / PpuScale,
                 feetY - first.FromY / PpuScale);
@@ -426,7 +452,9 @@ namespace PFE.Systems.Weapons.Controllers
                                    playShootSound:   false,   // the oracle's cue is hard-coded, see ConsumeStrikeSound
                                    spawnShellCasing: false,
                                    spawnMuzzleFlash: false,
-                                   makeNoise:        _def.noiseRadius > 0f,
+                                   // AS3 hoof noise (Unit.crash → makeNoise(weap.noise, true)) fires only
+                                   // on a tile/door impact, never on an empty swing; MeleeHitVolume emits it.
+                                   makeNoise:        false,
                                    noiseRadius:      _def.noiseRadius / PpuScale,
                                    shineRadius:      0),
                 meleePrevTip:  impactPos,
@@ -434,52 +462,6 @@ namespace PFE.Systems.Weapons.Controllers
 
             _pendingSound = _kick ? HoofStrikeRules.KickSound : HoofStrikeRules.PunchSound;
             State.NoteShot();
-        }
-
-        // ── The sweep ─────────────────────────────────────────────────────────
-
-        /// <summary>
-        /// Bind the next line of the strike, or close the volume when the list is spent.
-        ///
-        /// <para><b>One segment per flash frame, not all at once.</b> A <c>BindMove</c> repositions one
-        /// capsule; issuing five in a single frame would leave only the last one standing when physics
-        /// ran, so four of the five lines could never hit a unit. Spreading them is also what the
-        /// oracle does — the bullet walks its waypoints at <c>speed</c> px/frame.</para>
-        /// </summary>
-        private void StepSegments()
-        {
-            if (_segments == null) return;
-
-            if (_nextSegment >= _segments.Length)
-            {
-                EndStrike();
-                return;
-            }
-
-            BindSegment(_segments[_nextSegment++]);
-        }
-
-        private void BindSegment(in HoofSegment seg)
-        {
-            if (HitVolume == null) return;
-
-            float ox = Owner.HasValue ? Owner.Value.X          : _lastHoldPoint.x;
-            float oy = Owner.HasValue ? Owner.Value.FeetWorldY : _lastHoldPoint.y;
-
-            // Feet-relative px → world units. `FromY` is `-height` (AS3 writes `Y - h` with Y down),
-            // so subtracting it moves the line UP in Unity.
-            Vector2 from = new Vector2(ox + seg.FromX / PpuScale, oy - seg.FromY / PpuScale);
-            Vector2 to   = new Vector2(ox + seg.ToX   / PpuScale, oy - seg.ToY   / PpuScale);
-
-            HitVolume.BindMove(from, to);
-        }
-
-        /// <summary>Close the sweep. AS3's bullet simply expires (<c>liv</c>) once its moves are spent.</summary>
-        private void EndStrike()
-        {
-            _segments    = null;
-            _nextSegment = 0;
-            HitVolume?.SetActive(false);
         }
     }
 }

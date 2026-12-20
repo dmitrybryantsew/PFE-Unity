@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 using PFE.Data.Definitions;
@@ -283,6 +284,71 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "and never runs it, so the hoof must still strike");
         }
 
+        // ── Synchronous fire-frame sweep (HOOF-02) ────────────────────────────
+
+        private sealed class RecordingHitVolume : IMeleeHitVolume
+        {
+            public readonly List<string> Events = new List<string>();
+            public readonly List<(Vector2 from, Vector2 to)> Binds = new List<(Vector2, Vector2)>();
+            public readonly List<bool> Toggles = new List<bool>();
+
+            public void SetDamageContext(DamageContext ctx) => Events.Add("context");
+
+            public void SetActive(bool active)
+            {
+                Toggles.Add(active);
+                Events.Add(active ? "on" : "off");
+            }
+
+            public void BindMove(Vector2 prevTip, Vector2 currTip)
+            {
+                Binds.Add((prevTip, currTip));
+                Events.Add("bind");
+            }
+        }
+
+        /// <summary>
+        /// <c>WKick.actions()</c> calls every <c>bindMove</c> in one pass (<c>WKick.as:71-104</c>) and
+        /// <c>Bullet.bindMove</c> (<c>Bullet.as:280-309</c>) runs each immediately. The port must not
+        /// defer the five front-hoof lines to later frames: the volume opens, binds all five in order,
+        /// and closes on the single fire frame, and the plan carries <c>MakeNoise == false</c> because
+        /// hoof noise is impact-only.
+        /// </summary>
+        [Test]
+        public void Punch_BindsAllFiveLines_SynchronouslyOnTheSingleFireFrame()
+        {
+            RecordingHitVolume vol = RunSingleStrike(kick: false, out ShotPlan plan);
+
+            Assert.AreEqual(5, vol.Binds.Count,
+                "WKick.as:91-104 binds five lines; all of them must run on the fire frame.");
+            CollectionAssert.AreEqual(new[] { true, false }, vol.Toggles,
+                "the volume opens and closes on the same fire frame.");
+            CollectionAssert.AreEqual(
+                new[] { "context", "on", "bind", "bind", "bind", "bind", "bind", "off" },
+                vol.Events,
+                "all five lines must be bound between SetActive(true) and SetActive(false) on one frame.");
+            Assert.IsFalse(plan.Cues.MakeNoise,
+                "hoof noise fires on tile/door impact (Unit.crash), never on an empty swing.");
+        }
+
+        /// <summary>The back kick binds its two lines synchronously in the same way.</summary>
+        [Test]
+        public void Kick_BindsBothLines_SynchronouslyOnTheSingleFireFrame()
+        {
+            RecordingHitVolume vol = RunSingleStrike(kick: true, out ShotPlan plan);
+
+            Assert.AreEqual(2, vol.Binds.Count,
+                "WKick.as:73-79 binds two lines; both must run on the fire frame.");
+            CollectionAssert.AreEqual(new[] { true, false }, vol.Toggles,
+                "the volume opens and closes on the same fire frame.");
+            CollectionAssert.AreEqual(
+                new[] { "context", "on", "bind", "bind", "off" },
+                vol.Events,
+                "both lines must be bound between SetActive(true) and SetActive(false) on one frame.");
+            Assert.IsFalse(plan.Cues.MakeNoise,
+                "the kick's noise is impact-only as well.");
+        }
+
         // ── Helpers ───────────────────────────────────────────────────────────
 
         /// <summary>
@@ -348,6 +414,41 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             var heights = new float[segs.Length];
             for (int i = 0; i < segs.Length; i++) heights[i] = segs[i].HeightAboveFeet(FeetY);
             return heights;
+        }
+
+        /// <summary>
+        /// Drive one press until the strike fires, capture the plan, then keep ticking with the
+        /// trigger released to prove nothing was deferred to a later flash frame.
+        /// </summary>
+        private static RecordingHitVolume RunSingleStrike(bool kick, out ShotPlan plan)
+        {
+            plan = default;
+
+            UnarmedWeaponController ctrl = NewController();
+            var vol = new RecordingHitVolume();
+            ctrl.HitVolume = vol;
+
+            Vector2 hold = Vector2.zero;
+            ctrl.Kick = kick;
+            ctrl.BeginAttack();
+
+            bool fired = false;
+            for (int i = 0; i < 16 && !fired; i++)
+            {
+                ctrl.Tick(1f / 30f, hold, hold, Vector2.right);
+                fired = ctrl.State.ShotsFired > 0;
+            }
+
+            Assert.IsTrue(fired, "control: the strike must fire within 16 flash frames.");
+
+            IReadOnlyList<ShotPlan> plans = ctrl.FlushShotPlans();
+            Assert.AreEqual(1, plans.Count, "one strike publishes one MeleeSweep plan.");
+            plan = plans[0];
+
+            ctrl.EndAttack();
+            for (int i = 0; i < 10; i++) ctrl.Tick(1f / 30f, hold, hold, Vector2.right);
+            ctrl.Dispose();
+            return vol;
         }
     }
 }

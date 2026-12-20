@@ -132,13 +132,13 @@ namespace PFE.Systems.Weapons
         // ── The segment list ──────────────────────────────────────────────────
 
         /// <summary>
-        /// The bullet's path for one strike, in the order <c>bindMove</c> was called.
+        /// The bullet's path for one strike, in the order <c>bindMove</c> is called on the fire frame.
         ///
-        /// <para><b>Order is not cosmetic.</b> AS3 pushes each <c>bindMove</c> into the bullet's
-        /// waypoint list and the bullet walks them in order at <c>speed</c> px/frame
-        /// (<c>Bullet.as</c>), so the first segment is the first tile it can hit. The two branches order
-        /// their lines differently for the same reason: the high line goes first when there is a low
-        /// obstacle to clear.</para>
+        /// <para><b>Order is not cosmetic.</b> AS3 calls each <c>bindMove</c> synchronously on the
+        /// single fire frame (<c>WKick.as:71-104</c>), and <c>Bullet.bindMove</c> (<c>Bullet.as:280-309</c>)
+        /// immediately walks each line's sub-steps via <c>run()</c>, so the first segment is the first
+        /// tile/unit it can hit. The two branches order their lines differently for the same reason:
+        /// the high line goes first when there is a low obstacle to clear.</para>
         /// </summary>
         /// <param name="kick">The run-key flag (<c>WKick.kick</c>).</param>
         /// <param name="overLowTile">The probe's answer, <see cref="OverLowTile"/>.</param>

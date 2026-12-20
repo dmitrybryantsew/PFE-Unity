@@ -11,6 +11,7 @@ using PFE.Systems.Combat;
 using PFE.Systems.Inventory;
 using PFE.Systems.Magic;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Weapons.Controllers;
 
@@ -74,6 +75,14 @@ namespace PFE.Systems.Weapons
         [Tooltip("MeleeHitVolume on a trigger child of the weapon GameObject. " +
                  "Assigned to MeleeWeaponController.HitVolume on equip. Leave null if not using melee.")]
         private MeleeHitVolume _meleeHitVolume;
+
+        /// <summary>
+        /// The hooves' own sweep surface, separate from <see cref="_meleeHitVolume"/>. Built under the
+        /// player rig (child <c>"HoofHitVolume"</c>) with a thin <c>0.08f</c> capsule, so equipping or
+        /// swinging a melee weapon can never clobber an active hoof strike (and vice versa).
+        /// </summary>
+        [LocalOnly]
+        private MeleeHitVolume _hoofHitVolume;
 
         /// <summary>
         /// The rig that draws the player, used for one thing: reading the head's <c>konec</c> part,
@@ -271,6 +280,36 @@ namespace PFE.Systems.Weapons
         {
             // Also covers this object itself, which is where an editor-authored rig sometimes puts it.
             return GetComponentInChildren<MeleeHitVolume>(includeInactive: true);
+        }
+
+        private const string HoofHitVolumeName = "HoofHitVolume";
+        private const float  HoofSweepThickness = 0.08f;   // 8 px, close to AS3's point/bullet sweep
+
+        /// <summary>
+        /// Find or build the hooves' dedicated <see cref="MeleeHitVolume"/> child. Reusing a pre-authored
+        /// <c>"HoofHitVolume"</c> if present, otherwise creating one with a trigger
+        /// <see cref="CapsuleCollider2D"/>; the thin <see cref="HoofSweepThickness"/> keeps the hoof
+        /// sweep close to AS3's point test while leaving the club volume's default 0.2 thickness alone.
+        /// </summary>
+        private MeleeHitVolume ResolveHoofHitVolume()
+        {
+            Transform existing = transform.Find(HoofHitVolumeName);
+            GameObject go = existing != null ? existing.gameObject : new GameObject(HoofHitVolumeName);
+
+            if (existing == null)
+            {
+                go.transform.SetParent(transform, false);
+                go.transform.localPosition = Vector3.zero;
+            }
+
+            CapsuleCollider2D capsule = go.GetComponent<CapsuleCollider2D>();
+            if (capsule == null) capsule = go.AddComponent<CapsuleCollider2D>();
+            capsule.isTrigger = true;
+
+            MeleeHitVolume volume = go.GetComponent<MeleeHitVolume>();
+            if (volume == null) volume = go.AddComponent<MeleeHitVolume>();
+            volume.SweepThickness = HoofSweepThickness;
+            return volume;
         }
 
         [Inject]
@@ -835,7 +874,10 @@ namespace PFE.Systems.Weapons
                 return;
             }
 
-            _punchController.HitVolume = _meleeHitVolume;
+            if (_hoofHitVolume == null)
+                _hoofHitVolume = ResolveHoofHitVolume();
+
+            _punchController.HitVolume = _hoofHitVolume;
             _punchController.ProbeTile = ProbeTileForHoofStrike;
         }
 
@@ -921,7 +963,14 @@ namespace PFE.Systems.Weapons
 
             string strikeSound = _punchController.ConsumeStrikeSound();
             if (!string.IsNullOrEmpty(strikeSound))
-                _soundService?.Play(strikeSound, holdPoint);
+            {
+                // AS3 WKick.as:30-31, :81, :105 plays m_big/m_med at the owner's body position
+                // (owner.X, owner.Y), not at the weapon's hold point.
+                Vector2 soundPosition = _ownerUnit != null
+                    ? (Vector2)_ownerUnit.transform.position
+                    : holdPoint;
+                _soundService?.Play(strikeSound, soundPosition);
+            }
 
             foreach (ShotPlan plan in _punchController.FlushShotPlans())
                 _pendingPlans.Add(plan);
@@ -964,7 +1013,10 @@ namespace PFE.Systems.Weapons
                 _ownerUnit != null ? _ownerUnit.TileQuery : null;
             if (query == null || query.Room == null || query.Room.tiles == null)
             {
-                return new HoofTileProbe(true, 0f);
+                // AS3 getAbsTile answers null when there is no room/tile grid at all — that is
+                // `HoofTileProbe.Missing`, not "air with threshold 0". Air still exists as a cell
+                // and is handled by the grid branch below.
+                return HoofTileProbe.Missing;
             }
 
             Vector2 worldPx = world * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel;
@@ -972,7 +1024,56 @@ namespace PFE.Systems.Weapons
             PFE.Systems.Map.TileData data = query.Room.GetTileAtCoord(
                 PFE.Systems.Map.WorldCoordinates.PixelToTile(localPx));
 
+            // A closed door/barricade prop owns the surface on those cells: AS3 stamps the door's
+            // cells as solid tiles with the door's own `thre`, while the port leaves the grid cell as
+            // air/wall with no threshold and keeps the threshold on the DoorPropPresenter. Ask the
+            // prop whenever the cell is empty or door-marked (open doors have no solid collider).
+            if (data == null
+                || data.physicsType == PFE.Systems.Map.TilePhysicsType.Air
+                || data.doorOcclusion != PFE.Systems.Map.TileData.NoDoorOcclusion)
+            {
+                if (TryProbeDoorProp(world, out HoofTileProbe doorProbe))
+                    return doorProbe;
+            }
+
             return new HoofTileProbe(true, data != null ? data.damageThreshold : 0f);
+        }
+
+        /// <summary>
+        /// Probe a closed/living door or barricade prop at <paramref name="world"/> and report its
+        /// authored <c>thre</c> (AS3 <c>Box.thre</c>). Open or destroyed props have no solid collider
+        /// and are rejected, leaving the grid's air cell answer in place.
+        /// </summary>
+        private static bool TryProbeDoorProp(Vector2 world, out HoofTileProbe probe)
+        {
+            probe = default;
+
+            Collider2D[] hits = Physics2D.OverlapBoxAll(world, new Vector2(0.02f, 0.02f), 0f);
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Collider2D hit = hits[i];
+                if (hit == null || hit.isTrigger) continue;
+                if (hit.GetComponent<IDestructibleTile>() == null) continue;
+
+                DoorPropPresenter door = hit.GetComponent<DoorPropPresenter>()
+                                         ?? hit.GetComponentInParent<DoorPropPresenter>();
+                if (door != null)
+                {
+                    if (door.IsOpen || door.IsDestroyed) continue;
+
+                    MapObjectDefinition definition = door.ObjectInstance != null
+                        ? door.ObjectInstance.definition
+                        : null;
+                    float threshold = definition != null ? definition.threshold : 0f;
+                    probe = new HoofTileProbe(true, threshold);
+                    return true;
+                }
+
+                probe = new HoofTileProbe(true, 0f);
+                return true;
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -1117,6 +1218,9 @@ namespace PFE.Systems.Weapons
             if (_meleeHitVolume == null)
                 _meleeHitVolume = ResolveMeleeHitVolume();
 
+            if (_hoofHitVolume == null)
+                _hoofHitVolume = ResolveHoofHitVolume();
+
             // The character rig, for the magic horn point. Optional: an enemy rig or a bare test
             // object has none, and then ResolveHornPoint takes AS3's `catch` branch.
             if (_characterAssembler == null)
@@ -1166,6 +1270,9 @@ namespace PFE.Systems.Weapons
             // container separately.
             if (_meleeHitVolume != null && _resolver != null)
                 _resolver.Inject(_meleeHitVolume);
+
+            if (_hoofHitVolume != null && _resolver != null)
+                _resolver.Inject(_hoofHitVolume);
 
             if (_startingWeaponDef != null)
                 Equip(_startingWeaponDef);
@@ -1394,17 +1501,26 @@ namespace PFE.Systems.Weapons
         {
             if (_pendingPlans.Count == 0) return;
 
-            // Forward damage context of the latest MeleeSweep plan to MeleeHitVolume.
-            // Multiple plans per tick are rare for melee, but we take the last one.
-            if (_meleeHitVolume != null)
+            // Forward damage context of the latest MeleeSweep plan to the melee hit volume — the
+            // equipped melee weapon's own plan only. Hoof plans are stamped on the dedicated
+            // _hoofHitVolume directly by UnarmedWeaponController.Shoot() and must never overwrite the
+            // melee volume's payload (the two volumes are separate).
+            if (_meleeHitVolume != null && _current is MeleeWeaponController meleeCurrent)
             {
+                IWeaponStats meleeDef = meleeCurrent.State?.Def;
                 for (int i = _pendingPlans.Count - 1; i >= 0; i--)
                 {
-                    if (_pendingPlans[i].Kind == ShotKind.MeleeSweep)
+                    ShotPlan plan = _pendingPlans[i];
+                    if (plan.Kind != ShotKind.MeleeSweep) continue;
+                    if (plan.Damage.Weapon != null
+                        && meleeDef != null
+                        && !ReferenceEquals(plan.Damage.Weapon, meleeDef))
                     {
-                        _meleeHitVolume.SetDamageContext(_pendingPlans[i].Damage);
-                        break;
+                        continue;
                     }
+
+                    _meleeHitVolume.SetDamageContext(plan.Damage);
+                    break;
                 }
             }
 
