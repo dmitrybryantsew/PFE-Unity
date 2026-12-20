@@ -422,8 +422,14 @@ namespace PFE.Systems.RPG
         /// only copies <i>upward</i>, so a weapon never loses a value it already had).</para>
         /// </summary>
         [HideInInspector] public float desintegr = 0f;
-        [HideInInspector] public float dexter = 0.0f;
+        [HideInInspector] public float dexter = 1.0f;
         [HideInInspector] public float dodgePlus = 0f;
+        /// <summary>
+        /// AS3 <c>Pers.dexterNoArmor</c> (<c>Pers.as:375</c>, <c>0.25</c>) — the standing evasion
+        /// added to both <c>dexter</c> and <c>dodgePlus</c> when no armour is worn
+        /// (<c>Pers.as:2216-2219</c>).
+        /// </summary>
+        [HideInInspector] public float dexterNoArmor = 0.25f;
         [HideInInspector] public float skin = 0.0f;
         [HideInInspector] public float meleeDamMult = 1.0f;
         [HideInInspector] public float meleeSpdMult = 1.0f;
@@ -1978,14 +1984,32 @@ namespace PFE.Systems.RPG
         /// is the identity. That is the same end AS3 reaches through
         /// <c>armorParameters(currentAmul)</c> on an amulet.</para>
         /// </summary>
-        private void ApplyArmourParameters()
+        private void ApplyArmourParameters(bool alicorn)
         {
-            if (_unitStats == null)
+            ArmourState armour = _unitStats != null ? _unitStats.armour : ArmourState.None;
+
+            // Pers.as:2214-2220 — no plate worn adds the standing dexterNoArmor to both evasion
+            // fields. Skipped under the Alicorn Armor, whose own block replaces this whole branch.
+            if (!armour.IsEquipped)
             {
+                if (!alicorn)
+                {
+                    dexter += dexterNoArmor;
+                    dodgePlus += dexterNoArmor;
+                    TrackFactor("dexter", "noArmor", "add", dexterNoArmor, dexter);
+                }
                 return;
             }
 
-            ArmourState armour = _unitStats.armour;
+            string armourId = _unitStats.ArmourId.Value;
+
+            // Pers.as:2013-2019 — `gg.dexter += armour.dexter; gg.dodgePlus += armour.dexter`.
+            if (armour.dexterity != 0f)
+            {
+                dexter += armour.dexterity;
+                dodgePlus += armour.dexterity;
+                TrackFactor("dexter", armourId, "add", armour.dexterity, dexter);
+            }
 
             // Pers.as:2024 — `gg.showObsInd || param1.showObsInd`. A worn plate that declared @sneak
             // turns the awareness meter on; the `stealth` effect's own write already came through the
@@ -1999,7 +2023,7 @@ namespace PFE.Systems.RPG
             if (armour.sneak != 1f)
             {
                 visiMult *= 1f - armour.sneak;
-                TrackFactor("visiMult", _unitStats.ArmourId.Value, "mult", 1f - armour.sneak, visiMult);
+                TrackFactor("visiMult", armourId, "mult", 1f - armour.sneak, visiMult);
             }
         }
 
@@ -2869,7 +2893,7 @@ namespace PFE.Systems.RPG
             // lists them as "not in the oracle" but they are the benign class: a field with a writer
             // downstream, unlike lockAtt/pinBreak/barterLvl/etc., which had none.
             critInvis = 0f;
-            dexter = 0.0f;
+            dexter = 1.0f;
             dodgePlus = 0f;
             skin = 0.0f;
             // The twelve ids that used to fall through ApplyNamedStat's default arm (see the field
@@ -3473,18 +3497,14 @@ namespace PFE.Systems.RPG
             }
 
             // 5.4 The equipped armour's non-combat contributions — AS3 `Pers.armorParameters()`
-            // (`Pers.as:2011-2087`), called from `setParameters` at `:2212`. It runs AFTER the skill
-            // and perk passes because every field it touches is one of their targets (`visiMult`
-            // starts at 1, `meleeDamMult` at 1, `dexter` at 0), and BEFORE `setInvParameters` below,
-            // which is the order the oracle has.
-            //
-            // **Only the concealment half is ported.** `sneak`/`showObsInd` are here because they are
-            // the stealth channel; `dexter`, `crit`, `radVul`, `h2oMult`, the three damage multipliers
-            // and `tre` are still unported — `EquipmentData` carries the values and `PipPageInvView`
-            // prints them, but nothing folds them into the character block. That is a known, separate
-            // gap, and it is recorded here rather than left to look like `sneak` is special-cased by
-            // accident. A future pass adding `dexter` belongs in this same method.
-            ApplyArmourParameters();
+            // (`Pers.as:2011-2087`), called from `setParameters` at `:2212`, with the no-armour
+            // `dexterNoArmor` fallback right after (`:2214-2220`). It runs AFTER the skill and perk
+            // passes because every field it touches is one of their targets (`visiMult` starts at 1,
+            // `meleeDamMult` at 1, `dexter` at 1), and BEFORE `setInvParameters` below, which is the
+            // order the oracle has. The remaining `armorParameters` channels (`crit`, `radVul`,
+            // `h2oMult`, damage multipliers, `tre`, `ableFly`, resists) are still unported — see
+            // RPG-02.
+            ApplyArmourParameters(alicorn);
 
             // 5.5 Apply held-item <sk> rows (AS3 Pers.setInvParameters, Pers.as:2290-2307).
             // AS3 iterates the "pers" loot group and calls setSkillParam(itemXml, 1) for every item

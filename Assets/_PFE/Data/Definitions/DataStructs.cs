@@ -815,9 +815,9 @@ namespace PFE.Data.Definitions
         /// This field was previously named <c>dexPenalty</c>, which read the sign backwards for
         /// exactly that item.</para>
         ///
-        /// <para><b>No consumer yet.</b> AS3 aggregates it inside <c>Pers.armorParameters()</c>, which
-        /// the port has no equivalent of — so this is imported data waiting for that subsystem, not a
-        /// live modifier. It is populated because dropping it would lose the value silently.</para>
+        /// <para><b>Consumed by</b> <c>Pers.armorParameters()</c> (<c>Pers.as:2013-2019</c>) through
+        /// <see cref="PFE.Sim.Combat.ArmourState.dexterity"/> and
+        /// <c>CharacterStats.ApplyArmourParameters</c>.</para>
         /// </summary>
         public float dexterity;              // Signed dexterity modifier  AS3 @dexter
 

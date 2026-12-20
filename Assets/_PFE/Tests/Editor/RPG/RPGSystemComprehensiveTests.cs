@@ -772,13 +772,18 @@ namespace PFE.Tests.Editor.RPG
             //
             // An earlier revision of the port invented "+0.15 dexter per sneak point", which is
             // the `dexter` PERK's slope, not the skill's. This test now pins the oracle: the skill
-            // alone must leave dexter untouched.
+            // alone must leave dexter untouched. The baseline is the standing naked value
+            // (dexter=1 + dexterNoArmor=0.25, Pers.as:874,2216-2219), not zero.
+            characterStats.SetSkillLevel("sneak", 0);
+            characterStats.RecalculateStats();
+            float baselineDexter = characterStats.dexter;
+
             for (int level = 0; level <= 20; level += 5)
             {
                 characterStats.SetSkillLevel("sneak", level);
                 characterStats.RecalculateStats();
 
-                Assert.AreEqual(0f, characterStats.dexter, 0.001f,
+                Assert.AreEqual(baselineDexter, characterStats.dexter, 0.001f,
                     $"Sneak raw {level} must not change dexter — AS3's sneak skill has no dexter modifier");
             }
         }

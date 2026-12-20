@@ -217,7 +217,8 @@ namespace PFE.Systems.Inventory
                 // an <upd> — so the flag is per-level in the data but per-armour on the instance, and
                 // AS3 never clears it. OR-ing across the table reproduces "set once, stays set": a
                 // plate whose level 2 dropped the attribute still shows the meter while level 0 is worn.
-                showObsInd: AnyLevelDeclaresSneak());
+                showObsInd: AnyLevelDeclaresSneak(),
+                dexterity: equipment.dexterity);
         }
 
         /// <summary>

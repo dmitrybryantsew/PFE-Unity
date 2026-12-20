@@ -1,6 +1,8 @@
 ﻿using NUnit.Framework;
+using PFE.Data.Definitions;
 using PFE.Entities.Player;
 using PFE.Entities.Units;
+using PFE.Systems.Inventory;
 using PFE.Systems.RPG;
 using PFE.Systems.RPG.Data;
 using UnityEngine;
@@ -233,6 +235,51 @@ namespace PFE.Tests.Editor.RPG
             Assert.AreEqual(160f, newStats.torsHp, 1e-2f);
 
             Object.DestroyImmediate(newGo);
+        }
+
+        [Test]
+        [Description("Naked level-1 player has dexterity 1 + dexterNoArmor (0.25) per Pers.as:874,2216-2219")]
+        public void RecalculateStats_NakedLevel1Player_HasStandingDexterity125()
+        {
+            _charStats.RecalculateStats();
+
+            Assert.AreEqual(1.25f, _charStats.dexter, 1e-4f,
+                "Pers.as:874 seeds dexter=1; :2216-2219 adds dexterNoArmor=0.25 with no armour worn.");
+            Assert.AreEqual(0.25f, _charStats.dodgePlus, 1e-4f,
+                "dodgePlus receives the same dexterNoArmor addition.");
+            Assert.AreEqual(1.25f, _unitStats.dexterity, 1e-4f,
+                "Unit.dexter must carry the folded value so HitAvoidance can divide by it.");
+            Assert.AreEqual(0.25f, _unitStats.dodge, 1e-4f);
+        }
+
+        [Test]
+        [Description("Equipped armour dexterity folds into dexter and dodgePlus instead of dexterNoArmor")]
+        public void RecalculateStats_EquippedArmour_FoldsDexterityIntoDexAndDodge()
+        {
+            var definition = ScriptableObject.CreateInstance<ItemDefinition>();
+            definition.itemId = "test_plate";
+            definition.equipment = new EquipmentData
+            {
+                armor = 10,
+                magicArmor = 5,
+                reliability = 0.8f,
+                dexterity = 0.15f,
+            };
+            var item = new GameArmorInstance(definition);
+
+            _unitStats.EquipArmour(item);
+
+            Assert.AreEqual(1.15f, _charStats.dexter, 1e-4f,
+                "Pers.as:2013-2019 adds armour.dexter to gg.dexter instead of dexterNoArmor.");
+            Assert.AreEqual(0.15f, _charStats.dodgePlus, 1e-4f);
+            Assert.AreEqual(1.15f, _unitStats.dexterity, 1e-4f);
+
+            _unitStats.UnequipArmour();
+            Assert.AreEqual(1.25f, _charStats.dexter, 1e-4f,
+                "Unequipping must reset dexter to 1 before re-adding dexterNoArmor, not compound.");
+            Assert.AreEqual(0.25f, _charStats.dodgePlus, 1e-4f);
+
+            Object.DestroyImmediate(definition);
         }
     }
 }

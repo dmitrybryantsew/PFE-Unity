@@ -136,6 +136,13 @@ namespace PFE.Entities.Units
         /// </summary>
         public bool showObsInd;
 
+        /// <summary>
+        /// AS3 <c>Armor.dexter</c> — the signed dexterity modifier, folded into both
+        /// <c>gg.dexter</c> and <c>gg.dodgePlus</c> (<c>Pers.as:2013-2019</c>). Neutral is 0;
+        /// <c>metal</c>'s <c>-0.3</c> is a bonus that reduces the evasion divisor.
+        /// </summary>
+        public float dexterity;
+
         // ── The active ability (Armor.as:56-68, :162-164, :274-289) ──────────────────────────────
         //
         // AS3 keeps the ability id and its four mana numbers on the Armor instance, and
@@ -250,7 +257,8 @@ namespace PFE.Entities.Units
             float upkeepCost = 0f,
             float restoreRate = 0f,
             float sneak = 0f,
-            bool showObsInd = false)
+            bool showObsInd = false,
+            float dexterity = 0f)
         {
             // Armor.as:180-183 — the array is zeroed and then, for tip == 1 only, pink is set to -0.5.
             // AS3 has no @pink attribute, so this assignment is unconditional, not a default.
@@ -274,6 +282,7 @@ namespace PFE.Entities.Units
                 restoreRate = Mathf.Max(0f, restoreRate),
                 sneak = Mathf.Max(0f, sneak),
                 showObsInd = showObsInd,
+                dexterity = dexterity,
             };
         }
 
