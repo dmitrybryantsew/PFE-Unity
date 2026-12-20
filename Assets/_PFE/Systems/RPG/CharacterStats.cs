@@ -1247,6 +1247,8 @@ namespace PFE.Systems.RPG
         /// </summary>
         [HideInInspector] public float upChance = 0f;
         [HideInInspector] public int ableFly = 0;
+        /// <summary>AS3 <c>Pers.socks</c> (<c>Pers.as:389</c>) — the spoof sock flag, set when the <c>socks</c> armour is worn.</summary>
+        [HideInInspector] public bool socks = false;
         [HideInInspector] public float potShad = 0f;
 
         // ── Five `<sk>` targets the potion effects write that had no destination ─────────────────
@@ -1966,46 +1968,34 @@ namespace PFE.Systems.RPG
         }
 
         /// <summary>
-        /// Fold the equipped armour's concealment into this block — the stealth half of AS3
-        /// <c>Pers.armorParameters()</c> (<c>Pers.as:2011-2087</c>):
-        /// <code>
-        /// this.gg.showObsInd = this.gg.showObsInd || param1.showObsInd;   // :2024
-        /// if(param1.sneak != 1) { this.visiMult *= 1 - param1.sneak; }    // :2025-2029
-        /// </code>
+        /// Fold every worn-armour stat into this block — the full port of AS3
+        /// <c>Pers.armorParameters()</c> (<c>Pers.as:2011-2075</c>), in the oracle's order.
         ///
-        /// <para><b>Both halves are OR/multiply, so this method is idempotent within one pass but not
-        /// across passes</b> — which is exactly why it lives inside <see cref="RecalculateStats"/>
-        /// (whose step 2 resets <c>visiMult</c> to 1 and <c>showObsInd</c> to false) instead of at the
-        /// equip site. A fold at the equip site would compound on every plate swap and never clear on
-        /// an unequip.</para>
-        ///
-        /// <para><b>Why <c>1 - sneak</c> and not <c>sneak</c>.</b> <c>Armor.sneak</c> is the fraction
-        /// of visibility <i>removed</i> — the shipped values are <c>0.1</c>…<c>0.4</c>, all positive —
-        /// so <c>astealth</c> at level 0 leaves the player at <c>visiMult 0.7</c>. Reading the field
-        /// as a multiplier directly would make a sneak suit <i>more</i> visible.</para>
-        ///
-        /// <para><b>The <c>!= 1</c> gate is the oracle's and is kept verbatim.</b> With
-        /// <c>Armor.sneak</c> defaulting to <c>0</c> (<c>Armor.as:36</c>) the gate is true for every
-        /// armour that does not declare one, so it multiplies by 1 and records a factor row — harmless,
-        /// but it means this method runs for an unarmoured player too, where
-        /// <see cref="PFE.Entities.Units.ArmourState.None"/> answers <c>sneak = 0</c> and the multiply
-        /// is the identity. That is the same end AS3 reaches through
-        /// <c>armorParameters(currentAmul)</c> on an amulet.</para>
+        /// <para>Runs inside <see cref="RecalculateStats"/> (whose step 2 resets every target) so the
+        /// fold cannot compound across plate swaps, and clears on unequip. The resistance channel is
+        /// deliberately <b>not</b> folded into <see cref="vulnerabilities"/> here: the equivalent
+        /// <c>gg.vulner[i] *= 1 - resist[i]</c> is applied by <c>UnitStats.RecalculateVulnerabilities</c>
+        /// via <c>VulnerabilityData.WithResist</c> on the skill/perk baseline, in the same
+        /// after-skills order, so repeating it here would double-fold every resistance.</para>
         /// </summary>
         private void ApplyArmourParameters(bool alicorn)
         {
+            // Pers.as:2207-2244 — the whole armour/amulet/held-item branch is skipped under the
+            // Alicorn Armor, whose own block replaces it.
+            if (alicorn)
+            {
+                return;
+            }
+
             ArmourState armour = _unitStats != null ? _unitStats.armour : ArmourState.None;
 
             // Pers.as:2214-2220 — no plate worn adds the standing dexterNoArmor to both evasion
-            // fields. Skipped under the Alicorn Armor, whose own block replaces this whole branch.
+            // fields.
             if (!armour.IsEquipped)
             {
-                if (!alicorn)
-                {
-                    dexter += dexterNoArmor;
-                    dodgePlus += dexterNoArmor;
-                    TrackFactor("dexter", "noArmor", "add", dexterNoArmor, dexter);
-                }
+                dexter += dexterNoArmor;
+                dodgePlus += dexterNoArmor;
+                TrackFactor("dexter", "noArmor", "add", dexterNoArmor, dexter);
                 return;
             }
 
@@ -2017,21 +2007,78 @@ namespace PFE.Systems.RPG
                 dexter += armour.dexterity;
                 dodgePlus += armour.dexterity;
                 TrackFactor("dexter", armourId, "add", armour.dexterity, dexter);
+                TrackFactor("dodgePlus", armourId, "add", armour.dexterity, dodgePlus);
             }
 
-            // Pers.as:2024 — `gg.showObsInd || param1.showObsInd`. A worn plate that declared @sneak
-            // turns the awareness meter on; the `stealth` effect's own write already came through the
-            // param pass, and this OR composes with it rather than replacing it.
+            // Pers.as:2020-2023 — `gg.critCh += param1.crit`.
+            if (armour.crit != 0f)
+            {
+                critCh += armour.crit;
+                TrackFactor("critCh", armourId, "add", armour.crit, critCh);
+            }
+
+            // Pers.as:2024 — `gg.showObsInd || param1.showObsInd`.
             showObsInd |= armour.showObsInd;
 
-            // Pers.as:2025-2029. The gate is `sneak != 1` in the oracle because 1 is "fully invisible"
-            // as a *multiplier*, i.e. the field is used as `1 - sneak`. `sneak == 1` would mean
-            // visiMult 0, which no row declares; the gate exists so the neutral case cannot silently
-            // become "invisible" if the field were ever mis-set to 1.
+            // Pers.as:2025-2029 — `visiMult *= 1 - sneak`.
             if (armour.sneak != 1f)
             {
                 visiMult *= 1f - armour.sneak;
                 TrackFactor("visiMult", armourId, "mult", 1f - armour.sneak, visiMult);
+            }
+
+            // Pers.as:2031-2035 — `gg.radX *= param1.radVul`, gated on radVul != 1.
+            if (armour.radVul != 1f)
+            {
+                radX *= armour.radVul;
+                TrackFactor("radX", armourId, "mult", armour.radVul, radX);
+            }
+
+            // Pers.as:2037 — unconditional multiply (neutral is 1).
+            h2oPlav *= armour.h2oMult;
+            TrackFactor("h2oPlav", armourId, "mult", armour.h2oMult, h2oPlav);
+
+            // Pers.as:2038-2043 — `meleeDamMult *= param1.meleeMult`.
+            if (armour.meleeMult != 1f)
+            {
+                meleeDamMult *= armour.meleeMult;
+                TrackFactor("meleeDamMult", armourId, "mult", armour.meleeMult, meleeDamMult);
+            }
+
+            // Pers.as:2044-2049 — `gunsDamMult *= param1.gunsMult`.
+            if (armour.gunsMult != 1f)
+            {
+                gunsDamMult *= armour.gunsMult;
+                TrackFactor("gunsDamMult", armourId, "mult", armour.gunsMult, gunsDamMult);
+            }
+
+            // Pers.as:2050-2058 — magic scales BOTH the spell damage multiplier and throwForce.
+            if (armour.magicMult != 1f)
+            {
+                throwForce *= armour.magicMult;
+                spellsDamMult *= armour.magicMult;
+                TrackFactor("throwForce", armourId, "mult", armour.magicMult, throwForce);
+                TrackFactor("spellsDamMult", armourId, "mult", armour.magicMult, spellsDamMult);
+            }
+
+            // Pers.as:2059 — `dropTre += param1.tre`.
+            if (armour.tre != 0f)
+            {
+                dropTre += Mathf.RoundToInt(armour.tre);
+                TrackFactor("dropTre", armourId, "add", armour.tre, dropTre);
+            }
+
+            // Pers.as:2060-2063 — `if(param1.ableFly) this.ableFly = 1`.
+            if (armour.ableFly)
+            {
+                ableFly = 1;
+                TrackFactor("ableFly", armourId, "add", 1f, ableFly);
+            }
+
+            // Pers.as:2071-2074 — `if(param1.id == "socks") this.socks = true`.
+            if (armourId == "socks")
+            {
+                socks = true;
             }
         }
 
@@ -2930,6 +2977,7 @@ namespace PFE.Systems.RPG
             ddyPlav = 1f;
             stealthMult = 1f;
             ableFly = 0;
+            socks = false;
             potShad = 0f;
             unitLevitMult = 1f;
             teleEnemy = 60f;
@@ -3101,10 +3149,10 @@ namespace PFE.Systems.RPG
             allDManaMult = 1.0f;
             telemaster = 0;
             warlockDManaMult = 1.0f;
-            // AS3 Pers.as:941 (defaultParams) also resets freel/dropTre/modAnalis/modTarget/modMetal/
-            // upChance/ableFly/socks/potShad here. Only upChance is carried over for now because it
-            // has a live consumer (LockAttemptSystem); the rest are still on the divergence list and
-            // adding resets with no reader would be inert (see TOPIC_lessons #29).
+            // AS3 Pers.as:935-943 (defaultParams) also resets freel/dropTre/modAnalis/modTarget/modMetal/
+            // upChance/ableFly/socks/potShad here. dropTre, ableFly and socks now have live consumers
+            // (loot drop, flight and aggro) and are reset above/beside this line.
+            dropTre = 0;
             upChance = 0f;
 
             weaponSkills.Clear();
@@ -3504,14 +3552,13 @@ namespace PFE.Systems.RPG
                 }
             }
 
-            // 5.4 The equipped armour's non-combat contributions — AS3 `Pers.armorParameters()`
-            // (`Pers.as:2011-2087`), called from `setParameters` at `:2212`, with the no-armour
+            // 5.4 The equipped armour's contributions — AS3 `Pers.armorParameters()`
+            // (`Pers.as:2011-2075`), called from `setParameters` at `:2212`, with the no-armour
             // `dexterNoArmor` fallback right after (`:2214-2220`). It runs AFTER the skill and perk
             // passes because every field it touches is one of their targets (`visiMult` starts at 1,
             // `meleeDamMult` at 1, `dexter` at 1), and BEFORE `setInvParameters` below, which is the
-            // order the oracle has. The remaining `armorParameters` channels (`crit`, `radVul`,
-            // `h2oMult`, damage multipliers, `tre`, `ableFly`, resists) are still unported — see
-            // RPG-02.
+            // order the oracle has. Armour resists are folded through `UnitStats.RecalculateVulnerabilities`
+            // on the baseline built in step 7.5 (`Pers.as:2064-2070`).
             ApplyArmourParameters(alicorn);
 
             // 5.5 Apply held-item <sk> rows (AS3 Pers.setInvParameters, Pers.as:2290-2307).

@@ -271,6 +271,22 @@ namespace PFE.Data.Definitions
         [Tooltip("Cannot be repaired (AS3 @norep). Only 'tre' relies on it.")]
         public bool armorNoRepair;
 
+        /// <summary>AS3 <c>Armor.h2oMult</c> (<c>@h2o</c>, neutral 1) — water-drain multiplier.</summary>
+        [Tooltip("Water-drain multiplier (AS3 @h2o). Neutral is 1.")]
+        public float armorH2oMult = 1f;
+
+        /// <summary>AS3 <c>Armor.tre</c> (<c>@tre</c>, neutral 0) — lucky-drop bonus folded into <c>dropTre</c>.</summary>
+        [Tooltip("Lucky-drop bonus (AS3 @tre). Neutral is 0.")]
+        public float armorTre;
+
+        /// <summary>AS3 <c>Armor.ableFly</c> — set when the root <c>@fly</c> attribute is present.</summary>
+        [Tooltip("Grants flight permission (AS3 @fly).")]
+        public bool armorAbleFly;
+
+        /// <summary>AS3 <c>Armor.clo</c> (<c>@clo</c>) — cloak/visual flag used by the equip path.</summary>
+        [Tooltip("Cloak flag (AS3 @clo).")]
+        public int armorClo;
+
         // ── Per-item armour multipliers (AS3 Armor.as:131-143) ────────────────────────────────────
         //
         // These four are read from the <armor> ROOT element, not from an <upd> child — the one place in

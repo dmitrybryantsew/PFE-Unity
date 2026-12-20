@@ -143,6 +143,33 @@ namespace PFE.Entities.Units
         /// </summary>
         public float dexterity;
 
+        /// <summary>AS3 <c>Armor.crit</c> — crit-chance bonus folded into <c>critCh</c> (<c>Pers.as:2020-2023</c>). Neutral 0.</summary>
+        public float crit;
+
+        /// <summary>AS3 <c>Armor.radVul</c> — radiation vulnerability multiplier folded into <c>radX</c> (<c>Pers.as:2031-2036</c>). Neutral 1.</summary>
+        public float radVul;
+
+        /// <summary>AS3 <c>Armor.h2oMult</c> — water-drain multiplier folded into <c>h2oPlav</c> (<c>Pers.as:2037</c>). Neutral 1.</summary>
+        public float h2oMult;
+
+        /// <summary>AS3 <c>Armor.meleeMult</c> — melee damage multiplier folded into <c>meleeDamMult</c> (<c>Pers.as:2038-2043</c>). Neutral 1.</summary>
+        public float meleeMult;
+
+        /// <summary>AS3 <c>Armor.gunsMult</c> — guns damage multiplier folded into <c>gunsDamMult</c> (<c>Pers.as:2044-2049</c>). Neutral 1.</summary>
+        public float gunsMult;
+
+        /// <summary>AS3 <c>Armor.magicMult</c> — spell damage multiplier folded into <c>spellsDamMult</c> and <c>throwForce</c> (<c>Pers.as:2050-2058</c>). Neutral 1.</summary>
+        public float magicMult;
+
+        /// <summary>AS3 <c>Armor.tre</c> — lucky-drop bonus added to <c>dropTre</c> (<c>Pers.as:2059</c>). Neutral 0.</summary>
+        public float tre;
+
+        /// <summary>AS3 <c>Armor.ableFly</c> — when true sets <c>ableFly = 1</c> (<c>Pers.as:2060-2063</c>).</summary>
+        public bool ableFly;
+
+        /// <summary>AS3 <c>Armor.clo</c> — visual cloak flag carried with the projection.</summary>
+        public int clo;
+
         // ── The active ability (Armor.as:56-68, :162-164, :274-289) ──────────────────────────────
         //
         // AS3 keeps the ability id and its four mana numbers on the Armor instance, and
@@ -258,7 +285,16 @@ namespace PFE.Entities.Units
             float restoreRate = 0f,
             float sneak = 0f,
             bool showObsInd = false,
-            float dexterity = 0f)
+            float dexterity = 0f,
+            float crit = 0f,
+            float radVul = 1f,
+            float h2oMult = 1f,
+            float meleeMult = 1f,
+            float gunsMult = 1f,
+            float magicMult = 1f,
+            float tre = 0f,
+            bool ableFly = false,
+            int clo = 0)
         {
             // Armor.as:180-183 — the array is zeroed and then, for tip == 1 only, pink is set to -0.5.
             // AS3 has no @pink attribute, so this assignment is unconditional, not a default.
@@ -283,6 +319,15 @@ namespace PFE.Entities.Units
                 sneak = Mathf.Max(0f, sneak),
                 showObsInd = showObsInd,
                 dexterity = dexterity,
+                crit = crit,
+                radVul = radVul,
+                h2oMult = h2oMult,
+                meleeMult = meleeMult,
+                gunsMult = gunsMult,
+                magicMult = magicMult,
+                tre = tre,
+                ableFly = ableFly,
+                clo = clo,
             };
         }
 

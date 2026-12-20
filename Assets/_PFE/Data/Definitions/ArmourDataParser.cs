@@ -86,6 +86,18 @@ namespace PFE.Data.Definitions
         /// <summary>AS3 <c>@crit</c> → <c>Armor.crit</c>. Neutral 0; 2 rows set it.</summary>
         public float crit;
 
+        /// <summary>AS3 <c>@h2o</c> → <c>Armor.h2oMult</c>. Neutral 1; 2 rows set it.</summary>
+        public float h2oMult = 1f;
+
+        /// <summary>AS3 <c>@tre</c> → <c>Armor.tre</c> (Number). Neutral 0; 1 row sets it.</summary>
+        public float tre;
+
+        /// <summary>AS3 <c>@fly</c> → <c>Armor.ableFly</c> (presence sets 1).</summary>
+        public bool ableFly;
+
+        /// <summary>AS3 <c>@clo</c> → <c>Armor.clo</c>. Neutral 0; 5 rows set it.</summary>
+        public int clo;
+
         /// <summary>
         /// AS3 <c>@abil</c> → <c>Armor.abil</c> (<c>Armor.as:162-164</c>) — the id of the effect the
         /// armour's active ability applies. Exactly <b>one</b> of the 35 rows sets it:
@@ -172,6 +184,10 @@ namespace PFE.Data.Definitions
             target.armorGunsMult = gunsMult;
             target.armorMagicMult = magicMult;
             target.armorCrit = crit;
+            target.armorH2oMult = h2oMult;
+            target.armorTre = tre;
+            target.armorAbleFly = ableFly;
+            target.armorClo = clo;
             target.armorAbility = ability ?? string.Empty;
 
             // Per-level half (Armor.as:186-193).
@@ -220,8 +236,8 @@ namespace PFE.Data.Definitions
         private static readonly HashSet<string> HandledArmourAttributes = new HashSet<string>
         {
             "id", "price", "sort", "hp", "tip", "hide", "und", "norep",
-            // Per-item multipliers, read by Armor.as:131-143 in the constructor.
-            "melee", "guns", "magic", "crit",
+            // Per-item multipliers and flags, read by Armor.as:101-143 in the constructor.
+            "melee", "guns", "magic", "crit", "h2o", "tre", "fly", "clo",
             // The active-ability id (Armor.as:162-164).
             "abil",
         };
@@ -241,16 +257,10 @@ namespace PFE.Data.Definitions
         /// </summary>
         private static readonly Dictionary<string, string> IgnoredArmourAttributes = new Dictionary<string, string>
         {
-            { "clo", "Armor.clo, read only by UnitPlayer.changeArmor() (:3812-3815) to decide whether the " +
-                     "armour replaces prevArmor — a visual-layer field, so it belongs with the equip/visual " +
-                     "wire, not the stat data" },
             { "lvl", "Armor.maxlvl, the declared *upgrade ceiling* — cross-checked against the <upd> count " +
                      "and warned on, never written to requiredLevel" },
             { "kolcomp", "component quantity for the upgrade — crafting subsystem" },
             { "comp", "component id used for the upgrade — crafting subsystem" },
-            { "h2o", "Armor.h2oMult, water-drain multiplier — no consumer in the port" },
-            { "tre", "Armor.tre — no consumer in the port" },
-            { "fly", "Armor.ableFly, flight permission — only 'ali' sets it" },
         };
 
         /// <summary><c>&lt;upd&gt;</c> counterparts of <see cref="IgnoredArmourAttributes"/>.</summary>
@@ -317,6 +327,10 @@ namespace PFE.Data.Definitions
             data.gunsMult = ReadFloat(attributes, "guns", 1f);
             data.magicMult = ReadFloat(attributes, "magic", 1f);
             data.crit = ReadFloat(attributes, "crit", 0f);
+            data.h2oMult = ReadFloat(attributes, "h2o", 1f);
+            data.tre = ReadFloat(attributes, "tre", 0f);
+            data.ableFly = attributes.ContainsKey("fly");   // Armor.as:166-168 — presence, not value
+            data.clo = ReadInt(attributes, "clo", 0);
             data.ability = attributes.TryGetValue("abil", out string abil) ? abil : null;
 
             foreach (var attribute in attributes)

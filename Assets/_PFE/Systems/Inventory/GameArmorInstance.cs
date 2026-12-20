@@ -218,7 +218,16 @@ namespace PFE.Systems.Inventory
                 // AS3 never clears it. OR-ing across the table reproduces "set once, stays set": a
                 // plate whose level 2 dropped the attribute still shows the meter while level 0 is worn.
                 showObsInd: AnyLevelDeclaresSneak(),
-                dexterity: equipment.dexterity);
+                dexterity: equipment.dexterity,
+                crit: definition != null ? definition.armorCrit : 0f,
+                radVul: equipment.radVul,
+                h2oMult: definition != null ? definition.armorH2oMult : 1f,
+                meleeMult: definition != null ? definition.armorMeleeMult : 1f,
+                gunsMult: definition != null ? definition.armorGunsMult : 1f,
+                magicMult: definition != null ? definition.armorMagicMult : 1f,
+                tre: definition != null ? definition.armorTre : 0f,
+                ableFly: definition != null && definition.armorAbleFly,
+                clo: definition != null ? definition.armorClo : 0);
         }
 
         /// <summary>

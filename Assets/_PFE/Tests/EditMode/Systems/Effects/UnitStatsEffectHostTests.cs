@@ -4,6 +4,7 @@ using NUnit.Framework;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
 using PFE.Systems.Effects;
+using PFE.Systems.Inventory;
 using PFE.Systems.RPG;
 using PFE.Systems.RPG.Data;
 using PFE.Tests.Editor.Core;
@@ -698,6 +699,83 @@ namespace PFE.Tests.EditMode.Systems.Effects
             unitStats.Effects.RemoveEffect("blindness");
             Assert.That(stats.precMultCont, Is.EqualTo(1f).Within(1e-5),
                 "removing blindness must restore the default 1 (Pers.setParameters skips the vse effect)");
+        }
+
+        [Test]
+        public void EquippedArmour_FoldsEveryPersArmorParameter_AndClearsOnUnequip()
+        {
+            var defs = new FakeDefinitions();
+            CharacterStats stats = NewOfflineCharacterStats(defs, out UnitStats unitStats);
+
+            var definition = OfflineScriptableObject.Create<ItemDefinition>();
+            definition.itemId = "test_full";
+            definition.armorCrit = 0.1f;
+            definition.armorMeleeMult = 1.2f;
+            definition.armorGunsMult = 0.9f;
+            definition.armorMagicMult = 1.15f;
+            definition.armorH2oMult = 0.5f;
+            definition.armorTre = 3f;
+            definition.armorAbleFly = true;
+            definition.equipment = new EquipmentData
+            {
+                armor = 10,
+                magicArmor = 5,
+                reliability = 0.8f,
+                dexterity = 0.15f,
+                sneak = 0.2f,
+                sneakDeclared = true,
+                radVul = 0.5f,
+            };
+            definition.armourLevels = new[] { definition.equipment };
+            stats.throwForce = 10f;
+
+            unitStats.EquipArmour(new GameArmorInstance(definition));
+
+            Assert.That(stats.dexter, Is.EqualTo(1.15f).Within(1e-4));
+            Assert.That(stats.dodgePlus, Is.EqualTo(0.15f).Within(1e-4));
+            Assert.That(stats.critCh, Is.EqualTo(0.15f).Within(1e-4));
+            Assert.That(stats.showObsInd, Is.True);
+            Assert.That(stats.visiMult, Is.EqualTo(0.8f).Within(1e-4));
+            Assert.That(stats.radX, Is.EqualTo(0.5f).Within(1e-4));
+            Assert.That(stats.h2oPlav, Is.EqualTo(0.5f).Within(1e-4));
+            Assert.That(stats.meleeDamMult, Is.EqualTo(1.2f).Within(1e-4));
+            Assert.That(stats.gunsDamMult, Is.EqualTo(0.9f).Within(1e-4));
+            Assert.That(stats.spellsDamMult, Is.EqualTo(1.15f).Within(1e-4));
+            Assert.That(stats.throwForce, Is.EqualTo(11.5f).Within(1e-4),
+                "Pers.as:2054 — magicMult also scales throwForce");
+            Assert.That(stats.dropTre, Is.EqualTo(3));
+            Assert.That(stats.ableFly, Is.EqualTo(1));
+            Assert.That(stats.socks, Is.False);
+
+            unitStats.UnequipArmour();
+            Assert.That(stats.critCh, Is.EqualTo(0.05f).Within(1e-4));
+            Assert.That(stats.showObsInd, Is.False);
+            Assert.That(stats.visiMult, Is.EqualTo(1f).Within(1e-4));
+            Assert.That(stats.radX, Is.EqualTo(1f).Within(1e-4));
+            Assert.That(stats.h2oPlav, Is.EqualTo(1f).Within(1e-4));
+            Assert.That(stats.meleeDamMult, Is.EqualTo(1f).Within(1e-4));
+            Assert.That(stats.gunsDamMult, Is.EqualTo(1f).Within(1e-4));
+            Assert.That(stats.spellsDamMult, Is.EqualTo(1f).Within(1e-4));
+            Assert.That(stats.dropTre, Is.EqualTo(0));
+            Assert.That(stats.ableFly, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void SocksArmour_SetsPersSocksFlag_AndUnequipClearsIt()
+        {
+            var defs = new FakeDefinitions();
+            CharacterStats stats = NewOfflineCharacterStats(defs, out UnitStats unitStats);
+
+            var definition = OfflineScriptableObject.Create<ItemDefinition>();
+            definition.itemId = "socks";
+            definition.equipment = new EquipmentData { armor = 1 };
+            definition.armourLevels = new[] { definition.equipment };
+
+            unitStats.EquipArmour(new GameArmorInstance(definition));
+            Assert.That(stats.socks, Is.True, "Pers.as:2071-2074 — id == 'socks' sets the flag");
+
+            unitStats.UnequipArmour();
+            Assert.That(stats.socks, Is.False, "Pers.as:943 — defaultParams clears socks");
         }
 
         /// <summary>

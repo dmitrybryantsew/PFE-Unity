@@ -386,21 +386,10 @@ namespace PFE.Tests.Editor.ArmourData
             // One synthetic block carrying every attribute the port knowingly does not model. Each must
             // produce a "dropped —" warning: a decision, visibly made.
             //
-            // @melee/@guns/@magic/@crit and @radx/@sneak were in this list until 2026-10-14, when the
-            // PipBuck's armour pane became a consumer of all six (PipPage.as:621-644). They are asserted
-            // as READS by ReadsThePerItemMultipliersOffTheRootElement / ReadsSneakAndInvertsRadxIntoRadVul
-            // above; leaving them here would have made this test demand a warning for a value the port
-            // now uses.
-            //
-            // @abil and the four pool attributes (@mana/@act/@used/@res) left the list the same way on
-            // 2026-12-12, when the armour's ACTIVE ABILITY was ported: `Armor.abil` is the effect id
-            // `astealth` applies (Armor.as:162-164) and the four numbers are the pool it spends
-            // (Armor.as:274-289). They are asserted as reads by
-            // ReadsTheAbilityIdAndItsManaPool below — and note they must NOT appear in the block here
-            // any more, because a value the parser consumes cannot also be a documented drop.
+            // @melee/@guns/@magic/@crit, @h2o/@tre/@fly/@clo and @radx/@sneak are read now (armour
+            // stats + equip data) rather than dropped.
             const string block =
-                "<armor id='x' clo='1' tre='3' h2o='0.25' " +
-                "comp='metal_comp' kolcomp='4' fly='1' lvl='1'>" +
+                "<armor id='x' comp='metal_comp' kolcomp='4' lvl='1'>" +
                 "<upd armor='1' kol='10'/>" +
                 "</armor>";
 
@@ -408,8 +397,7 @@ namespace PFE.Tests.Editor.ArmourData
 
             foreach (string attribute in new[]
                      {
-                         "clo", "tre", "h2o", "comp", "kolcomp",
-                         "fly", "kol",
+                         "comp", "kolcomp", "kol",
                      })
                 Assert.IsNotNull(WarningsFor(data, $"@{attribute}='"),
                     $"@{attribute} is a known omission and must say so — otherwise it looks like a bug.");
@@ -423,13 +411,37 @@ namespace PFE.Tests.Editor.ArmourData
         public void AnUnknownAttributeIsLouderThanAKnownDrop()
         {
             ArmourDefinitionData data = ParseFirst(
-                "<armor id='x' clo='1' wat='7'><upd armor='1' zzz='2'/></armor>");
+                "<armor id='x' comp='metal_comp' wat='7'><upd armor='1' zzz='2'/></armor>");
 
             Assert.IsNotNull(WarningsFor(data, "UNRECOGNISED"),
                 "An attribute nobody has classified must be distinguishable from a deliberate drop.");
-            Assert.IsNotNull(WarningsFor(data, "@clo='"), "The known drop is still reported.");
+            Assert.IsNotNull(WarningsFor(data, "@comp='"), "The known drop is still reported.");
             Assert.IsNotNull(WarningsFor(data, "@wat='"));
             Assert.IsNotNull(WarningsFor(data, "@zzz='"));
+        }
+
+        [Test]
+        public void ReadsRootWaterTreFlyAndCloAttributes()
+        {
+            ArmourDefinitionData data = ParseFirst(
+                "<armor id='socks' clo='1' tre='3' h2o='0.25' fly='1'><upd armor='1'/></armor>");
+
+            Assert.AreEqual(0.25f, data.h2oMult, 1e-4f);
+            Assert.AreEqual(3f, data.tre, 1e-4f);
+            Assert.IsTrue(data.ableFly, "@fly is a presence flag (Armor.as:166-168).");
+            Assert.AreEqual(1, data.clo);
+
+            CollectionAssert.IsEmpty(
+                data.warnings.FindAll(w => w.Contains("@h2o=") || w.Contains("@tre=") ||
+                                           w.Contains("@fly=") || w.Contains("@clo=")),
+                "All four are read now, not dropped.");
+
+            ItemDefinition target = NewItemDefinition();
+            data.ApplyTo(target);
+            Assert.AreEqual(0.25f, target.armorH2oMult, 1e-4f);
+            Assert.AreEqual(3f, target.armorTre, 1e-4f);
+            Assert.IsTrue(target.armorAbleFly);
+            Assert.AreEqual(1, target.armorClo);
         }
 
         [Test]
@@ -744,12 +756,17 @@ namespace PFE.Tests.Editor.ArmourData
             // pin that the six attributes are rare enough that a reader who never saw one would not miss
             // them, which is exactly how they stayed unmodelled for so long.
             int melee = 0, guns = 0, magic = 0, crit = 0, sneak = 0, radx = 0;
+            int h2o = 0, tre = 0, fly = 0, clo = 0;
             foreach (ArmourDefinitionData data in parsed)
             {
                 if (data.meleeMult != 1f) melee++;
                 if (data.gunsMult != 1f) guns++;
                 if (data.magicMult != 1f) magic++;
                 if (data.crit != 0f) crit++;
+                if (data.h2oMult != 1f) h2o++;
+                if (data.tre != 0f) tre++;
+                if (data.ableFly) fly++;
+                if (data.clo != 0) clo++;
                 foreach (EquipmentData level in data.levels)
                 {
                     if (level.sneak != 0f) sneak++;
@@ -763,9 +780,14 @@ namespace PFE.Tests.Editor.ArmourData
             Assert.AreEqual(2, crit, "@crit carriers");
             Assert.AreEqual(9, sneak, "<upd @sneak> occurrences");
             Assert.AreEqual(6, radx, "<upd @radx> occurrences");
+            Assert.AreEqual(2, h2o, "@h2o carriers");
+            Assert.AreEqual(1, tre, "@tre carriers");
+            Assert.AreEqual(1, fly, "@fly carriers");
+            Assert.AreEqual(5, clo, "@clo carriers");
 
             // Every item must be applyable and keep the invariant — this is the sweep that would catch a
-            // malformed block the shape tests never saw.
+            // malformed block the shape tests never saw. It also projects all 35 rows through
+            // GameArmorInstance into ArmourState so every RPG-02 channel is pinned on real data.
             foreach (ArmourDefinitionData data in parsed)
             {
                 ItemDefinition asset = NewItemDefinition();
@@ -774,6 +796,28 @@ namespace PFE.Tests.Editor.ArmourData
                 Assert.AreEqual(asset.armourLevels[0].armor, asset.equipment.armor, data.id);
                 Assert.AreEqual(asset.armourLevels[0].radVul, asset.equipment.radVul, data.id,
                     "radVul is part of the equipment/armourLevels[0] invariant too.");
+
+                var instance = new PFE.Systems.Inventory.GameArmorInstance(asset, 100f);
+                PFE.Entities.Units.ArmourState state = instance.ToArmourState();
+                EquipmentData level = data.levels[0];
+                bool anySneakDeclared = false;
+                foreach (EquipmentData l in data.levels)
+                    anySneakDeclared |= l.sneakDeclared;
+
+                Assert.AreEqual(data.crit, state.crit, 1e-4f, data.id);
+                Assert.AreEqual(level.radVul, state.radVul, 1e-4f, data.id);
+                Assert.AreEqual(data.h2oMult, state.h2oMult, 1e-4f, data.id);
+                Assert.AreEqual(data.meleeMult, state.meleeMult, 1e-4f, data.id);
+                Assert.AreEqual(data.gunsMult, state.gunsMult, 1e-4f, data.id);
+                Assert.AreEqual(data.magicMult, state.magicMult, 1e-4f, data.id);
+                Assert.AreEqual(data.tre, state.tre, 1e-4f, data.id);
+                Assert.AreEqual(data.ableFly, state.ableFly, data.id);
+                Assert.AreEqual(data.clo, state.clo, data.id);
+                Assert.AreEqual(level.dexterity, state.dexterity, 1e-4f, data.id);
+                Assert.AreEqual(level.sneak, state.sneak, 1e-4f, data.id);
+                Assert.AreEqual(anySneakDeclared, state.showObsInd, data.id);
+                Assert.AreEqual(level.resists.GetResist(DamageType.Fire),
+                    state.resists.GetResist(DamageType.Fire), 1e-4f, data.id);
             }
         }
 
