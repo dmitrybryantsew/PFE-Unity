@@ -73,6 +73,7 @@ namespace PFE.Editor.Importers
             int animRows = 0;
             int animOverrides = 0;
             int animRowsWithoutId = 0;
+            int animPreserved = 0;
             var animUnmapped = new HashSet<string>();
             var animMissingFamily = new List<string>();
 
@@ -364,7 +365,25 @@ namespace PFE.Editor.Importers
                     }
 
                     var anim = UnitAnimationParser.Parse(unitContent, familyContent);
-                    SetPrivateField(unit, "animations", anim.Animations);
+
+                    // A `vclass` unit has NO <blit> rows: its animation is the DisplayObject clip that
+                    // UnitSpriteImporter bakes into `animations` — one state per `osn` label, one row of
+                    // frames. Writing this parse result unconditionally therefore deleted exactly what
+                    // the sprite pass had just built, so a re-import left the bloat family, both
+                    // bloodwings and the raider bosses standing still while their frames sat on disk
+                    // unreachable. The rule lives in DisplayObjectClipLayout so it is testable without
+                    // Unity; see ShouldPreserveExistingAnimations.
+                    if (!DisplayObjectClipLayout.ShouldPreserveExistingAnimations(
+                            anim.HasAnyState, unit.spriteSheetId,
+                            unit.spriteSheet != null ? unit.spriteSheet.Length : 0,
+                            unit.spriteSheetColumns, unit.spriteSheetRows, unit.animations))
+                    {
+                        SetPrivateField(unit, "animations", anim.Animations);
+                    }
+                    else
+                    {
+                        animPreserved++;
+                    }
 
                     if (anim.HasAnyState) animUnits++;
                     animRows += anim.RowsRead;
@@ -444,6 +463,13 @@ namespace PFE.Editor.Importers
                   $"so no family pass ran: {string.Join(", ", animMissingFamily)}."
                 : string.Empty;
 
+            // The vclass animations this run declined to overwrite. Not a warning: it is the correct
+            // outcome, and printing it is how a reader learns that "0 rows" did not mean "0 states".
+            string preservedNote = animPreserved > 0
+                ? $"  {animPreserved} vclass unit(s) kept the animation their DisplayObject clip baked " +
+                  "(no <blit> rows to replace it with)."
+                : string.Empty;
+
             // Sound coverage. The family merge is what makes these non-zero; if the numbers collapse to
             // near-zero the <snd> parse has broken, not the data.
             string sndNote = deathVoiceUnits == 0
@@ -453,7 +479,7 @@ namespace PFE.Editor.Importers
 
             Debug.Log($"Unit import complete. Imported: {imported}  Updated: {updated}  " +
                       $"Skipped: {skipped}  Faction-unspecified: {unresolved}{note}{factionNote}" +
-                      $"{animNote}{unmappedNote}{noIdNote}{missingFamilyNote}{sndNote}");
+                      $"{animNote}{unmappedNote}{noIdNote}{missingFamilyNote}{preservedNote}{sndNote}");
         }
 
         private static void ParsePhysics(UnitDefinition unit, string content)

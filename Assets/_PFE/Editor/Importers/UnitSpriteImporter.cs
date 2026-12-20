@@ -1617,6 +1617,17 @@ namespace PFE.Editor.Importers
             /// <summary>Where the overlay's top-left goes inside the base canvas.</summary>
             public int OffsetX;
             public int OffsetY;
+
+            /// <summary>
+            /// True when the overlay is composited on a <b>blank</b> canvas instead of <see cref="BasePng"/>.
+            /// </summary>
+            /// <remarks>
+            /// FFDec renders an <c>osn</c> frame with its child clip's first pose already in it, so the
+            /// render cannot be used as the base when the child is the animation being extracted — see
+            /// <see cref="DisplayObjectClipLayout.StateFrameCanvas"/>. It is still used to <i>measure</i>
+            /// the paste offset, which is why the path stays on this struct.
+            /// </remarks>
+            public bool FreshCanvas;
         }
 
         /// <summary>
@@ -1657,29 +1668,42 @@ namespace PFE.Editor.Importers
         /// anchor for every frame. Reading it means the new frames cannot disagree with the size the game
         /// already draws, so no draw-time scale, pivot or anchor rule has to change.</para>
         /// </remarks>
-        /// <returns>True when the clip was imported and the definition wired.</returns>
-        static bool ImportDisplayClip(UnitDefinition unit, string visualName,
-                                      Dictionary<string, int> symbols, SWFFile swf, Result result)
+        /// <returns>
+        /// <see cref="DisplayClipImportResult.Imported"/> when the clip was written and wired;
+        /// <see cref="DisplayClipImportResult.RejectedKeepExisting"/> when the clip exists but was
+        /// refused and the unit's existing art must survive; <see cref="DisplayClipImportResult.NotApplicable"/>
+        /// when there is no clip and the outer symbol's own frames are the visual.
+        /// </returns>
+        static DisplayClipImportResult ImportDisplayClip(UnitDefinition unit, string visualName,
+                                                         Dictionary<string, int> symbols, SWFFile swf,
+                                                         Result result)
         {
             // Both readers report their own failure once per run; without them the outer-frame path is
             // still correct, so this is a silent fallback rather than a second warning.
             if (symbols == null || swf == null)
             {
-                return false;
+                return DisplayClipImportResult.NotApplicable;
             }
 
             if (!symbols.TryGetValue(visualName, out int visualSymbolId) ||
                 !swf.Symbols.TryGetValue(visualSymbolId, out SWFSymbol visualSymbol))
             {
-                return false;
+                return DisplayClipImportResult.NotApplicable;
             }
 
             SWFPlacement osn = FindPlacement(visualSymbol, "osn");
             if (osn == null || osn.CharacterId <= 0)
             {
-                // 114 of the 175 `visual*` symbols have no `osn` child: they are genuinely static props
-                // and effects, and the outer frame is the whole visual. Not a gap, not a warning.
-                return false;
+                // No `osn` child. For 114 of the 175 `visual*` symbols that is genuinely a static prop
+                // or effect and the outer frame is the whole visual — not a gap, not a warning. The one
+                // exception is the bloat emitter, whose animation is a nested clip rather than a named
+                // child; see ImportBloatEmitterClip.
+                if (string.Equals(visualName, BloatEmitterVisualName, StringComparison.Ordinal))
+                {
+                    return ImportBloatEmitterClip(unit, visualName, visualSymbol, swf, result);
+                }
+
+                return DisplayClipImportResult.NotApplicable;
             }
 
             // The six turret mounts are excluded on purpose. `UnitTurret` animates a gun and a lamp
@@ -1688,7 +1712,7 @@ namespace PFE.Editor.Importers
             // gun twice — once swinging with the body, once held by the presenter.
             if (TurretSpriteOrigin.TryGet(unit.id, out _))
             {
-                return false;
+                return DisplayClipImportResult.NotApplicable;
             }
 
             if (!swf.Symbols.TryGetValue(osn.CharacterId, out SWFSymbol osnSymbol))
@@ -1696,7 +1720,7 @@ namespace PFE.Editor.Importers
                 result.Warnings.Add($"{unit.id}: {visualName}'s `osn` ({osn.CharacterId}) is not a " +
                                     "DefineSprite in assets.swf, so its clip cannot be read. The " +
                                     "resting frame is imported instead.");
-                return false;
+                return DisplayClipImportResult.NotApplicable;
             }
 
             string[] osnFolders = SourceImportPaths.PfeSpriteFoldersById(osn.CharacterId);
@@ -1705,7 +1729,7 @@ namespace PFE.Editor.Importers
                 result.Warnings.Add($"{unit.id}: {visualName}'s `osn` is symbol {osn.CharacterId}, but " +
                                     $"pfe/sprites holds {osnFolders.Length} folder(s) matching " +
                                     $"DefineSprite_{osn.CharacterId}*. The resting frame is imported instead.");
-                return false;
+                return DisplayClipImportResult.NotApplicable;
             }
 
             string[] osnPngs = Directory.GetFiles(osnFolders[0], "*.png")
@@ -1715,7 +1739,7 @@ namespace PFE.Editor.Importers
             if (osnPngs.Length == 0)
             {
                 result.Warnings.Add($"{unit.id}: {visualName}'s `osn` folder {osnFolders[0]} holds no PNGs.");
-                return false;
+                return DisplayClipImportResult.NotApplicable;
             }
 
             // ── Split the clip ────────────────────────────────────────────────────────────────────
@@ -1734,7 +1758,7 @@ namespace PFE.Editor.Importers
 
             if (segments.Length == 0)
             {
-                return false;
+                return DisplayClipImportResult.NotApplicable;
             }
 
             bool labelled = !string.IsNullOrEmpty(segments[0].Label) || segments.Length > 1;
@@ -1745,7 +1769,7 @@ namespace PFE.Editor.Importers
                     $"({DescribeSegments(segments)}), not a set of states — nothing calls " +
                     "`gotoAndStop` on those labels, so the clip plays as one sequence and the unit " +
                     "keeps its single frame.");
-                return false;
+                return DisplayClipImportResult.RejectedKeepExisting;
             }
 
             // ── Plan the frames ──────────────────────────────────────────────────────────────────
@@ -1759,16 +1783,39 @@ namespace PFE.Editor.Importers
                 if (segment.IsSingleFrame)
                 {
                     int osnIndex = segment.FirstFrame - 1;
-                    SWFPlacement child = osnSymbol.Frames.Count >= segment.FirstFrame
-                        ? FirstPlacement(osnSymbol.Frames[segment.FirstFrame - 1])
+
+                    // The PNG export can outnumber the SWF's frames, so a segment can name a frame the
+                    // symbol does not have. `null` there means "no child to follow", exactly as before.
+                    SWFFrame segmentFrame = osnSymbol.Frames.Count >= segment.FirstFrame
+                        ? osnSymbol.Frames[segment.FirstFrame - 1]
                         : null;
+                    SWFPlacement child = FirstPlacement(segmentFrame);
 
                     if (child != null && swf.Symbols.TryGetValue(child.CharacterId, out SWFSymbol childSymbol) &&
                         childSymbol.FrameCount > 1 &&
                         TryGetFramePngs(child.CharacterId, childSymbol.FrameCount, out string[] childPngs))
                     {
                         // The label picks a child clip, and the child is the animation: paste each of
-                        // its frames onto this state's osn render, at the offset the ink origin gives.
+                        // its frames onto this state's canvas, at the offset the ink origin gives.
+                        //
+                        // The CANVAS differs by how many children the frame has. One valid placement
+                        // means the child is the whole frame, and FFDec's render of that frame is the
+                        // child's FIRST pose — using it as the base would ghost frame 1 behind frames
+                        // 2..n (every one of the eleven state-selector units: bloodwing, bloodwing2,
+                        // fish1..3, msp, robobrain, sentinel, bossraider, bossraider1, bossnecr). More
+                        // than one means the frame also carries sibling shapes that exist nowhere else,
+                        // so its render has to stay and the ghost is the lesser evil.
+                        int childCount = CountValidPlacements(segmentFrame);
+                        bool freshCanvas = childCount == 1;
+
+                        if (childCount > 1)
+                        {
+                            result.Warnings.Add($"{unit.id}: {visualName}'s `{segment.Label}` frame " +
+                                                $"holds {childCount} shapes and one of them is a clip, " +
+                                                "so its first pose stays baked into the static siblings' " +
+                                                "canvas.");
+                        }
+
                         if (TryMeasurePasteOffset(osnPngs[osnIndex], childPngs[0], out int dx, out int dy))
                         {
                             foreach (string childPng in childPngs)
@@ -1779,6 +1826,7 @@ namespace PFE.Editor.Importers
                                     OverlayPng = childPng,
                                     OffsetX = dx,
                                     OffsetY = dy,
+                                    FreshCanvas = freshCanvas,
                                 });
                             }
                         }
@@ -1812,7 +1860,7 @@ namespace PFE.Editor.Importers
             int multiFrameStates = states.Count(s => s.FrameCount > 1);
             if (multiFrameStates == 0)
             {
-                return false;
+                return DisplayClipImportResult.NotApplicable;
             }
 
             // ── Canvas and budget ────────────────────────────────────────────────────────────────
@@ -1823,7 +1871,7 @@ namespace PFE.Editor.Importers
             {
                 result.Warnings.Add($"{unit.id}: {visualName}'s frame sizes could not be read, so its " +
                                     "`osn` clip was not imported.");
-                return false;
+                return DisplayClipImportResult.NotApplicable;
             }
 
             long pixels = (long)plan.Count * outerWidth * outerHeight;
@@ -1832,25 +1880,25 @@ namespace PFE.Editor.Importers
                 result.ClipsNotImported.Add(
                     $"{unit.id} ({visualName}): {plan.Count} frames at {outerWidth}x{outerHeight} = " +
                     $"{pixels / 1_000_000.0:0.0} MPx, over the {MaxClipPixels / 1_000_000} MPx budget. " +
-                    "Raise MaxClipPixels if the textures are wanted.");
-                return false;
+                    "Raise MaxClipPixels if the textures are wanted. The unit keeps whatever frames it " +
+                    "already has.");
+                return DisplayClipImportResult.RejectedKeepExisting;
             }
 
-            // ── Write the frames ─────────────────────────────────────────────────────────────────
-            string targetFolder = $"{VisualArtRoot}/{visualName}";
-            EnsureDirectory(targetFolder);
-
-            var written = new string[plan.Count];
+            // ── Composite the frames ─────────────────────────────────────────────────────────────
+            var canvases = new List<Color32[]>(plan.Count);
             for (int i = 0; i < plan.Count; i++)
             {
-                Color32[] canvas = ReadPngPixels(plan[i].BasePng, out int width, out int height);
-                if (canvas == null)
+                Color32[] basePixels = ReadPngPixels(plan[i].BasePng, out int width, out int height);
+                if (basePixels == null)
                 {
                     result.Warnings.Add($"{unit.id}: {Path.GetFileName(plan[i].BasePng)} could not be " +
                                         "decoded, so the clip stops at frame " + (i + 1) + ".");
-                    Array.Resize(ref written, i);
                     break;
                 }
+
+                Color32[] canvas = DisplayObjectClipLayout.StateFrameCanvas(
+                    plan[i].FreshCanvas, basePixels, width, height);
 
                 if (plan[i].OverlayPng != null)
                 {
@@ -1862,7 +1910,43 @@ namespace PFE.Editor.Importers
                     }
                 }
 
-                Color32[] scaled = DisplayObjectClipLayout.Downscale(canvas, width, height,
+                canvases.Add(canvas);
+            }
+
+            return WriteClipFrames(unit, visualName, result, canvases, osnWidth, osnHeight,
+                                   outerWidth, outerHeight, states)
+                ? DisplayClipImportResult.Imported
+                : DisplayClipImportResult.NotApplicable;
+        }
+
+        /// <summary>
+        /// Write composited frames as <c>f###.png</c> in the visual's folder, import them as sprites,
+        /// and wire the one-row sheet plus each state's row onto the definition.
+        /// </summary>
+        /// <param name="canvases">One composited frame per sheet column, at the canvas size.</param>
+        /// <param name="canvasWidth">Width every canvas is laid out at.</param>
+        /// <param name="canvasHeight">Height every canvas is laid out at.</param>
+        /// <param name="outerWidth">Width to downscale each frame to — the size the game already draws.</param>
+        /// <param name="outerHeight">Height to downscale each frame to.</param>
+        /// <param name="states">Each state's AS3 id and the columns it occupies.</param>
+        /// <remarks>
+        /// Shared by the <c>osn</c> clip and the bloat emitter's nested clip so the two cannot drift on
+        /// the things that are easy to get subtly wrong: the downscale target, the stale-frame sweep,
+        /// the importer settings, and the `row`/`firstFrame`/`replay` shape of a state row.
+        /// </remarks>
+        static bool WriteClipFrames(UnitDefinition unit, string visualName, Result result,
+                                    List<Color32[]> canvases, int canvasWidth, int canvasHeight,
+                                    int outerWidth, int outerHeight,
+                                    List<(string As3Id, int FirstFrame, int FrameCount)> states)
+        {
+            // ── Write the frames ─────────────────────────────────────────────────────────────────
+            string targetFolder = $"{VisualArtRoot}/{visualName}";
+            EnsureDirectory(targetFolder);
+
+            var written = new string[canvases.Count];
+            for (int i = 0; i < canvases.Count; i++)
+            {
+                Color32[] scaled = DisplayObjectClipLayout.Downscale(canvases[i], canvasWidth, canvasHeight,
                                                                      outerWidth, outerHeight);
                 string dest = $"{targetFolder}/f{i + 1:D3}.png";
                 WritePng(dest, scaled, outerWidth, outerHeight);
@@ -1917,8 +2001,7 @@ namespace PFE.Editor.Importers
             //
             // One row, every state laid end to end, so `UnitAnimator` addresses it with the same
             // row * columns + column arithmetic it uses for a blit sheet. `firstFrame` is the state's
-            // column, `length` its frame count, and `replay` loops to its own first column — a Flash
-            // MovieClip loops unless a frame script stops it, and none of these clips carries one.
+            // column, `length` its frame count, and `replay` restarts it at its own first column.
             SetPrivateField(unit, "spriteSheet", sprites.ToArray());
             SetPrivateField(unit, "spriteSheetColumns", sprites.Count);
             SetPrivateField(unit, "spriteSheetRows", 1);
@@ -1938,7 +2021,12 @@ namespace PFE.Editor.Importers
                     firstFrame = firstFrame,
                     returnFrame = firstFrame,
                     frameStep = 1f,
-                    replay = true,
+
+                    // A Flash MovieClip loops unless a frame script stops it, and the death and cast
+                    // child clips of the bloodwings, the raider bosses, the necr boss, robobrain and
+                    // the sentinel all call stop() on their last frame. Reconnecting that to the data
+                    // is ShouldReplayState's job; wrapping a clipped death would stand the boss back up.
+                    replay = DisplayObjectClipLayout.ShouldReplayState(unit.id, as3Id),
                     isStatic = false,
                 };
 
@@ -1961,6 +2049,332 @@ namespace PFE.Editor.Importers
 
             return true;
         }
+
+        /// <summary>How many shapes a frame draws — the valid placements, i.e. the ones naming a character.</summary>
+        /// <remarks>
+        /// A <c>PlaceObject2</c> `move` that only re-positions an existing depth keeps its character, and
+        /// a removal empties the depth, so a count over the snapshot's placements is the count of shapes
+        /// actually on stage. Zero, one and many are the three cases the caller distinguishes.
+        /// </remarks>
+        static int CountValidPlacements(SWFFrame frame)
+        {
+            if (frame?.Placements == null)
+            {
+                return 0;
+            }
+
+            int count = 0;
+            foreach (SWFPlacement placement in frame.Placements)
+            {
+                if (placement != null && placement.CharacterId > 0)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        // ── The bloat emitter's nested clip ─────────────────────────────────────────────────
+
+        /// <summary>The unit whose animation is a nested clip rather than a named `osn` child.</summary>
+        const string BloatEmitterVisualName = "visualBloatEmitter";
+
+        /// <summary><c>DefineSprite_2441</c> — the emitter's static back layer.</summary>
+        const int BloatEmitterBackSymbol = 2441;
+
+        /// <summary><c>DefineSprite_2443</c> — the emitter's static front layer.</summary>
+        const int BloatEmitterFrontSymbol = 2443;
+
+        /// <summary><c>DefineSprite_2446</c> — one <c>bloat_bulk</c> bubble, 55 frames, looped 2..55.</summary>
+        const int BloatBulkSymbol = 2446;
+
+        /// <summary>
+        /// Bake <c>visualBloatEmitter</c>'s nested animation — the sixteen staggered
+        /// <c>bloat_bulk</c> bubbles over two static layers.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why the `osn` path cannot see it.</b> <c>visualBloatEmitter</c> (symbol 2448) is one
+        /// frame placing <c>DefineSprite_2447</c>, and 2447 is <b>one</b> frame that stacks
+        /// <c>2441</c>, <c>2443</c> and <b>sixteen</b> instances of <c>2446</c>. Nothing is named
+        /// <c>osn</c>, nothing is a labelled state, and the clip the game actually sees is buried two
+        /// levels down — so the importer copied the single outer frame and the emitter sat as a still
+        /// while its sixteen bubbles played in Flash.</para>
+        ///
+        /// <para><b>The animation is 54 frames, not 55.</b> <c>bloat_bulk_896.as:15-23</c> scripts frame
+        /// 1 (<c>gotoAndPlay(floor(random*50+1))</c> — a phase <i>selector</i>, never a visible pose) and
+        /// frame 55 (<c>gotoAndPlay(2)</c>). The loop is therefore 2..55, and
+        /// <see cref="DisplayObjectClipLayout.BloatBulkFrame"/> owns that wrap.</para>
+        ///
+        /// <para><b>Phases are staggered by index, not randomised.</b> AS3 gives each of the sixteen
+        /// copies its own random start; a baked sheet cannot. An even stagger over the 1..50 range the
+        /// oracle draws from keeps the sixteen spread across the whole loop at every frame, which is the
+        /// steady state of a random start and stays byte-identical across re-imports. See
+        /// <see cref="DisplayObjectClipLayout.BloatBulkPhase"/>.</para>
+        ///
+        /// <para><b>Every layer is pasted at its SWF transform, measured against the symbols' bounds.</b>
+        /// FFDec crops each symbol's PNG to that symbol's bounds, so the placement translation is not the
+        /// pixel offset — <see cref="DisplayObjectClipLayout.ChildPasteOffset"/> carries the correction.
+        /// Verified against FFDec's own render of 2447: identical ink bounding box, centroid within
+        /// 0.12 px.</para>
+        /// </remarks>
+        static DisplayClipImportResult ImportBloatEmitterClip(UnitDefinition unit, string visualName,
+                                                             SWFSymbol visualSymbol, SWFFile swf, Result result)
+        {
+            if (visualSymbol.Frames.Count == 0)
+            {
+                return DisplayClipImportResult.NotApplicable;
+            }
+
+            SWFPlacement root = FirstPlacement(visualSymbol.Frames[0]);
+            if (root == null || !swf.Symbols.TryGetValue(root.CharacterId, out SWFSymbol emitter) ||
+                emitter.Frames.Count == 0)
+            {
+                result.Warnings.Add($"{unit.id}: {visualName} does not place a readable emitter clip, so " +
+                                    "its resting frame is imported instead.");
+                return DisplayClipImportResult.NotApplicable;
+            }
+
+            var statics = new List<SWFPlacement>();
+            var bulks = new List<SWFPlacement>();
+            bool axisAligned = true;
+
+            foreach (SWFPlacement placement in emitter.Frames[0].Placements)
+            {
+                if (placement == null || placement.CharacterId <= 0)
+                {
+                    continue;
+                }
+
+                if (placement.CharacterId == BloatEmitterBackSymbol ||
+                    placement.CharacterId == BloatEmitterFrontSymbol)
+                {
+                    statics.Add(placement);
+                }
+                else if (placement.CharacterId == BloatBulkSymbol)
+                {
+                    bulks.Add(placement);
+                }
+                else
+                {
+                    result.Warnings.Add($"{unit.id}: {visualName}'s emitter clip places symbol " +
+                                        $"{placement.CharacterId}, which this pass does not know how to " +
+                                        "composite; the resting frame is imported instead.");
+                    return DisplayClipImportResult.NotApplicable;
+                }
+
+                if (Mathf.Abs(placement.Rotation) > 0.01f ||
+                    !Mathf.Approximately(placement.Scale.x, placement.Scale.y))
+                {
+                    axisAligned = false;
+                }
+            }
+
+            if (statics.Count == 0 || bulks.Count == 0)
+            {
+                result.Warnings.Add($"{unit.id}: {visualName}'s emitter clip is missing its " +
+                                    $"{(statics.Count == 0 ? "static layers" : "bubble instances")}; the " +
+                                    "resting frame is imported instead.");
+                return DisplayClipImportResult.NotApplicable;
+            }
+
+            if (!axisAligned)
+            {
+                // Rotated or non-uniformly scaled placements need a real resampler; pasting them
+                // untouched would put the bubbles in the wrong place, which looks worse than a still.
+                result.Warnings.Add($"{unit.id}: {visualName}'s emitter clip has a rotated or " +
+                                    "non-uniformly scaled placement, and the compositor only handles " +
+                                    "axis-aligned scales. The resting frame is imported instead.");
+                return DisplayClipImportResult.NotApplicable;
+            }
+
+            if (!TryGetFramePngs(BloatBulkSymbol, DisplayObjectClipLayout.BloatBulkFrameCount, out string[] bulkPngs) ||
+                bulkPngs.Length < DisplayObjectClipLayout.BloatBulkFrameCount)
+            {
+                result.Warnings.Add($"{unit.id}: {visualName}'s bubble clip is symbol {BloatBulkSymbol}, but " +
+                                    $"pfe/sprites holds {(bulkPngs == null ? 0 : bulkPngs.Length)} of the " +
+                                    $"{DisplayObjectClipLayout.BloatBulkFrameCount} frames it needs.");
+                return DisplayClipImportResult.NotApplicable;
+            }
+
+            if (!TryGetFramePngs(BloatEmitterBackSymbol, 1, out string[] backPngs) ||
+                !TryGetFramePngs(BloatEmitterFrontSymbol, 1, out string[] frontPngs))
+            {
+                result.Warnings.Add($"{unit.id}: {visualName}'s static emitter layers " +
+                                    $"({BloatEmitterBackSymbol}, {BloatEmitterFrontSymbol}) have no PNG export.");
+                return DisplayClipImportResult.NotApplicable;
+            }
+
+            // The outer frame's export is found by SYMBOL ID, not by the `_visualBloatEmitter` folder
+            // suffix: this symbol is exported as `DefineSprite_2448_symbol2448`, because its AS3 class
+            // alias is not the name FFDec gave the export. That is also why the older outer-frame path
+            // reported "no DefineSprite_*_visualBloatEmitter folder" and left `ebloat` with no art at
+            // all — the symbol was always there, under a name the suffix search cannot see.
+            string[] outerFolders = SourceImportPaths.PfeSpriteFoldersById(visualSymbol.SymbolId);
+            string outerPng = outerFolders.Length == 1 ? Path.Combine(outerFolders[0], "1.png") : null;
+            if (outerPng == null || !UnitSheetLayout.TryReadPngSize(outerPng, out int outerWidth, out int outerHeight))
+            {
+                result.Warnings.Add($"{unit.id}: {visualName}'s frame size could not be read, so its " +
+                                    "emitter clip was not imported.");
+                return DisplayClipImportResult.NotApplicable;
+            }
+
+            if (!TrySymbolBounds(swf, emitter.SymbolId, out Rect parentBounds) ||
+                !TrySymbolBounds(swf, BloatBulkSymbol, out Rect bulkBounds))
+            {
+                result.Warnings.Add($"{unit.id}: {visualName}'s emitter bounds could not be computed, so " +
+                                    "its nested clip cannot be placed.");
+                return DisplayClipImportResult.NotApplicable;
+            }
+
+            Color32[] back = ReadPngPixels(backPngs[0], out int backWidth, out int backHeight);
+            Color32[] front = ReadPngPixels(frontPngs[0], out int frontWidth, out int frontHeight);
+
+            // Frame 1 is the phase selector, so only frames 2..55 are ever drawn — 54 images for a
+            // 55-frame clip. Decoding them once keeps the 54-frame loop from reading 16 x 54 files.
+            var bulkFrames = new Color32[DisplayObjectClipLayout.BloatBulkFrameCount][];
+            int bulkWidth = 0;
+            int bulkHeight = 0;
+            for (int frameNumber = 2; frameNumber <= DisplayObjectClipLayout.BloatBulkFrameCount; frameNumber++)
+            {
+                bulkFrames[frameNumber - 1] = ReadPngPixels(bulkPngs[frameNumber - 1], out int w, out int h);
+                if (bulkFrames[frameNumber - 1] == null)
+                {
+                    break;
+                }
+
+                bulkWidth = w;
+                bulkHeight = h;
+            }
+
+            if (back == null || front == null || bulkWidth <= 0 ||
+                bulkFrames[DisplayObjectClipLayout.BloatBulkFrameCount - 1] == null)
+            {
+                result.Warnings.Add($"{unit.id}: {visualName}'s emitter frames could not be decoded.");
+                return DisplayClipImportResult.NotApplicable;
+            }
+
+            int loopFrames = DisplayObjectClipLayout.BloatBulkLoopFrameCount;
+            long pixels = (long)loopFrames * outerWidth * outerHeight;
+            if (pixels > MaxClipPixels)
+            {
+                result.ClipsNotImported.Add(
+                    $"{unit.id} ({visualName}): {loopFrames} frames at {outerWidth}x{outerHeight} = " +
+                    $"{pixels / 1_000_000.0:0.0} MPx, over the {MaxClipPixels / 1_000_000} MPx budget.");
+                return DisplayClipImportResult.RejectedKeepExisting;
+            }
+
+            var backOffset = StaticOffset(swf, FindStatic(statics, BloatEmitterBackSymbol), parentBounds);
+            var frontOffset = StaticOffset(swf, FindStatic(statics, BloatEmitterFrontSymbol), parentBounds);
+            if (backOffset == null || frontOffset == null)
+            {
+                result.Warnings.Add($"{unit.id}: {visualName}'s static emitter layers could not be " +
+                                    "placed, so its nested clip was not imported.");
+                return DisplayClipImportResult.NotApplicable;
+            }
+
+            var phases = new int[bulks.Count];
+            for (int i = 0; i < phases.Length; i++)
+            {
+                phases[i] = DisplayObjectClipLayout.BloatBulkPhase(i, phases.Length);
+            }
+
+            var canvases = new List<Color32[]>(loopFrames);
+            for (int step = 0; step < loopFrames; step++)
+            {
+                // A BLANK canvas, never the emitter's own render: 2447's PNG is all sixteen bubbles at
+                // their frame-1 pose, which is exactly the ghost the state-selector path avoids.
+                Color32[] canvas = DisplayObjectClipLayout.StateFrameCanvas(true, null, outerWidth, outerHeight);
+
+                DisplayObjectClipLayout.PasteOver(canvas, outerWidth, outerHeight, back, backWidth, backHeight,
+                                                  backOffset.Value.x, backOffset.Value.y);
+                DisplayObjectClipLayout.PasteOver(canvas, outerWidth, outerHeight, front, frontWidth, frontHeight,
+                                                  frontOffset.Value.x, frontOffset.Value.y);
+
+                for (int i = 0; i < bulks.Count; i++)
+                {
+                    int frameNumber = DisplayObjectClipLayout.BloatBulkFrame(phases[i], step);
+                    Color32[] source = bulkFrames[frameNumber - 1];
+                    if (source == null)
+                    {
+                        continue;
+                    }
+
+                    float scale = bulks[i].Scale.x;
+                    int width = Mathf.Max(1, Mathf.RoundToInt(bulkWidth * scale));
+                    int height = Mathf.Max(1, Mathf.RoundToInt(bulkHeight * scale));
+                    Color32[] scaled = DisplayObjectClipLayout.Downscale(source, bulkWidth, bulkHeight,
+                                                                        width, height);
+
+                    Vector2Int offset = DisplayObjectClipLayout.ChildPasteOffset(
+                        scale, bulks[i].Position.x, bulks[i].Position.y,
+                        bulkBounds.x, bulkBounds.y, parentBounds.x, parentBounds.y);
+
+                    DisplayObjectClipLayout.PasteOver(canvas, outerWidth, outerHeight, scaled, width, height,
+                                                      offset.x, offset.y);
+                }
+
+                canvases.Add(canvas);
+            }
+
+            var states = new List<(string As3Id, int FirstFrame, int FrameCount)>
+            {
+                // `Unit.as:2860` starts `animState` at "stay", and the emitter's whole timeline is one
+                // looping effect — there is no state to select.
+                (DisplayObjectClipLayout.As3IdForLabel(string.Empty), 0, loopFrames),
+            };
+
+            // The emitter's own frame IS its bounds, so the canvas and the target size are the same and
+            // the downscale is an identity copy. Passing them separately keeps the two meanings apart.
+            return WriteClipFrames(unit, visualName, result, canvases, outerWidth, outerHeight,
+                                   outerWidth, outerHeight, states)
+                ? DisplayClipImportResult.Imported
+                : DisplayClipImportResult.NotApplicable;
+        }
+
+        /// <summary>A symbol's bounds from the SWF — frame-1 bounds first, then a shape's own rect.</summary>
+        static bool TrySymbolBounds(SWFFile swf, int symbolId, out Rect bounds)
+        {
+            if (swf.Frame1Bounds.TryGetValue(symbolId, out bounds) && bounds.width > 0 && bounds.height > 0)
+            {
+                return true;
+            }
+
+            if (swf.ShapeBounds.TryGetValue(symbolId, out bounds) && bounds.width > 0 && bounds.height > 0)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>The placement of <paramref name="symbolId"/> among a frame's static layers, or null.</summary>
+        static SWFPlacement FindStatic(List<SWFPlacement> placements, int symbolId)
+        {
+            foreach (SWFPlacement placement in placements)
+            {
+                if (placement.CharacterId == symbolId)
+                {
+                    return placement;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>Where a static layer's PNG goes inside the emitter's canvas, or null when unplaceable.</summary>
+        static Vector2Int? StaticOffset(SWFFile swf, SWFPlacement placement, Rect parentBounds)
+        {
+            if (placement == null || !TrySymbolBounds(swf, placement.CharacterId, out Rect childBounds))
+            {
+                return null;
+            }
+
+            return DisplayObjectClipLayout.ChildPasteOffset(
+                placement.Scale.x, placement.Position.x, placement.Position.y,
+                childBounds.x, childBounds.y, parentBounds.x, parentBounds.y);
+        }
+
 
         /// <summary>The first placement on a frame — the child a one-frame state draws.</summary>
         static SWFPlacement FirstPlacement(SWFFrame frame)
@@ -2141,10 +2555,26 @@ namespace PFE.Editor.Importers
             // Single-visual units only. A unit with several visuals (`training`'s
             // visualTrain/visualTrainArmor) is two alternative looks, not a stack, and the clip belongs
             // to whichever one is on screen — the outer-frame path below already handles that shape.
-            if (visualNames.Length == 1 &&
-                ImportDisplayClip(unit, visualNames[0], symbols, swf, result))
+            if (visualNames.Length == 1)
             {
-                return true;
+                DisplayClipImportResult clip =
+                    ImportDisplayClip(unit, visualNames[0], symbols, swf, result);
+
+                if (clip == DisplayClipImportResult.Imported)
+                {
+                    return true;
+                }
+
+                // A clip that EXISTS but was refused — over the pixel budget, or a labelled timeline —
+                // must not fall through to the outer-frame path when the unit already has a baked
+                // multi-frame sheet. That path copies the outer symbol's single frame over f001.png,
+                // which silently turns an animation into a still: the same destruction as the
+                // clip import, arriving from the other side. The refusal has already been reported.
+                if (DisplayObjectClipLayout.PreserveExistingSheet(
+                        clip, unit.spriteSheet != null ? unit.spriteSheet.Length : 0))
+                {
+                    return unit.sprite != null;
+                }
             }
 
             var frames = new List<Sprite>();
