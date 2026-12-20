@@ -351,6 +351,10 @@ namespace PFE.Systems.Inventory
                 return false;
             }
 
+            // AS3 Invent.plus (:1345-1348): schemes and spells never stack beyond one.
+            bool singleStack = IsSingleStackItem(itemDefinition);
+            int addedQuantity = singleStack ? 1 : quantity;
+
             // Get or create item instance
             if (items.TryGetValue(itemDefinition.itemId, out GameItemInstance existingItem))
             {
@@ -366,22 +370,65 @@ namespace PFE.Systems.Inventory
                 // shipped item assets left at its default of 1 (SimpleDataImporter never read `@kol`).
                 // So `Give 300` banked exactly one round and a *second* Give was refused with "Stack
                 // full" — the reported "can't get 3000 ammo", and equally "100 eggs → 1".
-                existingItem.Quantity += quantity;
+                int before = existingItem.Quantity;
+                existingItem.Quantity = singleStack ? 1 : existingItem.Quantity + quantity;
+                int delta = existingItem.Quantity - before;
                 UpdateItemNewStatus(existingItem);
-                ItemQuantityAdded?.Invoke(existingItem, quantity);
+                if (delta > 0) ItemQuantityAdded?.Invoke(existingItem, delta);
             }
             else
             {
                 // Create new item instance
-                var newItem = new GameItemInstance(itemDefinition, quantity);
+                var newItem = new GameItemInstance(itemDefinition, addedQuantity);
                 items[itemDefinition.itemId] = newItem;
                 OnItemAdded?.Invoke(newItem);
-                ItemQuantityAdded?.Invoke(newItem, quantity);
+                ItemQuantityAdded?.Invoke(newItem, addedQuantity);
+            }
+
+            if (singleStack)
+            {
+                ClaimSchemeUnlock(itemDefinition);
             }
 
             // Always calculate mass from current items
             CalculateMass();
             return true;
+        }
+
+        private static bool IsSingleStackItem(ItemDefinition itemDefinition)
+        {
+            return string.Equals(itemDefinition.legacyTip, ItemTypeId.Scheme, StringComparison.Ordinal)
+                || string.Equals(itemDefinition.legacyTip, "spell", StringComparison.Ordinal)
+                || itemDefinition.type == ItemType.Spell;
+        }
+
+        /// <summary>
+        /// AS3 <c>Invent.take</c>'s <c>L_SCHEME</c> branch (<c>Invent.as:1139-1146</c>): the first
+        /// <c>s_&lt;id&gt;</c> unlock creates the scheme-only weapon (<c>respect = 3</c>) or the unbuilt
+        /// armour (<c>lvl = -1</c>) so the workbench can list its recipe.
+        /// </summary>
+        private void ClaimSchemeUnlock(ItemDefinition itemDefinition)
+        {
+            if (!string.Equals(itemDefinition.legacyTip, ItemTypeId.Scheme, StringComparison.Ordinal))
+                return;
+
+            string itemId = itemDefinition.itemId;
+            if (string.IsNullOrEmpty(itemId) || !itemId.StartsWith("s_", StringComparison.Ordinal))
+                return;
+
+            string productId = itemId.Substring(2);
+            if (string.IsNullOrEmpty(productId))
+                return;
+
+            if (WeaponDefinitionResolver?.Invoke(productId) != null)
+            {
+                if (GetWeapon(productId) == null)
+                    AddWeapon(productId, float.MaxValue, 0, WeaponRespect.SchemeOnly, 0);
+                return;
+            }
+
+            if (ArmorDefinitionResolver?.Invoke(productId) != null && GetArmor(productId) == null)
+                AddArmor(productId, float.MaxValue, -1);
         }
 
         /// <summary>
