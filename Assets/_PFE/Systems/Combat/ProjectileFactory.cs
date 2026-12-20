@@ -134,6 +134,10 @@ namespace PFE.Systems.Combat
                 // per-target radius and the throw — and therefore a fact about the round, not about
                 // the definition the resolver could read back later.
                 explTip:        weapon.explTip,
+                // AS3 `Bullet.explKol`, from `<char explkol>` (`Weapon.as:154`, copied by
+                // `setBullet():1678`). This is the pulse COUNT: a round with 12 fires the full train
+                // from its own detonation instead of one burst. `Projectile` clamps it to at least 1.
+                explKol:        weapon.explKol,
                 // AS3 `Weapon.as:1479-1491` — the per-weapon `fromWall` flag (set by its owner on
                 // `alilight`, `UnitAlicorn.as:150`) arms `Bullet.inWall` when the spawn cell is solid.
                 fromWall:       fromWall);

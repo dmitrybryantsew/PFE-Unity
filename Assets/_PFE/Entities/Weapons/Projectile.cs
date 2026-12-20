@@ -115,13 +115,56 @@ namespace PFE.Entities.Weapons
         /// the target's width, and whether the blast throws. See
         /// <see cref="PendingDamage.IsBlastShape"/>.</para>
         ///
-        /// <para><b>The <c>explKol</c> train is still not run from a round</b> — a detonated projectile
-        /// is released by <see cref="StartImpactAnimation"/> in the same call stack, so there is no
-        /// object left to host pulse 1. Four weapons (<c>zombivenom</c>, <c>zombiacid</c>,
-        /// <c>zombipink</c>, <c>robogas</c>) fire one pulse instead of twelve; that gap is recorded on
-        /// <see cref="Detonate"/>, and this field does not close it.</para>
+        /// <para><b>The <c>explKol</c> train is hosted by the round itself</b> — see
+        /// <see cref="_explKol"/>. A detonation with more than one pulse keeps this instance registered
+        /// on <c>SimLoop</c> (frozen and hidden) until the train finishes, so the four twelve-pulse
+        /// monster rounds (<c>zombivenom</c>, <c>zombiacid</c>, <c>zombipink</c>, <c>robogas</c>) now
+        /// fire every pulse instead of one.</para>
         /// </remarks>
         private int        _explTip = 1;
+
+        /// <summary>
+        /// AS3 <c>Bullet.explKol</c> (<c>weapon/Bullet.as:109</c>, from <c>&lt;char explkol&gt;</c>) —
+        /// how many pulses this round's blast fires. Clamped to at least 1, so a definition with the
+        /// attribute absent (0) behaves exactly as the single-pulse rounds always did.
+        /// </summary>
+        [Authoritative]
+        private int        _explKol = 1;
+
+        /// <summary>
+        /// True while this round has already detonated and is hosting the rest of its pulse train at
+        /// <see cref="_pulseCentre"/>. The round is frozen and hidden but stays registered on
+        /// <c>SimLoop</c> until the train completes.
+        /// </summary>
+        [Authoritative]
+        private bool       _pulseActive;
+
+        /// <summary>
+        /// Canonical 30 Hz frames left in the train. Starts at
+        /// <see cref="ExplosionPulseRules.TotalTicks"/> - 1 (the tick of the last pulse) and is
+        /// decremented once per canonical frame; <see cref="ExplosionPulseRules.IsPulseTick"/> selects
+        /// the frames that fire one.
+        /// </summary>
+        [Authoritative]
+        private int        _pulseTicksRemaining;
+
+        /// <summary>
+        /// Fractional canonical-frame carry while <see cref="_pulseActive"/>, so 60/90/120 Hz
+        /// <c>SimClock</c> ticks fire the 10-frame train at AS3's 30 Hz cadence.
+        /// </summary>
+        [Authoritative]
+        private float      _pulseFrameAccumulator;
+
+        /// <summary>The impact/detonation point every later pulse of the train fires at.</summary>
+        [Authoritative]
+        private Vector3    _pulseCentre;
+
+        /// <summary>
+        /// Number of pulses fired so far, including pulse 0 — the index passed to
+        /// <see cref="ExplosionPulseRules.ShapeFor"/> for the next one.
+        /// </summary>
+        [Authoritative]
+        private int        _pulsesFired;
 
         /// <summary>
         /// AS3 <c>Bullet.inWater</c> (<c>weapon/Bullet.as:51</c>) — <b>-1</b> until the first flight
@@ -745,7 +788,18 @@ namespace PFE.Entities.Weapons
         /// </summary>
         public void SimTick(int tickIndex)
         {
-            if (!_isInitialized || _isImpacting) return;
+            if (!_isInitialized) return;
+
+            // A detonated round with a pulse train still to run is live but not flying: it is frozen at
+            // the detonation point and its only job is to fire the remaining pulses. Checked before
+            // `_isImpacting`, because StartImpactAnimation sets that flag for the train's lifetime.
+            if (_pulseActive)
+            {
+                TickExplosionPulses();
+                return;
+            }
+
+            if (_isImpacting) return;
 
             // The per-tick advance is SimDt (a duration in seconds), NOT StepScale, and the two are
             // NOT interchangeable here. StepScale converts a rate stored per canonical 30 Hz frame
@@ -957,9 +1011,64 @@ namespace PFE.Entities.Weapons
                     EmitExplosionVisuals(expiryImpactWorld);
                 }
 
-                // Not ReturnToPool() here: the pool release disables a GameObject, and a tick must not
-                // do that mid-iteration over the tickable list. LateUpdate performs it.
-                _pendingReturnToPool = true;
+                // A round hosting a pulse train must survive its own expiry: StartImpactAnimation freezes
+                // and hides it while SimTick keeps firing the remaining pulses. Only the single-pulse
+                // path is released here, and that release is deferred for the reason below.
+                if (_pulseActive) StartImpactAnimation();
+                else
+                {
+                    // Not ReturnToPool() here: the pool release disables a GameObject, and a tick must
+                    // not do that mid-iteration over the tickable list. LateUpdate performs it.
+                    _pendingReturnToPool = true;
+                }
+            }
+        }
+
+        /// <summary>
+        /// One corner of the sustained blast: advances the canonical 30 Hz frame accumulator and fires
+        /// any pulse that falls due, then releases the round once the train ends.
+        ///
+        /// <para><b>Canonical frames, not port ticks.</b> The oracle's <c>explPeriod</c> is 10 <i>30 Hz
+        /// frames</i> (<c>weapon/Bullet.as:121</c>), so running the countdown once per port tick would
+        /// halve the train at 60 Hz and quarter it at 120 Hz. <see cref="ThrownObjectPhysics.ConsumeCanonicalFrames"/>
+        /// is the same accumulator <c>ThrownObject</c> uses, so a fired round and a thrown grenade keep
+        /// the identical cadence at every supported rate.</para>
+        ///
+        /// <para><b>The countdown is the schedule.</b> <see cref="_pulseTicksRemaining"/> starts at the
+        /// last pulse's own tick (<see cref="ExplosionPulseRules.TotalTicks"/> - 1) and every canonical
+        /// frame decrements it; <see cref="ExplosionPulseRules.IsPulseTick"/> is true on the multiples of
+        /// the period, which is exactly ticks 9, 19 … since detonation. The pulse index increments so
+        /// <see cref="ExplosionPulseRules.ShapeFor"/> can tell an <c>explTip 3</c> round's opening blast
+        /// from its later gas clouds.</para>
+        /// </summary>
+        private void TickExplosionPulses()
+        {
+            float simDt = _simClock != null
+                ? _simClock.SimDt
+                : 1f / SimClock.CanonicalTicksPerSecond;
+            int canonicalFrames =
+                ThrownObjectPhysics.ConsumeCanonicalFrames(ref _pulseFrameAccumulator, simDt);
+
+            for (int frame = 0; frame < canonicalFrames; frame++)
+            {
+                _pulseTicksRemaining--;
+
+                if (ExplosionPulseRules.IsPulseTick(_pulseTicksRemaining) &&
+                    _pulsesFired < ExplosionPulseRules.PulseCount(_explKol))
+                {
+                    int pulseIndex = _pulsesFired++;
+                    RunExplosionPulse(_pulseCentre, pulseIndex);
+                    EmitExplosionVisuals(_pulseCentre,
+                                         isInitialPulse: ExplosionPulseRules.IsInitialPulse(pulseIndex));
+                }
+
+                // The last pulse's tick is the end of the train — the frame AS3 removes the object.
+                if (_pulseTicksRemaining <= 0)
+                {
+                    _pulseActive         = false;
+                    _pendingReturnToPool = true;
+                    return;
+                }
             }
         }
 
@@ -1588,7 +1697,11 @@ namespace PFE.Entities.Weapons
                                bool distExpl      = false,
                                Vector2? distExplTarget = null,
                                int   explTip      = 1,
-                               bool  fromWall     = false)
+                               bool  fromWall     = false,
+                               // AS3 `Bullet.explKol`, from `<char explkol>` (`Weapon.as:154`, copied by
+                               // `setBullet():1678`). Optional and defaulted to one pulse so every existing
+                               // caller stays source-compatible; the factory passes the definition's value.
+                               int   explKol      = 1)
         {
             _damage       = damage;
             _destroyTiles = destroyTiles;
@@ -1596,6 +1709,7 @@ namespace PFE.Entities.Weapons
             _explDamage   = explDamage;
             _damageType   = damageType;
             _explTip      = explTip;
+            _explKol      = Mathf.Max(1, explKol);
             _decalType    = decal;
             _visExpl      = visExpl;
             _penetration  = Mathf.Clamp01(penetration);
@@ -1613,6 +1727,14 @@ namespace PFE.Entities.Weapons
             _isInitialized = true;
             _hasDetonated  = false;
             _traveledDistancePixels = 0f;
+
+            // A fresh shot hosts no train until it detonates. ResetProjectile clears these too; this
+            // is the belt-and-braces half for an instance that somehow reaches Initialize without one.
+            _pulseActive           = false;
+            _pulseTicksRemaining   = 0;
+            _pulseFrameAccumulator = 0f;
+            _pulseCentre           = Vector3.zero;
+            _pulsesFired           = 0;
 
             // AS3 `Bullet.as:51` / `:55` — a fresh Bullet starts with inWater = -1 (unsampled, so a
             // round spawned already in water does not take the inWater == 0 entry-splash branch on
@@ -2726,6 +2848,22 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private void StartImpactAnimation()
         {
+            // A round that is hosting a pulse train must not be recycled: it has to survive its own
+            // detonation to fire pulses 1..N-1. AS3's `PhisBullet` does the same by only decrementing
+            // `liv` while `expl_t == 0` (`PhisBullet.as:108-115`). The sprite and collider are hidden
+            // and the flight is stopped, exactly as the impact path does; the pool return waits for the
+            // train's last pulse in TickExplosionPulses.
+            if (_pulseActive)
+            {
+                _velocity          = Vector2.zero;
+                if (_rb != null) _rb.linearVelocity = Vector2.zero;
+                if (_triggerCollider != null) _triggerCollider.enabled = false;
+                if (_visualRenderer != null) _visualRenderer.enabled = false;
+
+                _isImpacting = true;
+                return;
+            }
+
             if (_currentVisual != null &&
                 _currentVisual.flightFrameCount > 0 &&
                 _currentVisual.frames != null &&
@@ -2867,21 +3005,45 @@ namespace PFE.Entities.Weapons
         /// So dropping it changes no shipped weapon's numbers; it only stops the port inventing
         /// one.</para>
         ///
-        /// <para><b>Known gap — a projectile fires one pulse, even when its weapon carries a train.</b>
-        /// <c>explTip</c>/<c>explKol</c> are imported (<see cref="WeaponDefinition.explKol"/>) and
-        /// <c>ThrownObject</c> runs the full train, but a round cannot: <see cref="HandleImpact"/> calls
-        /// this and then <see cref="StartImpactAnimation"/>, which returns the instance to the pool in
-        /// the same call stack, so there is no object left to fire pulse 1. Four weapons are affected —
-        /// <c>zombivenom</c>, <c>zombiacid</c>, <c>zombipink</c> and <c>robogas</c>, all
-        /// <c>tip='0'</c> monster weapons with <c>explkol='12'</c>. Fixing it needs the round to survive
-        /// its own detonation (or a detached blast entity), which is its own workstream; recorded in
-        /// <c>TOPIC_open_work.md</c>. Every weapon the owner reported is <i>thrown</i>, so this gap does
-        /// not affect any of them.</para>
+        /// <para><b>The full <c>explKol</c> train is now hosted by the round itself.</b>
+        /// <c>explTip</c>/<c>explKol</c> are imported (<see cref="WeaponDefinition.explKol"/>) and a
+        /// detonation with more than one pulse keeps this instance alive, frozen and hidden, until
+        /// <see cref="TickExplosionPulses"/> has fired the rest. That closes the gap which made the four
+        /// <c>explkol='12'</c> monster rounds — <c>zombivenom</c>, <c>zombiacid</c>, <c>zombipink</c>
+        /// and <c>robogas</c> — deal one pulse instead of twelve.</para>
         /// </remarks>
         private void Detonate(Vector3 centre)
         {
             _hasDetonated = true;
 
+            RunExplosionPulse(centre, 0);
+
+            // AS3 `explosion()` (`Bullet.as:683-691`) runs one pulse immediately and, when `explKol`
+            // is above zero, sets `expl_t = (explKol - 1) * explPeriod`. The object then lives on,
+            // detonating every `explPeriod` frames until the countdown runs out; here that countdown is
+            // TickExplosionPulses, driven by SimTick at the canonical 30 Hz cadence.
+            if (ExplosionPulseRules.HasSustainedPhase(_explKol))
+            {
+                _pulseActive           = true;
+                _pulseCentre           = centre;
+                _pulsesFired           = 1;   // pulse 0 just ran
+                _pulseTicksRemaining   = ExplosionPulseRules.TotalTicks(_explKol) - 1;
+                _pulseFrameAccumulator = 0f;
+            }
+        }
+
+        /// <summary>
+        /// Runs one pulse of the blast — AS3 <c>explRun()</c> (<c>weapon/Bullet.as:705-720</c>): the tile
+        /// sweep, then the shape's damage pass. Presentation stays at the caller (or, for a train, in
+        /// <see cref="TickExplosionPulses"/>), exactly as it sat beside <see cref="Detonate"/> before.
+        /// </summary>
+        /// <param name="pulseIndex">
+        /// 0-based pulse number — AS3's <c>expl_t == 0</c> test. It decides the shape
+        /// (<see cref="ExplosionPulseRules.ShapeFor"/>), so an <c>explTip 3</c> round opens with a blast
+        /// and continues as gas.
+        /// </param>
+        private void RunExplosionPulse(Vector3 centre, int pulseIndex)
+        {
             // AS3 `explRun` opens with `if(this.destroy > 0) this.explDestroy()` (`Bullet.as:707-710`),
             // i.e. the tiles are swept *before* the bodies. It is the same call a thrown explosive and a
             // mine make, so all three blasts finally agree — see ExplosionTileDamage for why that had to
@@ -2890,15 +3052,19 @@ namespace PFE.Entities.Weapons
                 TileQueryNear(centre), centre, _explRadius, _destroyTiles, _damageType, _decalType,
                 _debugSettings);
 
-            // AS3 `explRun()`'s shape multiplexer (`Bullet.as:711-717`) at pulse 0 — the only pulse a
-            // round can run, since `StartImpactAnimation` releases it in this same call stack. The
-            // shape decides the per-target radius and whether the blast throws
-            // (see PendingDamage.IsBlastShape).
-            ExplosionShape shape = ExplosionPulseRules.ShapeFor(_explTip, 0);
+            // AS3 `explRun()`'s shape multiplexer (`Bullet.as:711-717`). The shape decides the
+            // per-target radius and whether the blast throws (see PendingDamage.IsBlastShape).
+            ExplosionShape shape = ExplosionPulseRules.ShapeFor(_explTip, pulseIndex);
             bool isBlastShape = (shape & ExplosionShape.Blast) != 0;
             bool isGasShape   = (shape & ExplosionShape.Gas) != 0;
 
-            Collider2D[] hits = Physics2D.OverlapCircleAll(centre, _explRadius);
+            // AS3 `explBlast()` catches a target within `explRadius + _loc3_.scX` (`Bullet.as:813`), so
+            // the broadphase must reach at least as far or a wide body is filtered out before
+            // DamageSystem can apply its exact per-target radius. Gas does not widen (`:768`). See
+            // ProjectilePhysicsMath.BlastOverlapMarginUnits.
+            float queryRadius = ProjectilePhysicsMath.BlastBroadphaseRadius(_explRadius, isBlastShape);
+
+            Collider2D[] hits = Physics2D.OverlapCircleAll(centre, queryRadius);
             foreach (var hit in hits)
             {
                 if (hit.isTrigger && hit.GetComponent<MineObject>() == null) continue;
@@ -2910,10 +3076,9 @@ namespace PFE.Entities.Weapons
                 // HandleImpact for the corpse story.
                 if (damageable != null && damageable.CanBeHit)
                 {
-                    // AS3 `explGas():758` — only an `explTip 3` cloud is floor-bound. At pulse 0 an
-                    // `explTip 3` round is a blast, so this only ever fires for an `explTip 2` round
-                    // and those catch airborne targets; it is written from the oracle so the cloud
-                    // pulses of a future train get the same answer.
+                    // AS3 `explGas():758` — only an `explTip 3` cloud is floor-bound. Pulse 0 of such
+                    // a round is a blast, so this fires on its later gas pulses; an `explTip 2` round
+                    // is pure gas and catches airborne targets.
                     if (isGasShape && !ExplosionPulseRules.GasCatches(_explTip, damageable.IsGrounded))
                         continue;
 
@@ -2982,7 +3147,16 @@ namespace PFE.Entities.Weapons
         /// already produced, so no further conversion happens here — only the per-emit offsets the
         /// table carries. Converting per emit is how the mirror gets applied twice.</para>
         /// </summary>
-        private void EmitExplosionVisuals(Vector3 centre, bool? inWaterOverride = null)
+        /// <param name="inWaterOverride">
+        /// AS3's <c>inWater</c> latch as it stood before the water entry, where the value matters.
+        /// </param>
+        /// <param name="isInitialPulse">
+        /// AS3's <c>expl_t == 0</c>. True for pulse 0, false for every later pulse of a train — the
+        /// venom/pink sounds, the acid arm and the fire arm are gated on it, exactly as they are for a
+        /// thrown object (<c>Bullet.as:711-719</c>).
+        /// </param>
+        private void EmitExplosionVisuals(Vector3 centre, bool? inWaterOverride = null,
+                                          bool isInitialPulse = true)
         {
             if (_particles == null) return;
 
@@ -3003,12 +3177,7 @@ namespace PFE.Entities.Weapons
 
             if (!PFE.Systems.Particles.ExplosionVisualRules.Plan(
                     _visExpl, _damageType, inWater,
-                    // Always the initial pulse — see the class note on the projectile pulse-train gap:
-                    // a round that has detonated is released by StartImpactAnimation in the same call
-                    // stack, so it cannot host the sustained train that would make a later pulse
-                    // possible. `explTip`/`explKol` are still imported and carried on the definition;
-                    // this is the one place they are not yet consumed.
-                    isInitialPulse: true,
+                    isInitialPulse: isInitialPulse,
                     PresentationRng(), _explosionEmits,
                     out string soundId))
             {
@@ -3217,6 +3386,16 @@ namespace PFE.Entities.Weapons
             // Same again for the blast shape: a recycled round that kept `explTip 2` would resolve its
             // next blast as gas — no per-target radius, no throw.
             _explTip       = 1;
+
+            // And for the train: a recycled instance that kept `explKol` would run a phantom
+            // multi-pulse blast on its next shot, and one that kept `_pulseActive` would never leave
+            // the impact state at all.
+            _explKol               = 1;
+            _pulseActive           = false;
+            _pulseTicksRemaining   = 0;
+            _pulseFrameAccumulator = 0f;
+            _pulseCentre           = Vector3.zero;
+            _pulsesFired           = 0;
             // A recycled bullet must not inherit the previous shot's weapon override, or a sparkle
             // rocket would make the next plain grenade emit sparkle visuals.
             _visExpl       = null;
@@ -3340,6 +3519,10 @@ namespace PFE.Entities.Weapons
             // below would see `_isImpacting` with the frame index already at the last frame and release
             // the instance on the very next 30 Hz step — undoing the fade in the frame it began.
             if (_beamFadeFramesLeft > 0) return;
+
+            // A pulse-train host is frozen and hidden; the impact-frame arm below would otherwise treat
+            // it as a finished animation and release it before the train had fired its later pulses.
+            if (_pulseActive) return;
 
             if (_currentVisual == null || _visualRenderer == null ||
                 _currentVisual.frames == null || _currentVisual.frameRate <= 0f)

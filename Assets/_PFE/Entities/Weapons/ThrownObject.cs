@@ -1311,7 +1311,14 @@ namespace PFE.Entities.Weapons
                     ? _damageContext.Knockback
                     : 0f;
 
-                Collider2D[] hits = Physics2D.OverlapCircleAll(centre, _explRadius);
+                // AS3 `explBlast()` catches a target within `explRadius + _loc3_.scX` (`Bullet.as:813`),
+                // so the broadphase must reach at least as far or a wide body is filtered out before
+                // DamageSystem can apply its exact per-target radius. Gas does not widen (`:768`). The
+                // same helper keeps a thrown grenade and a fired round agreeing 100%.
+                float queryRadius =
+                    ProjectilePhysicsMath.BlastBroadphaseRadius(_explRadius, isBlastShape);
+
+                Collider2D[] hits = Physics2D.OverlapCircleAll(centre, queryRadius);
                 foreach (var hit in hits)
                 {
                     if (hit.isTrigger && hit.GetComponent<MineObject>() == null) continue;

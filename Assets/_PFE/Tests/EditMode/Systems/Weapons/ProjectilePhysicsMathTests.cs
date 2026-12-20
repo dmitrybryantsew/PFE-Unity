@@ -2084,6 +2084,125 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "it must carry [Authoritative].");
         }
 
+        // ── BUL-08: Blast broadphase margin & fired-projectile explKol pulse trains ─────────
+
+        private const string ThrownObjectPath = "Entities/Weapons/ThrownObject.cs";
+
+        [Test]
+        public void BlastBroadphaseRadius_WidensBlastOnlyByMargin_AndLeavesGasExact()
+        {
+            Assert.AreEqual(2f, ProjectilePhysicsMath.BlastOverlapMarginUnits, Tolerance,
+                "margin must cover the maximum UnitDefinition.width (2.0; widest shipped unit destr1 is 1.6).");
+
+            Assert.AreEqual(3.5f, ProjectilePhysicsMath.BlastBroadphaseRadius(1.5f, isBlastShape: true), Tolerance,
+                "AS3 explBlast checks centre distance <= explRadius + scX (Bullet.as:813), so the broadphase widens by BlastOverlapMarginUnits.");
+            Assert.AreEqual(1.5f, ProjectilePhysicsMath.BlastBroadphaseRadius(1.5f, isBlastShape: false), Tolerance,
+                "AS3 explGas checks bare explRadius without target width (Bullet.as:768), so gas broadphase does not widen.");
+        }
+
+        [Test]
+        public void FourMonsterProjectileWeapons_CarryExplKolTwelveInAuthoredAssets()
+        {
+            string weaponsDir = Path.Combine(SourceLint.ProjectRoot(), "Assets", "_PFE", "Data", "Resources", "Weapons");
+            foreach (string weaponId in new[] { "zombivenom", "zombiacid", "zombipink", "robogas" })
+            {
+                string assetPath = Path.Combine(weaponsDir, weaponId + ".asset");
+                Assert.That(File.Exists(assetPath), Is.True, $"expected authored weapon asset {assetPath}");
+                string yaml = File.ReadAllText(assetPath);
+                Assert.That(yaml, Does.Contain("explKol: 12"),
+                    $"{weaponId} is one of the four fired projectile weapons carrying AS3 explkol='12'.");
+            }
+        }
+
+        [Test]
+        public void ProjectileFactory_Create_ForwardsWeaponExplKol()
+        {
+            string create = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ProjectileFactoryPath),
+                "public Projectile Create(WeaponDefinition weapon, Vector3 position, Vector2 direction,");
+
+            Assert.That(create, Does.Contain("explKol:        weapon.explKol"),
+                "ProjectileFactory must pass WeaponDefinition.explKol into Projectile.Initialize.");
+        }
+
+        [Test]
+        public void Projectile_PulseTrainLifecycle_WiresSimTickDetonateImpactVisualsAndReset()
+        {
+            string source  = SourceLint.ReadStripped(ProjectilePath);
+            string simTick = SourceLint.MethodBody(source, "public void SimTick(int tickIndex)");
+            string pulses  = SourceLint.MethodBody(source, "private void TickExplosionPulses()");
+            string detonate = SourceLint.MethodBody(source, "private void Detonate(Vector3 centre)");
+            string runPulse = SourceLint.MethodBody(source, "private void RunExplosionPulse(Vector3 centre, int pulseIndex)");
+            string startImpact = SourceLint.MethodBody(source, "private void StartImpactAnimation()");
+            string updateAnim  = SourceLint.MethodBody(source, "private void UpdateVisualAnimation()");
+            string reset       = SourceLint.MethodBody(source, "public void ResetProjectile()");
+
+            // SimTick ticks pulse trains BEFORE the `_isImpacting` early return.
+            int pulseBranch   = simTick.IndexOf("if (_pulseActive)", System.StringComparison.Ordinal);
+            int impactGuard   = simTick.IndexOf("if (_isImpacting) return;", System.StringComparison.Ordinal);
+            Assert.That(pulseBranch, Is.GreaterThanOrEqualTo(0));
+            Assert.That(impactGuard, Is.GreaterThan(pulseBranch),
+                "SimTick must advance TickExplosionPulses before checking _isImpacting, because StartImpactAnimation sets _isImpacting while the train runs.");
+            Assert.That(simTick, Does.Contain("TickExplosionPulses();"));
+            Assert.That(simTick, Does.Contain("if (_pulseActive) StartImpactAnimation();"),
+                "lifetime-expiry detonation with explKol > 1 must freeze and host the train instead of returning to pool immediately.");
+
+            // TickExplosionPulses runs on canonical 30 Hz frames and fires remaining pulses cleanly.
+            Assert.That(pulses, Does.Contain("ThrownObjectPhysics.ConsumeCanonicalFrames(ref _pulseFrameAccumulator, simDt)"),
+                "pulse train countdown must run at AS3's canonical 30 Hz cadence regardless of SimClock tick rate.");
+            Assert.That(pulses, Does.Contain("ExplosionPulseRules.IsPulseTick(_pulseTicksRemaining)"));
+            Assert.That(pulses, Does.Contain("RunExplosionPulse(_pulseCentre, pulseIndex);"));
+            Assert.That(pulses, Does.Contain("isInitialPulse: ExplosionPulseRules.IsInitialPulse(pulseIndex)"));
+            Assert.That(pulses, Does.Contain("_pulseActive         = false;"));
+            Assert.That(pulses, Does.Contain("_pendingReturnToPool = true;"));
+
+            // Detonate runs pulse 0 and arms sustained countdown when explKol > 1.
+            Assert.That(detonate, Does.Contain("RunExplosionPulse(centre, 0);"));
+            Assert.That(detonate, Does.Contain("ExplosionPulseRules.HasSustainedPhase(_explKol)"));
+            Assert.That(detonate, Does.Contain("_pulseTicksRemaining   = ExplosionPulseRules.TotalTicks(_explKol) - 1;"));
+
+            // RunExplosionPulse and ThrownObject.RunPulse share BlastBroadphaseRadius.
+            Assert.That(runPulse, Does.Contain("ExplosionPulseRules.ShapeFor(_explTip, pulseIndex)"));
+            Assert.That(runPulse, Does.Contain("ProjectilePhysicsMath.BlastBroadphaseRadius(_explRadius, isBlastShape)"));
+
+            string thrownPulse = SourceLint.MethodBody(
+                SourceLint.ReadStripped(ThrownObjectPath), "private void RunPulse(int pulseIndex)");
+            Assert.That(thrownPulse, Does.Contain("ProjectilePhysicsMath.BlastBroadphaseRadius(_explRadius, isBlastShape)"),
+                "ThrownObject and Projectile must use the identical BlastBroadphaseRadius helper.");
+
+            // StartImpactAnimation & UpdateVisualAnimation keep a pulse-train host alive until finished.
+            Assert.That(startImpact, Does.Contain("if (_pulseActive)"));
+            Assert.That(updateAnim,  Does.Contain("if (_pulseActive) return;"));
+
+            // ResetProjectile clears all 6 pulse-train fields so pooled instances never leak trains.
+            Assert.That(reset, Does.Contain("_explKol               = 1;"));
+            Assert.That(reset, Does.Contain("_pulseActive           = false;"));
+            Assert.That(reset, Does.Contain("_pulseTicksRemaining   = 0;"));
+            Assert.That(reset, Does.Contain("_pulseFrameAccumulator = 0f;"));
+            Assert.That(reset, Does.Contain("_pulseCentre           = Vector3.zero;"));
+            Assert.That(reset, Does.Contain("_pulsesFired           = 0;"));
+        }
+
+        [Test]
+        public void Projectile_PulseTrainFields_CarryAuthoritativeMarker()
+        {
+            string source = SourceLint.ReadStripped(ProjectilePath);
+
+            foreach (string decl in new[]
+            {
+                "private int        _explKol = 1;",
+                "private bool       _pulseActive;",
+                "private int        _pulseTicksRemaining;",
+                "private float      _pulseFrameAccumulator;",
+                "private Vector3    _pulseCentre;",
+                "private int        _pulsesFired;",
+            })
+            {
+                Assert.That(HasMarkerAbove(source, decl, "[Authoritative]"), Is.True,
+                    $"{decl} drives deterministic multi-pulse detonation state and must carry [Authoritative].");
+            }
+        }
+
         private static bool HasMarkerAbove(string source, string fieldDeclaration, string marker)
         {
             string[] lines = source.Split('\n');

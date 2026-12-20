@@ -250,5 +250,52 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.IsTrue(ExplosionPulseRules.IsInitialPulse(0) &&
                           !ExplosionPulseRules.IsInitialPulse(1));
         }
+
+        [Test]
+        [TestCase(2)]
+        [TestCase(10)]
+        [TestCase(12)]
+        public void IsPulseTick_CountdownScheduleMatchesPulseDueAt_ForEveryCanonicalFrame(int explKol)
+        {
+            // Countdown form used by Projectile.TickExplosionPulses: starts at TotalTicks - 1 after
+            // pulse 0 ran at detonation, decrements once per canonical 30 Hz frame, and fires whenever
+            // IsPulseTick is true until ticksRemaining reaches 0.
+            int remaining   = ExplosionPulseRules.TotalTicks(explKol) - 1;
+            int pulsesFired = 1; // pulse 0 already ran at tick 0
+
+            for (int tick = 1; tick <= ExplosionPulseRules.TotalTicks(explKol) - 1; tick++)
+            {
+                remaining--;
+
+                int  dueIndex       = ExplosionPulseRules.PulseDueAt(explKol, tick);
+                bool countdownFires = ExplosionPulseRules.IsPulseTick(remaining);
+
+                Assert.AreEqual(dueIndex > 0, countdownFires,
+                    $"explKol={explKol} tick={tick} remaining={remaining}");
+
+                if (countdownFires)
+                {
+                    Assert.AreEqual(dueIndex, pulsesFired,
+                        $"explKol={explKol} tick={tick}: countdown pulse index must match PulseDueAt.");
+                    pulsesFired++;
+                }
+            }
+
+            Assert.AreEqual(0, remaining, "countdown must land on 0 on the final pulse's tick.");
+            Assert.AreEqual(ExplosionPulseRules.PulseCount(explKol), pulsesFired,
+                "countdown schedule must fire the exact authored explKol pulse count including pulse 0.");
+        }
+
+        [Test]
+        public void IsPulseTick_RejectsNegativeTicksAndNonMultiplesOfPeriod()
+        {
+            Assert.IsFalse(ExplosionPulseRules.IsPulseTick(-1));
+            Assert.IsFalse(ExplosionPulseRules.IsPulseTick(-10));
+            Assert.IsFalse(ExplosionPulseRules.IsPulseTick(1));
+            Assert.IsFalse(ExplosionPulseRules.IsPulseTick(9));
+            Assert.IsTrue(ExplosionPulseRules.IsPulseTick(0));
+            Assert.IsTrue(ExplosionPulseRules.IsPulseTick(10));
+            Assert.IsTrue(ExplosionPulseRules.IsPulseTick(100));
+        }
     }
 }

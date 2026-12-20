@@ -139,6 +139,19 @@ namespace PFE.Systems.Weapons
         public static bool IsFinished(int explKol, int ticksSinceDetonation)
             => ticksSinceDetonation >= TotalTicks(explKol);
 
+        /// <summary>
+        /// Whether a pulse is due on the canonical frame that leaves
+        /// <paramref name="ticksRemaining"/> frames before the train ends.
+        ///
+        /// <para><b>The countdown form of <see cref="PulseDueAt"/>.</b> A caller that hosts the train
+        /// keeps a countdown starting at <see cref="TotalTicks"/> - 1 (the last pulse's own tick) and
+        /// decrements it once per canonical 30 Hz frame. Pulse frames are then the multiples of
+        /// <see cref="PeriodTicks"/> — 100, 90 … 0 for <c>explKol = 12</c>, which are the same ticks as
+        /// <see cref="PulseDueAt"/>'s 9, 19 … 109. Pulse 0 has already run and is not reached here.</para>
+        /// </summary>
+        public static bool IsPulseTick(int ticksRemaining)
+            => ticksRemaining >= 0 && ticksRemaining % PeriodTicks == 0;
+
         /// <summary>Whether this is the first pulse — AS3's <c>expl_t == 0</c>, before the countdown is set.</summary>
         public static bool IsInitialPulse(int pulseIndex) => pulseIndex <= 0;
 

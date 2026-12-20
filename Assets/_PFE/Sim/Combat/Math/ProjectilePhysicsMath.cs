@@ -130,6 +130,35 @@ namespace PFE.Systems.Weapons
         public static float SettleThresholdVelocity => SettleThresholdPxPerFrame * VelocityScale;
 
         /// <summary>
+        /// How far past a blast's authored radius the <b>broadphase</b> query must reach so a target AS3
+        /// would catch with <c>explRadius + _loc3_.scX</c> (<c>weapon/Bullet.as:813</c>) is not filtered
+        /// out before <c>DamageSystem</c> applies the exact per-target gate.
+        ///
+        /// <para><b>Why a margin is needed at all.</b> AS3 measures <i>centre to centre</i> and compares
+        /// against <c>explRadius + scX</c> — the target's full width. Unity's
+        /// <c>Physics2D.OverlapCircleAll</c> measures <i>shape overlap</i>, so it catches a target only
+        /// while the circle reaches some part of its collider, roughly <c>explRadius + scX / 2</c>. A
+        /// wide body whose centre lies between those two sums is damaged by the oracle and skipped by the
+        /// broadphase unless the query is widened. The per-target test in
+        /// <c>DamageSystem.EffectiveBlastRadius</c> remains the authority; this margin only makes the
+        /// candidate set a superset of it.</para>
+        ///
+        /// <para><b>The value covers every shipped unit.</b> <c>UnitDefinition.width</c> is AS3's
+        /// <c>sX / 100</c> in world units; the widest authored unit is <c>destr1</c> at 1.6 and the
+        /// definition's range caps at 2.0. A gas pulse does <b>not</b> widen at all — AS3's
+        /// <c>explGas()</c> compares against the bare radius (<c>:768</c>).</para>
+        /// </summary>
+        public const float BlastOverlapMarginUnits = 2f;
+
+        /// <summary>
+        /// The radius to hand <c>Physics2D.OverlapCircleAll</c> for one explosion pulse — the authored
+        /// radius for a gas pulse, widened by <see cref="BlastOverlapMarginUnits"/> for a blast pulse.
+        /// See <see cref="BlastOverlapMarginUnits"/> for why only the blast shape widens.
+        /// </summary>
+        public static float BlastBroadphaseRadius(float blastRadius, bool isBlastShape)
+            => isBlastShape ? blastRadius + BlastOverlapMarginUnits : blastRadius;
+
+        /// <summary>
         /// Sliding friction while resting, in units/s². <c>Trasser.as:78/82</c> applies
         /// <c>dx -= brake</c> once per frame, so this is a per-frame² acceleration: 2 px/frame² → 18.
         /// </summary>
