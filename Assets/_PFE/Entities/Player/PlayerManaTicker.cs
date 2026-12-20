@@ -173,6 +173,12 @@ namespace PFE.Entities.Player
                     massa = _telekinesis.HeldUnit.Mass;
                     hasSubject = true;
                 }
+                else if (_telekinesis.HeldThrown != null)
+                {
+                    // PhisBullet.massa = 0.1 (PhisBullet.as:35), same AS3 scale as loot.
+                    massa = _telekinesis.HeldThrown.GetAs3Massa();
+                    hasSubject = true;
+                }
 
                 if (hasSubject)
                 {

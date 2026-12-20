@@ -411,7 +411,9 @@ namespace PFE.Tests.Editor.Map
             throwableDefinition.objectId = "mcrate4";
             throwableDefinition.size = 2;
             throwableDefinition.width = 2;
-            throwableDefinition.physicalCapability = MapObjectPhysicalCapability.DynamicThrowable;
+            // A Static wall prop has no dynamic state and is not a telekinetic candidate (C-03 widened
+            // DynamicThrowable to be eligible, so the exclusion fixture uses Static here).
+            throwableDefinition.physicalCapability = MapObjectPhysicalCapability.Static;
 
             ObjectInstance farTelekinetic = new ObjectInstance
             {

@@ -13,6 +13,7 @@ using System.Text;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.TileQuery;
+using PFE.Systems.Telekinesis;
 using PFE.Sim.State;
 using EntityId = PFE.Core.Ids.EntityId;
 namespace PFE.Entities.Weapons
@@ -407,6 +408,20 @@ namespace PFE.Entities.Weapons
         // the list has to exist. Cleared per shot in ResetProjectile — a pooled instance would
         // otherwise carry the previous shot's victims into the next one.
         private readonly List<Collider2D> _struckUnits   = new List<Collider2D>(4);
+
+        /// <summary>
+        /// The held prop the bullet has already tried to deflect from — AS3's <c>parr</c> entry for
+        /// <c>this.box</c> (<c>Bullet.as:587-589</c>). A failed shield roll is not retried on later
+        /// ticks of the same overlap; a different held prop is tested afresh.
+        /// </summary>
+        [LocalOnly]
+        private ObjectInstance _shieldTestedProp;
+
+        /// <summary>Test seam for the local player's telekinesis controller; production resolves through <see cref="MapBridge.LocalPlayer"/>.</summary>
+        public PFE.Entities.Player.PlayerTelekinesisController TelekinesisSource { get; set; }
+
+        private PFE.Entities.Player.PlayerTelekinesisController _resolvedTelekinesis;
+        private bool _telekinesisResolved;
 
         /// <summary>
         /// Scratch list for <see cref="EmitExplosionVisuals"/> — filled by
@@ -937,6 +952,12 @@ namespace PFE.Entities.Weapons
                                       ref waterSampledPx, lastUnitDistancePx))
                 return;
 
+            // AS3 Bullet.as:584-595 — a held shield Box overlapping the bullet point deflects it.
+            // The segment is clipped at any nearer tile contact so a wall in front of the box still
+            // wins, matching the oracle's tile check earlier in run().
+            if (TryResolveHeldShieldDeflection(fromPx, deltaPx, tileHit, tileDistancePx, lastUnitDistancePx))
+                return;
+
             if (tileHit)
             {
                 // contactPx comes back in world pixels; the sim's own position is in units.
@@ -1173,6 +1194,111 @@ namespace PFE.Entities.Weapons
             _tileContactActive = true;
             _lastContactNormal = normal;
             contactPx          = point;
+            return true;
+        }
+
+        /// <summary>
+        /// Pure testable piece of the held-shield rule — <c>Bullet.as:584</c>'s owner test
+        /// (<c>owner != World.w.gg</c>) combined with <c>Box.as:757-759</c>'s <c>bulChance</c> roll.
+        /// </summary>
+        public static bool ShouldHeldPropDeflectBullet(FactionType shooterFaction, float bulChance, float chanceRoll)
+        {
+            if (shooterFaction == FactionType.Player)
+            {
+                return false;
+            }
+
+            return TelekinesisMath.ShieldBulletDeflects(bulChance, chanceRoll);
+        }
+
+        /// <summary>Pure knockback-scale half of <c>Box.as:761-766</c>.</summary>
+        public static float HeldPropDeflectionKnockScale(float randomRoll, float massa)
+            => TelekinesisMath.ShieldBulletKnockScale(randomRoll, massa);
+
+        private PFE.Entities.Player.PlayerTelekinesisController ResolvePlayerTelekinesis()
+        {
+            if (TelekinesisSource != null)
+            {
+                return TelekinesisSource;
+            }
+
+            if (!_telekinesisResolved)
+            {
+                _telekinesisResolved = true;
+                PFE.Entities.Player.PlayerController player = MapBridge.LocalPlayer;
+                _resolvedTelekinesis = player != null ? player.Telekinesis : null;
+            }
+
+            return _resolvedTelekinesis;
+        }
+
+        /// <summary>
+        /// AS3 <c>Bullet.as:584-595</c> + <c>Box.udarBullet(0)</c> — if the local player holds a shield
+        /// prop whose AABB intersects this tick's bullet segment and the deflection roll succeeds,
+        /// consume the round at the hit point. Returns <c>true</c> when the round stopped.
+        /// </summary>
+        private bool TryResolveHeldShieldDeflection(Vector2 fromPx, Vector2 deltaPx, bool tileHit,
+                                                    float tileDistancePx, float distanceAccountedPx)
+        {
+            PFE.Entities.Player.PlayerTelekinesisController telekinesis = ResolvePlayerTelekinesis();
+            if (telekinesis == null)
+            {
+                return false;
+            }
+
+            ObjectInstance held = telekinesis.HeldObject;
+            if (held == null || ReferenceEquals(_shieldTestedProp, held) || OwnerFaction == FactionType.Player)
+            {
+                return false;
+            }
+
+            float segmentLength = deltaPx.magnitude;
+            if (segmentLength <= 1e-4f)
+            {
+                return false;
+            }
+
+            Vector2 segmentDelta = deltaPx;
+            float effectiveLength = segmentLength;
+            if (tileHit && tileDistancePx < segmentLength)
+            {
+                effectiveLength = Mathf.Max(0f, tileDistancePx);
+                segmentDelta = deltaPx * (effectiveLength / segmentLength);
+            }
+
+            Vector2 toPx = fromPx + segmentDelta;
+            float knock = _hasDamageContext ? _damageContext.Knockback : 0f;
+            bool deflected = telekinesis.TryDeflectBulletAlongSegment(
+                fromPx, toPx, OwnerFaction, knock, _spawnDirection,
+                () => FuseRng().NextFloat(),
+                out float hitT, out int material);
+
+            if (!deflected)
+            {
+                if (hitT >= 0f)
+                {
+                    _shieldTestedProp = held;
+                }
+
+                return false;
+            }
+
+            float hitDistance = hitT * effectiveLength;
+            Vector2 hitPx = fromPx + segmentDelta * hitT;
+            _simPosition = hitPx * TileQueryConstants.PixelToUnit;
+            _viewDirty = true;
+            _traveledDistancePixels += Mathf.Max(0f, hitDistance - distanceAccountedPx);
+
+            var impactWorld = new Vector3(_simPosition.x, _simPosition.y, _spawnPosition.z);
+            PlayImpactSound(TileSurface.FromAs3Material(material), impactWorld, surfaceSound: true);
+
+            if (_explRadius > 0f && !_hasDetonated)
+            {
+                Detonate(impactWorld);
+                EmitExplosionVisuals(impactWorld);
+            }
+
+            StartImpactAnimation();
             return true;
         }
 
@@ -3354,6 +3480,9 @@ namespace PFE.Entities.Weapons
             // is pooled, so the equivalent list has to be cleared explicitly or a recycled bullet
             // inherits the previous shot's victims and flies through them.
             _struckUnits.Clear();
+            _shieldTestedProp = null;
+            _resolvedTelekinesis = null;
+            _telekinesisResolved = false;
             _lastContactNormal   = Vector2.zero;
             _simPosition         = Vector2.zero;
             // The proximity fuse and the captured room bounds belong to the shot that just ended — a

@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using PFE.Data.Definitions;
+using PFE.Systems.Map;
 using UnityEngine;
 
 namespace PFE.Tests.EditMode.Systems.Map
@@ -214,6 +215,75 @@ namespace PFE.Tests.EditMode.Systems.Map
             Assert.AreEqual(MapObjectPhysicalCapability.DynamicThrowable, capability);
         }
 
+        [Test]
+        public void SupportsTelekinesis_HeavyDynamicThrowableBox_IsTrue()
+        {
+            // C-03: the DynamicThrowable label is physics metadata; AS3 only gates on wall/levitPoss
+            // and the runtime massa <= maxTeleMassa check.
+            MapObjectDefinition def = ScriptableObject.CreateInstance<MapObjectDefinition>();
+            def.objectId = "bigbox";
+            def.size = 3;
+            def.width = 2;
+            def.mass = 175f; // 3.5 AS3 massa
+            def.physicalCapability = MapObjectPhysicalCapability.DynamicThrowable;
+
+            Assert.IsTrue(def.IsDynamicPhysicalProp());
+            Assert.IsTrue(def.SupportsTelekinesis(),
+                "C-03: heavy crates/barrels must be gated by maxTeleMassa at runtime, not refused by capability.");
+            Assert.AreEqual(3.5f, def.GetAs3Massa(), 1e-4f);
+            Object.DestroyImmediate(def);
+        }
+
+        [Test]
+        public void SupportsTelekinesis_WallProp_IsFalse()
+        {
+            MapObjectDefinition def = ScriptableObject.CreateInstance<MapObjectDefinition>();
+            def.objectId = "wallbox";
+            def.mass = 10f;
+            def.physicalCapability = MapObjectPhysicalCapability.Static;
+            Assert.IsFalse(def.SupportsTelekinesis());
+            Object.DestroyImmediate(def);
+        }
+
+        [Test]
+        public void GetAs3Massa_WithoutAuthoredMass_UsesAs3SpriteAreaFormula()
+        {
+            // H-06 / Box.as:280 — scX * scY * scY / 250000 * massaMult, not tile footprint mass.
+            MapObjectDefinition def = ScriptableObject.CreateInstance<MapObjectDefinition>();
+            def.objectId = "couch";
+            def.size = 2;
+            def.width = 1;
+            def.mass = 0f;
+            def.massMultiplier = 4f;
+
+            // No visual and no authored scx/scy -> fallback footprint 80x40 px.
+            float expected = 80f * 40f * 40f / 250000f * 4f;
+            Assert.AreEqual(expected, def.GetAs3Massa(), 1e-4f);
+            Object.DestroyImmediate(def);
+        }
+
+        [Test]
+        public void RoomInstanceGetAs3Massa_WithoutDefinition_UsesSameAs3Formula()
+        {
+            // L-05: the definition-less instance path resolves through the same helper.
+            var instance = new ObjectInstance
+            {
+                objectId = "couch",
+                objectType = "box",
+                attributes = new System.Collections.Generic.List<MapObjectAttributeData>
+                {
+                    new MapObjectAttributeData { key = "tip", value = "box" },
+                    new MapObjectAttributeData { key = "size", value = "2" },
+                    new MapObjectAttributeData { key = "wid", value = "1" },
+                    new MapObjectAttributeData { key = "massaMult", value = "4" }
+                },
+                runtimeState = new MapObjectRuntimeStateData()
+            };
+
+            float expected = 80f * 40f * 40f / 250000f * 4f;
+            Assert.AreEqual(expected, instance.GetAs3Massa(), 1e-4f);
+        }
+
         /// <summary>
         /// No shipped definition that declares <c>legacyTip: unit</c> may resolve to a placement bucket
         /// other than <c>"unit"</c>.
@@ -280,6 +350,52 @@ namespace PFE.Tests.EditMode.Systems.Map
                 $"{stale.Count} definition(s) declare legacyTip='unit' but do not resolve to the " +
                 $"unit bucket, so they spawn as static props with no visual. " +
                 $"Stale: {string.Join(", ", stale)}");
+        }
+
+        [Test]
+        public void ShieldMatAndMolnAccessors_ReadFieldsAndAttributeFallback_WithPlacementOverride()
+        {
+            MapObjectDefinition definition = ScriptableObject.CreateInstance<MapObjectDefinition>();
+            definition.objectId = "shieldbox";
+            definition.legacyAttributes = new System.Collections.Generic.List<MapObjectAttributeData>
+            {
+                new MapObjectAttributeData { key = "shield", value = "0.4" },
+                new MapObjectAttributeData { key = "mat", value = "1" },
+                new MapObjectAttributeData { key = "moln", value = "35" }
+            };
+
+            Assert.AreEqual(0.4f, definition.GetBulletShieldChance(), 1e-4f,
+                "attribute fallback for a definition created before the shield field existed");
+            Assert.AreEqual(1, definition.GetMaterialCode(), "attribute fallback for mat");
+            Assert.AreEqual(35f, definition.GetMolnDamage(), 1e-4f);
+
+            definition.shield = 0.75f;
+            definition.materialId = 2;
+            Assert.AreEqual(0.75f, definition.GetBulletShieldChance(), 1e-4f,
+                "the importer-written field wins over the legacy attribute");
+            Assert.AreEqual(2, definition.GetMaterialCode());
+
+            var instance = new ObjectInstance
+            {
+                objectId = "shieldbox",
+                objectType = "box",
+                definition = definition,
+                attributes = new System.Collections.Generic.List<MapObjectAttributeData>
+                {
+                    new MapObjectAttributeData { key = "shield", value = "0.9" },
+                    new MapObjectAttributeData { key = "mat", value = "1" },
+                    new MapObjectAttributeData { key = "moln", value = "40" }
+                },
+                runtimeState = new MapObjectRuntimeStateData()
+            };
+
+            Assert.AreEqual(0.9f, instance.GetBulletShieldChance(), 1e-4f,
+                "placement @shield overrides the definition (Box.as:186 then placement)");
+            Assert.AreEqual(1, instance.GetMaterialCode(), "placement @mat overrides the definition");
+            Assert.AreEqual(40f, instance.GetMolnDamage(), 1e-4f,
+                "placement @moln overrides the definition even before TryResolveEmitter runs");
+
+            Object.DestroyImmediate(definition);
         }
     }
 }

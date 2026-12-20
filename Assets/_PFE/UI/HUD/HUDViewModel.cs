@@ -47,6 +47,10 @@ namespace PFE.UI.HUD
         [Tooltip("Organ-level stats. Supplies the mana ORGAN (manaHp), which is not on UnitStats.")]
         internal CharacterStats characterStats;
 
+        [SerializeField]
+        [Tooltip("Optional telekinesis controller. Supplies the held prop's kg and the Heavy tag.")]
+        internal PFE.Entities.Player.PlayerTelekinesisController telekinesis;
+
         // Reactive properties for UI binding
         private ReadOnlyReactiveProperty<int> _currentAmmo;
         private ReadOnlyReactiveProperty<int> _maxAmmo;
@@ -274,11 +278,13 @@ namespace PFE.UI.HUD
         /// Organ-level stats, for the mana organ. Optional: pass null and the three
         /// <c>...ManaOrgan</c> properties stay at zero while the budget properties still work.
         /// </param>
-        public void Initialize(PlayerWeaponLoadout loadout, UnitStats stats, CharacterStats organs = null)
+        public void Initialize(PlayerWeaponLoadout loadout, UnitStats stats, CharacterStats organs = null,
+                               PFE.Entities.Player.PlayerTelekinesisController telekinesisSource = null)
         {
             playerLoadout = loadout;
             playerStats = stats;
             characterStats = organs;
+            telekinesis = telekinesisSource;
 
             // Rebind, not SetupBindings: rebinding replaces the ReadOnlyReactiveProperty instances,
             // and the previous set must be disposed or every re-initialise leaks a live subscription
@@ -318,6 +324,9 @@ namespace PFE.UI.HUD
         /// was replaced" without guessing. Null is legitimate — the budget still binds.
         /// </summary>
         public CharacterStats CharacterStatsSource => characterStats;
+
+        /// <summary>The telekinesis controller supplying the held-mass/heavy suffixes, or null.</summary>
+        public PFE.Entities.Player.PlayerTelekinesisController TelekinesisSource => telekinesis;
 
         private void Awake()
         {
@@ -500,12 +509,24 @@ namespace PFE.UI.HUD
             _disposables.Add(_maxMana);
             _disposables.Add(_manaPercent);
 
-            // The budget readout. Bound to the budget alone — the percentage is a function of that one
-            // number, because the ceiling is a constant 1000 (ManaReadout.MaxBudget) rather than a stat.
-            _manaText = playerStats.Mana
-                .Select(mana => ManaReadout.Format(mana, MagiaLabel, MagiaOverLabel))
-                .DistinctUntilChanged()
-                .ToReadOnlyReactiveProperty();
+            // The budget readout. Bound to the budget alone when there is no organ/telekinesis source
+            // (the ceiling is a constant 1000, ManaReadout.MaxBudget); with an organ source it is
+            // polled because the held-mass kg and the `dmana < -5` Heavy suffix are plain fields that
+            // do not publish a reactive stream (GUI.as:1000-1007).
+            if (characterStats != null)
+            {
+                _manaText = Observable.EveryUpdate()
+                    .Select(_ => GetManaText())
+                    .DistinctUntilChanged()
+                    .ToReadOnlyReactiveProperty(GetManaText());
+            }
+            else
+            {
+                _manaText = playerStats.Mana
+                    .Select(mana => ManaReadout.Format(mana, MagiaLabel, MagiaOverLabel))
+                    .DistinctUntilChanged()
+                    .ToReadOnlyReactiveProperty();
+            }
 
             _disposables.Add(_manaText);
 
@@ -713,7 +734,31 @@ namespace PFE.UI.HUD
         {
             if (playerStats == null) return string.Empty;
 
-            return ManaReadout.Format(playerStats.Mana.Value, MagiaLabel, MagiaOverLabel);
+            float heldMassa = 0f;
+            if (telekinesis != null && telekinesis.IsHoldingObject)
+            {
+                if (telekinesis.HeldObject != null)
+                {
+                    heldMassa = telekinesis.HeldObject.GetAs3Massa();
+                }
+                else if (telekinesis.HeldUnit != null)
+                {
+                    heldMassa = telekinesis.HeldUnit.Mass;
+                }
+                else if (telekinesis.HeldLoot != null)
+                {
+                    heldMassa = telekinesis.HeldLoot.GetAs3Massa();
+                }
+                else if (telekinesis.HeldThrown != null)
+                {
+                    heldMassa = telekinesis.HeldThrown.GetAs3Massa();
+                }
+            }
+
+            float dMana = characterStats != null ? characterStats.DMana : 0f;
+            return ManaReadout.Format(
+                playerStats.Mana.Value, MagiaLabel, MagiaOverLabel,
+                heldMassa, dMana, ResolveGuiText(HeavyKey));
         }
 
         // AS3 reads these through Res.guiText("magia") / Res.guiText("magiaover"); both rows exist in
@@ -722,6 +767,7 @@ namespace PFE.UI.HUD
         // rather than a plausible-looking English word.
         private const string MagiaKey = "magia";
         private const string MagiaOverKey = "magiaover";
+        private const string HeavyKey = "heavy";
 
         private static string MagiaLabel => ResolveGuiText(MagiaKey);
         private static string MagiaOverLabel => ResolveGuiText(MagiaOverKey);

@@ -241,6 +241,43 @@ namespace PFE.Data.Definitions
         }
 
         /// <summary>
+        /// AS3 <c>Box.bulChance</c> — the <c>@shield</c> probability that a held prop deflects an
+        /// incoming bullet (<c>Box.as:88</c>, parsed at <c>:186</c>). <c>0</c> means the prop is not a
+        /// shield; the definition field is the importer's cache and the attribute fallback covers
+        /// definitions created before the field existed.
+        /// </summary>
+        public float GetBulletShieldChance()
+        {
+            if (shield > 0f)
+            {
+                return shield;
+            }
+
+            return ParseFloatAttribute("shield", 0f);
+        }
+
+        /// <summary>Shipped-cache form of <see cref="GetBulletShieldChance"/>.</summary>
+        public float BulletShieldChance => GetBulletShieldChance();
+
+        /// <summary>
+        /// AS3 <c>Box.mat</c> — the material code (<c>Box.as:48</c>), where <c>1</c> is metal and the
+        /// only value the electric floor conducts through (<c>UnitPlayer.as:1797,3377</c>). The importer
+        /// writes <see cref="materialId"/>; the attribute fallback covers attribute-only definitions.
+        /// </summary>
+        public int GetMaterialCode()
+        {
+            if (materialId != 0)
+            {
+                return materialId;
+            }
+
+            return ParseIntAttribute("mat", 0);
+        }
+
+        /// <summary>Shipped-cache form of <see cref="GetMaterialCode"/>.</summary>
+        public int MaterialCode => GetMaterialCode();
+
+        /// <summary>
         /// AS3 <c>Box.molnDam</c> — the <c>@moln</c> damage of a periodic lightning emitter
         /// (<c>Box.as:76</c>, parsed at <c>:204-208</c> and again at <c>:361-365</c>).
         ///

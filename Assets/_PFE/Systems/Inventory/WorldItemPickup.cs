@@ -289,6 +289,10 @@ namespace PFE.Systems.Inventory
         /// <summary>True while the player's telekinesis is carrying this pickup — AS3 <c>Loot.levit</c>.</summary>
         private bool _levitating;
 
+        private bool   _telekineticHighlightApplied;
+        private Color  _telekineticBaseColor = Color.white;
+        private int    _telekineticBaseSortingOrder;
+
         /// <summary>
         /// Where the holder wants this pickup's <b>centre</b>, in <b>room-local pixels</b> — the target the
         /// levitation step accelerates toward. AS3 compares <c>teleObj.Y - teleObj.scY / 2</c>
@@ -1706,12 +1710,54 @@ namespace PFE.Systems.Inventory
             _magnetized = false;
             _magnetSuppressedFall = false;
             _levTargetRoomLocalPixels = targetRoomLocalPixels;
+            ApplyTelekineticHighlight(true);
 
             // AS3 `actTele` only sets `levit`; the pickup's existing dx/dy are preserved across the grab.
             // The levitation tick rides the same accumulator as the fall, so `_falling` is what keeps
             // Update() ticking. It is cleared on release, when the ordinary fall resumes.
             _falling = true;
             return true;
+        }
+
+        /// <summary>
+        /// AS3's held-view treatment — purple <c>teleTransform</c>/<c>teleFilter</c> plus a
+        /// front-of-order raise (<c>UnitPlayer.as:1815-1819</c>). Inactive while free; restored
+        /// cleanly on release.
+        /// </summary>
+        private void ApplyTelekineticHighlight(bool active)
+        {
+            SpriteRenderer renderer = GetComponent<SpriteRenderer>();
+            if (renderer == null)
+            {
+                return;
+            }
+
+            if (active)
+            {
+                if (_telekineticHighlightApplied)
+                {
+                    return;
+                }
+
+                _telekineticBaseColor = renderer.color;
+                _telekineticBaseSortingOrder = renderer.sortingOrder;
+                _telekineticHighlightApplied = true;
+
+                Color tint = RoomObjectVisualManager.TelekineticHeldTint;
+                renderer.color = new Color(
+                    _telekineticBaseColor.r * tint.r,
+                    _telekineticBaseColor.g * tint.g,
+                    _telekineticBaseColor.b * tint.b,
+                    _telekineticBaseColor.a);
+                renderer.sortingOrder = _telekineticBaseSortingOrder
+                    + RoomObjectVisualManager.TelekineticHeldSortingOrderBoost;
+            }
+            else if (_telekineticHighlightApplied)
+            {
+                _telekineticHighlightApplied = false;
+                renderer.color = _telekineticBaseColor;
+                renderer.sortingOrder = _telekineticBaseSortingOrder;
+            }
         }
 
         /// <summary>Where the holder wants this pickup's centre, room-local pixels — written every frame.</summary>
@@ -1734,6 +1780,7 @@ namespace PFE.Systems.Inventory
             if (!_levitating) return;
 
             _levitating = false;
+            ApplyTelekineticHighlight(false);
             // AS3's throw is additive (`teleObj.dx += vec.x; teleObj.dy += vec.y`), and a drop carries
             // the existing motion; a zero release velocity therefore preserves momentum.
             _vx += velocityPixelsPerSecond.x / TelekinesisMath.As3FramesPerSecond;

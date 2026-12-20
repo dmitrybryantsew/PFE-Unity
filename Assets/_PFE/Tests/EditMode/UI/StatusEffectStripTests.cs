@@ -282,6 +282,23 @@ namespace PFE.Tests.EditMode.UI
             Assert.AreEqual(string.Empty, ManaReadout.Format(ManaReadout.MaxBudget, "Magic", "OUT"));
         }
 
+        [Test]
+        public void ManaText_AppendsHeldMassKgAndHeavySuffix()
+        {
+            // GUI.as:1000-1007: `if(teleObj && massa > 0.1) " " + round(massa*50) + "kg"`;
+            // `if(dmana < -5) " (" + txtHeavy + ")"`.
+            Assert.AreEqual("Magic 34% 25kg (Heavy)",
+                ManaReadout.Format(340f, "Magic", "OUT", heldMassa: 0.5f, dmana: -6f, heavyLabel: "Heavy"));
+            Assert.AreEqual("Magic 34%",
+                ManaReadout.Format(340f, "Magic", "OUT", heldMassa: 0.1f, dmana: -5f, heavyLabel: "Heavy"),
+                "massa 0.1 and dmana -5 are both exclusive thresholds (strict > / <)");
+            Assert.AreEqual(" 50kg",
+                ManaReadout.Format(ManaReadout.MaxBudget, "Magic", "OUT", heldMassa: 1f, dmana: 0f),
+                "a full pool still appends the held kg (GUI.as:1000 runs after the empty branch)");
+            Assert.AreEqual("OUT",
+                ManaReadout.Format(0f, "Magic", "OUT"));
+        }
+
         // ── ExperienceReadout: the bar ────────────────────────────────────────
 
         [Test]

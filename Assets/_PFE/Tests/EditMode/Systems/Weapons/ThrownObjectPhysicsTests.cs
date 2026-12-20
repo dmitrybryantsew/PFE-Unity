@@ -623,6 +623,34 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "ResetThrownObject must reset _frameAccumulator for a recycled throw.");
         }
 
+        [Test]
+        public void StepHeld_SuppressesGravity_AndAppliesHoldAccelThenDamping()
+        {
+            GridProbe probe = new GridProbe();
+            ThrownObjectState state = At(60f, 60f, 0f, 0f);
+
+            ThrownObjectPhysics.StepHeld(
+                ref state, probe, new Vector2(90f, 90f), Skok, Tormoz, detonateOnContact: false);
+
+            Assert.AreEqual(0.8f, state.VelocityPxPerFrame.x, 1e-5f,
+                "HoldAccelStep adds 1 on X (outside the 15 px deadzone), then levit damping *0.8.");
+            Assert.AreEqual(0.8f, state.VelocityPxPerFrame.y, 1e-5f,
+                "Y gets the same +1 *0.8 — and NO gravity term (PhisBullet.as:50-54).");
+            Assert.AreEqual(60.8f, state.PositionPx.x, 1e-4f);
+            Assert.AreEqual(60.8f, state.PositionPx.y, 1e-4f,
+                "Held levitation moves upward toward the cursor without falling 1 px.");
+            Assert.AreEqual(1, state.SubStepCount);
+
+            ThrownObjectState deadzone = At(60f, 60f, 0f, 0f);
+            ThrownObjectPhysics.StepHeld(
+                ref deadzone, probe, new Vector2(65f, 65f), Skok, Tormoz, detonateOnContact: false);
+            Assert.AreEqual(0f, deadzone.VelocityPxPerFrame.x, 1e-6f,
+                "Inside the ±15 px deadzone there is no nudge.");
+            Assert.AreEqual(0f, deadzone.VelocityPxPerFrame.y, 1e-6f);
+            Assert.AreEqual(60f, deadzone.PositionPx.x, 1e-5f);
+            Assert.AreEqual(60f, deadzone.PositionPx.y, 1e-5f);
+        }
+
         // ── Raised tiles (heightLevel / zForm) ───────────────────────────────────────────────
 
         [Test]

@@ -2358,6 +2358,68 @@ namespace PFE.Systems.Map
         }
 
         /// <summary>
+        /// AS3 <c>Box.bulChance</c> (<c>Box.as:88,186</c>) — the chance a held shield box deflects an
+        /// incoming bullet. Placement wins over the definition because <c>Box</c> parses the
+        /// definition first and then re-reads the placement over the top, the same precedence as
+        /// <c>@moln</c>/<c>@electro</c>/<c>@lock</c>.
+        /// </summary>
+        public float GetBulletShieldChance()
+        {
+            EnsureStructuredData();
+
+            if (MapObjectDataUtility.TryGetFloatAttribute(attributes, "shield", out float placementShield))
+            {
+                return placementShield;
+            }
+
+            return definition != null
+                ? definition.GetBulletShieldChance()
+                : TryParseFloatAttribute("shield", 0f);
+        }
+
+        /// <summary>
+        /// AS3 <c>Box.mat</c> (<c>Box.as:48</c>; <c>mat == 1</c> is metal for the electric floor).
+        /// Placement wins over the definition, matching the importer's placement-over-definition
+        /// attribute rule.
+        /// </summary>
+        public int GetMaterialCode()
+        {
+            EnsureStructuredData();
+
+            if (MapObjectDataUtility.TryGetIntAttribute(attributes, "mat", out int placementMat))
+            {
+                return placementMat;
+            }
+
+            return definition != null
+                ? definition.GetMaterialCode()
+                : TryParseIntAttribute("mat", 0);
+        }
+
+        /// <summary>
+        /// AS3 <c>Box.molnDam</c> — the lightning damage this placement carries (<c>Box.as:76</c>,
+        /// <c>:204-208</c>, <c>:361-365</c>). Placement wins over definition; the resolved field is
+        /// returned when <see cref="TryResolveEmitter"/> has run, otherwise the same placement-first
+        /// read is made on demand so the prop-impact path works before the room's emitter pass.
+        /// </summary>
+        public float GetMolnDamage()
+        {
+            EnsureStructuredData();
+
+            if (emitterResolved)
+            {
+                return molnDamage;
+            }
+
+            if (MapObjectDataUtility.TryGetFloatAttribute(attributes, "moln", out float placementMoln))
+            {
+                return placementMoln;
+            }
+
+            return definition != null ? definition.GetMolnDamage() : 0f;
+        }
+
+        /// <summary>
         /// The prop's physical size in pixels — AS3 <c>Box.scX</c>/<c>scY</c>
         /// (<c>fe/loc/Box.as:158-167</c>). <see cref="PropFootprintMath"/> owns the precedence.
         ///

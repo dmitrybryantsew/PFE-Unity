@@ -1,4 +1,5 @@
 using System;
+using UnityEngine;
 
 namespace PFE.Systems.Telekinesis
 {
@@ -327,6 +328,98 @@ namespace PFE.Systems.Telekinesis
 
             x = dx;
             y = dy;
+        }
+
+        /// <summary>
+        /// AS3 <c>Box.udarBullet</c> (<c>Box.as:757-772</c>) — the held shield's deflection roll and
+        /// knockback scale, plus <c>UnitPlayer.otbrosTele</c> (<c>UnitPlayer.as:1620-1623</c>).
+        /// </summary>
+        public const float ShieldBulletRandomMin = 0.8f;
+        public const float ShieldBulletRandomSpan = 0.4f;
+        public const float ShieldBulletMaxKnockScale = 3f;
+        public const float OtbrosTeleCostFactor = 5f;
+
+        /// <summary>
+        /// <c>Box.as:757-759</c> — only a prop with <c>bulChance &gt; 0</c> is a shield, and the
+        /// deflection happens on a strict <c>Math.random() &lt; bulChance</c> roll.
+        /// </summary>
+        public static bool ShieldBulletDeflects(float bulChance, float chanceRoll)
+        {
+            return bulChance > 0f && chanceRoll < bulChance;
+        }
+
+        /// <summary>
+        /// <c>Box.as:761-766</c> — <c>_loc3_ = (random * 0.4 + 0.8) / massa; if(_loc3_ &gt; 3) _loc3_ = 3</c>.
+        /// </summary>
+        public static float ShieldBulletKnockScale(float randomRoll, float massa)
+        {
+            if (massa <= 0f)
+            {
+                return ShieldBulletMaxKnockScale;
+            }
+
+            float scale = (randomRoll * ShieldBulletRandomSpan + ShieldBulletRandomMin) / massa;
+            return scale > ShieldBulletMaxKnockScale ? ShieldBulletMaxKnockScale : scale;
+        }
+
+        /// <summary>
+        /// <c>UnitPlayer.as:1620-1623</c> — <c>mana -= pers.teleMult * param1 * 5</c>, where
+        /// <c>param1</c> is <c>otbros * _loc3_</c>. Deliberately no <c>allDManaMult</c>: that
+        /// multiplier is absent from the oracle's <c>otbrosTele</c>.
+        /// </summary>
+        public static float OtbrosTeleManaCost(float teleMult, float knock)
+        {
+            return teleMult * knock * OtbrosTeleCostFactor;
+        }
+
+        /// <summary>
+        /// First parametric intersection <paramref name="enterT"/> in [0,1] of the segment
+        /// <paramref name="from"/>→<paramref name="to"/> with an axis-aligned rect (Liang-Barsky).
+        /// Used for the held-prop bullet check (<c>Bullet.as:584-595</c>) "overlaps the bullet
+        /// segment/point"; inclusive edges match the oracle's <c>&gt;= X1 &amp;&amp; &lt;= X2</c>.
+        /// </summary>
+        public static bool TrySegmentRectHit(Vector2 from, Vector2 to, Rect rect, out float enterT)
+        {
+            enterT = 0f;
+            Vector2 delta = to - from;
+            float tMin = 0f;
+            float tMax = 1f;
+
+            if (!ClipSegment(-delta.x, from.x - rect.xMin, ref tMin, ref tMax)) return false;
+            if (!ClipSegment(delta.x, rect.xMax - from.x, ref tMin, ref tMax)) return false;
+            if (!ClipSegment(-delta.y, from.y - rect.yMin, ref tMin, ref tMax)) return false;
+            if (!ClipSegment(delta.y, rect.yMax - from.y, ref tMin, ref tMax)) return false;
+
+            if (tMin > tMax) return false;
+            enterT = tMin;
+            return true;
+        }
+
+        public static bool SegmentIntersectsRect(Vector2 from, Vector2 to, Rect rect)
+        {
+            return TrySegmentRectHit(from, to, rect, out _);
+        }
+
+        private static bool ClipSegment(float p, float q, ref float tMin, ref float tMax)
+        {
+            if (p == 0f)
+            {
+                return q >= 0f;
+            }
+
+            float t = q / p;
+            if (p < 0f)
+            {
+                if (t > tMax) return false;
+                if (t > tMin) tMin = t;
+            }
+            else
+            {
+                if (t < tMin) return false;
+                if (t < tMax) tMax = t;
+            }
+
+            return true;
         }
 
         /// <summary>

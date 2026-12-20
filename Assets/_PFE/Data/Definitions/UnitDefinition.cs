@@ -319,6 +319,28 @@ namespace PFE.Data.Definitions
         public int wallDamage = 0;
 
         /// <summary>
+        /// AS3 <c>Unit.noBox</c> (<c>Unit.as:440</c>) — set true by the <c>UnitDamager</c>
+        /// (<c>UnitDamager.as:60</c>) and <c>UnitTrigger</c> (<c>UnitTrigger.as:63</c>) constructors.
+        /// It makes <see cref="PFE.Entities.Units.UnitController.SweepPropImpacts"/> and
+        /// <see cref="PFE.Entities.Units.UnitController.ApplyBoxLightning"/> refuse all box contacts
+        /// (<c>Unit.as:4213</c>) — a wall-mounted gun or tripwire is not a pushable body.
+        /// </summary>
+        [Tooltip("AS3 noBox — immune to prop/box impacts (UnitDamager and UnitTrigger classes)")]
+        public bool immuneToBoxes = false;
+
+        /// <summary>
+        /// Resolve <c>noBox</c> from the stored field with the same class-row fallback the importer
+        /// uses, so assets generated before <see cref="immuneToBoxes"/> existed still behave as
+        /// <c>UnitDamager</c>/<c>UnitTrigger</c> at runtime.
+        /// </summary>
+        public bool ResolveImmuneToBoxes()
+        {
+            return immuneToBoxes ||
+                   UnitExtrasParser.IsTriggerId(id) ||
+                   UnitExtrasParser.IsDamagerId(id);
+        }
+
+        /// <summary>
         /// AS3 <c>Obj.levitPoss</c> — default <c>true</c>; a unit clears it from
         /// <c>&lt;move levit='0'&gt;</c> (<c>Unit.as:1094-1097</c>). A player can only telekinetically
         /// grab a unit with <c>levitPoss</c> set.

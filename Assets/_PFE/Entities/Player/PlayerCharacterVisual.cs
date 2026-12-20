@@ -116,6 +116,10 @@ namespace PFE.Entities.Player
         PlayerLocomotionController _locomotion;
         bool _locomotionResolved;
 
+        /// <summary>Telekinesis source for the horn aura's held-mass target. Lazy; null is legal.</summary>
+        PlayerTelekinesisController _telekinesis;
+        bool _telekinesisResolved;
+
         /// <summary>
         /// The aura's current charge, 0..100 — AS3 <c>aMC</c> (<c>UnitPlayer.as:287</c>, which
         /// initialises it to 50 so the glow fades <i>in</i> at spawn rather than snapping). Ramped
@@ -337,18 +341,14 @@ namespace PFE.Entities.Player
         /// (<c>UnitPlayer.as:1478-1486</c>), written out at <c>:4851-4852</c> as
         /// <c>alpha = aMC / 100</c>. See <see cref="HornAura"/> for the whole rule.
         ///
-        /// <para><b>Which half of the rule is wired.</b> The 100 state — levitating, or holding a
-        /// telekinesis target of mass ≥ 1 — is driven from
-        /// <see cref="PlayerLocomotionController.IsLevitating"/>, which is the state the port actually
-        /// models. The 50 state is "a weapon whose <c>vis</c> is visible is drawn"
-        /// (<c>:1142-1150</c>), and the port has no equivalent signal: weapons here are data, with no
-        /// in-hand model whose <c>visible</c> flag could be read, so there is nothing honest to test.
-        /// The consequence is bounded and visible rather than silent: the glow reaches full brightness
-        /// but never sits at half, and it never comes on merely because a gun is out.</para>
+        /// <para><b>All three states are wired.</b> Holding a telekinetic target gives 50 and a
+        /// heavy target (<c>massa &gt;= 1</c>) or levitation gives 100 (<c>:1232-1238, :1284</c>);
+        /// an incapacitated player (<c>sost &gt; 1</c>) forces 0 (<c>:1286-1289</c>). The ramp scales
+        /// with <c>Time.deltaTime * 30</c>, so it is not frame-rate dependent.</para>
         ///
-        /// <para><b>Polled, like the shield.</b> <c>IsLevitating</c> is a plain bool on a controller
-        /// that owns its own update loop, and the ramp has to run every frame anyway to be a ramp — so
-        /// there is no edge to subscribe to.</para>
+        /// <para><b>Polled, like the shield.</b> Locomotion and telekinesis are plain components that
+        /// own their updates, and the ramp has to run every frame anyway — so there is no edge to
+        /// subscribe to.</para>
         /// </summary>
         void UpdateHornAura()
         {
@@ -363,10 +363,43 @@ namespace PFE.Entities.Player
                 _locomotion = GetComponentInParent<PlayerLocomotionController>();
             }
 
-            bool levitating = _locomotion != null && _locomotion.IsLevitating;
-            float target = levitating ? HornAura.LevelLevitate : HornAura.LevelIdle;
+            if (!_telekinesisResolved)
+            {
+                _telekinesisResolved = true;
+                _telekinesis = _player != null
+                    ? _player.Telekinesis
+                    : GetComponentInParent<PlayerTelekinesisController>();
+            }
 
-            float next = HornAura.StepLevel(_hornAuraLevel, target);
+            bool levitating = _locomotion != null && _locomotion.IsLevitating;
+            bool incapacitated = (_player != null && _player.IsDowned) ||
+                                 (_stats != null && _stats.CurrentHp.Value <= 0f);
+
+            bool holding = _telekinesis != null && _telekinesis.IsHoldingObject;
+            float heldMassa = 0f;
+            if (_telekinesis != null)
+            {
+                if (_telekinesis.HeldObject != null)
+                {
+                    heldMassa = _telekinesis.HeldObject.GetAs3Massa();
+                }
+                else if (_telekinesis.HeldUnit != null)
+                {
+                    heldMassa = _telekinesis.HeldUnit.Mass;
+                }
+                else if (_telekinesis.HeldLoot != null)
+                {
+                    heldMassa = _telekinesis.HeldLoot.GetAs3Massa();
+                }
+                else if (_telekinesis.HeldThrown != null)
+                {
+                    heldMassa = _telekinesis.HeldThrown.GetAs3Massa();
+                }
+            }
+
+            float target = HornAura.ResolveTarget(incapacitated, levitating, holding, heldMassa);
+
+            float next = HornAura.StepLevel(_hornAuraLevel, target, Time.deltaTime);
             if (Mathf.Approximately(next, _hornAuraLevel))
             {
                 return;

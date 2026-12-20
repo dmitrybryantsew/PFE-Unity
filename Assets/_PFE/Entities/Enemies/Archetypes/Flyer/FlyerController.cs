@@ -1,5 +1,12 @@
+using PFE.Core;
 using PFE.Data.Definitions;
+using PFE.Entities.Player;
 using PFE.Entities.Units;
+using PFE.Systems.Campaign;
+using PFE.Systems.Interaction;
+using PFE.Systems.Inventory;
+using PFE.Systems.Map.Scripting;
+using PFE.Systems.Pets;
 using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
@@ -22,7 +29,7 @@ namespace PFE.Entities.Enemies.Archetypes
     /// forwards it.</para>
     /// </summary>
     [RequireComponent(typeof(FlyerBrain))]
-    public class FlyerController : EnemyController
+    public class FlyerController : EnemyController, IInteractable
     {
         public const string ControllerId = "UnitBloat";
         public const string ControllerAlias = "bloat";
@@ -184,6 +191,66 @@ namespace PFE.Entities.Enemies.Archetypes
             {
                 _brain = GetComponent<FlyerBrain>();
             }
+        }
+
+        public string ActionText => IsPhoenix ? "tame" : string.Empty;
+
+        public bool CanInteract(GameObject user) => IsPhoenix && IsAlive && IsVisible;
+
+        public void Interact(GameObject user)
+        {
+            if (!CanInteract(user)) return;
+
+            if (SimAuthorityContext.PeerRole == SimPeerRole.Client)
+            {
+                if (HasEntityId) SimInteractCommandLatch.RaiseUnitInteract(EntityId.Hash);
+                return;
+            }
+
+            Tame();
+        }
+
+        void Tame()
+        {
+            CampaignManager campaign = CampaignManager.Current;
+            if (campaign == null) return;
+
+            campaign.AddQuest("tamePhoenix");
+
+            PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+            PlayerInventory inventory = player != null ? player.GetComponent<PlayerInventory>() : null;
+            bool hasCookie = inventory != null && inventory.CountOf("radcookie") > 0;
+
+            if (hasCookie)
+            {
+                campaign.IncQuests("tame_ph", 1, null, _ => false);
+                inventory.Submit(InventoryCommand.RemoveItem("radcookie", 1));
+
+                int feeds = PetRules.TameFeedsAfterFeed(
+                    campaign.GetTrigger("tame").AsInt(0), hasCookie: true);
+                campaign.SetTrigger("tame", feeds);
+
+                bool alreadyTamed = campaign.GetTrigger("pet_phoenix").AsInt(0) > 0;
+                if (PetRules.TameCompletes(feeds, alreadyTamed))
+                {
+                    campaign.SetTrigger("pet_phoenix", 1);
+                    ScriptSystem.Current?.PlayDialogue("dialTamePhoenix");
+                    campaign.CloseQuest("tamePhoenix", "2");
+                    inventory.Submit(InventoryCommand.AddItem("whistle", 1));
+                    if (player != null && player.Pets != null) player.Pets.CallPet(PetKind.Phoenix);
+                }
+                else
+                {
+                    ScriptSystem.Current?.Presentation?.ShowMessage("phoenixFeed2", false, false);
+                    RaiseDeath();
+                }
+            }
+            else
+            {
+                ScriptSystem.Current?.Presentation?.ShowMessage("phoenixFeed1", false, false);
+            }
+
+            campaign.SetTrigger("frag_phoenix", 0);
         }
     }
 }

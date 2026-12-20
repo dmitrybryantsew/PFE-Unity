@@ -59,24 +59,60 @@ namespace PFE.Character
         /// <summary><c>aMC</c> is an int the original compares against 100, so 100 is the ceiling.</summary>
         public const float LevelMax = 100f;
 
+        /// <summary>AS3's fixed 30 Hz tick rate — the ramp's unit is per-tick, not per render frame.</summary>
+        public const float As3TickRate = 30f;
+
+        /// <summary>
+        /// The <c>aMagic</c> target — AS3 <c>UnitPlayer.as:1232-1238, 1282-1289</c>. Order is the
+        /// oracle's: a held telekinesis target sets 50, mass ≥ 1 overwrites it to 100, levitation
+        /// also sets 100, and <c>sost &gt; 1</c> forces 0 last.
+        /// </summary>
+        public static float ResolveTarget(bool incapacitated, bool levitating, bool holding, float heldMassa)
+        {
+            if (incapacitated)
+            {
+                return LevelIdle;
+            }
+
+            float target = LevelIdle;
+            if (holding)
+            {
+                target = heldMassa >= 1f ? LevelLevitate : LevelWeaponDrawn;
+            }
+
+            if (levitating)
+            {
+                target = LevelLevitate;
+            }
+
+            return target;
+        }
+
         /// <summary>
         /// One tick of the ramp: ±<see cref="RampPerTick"/> toward <paramref name="target"/>, stopping
         /// on it rather than stepping past. The original clamps only the target (0/50/100 are the only
         /// values assigned) and lets the current value overshoot by at most 4, which is invisible in
         /// alpha — this version does not overshoot, because reproducing an overshoot the eye cannot see
         /// buys nothing and hides the intent.
+        ///
+        /// <para><b><paramref name="deltaTime"/> is scaled to AS3's 30 Hz tick.</b> AS3 runs the ramp
+        /// once per 30 Hz frame (<c>±5</c> per tick); a render frame is not a tick. Multiplying by
+        /// <c>deltaTime * 30</c> makes 1/30 s advance exactly 5 and 1/60 s advance 2.5, so the glow
+        /// takes the same wall-clock time at any frame rate. The default is one AS3 tick, so callers
+        /// already stepping on the sim tick keep their old per-tick meaning.</para>
         /// </summary>
-        public static float StepLevel(float current, float target)
+        public static float StepLevel(float current, float target, float deltaTime = 1f / As3TickRate)
         {
             target = Mathf.Clamp(target, LevelIdle, LevelMax);
+            float step = RampPerTick * Mathf.Max(0f, deltaTime) * As3TickRate;
             if (current < target)
             {
-                return Mathf.Min(current + RampPerTick, target);
+                return Mathf.Min(current + step, target);
             }
 
             if (current > target)
             {
-                return Mathf.Max(current - RampPerTick, target);
+                return Mathf.Max(current - step, target);
             }
 
             return current;

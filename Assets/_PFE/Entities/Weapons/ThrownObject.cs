@@ -128,6 +128,132 @@ namespace PFE.Entities.Weapons
         /// </remarks>
         private bool    _sensor;
 
+        // ── Phase 3 telekinesis target (AS3 PhisBullet / Obj.levitPoss) ────────
+
+        /// <summary>AS3 <c>PhisBullet.massa = 0.1</c> (<c>PhisBullet.as:35</c>).</summary>
+        public const float As3Massa = 0.1f;
+
+        /// <summary>AS3 <c>PhisBullet.scX = scY = 30</c> (<c>PhisBullet.as:39</c>).</summary>
+        public const float PixelExtent = 30f;
+
+        private bool _heldByTelekinesis;
+        private int _heldByFaction;
+        private Vector2 _teleTargetRoomLocalPx;
+        private Vector2 _teleRoomOriginPx;
+
+        /// <summary>
+        /// Invoked when a fuse about to expire (or a contact detonation) must release the hold —
+        /// AS3 <c>PhisBullet.as:116-124</c> calls <c>dropTeleObj()</c> at <c>liv == 3</c>. The
+        /// controller installs this on grab to clear its own reference before the blast.
+        /// </summary>
+        public Action<ThrownObject> OnTelekineticDropRequested { get; set; }
+
+        /// <summary>AS3 <c>Obj.levitPoss</c> — liftable while this throw is alive and in flight.</summary>
+        public bool IsLiftable =>
+            _isInitialized && !_detonated && !_pendingDetonate && !_pendingReturnToPool &&
+            !_simState.Removed;
+
+        /// <summary>AS3 <c>PhisBullet.onCursor = 3</c> (<c>PhisBullet.as:143</c>).</summary>
+        public float OnCursorPriority => 3f;
+
+        /// <summary>AS3 <c>PhisBullet.massa</c>, in AS3's own scale.</summary>
+        public float GetAs3Massa() => As3Massa;
+
+        /// <summary>True while the player's telekinesis is carrying this throw.</summary>
+        public bool IsHeldByTelekinesis => _heldByTelekinesis;
+
+        /// <summary>AS3 <c>fracLevit</c> of the grabbing unit.</summary>
+        public int HeldByFaction => _heldByFaction;
+
+        /// <summary>The throw's centre in world pixels (AS3 <c>PhisBullet.X/Y</c>).</summary>
+        public Vector2 PositionWorldPixels => FlipActive
+            ? _simState.PositionPx
+            : (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+
+        public Vector2 RoomLocalPosition(Vector2 roomOriginPx)
+        {
+            return PositionWorldPixels - roomOriginPx;
+        }
+
+        public Rect GetRoomLocalBounds(Vector2 roomOriginPx)
+        {
+            Vector2 centre = RoomLocalPosition(roomOriginPx);
+            return new Rect(
+                centre.x - PixelExtent * 0.5f,
+                centre.y - PixelExtent * 0.5f,
+                PixelExtent,
+                PixelExtent);
+        }
+
+        /// <summary>
+        /// Begin a telekinetic carry — AS3 <c>UnitPlayer.actTele</c>'s tail sets <c>levit = 1</c>,
+        /// <c>fracLevit = fraction</c> and <c>stay = false</c> (<c>UnitPlayer.as:1825-1831</c>).
+        /// </summary>
+        public bool TryBeginTelekineticHold(FactionType holderFaction)
+        {
+            if (!_isInitialized || _detonated || _pendingReturnToPool)
+            {
+                return false;
+            }
+
+            _heldByTelekinesis = true;
+            _heldByFaction = (int)holderFaction;
+            _simState.Stay = false;
+            _teleRoomOriginPx = _tileQuery != null ? _tileQuery.OriginPixel : Vector2.zero;
+            _teleTargetRoomLocalPx = _simState.PositionPx - _teleRoomOriginPx;
+            return true;
+        }
+
+        /// <summary>Where the holder wants this throw's centre, room-local pixels.</summary>
+        public void SetTelekineticTarget(Vector2 targetRoomLocalPx)
+        {
+            _teleTargetRoomLocalPx = targetRoomLocalPx;
+        }
+
+        /// <summary>
+        /// Release the carry. AS3 <c>dropTeleObj</c> clears <c>levit</c> and preserves the current
+        /// momentum; <c>throwTele</c> additionally adds the throw impulse to <c>dx/dy</c>
+        /// (<c>UnitPlayer.as:1878-1879</c>). <paramref name="addVelocityPixelsPerSecond"/> is in the
+        /// port's px/s y-up space; a drop passes <see cref="Vector2.zero"/>.
+        /// </summary>
+        public void ReleaseTelekineticHold(Vector2 addVelocityPixelsPerSecond, bool isThrow)
+        {
+            bool wasHeld = _heldByTelekinesis;
+            _heldByTelekinesis = false;
+            _heldByFaction = 0;
+            OnTelekineticDropRequested = null;
+            if (!wasHeld && !isThrow)
+            {
+                return;
+            }
+
+            _simState.Stay = false;
+            if (isThrow)
+            {
+                _simState.VelocityPxPerFrame +=
+                    addVelocityPixelsPerSecond / PFE.Systems.Telekinesis.TelekinesisMath.As3FramesPerSecond;
+            }
+        }
+
+        private void RequestTelekineticDropBeforeDetonation()
+        {
+            if (!_heldByTelekinesis)
+            {
+                return;
+            }
+
+            Action<ThrownObject> callback = OnTelekineticDropRequested;
+            callback?.Invoke(this);
+
+            if (_heldByTelekinesis)
+            {
+                _heldByTelekinesis = false;
+                _heldByFaction = 0;
+            }
+
+            OnTelekineticDropRequested = null;
+        }
+
         // ── Fuse ──────────────────────────────────────────────────────────────
 
         /// <summary>
@@ -827,8 +953,17 @@ namespace PFE.Entities.Weapons
                 // No dt anywhere in here, and that is the point: ThrownObjectPhysics is per-frame
                 // arithmetic, so a "delta time" would be a unit error, not a refinement. The rate comes
                 // from SimLoop stepping this once per canonical frame.
-                ThrownObjectPhysics.Step(
-                    ref _simState, _probe, _skok, _tormoz, _brakePxPerFrame2, _bumc, _sticky);
+                if (_heldByTelekinesis)
+                {
+                    Vector2 heldTargetWorldPx = _teleRoomOriginPx + _teleTargetRoomLocalPx;
+                    ThrownObjectPhysics.StepHeld(
+                        ref _simState, _probe, heldTargetWorldPx, _skok, _tormoz, _bumc, _sticky);
+                }
+                else
+                {
+                    ThrownObjectPhysics.Step(
+                        ref _simState, _probe, _skok, _tormoz, _brakePxPerFrame2, _bumc, _sticky);
+                }
 
                 // AS3's five tile-contact sound sites (PhisBullet.as:246/267/290/321/336). The step
                 // records the request instead of emitting it — a tick may no more play a sound than it
@@ -844,6 +979,7 @@ namespace PFE.Entities.Weapons
                 // do while the tickable list is being iterated.
                 if (_simState.Detonated)
                 {
+                    RequestTelekineticDropBeforeDetonation();
                     _pendingDetonate = true;
                     break;
                 }
@@ -851,6 +987,7 @@ namespace PFE.Entities.Weapons
                 // AS3 `vse` (`PhisBullet.as:234-238`/`:309-313`): the object left the room.
                 if (_simState.Removed)
                 {
+                    RequestTelekineticDropBeforeDetonation();
                     _pendingReturnToPool = true;
                     break;
                 }
@@ -860,6 +997,10 @@ namespace PFE.Entities.Weapons
                 _fuseTicks--;
                 if (_fuseTicks <= 0)
                 {
+                    // PhisBullet.as:116-124 — at `liv == 3` the oracle first calls `dropTeleObj()`
+                    // when the player is carrying this object, then explodes. Release before the
+                    // deferred blast so the held reference is cleared cleanly.
+                    RequestTelekineticDropBeforeDetonation();
                     _pendingDetonate = true;
                     break;
                 }
@@ -1237,6 +1378,7 @@ namespace PFE.Entities.Weapons
         public void Detonate()
         {
             if (_detonated) return;
+            RequestTelekineticDropBeforeDetonation();
             _detonated = true;
 
             if (_explRadius > 0f)
@@ -1514,6 +1656,11 @@ namespace PFE.Entities.Weapons
             _spinDxAtSpawnPx  = 0f;
             _visualFrameTimer = 0f;
             _visualFrameIndex = 0;
+            _heldByTelekinesis       = false;
+            _heldByFaction           = 0;
+            _teleTargetRoomLocalPx   = Vector2.zero;
+            _teleRoomOriginPx        = Vector2.zero;
+            OnTelekineticDropRequested = null;
             if (_visualTransform != null)
                 _visualTransform.localRotation = Quaternion.identity;
 

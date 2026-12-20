@@ -10,6 +10,7 @@ using PFE.Entities.Weapons;
 using PFE.Systems.Combat;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map;
+using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Physics;
 using PFE.Systems.Weapons;
 using PFE.Systems.Weapons.Controllers;

@@ -715,6 +715,17 @@ namespace PFE.Editor.Importers
             int? damagerTip = UnitExtrasParser.ParseDamagerTip(content);
             if (damagerTip.HasValue) SetPrivateField(unit, "damagerTip", damagerTip.Value);
 
+            // AS3 sets `noBox = true` in the UnitDamager and UnitTrigger constructors
+            // (UnitDamager.as:60, UnitTrigger.as:63). Both are class-level flags, not authored
+            // attributes, so the importer derives the flag from the same row ids that pick those
+            // classes: the three UnitDamager rows and the four UnitTrigger rows.
+            if (UnitExtrasParser.IsTriggerId(unit.id) ||
+                UnitExtrasParser.IsDamagerId(unit.id) ||
+                damagerTip.HasValue)
+            {
+                SetPrivateField(unit, "immuneToBoxes", true);
+            }
+
             // ── UnitTrigger's four (2026-12-09) ────────────────────────────────────────────────────
             //
             // Three of the four are `<un>` attributes on the four `trig*` rows and all three are read

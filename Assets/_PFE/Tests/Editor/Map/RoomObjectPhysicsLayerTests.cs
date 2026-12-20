@@ -847,6 +847,120 @@ namespace PFE.Tests.Editor.Map
         }
 
         [Test]
+        public void NoBoxUnit_IgnoresFastPropImpacts()
+        {
+            // AS3 Unit.as:4213 — `if(this.neujaz > 0 || this.noBox || ...) return 0;`.
+            RoomInstance room = MakeRoomWithProp(new Vector2(100f, 100f), out ObjectInstance prop);
+            UnitDefinition def = MakeDefinition();
+            def.immuneToBoxes = true;
+            var go = new GameObject("NoBoxTarget");
+            try
+            {
+                go.AddComponent<Rigidbody2D>();
+                go.AddComponent<BoxCollider2D>();
+                var unit = go.AddComponent<UnitController>();
+                unit.Initialize(def, new UnitStats(200f, 100f));
+                unit.SetTileQuery(new UnifiedTileQueryService(room));
+                go.transform.position = new Vector3(1f, 1f, 0f);
+
+                prop.runtimeState.dynamicState.velocity = new Vector2(0f, -450f); // 15 px/frame
+                float hpBefore = unit.CurrentHealth;
+                Vector2 unitVelocityBefore = unit.VelocityPixelsPerFrame;
+
+                unit.SweepPropImpacts();
+
+                Assert.AreEqual(hpBefore, unit.CurrentHealth, Tolerance,
+                    "a noBox unit takes no prop-impact damage");
+                Assert.AreEqual(unitVelocityBefore, unit.VelocityPixelsPerFrame,
+                    "a noBox unit does not exchange momentum with the prop");
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(def);
+            }
+        }
+
+        [Test]
+        public void MolnProp_ZapsUnitAsLightningAndSkipsMomentumExchange()
+        {
+            // AS3 Unit.as:4217-4221 — `if(param1.molnDam > 0) { this.damage(param1.molnDam, D_SPARK);
+            // return 1; }`. No momentum exchange and no contact invulnerability grant.
+            RoomInstance room = MakeRoomWithProp(new Vector2(100f, 100f), out ObjectInstance prop);
+            prop.attributes.Add(new MapObjectAttributeData { key = "moln", value = "40" });
+            UnitDefinition def = MakeDefinition();
+            var go = new GameObject("MolnTarget");
+            try
+            {
+                go.AddComponent<Rigidbody2D>();
+                go.AddComponent<BoxCollider2D>();
+                var unit = go.AddComponent<UnitController>();
+                unit.Initialize(def, new UnitStats(200f, 100f));
+                unit.SetTileQuery(new UnifiedTileQueryService(room));
+                go.transform.position = new Vector3(1f, 1f, 0f);
+
+                prop.runtimeState.dynamicState.velocity = new Vector2(0f, -450f);
+                float hpBefore = unit.CurrentHealth;
+                Vector2 unitVelocityBefore = unit.VelocityPixelsPerFrame;
+                Vector2 propVelocityBefore = prop.runtimeState.dynamicState.velocity;
+
+                unit.SweepPropImpacts();
+
+                Assert.AreEqual(hpBefore - 40f, unit.CurrentHealth, Tolerance,
+                    "the moln prop deals its authored D_SPARK damage instead of crushing");
+                Assert.AreEqual(unitVelocityBefore, unit.VelocityPixelsPerFrame,
+                    "the moln arm returns before the momentum exchange");
+                Assert.AreEqual(propVelocityBefore, prop.runtimeState.dynamicState.velocity,
+                    "the prop is not slowed by the exchange either");
+                Assert.IsFalse(unit.IsContactInvulnerable,
+                    "a bolt does not grant neujaz (Unit.as:4219 returns before :4222)");
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(def);
+            }
+        }
+
+        [Test]
+        public void PlayerHitByMetalPropInElectroRoom_TakesElectroDamageAfterExchange()
+        {
+            // AS3 UnitPlayer.as:3374-3382 — udarBox override shocks itself when the normal exchange
+            // path (result 2) ran, loc.electroDam is live, and the box is mat == 1.
+            RoomInstance room = MakeRoomWithProp(new Vector2(100f, 100f), out ObjectInstance prop);
+            prop.attributes.Add(new MapObjectAttributeData { key = "mat", value = "1" });
+            room.electroDamage = 100f;
+            UnitDefinition def = MakeDefinition();
+            var go = new GameObject("ElectroPlayerTarget");
+            try
+            {
+                go.SetActive(false);
+                go.AddComponent<Rigidbody2D>().bodyType = RigidbodyType2D.Kinematic;
+                go.AddComponent<BoxCollider2D>();
+                go.AddComponent<PlayerController>();
+                go.SetActive(true);
+                go.transform.position = new Vector3(1f, 1f, 0f);
+
+                var player = go.GetComponent<PlayerController>();
+                player.Initialize(def, new UnitStats(500f, 100f));
+                player.SetTileQuery(new UnifiedTileQueryService(room));
+
+                prop.runtimeState.dynamicState.velocity = new Vector2(0f, -450f);
+                float hpBefore = player.CurrentHealth;
+
+                player.SweepPropImpacts();
+
+                Assert.Greater(hpBefore - player.CurrentHealth, 100f,
+                    "the player takes the prop impact plus the 100-point electro shock");
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(def);
+            }
+        }
+
+        [Test]
         public void UnitController_ThrowTicksAndWallDamage_ApplyAndClearOnWallImpact()
         {
             var go = new GameObject("ThrownWallSlamTarget");

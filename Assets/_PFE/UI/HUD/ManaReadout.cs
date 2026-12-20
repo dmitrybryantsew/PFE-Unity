@@ -55,26 +55,58 @@ namespace PFE.UI.HUD
         /// <summary>The budget's ceiling, <c>Unit.maxmana</c> — the divisor that makes <c>/10</c> a percentage.</summary>
         public const float MaxBudget = 1000f;
 
+        /// <summary><c>teleObj.massa &gt; 0.1</c> — only then does <c>GUI.as:1000</c> append the kg readout.</summary>
+        public const float HeldMassThreshold = 0.1f;
+
+        /// <summary><c>Math.round(teleObj.massa * 50)</c> (<c>GUI.as:1002</c>) — the AS3 massa-to-kg scale.</summary>
+        public const float HeldMassKgScale = 50f;
+
+        /// <summary><c>dmana &lt; -5</c> (<c>GUI.as:1004</c>) — the "(Heavy)" suffix threshold.</summary>
+        public const float HeavyDmanaBelow = -5f;
+
+        public const string DefaultHeavyLabel = "Heavy";
+
         /// <summary>
         /// Format the readout.
         /// </summary>
         /// <param name="mana">AS3 <c>gg.mana</c> — the magic budget, 0..1000.</param>
         /// <param name="label">AS3 <c>txtMagia</c> — <c>Res.guiText("magia")</c>, "Magic" in the shipped table.</param>
         /// <param name="outLabel">AS3 <c>txtMagiaOver</c> — <c>Res.guiText("magiaover")</c>.</param>
-        public static string Format(float mana, string label, string outLabel)
+        /// <param name="heldMassa">The held telekinesis target's AS3 <c>massa</c>, or 0 when nothing is held.</param>
+        /// <param name="dmana">AS3 <c>gg.dmana</c> — the current per-tick mana delta.</param>
+        /// <param name="heavyLabel">AS3 <c>txtHeavy</c> — localized "(heavy)" text; defaults to "Heavy".</param>
+        public static string Format(float mana, string label, string outLabel,
+                                    float heldMassa = 0f, float dmana = 0f, string heavyLabel = null)
         {
+            string text;
             if (mana < OutOfMagicBelow)
             {
-                return outLabel ?? string.Empty;
+                text = outLabel ?? string.Empty;
             }
-
-            if (mana < SilentAtOrAbove)
+            else if (mana < SilentAtOrAbove)
             {
                 int percent = (int)System.Math.Round(mana / 10f, System.MidpointRounding.AwayFromZero);
-                return (label ?? string.Empty) + " " + percent.ToString(CultureInfo.InvariantCulture) + "%";
+                text = (label ?? string.Empty) + " " + percent.ToString(CultureInfo.InvariantCulture) + "%";
+            }
+            else
+            {
+                text = string.Empty;
             }
 
-            return string.Empty;
+            // GUI.as:1000-1003 — `if(teleObj && teleObj.massa > 0.1) appendText(" " + round(massa*50) + "kg")`.
+            if (heldMassa > HeldMassThreshold)
+            {
+                int kg = (int)System.Math.Round(heldMassa * HeldMassKgScale, System.MidpointRounding.AwayFromZero);
+                text += " " + kg.ToString(CultureInfo.InvariantCulture) + "kg";
+            }
+
+            // GUI.as:1004-1007 — `if(dmana < -5) appendText(" (" + txtHeavy + ")")`.
+            if (dmana < HeavyDmanaBelow)
+            {
+                text += " (" + (heavyLabel ?? DefaultHeavyLabel) + ")";
+            }
+
+            return text;
         }
     }
 

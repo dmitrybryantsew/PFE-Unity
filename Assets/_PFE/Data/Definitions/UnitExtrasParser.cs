@@ -411,6 +411,28 @@ namespace PFE.Data.Definitions
         }
 
         /// <summary>
+        /// True when <paramref name="unitId"/> is one of the three <c>UnitDamager</c> rows —
+        /// <c>UnitDamager.as:60</c> sets <c>noBox = true</c> in its constructor, exactly like
+        /// <see cref="IsTriggerId"/>'s <c>UnitTrigger.as:63</c>. The ids are the <c>cid</c> values on
+        /// the three <c>&lt;obj cl='UnitDamager'&gt;</c> rows (<c>AllData.as:4995-4997</c>):
+        /// <c>damshot</c>, <c>damgren</c>, <c>damexpl1</c>.
+        /// </summary>
+        public static bool IsDamagerId(string unitId)
+        {
+            if (string.IsNullOrEmpty(unitId)) return false;
+
+            switch (unitId)
+            {
+                case "damshot":
+                case "damgren":
+                case "damexpl1":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
         /// The integer value of <paramref name="name"/> on the <c>&lt;un&gt;</c> attribute run, or
         /// <c>null</c> when the attribute is absent.
         /// </summary>

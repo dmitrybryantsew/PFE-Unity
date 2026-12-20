@@ -17,6 +17,15 @@ namespace PFE.Systems.Map.Rendering
     /// </summary>
     public sealed class RoomObjectVisualManager
     {
+        /// <summary>
+        /// The purple/magic highlight AS3 applies to a telekinetically held object's view
+        /// (<c>teleTransform</c>/<c>teleFilter</c>, <c>UnitPlayer.as:1815-1819</c>) plus the
+        /// front-of-order raise (<c>setChildIndex(..., numChildren - 1)</c>). Shared with
+        /// <see cref="PFE.Systems.Inventory.WorldItemPickup"/> for floor loot.
+        /// </summary>
+        public static readonly Color TelekineticHeldTint = new Color(0.75f, 0.55f, 1f, 1f);
+        public const int TelekineticHeldSortingOrderBoost = 500;
+
         const string DefinitionResourcesRoot = "MapObjects/Definitions";
         const string VisualResourcesRoot = "MapObjects/Visuals";
 
@@ -470,7 +479,10 @@ namespace PFE.Systems.Map.Rendering
             presenter.frameIndex = ResolveFrameIndex(obj, visual);
             Sprite sprite = ResolveFrame(visual, presenter.frameIndex);
             presenter.renderer.sprite = sprite;
-            presenter.renderer.sortingOrder = ComputeSortingOrder(obj, visual);
+            bool heldByTelekinesis = obj != null && obj.IsHeldByTelekinesis();
+            presenter.renderer.sortingOrder = ComputeSortingOrder(obj, visual)
+                + (heldByTelekinesis ? TelekineticHeldSortingOrderBoost : 0);
+            presenter.renderer.color = heldByTelekinesis ? TelekineticHeldTint : Color.white;
             presenter.transform.localPosition = ResolveLocalPosition(obj, visual, sprite);
             presenter.transform.localScale = ResolveLocalScale(obj, visual);
             bool isArea = string.Equals(obj.objectType, "area", StringComparison.OrdinalIgnoreCase) ||
@@ -625,7 +637,10 @@ namespace PFE.Systems.Map.Rendering
                 presenter.frameIndex = doorPresenter.CurrentFrame;
             }
 
-            presenter.renderer.sortingOrder = ComputeSortingOrder(obj, presenter.visual);
+            bool heldByTelekinesis = obj.IsHeldByTelekinesis();
+            presenter.renderer.sortingOrder = ComputeSortingOrder(obj, presenter.visual)
+                + (heldByTelekinesis ? TelekineticHeldSortingOrderBoost : 0);
+            presenter.renderer.color = heldByTelekinesis ? TelekineticHeldTint : Color.white;
             presenter.transform.localPosition = ResolveLocalPosition(obj, presenter.visual, presenter.renderer.sprite);
             presenter.transform.localScale = ResolveLocalScale(obj, presenter.visual);
             presenter.renderer.enabled = !isArea && presenter.renderer.sprite != null;

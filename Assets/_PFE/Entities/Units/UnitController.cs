@@ -902,13 +902,23 @@ namespace PFE.Entities.Units
         public string EliteName => _eliteName;
 
         /// <summary>
-        /// The name to print over this unit — the elite name when there is one, otherwise the
-        /// definition's own display name.
+        /// The name to print over this unit — the elite name when there is one, otherwise
+        /// <c>Res.txt("u", mid)</c> for the unit's id (<c>Unit.as:997-1000</c>).
         /// </summary>
-        public string DisplayNameOrSpecies =>
-            !string.IsNullOrEmpty(_eliteName)
-                ? _eliteName
-                : (_stats != null ? _stats.DisplayName : name);
+        public string DisplayNameOrSpecies
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(_eliteName)) return _eliteName;
+                if (_stats == null) return name;
+                if (string.IsNullOrEmpty(_stats.id)) return name;
+
+                return ResolveUnitName(
+                    PFE.UI.Common.PfeTextTableProvider.Shared,
+                    _stats.id,
+                    fallbackToKeyOnMiss: false);
+            }
+        }
 
         /// <summary>
         /// This unit's melee/contact damage — AS3 <c>Unit.dam</c>, i.e. the row's <c>&lt;comb damage&gt;</c>
@@ -1162,19 +1172,31 @@ namespace PFE.Entities.Units
         /// interaction prompt). Resolving it at the HUD would give the label a name the rest of the game
         /// cannot see.</para>
         /// </summary>
-        private static string LocaliseUnitName(string raw)
+        public static string ResolveUnitName(
+            PFE.UI.PipBuck.PipTextTable text,
+            string unitId,
+            bool fallbackToKeyOnMiss)
         {
-            if (string.IsNullOrEmpty(raw)) return raw;
+            if (string.IsNullOrEmpty(unitId)) return string.Empty;
 
-            // `Res.txt("u", id)` — the same table the PipBuck reads. A miss is the normal case for a
-            // generated name, so it is not logged.
-            if (PFE.UI.Common.PfeTextTableProvider.Shared.TryGet("u", raw, 0, out string localised) &&
+            PFE.UI.PipBuck.PipTextTable table = text ?? PFE.UI.PipBuck.PipTextTable.Empty;
+            if (table.TryGet("u", unitId, 0, out string localised) &&
                 !string.IsNullOrEmpty(localised))
             {
                 return localised;
             }
 
-            return raw;
+            return fallbackToKeyOnMiss ? unitId : table.Text("u", unitId);
+        }
+
+        public static string LocaliseUnitName(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return raw;
+
+            return ResolveUnitName(
+                PFE.UI.Common.PfeTextTableProvider.Shared,
+                raw,
+                fallbackToKeyOnMiss: true);
         }
 
         /// <summary>
@@ -1780,6 +1802,14 @@ namespace PFE.Entities.Units
         public RoomInstance Room => TileQuery != null ? TileQuery.Room : null;
 
         /// <summary>
+        /// The room's prop physics layer — AS3's <c>loc.objs</c> list — with the motor/room fallback,
+        /// for the same reason <see cref="TileQuery"/> has one: a scene-prefab unit (the live player)
+        /// never went through the spawner's <see cref="SetObjectPhysicsLayer"/> handover.
+        /// </summary>
+        public RoomObjectPhysicsLayer ObjectPhysicsLayer =>
+            _objectPhysicsLayer ?? Room?.ExistingObjectPhysicsLayer;
+
+        /// <summary>
         /// Hand this unit the room's prop physics layer — AS3's <c>loc.objs</c>, the list
         /// <c>Unit.checkShelf</c> walks (<c>Unit.as:2717</c>). Assigned by the same spawner that calls
         /// <see cref="SetTileQuery"/>, because the same layer knows the room.
@@ -1815,6 +1845,32 @@ namespace PFE.Entities.Units
             // arrives with `color = white` from `UnitView.Configure`, so the stored fade is re-stamped
             // here rather than only when it next changes.
             ApplyStealthAlpha();
+        }
+
+        /// <summary>
+        /// Draw a frame from <see cref="UnitDefinition.spriteSheet"/> on this unit's body renderer,
+        /// re-anchoring it with the same rule <see cref="UnitView"/> and <see cref="UnitAnimator"/>
+        /// use. This is the reader for DisplayObject visuals whose sheet holds the exported Flash
+        /// timeline frames instead of blit rows — the <c>vismtrap</c> bear trap (<c>f001..f020</c>).
+        /// </summary>
+        /// <returns><c>true</c> when the frame index exists and was applied.</returns>
+        public bool ApplySpriteSheetFrame(int frameIndex)
+        {
+            UnitDefinition definition = Definition;
+            Sprite[] sheet = definition != null ? definition.spriteSheet : null;
+            if (_visualRenderer == null || sheet == null || frameIndex < 0 || frameIndex >= sheet.Length)
+            {
+                return false;
+            }
+
+            Sprite sprite = sheet[frameIndex];
+            if (sprite == null)
+            {
+                return false;
+            }
+
+            UnitSpriteAnchor.ApplyResolved(_visualRenderer, sprite, definition, definition.id);
+            return true;
         }
 
         /// <summary>
@@ -2613,6 +2669,9 @@ namespace PFE.Entities.Units
             // does not have — so the unit sweeps instead, immediately after the prop sweep for the same
             // reason: `attKorp` reads `dy`, and the move is what settles it.
             SweepTrapImpacts();
+
+            // AS3 `Unit.actions()` (`Unit.as:3218-3221`) — `if(this.t_throw > 0) --this.t_throw`.
+            ThrowTicks = TickThrowTicks(ThrowTicks);
         }
 
         /// <summary>
@@ -3832,6 +3891,7 @@ namespace PFE.Entities.Units
             using (PFE.Core.Profiling.PfeProfiler.Region("unit.groundState",
                 "physics: 'am I standing on something' — tile query first, prop query only if no tile. Per unit per step."))
             {
+            bool wasGrounded = _isGrounded;
             // Clear the previous answer BEFORE any early return. A unit that loses its room, its
             // collider or its prop layer must not keep a stale support alive: the carry in Move() reads
             // `_groundPropCarryPixels` unconditionally, and a stale one would drag the unit sideways
@@ -3880,7 +3940,12 @@ namespace PFE.Entities.Units
             // the zombie hold it for as long as the target stays below.
             _isGrounded = _tileQuery.IsOnGround(
                 probe,
-                new TileQueryOptions(canFallThroughPlatforms: _dropThroughPlatforms));
+                new TileQueryOptions(canFallThroughPlatforms: _dropThroughPlatforms || ThrowTicks > 0));
+
+            if (_isGrounded && !wasGrounded)
+            {
+                HeldByFaction = 0;
+            }
 
             // AS3 `Unit.as:2301`/`:2305` — the tile loop writes the two overhang fractions as it
             // resolves the landing, and this is the same pass. The span is in world pixels and so is
@@ -3895,8 +3960,10 @@ namespace PFE.Entities.Units
             // `_dropThroughPlatforms` joins the early return for the same reason the tile answer wins:
             // AS3's `throu` skips `checkShelf` — the prop half — as well as the tile half
             // (Unit.as:2338-2341, `if(_loc5_ == 0 && !this.throu)`), so a crate must not become the floor
-            // a unit asked to fall through.
-            if (_isGrounded || _objectPhysicsLayer == null || _dropThroughPlatforms)
+            // a unit asked to fall through. `t_throw > 0` is the same clause in the oracle's collision
+            // predicate (Unit.as:2578).
+            RoomObjectPhysicsLayer objectPhysicsLayer = ObjectPhysicsLayer;
+            if (_isGrounded || objectPhysicsLayer == null || _dropThroughPlatforms || ThrowTicks > 0)
             {
                 return;
             }
@@ -3920,7 +3987,7 @@ namespace PFE.Entities.Units
             // search used — one definition of "where this unit's feet are", not two.
             Rect roomLocalFeet = RoomLocalFeetBoundsPixels();
 
-            if (!_objectPhysicsLayer.TryFindGroundPropUnder(
+            if (!objectPhysicsLayer.TryFindGroundPropUnder(
                     roomLocalFeet,
                     TileQueryConstants.PorogGrounded,
                     out ObjectInstance support,
@@ -3933,6 +4000,10 @@ namespace PFE.Entities.Units
             _groundProp = support;
             _groundPropSurfaceRoomLocalY = surfaceRoomLocalY;
             _isGrounded = true;
+            if (!wasGrounded)
+            {
+                HeldByFaction = 0;
+            }
 
             // AS3 `Unit.as:2722-2729` — `checkShelf` writes the *same* two fractions against the prop's
             // own `X1`/`X2`. It is the **last** writer in the oracle's order (tile loop, then
@@ -4015,7 +4086,12 @@ namespace PFE.Entities.Units
                 _overhangLeft = UnitOverhangMath.NoSupportOverhang;
                 _overhangRight = UnitOverhangMath.NoSupportOverhang;
 
+                bool wasGrounded = _isGrounded;
                 _isGrounded = grounded;
+                if (grounded && !wasGrounded)
+                {
+                    HeldByFaction = 0;
+                }
 
                 if (_tileQuery == null || _collider == null)
                 {
@@ -4048,7 +4124,7 @@ namespace PFE.Entities.Units
 
             if (_tileQuery.TryGetSupportSpan(
                     probe,
-                    new TileQueryOptions(canFallThroughPlatforms: _dropThroughPlatforms),
+                    new TileQueryOptions(canFallThroughPlatforms: _dropThroughPlatforms || ThrowTicks > 0),
                     out float supportLeftPx,
                     out float supportRightPx))
             {
@@ -4345,6 +4421,11 @@ namespace PFE.Entities.Units
         /// </summary>
         public Vector2 ApplyFlightBrakeToPixels(Vector2 velocityPixelsPerFrame, float rateFrames)
         {
+            if (ThrowTicks > 0)
+            {
+                return velocityPixelsPerFrame;
+            }
+
             return ApplyFlightBrakeCore(velocityPixelsPerFrame, rateFrames);
         }
 
@@ -4398,6 +4479,25 @@ namespace PFE.Entities.Units
 
         [Authoritative(Note = "AS3 maxSpeed flyer override; host-owned Sim truth (F-02)")]
         float? _flySpeedCapPixelsPerFrame;
+
+        private bool _ignoreTileCollisionForStep;
+
+        /// <summary>
+        /// AS3 <c>Unit.as:2438</c> — tile collision runs only <c>if(this.mater)</c>. A pet brain sets
+        /// this every tick; the live step consumes it (motor-less <see cref="Move"/> or the motor's
+        /// collision walk).
+        /// </summary>
+        public void SetIgnoreTileCollisionForStep(bool ignore)
+        {
+            _ignoreTileCollisionForStep = ignore;
+        }
+
+        public bool ConsumeIgnoreTileCollisionForStep()
+        {
+            bool ignore = _ignoreTileCollisionForStep;
+            _ignoreTileCollisionForStep = false;
+            return ignore;
+        }
 
         /// <summary>
         /// Hand the prop under the feet a share of the unit's downward speed — AS3
@@ -4498,6 +4598,10 @@ namespace PFE.Entities.Units
             //     (turnX / kray / wall damage) and skipping MovePosition skips the contacts.
             // Its immunity to being MOVED is therefore not a new rule layered on top; it falls out of
             // gating the same single write the oracle gates.
+            //
+            // AS3 runs tile collision only `if(this.mater)` (`Unit.as:2438`).
+            bool ignoreTileCollision = ConsumeIgnoreTileCollisionForStep();
+
             if (!IsFixed)
             {
                 // Read the feet BEFORE the write. MovePosition's effect on Collider2D.bounds within the
@@ -4536,16 +4640,20 @@ namespace PFE.Entities.Units
                 // MovePosition on a Kinematic body is not blocked by static geometry, so before this
                 // the only thing that ever stopped a unit was the ground probe below the feet. A unit
                 // walked and was knocked straight through walls. See UnitWallMotion.
-                UnitWallResolution wall = ResolveHorizontalMotion(deltaUnits.x);
-                deltaUnits.x = wall.AppliedDeltaXPx * TileQueryConstants.PixelToUnit;
-
-                // AS3's step-up writes Y as well as X (`Y = _loc2_.phY1`, Unit.as:2133 / :2210), so a
-                // climbed ledge has to move the body up. Applied as an absolute delta from the
-                // pre-move feet, like the prop snap below, because the step's height is a position
-                // (the obstacle's top), not a velocity.
-                if (wall.StepUpPixels > 0f)
+                // AS3 runs tile collision only `if(this.mater)` — skip it when the pet is unmaterial.
+                if (!ignoreTileCollision)
                 {
-                    deltaUnits.y = wall.StepUpPixels * TileQueryConstants.PixelToUnit;
+                    UnitWallResolution wall = ResolveHorizontalMotion(deltaUnits.x);
+                    deltaUnits.x = wall.AppliedDeltaXPx * TileQueryConstants.PixelToUnit;
+
+                    // AS3's step-up writes Y as well as X (`Y = _loc2_.phY1`, Unit.as:2133 / :2210), so a
+                    // climbed ledge has to move the body up. Applied as an absolute delta from the
+                    // pre-move feet, like the prop snap below, because the step's height is a position
+                    // (the obstacle's top), not a velocity.
+                    if (wall.StepUpPixels > 0f)
+                    {
+                        deltaUnits.y = wall.StepUpPixels * TileQueryConstants.PixelToUnit;
+                    }
                 }
 
                 // AS3 snaps Y to the shelf top (`Y = _loc5_`, Unit.as:2358). The porog band is a
@@ -5308,26 +5416,50 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
-        /// AS3 <c>Unit.levit</c> — a unit under someone else's levitation, i.e. the value <b>2</b>.
-        /// The zombie telekinetic sets it on its victim (<c>UnitZombie.as:1178</c>) and clears it when
-        /// the super ends (<c>:1216-1219</c>).
-        ///
-        /// <para><b>Only the external value lives here.</b> AS3's <c>levit == 1</c> is the unit's
-        /// <i>own</i> levitation (the player's perk, a flyer's hover) and the port already models those
-        /// in their own systems — <c>PlayerLocomotionController</c>'s levitation state and
-        /// <c>IsFlying</c>. Reproducing them here as a second flag would give "can this unit float" two
-        /// answers that could disagree. The telekinetic's check is <c>levit != 1</c>
-        /// (<c>UnitZombie.as:1170</c>), i.e. "do not grab something that is already holding itself up";
-        /// the port's equivalent is <see cref="IsFlyingUnit"/>, tested by the caller.</para>
-        ///
-        /// <para><b>Why it has to be a flag rather than a velocity.</b> Both gravity drivers branch on
-        /// it — <c>UnitController.ApplyGravity</c> and <c>TilePhysicsController.ApplyGravity</c> — and
-        /// the oracle's <c>forces()</c> puts <c>if(levit)</c> <i>first</i>, ahead of <c>isPlav</c> and
-        /// <c>isFly</c>. Injecting velocity alone would leave gravity adding 1 px/frame² downward every
-        /// tick, so a levitated player would sink through the pull that is supposed to lift them.</para>
+        /// AS3 <c>Unit.levit</c> — the levitation magnitude, where <b>1</b> is the unit's own lift,
+        /// <b>2</b> is a telekinetic hold (or the zombie's pull), and the alicorn/boss stamp
+        /// <c>Pers.teleEnemy</c> (60) or its tr2 half (30). <see cref="IsLevitated"/> is the
+        /// <c>levit &gt; 0</c> gate both gravity drivers read; <see cref="LevitationKind"/> keeps
+        /// "holding itself up" separate from "held by someone else".
         /// </summary>
-        [Authoritative(Note = "AS3 levit == 2; host-owned Sim truth (F-02)")]
-        public bool IsLevitated { get; private set; }
+        public enum UnitLevitationKind
+        {
+            None = 0,
+            Self = 1,
+            Held = 2
+        }
+
+        [Authoritative(Note = "AS3 levit magnitude; host-owned Sim truth (F-02)")]
+        public int LevitationTicks { get; private set; }
+
+        [Authoritative(Note = "AS3 Unit.fracLevit; host-owned Sim truth (F-02)")]
+        public int HeldByFaction { get; private set; }
+
+        [Authoritative(Note = "AS3 levit == 1 versus held; host-owned Sim truth (F-02)")]
+        public UnitLevitationKind LevitationKind { get; private set; }
+
+        [LocalOnly(Note = "View-only telekinesis aura flag; never replicated")]
+        public bool IsTelekinesisGlowActive { get; private set; }
+
+        [LocalOnly(Note = "View-only saved renderer tint before the telekinesis aura; never replicated")]
+        private Color _telekinesisGlowBaseColor;
+
+        [LocalOnly(Note = "View-only guard for the saved renderer tint; never replicated")]
+        private bool _hasTelekinesisGlowBaseColor;
+
+        /// <summary>
+        /// Is this unit levitated (by its own lift or by a telekinetic hold)? AS3 <c>levit &gt; 0</c>.
+        /// </summary>
+        public bool IsLevitated => LevitationTicks > 0;
+
+        /// <summary>AS3 <c>levit == 1</c> — the unit is holding itself up rather than being held.</summary>
+        public bool IsSelfLevitated => LevitationKind == UnitLevitationKind.Self;
+
+        /// <summary>AS3 <c>levit == 2</c> / the telekinetic hold.</summary>
+        public bool IsHeldLevitated => LevitationKind == UnitLevitationKind.Held;
+
+        /// <summary>AS3 <c>fracLevit</c> on a unit — the faction holding it, or 0.</summary>
+        public int FracLevit => HeldByFaction;
 
         /// <summary>
         /// Set or clear <see cref="IsLevitated"/>. The caller owns the lifetime: AS3 clears it in
@@ -5337,7 +5469,76 @@ namespace PFE.Entities.Units
         public void SetLevitated(bool levitated)
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
-            IsLevitated = levitated;
+            if (levitated)
+            {
+                LevitationTicks = 2;
+                LevitationKind = UnitLevitationKind.Held;
+                return;
+            }
+
+            LevitationTicks = 0;
+            LevitationKind = UnitLevitationKind.None;
+            HeldByFaction = 0;
+            SetTelekinesisGlow(false);
+        }
+
+        /// <summary>
+        /// Stamp the full telekinetic-hold state on a grabbed unit: AS3 <c>levit</c>, <c>fracLevit</c>,
+        /// and the purple <c>teleFilter</c> aura (<c>UnitAlicorn.as:1170-1190</c>,
+        /// <c>UnitBossAlicorn.as:621-641</c>).
+        /// </summary>
+        public void SetTelekineticHoldState(int levitationTicks, FactionType holderFaction, bool showAura)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            LevitationTicks = Mathf.Max(0, levitationTicks);
+            LevitationKind = LevitationTicks > 0
+                ? UnitLevitationKind.Held
+                : UnitLevitationKind.None;
+            HeldByFaction = (int)holderFaction;
+            if (LevitationTicks > 0)
+            {
+                _isGrounded = false;
+            }
+            SetTelekinesisGlow(showAura && LevitationTicks > 0);
+        }
+
+        /// <summary>Release a telekinetic hold's levitation, faction stamp and aura together.</summary>
+        public void ClearTelekineticHoldState()
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            LevitationTicks = 0;
+            LevitationKind = UnitLevitationKind.None;
+            HeldByFaction = 0;
+            SetTelekinesisGlow(false);
+        }
+
+        /// <summary>Cosmetic telekinesis aura — AS3 <c>vis.filters = [teleFilter]</c>.</summary>
+        public void SetTelekinesisGlow(bool active)
+        {
+            if (IsTelekinesisGlowActive == active)
+            {
+                return;
+            }
+
+            IsTelekinesisGlowActive = active;
+
+            if (_visualRenderer == null)
+            {
+                return;
+            }
+
+            if (active)
+            {
+                _telekinesisGlowBaseColor = _visualRenderer.color;
+                _hasTelekinesisGlowBaseColor = true;
+                Color tinted = _telekinesisGlowBaseColor;
+                _visualRenderer.color = new Color(tinted.r * 0.75f, tinted.g * 0.55f, tinted.b, tinted.a);
+            }
+            else if (_hasTelekinesisGlowBaseColor)
+            {
+                _visualRenderer.color = _telekinesisGlowBaseColor;
+                _hasTelekinesisGlowBaseColor = false;
+            }
         }
 
         /// <summary>
@@ -5520,7 +5721,12 @@ namespace PFE.Entities.Units
         public void SetGrounded(bool grounded)
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
+            bool wasGrounded = _isGrounded;
             _isGrounded = grounded;
+            if (grounded && !wasGrounded)
+            {
+                HeldByFaction = 0;
+            }
         }
         public Vector2 Velocity => _velocity;
         public int FacingDirection => _facingDirection;
@@ -6029,6 +6235,27 @@ namespace PFE.Entities.Units
         /// not initialised yet is knocked back normally rather than not at all.
         /// </remarks>
         public virtual float Mass => _stats != null ? _stats.Massa : 1f;
+
+        /// <summary>
+        /// AS3 <c>Obj.levitPoss</c> — whether the player may telekinetically hold this unit.
+        /// Default <c>true</c>; only <c>&lt;move levit='0'&gt;</c> clears it (<c>Unit.as:1094-1097</c>).
+        /// </summary>
+        public virtual bool LevitPoss => _stats == null || _stats.levitPoss;
+
+        /// <summary>AS3 <c>Unit.levit_max</c> — hold budget in ticks; <c>0</c> = unlimited.</summary>
+        public virtual float LevitMax => _stats != null ? _stats.levitMax : 0f;
+
+        /// <summary>AS3 <c>Unit.noBox</c> — immune to prop/box contacts (Unit.as:4213).</summary>
+        public virtual bool ImmuneToBoxes => _stats != null && _stats.ResolveImmuneToBoxes();
+
+        /// <summary>
+        /// AS3 <c>Unit.alarma(sourceX, sourceY)</c> — alert this unit to a disturbance (a telekinetic
+        /// grab calls it with the player's position, <c>UnitPlayer.as:1821-1824</c>). Base is a no-op;
+        /// <c>EnemyController</c> forwards it to its brain.
+        /// </summary>
+        public virtual void Alarma(float sourceX = -1f, float sourceY = -1f)
+        {
+        }
 
         /// <summary>
         /// AS3 <c>Unit.collisionTip</c> — whether this unit <b>exchanges momentum</b> when its contact
@@ -6653,6 +6880,97 @@ namespace PFE.Entities.Units
             _contactInvulnerabilityTicks = ContactInvulnerabilityMath.Tick(_contactInvulnerabilityTicks);
         }
 
+        // === Thrown-unit wall slam — AS3 `t_throw` / `damWall` ===============================
+        //
+        // `UnitAlicorn.throwTele` and `UnitBossAlicorn.throwTele` stamp a thrown player with
+        // `damWall = dam / 2` and `t_throw = 30` (UnitAlicorn.as:1231-1235,
+        // UnitBossAlicorn.as:686-690). While `t_throw > 0` the player skips the flyer brake
+        // (Unit.as:1936) and falls through one-way platforms (Unit.as:2578); hitting a wall, floor
+        // or ceiling above `damWallSpeed` (12 px/frame) calls `damageWall`, dealing
+        // `sqrt(dx²+dy²) / 12 * damWall` physical damage and zeroing `t_throw`
+        // (Unit.as:3992-4001, and the four collision gates at :2138/:2215/:2315/:2446).
+
+        /// <summary>AS3 <c>Unit.damWallSpeed</c> — the impact speed a thrown unit must exceed, px/frame.</summary>
+        public const float WallSlamSpeedThresholdPixelsPerFrame = 12f;
+
+        public const int WallSideRight = 1;
+        public const int WallSideLeft = 2;
+        public const int WallSideFloor = 3;
+        public const int WallSideCeiling = 4;
+
+        [Authoritative(Note = "AS3 t_throw; host-owned Sim truth (F-02)")]
+        public int ThrowTicks { get; private set; }
+
+        [Authoritative(Note = "AS3 damWall; host-owned Sim truth (F-02)")]
+        public float WallDamage { get; private set; }
+
+        /// <summary>Arm or retune the thrown-unit state — AS3 <c>t_throw = N; damWall = X;</c>.</summary>
+        public void SetThrowState(int throwTicks, float wallDamage)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            ThrowTicks = Mathf.Max(0, throwTicks);
+            WallDamage = Mathf.Max(0f, wallDamage);
+        }
+
+        /// <summary>One step of the <c>if(this.t_throw &gt; 0) --this.t_throw</c> counter (<c>Unit.as:3218-3221</c>).</summary>
+        public static int TickThrowTicks(int throwTicks) => throwTicks > 0 ? throwTicks - 1 : 0;
+
+        /// <summary>
+        /// AS3's four wall-slam gates (<c>:2138</c>, <c>:2215</c>, <c>:2315</c>, <c>:2446</c>): the
+        /// velocity on the colliding axis must exceed <see cref="WallSlamSpeedThresholdPixelsPerFrame"/>
+        /// in the direction of travel. Unity's Y is up, so the floor gate is <c>vy &lt; -12</c> and the
+        /// ceiling gate <c>vy &gt; 12</c>.
+        /// </summary>
+        public static bool IsWallSlamImpact(int wallSide, int throwTicks, float wallDamage, Vector2 velocityPixelsPerFrame)
+        {
+            if (throwTicks <= 0 || wallDamage <= 0f)
+            {
+                return false;
+            }
+
+            switch (wallSide)
+            {
+                case WallSideRight:
+                    return velocityPixelsPerFrame.x > WallSlamSpeedThresholdPixelsPerFrame;
+                case WallSideLeft:
+                    return velocityPixelsPerFrame.x < -WallSlamSpeedThresholdPixelsPerFrame;
+                case WallSideFloor:
+                    return velocityPixelsPerFrame.y < -WallSlamSpeedThresholdPixelsPerFrame;
+                case WallSideCeiling:
+                    return velocityPixelsPerFrame.y > WallSlamSpeedThresholdPixelsPerFrame;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary><c>sqrt(dx²+dy²) / damWallSpeed * damWall</c> — AS3 <c>Unit.damageWall</c>.</summary>
+        public static float WallSlamDamage(float wallDamage, Vector2 velocityPixelsPerFrame)
+        {
+            if (wallDamage <= 0f)
+            {
+                return 0f;
+            }
+
+            return velocityPixelsPerFrame.magnitude / WallSlamSpeedThresholdPixelsPerFrame * wallDamage;
+        }
+
+        /// <summary>
+        /// Apply AS3 <c>damageWall</c> when a thrown unit collides with a wall, floor or ceiling. Clears
+        /// <see cref="ThrowTicks"/> and reports the physical damage through the same contact pipeline
+        /// as <see cref="ReportPropImpact"/>.
+        /// </summary>
+        public void ApplyThrowWallImpact(int wallSide, Vector2 velocityPixelsPerFrame)
+        {
+            if (!IsWallSlamImpact(wallSide, ThrowTicks, WallDamage, velocityPixelsPerFrame))
+            {
+                return;
+            }
+
+            float damage = WallSlamDamage(WallDamage, velocityPixelsPerFrame);
+            ThrowTicks = 0;
+            ReportPropImpact(damage);
+        }
+
         // === Prop impacts — AS3 Box.attDrop (Box.as:914-940) + Unit.udarBox (Unit.as:4209-4240) ===
         //
         // End to end the feature is: a prop moving faster than sqrt(50) ~ 7.07 px/frame that overlaps a
@@ -6769,7 +7087,8 @@ namespace PFE.Entities.Units
             using (PFE.Core.Profiling.PfeProfiler.Region("unit.propSweep",
                 "physics: the 'boxes damage units' sweep (Unit.udarBox) — once per unit per step."))
             {
-            if (_objectPhysicsLayer == null || _collider == null)
+            RoomObjectPhysicsLayer objectPhysicsLayer = ObjectPhysicsLayer;
+            if (objectPhysicsLayer == null || _collider == null)
             {
                 return;
             }
@@ -6782,7 +7101,14 @@ namespace PFE.Entities.Units
                 return;
             }
 
-            if (!_objectPhysicsLayer.TryFindImpactingPropFor(
+            // AS3 Unit.as:4213 — `if(this.neujaz > 0 || this.noBox || param1.loc != loc) return 0;`.
+            // The UnitDamager and UnitTrigger classes set noBox in their constructors.
+            if (ImmuneToBoxes)
+            {
+                return;
+            }
+
+            if (!objectPhysicsLayer.TryFindImpactingPropFor(
                     RoomLocalFeetBoundsPixels(),
                     (int)Faction,
                     out ObjectInstance prop,
@@ -6815,6 +7141,15 @@ namespace PFE.Entities.Units
                 return;
             }
 
+            // AS3 Unit.as:4217-4221 — a `moln` prop zaps instead of crushing: it reports D_SPARK
+            // damage and returns BEFORE the momentum exchange and without granting neujaz.
+            float molnDamage = prop.GetMolnDamage();
+            if (molnDamage > 0f)
+            {
+                ApplyBoxLightning(molnDamage);
+                return;
+            }
+
             float propMassaAs3 = prop.GetAs3Massa();
             Vector2 propVelocityPerFrame = PropImpactMath.ToPixelsPerFrame(propState.velocity);
 
@@ -6843,7 +7178,20 @@ namespace PFE.Entities.Units
             // AS3 `Unit.as:4237`. The `vel2` is the one the query's gate accepted — pre-exchange, which
             // is what the oracle reads; see PropImpactMath.ImpactDamage.
             ReportPropImpact(PropImpactMath.ImpactDamage(propMassaAs3, velocitySquaredPixelsPerFrame));
+
+            // AS3 UnitPlayer.as:3374-3382 — the player's udarBox override shocks itself on a metal
+            // prop contact inside a live electric field. Only the normal exchange path (return 2)
+            // reaches it, which is this point.
+            OnPropImpactElectrocution(prop);
             }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.udarBox</c>'s post-exchange electric shock (<c>UnitPlayer.as:3374-3382</c>).
+        /// Base units have no override; the player checks the room field and moves material 1.
+        /// </summary>
+        protected virtual void OnPropImpactElectrocution(ObjectInstance prop)
+        {
         }
 
         /// <summary>
@@ -6927,7 +7275,7 @@ namespace PFE.Entities.Units
         /// <returns><c>true</c> when the bolt landed.</returns>
         public virtual bool ApplyBoxLightning(float damage)
         {
-            if (damage <= 0f || !IsAlive || IsContactInvulnerable)
+            if (damage <= 0f || !IsAlive || IsContactInvulnerable || ImmuneToBoxes)
             {
                 return false;
             }
@@ -6973,7 +7321,8 @@ namespace PFE.Entities.Units
         /// </summary>
         public virtual void SweepTrapImpacts()
         {
-            if (_objectPhysicsLayer == null || _collider == null)
+            RoomObjectPhysicsLayer objectPhysicsLayer = ObjectPhysicsLayer;
+            if (objectPhysicsLayer == null || _collider == null)
             {
                 return;
             }
@@ -6998,7 +7347,7 @@ namespace PFE.Entities.Units
 
             float difficulty = TileQuery?.Room?.difficulty?.enemyLevel ?? 0f;
 
-            if (!_objectPhysicsLayer.TryFindImpactingTrapFor(
+            if (!objectPhysicsLayer.TryFindImpactingTrapFor(
                     RoomLocalFeetBoundsPixels(),
                     TrapTriggerMath.ToAs3Dy(VelocityPixelsPerFrame.y),
                     0f, // AS3 `osndy`: the port carries no support displacement for tile ground. See

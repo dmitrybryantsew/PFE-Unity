@@ -285,10 +285,11 @@ namespace PFE.Core
             // mana organ bound to a dead component while the budget kept updating.
             if (_boundController == controller
                 && ReferenceEquals(_viewModel.StatsSource, _player.Stats)
-                && ReferenceEquals(_viewModel.CharacterStatsSource, _player.CharacterStats))
+                && ReferenceEquals(_viewModel.CharacterStatsSource, _player.CharacterStats)
+                && ReferenceEquals(_viewModel.TelekinesisSource, _player.Telekinesis))
                 return;
 
-            _viewModel.Initialize(_loadout, _player.Stats, _player.CharacterStats);
+            _viewModel.Initialize(_loadout, _player.Stats, _player.CharacterStats, _player.Telekinesis);
 
             // `gg.cut` / `gg.poison` for the effect strip's first two slots. A closure over the field
             // rather than a captured instance: a respawn replaces the player controller, and the strip

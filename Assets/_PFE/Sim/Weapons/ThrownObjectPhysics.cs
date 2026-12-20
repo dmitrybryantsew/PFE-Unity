@@ -1,6 +1,7 @@
 using UnityEngine;
 using PFE.Core;
 using PFE.Systems.Map.TileQuery;
+using PFE.Systems.Telekinesis;
 
 namespace PFE.Systems.Weapons
 {
@@ -317,6 +318,52 @@ namespace PFE.Systems.Weapons
                 // AS3's `while(_loc2_ < _loc1_ && !babah)` breaks on detonation only. Leaving the
                 // room does not break it — but every later `run()` re-tests X, sets `vse` again and
                 // returns before touching anything, so breaking here is equivalent and cheaper.
+                if (state.Detonated || state.Removed) return;
+            }
+        }
+
+        /// <summary>
+        /// One AS3 frame of a <b>held</b> thrown object — <c>PhisBullet.as:46-96</c>'s <c>if(levit)</c>
+        /// branch (<c>:50-54</c>: <c>dy *= 0.8; dx *= 0.8;</c> instead of gravity), preceded by the
+        /// caster's hold tick (<c>UnitPlayer.as:1247-1262</c>).
+        ///
+        /// <para><b>Order is the oracle's.</b> The player's hold block nudges <c>dx/dy</c> toward the
+        /// cursor per axis via <see cref="TelekinesisMath.HoldAccelStep"/>; the object's own
+        /// <c>step()</c> then damps by <see cref="TelekinesisMath.LevitDamping"/> (0.8) and runs the
+        /// same sub-stepped <c>run()</c> collision and bounce as a free throw. There is deliberately no
+        /// <c>ddy</c> term while held: the levit branch replaces gravity. One call = one canonical
+        /// 30 Hz frame, so the plain 0.8 is correct and no <c>deltaTime</c> belongs here.</para>
+        /// </summary>
+        /// <param name="targetWorldPx">Where the holder wants the object's centre, world pixels.</param>
+        public static void StepHeld(ref ThrownObjectState state, IThrownTileProbe probe,
+                                    Vector2 targetWorldPx, float bounceRetention, float floorDamping,
+                                    bool detonateOnContact, bool sticky = false)
+        {
+            state.ContactSoundSpeedPxPerFrame = 0f;
+
+            // AS3 UnitPlayer.as:1247-1262 — accelerate toward the cursor outside the 15 px deadzone.
+            float dx = TelekinesisMath.HoldAccelStep(
+                state.PositionPx.x, targetWorldPx.x, state.VelocityPxPerFrame.x,
+                TelekinesisMath.PlayerTeleSpeed, TelekinesisMath.PlayerTeleAccel, TelekinesisMath.Deadzone);
+            float dy = TelekinesisMath.HoldAccelStep(
+                state.PositionPx.y, targetWorldPx.y, state.VelocityPxPerFrame.y,
+                TelekinesisMath.PlayerTeleSpeed, TelekinesisMath.PlayerTeleAccel, TelekinesisMath.Deadzone);
+
+            // AS3 PhisBullet.as:50-54 — `if(levit) { dy *= 0.8; dx *= 0.8; } else { dy += ddy; }`.
+            state.VelocityPxPerFrame = new Vector2(
+                dx * TelekinesisMath.LevitDamping, dy * TelekinesisMath.LevitDamping);
+            state.Stay = false;
+
+            // AS3 PhisBullet.as:80 — `if(!babah && !this.prilip)`. A sticky latched object still
+            // damped above but does not move.
+            if (state.Latched) return;
+
+            int subSteps = SubStepCount(state.VelocityPxPerFrame.x, state.VelocityPxPerFrame.y);
+            state.SubStepCount = subSteps;
+
+            for (int i = 0; i < subSteps; i++)
+            {
+                Run(ref state, probe, bounceRetention, floorDamping, subSteps, detonateOnContact, sticky);
                 if (state.Detonated || state.Removed) return;
             }
         }

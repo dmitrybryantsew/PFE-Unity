@@ -539,6 +539,12 @@ namespace PFE.Entities.Player
         public PFE.Core.Input.PlayerCommandBuffer CommandBuffer => _inputSampler.CommandBuffer;
 
         public PlayerTelekinesisController Telekinesis => _telekinesis;
+
+        /// <summary>The sound service this player was injected with, or null in a bare rig.</summary>
+        public ISoundService SoundService => _pendingSoundService;
+
+        /// <summary>The room particle emitter this player was injected with, or null in a bare rig.</summary>
+        public PFE.Systems.Particles.Adapters.RoomParticleEmitter ParticleEmitter => _pendingParticleEmitter;
         [LocalOnly(Note = "Wiring reference; RPG stats component, never replicated")]
         private CharacterStats _characterStats;
         public CharacterStats CharacterStats => _characterStats;
@@ -688,6 +694,7 @@ namespace PFE.Entities.Player
             // Same ordering problem, same answer. See ApplyParticleEmitterIfReady.
             _pendingParticleEmitter = particleEmitter;
             ApplyParticleEmitterIfReady();
+            _telekinesis?.SetFeedbackServices(_pendingSoundService, _pendingParticleEmitter);
 
             // And again for radiation: the land map and the sound service arrive here, the stats are
             // built in Awake. Whichever runs second wins; Construct is idempotent.
@@ -795,6 +802,8 @@ namespace PFE.Entities.Player
             {
                 SetParticleEmitter(_pendingParticleEmitter);
             }
+
+            _telekinesis?.SetFeedbackServices(_pendingSoundService, _pendingParticleEmitter);
         }
 
         /// <summary>
@@ -979,6 +988,7 @@ namespace PFE.Entities.Player
             SetAvatarViewSource(new AvatarViewSource(this, GetComponent<CharacterQuadAssembler>()));
             _actionInteractor = GetComponent<PlayerActionInteractor>();
             _telekinesis = GetComponent<PlayerTelekinesisController>() ?? gameObject.AddComponent<PlayerTelekinesisController>();
+            _telekinesis.SetFeedbackServices(_pendingSoundService, _pendingParticleEmitter);
             // The executor's component half is bound here — every component it drives exists from this
             // point of Awake on. Its context half (this) was supplied at construction.
             EnsureInputStack();
@@ -2088,6 +2098,44 @@ namespace PFE.Entities.Player
         {
             if (IsInvulnerable) return;
             base.ReportEffectDamage(damage, type);
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.electroDamage</c> (<c>UnitPlayer.as:3345-3372</c>) — D_SPARK damage from
+        /// the electric floor or a metal prop. Routed through <see cref="ReportEffectDamage"/> so the
+        /// damage authority applies the same payload path as the floor's own tick.
+        /// </summary>
+        public void ApplyElectroDamage(float damage, Vector2? sourceRoomLocalPx = null)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            if (damage <= 0f || IsInvulnerable)
+            {
+                return;
+            }
+
+            ReportEffectDamage(damage, PFE.Data.Definitions.DamageType.Spark);
+            _pendingSoundService?.Play("electro", transform.position);
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitPlayer.udarBox</c> override (<c>UnitPlayer.as:3374-3382</c>): after the normal
+        /// momentum exchange, a metal (<c>mat == 1</c>) prop contact in a live electric field shocks
+        /// the player as well.
+        /// </summary>
+        protected override void OnPropImpactElectrocution(ObjectInstance prop)
+        {
+            if (prop == null || prop.GetMaterialCode() != ElectroFieldRule.ConductingMaterial)
+            {
+                return;
+            }
+
+            RoomInstance room = Room;
+            if (room == null || room.electroDamage <= 0f)
+            {
+                return;
+            }
+
+            ApplyElectroDamage(room.electroDamage, prop.position);
         }
 
         /// <summary>

@@ -207,6 +207,9 @@ namespace PFE.Systems.RPG
         /// </summary>
         private float _manaDelta = 1f;
 
+        /// <summary>AS3 <c>Unit.dmana</c> read-only view — the HUD's "(Heavy)" check (<c>GUI.as:1004</c>).</summary>
+        public float DMana => _manaDelta;
+
         // Trauma Stages (0 = Healthy, 1 = Minor, 2 = Moderate, 3 = Severe, 4 = Crippled/Fatal)
         [HideInInspector] public int headSt = 0;
         [HideInInspector] public int torsSt = 0;
