@@ -166,11 +166,11 @@ MonoBehaviour:
   animations:
     stay:
       row: 0
-      length: 0
+      length: 1
       firstFrame: 0
       returnFrame: 0
-      frameStep: 0
-      replay: 0
+      frameStep: 1
+      replay: 1
       isStatic: 0
     walk:
       row: 0
@@ -206,10 +206,10 @@ MonoBehaviour:
       isStatic: 0
     die:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
+      length: 20
+      firstFrame: 8
+      returnFrame: 8
+      frameStep: 1
       replay: 0
       isStatic: 0
     death:
@@ -238,11 +238,11 @@ MonoBehaviour:
       isStatic: 0
     fly:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 6
+      firstFrame: 1
+      returnFrame: 1
+      frameStep: 1
+      replay: 1
       isStatic: 0
     dig:
       row: 0
@@ -286,11 +286,11 @@ MonoBehaviour:
       isStatic: 0
     attack:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 1
+      firstFrame: 7
+      returnFrame: 7
+      frameStep: 1
+      replay: 1
       isStatic: 0
     derg:
       row: 0

@@ -102,8 +102,61 @@ MonoBehaviour:
   visualClassName: visualBloatEmitter
   spriteSheet:
   - {fileID: 21300000, guid: 54de878d38aa8544a8c3904d7facbd4d, type: 3}
+  - {fileID: 21300000, guid: 9420d1130d69b26f0021605fc5774d17, type: 3}
+  - {fileID: 21300000, guid: 3a2827695a894b1d81a5927328167d61, type: 3}
+  - {fileID: 21300000, guid: d0c5243e5ec7dfc87bdf44335308f864, type: 3}
+  - {fileID: 21300000, guid: 7f162c7b776390d525b00619bb3c44a2, type: 3}
+  - {fileID: 21300000, guid: 46149795abd0bd4b6728a141a59ea0f7, type: 3}
+  - {fileID: 21300000, guid: e6dbaf248365c01cb9bc66b32ed37a53, type: 3}
+  - {fileID: 21300000, guid: a29d3b6e7d79fd153f350fcbab06ba22, type: 3}
+  - {fileID: 21300000, guid: 0fcd1601146da6e49dfa40997c4b1e43, type: 3}
+  - {fileID: 21300000, guid: bee707153b9520115102771cc6f45126, type: 3}
+  - {fileID: 21300000, guid: 3b19c38b5c18d2300e7da99f5e3a807c, type: 3}
+  - {fileID: 21300000, guid: f6ec36d98b55d1b989e85d9329b18093, type: 3}
+  - {fileID: 21300000, guid: 570bbe650b475fa1694b794f6cf9ee45, type: 3}
+  - {fileID: 21300000, guid: bd3cc286be674a816ec4a8ae0c49a92e, type: 3}
+  - {fileID: 21300000, guid: 918b6f21b6b3efb448cbab81c5a24120, type: 3}
+  - {fileID: 21300000, guid: c90250b5f459183e04cb7219c46653fe, type: 3}
+  - {fileID: 21300000, guid: bddebdc3b7f3cbb47e068b8dd8713388, type: 3}
+  - {fileID: 21300000, guid: da8514e3844b4c81e91df842fb3e723f, type: 3}
+  - {fileID: 21300000, guid: ce46714ed4d8fdd8db786af933cba5ad, type: 3}
+  - {fileID: 21300000, guid: 9585166b2196fd4796d4e05474e6ff0a, type: 3}
+  - {fileID: 21300000, guid: 25e1422f17c2cc2734349bf3b8c181c2, type: 3}
+  - {fileID: 21300000, guid: 849bd173e8ee786e7c38f5c1ef671ae3, type: 3}
+  - {fileID: 21300000, guid: d4094e7062adf5c7bf2866c7933b410d, type: 3}
+  - {fileID: 21300000, guid: 9b58e372501361a5ec7d3c5a5e37b325, type: 3}
+  - {fileID: 21300000, guid: e625776476c9990da8675da6500453ce, type: 3}
+  - {fileID: 21300000, guid: 3dd69e77ef87e45fed9603e1c0d53fa0, type: 3}
+  - {fileID: 21300000, guid: 0d4663b3c21d991ee679ba9c23fc7255, type: 3}
+  - {fileID: 21300000, guid: ec988cda2fe5e9682b8b1b1fa653fe6f, type: 3}
+  - {fileID: 21300000, guid: ae4e623a508f4c58a8a17bbb934b9efd, type: 3}
+  - {fileID: 21300000, guid: e91c8356c84cfdc8d89a3e64a988a6bb, type: 3}
+  - {fileID: 21300000, guid: c64b6e1b68f3521fed5de537268fdf41, type: 3}
+  - {fileID: 21300000, guid: 94b84ffcd3fd017b8424443077c569d3, type: 3}
+  - {fileID: 21300000, guid: 2ca24a8687277194be644bcbafb16f24, type: 3}
+  - {fileID: 21300000, guid: 67062cb75b7ed47f4d703656da1b77e6, type: 3}
+  - {fileID: 21300000, guid: 18832754f29d93a4ff2a4dabe508c237, type: 3}
+  - {fileID: 21300000, guid: 701cb32e4aa6dc7f6deb2bf48da175ff, type: 3}
+  - {fileID: 21300000, guid: fe5739118691c927426da0325260d43d, type: 3}
+  - {fileID: 21300000, guid: bb4e33c97e1bfddb5e28d7c62eaf85ec, type: 3}
+  - {fileID: 21300000, guid: 3c6340ae9272041e15968bf40fb4d0ac, type: 3}
+  - {fileID: 21300000, guid: 4cd94fbcdc128e213ab09d2ec63cbf11, type: 3}
+  - {fileID: 21300000, guid: 72a43a01b5c39f3a94b925246ceea03c, type: 3}
+  - {fileID: 21300000, guid: 721df5105e90071e3a6d013695094e45, type: 3}
+  - {fileID: 21300000, guid: 5137e7b805139869c968a9de5e8c5ea0, type: 3}
+  - {fileID: 21300000, guid: d5f212cc2afac6db6abb79564131afbb, type: 3}
+  - {fileID: 21300000, guid: 2744d4f3bcc3dbc149057b27429e7d30, type: 3}
+  - {fileID: 21300000, guid: 345043fe632bec9c003ec5b2e3d8bb39, type: 3}
+  - {fileID: 21300000, guid: df12260bdacfc3ec10e1832fbd9910c9, type: 3}
+  - {fileID: 21300000, guid: b87a957d6466b67c6e8d19d41ef5599d, type: 3}
+  - {fileID: 21300000, guid: b611e2115fd2a0250264aa839776fe45, type: 3}
+  - {fileID: 21300000, guid: 57f175c0d68d8d350ce2adc03a6b774d, type: 3}
+  - {fileID: 21300000, guid: ac4bbe8896a473c71dae4d07a3d5c856, type: 3}
+  - {fileID: 21300000, guid: 05e0affc88ad939b12205da8c15a7dc5, type: 3}
+  - {fileID: 21300000, guid: 887b68df57017c11ef1cda56d5ba15a6, type: 3}
+  - {fileID: 21300000, guid: f962975c1739fc3c7f6822e68950b712, type: 3}
   spriteDimensions: {x: 120, y: 120}
-  spriteSheetColumns: 1
+  spriteSheetColumns: 54
   spriteSheetRows: 1
   registrationPoint: {x: -1, y: -1}
   iconCell: {x: -1, y: -1}
@@ -139,11 +192,11 @@ MonoBehaviour:
   animations:
     stay:
       row: 0
-      length: 0
+      length: 54
       firstFrame: 0
       returnFrame: 0
-      frameStep: 0
-      replay: 0
+      frameStep: 1
+      replay: 1
       isStatic: 0
     walk:
       row: 0

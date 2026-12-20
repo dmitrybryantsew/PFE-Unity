@@ -139,11 +139,11 @@ MonoBehaviour:
   animations:
     stay:
       row: 0
-      length: 0
+      length: 2
       firstFrame: 0
       returnFrame: 0
-      frameStep: 0
-      replay: 0
+      frameStep: 1
+      replay: 1
       isStatic: 0
     walk:
       row: 0

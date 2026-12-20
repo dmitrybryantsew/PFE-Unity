@@ -1,3 +1,6 @@
+using System.Collections.Generic;
+using System.IO;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using PFE.Data.Definitions;
 using PFE.Tests.Editor.Common;
@@ -736,6 +739,160 @@ namespace PFE.Tests.Editor.UnitSprite
                 "the 55 -> 2 wrap is the clip's own script; deriving it locally would drift.");
             Assert.That(source, Does.Contain("DisplayObjectClipLayout.BloatBulkPhase("),
                 "the sixteen phases must come from the tested stagger, or re-imports are not identical.");
+        }
+    }
+
+    /// <summary>
+    /// Pins the baked state rows actually written to the unit assets on disk, because a rule that
+    /// exists in the importer is only useful if the data carries its result.
+    /// </summary>
+    [TestFixture]
+    public class DisplayObjectClipAssetFileTests
+    {
+        static string ReadUnitAsset(string unitId)
+        {
+            string path = Path.Combine(SourceLint.ProjectRoot(), "Assets", "_PFE", "Data",
+                "Resources", "Units", unitId + ".asset");
+            Assert.IsTrue(File.Exists(path), "Missing unit asset: " + path);
+            return File.ReadAllText(path);
+        }
+
+        static int SheetColumns(string asset)
+        {
+            Match m = Regex.Match(asset, @"^  spriteSheetColumns: (\d+)\s*$", RegexOptions.Multiline);
+            Assert.IsTrue(m.Success, "spriteSheetColumns missing");
+            return int.Parse(m.Groups[1].Value);
+        }
+
+        static int SheetEntryCount(string asset)
+        {
+            Match list = Regex.Match(asset,
+                @"^  spriteSheet:\r?\n((?:  - \{fileID: 21300000, guid: [0-9a-f]{32}, type: 3\}\r?\n)+)",
+                RegexOptions.Multiline);
+            Assert.IsTrue(list.Success, "spriteSheet list missing or empty");
+            return Regex.Matches(list.Groups[1].Value, @"guid:").Count;
+        }
+
+        static string StateRow(string asset, string state)
+        {
+            Match m = Regex.Match(asset,
+                @"^    " + Regex.Escape(state) + @":\r?\n((?:      .*\r?\n){7})",
+                RegexOptions.Multiline);
+            Assert.IsTrue(m.Success, state + " row missing from animations");
+            return m.Groups[1].Value;
+        }
+
+        static int Field(string row, string name)
+        {
+            Match m = Regex.Match(row, @"^\s+" + name + @":\s*(-?\d+)\s*$", RegexOptions.Multiline);
+            Assert.IsTrue(m.Success, name + " missing from animation row");
+            return int.Parse(m.Groups[1].Value);
+        }
+
+        [Test]
+        public void BloatAndEbloatStayRows_FillTheirOneRowSheet()
+        {
+            var units = new List<string> { "ebloat" };
+            for (int i = 0; i <= 10; i++)
+            {
+                units.Add("bloat" + i);
+            }
+
+            foreach (string unitId in units)
+            {
+                string asset = ReadUnitAsset(unitId);
+                int columns = SheetColumns(asset);
+
+                Assert.That(columns, Is.GreaterThan(0), unitId);
+                Assert.That(SheetEntryCount(asset), Is.EqualTo(columns), unitId + " spriteSheet length");
+
+                string stay = StateRow(asset, "stay");
+                Assert.That(Field(stay, "row"), Is.EqualTo(0), unitId);
+                Assert.That(Field(stay, "firstFrame"), Is.EqualTo(0), unitId);
+                Assert.That(Field(stay, "length"), Is.EqualTo(columns),
+                    unitId + " stay must cover the whole one-row sheet");
+                Assert.That(Field(stay, "frameStep"), Is.EqualTo(1), unitId);
+                Assert.That(Field(stay, "replay"), Is.EqualTo(1), unitId);
+            }
+        }
+
+        [Test]
+        public void Bloodwings_KeepTheirStateRows_AndDeathDoesNotReplay()
+        {
+            string[] units = { "bloodwing", "bloodwing2" };
+
+            foreach (string unitId in units)
+            {
+                string asset = ReadUnitAsset(unitId);
+                int columns = SheetColumns(asset);
+                Assert.That(columns, Is.EqualTo(28), unitId + " columns");
+
+                Assert.That(Field(StateRow(asset, "stay"), "length"), Is.EqualTo(1), unitId);
+                Assert.That(Field(StateRow(asset, "fly"), "firstFrame"), Is.EqualTo(1), unitId);
+                Assert.That(Field(StateRow(asset, "fly"), "length"), Is.EqualTo(6), unitId);
+                Assert.That(Field(StateRow(asset, "attack"), "firstFrame"), Is.EqualTo(7), unitId);
+                Assert.That(Field(StateRow(asset, "attack"), "length"), Is.EqualTo(1), unitId);
+                Assert.That(Field(StateRow(asset, "die"), "firstFrame"), Is.EqualTo(8), unitId);
+                Assert.That(Field(StateRow(asset, "die"), "length"), Is.EqualTo(20), unitId);
+                Assert.That(Field(StateRow(asset, "die"), "replay"), Is.EqualTo(0),
+                    unitId + " die is clipped with stop(); replaying it stands the corpse back up");
+                Assert.That(Field(StateRow(asset, "fly"), "replay"), Is.EqualTo(1), unitId);
+            }
+        }
+
+        [Test]
+        public void ClippedBossStates_AreNotReplayed_WhileFishDeathStillLoops()
+        {
+            Assert.That(Field(StateRow(ReadUnitAsset("bossnecr"), "die"), "replay"), Is.EqualTo(0));
+            Assert.That(Field(StateRow(ReadUnitAsset("bossnecr"), "cast"), "replay"), Is.EqualTo(0));
+            Assert.That(Field(StateRow(ReadUnitAsset("bossraider"), "die"), "replay"), Is.EqualTo(0));
+            Assert.That(Field(StateRow(ReadUnitAsset("bossraider1"), "die"), "replay"), Is.EqualTo(0));
+
+            Assert.That(Field(StateRow(ReadUnitAsset("fish1"), "die"), "replay"), Is.EqualTo(1));
+            Assert.That(Field(StateRow(ReadUnitAsset("fish2"), "die"), "replay"), Is.EqualTo(1));
+            Assert.That(Field(StateRow(ReadUnitAsset("fish3"), "die"), "replay"), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void EveryRestoredStateRow_FitsItsOneRowSheet()
+        {
+            var units = new List<string>
+            {
+                "moon", "roller", "roller2", "spritebot", "transmitter", "vortex", "ebloat",
+                "bloodwing", "bloodwing2", "fish1", "fish2", "fish3", "msp",
+                "robobrain", "sentinel", "bossraider", "bossraider1", "bossnecr",
+            };
+            for (int i = 0; i <= 10; i++)
+            {
+                units.Add("bloat" + i);
+            }
+
+            string[] states =
+            {
+                "stay", "walk", "trot", "run", "jump", "die", "death", "fall", "sit", "fly",
+                "dig", "swim", "crawl", "climb", "preAttack", "attack", "derg", "super",
+                "bac", "cast", "drag", "transform",
+            };
+
+            foreach (string unitId in units)
+            {
+                string asset = ReadUnitAsset(unitId);
+                int columns = SheetColumns(asset);
+                Assert.That(SheetEntryCount(asset), Is.EqualTo(columns), unitId + " spriteSheet length");
+
+                foreach (string state in states)
+                {
+                    string row = StateRow(asset, state);
+                    int length = Field(row, "length");
+                    int first = Field(row, "firstFrame");
+                    if (length > 0)
+                    {
+                        Assert.That(first + length, Is.LessThanOrEqualTo(columns),
+                            unitId + "." + state + " runs past the sheet (" + first + "+" + length +
+                            " > " + columns + ")");
+                    }
+                }
+            }
         }
     }
 }
