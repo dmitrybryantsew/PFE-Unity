@@ -62,6 +62,7 @@ MonoBehaviour:
   leavesCorpse: 0
   isInvulnerable: 0
   canActivateTraps: 1
+  activateTrap: 0
   usesSpecialStats: 0
   isNpc: 0
   canOverlook: 0

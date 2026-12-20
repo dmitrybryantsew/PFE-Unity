@@ -34,8 +34,9 @@ MonoBehaviour:
   braking: 1
   jumpForce: 15
   knocked: 1
-  levitationMaxHeight: 60
+  levitationMaxHeight: 90
   levitationAcceleration: 1.6
+  levitMax: 90
   canSwim: 1
   canLevitate: 0
   canBeKnockedDown: 1
@@ -49,6 +50,7 @@ MonoBehaviour:
   damage: 10
   damagerTip: 1
   observationRange: 0
+  vision: 0.3
   radiationDamage: 0
   skinThickness: 0
   dexterity: 1.2
@@ -62,6 +64,7 @@ MonoBehaviour:
   leavesCorpse: 0
   isInvulnerable: 0
   canActivateTraps: 1
+  activateTrap: 1
   usesSpecialStats: 0
   isNpc: 0
   canOverlook: 0

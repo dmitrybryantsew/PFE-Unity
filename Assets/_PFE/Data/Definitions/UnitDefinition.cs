@@ -970,9 +970,20 @@ namespace PFE.Data.Definitions
         [Range(0, 10)]
         public int specialState = 0;
 
-        [Tooltip("Attract range")]
+        [Tooltip("AS3 UnitBloat.attRasst (<un attr>) — attack commit radius. AS3 default 400.")]
         [Range(0, 1000)]
-        public int attractRange = 0;
+        public int attractRange = 400;
+
+        [Tooltip("AS3 UnitBloat.attCh (<un attch>) — chance to commit an attack. AS3 default 0.4.")]
+        [Range(0f, 1f)]
+        public float bloatCommitChance = 0.4f;
+
+        [Tooltip("AS3 UnitBloat.shootCh (<un shootch>) — chance to fire. AS3 default 0.1.")]
+        [Range(0f, 1f)]
+        public float bloatShootChance = 0.1f;
+
+        [Tooltip("AS3 UnitBloat.gryz (<un gryz>) — latches onto a contact target.")]
+        public bool bloatGryz = false;
 
         /// <summary>
         /// AS3 <c>UnitRaider.walker</c>, set from the <b>presence</b> of <c>&lt;un walker='1'/&gt;</c>
@@ -1097,7 +1108,7 @@ namespace PFE.Data.Definitions
         [Tooltip("Glows")]
         public bool glows = false;
 
-        [Tooltip("Has light bulb")]
+        [Tooltip("AS3 UnitBloat.isEmit — presence of <un bulb=.../>; the bloat emits on death.")]
         public bool hasLightBulb = false;
 
         [Tooltip("Can carry items")]

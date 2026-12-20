@@ -1010,12 +1010,11 @@ namespace PFE.Entities.Units
         /// <c>&lt;param hero='…'&gt;</c> at <c>Unit.as:1371-1375</c> and tested first thing in
         /// <c>setHero</c> (<c>:1628</c>).
         ///
-        /// <para><b>Two sources, in order, and the order matters.</b> <see cref="UnitDefinition.heroType"/>
-        /// is the exact one — it <i>is</i> the attribute. The name-list lookup is the pre-reimport
-        /// fallback: every shipped <c>.asset</c> still has an empty <c>heroType</c> until
-        /// <c>UnitDataImporter</c> is run, so without it the whole feature would be off in the current
-        /// build. Using the list as the primary source instead would couple a <i>stat</i> decision to a
-        /// cosmetic asset: a missing <c>text_en.xml</c> would silently stop promoting anyone.</para>
+        /// <para><b>Only <see cref="UnitDefinition.heroType"/> is consulted.</b> That field is the
+        /// imported presence of the attribute, exactly the oracle's <c>mHero</c>. A name-list lookup is
+        /// not a promotion flag: the <c>bloat</c> family has no <c>hero</c> attribute on the base row
+        /// or on <c>bloat0</c>/<c>bloat7..10</c>, so a parent id pointing at <c>bloat</c> must not make
+        /// those rows promotable merely because <c>bloat1..6</c> authored the name list key.</para>
         ///
         /// <para>Both answers are data questions about the row, never about a particular spawn, which is
         /// why this is static and takes the definition rather than reading <c>_stats</c>.</para>
@@ -1023,8 +1022,7 @@ namespace PFE.Entities.Units
         public static bool CanCarryHero(UnitDefinition definition)
         {
             if (definition == null) return false;
-            if (!string.IsNullOrEmpty(definition.heroType)) return true;
-            return UnitNameTable.Shared.HasList(ResolveEliteNameKey(definition));
+            return !string.IsNullOrEmpty(definition.heroType);
         }
 
         /// <summary><see cref="CanCarryHero"/> for this unit's own row.</summary>

@@ -34,8 +34,9 @@ MonoBehaviour:
   braking: 1
   jumpForce: 12
   knocked: 1
-  levitationMaxHeight: 60
-  levitationAcceleration: 1.6
+  levitationMaxHeight: 30
+  levitationAcceleration: 2
+  levitMax: 30
   canSwim: 1
   canLevitate: 0
   canBeKnockedDown: 1
@@ -54,11 +55,11 @@ MonoBehaviour:
   dexterity: 1.5
   skill: 1.3
   armourQuality: 0.65
-  ear: 1
+  ear: 1.4
   damageType: 2
   isStable: 1
   weaponKrep: 1
-  bloodType: 0
+  bloodType: 1
   leavesCorpse: 1
   isInvulnerable: 0
   canActivateTraps: 1
@@ -70,7 +71,7 @@ MonoBehaviour:
   isInsect: 0
   isMechanical: 0
   isAlicorn: 0
-  heroType: 
+  heroType: merc
   hasHeroBonus: 0
   vulnerabilities:
     bullet: 1

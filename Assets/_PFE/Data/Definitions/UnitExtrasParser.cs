@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace PFE.Data.Definitions
@@ -33,11 +35,210 @@ namespace PFE.Data.Definitions
     /// </summary>
     public static class UnitExtrasParser
     {
+        public sealed class BloatExtras
+        {
+            public int AttackRange = 400;
+            public float CommitChance = 0.4f;
+            public float ShootChance = 0.1f;
+            public bool IsEmit;
+            public bool Gryz;
+        }
+
+        public sealed class PhysicsOverlay
+        {
+            public bool Found;
+            public float? Width;
+            public float? Height;
+            public float? SitHeight;
+            public float? Mass;
+            public float? Massafix;
+        }
+
+        private static readonly Regex AttributePattern = new Regex(
+            @"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:'([^']*)'|""([^""]*)"")",
+            RegexOptions.Compiled);
+
         /// <summary>
         /// The zombie family id (<c>AllData.as:768</c>) — the <c>parent=</c> every <c>zombie0..9</c>
         /// variant carries, and the only family whose controller reads <c>res</c>.
         /// </summary>
         public const string ZombieFamilyId = "zombie";
+
+        public const string BloatFamilyId = "bloat";
+
+        public static bool IsBloatVariantId(string unitId)
+        {
+            if (string.IsNullOrEmpty(unitId) ||
+                !unitId.StartsWith(BloatFamilyId, StringComparison.Ordinal) ||
+                unitId.Length == BloatFamilyId.Length)
+            {
+                return false;
+            }
+
+            for (int i = BloatFamilyId.Length; i < unitId.Length; i++)
+            {
+                if (unitId[i] < '0' || unitId[i] > '9') return false;
+            }
+
+            return true;
+        }
+
+        public static string ResolveFamilyParentId(string unitId, string explicitParentId)
+        {
+            if (!string.IsNullOrEmpty(explicitParentId)) return explicitParentId;
+            return IsBloatVariantId(unitId) ? BloatFamilyId : null;
+        }
+
+        public static bool IsBloatFamily(string unitId, string explicitParentId)
+        {
+            if (string.Equals(unitId, BloatFamilyId, StringComparison.Ordinal)) return true;
+            return string.Equals(ResolveFamilyParentId(unitId, explicitParentId), BloatFamilyId,
+                StringComparison.Ordinal);
+        }
+
+        public static List<string> BuildFamilyFirstChain(
+            string unitId,
+            string ownContent,
+            IReadOnlyDictionary<string, string> nodeContents,
+            IReadOnlyDictionary<string, string> explicitParents)
+        {
+            var chain = new List<string>();
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            string currentId = unitId;
+            string currentContent = ownContent;
+
+            for (int depth = 0; depth < 8 && !string.IsNullOrEmpty(currentId); depth++)
+            {
+                if (!visited.Add(currentId)) break;
+                chain.Add(currentContent);
+
+                string explicitParent = null;
+                if (explicitParents != null) explicitParents.TryGetValue(currentId, out explicitParent);
+                string next = ResolveFamilyParentId(currentId, explicitParent);
+                if (string.IsNullOrEmpty(next)) break;
+                if (nodeContents == null || !nodeContents.TryGetValue(next, out string nextContent)) break;
+
+                currentId = next;
+                currentContent = nextContent;
+            }
+
+            chain.Reverse();
+            return chain;
+        }
+
+        public static string MergeElementAttributes(IReadOnlyList<string> familyFirstContents, string elementName)
+        {
+            if (familyFirstContents == null || string.IsNullOrEmpty(elementName)) return null;
+
+            bool found = false;
+            var ordered = new List<string>();
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+
+            foreach (string content in familyFirstContents)
+            {
+                string attrs = ElementAttributes(content, elementName);
+                if (attrs == null) continue;
+
+                found = true;
+                foreach (Match match in AttributePattern.Matches(attrs))
+                {
+                    string name = match.Groups[1].Value;
+                    string value = match.Groups[2].Success ? match.Groups[2].Value : match.Groups[3].Value;
+                    if (!values.ContainsKey(name)) ordered.Add(name);
+                    values[name] = value;
+                }
+            }
+
+            if (!found) return null;
+
+            var parts = new List<string>(ordered.Count);
+            foreach (string name in ordered)
+            {
+                parts.Add(name + "='" + values[name] + "'");
+            }
+
+            return string.Join(" ", parts);
+        }
+
+        public static PhysicsOverlay ParsePhysicsOverlay(IReadOnlyList<string> familyFirstContents)
+        {
+            var result = new PhysicsOverlay();
+            if (familyFirstContents == null) return result;
+
+            foreach (string content in familyFirstContents)
+            {
+                string attrs = ElementAttributes(content, "phis");
+                if (attrs == null) continue;
+
+                result.Found = true;
+
+                float? sx = ReadFloat(attrs, "sX");
+                if (sx.HasValue) result.Width = sx.Value / 100f;
+
+                float? sy = ReadFloat(attrs, "sY");
+                if (sy.HasValue) result.Height = sy.Value / 100f;
+
+                float? sitY = ReadFloat(attrs, "sitY");
+                if (sitY.HasValue) result.SitHeight = sitY.Value / 100f;
+                else if (result.Height.HasValue) result.SitHeight = result.Height.Value / 2f;
+
+                float? massa = ReadFloat(attrs, "massa");
+                if (massa.HasValue) result.Mass = massa.Value;
+
+                result.Massafix = ReadFloat(attrs, "massafix");
+            }
+
+            return result;
+        }
+
+        public static BloatExtras ParseBloatExtras(string unitContent)
+            => ParseBloatExtras(new[] { unitContent });
+
+        public static BloatExtras ParseBloatExtras(IReadOnlyList<string> familyFirstContents)
+        {
+            var result = new BloatExtras();
+            if (familyFirstContents == null) return result;
+
+            foreach (string content in familyFirstContents)
+            {
+                string attrs = UnAttributes(content);
+                if (attrs == null) continue;
+
+                int? attackRange = ReadInt(attrs, "attr");
+                if (attackRange.HasValue) result.AttackRange = attackRange.Value;
+
+                float? commitChance = ReadFloat(attrs, "attch");
+                if (commitChance.HasValue) result.CommitChance = commitChance.Value;
+
+                float? shootChance = ReadFloat(attrs, "shootch");
+                if (shootChance.HasValue) result.ShootChance = shootChance.Value;
+
+                if (Declares(attrs, "bulb")) result.IsEmit = true;
+                if (Declares(attrs, "gryz")) result.Gryz = true;
+            }
+
+            return result;
+        }
+
+        private static string ElementAttributes(string content, string elementName)
+        {
+            if (string.IsNullOrEmpty(content)) return null;
+
+            Match match = Regex.Match(content, @"<" + Regex.Escape(elementName) + @"\b([^>]*?)/?>");
+            return match.Success ? match.Groups[1].Value : null;
+        }
+
+        private static float? ReadFloat(string attrs, string name)
+        {
+            if (attrs == null) return null;
+
+            Match match = Regex.Match(attrs,
+                @"(?:^|\s)" + Regex.Escape(name) + @"='(-?[0-9]+(?:\.[0-9]+)?)'");
+            if (!match.Success) return null;
+
+            return float.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture,
+                out float value) ? value : (float?)null;
+        }
 
         /// <summary>
         /// True when this unit's <c>&lt;un&gt;</c> element declares <c>res</c> — AS3

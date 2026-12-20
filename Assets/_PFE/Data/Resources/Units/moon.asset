@@ -55,13 +55,14 @@ MonoBehaviour:
   skill: 1
   armourQuality: 0
   ear: 1
-  damageType: 2
+  damageType: 1
   isStable: 0
   weaponKrep: 1
   bloodType: 0
   leavesCorpse: 1
   isInvulnerable: 0
   canActivateTraps: 1
+  activateTrap: 0
   usesSpecialStats: 0
   isNpc: 0
   canOverlook: 0

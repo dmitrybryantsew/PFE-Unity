@@ -36,6 +36,7 @@ MonoBehaviour:
   knocked: 1
   levitationMaxHeight: 60
   levitationAcceleration: 1.6
+  levitMax: 60
   canSwim: 1
   canLevitate: 0
   canBeKnockedDown: 1
@@ -58,7 +59,7 @@ MonoBehaviour:
   damageType: 2
   isStable: 0
   weaponKrep: 0
-  bloodType: 0
+  bloodType: 1
   leavesCorpse: 1
   isInvulnerable: 0
   canActivateTraps: 1
@@ -70,7 +71,7 @@ MonoBehaviour:
   isInsect: 0
   isMechanical: 0
   isAlicorn: 0
-  heroType: 
+  heroType: slaver
   hasHeroBonus: 0
   vulnerabilities:
     bullet: 1
