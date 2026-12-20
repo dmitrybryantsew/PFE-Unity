@@ -314,12 +314,21 @@ namespace PFE.Entities.Enemies.Archetypes
         private void SyncBodyTint()
         {
             SpriteRenderer body = BodyRenderer;
-            if (body == null || _renderer.color == body.color)
+            if (body == null)
             {
                 return;
             }
 
-            _renderer.color = body.color;
+            if (_renderer.color != body.color)
+            {
+                _renderer.color = body.color;
+            }
+
+            Material bodyMaterial = body.sharedMaterial;
+            if (bodyMaterial != null && _renderer.sharedMaterial != bodyMaterial)
+            {
+                _renderer.sharedMaterial = bodyMaterial;
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ using PFE.Systems.Audio;
 using PFE.Systems.Combat;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Weapons.Controllers;
 using PFE.Core.Profiling;
@@ -47,6 +48,7 @@ namespace PFE.Systems.Weapons
     /// <b>not ported</b> — the weapon therefore sits at the body hold point rather than the animated
     /// hand. That is a position offset, not a missing sprite, and is tracked as a follow-up.</para>
     /// </summary>
+    [DefaultExecutionOrder(60)]
     [DisallowMultipleComponent]
     public sealed class EnemyWeaponMount : MonoBehaviour
     {
@@ -92,6 +94,19 @@ namespace PFE.Systems.Weapons
         /// missing renderer.</para>
         /// </summary>
         private WeaponPresenter _presenter;
+
+        /// <summary>
+        /// The held weapon's renderer, cached when the <c>"vis"</c> child is built so
+        /// <see cref="SyncFromBody"/> can mirror the owner body's dissolve material, tint and visibility.
+        /// </summary>
+        private SpriteRenderer _heldSpriteRenderer;
+
+        /// <summary>
+        /// AS3 <c>currentWeapon.vis.visible</c>, as requested through <see cref="SetHeldVisualVisible"/>.
+        /// Tracked separately from <see cref="_heldSpriteRenderer"/>.enabled so a weapon dropped as loot
+        /// stays hidden while an undropped weapon still follows the body through death and dissolve.
+        /// </summary>
+        private bool _heldVisualVisible = true;
 
         /// <summary>
         /// A unit part that owns the hold point instead of the body — a griffin's arm, and the seam the
@@ -447,11 +462,18 @@ namespace PFE.Systems.Weapons
 
             var visGo = new GameObject("vis");
             visGo.transform.SetParent(transform, false);
-            visGo.AddComponent<SpriteRenderer>();
+            _heldSpriteRenderer = visGo.AddComponent<SpriteRenderer>();
+            Material presenterMaterial = SpritePresenterMaterial.Get();
+            if (presenterMaterial != null)
+            {
+                _heldSpriteRenderer.sharedMaterial = presenterMaterial;
+            }
+            _heldVisualVisible = true;
 
             _presenter = visGo.AddComponent<WeaponPresenter>();
             _presenter.SetState(_controller.State, def, IsFixedMeleeMount());
             _presenter.SetAimTarget(ResolveIdleAimTarget());
+            SyncFromBody();
         }
 
         /// <summary>
@@ -669,12 +691,88 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public void SetHeldVisualVisible(bool visible)
         {
+            _heldVisualVisible = visible;
             if (_presenter == null) return;
 
             // The presenter lives on the "vis" child, which is also the node that carries the
             // SpriteRenderer and the pivot — deactivating it hides the sprite without touching the
             // mount's own transform, so a later re-show lands exactly where it was.
             _presenter.gameObject.SetActive(visible);
+            SyncFromBody();
+        }
+
+        /// <summary>
+        /// Mirror the owner body's dissolve material, tint and visibility onto the held weapon sprite.
+        ///
+        /// <para><b>Why the held weapon has to follow the body.</b> The mount is a child of the unit, not
+        /// of the body renderer, so <c>UnitController.BeginDissolve</c> swapping
+        /// <c>_visualRenderer.sharedMaterial</c> left a rifle floating normally over a dissolving corpse,
+        /// and <c>ExterminateCorpse</c> disabling the body renderer left it floating over nothing. The
+        /// mirror is the same one <see cref="TurretPartPresenter.SyncFromBody"/> does for turret parts.</para>
+        ///
+        /// <para><b>A bare fixture with no body renderer falls back to the requested visibility.</b> The
+        /// held sprite still honours <see cref="SetHeldVisualVisible"/> and the weapon's own unarmed
+        /// predicate, so callers with no <c>UnitView</c> keep their existing behaviour.</para>
+        /// </summary>
+        public void SyncFromBody()
+        {
+            if (_presenter == null || _heldSpriteRenderer == null)
+            {
+                return;
+            }
+
+            if (_presenter.gameObject.activeSelf != _heldVisualVisible)
+            {
+                _presenter.gameObject.SetActive(_heldVisualVisible);
+            }
+
+            bool presenterAllows = _def == null || !_def.IsUnarmed;
+            SpriteRenderer body = _owner != null ? _owner.VisualRenderer : null;
+
+            if (body == null)
+            {
+                bool fallbackVisible = _heldVisualVisible && presenterAllows;
+                if (_heldSpriteRenderer.enabled != fallbackVisible)
+                {
+                    _heldSpriteRenderer.enabled = fallbackVisible;
+                }
+                return;
+            }
+
+            Material bodyMaterial = body.sharedMaterial;
+            if (bodyMaterial != null && _heldSpriteRenderer.sharedMaterial != bodyMaterial)
+            {
+                _heldSpriteRenderer.sharedMaterial = bodyMaterial;
+            }
+
+            Color bodyColor = body.color;
+            if (_def != null && _def.weaponType == WeaponType.Thrown
+                && _controller != null && _controller.State != null
+                && WeaponVisMath.HidesHeldSprite(
+                    _def.weaponType, _controller.State.TAttack, _controller.State.CurrentAmmo > 0))
+            {
+                bodyColor.a = 0f;
+            }
+
+            if (_heldSpriteRenderer.color != bodyColor)
+            {
+                _heldSpriteRenderer.color = bodyColor;
+            }
+
+            bool bodyVisible = body.enabled
+                && body.gameObject.activeInHierarchy
+                && (_owner == null || !_owner.IsCorpseRemoved);
+            bool show = _heldVisualVisible && presenterAllows && bodyVisible;
+
+            if (_heldSpriteRenderer.enabled != show)
+            {
+                _heldSpriteRenderer.enabled = show;
+            }
+        }
+
+        private void LateUpdate()
+        {
+            SyncFromBody();
         }
 
         /// <summary>
@@ -912,6 +1010,15 @@ namespace PFE.Systems.Weapons
         {
             if (!_initialised || _controller == null) return;
 
+            // A corpse keeps its weapon frozen in the pose it died in; SyncFromBody in LateUpdate
+            // carries that frozen sprite through the dissolve and hides it on removal.
+            if (_owner == null) _owner = GetComponentInParent<UnitController>();
+            if (_owner != null && !_owner.IsAlive)
+            {
+                _fireOnce = false;
+                return;
+            }
+
             // ── Whose round is it, this tick ────────────────────────────────────────────────────────
             //
             // AS3 stamps the bullet from `this.owner.fraction` at FIRE time (`Weapon.as:1525`), and the
@@ -929,7 +1036,6 @@ namespace PFE.Systems.Weapons
             // Re-read per tick rather than pushed from the two writers: there are already three of
             // them (placement, hack, and any future script action), and a fourth would be the one that
             // forgets.
-            if (_owner == null) _owner = GetComponentInParent<UnitController>();
             if (_owner != null) _controller.State.OwnerFaction = _owner.Faction;
 
             // ── The aim point, before the hold point ─────────────────────────────────────────────
@@ -1146,14 +1252,20 @@ namespace PFE.Systems.Weapons
 
             if (_presenter != null)
             {
-                Destroy(_presenter.gameObject);
+                GameObject visObject = _presenter.gameObject;
                 _presenter = null;
+                _heldSpriteRenderer = null;
+                _heldVisualVisible = true;
+                if (Application.isPlaying) Destroy(visObject);
+                else DestroyImmediate(visObject);
             }
 
             if (_meleeVolume != null)
             {
-                Destroy(_meleeVolume.gameObject);
+                GameObject volumeObject = _meleeVolume.gameObject;
                 _meleeVolume = null;
+                if (Application.isPlaying) Destroy(volumeObject);
+                else DestroyImmediate(volumeObject);
             }
 
             _initialised = false;

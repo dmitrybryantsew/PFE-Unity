@@ -1267,8 +1267,9 @@ namespace PFE.Entities.Enemies.Bosses
         /// </summary>
         /// <remarks>
         /// <c>Unit.die()</c> calls <c>expl()</c> at <c>Unit.as:4366</c> and <c>dropLoot()</c> after it, so
-        /// the hull comes apart and <i>then</i> the loot burst plays. Both gatling-style held sprites are
-        /// hidden by the base's corpse handling, so there is nothing to do about the mounts here.
+        /// the hull comes apart and <i>then</i> the loot burst plays. The gatling-style held mounts stay
+        /// attached: <c>EnemyWeaponMount.SyncFromBody</c> mirrors the body's dissolve material, tint and
+        /// visibility each frame, so they dissolve with the hull and disappear with it on removal.
         /// </remarks>
         protected override void OnFinalDeath()
         {

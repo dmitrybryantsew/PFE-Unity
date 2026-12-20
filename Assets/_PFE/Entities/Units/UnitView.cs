@@ -96,6 +96,7 @@ namespace PFE.Entities.Units
             // resetting unconditionally is what makes the two paths indistinguishable.
             transform.localPosition = Vector3.zero;
             transform.localScale = Vector3.one;
+            transform.localRotation = Quaternion.identity;
             _renderer.color = Color.white;
             _renderer.flipX = false;
             _renderer.flipY = false;

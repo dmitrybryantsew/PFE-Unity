@@ -209,6 +209,22 @@ namespace PFE.Tests.Editor.Core.Units
         }
 
         [Test]
+        public void Reacquire_ResetsThePreviousOccupantsLocalRotation()
+        {
+            UnitView view = _pool.Acquire(MakeDefinition("training"), MakeUnit("training", Vector2.zero), _parent, 3);
+
+            // ScytheController spins the unit root; a recycled view must not inherit that rotation.
+            view.transform.localRotation = Quaternion.Euler(0f, 0f, 73f);
+
+            _pool.Release(view);
+            UnitView reused = _pool.Acquire(MakeDefinition("training"), MakeUnit("training", Vector2.zero), _parent, 4);
+
+            Assert.That(reused, Is.SameAs(view));
+            Assert.That(Quaternion.Angle(reused.transform.localRotation, Quaternion.identity), Is.LessThan(1e-3f),
+                "the previous occupant's spin must not leak to the next pooled unit");
+        }
+
+        [Test]
         public void Release_Null_IsSafe()
         {
             Assert.DoesNotThrow(() => _pool.Release(null));

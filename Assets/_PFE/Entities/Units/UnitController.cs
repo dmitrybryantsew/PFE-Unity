@@ -1405,6 +1405,10 @@ namespace PFE.Entities.Units
         /// </summary>
         protected virtual void OnDestroy()
         {
+            // Before the stealth slot is released: ReleaseDesintegrMaterial clears CorpseData.Tip
+            // through that slot, and running it afterwards would re-acquire one on a dying unit.
+            ReleaseDesintegrMaterial();
+
             // A destroyed unit must not stay on the nameplate's list: the HUD would keep projecting a
             // label onto a destroyed transform (a fake-null entry, exactly the shape this method's own
             // remarks describe for SimLoop). Harmless for a unit that was never promoted.
@@ -1850,6 +1854,13 @@ namespace PFE.Entities.Units
             // here rather than only when it next changes.
             ApplyStealthAlpha();
         }
+
+        /// <summary>
+        /// The body renderer handed to <see cref="SetVisualRenderer"/>, or <c>null</c> when none was.
+        /// Read by sibling presenters (held weapon mounts, the griffin arm rig) that mirror the body's
+        /// dissolve material, tint and visibility.
+        /// </summary>
+        public SpriteRenderer VisualRenderer => _visualRenderer;
 
         /// <summary>
         /// Draw a frame from <see cref="UnitDefinition.spriteSheet"/> on this unit's body renderer,
@@ -8489,7 +8500,14 @@ namespace PFE.Entities.Units
                 _visualRenderer.sharedMaterial = SpritePresenterMaterial.Get();
             }
 
-            Destroy(_desintegrMaterial);
+            if (Application.isPlaying)
+            {
+                Destroy(_desintegrMaterial);
+            }
+            else
+            {
+                DestroyImmediate(_desintegrMaterial);
+            }
             _desintegrMaterial = null;
         }
 
