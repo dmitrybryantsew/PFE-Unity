@@ -181,6 +181,12 @@ namespace PFE.UI.PipBuck
         public Func<PFE.Entities.Units.UnitController> WoundProvider { get; set; }
 
         /// <summary>
+        /// The phoenix pet row — <c>Boolean(gg.pets["phoenix"]) &amp;&amp; Boolean(triggers["pet_phoenix"])</c>
+        /// (<c>PipPageStat.as:261-268</c>). Null hides the row.
+        /// </summary>
+        public Func<(bool has, string name, float hp, float max)> PhoenixProvider { get; set; }
+
+        /// <summary>
         /// <c>Game.as:41</c> — <c>globalDif</c>'s own default, and <c>NewGameDifficulty.Normal</c>'s
         /// value in the port's new-game flow. The two agree, which is why the index needs no translation.
         /// </summary>
@@ -680,10 +686,18 @@ namespace PFE.UI.PipBuck
                 vitals.RadX = stats.radX;
             }
 
-            // `gg.pets["phoenix"]` — no pet system, so no row. The Oracle's own guard is
-            // `Boolean(gg.pets["phoenix"]) && Boolean(triggers["pet_phoenix"])`, i.e. absent is a state
-            // it already handles.
-            vitals.HasPhoenix = false;
+            // `gg.pets["phoenix"]` + `triggers["pet_phoenix"]` (`PipPageStat.as:261-268`).
+            if (PhoenixProvider != null)
+            {
+                (bool has, string name, float hp, float max) phoenix = PhoenixProvider();
+                if (phoenix.has)
+                {
+                    vitals.HasPhoenix = true;
+                    vitals.PhoenixName = phoenix.name ?? string.Empty;
+                    vitals.PhoenixHp = phoenix.hp;
+                    vitals.PhoenixMaxHp = phoenix.max;
+                }
+            }
 
             // `this.pers.addictions` — no addiction model in the port, which ActiveEffect records as a
             // divergence. The list stays empty, and the page then pushes no addiction rows.

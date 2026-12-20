@@ -35,7 +35,8 @@ namespace PFE.Systems.Crafting
         Item = 0,
         Weapon = 1,
         Armor = 2,
-        Implant = 3
+        Implant = 3,
+        Pet = 4
     }
 
     /// <summary>

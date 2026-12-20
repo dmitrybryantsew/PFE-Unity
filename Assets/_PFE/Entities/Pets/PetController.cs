@@ -2,6 +2,7 @@ using PFE.Data.Definitions;
 using PFE.Entities.Enemies;
 using PFE.Entities.Player;
 using PFE.Entities.Units;
+using PFE.Systems.Particles;
 using PFE.Systems.Pets;
 using PFE.Systems.Weapons;
 using UnityEngine;
@@ -74,6 +75,21 @@ namespace PFE.Entities.Pets
         /// <summary>AS3 <c>sost</c>. <see cref="SostAlive"/> or <see cref="SostGone"/>.</summary>
         public int Sost => _sost;
 
+        /// <summary>
+        /// AS3 <c>knocked = 0</c> for the moon only (<c>UnitPet.as:100</c>); the other two inherit the
+        /// row's value.
+        /// </summary>
+        public override float Knocked => PetRules.IgnoresKnockback(_kind) ? 0f : base.Knocked;
+
+        /// <summary>
+        /// AS3 <c>UnitPet.forces()</c> replaces the generic flyer brake for pets (<c>UnitPet.as:137-160</c>):
+        /// the only velocity law is the 0.8 over-speed damp + water term applied by
+        /// <see cref="PetBrain.ApplyThrust"/> itself. The motor's post-step brake must not run a second
+        /// clamp/deadzone on top.
+        /// </summary>
+        protected override Vector2 ApplyFlightBrakeCore(Vector2 velocityPixelsPerFrame, float rateFrames)
+            => velocityPixelsPerFrame;
+
         /// <summary>The player this pet belongs to, or null before the companion hands it over.</summary>
         public PlayerController Owner => _owner;
 
@@ -129,8 +145,19 @@ namespace PFE.Entities.Pets
             // `visible = false; hp = 0; poison = stun = cut = 0; sost = 4; expl();` — the HP is already
             // zero (that is what raised this death), so only the body and the state are left.
             SetBodyVisible(false);
+            ClearStatus();
+            EmitBurstParticle();
             _sost = SostGone;
             _companion?.OnPetDied(this);
+        }
+
+        /// <summary><c>UnitPet.expl()</c> (<c>UnitPet.as:113-127</c>) — 25 sparks at the body.</summary>
+        void EmitBurstParticle()
+        {
+            string particleId = PetRules.DeathParticle(_kind);
+            Vector2 worldPixels = (Vector2)transform.position * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel;
+            EmitParticle(particleId, worldPixels,
+                new ParticleSpec { Kol = PetRules.DeathParticleCount });
         }
 
         /// <summary>
@@ -196,6 +223,26 @@ namespace PFE.Entities.Pets
             _owner = owner;
             _companion = companion;
             RefreshStats();
+
+            // `World.w.t_battle` and `loc.base` providers for the brain's acquisition / command rules.
+            PetBrain brain = Brain as PetBrain;
+            if (brain != null)
+            {
+                PFE.Systems.Inventory.PlayerInventory inventory =
+                    owner != null ? owner.GetComponent<PFE.Systems.Inventory.PlayerInventory>() : null;
+                brain.BattleProvider = () =>
+                    inventory != null && inventory.InBattleProvider != null && inventory.InBattleProvider();
+                brain.InBaseLandProvider = ResolveInBaseLand;
+            }
+        }
+
+        private static bool ResolveInBaseLand()
+        {
+            PFE.Systems.Campaign.CampaignManager campaign = PFE.Systems.Campaign.CampaignManager.Current;
+            if (campaign == null || campaign.CurrentLand == null) return false;
+
+            PFE.Data.Definitions.Campaign.LandDefinition land = campaign.CurrentLand.CurrentValue;
+            return land != null && PFE.Systems.Campaign.CampaignManager.IsBaseLandTip(land.tip);
         }
 
         // ── setLevel (UnitPet.as:199-225) ──────────────────────────────────────────────────────────
@@ -375,8 +422,12 @@ namespace PFE.Entities.Pets
         /// <summary>
         /// <c>UnitPet.call()</c> (<c>:446-470</c>): show the body, fade it in, reset the AI and re-scale
         /// the stats.
+        ///
+        /// <para><paramref name="allowResurrect"/> separates the oracle's fresh-call resurrect arm from
+        /// the port's room-rebuild path: a controller rebuilt after a room change is resumed at the HP
+        /// fraction it saved, not pushed through <c>resurrect()</c>'s <c>min(100, maxhp/2)</c>.</para>
         /// </summary>
-        public void Call()
+        public void Call(bool allowResurrect = true)
         {
             _summoned = true;
 
@@ -384,7 +435,7 @@ namespace PFE.Entities.Pets
             // existence; only the phoenix has a body left to restore.
             if (Hp <= 0f && !PetRules.AutoResurrects(_kind)) return;
 
-            if (_sost == SostGone && PetRules.AutoResurrects(_kind))
+            if (PetRules.CallResurrects(_sost == SostGone, PetRules.AutoResurrects(_kind), allowResurrect))
             {
                 Resurrect();
             }
@@ -397,12 +448,38 @@ namespace PFE.Entities.Pets
             SnapToPlayer();
         }
 
+        /// <summary>
+        /// Resume a controller rebuilt after a room change — AS3 keeps the pet object alive across
+        /// <c>Location.resetUnits</c> (<c>Location.as:2252-2254</c>), so nothing about its health or
+        /// summon state changes. The companion has already restored the saved HP fraction with
+        /// <see cref="SetHpFraction"/>; this only re-arms the live state without invoking
+        /// <see cref="Resurrect"/>.
+        /// </summary>
+        public void ResumeAfterRoomChange()
+        {
+            _sost = SostAlive;
+            _summoned = true;
+            _deathRaised = false;
+            RefreshStats();
+            SetBodyVisible(true);
+            (Brain as PetBrain)?.OnSummoned();
+            SnapToPlayer();
+        }
+
         /// <summary><c>UnitPet.recall()</c> (<c>:472-482</c>) — hide, keep the HP.</summary>
         public void Recall()
         {
+            if (_body == null)
+            {
+                _body = GetComponentInChildren<SpriteRenderer>(true);
+            }
+
+            bool wasVisible = _body != null && _body.enabled;
+
             _summoned = false;
             _sost = SostGone;
             SetBodyVisible(false);
+            if (wasVisible) EmitBurstParticle();
             (Brain as PetBrain)?.OnRecalled();
         }
 
@@ -429,13 +506,17 @@ namespace PFE.Entities.Pets
             (Brain as PetBrain)?.OnSummoned();
         }
 
-        /// <summary>Put the body on the player's own feet — the oracle's <c>X = gg.X; Y = gg.Y</c>.</summary>
+        /// <summary>
+        /// Put the body on the player — the oracle's <c>X = gg.X; Y = gg.Y - 20</c>
+        /// (<c>UnitPet.as:463-464, :532-533</c>): 20 px above the player's feet, i.e. up in Unity space.
+        /// </summary>
         public void SnapToPlayer()
         {
             if (_owner == null) return;
 
             Vector3 target = _owner.transform.position;
-            transform.position = new Vector3(target.x, target.y, transform.position.z);
+            float rise = 20f * PFE.Systems.Map.TileQuery.TileQueryConstants.PixelToUnit;
+            transform.position = new Vector3(target.x, target.y + rise, transform.position.z);
         }
 
         /// <summary>
@@ -480,7 +561,6 @@ namespace PFE.Entities.Pets
         {
             if (_unitStats == null || amount <= 0f) return false;
             if (mode == 1 && !PetRules.RadiationHealAllowed(_kind, _sost)) return false;
-            if (!_summoned) return false;
 
             float before = _unitStats.CurrentHp.Value;
             _unitStats.CurrentHp.Value = PetRules.HealedHp(before, MaxHp, amount);
@@ -532,6 +612,25 @@ namespace PFE.Entities.Pets
             {
                 _body.enabled = visible;
             }
+
+            // AS3 `vis.visible` hides the whole container, weapon included.
+            PrimaryWeaponMount()?.SetHeldVisualVisible(visible);
+        }
+
+        /// <summary>The moon's two-frame symbol rotation (<c>UnitPet.as:257-269</c>).</summary>
+        public void ApplyMoonRotation(int aiState)
+        {
+            if (_kind != PetKind.Moon) return;
+            if (_body == null)
+            {
+                _body = GetComponentInChildren<SpriteRenderer>(true);
+            }
+
+            if (_body == null) return;
+
+            Transform visual = _body.transform;
+            visual.localRotation = Quaternion.Euler(
+                0f, 0f, visual.localEulerAngles.z + PetRules.MoonRotationDelta(aiState));
         }
 
         /// <summary>

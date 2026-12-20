@@ -97,6 +97,50 @@ namespace PFE.Tests.EditMode.Sim
             Assert.That(PetRules.ResurrectHp(50f), Is.EqualTo(25f).Within(0.001f), "below the cap, half");
         }
 
+        // ── room-rebuild resurrect gate (P0-1) ──────────────────────────────────────────────────
+
+        [Test]
+        public void CallResurrects_OnFreshSummon_IsTrue_ButOnRoomRebuild_IsFalse()
+        {
+            Assert.That(PetRules.CallResurrects(sostGone: true, autoResurrects: true, allowResurrect: true), Is.True,
+                "UnitPet.as:453-456 — a fresh call resurrects a dead phoenix");
+            Assert.That(PetRules.CallResurrects(sostGone: true, autoResurrects: true, allowResurrect: false), Is.False,
+                "a room rebuild resumes the saved HP fraction, never resurrect()'s min(100, maxhp/2)");
+            Assert.That(PetRules.CallResurrects(sostGone: true, autoResurrects: false, allowResurrect: true), Is.False,
+                "only optAutores pets resurrect");
+        }
+
+        [Test]
+        public void MoonRotation_IsThirtyDegreesAttacking_ThreeOtherwise()
+        {
+            // UnitPet.as:257-269
+            Assert.That(PetRules.MoonRotationDelta(2), Is.EqualTo(30f), "aiState 2");
+            Assert.That(PetRules.MoonRotationDelta(4), Is.EqualTo(30f), "aiState 4");
+            Assert.That(PetRules.MoonRotationDelta(5), Is.EqualTo(30f), "aiState 5");
+            Assert.That(PetRules.MoonRotationDelta(0), Is.EqualTo(3f));
+            Assert.That(PetRules.MoonRotationDelta(1), Is.EqualTo(3f));
+            Assert.That(PetRules.MoonFrame(2), Is.EqualTo(2));
+            Assert.That(PetRules.MoonFrame(1), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void PetCommandHold_IssuesStrictlyAfterTwentyFrames()
+        {
+            // UnitPlayer.as:2290 — `if (this.k_pet > 20)`
+            Assert.That(PetRules.IssuesHoldCommand(20), Is.False, "exactly 20 frames is not enough");
+            Assert.That(PetRules.IssuesHoldCommand(21), Is.True);
+            Assert.That(PetRules.CommandAbovePlayerPixels, Is.EqualTo(40f), "Y - 40 at :2294");
+        }
+
+        [Test]
+        public void OwlRepairAmount_AndFraction_MatchPipPageWork()
+        {
+            // PipPageWork.as:231 `rep = owlRep / owl.hp`, :600 `owlRep * repairMult`.
+            Assert.That(PFE.Systems.Crafting.RepairRules.OwlRepairBudget, Is.EqualTo(100));
+            Assert.That(PFE.Systems.Crafting.RepairRules.OwlRepairAmount(0.25f), Is.EqualTo(25f).Within(0.001f));
+            Assert.That(PFE.Systems.Crafting.RepairRules.OwlRepairFractionOfMax(200f), Is.EqualTo(0.5f).Within(0.001f));
+        }
+
         // ── the flag table (UnitPet.as:87-108) ────────────────────────────────────────────────
 
         [Test]

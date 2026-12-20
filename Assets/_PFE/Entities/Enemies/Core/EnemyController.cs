@@ -50,6 +50,17 @@ namespace PFE.Entities.Enemies
         private PfeDebugSettings   _debugSettings;
         private PFE.Core.Rng.IRngService _rng;
         private IWeaponDefinitionProvider _weaponProvider;
+        private static PFE.Core.Rng.IRngService s_fallbackRngRoot;
+        private PFE.Core.Rng.IRngService _aiRng;
+
+        /// <summary>
+        /// This unit's deterministic AI stream (<see cref="PFE.Core.Rng.RngStream.Ai"/>). Falls back to a
+        /// fixed-seed root when a bare spawner handed no RNG, so a fixture stays deterministic instead of
+        /// silently repeating one static draw sequence across every brain.
+        /// </summary>
+        public PFE.Core.Rng.IRngService AiRng =>
+            _aiRng ??= (_rng ?? (s_fallbackRngRoot ??= new PFE.Core.Rng.PcgRngService()))
+                .GetStream(PFE.Core.Rng.RngStream.Ai);
 
         /// <summary>Live mounts by weapon id — an alicorn carries <c>alilight</c> and, at tr3, <c>alipsy</c>.</summary>
         private readonly Dictionary<string, EnemyWeaponMount> _weaponMounts =

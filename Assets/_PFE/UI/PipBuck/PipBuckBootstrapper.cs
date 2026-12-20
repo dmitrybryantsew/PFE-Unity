@@ -518,6 +518,9 @@ namespace PFE.UI.PipBuck
 
                 // World.w.hardInv — gates the mass2 line (PipPage.as:588-591), same flag as the list's.
                 HardInventoryProvider = ResolveHardInventory,
+
+                // PipPage.as:841-853 — @pet_info.
+                PetInfoProvider = ResolvePetInfo,
             };
 
             inventoryPage.Configure(_composition, _font);
@@ -648,7 +651,9 @@ namespace PFE.UI.PipBuck
                 HardInventoryProvider = ResolveHardInventory,
                 InBaseProvider = () => Campaign != null && Campaign.IsCurrentLandBase,
                 CampaignProvider = () => Campaign,
+                // `World.w.game.triggers` ... and the companion for the owl repair row.
                 TriggerIsOneProvider = name => ResolveTriggerAsInt(name) == 1,
+                PetProvider = () => ResolvePlayer()?.Pets,
 
                 // `AllData.d.weapon` — the table the item resolver cannot answer for. Without it the
                 // weapon vendor's shelf named every row by its raw id and priced it 0.
@@ -762,6 +767,7 @@ namespace PFE.UI.PipBuck
                     : 0,
                 PotMasterProvider = () => ResolvePlayer()?.CharacterStats != null &&
                                           ResolvePlayer().CharacterStats.potmaster > 0,
+                PetProvider = () => ResolvePlayer()?.Pets,
             };
 
             var workPage = new PipPageWorkView(workService)
@@ -1406,7 +1412,31 @@ namespace PFE.UI.PipBuck
                 // them. Same per-read resolution as `gg.rad`: the player is built in Awake, and this
                 // source may be constructed before it exists.
                 WoundProvider = () => ResolvePlayer(),
+
+                // `PipPageStat.as:261-268` — the phoenix row needs the `pet_phoenix` trigger.
+                PhoenixProvider = ResolvePhoenixCondition,
             };
+        }
+
+        private (bool has, string name, float hp, float max) ResolvePhoenixCondition()
+        {
+            PFE.Entities.Pets.PetCompanion pets = ResolvePlayer()?.Pets;
+            if (pets == null || ResolveTriggerAsInt("pet_phoenix") <= 0) return (false, string.Empty, 0f, 0f);
+            return (true, "phoenix", pets.PhoenixHp, pets.PhoenixMaxHp);
+        }
+
+        private (bool found, float hp, float maxHp, float skin, float allVulnerability, float damage)
+            ResolvePetInfo(string petInfoId)
+        {
+            PFE.Entities.Pets.PetCompanion pets = ResolvePlayer()?.Pets;
+            if (pets == null || !PFE.Systems.Pets.PetIds.TryParse(petInfoId, out PFE.Systems.Pets.PetKind kind))
+            {
+                return (false, 0f, 0f, 0f, 1f, 0f);
+            }
+
+            pets.TryGetPetInfo(kind, out float hp, out float maxHp, out float skin,
+                out float allVulnerability, out float damage);
+            return (true, hp, maxHp, skin, allVulnerability, damage);
         }
 
         /// <summary>
@@ -1598,6 +1628,9 @@ namespace PFE.UI.PipBuck
             {
                 ArmourConditionProvider = ResolveArmourCondition,
 
+                // `PipBuck.as:515-522` — `ritem1(6, pet.hp, pet.maxhp)` while a pet is out.
+                PetProvider = ResolvePetCondition,
+
                 // Caps, read through the live inventory each refresh. AS3 reads `inv.money.kol`
                 // (PipBuck.as:411 mirrors it into `pip.money`; :539 draws ritems[9]). The port keeps
                 // caps as a count on GameInventory rather than as an item — the divergence is recorded
@@ -1612,6 +1645,17 @@ namespace PFE.UI.PipBuck
             };
 
             return source;
+        }
+
+        /// <summary>
+        /// The companion's health for status row 6 (`PipBuck.as:515-522`): the bar is shown only while
+        /// a living, summoned pet is out.
+        /// </summary>
+        private (bool has, float hp, float max) ResolvePetCondition()
+        {
+            PFE.Entities.Pets.PetController pet = ResolvePlayer()?.Pets?.ActivePet;
+            if (pet == null || !pet.IsSummoned || pet.Sost >= 3) return (false, 0f, 0f);
+            return (true, pet.Hp, pet.MaxHp);
         }
 
         /// <summary>

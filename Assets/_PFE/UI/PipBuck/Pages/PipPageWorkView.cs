@@ -802,7 +802,9 @@ namespace PFE.UI.PipBuck.Pages
                     RepairCandidate row = _repairRows[index];
                     result = row.Kind == CraftRowKind.Armor
                         ? _service.RepairArmor(row.Id)
-                        : _service.RepairWeapon(row.Id);
+                        : row.Kind == CraftRowKind.Pet
+                            ? _service.RepairOwl()
+                            : _service.RepairWeapon(row.Id);
                     break;
                 }
             }
@@ -862,6 +864,7 @@ namespace PFE.UI.PipBuck.Pages
             {
                 case CraftRowKind.Weapon: return PipItemNames.Weapon(TextTable, id, 0, id);
                 case CraftRowKind.Armor: return PipItemNames.Armor(TextTable, id, id);
+                case CraftRowKind.Pet: return id;
                 default: return PipItemNames.Item(TextTable, id, string.Empty, string.Empty, 0,
                     string.Empty, id);
             }

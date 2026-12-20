@@ -903,6 +903,12 @@ private float _overkill;
     /// </summary>
     public Action<ActiveEffect> EffectAuraSink { get; set; }
 
+    /// <summary>Called with the started effect's id — the player's pet-stow hook lives here.</summary>
+    public Action<string> EffectStartedObserver { get; set; }
+
+    /// <summary>Called with the ended effect's id — the player's pet-restore hook lives here.</summary>
+    public Action<string> EffectEndedObserver { get; set; }
+
     /// <summary>Whether <see cref="EffectAuraSink"/> is installed — see <see cref="HasEffectResetSink"/>.</summary>
     public bool HasEffectAuraSink => EffectAuraSink != null;
 
@@ -926,6 +932,11 @@ private float _overkill;
     /// </summary>
     void IEffectHost.OnEffectStarted(ActiveEffect effect, ActiveEffectSet set)
     {
+        if (effect != null)
+        {
+            EffectStartedObserver?.Invoke(effect.Id);
+        }
+
         // The oracle calls setParameters/setEffParams only when the effect carries <sk> params
         // (Effect.as:157, `if(this.params)`). An effect with no writes has nothing to replay, and
         // running the pass anyway would be free work on every tick of a burning unit.
@@ -943,11 +954,10 @@ private float _overkill;
     /// </summary>
     void IEffectHost.OnEffectEnded(ActiveEffect effect, ActiveEffectSet set)
     {
-        // Nothing to do here yet: the oracle's teardown tail (Effect.as:337-403) is the visual
-        // teardown (stealth filter, potion parts, curse trigger) and the port has no visual layer for
-        // effects. Left as an explicitly empty hook rather than removed, because the interface is
-        // where a future visual pass plugs in — and an empty implementation that is *named* is
-        // honest, whereas deleting the hook would make the next pass re-derive it.
+        if (effect != null)
+        {
+            EffectEndedObserver?.Invoke(effect.Id);
+        }
     }
 
     /// <summary>

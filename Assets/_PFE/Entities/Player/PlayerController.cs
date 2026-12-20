@@ -1119,6 +1119,14 @@ namespace PFE.Entities.Player
                             ?? gameObject.AddComponent<PFE.Entities.Pets.PetCompanion>();
             _petCompanion.Construct(this);
 
+            // `Effect.as:168-186, :286-300, :358-367` — potion_shadow / potion_rat stow the pet and
+            // restore it when the effect ends.
+            if (base._unitStats != null)
+            {
+                base._unitStats.EffectStartedObserver += OnPetPotionEffectStarted;
+                base._unitStats.EffectEndedObserver += OnPetPotionEffectEnded;
+            }
+
             // AS3 `UnitPlayer.callPet` refuses while `World.w.alicorn` (`:3906`), and `alicornOn`
             // recalls the companion (`:3979`). Both halves read the same live flag.
             _petCompanion.AlicornProvider = () => _isAlicornForm;
@@ -1153,6 +1161,8 @@ namespace PFE.Entities.Player
             // reaches zero (Pers.as:1693-1697, :1793-1797, :1739-1743). CharacterStats raises the
             // event; what dying means is this class's business.
             _characterStats.onDeath += OnCharacterDeath;
+            _characterStats.onLevelUp += OnCharacterLevelUp;
+            _characterStats.onStatsRecalculated += OnCharacterStatsRecalculated;
 
             if (_locomotion != null)
             {
@@ -1298,6 +1308,14 @@ namespace PFE.Entities.Player
             if (_characterStats != null)
             {
                 _characterStats.onDeath -= OnCharacterDeath;
+                _characterStats.onLevelUp -= OnCharacterLevelUp;
+                _characterStats.onStatsRecalculated -= OnCharacterStatsRecalculated;
+            }
+
+            if (base._unitStats != null)
+            {
+                base._unitStats.EffectStartedObserver -= OnPetPotionEffectStarted;
+                base._unitStats.EffectEndedObserver -= OnPetPotionEffectEnded;
             }
 
             if (_inventoryComponent != null && _inventoryComponent.Inventory != null)
@@ -1397,6 +1415,40 @@ namespace PFE.Entities.Player
             if (_characterStats != null) _characterStats.RecalculateStats();
         }
 
+        /// <summary>
+        /// AS3 <c>Pers.setLevel</c> → <c>gg.pet.setLevel(level)</c> plus the level-up free phoenix
+        /// revive (<c>Pers.as:1135-1137</c>, <c>UnitPlayer.as:3495-3501</c>).
+        /// </summary>
+        private void OnCharacterLevelUp(int level)
+        {
+            _petCompanion?.OnPlayerLevelUp();
+        }
+
+        /// <summary>
+        /// Every full stat recalculation (perk pick, level-up, inventory change) refreshes the live
+        /// pet's <c>UnitPet.setLevel</c> numbers so Empathy / owl implants reach it without a re-summon.
+        /// </summary>
+        private void OnCharacterStatsRecalculated()
+        {
+            _petCompanion?.RefreshActivePet();
+        }
+
+        private void OnPetPotionEffectStarted(string effectId)
+        {
+            if (effectId == "potion_shadow" || effectId == "potion_rat")
+            {
+                _petCompanion?.UncallPet(keepRet: true);
+            }
+        }
+
+        private void OnPetPotionEffectEnded(string effectId)
+        {
+            if (effectId == "potion_shadow" || effectId == "potion_rat")
+            {
+                _petCompanion?.RestoreReturnedPet();
+            }
+        }
+
         private void Update()
         {
             HandleAiming();
@@ -1481,6 +1533,122 @@ namespace PFE.Entities.Player
             // the interactor cannot stay stuck in its "acting" state. The executor dedups the two
             // streams by frame, so the redundancy cannot double-fire.
             _inputSampler.PollLegacyInteractEdges(controlActive);
+
+            // `UnitPlayer.as:2287-2317` — the U pet key: hold > 20 frames sends the pet to the player,
+            // release orders it onto an enemy under the cursor (or to the cursor point).
+            PollPetCommand(controlActive);
+        }
+
+        private int _petKeyHeldFrames;
+
+        private void PollPetCommand(bool controlActive)
+        {
+            if (_petCompanion == null) return;
+
+            bool held = controlActive && (
+                UnityEngine.Input.GetKey(KeyCode.U) ||
+                (UnityEngine.InputSystem.Keyboard.current != null &&
+                 UnityEngine.InputSystem.Keyboard.current.uKey.isPressed));
+
+            if (held)
+            {
+                _petKeyHeldFrames++;
+                if (!PFE.Systems.Pets.PetRules.IssuesHoldCommand(_petKeyHeldFrames)) return;
+
+                _petKeyHeldFrames = 0;
+                PFE.Entities.Pets.PetController pet = _petCompanion.ActivePet;
+                if (pet == null) return;
+
+                if (TryPlayerAs3Position(out Vector2 self))
+                {
+                    (pet.Brain as PFE.Entities.Pets.PetBrain)?.Goto(
+                        self.x,
+                        self.y - PFE.Systems.Pets.PetRules.CommandAbovePlayerPixels,
+                        tempUnmat: true);
+                }
+
+                return;
+            }
+
+            if (_petKeyHeldFrames > 0)
+            {
+                PFE.Entities.Pets.PetController pet = _petCompanion.ActivePet;
+                PFE.Entities.Pets.PetBrain brain = pet != null ? pet.Brain as PFE.Entities.Pets.PetBrain : null;
+                if (brain != null)
+                {
+                    UnitController enemy = FindEnemyUnderCursor();
+                    if (enemy != null && enemy.Faction != Faction)
+                    {
+                        brain.Atk(enemy);
+                    }
+                    else if (TryCursorAs3Position(out Vector2 cursorAs3))
+                    {
+                        brain.Goto(cursorAs3.x, cursorAs3.y);
+                    }
+                }
+            }
+
+            _petKeyHeldFrames = 0;
+        }
+
+        private bool TryPlayerAs3Position(out Vector2 as3)
+        {
+            as3 = default;
+            RoomInstance room = CurrentRoom;
+            if (room == null) return false;
+
+            Vector2 origin = TileQuery != null ? TileQuery.OriginPixel : Vector2.zero;
+            as3 = WorldCoordinates.UnityWorldToAs3RoomLocal(transform.position, origin, room.height);
+            return true;
+        }
+
+        private bool TryCursorAs3Position(out Vector2 as3)
+        {
+            as3 = default;
+            RoomInstance room = CurrentRoom;
+            Vector2? cursorPixels = ResolveCursorWorldPixels();
+            if (room == null || !cursorPixels.HasValue) return false;
+
+            Vector2 origin = TileQuery != null ? TileQuery.OriginPixel : Vector2.zero;
+            Vector3 cursorWorld = new Vector3(
+                cursorPixels.Value.x / TileQueryConstants.UnitToPixel,
+                cursorPixels.Value.y / TileQueryConstants.UnitToPixel,
+                0f);
+            as3 = WorldCoordinates.UnityWorldToAs3RoomLocal(cursorWorld, origin, room.height);
+            return true;
+        }
+
+        private UnitController FindEnemyUnderCursor()
+        {
+            if (_mainCamera == null)
+            {
+                _mainCamera = Camera.main;
+                if (_mainCamera == null) _mainCamera = FindFirstObjectByType<Camera>();
+            }
+            if (_mainCamera == null) return null;
+
+            Vector3 mouseScreen = Input.mousePosition;
+            if (!_mainCamera.orthographic)
+            {
+                mouseScreen.z = -_mainCamera.transform.position.z;
+            }
+            Vector3 mouseWorld = _mainCamera.ScreenToWorldPoint(mouseScreen);
+            mouseWorld.z = 0f;
+
+            Collider2D[] hits = Physics2D.OverlapCircleAll(mouseWorld, CursorHitRadius);
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Collider2D hit = hits[i];
+                if (hit == null) continue;
+
+                UnitController unit = hit.GetComponentInParent<UnitController>();
+                if (unit != null && unit != this && unit.IsAlive)
+                {
+                    return unit;
+                }
+            }
+
+            return null;
         }
 
         /// <summary>

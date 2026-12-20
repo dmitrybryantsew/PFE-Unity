@@ -129,7 +129,6 @@ namespace PFE.Tests.Editor.Core
             { "Entities/Enemies/Bosses/BossSummonSpawner.cs", RngClass.Authoritative },
             { "Entities/Enemies/Bosses/BossUltraBrain.cs", RngClass.Authoritative },
             { "Entities/Enemies/Core/EnemySensors.cs", RngClass.Authoritative },
-            { "Entities/Pets/PetBrain.cs", RngClass.Authoritative },
             { "Entities/Player/PlayerController.cs", RngClass.Authoritative },
             { "Entities/Player/PlayerRadiationTicker.cs", RngClass.Authoritative },
             { "Entities/Units/UnitController.cs", RngClass.Authoritative },
@@ -236,7 +235,7 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void ClassifiedInventory_HasExpectedCount()
         {
-            Assert.That(ClassifiedRngFiles.Count, Is.EqualTo(45),
+            Assert.That(ClassifiedRngFiles.Count, Is.EqualTo(44),
                 "Readiness §6.8 source-verified 40 non-test files with live RNG calls on 2026-11-04; " +
                 "BossEnclBrain.cs (the enclosure boss brain) is the 41st, classified Authoritative like " +
                 "the other boss brains, and the archetype split (da36467d) moved TrapBrain's draws into " +

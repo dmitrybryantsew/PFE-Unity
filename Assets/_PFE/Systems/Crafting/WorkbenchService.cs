@@ -152,6 +152,9 @@ namespace PFE.Systems.Crafting
         /// <summary><c>gg.pers.potmaster</c> — the perk that doubles a potion's output.</summary>
         public Func<bool> PotMasterProvider { get; set; }
 
+        /// <summary>The player's companion — the owl row and its repair (<c>PipPageWork.as:217-236, :595-607</c>).</summary>
+        public Func<PFE.Entities.Pets.PetCompanion> PetProvider { get; set; }
+
         /// <summary><c>repairMult</c> with the oracle's own default of <b>0.25</b>
         /// (<c>Pers.as:249</c>) when no stats are wired.</summary>
         public float RepairMultiplier => RepairMultiplierProvider != null ? RepairMultiplierProvider() : 0.25f;
@@ -359,6 +362,16 @@ namespace PFE.Systems.Crafting
             var rows = new List<RepairCandidate>();
             if (Inventory == null) return rows;
 
+            // PipPageWork.as:220-236 — the owl row needs the "owl" item held and health below maximum.
+            GameItemInstance owlItem = Inventory.GetItem("owl");
+            PFE.Entities.Pets.PetCompanion pets = PetProvider?.Invoke();
+            if (owlItem != null && owlItem.Quantity > 0 && pets != null && pets.OwlNeedsRepair)
+            {
+                float maxHp = pets.OwlMaxHp;
+                rows.Add(new RepairCandidate("owl", CraftRowKind.Pet, pets.OwlHp, maxHp,
+                    RepairRules.OwlRepairFractionOfMax(maxHp), RepairRules.OwlComponentId));
+            }
+
             foreach (KeyValuePair<string, GameWeaponInstance> pair in Inventory.Weapons)
             {
                 GameWeaponInstance weapon = pair.Value;
@@ -429,6 +442,24 @@ namespace PFE.Systems.Crafting
             Inventory.RemoveItem(facts.ComponentId, 1, allowVault: true);
             armor.Repair(RepairRules.ArmorRepairAmount(armor.MaxHealth, RepairMultiplier,
                 facts.ComponentCount));
+            return WorkbenchResult.Of(WorkbenchVerb.Created, "repair");
+        }
+
+        /// <summary>Repair the owl for one <c>scrap</c> — <c>PipPageWork.as:595-607</c>.</summary>
+        public WorkbenchResult RepairOwl()
+        {
+            PFE.Entities.Pets.PetCompanion pets = PetProvider?.Invoke();
+            if (pets == null || !pets.OwlNeedsRepair)
+                return WorkbenchResult.Of(WorkbenchVerb.NoRepair, "noRepair");
+
+            if (!Inventory.HasItem(RepairRules.OwlComponentId, 1, checkVault: true))
+                return WorkbenchResult.Of(WorkbenchVerb.MissingMaterials, "noMaterials");
+
+            float restored = pets.RepairOwl(RepairRules.OwlRepairAmount(RepairMultiplier));
+            if (restored <= 0f)
+                return WorkbenchResult.Of(WorkbenchVerb.NoRepair, "noRepair");
+
+            Inventory.RemoveItem(RepairRules.OwlComponentId, 1, allowVault: true);
             return WorkbenchResult.Of(WorkbenchVerb.Created, "repair");
         }
 

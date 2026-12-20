@@ -293,6 +293,12 @@ namespace PFE.UI.PipBuck.Pages
         /// </summary>
         public Func<bool> HardInventoryProvider { get; set; }
 
+        /// <summary>
+        /// The <c>@pet_info</c> lookup — <c>gg.pets[@pet_info]</c> (<c>PipPage.as:841-853</c>). Null
+        /// or a miss prints nothing, which is the Oracle's own miss behaviour.
+        /// </summary>
+        public Func<string, (bool found, float hp, float maxHp, float skin, float allVulnerability, float damage)> PetInfoProvider { get; set; }
+
         // ── Built objects ─────────────────────────────────────────────────────
 
         private RectTransform _root;
@@ -1490,10 +1496,25 @@ namespace PFE.UI.PipBuck.Pages
                     s.Append('\n').Append(Pip("effect")).Append(": ").Append(Yel(As3Round(hhp)));
             }
 
-            // PipPage.as:835-848 — `@pet_info` → `gg.pets[@pet_info]`. NAMED GAP: the port has no pet
-            // model, so the lookup can never hit and the block prints nothing — which is also the
-            // Oracle's behaviour on a miss. Three items carry the attribute (`sp_moon`, `whistle`,
-            // `owl`); their hp/skin/allresist/damage lines are absent rather than invented.
+            // PipPage.as:835-848 — `@pet_info` → `gg.pets[@pet_info]`.
+            string petInfoId = Attr(attrs, "pet_info");
+            if (!string.IsNullOrEmpty(petInfoId) && PetInfoProvider != null)
+            {
+                (bool found, float hp, float maxHp, float skin, float allVulnerability, float damage) pet =
+                    PetInfoProvider(petInfoId);
+                if (pet.found)
+                {
+                    s.Append('\n').Append(Pip("hp")).Append(": ")
+                        .Append(Yel(As3Round(pet.hp))).Append('/').Append(Yel(As3Round(pet.maxHp)));
+                    s.Append('\n').Append(Pip("skin")).Append(": ").Append(Yel(As3Round(pet.skin)));
+                    if (pet.allVulnerability < 1f)
+                    {
+                        s.Append('\n').Append(Pip("allresist")).Append(": ")
+                            .Append(Yel(As3Round((1f - pet.allVulnerability) * 100f) + "%"));
+                    }
+                    s.Append('\n').Append(Pip("damage")).Append(": ").Append(Yel(As3Round(pet.damage)));
+                }
+            }
 
             // PipPage.as:849-852 — a paint can's whole body is its `paint` table entry.
             if (tip == "paint")

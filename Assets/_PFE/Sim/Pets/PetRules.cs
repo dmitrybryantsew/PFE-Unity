@@ -345,6 +345,36 @@ namespace PFE.Systems.Pets
             return half < 100f ? half : 100f;
         }
 
+        /// <summary>
+        /// <c>if(sost == 4 && optAutores) resurrect()</c> inside <c>call()</c> (<c>UnitPet.as:453-456</c>),
+        /// gated by the caller's room-rebuild path: a pet rebuilt after a room change is resumed at its
+        /// saved HP rather than resurrected.
+        /// </summary>
+        public static bool CallResurrects(bool sostGone, bool autoResurrects, bool allowResurrect)
+            => allowResurrect && sostGone && autoResurrects;
+
+        /// <summary>
+        /// The moon's per-frame rotation (<c>UnitPet.as:257-269</c>): 30° in attacking/ram/recoil
+        /// states, 3° otherwise.
+        /// </summary>
+        public static float MoonRotationDelta(int aiState)
+            => aiState == 2 || aiState == 4 || aiState == 5 ? 30f : 3f;
+
+        /// <summary>The two-frame <c>visualMoon</c> symbol's frame (<c>:261, :266</c>).</summary>
+        public static int MoonFrame(int aiState)
+            => aiState == 2 || aiState == 4 || aiState == 5 ? 2 : 1;
+
+        /// <summary>
+        /// <c>UnitPlayer.as:2290</c> — the pet key must be held more than 20 frames before the commander
+        /// point is issued.
+        /// </summary>
+        public const int PetCommandHoldFrames = 20;
+
+        public static bool IssuesHoldCommand(int heldFrames) => heldFrames > PetCommandHoldFrames;
+
+        /// <summary>The command point is 40 px above the player (<c>UnitPlayer.as:2294</c>: Y - 40).</summary>
+        public const float CommandAbovePlayerPixels = 40f;
+
         // ── UnitPlayer.as:3901-3935 — callPet's gate, in the oracle's order ─────────────────────
         public static PetCallDecision DecideCall(in PetCallRequest request)
         {

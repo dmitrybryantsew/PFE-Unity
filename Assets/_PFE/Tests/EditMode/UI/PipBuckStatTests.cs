@@ -1306,6 +1306,23 @@ namespace PFE.Tests.EditMode.UI
             new PlayerPipStatSource(() => _stats, () => null, () => null);
 
         [Test]
+        public void PhoenixProvider_FillsAndHidesTheHealthRow()
+        {
+            PlayerPipStatSource source = Source();
+            source.PhoenixProvider = () => (true, "phoenix", 30f, 50f);
+
+            PipStatSnapshot snapshot = source.Read();
+            Assert.That(snapshot.Vitals.HasPhoenix, Is.True,
+                "PipPageStat.as:261 — the companion trigger and pet produce the row.");
+            Assert.That(snapshot.Vitals.PhoenixName, Is.EqualTo("phoenix"));
+            Assert.That(snapshot.Vitals.PhoenixHp, Is.EqualTo(30f));
+            Assert.That(snapshot.Vitals.PhoenixMaxHp, Is.EqualTo(50f));
+
+            source.PhoenixProvider = () => (false, string.Empty, 0f, 0f);
+            Assert.That(source.Read().Vitals.HasPhoenix, Is.False);
+        }
+
+        [Test]
         public void TryCommitPerk_SpendsExactlyOnePoint()
         {
             _stats.SetSkillLevel("melee", 2); // oak's requirement (AllData.as:5376)

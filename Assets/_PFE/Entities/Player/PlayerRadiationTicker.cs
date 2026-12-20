@@ -223,10 +223,11 @@ namespace PFE.Entities.Player
                 _soundService?.Play("geiger", transform.position);
             }
 
-            // `this.pet.heal(this.drad / 15, 1)` (:943). The port has no pet system, so this is the one
-            // part of the frame that is computed and dropped — recorded here rather than silently
-            // omitted, because the value is already correct the day pets land.
-            // result.PetHeal
+            // `this.pet.heal(this.drad / 15, 1)` (:943). `result.PetHeal` is already `drad / 15`.
+            if (result.PetHeal > 0f && _controller != null && _controller.Pets != null)
+            {
+                _controller.Pets.HealFromRadiationAmount(result.PetHeal);
+            }
 
             PayOutElementalDamage();
         }

@@ -1818,6 +1818,8 @@ namespace PFE.Systems.Physics
             {
             if (currentRoom == null || currentRoom.tiles == null) return;
 
+            bool ignoreTileCollision = Unit != null && Unit.ConsumeIgnoreTileCollisionForStep();
+
             // Read the support's carry from the PREVIOUS step, then clear it: this step's substeps will
             // record the support they end up on, for the next step to read. That one-step lag is the
             // oracle's — AS3's forces() reads `stayOsn.cdx` into `osndx` and then nulls `stayOsn`
@@ -1833,6 +1835,16 @@ namespace PFE.Systems.Physics
             // it back — folding it into dx would make it accumulate every step.
             float moveX = (dx + carry.x) * PositionFramesPerStep;
             float moveY = (dy + carry.y) * PositionFramesPerStep;
+
+            if (ignoreTileCollision)
+            {
+                // `if(this.mater)` is false — bypass tile walls, ground and ladders for this step.
+                posX += moveX;
+                posY += moveY;
+                isGrounded = false;
+                isOnPlatform = false;
+                return;
+            }
 
             if (isOnLadder)
             {

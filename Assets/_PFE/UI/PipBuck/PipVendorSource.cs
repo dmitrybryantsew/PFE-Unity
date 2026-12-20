@@ -158,6 +158,9 @@ namespace PFE.UI.PipBuck
         /// <summary>AS3 <c>pers.priceRepArmor</c> (<c>Pers.as:105</c>, default 0.5).</summary>
         public Func<float> RepairArmorMultiplierProvider { get; set; }
 
+        /// <summary>The player's companion — the owl repair row (<c>PipPageVend.as:308-320</c>).</summary>
+        public Func<PFE.Entities.Pets.PetCompanion> PetProvider { get; set; }
+
         /// <summary>
         /// Id → weapon row — <c>AllData.d.weapon</c>, the table the item resolver <b>cannot</b> answer
         /// for (<c>Item.as:157-160</c>: a weapon id is looked up in <c>d.weapon</c>, never <c>d.item</c>).
@@ -441,6 +444,34 @@ namespace PFE.UI.PipBuck
             GameInventory inventory = _inventory?.Invoke();
             if (inventory == null) return _repairRows;
 
+            // PipPageVend.as:309-322 — the owl row appears when the player holds the "owl" item and
+            // its health is below maximum. `repOwl = 2` money per HP (`:27`).
+            GameItemInstance owlItem = inventory.GetItem("owl");
+            if (owlItem != null && owlItem.Quantity > 0 && PetProvider != null)
+            {
+                PFE.Entities.Pets.PetCompanion pets = PetProvider();
+                if (pets != null && pets.OwlHp < pets.OwlMaxHp)
+                {
+                    float maxHp = pets.OwlMaxHp;
+                    int price = (int)System.Math.Ceiling(maxHp * 2f * vendorMult);
+                    if (price > 0)
+                    {
+                        _repairRows.Add(new VendorRepairRow
+                        {
+                            Rid = "owl",
+                            Id = "owl",
+                            Tip = "instr",
+                            Name = owlItem.Definition != null && !string.IsNullOrEmpty(owlItem.Definition.displayName)
+                                ? owlItem.Definition.displayName
+                                : "owl",
+                            Hp = pets.OwlHp,
+                            MaxHp = maxHp,
+                            Price = price
+                        });
+                    }
+                }
+            }
+
             foreach (KeyValuePair<string, GameWeaponInstance> pair in inventory.Weapons)
             {
                 GameWeaponInstance weapon = pair.Value;
@@ -711,6 +742,14 @@ namespace PFE.UI.PipBuck
 
             // The row's rid carries the `^N` variant; the bags are keyed by the bare id.
             CampaignDataParser.SplitVariant(rid, out string baseId, out _);
+
+            if (baseId == "owl")
+            {
+                PFE.Entities.Pets.PetCompanion pets = PetProvider?.Invoke();
+                if (pets == null) return false;
+                pets.RepairOwl(amount);
+                return true;
+            }
 
             if (inventory.Weapons.TryGetValue(baseId, out GameWeaponInstance weapon))
             {

@@ -24,6 +24,22 @@ namespace PFE.Systems.Crafting
         /// <c>owlRep * repairMult</c> (<c>:600</c>).</summary>
         public const int OwlRepairBudget = 100;
 
+        /// <summary>The component an owl repair consumes — <c>inv.checkKol("scrap")</c> (<c>:597</c>).</summary>
+        public const string OwlComponentId = "scrap";
+
+        /// <summary><c>owlRep * repairMult</c> (<c>PipPageWork.as:600</c>).</summary>
+        public static float OwlRepairAmount(float repairMult)
+        {
+            return OwlRepairBudget * repairMult;
+        }
+
+        /// <summary><c>this.owlRep / World.w.pers.owlhp</c> (<c>PipPageWork.as:231</c>) — the row's
+        /// fraction-of-max column before <c>repairMult</c>.</summary>
+        public static float OwlRepairFractionOfMax(float maxHp)
+        {
+            return maxHp <= 0f ? 0f : OwlRepairBudget / maxHp;
+        }
+
         /// <summary>
         /// The item a weapon repair consumes — <c>inv.checkKol("frag")</c> (<c>PipPageWork.as:580</c>).
         /// Hard-coded in the oracle too: every weapon, whatever its type, costs one fragment.

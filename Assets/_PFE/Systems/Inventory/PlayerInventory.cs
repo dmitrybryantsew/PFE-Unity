@@ -1272,9 +1272,27 @@ namespace PFE.Systems.Inventory
                 return false;
             }
 
+            // Invent.as:342-350 — `if (pot.@heal == "pet") pet = gg.pets[pot.@pet]; if (pet == null ||
+            // pet.maxhp - pet.hp < 1) { infoText("noMedic"); return; }`. A radcookie at full pet HP (or
+            // with no such pet) is refused and NOT consumed.
+            string heal = Attr(attrs, "heal");
+            PFE.Entities.Pets.PetCompanion companion = GetComponentInParent<PFE.Entities.Pets.PetCompanion>();
+            PFE.Systems.Pets.PetKind petHealKind = PFE.Systems.Pets.PetKind.Phoenix;
+            if (heal == "pet")
+            {
+                string petId = Attr(attrs, "pet");
+                if (companion == null
+                    || !PFE.Systems.Pets.PetIds.TryParse(petId, out petHealKind)
+                    || !companion.TryGetPetInfo(petHealKind, out float petHp, out float petMaxHp, out _, out _, out _)
+                    || petMaxHp - petHp < 1f)
+                {
+                    Debug.Log($"[PlayerInventory] '{itemId}' refused (noMedic): the pet is missing or already full.");
+                    return false;
+                }
+            }
+
             // Invent.as:310-336 — the "nothing to heal" refusals. Each is a real guard, not politeness:
             // a stim used at full health is NOT consumed in the Oracle.
-            string heal = Attr(attrs, "heal");
             if (heal == "organ" && stats.headHp >= stats.InMaxHP && stats.torsHp >= stats.InMaxHP &&
                 stats.legsHp >= stats.InMaxHP)
             {
@@ -1406,6 +1424,13 @@ namespace PFE.Systems.Inventory
                     Debug.Log($"[PlayerInventory] '{itemId}' removes radiation, but this inventory has no " +
                               "PlayerRadiationState bound — the dose was lost.");
                 }
+            }
+
+            // :460-464 — `if (pot.@hpet.length()) { pet = gg.pets[pot.@pet]; pet.heal(pot.@hpet, 0); }`.
+            float hpet = AttrF(attrs, "hpet");
+            if (hpet > 0f && companion != null && PFE.Systems.Pets.PetIds.TryParse(Attr(attrs, "pet"), out petHealKind))
+            {
+                companion.HealPet(petHealKind, hpet);
             }
 
             // :447-459 — `@hpurif`. THREE things happen there, and the port did only the third:

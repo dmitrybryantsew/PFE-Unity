@@ -2070,7 +2070,11 @@ namespace PFE.Entities.Units
                 // `gg.currentPet` — there is no pet system in the port, so "the player has this pet"
                 // is honestly false. One row authors it (`dialVelvet3 pet='phoenix'`) and it is a
                 // side conversation, not a gate on any quest.
-                hasPet: _ => false);
+                hasPet: petId =>
+                {
+                    PlayerController player = PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
+                    return player != null && player.Pets != null && player.Pets.HasPet(petId);
+                });
         }
 
         /// <summary>

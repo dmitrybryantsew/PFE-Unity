@@ -176,6 +176,78 @@ namespace PFE.Tests.Editor.Map
         }
 
         /// <summary>
+        /// P0-1/P0-2/P1 wiring: room-rebuild HP preservation, the level-up + stat-refresh hooks, the
+        /// radiation pet heal, runtime `stay` perches, NPC pet gate, PipBuck pet surfaces and the
+        /// potion/radcookie hooks.
+        /// </summary>
+        [Test]
+        public void PetFixes_AreWiredAndNotPlaceholderGaps()
+        {
+            string controller = ReadKeepingStrings("Entities/Pets/PetController.cs");
+            string companion = ReadKeepingStrings(PetCompanionPath);
+            string brain = ReadKeepingStrings(PetBrainPath);
+            string player = ReadKeepingStrings(PlayerPath);
+            string radiation = SourceLint.ReadStripped("Entities/Player/PlayerRadiationTicker.cs");
+            string npc = ReadKeepingStrings("Entities/Units/UnitNPCController.cs");
+            string bootstrapper = SourceLint.ReadStripped("UI/PipBuck/PipBuckBootstrapper.cs");
+            string statSource = SourceLint.ReadStripped("UI/PipBuck/PlayerPipStatSource.cs");
+            string inventory = ReadKeepingStrings("Systems/Inventory/PlayerInventory.cs");
+
+            Assert.That(controller, Does.Contain("public void Call(bool allowResurrect = true)"),
+                "PetController.Call must gate the resurrect arm for the room-rebuild path.");
+            Assert.That(controller, Does.Contain("ResumeAfterRoomChange"),
+                "PetController must expose the non-resurrecting room-rebuild resume.");
+            Assert.That(companion, Does.Contain("pet.ResumeAfterRoomChange()"),
+                "PetCompanion.EnsureSpawned must resume a rebuilt pet instead of calling Call().");
+            Assert.That(companion, Does.Contain("EnsureSpawned(kind, rebuildIfOut: false)"),
+                "CallPet must not double-invoke Call() on a fresh summon.");
+
+            Assert.That(player, Does.Contain("_characterStats.onLevelUp += OnCharacterLevelUp"),
+                "PlayerController must subscribe onLevelUp for pet rescale + free revive.");
+            Assert.That(companion, Does.Contain("RefreshActivePet()"),
+                "PetCompanion.OnPlayerLevelUp / stat recalc must refresh the live pet.");
+
+            Assert.That(radiation, Does.Contain("HealFromRadiationAmount(result.PetHeal)"),
+                "PlayerRadiationTicker must feed the phoenix radiation heal (UnitPlayer.as:943).");
+
+            string perch = SourceLint.MethodBody(brain, "bool TryFindPerch(RoomInstance room, float roomHeightPixels, float flyX, float flyY,");
+            Assert.That(perch, Does.Not.Contain("GetAttribute(\"stay\")"),
+                "Perch must use runtime Box.stay, not an authored attribute.");
+            Assert.That(perch, Does.Contain("dynamicState.stay"),
+                "Perch must read ObjectInstance.runtimeState.dynamicState.stay.");
+
+            Assert.That(brain, Does.Contain("TurretIsTargetable"),
+                "PetBrain.FindTarget must skip idle turrets (UnitPet.as:389).");
+            Assert.That(brain, Does.Contain("GetVulnerability"),
+                "PetBrain.FindTarget must read the real weapon-damage vulnerability.");
+            Assert.That(brain, Does.Contain("Armour.energyRating"),
+                "PetBrain.FindTarget must use the target's magic/energy armour (optEnW).");
+            Assert.That(brain, Does.Contain("SetIgnoreTileCollisionForStep(!_mater)"),
+                "PetBrain.ApplyThrust must gate tile collision on mater.");
+            Assert.That(controller, Does.Contain("ApplyFlightBrakeCore"),
+                "PetController must override the generic flyer brake for pets.");
+            Assert.That(brain, Does.Contain("public bool Goto("), "PetBrain must port UnitPet.goto.");
+            Assert.That(brain, Does.Contain("public bool Atk("), "PetBrain must port UnitPet.atk.");
+            Assert.That(player, Does.Contain("PollPetCommand(controlActive)"),
+                "PlayerController must poll the U pet key.");
+
+            Assert.That(npc, Does.Not.Contain("hasPet: _ => false"),
+                "UnitNPCController must no longer hardcode hasPet false.");
+            Assert.That(npc, Does.Contain("player.Pets.HasPet(petId)"),
+                "UnitNPCController must read the live PetCompanion for <dial pet=...>.");
+
+            Assert.That(bootstrapper, Does.Contain("PetProvider = ResolvePetCondition"),
+                "PipBuck status row 6 must bind PetProvider.");
+            Assert.That(statSource, Does.Not.Contain("vitals.HasPhoenix = false"),
+                "PlayerPipStatSource must not hardcode HasPhoenix false.");
+
+            Assert.That(inventory, Does.Contain("heal == \"pet\""),
+                "UsePotion must implement the radcookie heal=\"pet\" guard.");
+            Assert.That(inventory, Does.Contain("companion.HealPet("),
+                "UsePotion must apply the @hpet pet heal.");
+        }
+
+        /// <summary>
         /// <c>prob_help</c>: the terminal branch, the host, the page composer, and <b>both</b>
         /// dispatchers.
         /// </summary>

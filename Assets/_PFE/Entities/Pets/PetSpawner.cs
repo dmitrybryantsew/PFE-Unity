@@ -34,7 +34,8 @@ namespace PFE.Entities.Pets
         /// Build <paramref name="kind"/> at <paramref name="worldPosition"/> and hand back its
         /// controller, or <c>null</c> when the room, the definition or the visual controller is missing.
         /// </summary>
-        public static PetController Spawn(RoomInstance room, PetKind kind, Vector3 worldPosition)
+        public static PetController Spawn(RoomInstance room, PetKind kind, Vector3 worldPosition,
+            PFE.Core.Ids.EntityId ownerEntityId = default)
         {
             if (room == null) return null;
 
@@ -65,9 +66,9 @@ namespace PFE.Entities.Pets
 
             var instance = new UnitInstance
             {
-                // Phase 3.2 (F-05): host-assigned runtime id; see FlyerSpawner for why the
-                // per-spawner static serial had to go.
-                entityId = PFE.Core.RuntimeEntityIdContext.AllocateRuntimeId().ToString(),
+                // Deterministic id shared by host and peers: hash of the owner's entity id plus the
+                // pet kind, rather than a host-local runtime serial.
+                entityId = DerivePetEntityId(ownerEntityId, unitId),
                 unitId = unitId,
                 unitType = unitId,
                 isDead = false,
@@ -90,6 +91,48 @@ namespace PFE.Entities.Pets
             return controller.TryGetSpawnedUnit(instance, out GameObject spawned) && spawned != null
                 ? spawned.GetComponent<PetController>()
                 : null;
+        }
+
+        /// <summary>
+        /// Stable per-owner deterministic entity id: FNV-1a over the owner's entity hash (or a fixed
+        /// ownerless marker) and the pet kind, so two peers that summon the same pet derive the same
+        /// id.
+        /// </summary>
+        public static string DerivePetEntityId(PFE.Core.Ids.EntityId ownerEntityId, string petId)
+        {
+            uint hash = 2166136261u;
+            if (ownerEntityId.IsValid)
+            {
+                unchecked
+                {
+                    hash = (hash ^ (uint)ownerEntityId.Hash) * 16777619u;
+                }
+            }
+            else
+            {
+                hash = MixString(hash, "ownerless");
+            }
+
+            hash = MixString(hash, petId ?? string.Empty);
+
+            // Non-zero so it never collides with the invalid default id.
+            uint value = hash == 0u ? 1u : hash;
+            return value.ToString();
+        }
+
+        private static uint MixString(uint hash, string text)
+        {
+            unchecked
+            {
+                for (int i = 0; i < text.Length; i++)
+                {
+                    hash = (hash ^ text[i]) * 16777619u;
+                }
+
+                hash = (hash ^ 0xFF) * 16777619u;
+            }
+
+            return hash;
         }
     }
 }

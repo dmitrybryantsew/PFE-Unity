@@ -154,6 +154,10 @@ namespace PFE.Entities.Pets
         {
             if (_player == null) return;
 
+            // Host authority: a client peer must not simulate its own companion; the host owns pet
+            // existence, HP and position.
+            if (SimAuthorityContext.PeerRole == SimPeerRole.Client) return;
+
             if (_noPet > 0) _noPet--;
             if (_noPetLock > 0) _noPetLock--;
 
@@ -166,7 +170,7 @@ namespace PFE.Entities.Pets
             // A pet is destroyed with its room, so a room change has to rebuild it. AS3 keeps the pet
             // object and re-parents it (`UnitPlayer.as:618-634`); the port rebuilds it at the player and
             // restores the HP fraction, which is the same picture.
-            PetController pet = EnsureSpawned(_current.Value);
+            PetController pet = EnsureSpawned(_current.Value, rebuildIfOut: true);
             if (pet == null) return;
 
             // AS3 `UnitPlayer.inLoc`'s tail (`:634`): `pet.vis.visible = param1.petOn && pet.sost < 3`.
@@ -212,6 +216,9 @@ namespace PFE.Entities.Pets
         public bool CallPet(PetKind kind, bool forced = false)
         {
             if (_player == null) return false;
+
+            // Host authority: a client's pet summons must not create local simulated pets.
+            if (SimAuthorityContext.PeerRole == SimPeerRole.Client) return false;
 
             PetController owl = LivePet(PetKind.Owl);
             float owlHp = _hpFraction.TryGetValue(PetKind.Owl, out float savedOwlFraction) ? savedOwlFraction : 1f;
@@ -261,14 +268,15 @@ namespace PFE.Entities.Pets
 
             if (!PetsAllowed(_player.CurrentRoom))
             {
-                _current = null;
+                // AS3 prints `noPetCall` and does NOT clear `currentPet` (`UnitPlayer.as:3928-3931`),
+                // so the *next* call for that same pet still toggles off instead of summoning.
                 Debug.Log("[PetCompanion] this room forbids pets (`noPetCall`).");
                 return false;
             }
 
             _current = kind;
 
-            PetController pet = EnsureSpawned(kind);
+            PetController pet = EnsureSpawned(kind, rebuildIfOut: false);
             if (pet == null)
             {
                 _current = null;
@@ -393,6 +401,8 @@ namespace PFE.Entities.Pets
         /// </summary>
         public void OnPlayerLevelUp()
         {
+            RefreshActivePet();
+
             if (!_current.HasValue) return;
             if (!PetRules.AutoResurrects(_current.Value)) return;
 
@@ -406,6 +416,18 @@ namespace PFE.Entities.Pets
             }
         }
 
+        /// <summary>
+        /// Re-run <c>UnitPet.setLevel</c> on every live pet so a level-up, a picked perk (Empathy) or an
+        /// equipped owl implant reaches the companion that is already out.
+        /// </summary>
+        public void RefreshActivePet()
+        {
+            for (int i = 0; i < PetRules.AllKinds.Length; i++)
+            {
+                LivePet(PetRules.AllKinds[i])?.RefreshStats();
+            }
+        }
+
         // ── Healing ────────────────────────────────────────────────────────────────────────────────
 
         /// <summary>
@@ -414,10 +436,19 @@ namespace PFE.Entities.Pets
         /// </summary>
         public void HealFromRadiation(float drad)
         {
-            PetController pet = ActivePet;
-            if (pet == null) return;
+            HealFromRadiationAmount(drad / PetRules.RadiationHealDivisor);
+        }
 
-            pet.Heal(drad / PetRules.RadiationHealDivisor, mode: 1);
+        /// <summary>
+        /// Apply the already-divided radiation heal (<c>RadiationMath.TickResult.PetHeal</c> is
+        /// <c>drad / 15</c>, <c>UnitPlayer.as:943</c>) to the active pet with <c>mode = 1</c>.
+        /// </summary>
+        public void HealFromRadiationAmount(float amount)
+        {
+            PetController pet = ActivePet;
+            if (pet == null || amount <= 0f) return;
+
+            pet.Heal(amount, mode: 1);
         }
 
         /// <summary>
@@ -429,7 +460,21 @@ namespace PFE.Entities.Pets
         public float RepairOwl(float amount)
         {
             PetController owl = LivePet(PetKind.Owl);
-            if (owl == null || amount <= 0f) return 0f;
+
+            if (owl == null)
+            {
+                // The owl controller is spawned on demand; a shop can still mend the saved owl.
+                float maxHp = OwlMaxHp;
+                if (maxHp <= 0f || amount <= 0f) return 0f;
+
+                float oldFraction = _hpFraction.TryGetValue(PetKind.Owl, out float saved) ? saved : 1f;
+                float beforeHp = oldFraction * maxHp;
+                float newFraction = Mathf.Clamp01(oldFraction + amount / maxHp);
+                _hpFraction[PetKind.Owl] = newFraction;
+                return Mathf.Max(0f, newFraction * maxHp - beforeHp);
+            }
+
+            if (amount <= 0f) return 0f;
 
             float before = owl.Hp;
             owl.Repair(amount, reviveIfDead: _current.HasValue && _current.Value == PetKind.Owl);
@@ -442,6 +487,130 @@ namespace PFE.Entities.Pets
             return Mathf.Max(0f, owl.Hp - before);
         }
 
+        /// <summary>The owl's current max HP (live controller, or the scaled stat when not spawned).</summary>
+        public float OwlMaxHp
+        {
+            get
+            {
+                PetController owl = LivePet(PetKind.Owl);
+                if (owl != null && owl.MaxHp > 0f) return owl.MaxHp;
+                return ScaledMaxHp(PetKind.Owl);
+            }
+        }
+
+        /// <summary>The owl's current HP (live controller, or its saved fraction of the scaled max).</summary>
+        public float OwlHp
+        {
+            get
+            {
+                PetController owl = LivePet(PetKind.Owl);
+                if (owl != null) return owl.Hp;
+
+                float fraction = _hpFraction.TryGetValue(PetKind.Owl, out float saved) ? saved : 1f;
+                return Mathf.Clamp01(fraction) * OwlMaxHp;
+            }
+        }
+
+        /// <summary>The phoenix's scaled max HP (live controller, or the stat block when not spawned).</summary>
+        public float PhoenixMaxHp
+        {
+            get
+            {
+                PetController pet = LivePet(PetKind.Phoenix);
+                if (pet != null && pet.MaxHp > 0f) return pet.MaxHp;
+                return ScaledMaxHp(PetKind.Phoenix);
+            }
+        }
+
+        /// <summary>The phoenix's current HP (live controller, or its saved fraction).</summary>
+        public float PhoenixHp
+        {
+            get
+            {
+                PetController pet = LivePet(PetKind.Phoenix);
+                if (pet != null) return pet.Hp;
+
+                float fraction = _hpFraction.TryGetValue(PetKind.Phoenix, out float saved) ? saved : 1f;
+                return Mathf.Clamp01(fraction) * PhoenixMaxHp;
+            }
+        }
+
+        private float ScaledMaxHp(PetKind kind)
+            => PetRules.ScaleStats(kind, CurrentPlayerLevel, ReadStatInput()).MaxHp;
+
+        private int CurrentPlayerLevel
+            => _player != null && _player.CharacterStats != null ? _player.CharacterStats.Level : 1;
+
+        private PetStatInput ReadStatInput()
+        {
+            PFE.Systems.RPG.CharacterStats stats = _player != null ? _player.CharacterStats : null;
+            return stats == null
+                ? PetStatInput.Defaults
+                : new PetStatInput(
+                    petHp: stats.petHP, petDamage: stats.petDam, petSkin: stats.petSkin,
+                    petVulnerability: stats.petVulner,
+                    owlHp: stats.owlHP, owlDamage: stats.owlDam, owlSkin: stats.owlSkin,
+                    owlVulnerability: stats.owlVulner,
+                    moonHp: stats.moonHP, moonDamage: stats.moonDam, spellPower: stats.spellPower);
+        }
+
+        /// <summary>
+        /// Heal one pet by <paramref name="amount"/> — <c>pet.heal(pot.@hpet, 0)</c>
+        /// (<c>Invent.as:460-464</c>, the <c>radcookie</c> branch).
+        /// </summary>
+        public bool HealPet(PetKind kind, float amount)
+        {
+            if (amount <= 0f) return false;
+
+            PetController pet = LivePet(kind);
+            if (pet != null)
+            {
+                bool changed = pet.Heal(amount);
+                if (pet.MaxHp > 0f)
+                {
+                    _hpFraction[kind] = Mathf.Clamp01(pet.Hp / pet.MaxHp);
+                }
+
+                return changed;
+            }
+
+            float maxHp = ScaledMaxHp(kind);
+            if (maxHp <= 0f) return false;
+
+            float oldFraction = _hpFraction.TryGetValue(kind, out float saved) ? saved : 1f;
+            float before = Mathf.Clamp01(oldFraction) * maxHp;
+            float newFraction = Mathf.Clamp01(oldFraction + amount / maxHp);
+            _hpFraction[kind] = newFraction;
+            return newFraction * maxHp > before;
+        }
+
+        /// <summary>
+        /// The four numbers the item tooltip's <c>@pet_info</c> block prints
+        /// (<c>PipPage.as:841-853</c>): hp/maxhp, skin, all-vulnerability multiplier and damage.
+        /// </summary>
+        public bool TryGetPetInfo(PetKind kind, out float hp, out float maxHp, out float skin,
+            out float allVulnerabilityMultiplier, out float damage)
+        {
+            PetCombatStats scaled = PetRules.ScaleStats(kind, CurrentPlayerLevel, ReadStatInput());
+            PetController pet = LivePet(kind);
+
+            maxHp = pet != null && pet.MaxHp > 0f ? pet.MaxHp : scaled.MaxHp;
+            if (pet != null)
+            {
+                hp = pet.Hp;
+            }
+            else
+            {
+                float fraction = _hpFraction.TryGetValue(kind, out float saved) ? saved : 1f;
+                hp = Mathf.Clamp01(fraction) * maxHp;
+            }
+
+            skin = scaled.Skin;
+            allVulnerabilityMultiplier = scaled.AllVulnerabilityMultiplier;
+            damage = pet != null ? pet.PetDamage : scaled.Damage;
+            return true;
+        }
+
         /// <summary>
         /// <c>owl.hp &lt; owl.maxhp</c> — the condition that puts the owl row on the workbench page
         /// (<c>PipPageWork.as:217-236</c>).
@@ -451,7 +620,10 @@ namespace PFE.Entities.Pets
             get
             {
                 PetController owl = LivePet(PetKind.Owl);
-                return owl != null && owl.Hp < owl.MaxHp;
+                if (owl != null) return owl.Hp < owl.MaxHp;
+
+                float fraction = _hpFraction.TryGetValue(PetKind.Owl, out float saved) ? saved : 1f;
+                return fraction < 1f;
             }
         }
 
@@ -510,7 +682,10 @@ namespace PFE.Entities.Pets
                 // `owlhpProc <= 0` (`UnitPlayer.as:456-457, :475`): the owl is the pet that is out, it
                 // is simply at zero health and has to be repaired. That is why the fraction and the id
                 // are independent fields rather than one "is alive" bit.
-                _current = kind2;
+                //
+                // `UnitPlayer.as:482-484`: a saved currentPet of "moon" is explicitly cleared on load —
+                // the moon is only ever summoned by sp_moon, never by load.
+                _current = kind2 == PetKind.Moon ? (PetKind?)null : kind2;
             }
             else
             {
@@ -524,7 +699,7 @@ namespace PFE.Entities.Pets
         /// The live controller for <paramref name="kind"/>, spawning it at the player when it does not
         /// exist or was destroyed with a room. Returns null when the room cannot host it.
         /// </summary>
-        PetController EnsureSpawned(PetKind kind)
+        PetController EnsureSpawned(PetKind kind, bool rebuildIfOut)
         {
             if (_pets.TryGetValue(kind, out PetController pet) && pet != null)
             {
@@ -545,7 +720,7 @@ namespace PFE.Entities.Pets
                 return null;
             }
 
-            pet = PetSpawner.Spawn(room, kind, _player.transform.position);
+            pet = PetSpawner.Spawn(room, kind, _player.transform.position, _player.EntityId);
             if (pet == null) return null;
 
             pet.SetOwner(_player, this);
@@ -557,14 +732,13 @@ namespace PFE.Entities.Pets
             float fraction = _hpFraction.TryGetValue(kind, out float saved) ? saved : 1f;
             pet.SetHpFraction(fraction);
 
-            // A pet that was out is still out after the rebuild. `Call()` is the oracle's own
-            // `call()`; with hp > 0 it only re-shows the body and re-runs `setLevel`, and
-            // `PetRules.RescaleCurrentHp` preserves the fraction just written. A pet at zero is left
-            // dead on purpose: for the phoenix the cooldown arm in `SimTick` is what brings it back,
-            // and for the owl only a repair can.
-            if (_current.HasValue && _current.Value == kind && fraction > 0f)
+            // A pet that was out is still out after the rebuild. AS3 keeps the pet object alive, so
+            // NOTHING about its health changes. Calling `call()` here would hit `resurrect()` for the
+            // phoenix and overwrite the saved HP with min(100, maxhp/2) — the room-change HP bug this
+            // path exists to avoid. `CallPet` passes `rebuildIfOut: false` and invokes `Call()` itself.
+            if (rebuildIfOut && _current.HasValue && _current.Value == kind && fraction > 0f)
             {
-                pet.Call();
+                pet.ResumeAfterRoomChange();
             }
 
             _pets[kind] = pet;
