@@ -442,6 +442,13 @@ namespace PFE.Systems.Campaign
                 SetTrigger("rbl_visited", 1);
             }
 
+            // AS3 Game.enterToCurLand (Game.as:379-383): entering a non-base land records it as the
+            // active mission; a base/hub entry leaves missionId unchanged.
+            if (arrived != null && !IsBaseLandTip(arrived.tip))
+            {
+                _missionId = arrived.landId;
+            }
+
             // AS3 builds every room's Location up front at land load (Land.as:947) and swaps them on a
             // room change (:1263), so a land entry discards the whole previous set — and with it every
             // re-pointed button. Only `act`/`used` come back on the next build (CheckPoint.as:110-122),
