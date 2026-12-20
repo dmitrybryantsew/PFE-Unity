@@ -379,8 +379,9 @@ namespace PFE.Tests.EditMode.Core
             double bandwidthPerPeer = perPeerBytes * TicksPerSecond;
 
             // v11 wire-size expectation, computed from the fixture so a packing regression is caught
-            // by name at the perf seam too: unit 84 B (v18: the debt-progress byte) + motor 64 B (v10
-            // record widths; see SimSnapshotRoundTripTests.V10RecordWireSizes_ArePinned), projectile
+            // by name at the perf seam too: unit 85 B (v21: the dissolve-tip byte; v18 added the
+            // debt-progress byte) + motor 64 B (v10 record widths; see
+            // SimSnapshotRoundTripTests.V10RecordWireSizes_ArePinned), projectile
             // 69 B, drop 37 B, one looted object 8 B, two doors 10 B, room hash+lifecycle 12 B, seven
             // count prefixes 28 B; snapshot header 52 B (magic 4 + version 4 + tick 8 + seq 4 +
             // revision 8 + baseline 8 + acked command tick 8 + room count 4 + journal count 4),
@@ -392,7 +393,7 @@ namespace PFE.Tests.EditMode.Core
             // room records are unchanged from v10.
             const int snapshotHeaderBytes = 52;
             const int envelopeFramingBytes = 29;
-            int expectedRoomBytes = unitsPerRoom * (84 + 64) + projectiles * 69 + dropped * 37
+            int expectedRoomBytes = unitsPerRoom * (85 + 64) + projectiles * 69 + dropped * 37
                                     + 8 + 10 + 12 + 28;
             int expectedPerPeerBytes = expectedRoomBytes * rooms + snapshotHeaderBytes + envelopeFramingBytes;
             Assert.AreEqual(expectedPerPeerBytes, (int)perPeerBytes,

@@ -258,6 +258,23 @@ namespace PFE.Entities.Units
             // fail-open encoding: 0 means "not stamped", i.e. fully visible.
             sim.CloakAlpha = SimUnitState.EncodeCloakAlpha(_stealthAlpha);
 
+            // Death and corpse dissolve are live-only host truth: neither the room record nor a
+            // client can derive them. IsDead and IsDissolving drive the client's mirrored death and
+            // dissolve, DissolveProgress lets a late joiner resume a half-burnt body, and
+            // DissolveTip selects the same shader preset the host draws with. A replicated mirror
+            // must keep the host's values instead of writing them back from its dormant corpse
+            // store — the same "two answers to one question" guard the definition id above carries.
+            if (!_replicatedMirror)
+            {
+                sim.IsDead = !IsAlive;
+                bool dissolving = CorpseData.State == CorpseState.Dissolving;
+                sim.IsDissolving = dissolving;
+                sim.DissolveProgress = dissolving
+                    ? Mathf.Clamp01(CorpseData.DissolveFrames / CorpseDamageMath.DissolveFrames)
+                    : 0f;
+                sim.DissolveTip = dissolving ? (byte)CorpseData.Tip : (byte)0;
+            }
+
             IUnitAvatarViewSource avatar = _avatarViewSource;
             if (avatar != null)
             {
@@ -495,6 +512,10 @@ namespace PFE.Entities.Units
             }
 
             ApplyMirroredVitals(state);
+
+            // The host's corpse dissolve, drawn on this machine without touching the authoritative
+            // corpse state machine (the mirrored body never starts a dissolve of its own).
+            ApplyMirroredDissolve(state);
         }
 
         /// <summary>
@@ -6639,6 +6660,18 @@ namespace PFE.Entities.Units
         private Color _corpseBaseColor = Color.white;
 
         /// <summary>
+        /// Whether this client mirror is currently drawing a host-driven dissolve. View-only: the
+        /// authoritative flag is the mirrored record's <c>IsDissolving</c> and this machine's own
+        /// <c>CorpseData</c> stays untouched, because a client never starts a dissolve.
+        /// </summary>
+        [LocalOnly(Note = "View/cosmetic; mirrored dissolve active, never replicated")]
+        private bool _mirrorDissolving;
+
+        /// <summary>The preset the mirrored dissolve is currently drawing with.</summary>
+        [LocalOnly(Note = "View/cosmetic; mirrored dissolve preset, never replicated")]
+        private DesintegrTip _mirrorDissolveTip;
+
+        /// <summary>
         /// Whether a hit may still be resolved against this unit — AS3's bullet and blast filters,
         /// which test <c>sost == 4</c> and nothing else (<c>Bullet.as:513</c>, <c>:756</c>,
         /// <c>:809</c>).
@@ -8172,34 +8205,114 @@ namespace PFE.Entities.Units
             CorpseData.DissolveFrames = 0f;
             CorpseData.Tip = tip;
 
-            if (_visualRenderer != null)
+            EnsureDissolveMaterial();
+            PlayDissolveSound(tip);
+        }
+
+        /// <summary>
+        /// Create and bind the per-body dissolve material if the body renderer has none yet — the
+        /// material swap, the captured base tint and the glow radius, shared by the host's dissolve
+        /// and a client mirror's replicated one.
+        /// </summary>
+        private void EnsureDissolveMaterial()
+        {
+            if (_visualRenderer == null || _desintegrMaterial != null)
             {
-                // Captured with alpha 1: the cloak fade is cleared on death
-                // (OnDeath -> ResetStealthForDeath) and the dissolve uses its own full-alpha frame,
-                // so a body that dies cloaked cannot dissolve at 5 % for its whole 40 frames.
-                Color baseColor = _visualRenderer.color;
-                baseColor.a = 1f;
-                _corpseBaseColor = baseColor;
-
-                _desintegrMaterial = DesintegrMaterial.Create();
-                if (_desintegrMaterial != null)
-                {
-                    _visualRenderer.sharedMaterial = _desintegrMaterial;
-
-                    // The oracle's GlowFilter is 3 px; the shader's taps are in UV. Converted once,
-                    // here, from the body's own authored size rather than per frame.
-                    _desintegrMaterial.SetFloat(
-                        ShaderGlowRadiusUv, DesintegrMaterial.GlowRadiusUv(SpriteSizePixels));
-                }
+                return;
             }
 
-            // AS3 `Desintegr.as:67, :74, :81, :88` — `Snd.ps(id, X, Y)` in the constructor, i.e. once,
-            // at the start. The three blood tips have no such call and are silent by design.
+            // Captured with alpha 1: the cloak fade is cleared on death
+            // (OnDeath -> ResetStealthForDeath) and the dissolve uses its own full-alpha frame,
+            // so a body that dies cloaked cannot dissolve at 5 % for its whole 40 frames.
+            Color baseColor = _visualRenderer.color;
+            baseColor.a = 1f;
+            _corpseBaseColor = baseColor;
+
+            _desintegrMaterial = DesintegrMaterial.Create();
+            if (_desintegrMaterial != null)
+            {
+                _visualRenderer.sharedMaterial = _desintegrMaterial;
+
+                // The oracle's GlowFilter is 3 px; the shader's taps are in UV. Converted once,
+                // here, from the body's own authored size rather than per frame.
+                _desintegrMaterial.SetFloat(
+                    ShaderGlowRadiusUv, DesintegrMaterial.GlowRadiusUv(SpriteSizePixels));
+            }
+        }
+
+        /// <summary>
+        /// Play the dissolve's one-shot start sound — AS3 <c>Desintegr.as:67, :74, :81, :88</c>,
+        /// <c>Snd.ps(id, X, Y)</c> in the constructor, i.e. once, at the start. The three blood tips
+        /// have no such call and are silent by design.
+        /// </summary>
+        private void PlayDissolveSound(DesintegrTip tip)
+        {
             string sound = DesintegrRules.SoundId(tip);
             ISoundService soundService = DeathSoundService;
             if (!string.IsNullOrEmpty(sound) && soundService != null)
             {
                 soundService.Play(sound, transform.position);
+            }
+        }
+
+        /// <summary>
+        /// Draw the host's corpse dissolve on a mirrored client. View-only: this machine's own
+        /// <c>CorpseData.State</c> stays untouched, because a client never starts a dissolve — the
+        /// same host-truth-to-view split <see cref="ApplyMirroredState"/> already does for visibility
+        /// and cloak alpha.
+        /// </summary>
+        private void ApplyMirroredDissolve(in SimUnitState state)
+        {
+            if (state.IsDissolving)
+            {
+                DesintegrTip tip = (DesintegrTip)state.DissolveTip;
+                if (!DesintegrRules.IsDissolve(tip))
+                {
+                    // A record that says dissolving without a stamped preset (a partially built
+                    // fixture snapshot) still has to show a visible dissolve rather than silently
+                    // skipping the shader: derive the overkill preset, then the red blood one.
+                    tip = DesintegrRules.TipForOverkill(BloodType);
+                    if (!DesintegrRules.IsDissolve(tip))
+                    {
+                        tip = DesintegrTip.BloodRed;
+                    }
+                }
+
+                bool entering = !_mirrorDissolving;
+                if (entering || _mirrorDissolveTip != tip)
+                {
+                    EnsureDissolveMaterial();
+                    _mirrorDissolveTip = tip;
+                }
+
+                _mirrorDissolving = true;
+
+                float progress = Mathf.Clamp01(state.DissolveProgress);
+                float dissolveFrames = progress * CorpseDamageMath.DissolveFrames;
+                ApplyDissolveVisualFrame(
+                    tip, CorpseDissolvePass.FrameIndex(dissolveFrames), dissolveFrames);
+
+                // A late joiner (already partway through the burn) must not hear the burn's one-shot
+                // burst on arrival; only a fresh dissolve plays it.
+                if (entering && progress <= 0.1f)
+                {
+                    PlayDissolveSound(tip);
+                }
+                return;
+            }
+
+            if (_mirrorDissolving || _desintegrMaterial != null)
+            {
+                ReleaseDesintegrMaterial();
+                _mirrorDissolving = false;
+                _mirrorDissolveTip = DesintegrTip.None;
+
+                if (_visualRenderer != null)
+                {
+                    Color color = _corpseBaseColor;
+                    color.a = _stealthAlpha;
+                    _visualRenderer.color = color;
+                }
             }
         }
 
@@ -8293,6 +8406,28 @@ namespace PFE.Entities.Units
         /// </remarks>
         private void ApplyDissolveFrame(int frame)
         {
+            ApplyDissolveVisualFrame(CorpseData.Tip, frame, CorpseData.DissolveFrames);
+        }
+
+        /// <summary>
+        /// Push one frame of a dissolve preset onto the body's renderer — the tint, the erosion
+        /// threshold and the glow (<c>Desintegr.as:112-135</c>), shared by the host's corpse tick and
+        /// a client mirror's replicated frame.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Two paths, and the shader one is the real one.</b> With a dissolve material the three
+        /// effects are three uniforms: the colour ramp, the threshold and the halo. Without one — a
+        /// stripped shader, a headless host — the body falls back to the alpha fade the port shipped
+        /// before, which is a worse effect but the same timing, so nothing downstream (the removal frame,
+        /// the corpse's solidity) changes between the two.</para>
+        ///
+        /// <para><b>The fallback deliberately does NOT apply the tint.</b> The oracle's tint is a
+        /// <c>ColorTransform</c> with additive offsets; <c>SpriteRenderer.color</c> only multiplies, so
+        /// writing the ramp into it would darken a fire-death body instead of brightening it — the wrong
+        /// colour in the wrong direction, which is worse than no tint at all.</para>
+        /// </remarks>
+        private void ApplyDissolveVisualFrame(DesintegrTip tip, int frame, float dissolveFrames)
+        {
             if (_visualRenderer == null)
             {
                 return;
@@ -8300,7 +8435,7 @@ namespace PFE.Entities.Units
 
             if (_desintegrMaterial != null)
             {
-                DesintegrTint tint = DesintegrRules.TintAt(CorpseData.Tip, frame);
+                DesintegrTint tint = DesintegrRules.TintAt(tip, frame);
 
                 _desintegrMaterial.SetFloat(ShaderMulR, tint.MulR);
                 _desintegrMaterial.SetFloat(ShaderMulG, tint.MulG);
@@ -8312,7 +8447,7 @@ namespace PFE.Entities.Units
                 _desintegrMaterial.SetFloat(ShaderDissolve, DesintegrRules.ErodeFraction(frame));
                 _desintegrMaterial.SetFloat(ShaderGlowAlpha, DesintegrRules.GlowAlpha(frame));
 
-                int rgb = DesintegrRules.GlowColorRgb(CorpseData.Tip);
+                int rgb = DesintegrRules.GlowColorRgb(tip);
                 _desintegrMaterial.SetColor(ShaderGlowColor, new Color(
                     ((rgb >> 16) & 0xFF) / 255f,
                     ((rgb >> 8) & 0xFF) / 255f,
@@ -8330,7 +8465,7 @@ namespace PFE.Entities.Units
             // No shader: the pre-existing fade, unchanged so that its behaviour stays pinned by
             // CorpseLifecycleTests. `_corpseBaseColor` is captured at alpha 1 and the cloak is reset
             // on death, so a stale low cloak alpha cannot multiply this fade down either.
-            float t = Mathf.Clamp01(CorpseData.DissolveFrames / CorpseDamageMath.DissolveFrames);
+            float t = Mathf.Clamp01(dissolveFrames / CorpseDamageMath.DissolveFrames);
             Color color = _corpseBaseColor;
             color.a *= 1f - t;
             _visualRenderer.color = color;

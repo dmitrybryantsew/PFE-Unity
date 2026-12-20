@@ -177,8 +177,14 @@ namespace PFE.Sim.State
         /// <c>CampaignDivergence</c>. A v19 host would drop the kinds as unknown envelopes, so the
         /// handshake must reject before either side believes it is in one session. The snapshot record
         /// itself is unchanged.</para>
+        /// <para>v21 (2026-12-20, mirrored dissolve): <c>SimUnitState</c> gained <c>DissolveTip</c>, one
+        /// byte appended after <c>DebtProgress</c>. <c>IsDissolving</c> and <c>DissolveProgress</c>
+        /// already carried the countdown, but a client that could not name the preset drew every
+        /// enemy's dissolve with the wrong colour ramp and glow. Appended, so a v20 peer reads a
+        /// complete v20 record and is then refused for trailing bytes — the strict decoder turns a
+        /// missing field into a counted malformed snapshot rather than a wrong-coloured corpse.</para>
         /// </remarks>
-        public const uint CurrentProtocolVersion = 20;
+        public const uint CurrentProtocolVersion = 21;
 
         /// <summary>"PFES" — PFE Snapshot. Rejects a payload that is not a snapshot at all before the
         /// version is even read.</summary>

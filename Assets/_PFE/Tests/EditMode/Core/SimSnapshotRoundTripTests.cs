@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using NUnit.Framework;
 using PFE.Sim.State;
+using PFE.Systems.Combat;
 
 namespace PFE.Tests.EditMode.Core
 {
@@ -57,7 +58,11 @@ namespace PFE.Tests.EditMode.Core
                                 OverhangLeft = 0.25f, OverhangRight = 1f,
                                 SupportCarryX = 0.5f, SupportCarryY = -0.125f,
                                 Health = 87.5f, MaxHealth = 100f, HasRuntimeHealth = true,
-                                IsDead = false, IsDown = false, IsDissolving = false, DissolveProgress = 0f,
+                                // v21 mirror dissolve: non-default values so the codec and hash are
+                                // exercised on the death/dissolve block too (DissolveProgress 0.2 =
+                                // 51/255 is wire-exact, keeping the state-hash round trip invariant).
+                                IsDead = true, IsDown = false, IsDissolving = true, DissolveProgress = 0.2f,
+                                DissolveTip = (byte)DesintegrTip.Plasma,
                                 Faction = 100, Digger = 0, AmbushArmed = false,
                                 // The last free bit of the v10 flags byte. Set here, not left false,
                                 // because a codec that writes the bit but forgets to read it — or
@@ -171,8 +176,8 @@ namespace PFE.Tests.EditMode.Core
         public void RoundTrip_PreservesStateHash()
         {
             // v10 note: the fixture deliberately uses wire-representable values for the two quantized
-            // fields (DissolveProgress 0, AimAngle 33.5 = 2144/64), so the state hash stays exactly
-            // invariant here; the lossy fields themselves are pinned by tolerance in
+            // fields (DissolveProgress 0.2 = 51/255, AimAngle 33.5 = 2144/64), so the state hash stays
+            // exactly invariant here; the lossy fields themselves are pinned by tolerance in
             // RoundTrip_PreservesValueEquality. Both peers deserialize the same bytes, so the hash
             // both would compute on the wire form agrees — determinism is what the codec must keep.
             SimSnapshot snapshot = BuildRepresentativeSnapshot();
@@ -250,6 +255,8 @@ namespace PFE.Tests.EditMode.Core
             Assert.AreEqual(expected.WeaponIdHash, actual.WeaponIdHash);
             Assert.AreEqual(expected.DissolveProgress, actual.DissolveProgress,
                 1.0 / 510.0 + 1e-6, "DissolveProgress is a byte on the wire (1/510 tolerance).");
+            Assert.AreEqual(expected.DissolveTip, actual.DissolveTip,
+                "DissolveTip is a single byte and must survive the wire exactly.");
             Assert.AreEqual(expected.AimAngle, actual.AimAngle,
                 1.0 / 128.0 + 1e-6, "AimAngle is 1/64-degree fixed point (1/128 degree tolerance).");
         }
@@ -366,7 +373,7 @@ namespace PFE.Tests.EditMode.Core
         // ── v4 (§10.2 gaps 1 and 2) ───────────────────────────────────────────
 
         [Test]
-        public void V20ProtocolVersion_IsTwenty()
+        public void V21ProtocolVersion_IsTwentyOne()
         {
             // The literal, not the symbol: a test that compares CurrentProtocolVersion against itself
             // stays green through a silent rollback to v14, which is precisely the change this pins.
@@ -375,11 +382,13 @@ namespace PFE.Tests.EditMode.Core
             // zebra's `CloakAlpha` — one appended byte — v17 the `ScriptPresentation` kind (snapshot
             // record unchanged: the bump is the guard), v18 the co-op `DebtProgress` byte, v19
             // the new client intents on PlayerCommand (snapshot record unchanged: the bump guards
-            // the command-batch framing), and v20 the campaign sync kinds CampaignState/Flag/Quest
-            // (snapshot record unchanged: the bump guards the envelope kind range).
-            Assert.AreEqual(20u, SimSnapshotSerializer.CurrentProtocolVersion,
-                "The replication handshake shares this constant. Rolling back to 19 would let a v19 " +
-                "peer join and silently drop every campaign sync message as an unknown envelope.");
+            // the command-batch framing), v20 the campaign sync kinds CampaignState/Flag/Quest
+            // (snapshot record unchanged: the bump guards the envelope kind range), and v21 the
+            // mirrored-dissolve `DissolveTip` byte.
+            Assert.AreEqual(21u, SimSnapshotSerializer.CurrentProtocolVersion,
+                "The replication handshake shares this constant. Rolling back to 20 would let a v20 " +
+                "peer join and then read the dissolve-tip byte as the next unit's EntityHash (or the " +
+                "room trailer) — misaligning every record after it.");
         }
 
         /// <summary>
@@ -393,13 +402,14 @@ namespace PFE.Tests.EditMode.Core
         public void V10RecordWireSizes_ArePinned()
         {
             var unit = new SimUnitState();
-            Assert.AreEqual(84, WireSize(in unit),
+            Assert.AreEqual(85, WireSize(in unit),
                 "v10 SimUnitState = hash 8 + generation 4 + lifecycle 4 + slot-bias 2 + definition 2 " +
                 "+ flags 1 + pos 8 + facing 1 + vel 8 + overhang 8 + carry 8 + health 8 + dissolve 1 " +
                 "+ faction 1 + digger 1 + pose 1+2+4 + weapon-hash 8 + aim 2 + cloak-alpha 1 + " +
-                "debt-progress 1. A different width means a field changed width without the version " +
-                "bump that must accompany it — `CloakAlpha` is the 83rd byte (protocol 16) and " +
-                "`DebtProgress` the 84th (protocol 18).");
+                "debt-progress 1 + dissolve-tip 1. A different width means a field changed width " +
+                "without the version bump that must accompany it — `CloakAlpha` is the 83rd byte " +
+                "(protocol 16), `DebtProgress` the 84th (protocol 18) and `DissolveTip` the 85th " +
+                "(protocol 21).");
 
             var motor = new SimMotorState();
             Assert.AreEqual(64, WireSize(in motor),
@@ -503,6 +513,61 @@ namespace PFE.Tests.EditMode.Core
                 Assert.AreEqual(angle, restored, 0.5f / SimUnitState.AimAngleWireScale + 1e-4f,
                     "AimAngle " + angle + " drifted past the fixed-point wire's half-step.");
                 Assert.LessOrEqual(Math.Abs(restored), 180.0001f, "The wire angle left the atan2 range.");
+            }
+        }
+
+        [Test]
+        public void V21DissolveState_SurvivesTheWireAndMovesTheHash()
+        {
+            // v21: IsDead / IsDissolving / DissolveProgress already rode the record, and DissolveTip is
+            // the appended preset byte. All four must round-trip and all four must be visible to the
+            // state hash — otherwise a host and client could disagree about a dissolving corpse.
+            foreach (DesintegrTip tip in new[]
+                     {
+                         DesintegrTip.None, DesintegrTip.Burn, DesintegrTip.Plasma,
+                         DesintegrTip.Astro, DesintegrTip.BloodRed, DesintegrTip.BloodPink,
+                     })
+            {
+                var unit = new SimUnitState
+                {
+                    IsDead = true,
+                    IsDissolving = true,
+                    DissolveProgress = 0.5f,
+                    DissolveTip = (byte)tip,
+                };
+                SimUnitState restored = SimUnitState.ReadFrom(ReaderFor(unit));
+                Assert.AreEqual(unit.IsDead, restored.IsDead);
+                Assert.AreEqual(unit.IsDissolving, restored.IsDissolving);
+                Assert.AreEqual(unit.DissolveProgress, restored.DissolveProgress,
+                    0.5f / 255f + 1e-6f, "DissolveProgress drifted past the byte wire's half-step.");
+                Assert.AreEqual(unit.DissolveTip, restored.DissolveTip,
+                    "DissolveTip " + tip + " must survive the wire exactly.");
+            }
+
+            Assert.AreEqual((byte)DesintegrTip.None, default(SimUnitState).DissolveTip,
+                "A zeroed record must mean 'no dissolve preset', matching DesintegrTip.None.");
+
+            SimSnapshot source = BuildRepresentativeSnapshot();
+            SimSnapshot restoredSnapshot = SimSnapshotSerializer.Deserialize(
+                SimSnapshotSerializer.Serialize(in source));
+            AssertUnitStateMatches(in source.Rooms[0].Units[0], in restoredSnapshot.Rooms[0].Units[0]);
+
+            var probes = new (string Name, System.Action<SimSnapshot> Mutate)[]
+            {
+                ("IsDead",           s => s.Rooms[0].Units[0].IsDead = !s.Rooms[0].Units[0].IsDead),
+                ("IsDissolving",     s => s.Rooms[0].Units[0].IsDissolving = !s.Rooms[0].Units[0].IsDissolving),
+                ("DissolveProgress", s => s.Rooms[0].Units[0].DissolveProgress += 0.2f),
+                ("DissolveTip",      s => s.Rooms[0].Units[0].DissolveTip = (byte)DesintegrTip.Cryo),
+            };
+
+            foreach ((string name, System.Action<SimSnapshot> mutate) in probes)
+            {
+                SimSnapshot fresh = BuildRepresentativeSnapshot();
+                ulong baseline = fresh.ComputeStateHash();
+                mutate(fresh);
+                Assert.AreNotEqual(baseline, fresh.ComputeStateHash(),
+                    "SimUnitState." + name + " is not mixed into ComputeStateHash. A host/client " +
+                    "divergence in this field would be invisible to the state-hash check.");
             }
         }
 

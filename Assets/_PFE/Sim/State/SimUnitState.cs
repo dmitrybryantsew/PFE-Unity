@@ -157,6 +157,13 @@ namespace PFE.Sim.State
         /// <summary>Dissolve progress 0..1, for a late joiner to resume a half-dissolved corpse.</summary>
         [SimReconcile(SimReconcileRule.Snap)]
         public float DissolveProgress;
+        /// <summary>
+        /// The disintegration preset the host's dissolve is drawing with (<c>DesintegrTip</c> as a
+        /// byte; 0 = none). Carried so a mirrored client shows the same colour ramp, erosion and
+        /// glow as the host instead of guessing from the body's own blood type.
+        /// </summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public byte DissolveTip;
         /// <summary>Faction, −1 when the placement authored none and the unit falls back to its
         /// definition (<c>UnitInstance.fraction</c> is <c>FactionType?</c>). Stored as a plain int so
         /// the record stays blittable; cast to <c>FactionType</c> at the boundary.</summary>
@@ -312,6 +319,7 @@ namespace PFE.Sim.State
         //     max wire error 1/128 degree),
         //   CloakAlpha u8 (v16; 1 + alpha*254, so 0 = "not stamped" = opaque; see the field)
         //   DebtProgress u8 (v18; 0 = no debt, 1..255 = un-paid fraction; see the field)
+        //   DissolveTip u8 (v21; DesintegrTip preset, 0 = None; see the field)
         //
         // Fields whose gameplay range cannot be proven from code (positions, velocities, health,
         // support carry, overhang) stay f32 — a clamp firing in gameplay would be a desync.
@@ -367,6 +375,7 @@ namespace PFE.Sim.State
             writer.Write(EncodeAimAngle(AimAngle));
             writer.Write(CloakAlpha);
             writer.Write(DebtProgress);
+            writer.Write(DissolveTip);
         }
 
         /// <summary>Reads one record from <paramref name="reader"/> in the same order
@@ -409,6 +418,7 @@ namespace PFE.Sim.State
                 AimAngle = reader.ReadInt16() / AimAngleWireScale,
                 CloakAlpha = reader.ReadByte(),
                 DebtProgress = reader.ReadByte(),
+                DissolveTip = reader.ReadByte(),
             };
 
             state.IsGrounded = (flags & FlagIsGrounded) != 0;
@@ -498,6 +508,7 @@ namespace PFE.Sim.State
                 && IsDown == other.IsDown
                 && IsDissolving == other.IsDissolving
                 && DissolveProgress.Equals(other.DissolveProgress)
+                && DissolveTip == other.DissolveTip
                 && Faction == other.Faction
                 && Digger == other.Digger
                 && AmbushArmed == other.AmbushArmed
@@ -540,6 +551,7 @@ namespace PFE.Sim.State
                 hash = (hash * 397) ^ IsDown.GetHashCode();
                 hash = (hash * 397) ^ IsDissolving.GetHashCode();
                 hash = (hash * 397) ^ DissolveProgress.GetHashCode();
+                hash = (hash * 397) ^ DissolveTip.GetHashCode();
                 hash = (hash * 397) ^ Faction;
                 hash = (hash * 397) ^ Digger;
                 hash = (hash * 397) ^ AmbushArmed.GetHashCode();

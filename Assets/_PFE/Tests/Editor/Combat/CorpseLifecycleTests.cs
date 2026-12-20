@@ -9,9 +9,11 @@ using PFE.Entities.Enemies;
 using PFE.Entities.Enemies.Archetypes;
 using PFE.Entities.Enemies.Bosses;
 using PFE.Entities.Units;
+using PFE.Sim.State;
 using PFE.Sim.Units;
 using PFE.Systems.Combat;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Rendering;
 
 namespace PFE.Tests.Editor.Combat
 {
@@ -1431,6 +1433,290 @@ namespace PFE.Tests.Editor.Combat
             Assert.IsFalse(overlay.IsShown, "the one-shot dome hides once the owner is removed");
             Assert.IsFalse(overlay.IsIntact);
             Assert.IsFalse(DomeRendererOf(overlay).enabled);
+        }
+    }
+
+    /// <summary>
+    /// Pins Fix 6 (dissolve replication): the host stamps the corpse dissolve onto
+    /// <see cref="SimUnitState"/> and a mirrored client turns those fields back into the same
+    /// view-only dissolve — without ever entering the authoritative corpse state machine, raising a
+    /// second death, or mutating its own <c>CorpseData</c>.
+    /// </summary>
+    [TestFixture]
+    public sealed class MirroredDissolveReplicationTests
+    {
+        private sealed class TestUnit : UnitController
+        {
+            public int DeathCalls;
+
+            protected override bool DropsLootOnDeath => false;
+
+            protected override void OnDeath()
+            {
+                DeathCalls++;
+                base.OnDeath();
+            }
+        }
+
+        private readonly List<Object> _cleanup = new List<Object>();
+        private GameObject _root;
+        private TestUnit _unit;
+        private UnitStats _stats;
+        private UnitDefinition _definition;
+        private SpriteRenderer _renderer;
+
+        [SetUp]
+        public void SetUp()
+        {
+            SimAuthorityContext.Reset();
+
+            _root = new GameObject("MirroredDissolveTestUnit");
+            _cleanup.Add(_root);
+            _root.AddComponent<Rigidbody2D>();
+            _root.AddComponent<BoxCollider2D>();
+
+            var visual = new GameObject("Visual");
+            visual.transform.SetParent(_root.transform, false);
+            _renderer = visual.AddComponent<SpriteRenderer>();
+            _renderer.color = Color.white;
+            Material presenter = SpritePresenterMaterial.Get();
+            if (presenter != null) _renderer.sharedMaterial = presenter;
+
+            _unit = _root.AddComponent<TestUnit>();
+            _definition = ScriptableObject.CreateInstance<UnitDefinition>();
+            _definition.bloodType = BloodType.Red;
+            _definition.leavesCorpse = true;
+            _cleanup.Add(_definition);
+            _stats = new UnitStats(100f, 0f);
+
+            _unit.SetVisualRenderer(_renderer);
+            _unit.Initialize(_definition, _stats);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            for (int i = _cleanup.Count - 1; i >= 0; i--)
+            {
+                if (_cleanup[i] != null) Object.DestroyImmediate(_cleanup[i]);
+            }
+            _cleanup.Clear();
+            SimAuthorityContext.Reset();
+        }
+
+        private static FieldInfo FieldOf(Type type, string name)
+        {
+            FieldInfo field = type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, "Missing private field " + type.Name + "." + name);
+            return field;
+        }
+
+        private static T GetPrivate<T>(Type type, object target, string name)
+            => (T)FieldOf(type, name).GetValue(target);
+
+        private static UnitCorpseData CorpseOf(UnitController unit)
+            => GetPrivate<UnitCorpseData>(typeof(UnitController), unit, "_localCorpse");
+
+        private static Material DesintegrMaterialOf(UnitController unit)
+            => GetPrivate<Material>(typeof(UnitController), unit, "_desintegrMaterial");
+
+        private static SimUnitState DissolvingRecord(DesintegrTip tip, float progress)
+        {
+            return new SimUnitState
+            {
+                EntityHash = 0xABCDEF01UL,
+                Generation = 1,
+                ControllerSlot = SimUnitState.HostAiControllerSlot,
+                FacingDirection = 1,
+                HasRuntimeHealth = true,
+                Health = 0f,
+                MaxHealth = 100f,
+                IsDead = true,
+                IsDissolving = true,
+                DissolveProgress = progress,
+                DissolveTip = (byte)tip,
+                CloakAlpha = SimUnitState.EncodeCloakAlpha(1f),
+            };
+        }
+
+        private void ApplyMirror(in SimUnitState state)
+        {
+            // Copy out of the `in` parameter: a lambda cannot capture a by-ref parameter.
+            SimUnitState record = state;
+            using (SimAuthorityContext.EnterSnapshotApplication())
+            {
+                Assert.DoesNotThrow(() => _unit.ApplyMirroredState(record),
+                    "a mirrored client applying host state must never trip HostWriteGuard");
+            }
+        }
+
+        // ── Host half: the record carries the corpse lifecycle ─────────────────
+
+        [Test]
+        public void HostProjection_StampsDeadAndDissolveFields_AndClearsWhenRemoved()
+        {
+            _unit.SyncUnitRecordForProjection();
+            SimUnitState alive = _unit.UnitState;
+            Assert.That(alive.IsDead, Is.False, "a living unit is not dead");
+            Assert.That(alive.IsDissolving, Is.False);
+            Assert.That(alive.DissolveProgress, Is.EqualTo(0f));
+            Assert.That(alive.DissolveTip, Is.EqualTo((byte)DesintegrTip.None));
+
+            _unit.TakeDamage(100f, DamageType.Plasma);
+
+            _unit.SyncUnitRecordForProjection();
+            SimUnitState atStart = _unit.UnitState;
+            Assert.That(atStart.IsDead, Is.True, "a dissolving corpse is dead");
+            Assert.That(atStart.IsDissolving, Is.True);
+            Assert.That(atStart.DissolveProgress, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(atStart.DissolveTip, Is.EqualTo((byte)DesintegrTip.Plasma),
+                "the host must stamp the preset the dissolve is actually drawing with");
+            Assert.That(atStart.IsHidden, Is.False, "the body is still drawn while it dissolves");
+
+            for (int i = 0; i < 10; i++) _unit.TickCorpse();
+            _unit.SyncUnitRecordForProjection();
+            SimUnitState mid = _unit.UnitState;
+            Assert.That(mid.IsDead, Is.True);
+            Assert.That(mid.IsDissolving, Is.True);
+            Assert.That(mid.DissolveProgress,
+                Is.EqualTo(10f / CorpseDamageMath.DissolveFrames).Within(1e-4f),
+                "DissolveProgress is the host's countdown over the 40-frame burn");
+            Assert.That(mid.DissolveTip, Is.EqualTo((byte)DesintegrTip.Plasma));
+            Assert.That(mid.IsHidden, Is.False);
+
+            for (int i = 10; i < CorpseDamageMath.DissolveFrames; i++) _unit.TickCorpse();
+            _unit.SyncUnitRecordForProjection();
+            SimUnitState removed = _unit.UnitState;
+            Assert.That(removed.IsDead, Is.True);
+            Assert.That(removed.IsDissolving, Is.False, "the dissolve ends when the body is removed");
+            Assert.That(removed.DissolveProgress, Is.EqualTo(0f));
+            Assert.That(removed.DissolveTip, Is.EqualTo((byte)DesintegrTip.None),
+                "a released corpse carries no preset");
+            Assert.That(removed.IsHidden, Is.True,
+                "the host hides the body on removal, so the client hides it once the dissolve finishes");
+        }
+
+        // ── Client half: the record drives a view-only dissolve ────────────────
+
+        [Test]
+        public void MirroredClient_RendersHostDissolve_WithoutStartingItsOwnCorpse()
+        {
+            SimAuthorityContext.SetPeerRole(SimPeerRole.Client);
+            _unit.EnableReplicatedMirror();
+
+            SimUnitState dissolving = DissolvingRecord(DesintegrTip.Plasma, 0.5f);
+            ApplyMirror(in dissolving);
+
+            Assert.That(_unit.DeathCalls, Is.EqualTo(0),
+                "applying host corpse truth must not run this machine's death path");
+            Assert.That(_unit.IsAlive, Is.False, "Health 0 in the record must mirror into UnitStats");
+            Assert.That(_unit.IsDissolvingCorpse, Is.False,
+                "a mirrored client never enters the authoritative dissolve state");
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.None),
+                "the mirrored dissolve is view-only; CorpseData stays untouched");
+            Assert.That(CorpseOf(_unit).Tip, Is.EqualTo(DesintegrTip.None));
+
+            Assert.That(GetPrivate<bool>(typeof(UnitController), _unit, "_mirrorDissolving"), Is.True);
+            Assert.That(GetPrivate<DesintegrTip>(typeof(UnitController), _unit, "_mirrorDissolveTip"),
+                Is.EqualTo(DesintegrTip.Plasma));
+
+            Material material = DesintegrMaterialOf(_unit);
+            if (material != null)
+            {
+                Assert.That(_renderer.sharedMaterial, Is.SameAs(material),
+                    "the renderer must draw with the dissolve material the client created");
+                Assert.That(_renderer.color.a, Is.EqualTo(1f).Within(1e-4f),
+                    "the shader erosion owns the fade; the body stays at full alpha");
+            }
+            else
+            {
+                // Headless fallback: the pre-existing alpha fade at progress 0.5.
+                Assert.That(_renderer.color.a, Is.EqualTo(0.5f).Within(1e-3f),
+                    "without a dissolve shader the fallback fade must follow DissolveProgress");
+            }
+
+            Assert.That(_unit.UnitState.IsDissolving, Is.True,
+                "the mirrored record carries the host's IsDissolving");
+            Assert.That(_unit.UnitState.DissolveProgress, Is.EqualTo(0.5f).Within(1e-4f));
+            Assert.That(_unit.UnitState.DissolveTip, Is.EqualTo((byte)DesintegrTip.Plasma));
+
+            // The client's per-tick projection sync runs on mirrored units too; it must not wipe
+            // the host's corpse truth with this machine's dormant corpse store.
+            _unit.SyncUnitRecordForProjection();
+            Assert.That(_unit.UnitState.IsDissolving, Is.True,
+                "the mirror's record sync must preserve host-stamped dissolve state");
+            Assert.That(_unit.UnitState.DissolveTip, Is.EqualTo((byte)DesintegrTip.Plasma));
+        }
+
+        [Test]
+        public void MirroredClient_ReleasesTheDissolveMaterial_WhenRemovalOrReviveClearsDissolving()
+        {
+            SimAuthorityContext.SetPeerRole(SimPeerRole.Client);
+            _unit.EnableReplicatedMirror();
+
+            SimUnitState dissolving = DissolvingRecord(DesintegrTip.Cryo, 0.75f);
+            ApplyMirror(in dissolving);
+
+            Material dissolveMaterial = DesintegrMaterialOf(_unit);
+            Assert.That(GetPrivate<bool>(typeof(UnitController), _unit, "_mirrorDissolving"), Is.True,
+                "precondition: the mirrored dissolve is active");
+
+            // Host finishes the dissolve: IsDissolving clears and IsHidden turns the body off.
+            SimUnitState removed = dissolving;
+            removed.IsDissolving = false;
+            removed.DissolveProgress = 0f;
+            removed.DissolveTip = (byte)DesintegrTip.None;
+            removed.IsHidden = true;
+            ApplyMirror(in removed);
+
+            Assert.That(DesintegrMaterialOf(_unit) == null, Is.True,
+                "removal must release the per-body dissolve material");
+            Assert.That(dissolveMaterial == null || dissolveMaterial != _renderer.sharedMaterial, Is.True,
+                "the renderer must not keep the released dissolve material");
+            Material presenter = SpritePresenterMaterial.Get();
+            if (presenter != null)
+            {
+                Assert.That(_renderer.sharedMaterial, Is.SameAs(presenter),
+                    "the renderer must be handed back the shared presenter material");
+            }
+            Assert.That(_renderer.enabled, Is.False, "IsHidden = true must hide the body renderer");
+            Assert.That(GetPrivate<bool>(typeof(UnitController), _unit, "_mirrorDissolving"), Is.False);
+            Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.None));
+
+            // Host revives the body (a resurrecting zombie): dead and dissolve both clear.
+            SimUnitState revived = dissolving;
+            revived.IsDead = false;
+            revived.IsDissolving = false;
+            revived.DissolveProgress = 0f;
+            revived.DissolveTip = (byte)DesintegrTip.None;
+            revived.IsHidden = false;
+            revived.Health = _stats.MaxHp.Value;
+            ApplyMirror(in revived);
+
+            Assert.That(_unit.IsAlive, Is.True);
+            Assert.That(_renderer.enabled, Is.True);
+            Assert.That(DesintegrMaterialOf(_unit) == null, Is.True,
+                "a revived mirrored body keeps no dissolve material");
+            Assert.That(_renderer.color.a, Is.EqualTo(1f).Within(1e-4f),
+                "a revive must restore the body's captured base tint");
+            Assert.That(GetPrivate<bool>(typeof(UnitController), _unit, "_mirrorDissolving"), Is.False);
+        }
+
+        [Test]
+        public void MirroredClient_WithoutAStampedTip_FallsBackToAVisiblePreset()
+        {
+            SimAuthorityContext.SetPeerRole(SimPeerRole.Client);
+            _unit.EnableReplicatedMirror();
+
+            // A partially populated record: dissolving, but DissolveTip left at 0 (None).
+            SimUnitState dissolving = DissolvingRecord(DesintegrTip.None, 0.5f);
+            ApplyMirror(in dissolving);
+
+            Assert.That(GetPrivate<DesintegrTip>(typeof(UnitController), _unit, "_mirrorDissolveTip"),
+                Is.EqualTo(DesintegrTip.BloodRed),
+                "an unstamped tip must fall back to the red-blood overkill preset so the dissolve " +
+                "is still visible rather than silently skipped");
+            Assert.That(GetPrivate<bool>(typeof(UnitController), _unit, "_mirrorDissolving"), Is.True);
         }
     }
 }

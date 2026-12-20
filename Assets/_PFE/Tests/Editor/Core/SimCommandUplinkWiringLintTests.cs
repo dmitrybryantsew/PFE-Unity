@@ -56,15 +56,16 @@ namespace PFE.Tests.Editor.Core
         }
 
         [Test]
-        public void ProtocolV20_VersionAndCommandKindsAreDeclaredInShippingSource()
+        public void ProtocolV21_VersionAndCommandKindsAreDeclaredInShippingSource()
         {
             // Pinned to the current number, not to 11: the v11 form of this assertion outlived three
             // bumps and could never fail, which is the exact failure mode a stripped-source lint is
-            // supposed to prevent. A bump must update this line in the same commit — v20 is the
-            // campaign sync kinds (19/20/21) carrying triggers, quests and campaign identity.
-            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 20;",
-                "The handshake shares this constant. A rollback to 19 admits a peer that drops " +
-                "CampaignState/CampaignFlag/CampaignQuest as unknown envelopes.");
+            // supposed to prevent. A bump must update this line in the same commit — v21 appends
+            // SimUnitState.DissolveTip so a mirrored client draws the host's dissolve preset.
+            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 21;",
+                "The handshake shares this constant. A rollback to 20 admits a peer that would " +
+                "misread every unit record one byte short — and a mirrored client would have no " +
+                "dissolve preset to draw.");
             AssertContains(Read(EnvelopePath), "PlayerCommandBatch = 8",
                 "The first intent-carrying kind must keep a stable wire value.");
             AssertContains(Read(EnvelopePath), "PeerRoomTransition = 9",

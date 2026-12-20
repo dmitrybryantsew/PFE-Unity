@@ -238,6 +238,7 @@ namespace PFE.Sim.State
             hash = Mix(hash, prime, u.IsDead); hash = Mix(hash, prime, u.IsDown);
             hash = Mix(hash, prime, u.IsDissolving);
             hash = Mix(hash, prime, u.DissolveProgress);
+            hash = Mix(hash, prime, u.DissolveTip);
             hash = Mix(hash, prime, unchecked((ulong)u.Faction));
             hash = Mix(hash, prime, unchecked((ulong)u.Digger));
             hash = Mix(hash, prime, u.AmbushArmed);

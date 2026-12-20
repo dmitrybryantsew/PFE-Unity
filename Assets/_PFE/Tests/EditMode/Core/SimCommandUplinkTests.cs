@@ -1045,9 +1045,9 @@ namespace PFE.Tests.EditMode.Core
         // ── Protocol v5 / v6 / v7 / v8 / v9 ─────────────────────────────────────
 
         [Test]
-        public void ProtocolV20_CommandKindAndVersionArePinnedByLiterals()
+        public void ProtocolV21_CommandKindAndVersionArePinnedByLiterals()
         {
-            Assert.AreEqual(20u, SimSnapshotSerializer.CurrentProtocolVersion,
+            Assert.AreEqual(21u, SimSnapshotSerializer.CurrentProtocolVersion,
                 "The literal, not the symbol: a symbol compared against itself cannot see a rollback. " +
                 "v12 added the PeerLoadout kind (17) so the host can simulate a peer's body with the " +
                 "peer's own stats, perks and gear instead of a default UnitStats. v13 added " +
@@ -1064,7 +1064,9 @@ namespace PFE.Tests.EditMode.Core
                 "knows a revived teammate is not revivable again. v19 added the quick-grenade, " +
                 "supportive-spell and world-unit interact intents to PlayerCommand. v20 added the " +
                 "campaign sync kinds (19/20/21) so live flags/quests leave the host and the client " +
-                "stops reporting CampaignDivergence.");
+                "stops reporting CampaignDivergence. v21 added SimUnitState.DissolveTip so a mirrored " +
+                "client draws the host's dissolve preset (colour ramp, erosion and glow) rather than " +
+                "whatever its own dormant corpse store would leave at zero.");
             Assert.AreEqual(SimSnapshotSerializer.CurrentProtocolVersion,
                 SimReplicationProtocolRules.CurrentProtocolVersion,
                 "The handshake must share the codec version, not maintain a second number.");
