@@ -20,6 +20,7 @@ namespace PFE.Systems.Combat
         float precisionMultiplier { get; }
         bool extraDurabilityCost { get; }
         int fireDamage { get; }
+        bool hasDamageTypeOverride { get; }
         DamageType damageTypeOverride { get; }
         string displayName { get; }
 
@@ -48,6 +49,7 @@ namespace PFE.Systems.Combat
         public float precisionMultiplier { get; set; } = 1f;
         public bool extraDurabilityCost { get; set; } = false;
         public int fireDamage { get; set; } = 0;
+        public bool hasDamageTypeOverride { get; set; } = false;
         public DamageType damageTypeOverride { get; set; } = DamageType.PhysicalBullet;
         public string displayName { get; set; } = string.Empty;
     }

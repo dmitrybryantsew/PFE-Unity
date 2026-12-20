@@ -66,6 +66,9 @@ namespace PFE.Data.Definitions
         private int fireDamage = 0;
 
         [SerializeField]
+        private bool hasDamageTypeOverride = false;
+
+        [SerializeField]
         private DamageType damageTypeOverride = DamageType.PhysicalBullet;
 
         [Header("Display")]
@@ -96,6 +99,7 @@ namespace PFE.Data.Definitions
         public float PrecisionMultiplier => precisionMultiplier;
         public bool ExtraDurabilityCost => extraDurabilityCost;
         public int FireDamage => fireDamage;
+        public bool HasDamageTypeOverride => hasDamageTypeOverride;
         public DamageType DamageTypeOverride => damageTypeOverride;
         public Sprite Icon => icon;
 

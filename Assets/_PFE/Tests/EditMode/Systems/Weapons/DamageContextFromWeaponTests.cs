@@ -49,6 +49,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
     public class DamageContextFromWeaponTests
     {
         private const string WeaponsPath = "Assets/_PFE/Data/Resources/Weapons";
+        private const string AmmoPath = "Assets/_PFE/Data/Resources/Ammo";
 
         private readonly List<Object> _spawned = new List<Object>();
 
@@ -732,6 +733,104 @@ namespace PFE.Tests.EditMode.Systems.Weapons
                 "pistolPrec multiplies the weapon half (Weapon.as:1006).");
         }
 
+        // ── Ammo damage-type override (Weapon.as:1686-1691) ──────────────────────
+        //
+        // `ammoMod`/`tipdam` is -1 for "no override" in AS3. The port carries that gate as
+        // `IAmmoStats.hasDamageTypeOverride`; an ammo row without `tipdam` must leave a non-bullet
+        // weapon's own type intact instead of overwriting it with the PhysicalBullet default.
+
+        [TestCase(DamageType.Laser)]
+        [TestCase(DamageType.Plasma)]
+        [TestCase(DamageType.Fire)]
+        [TestCase(DamageType.Cryo)]
+        [TestCase(DamageType.Acid)]
+        public void FromWeapon_AmmoWithoutOverride_PreservesNonBulletWeaponDamageType(DamageType weaponType)
+        {
+            var def = MakeGun();
+            def.damageType = weaponType;
+            def.knockback = 5f;
+            def.destroyTiles = 30f;
+
+            var ammo = new AmmoSpec { ammoId = "default_round" };
+
+            Assert.IsFalse(ammo.hasDamageTypeOverride,
+                "control: AmmoSpec defaults to no override, like an ammo row with no tipdam.");
+            Assert.AreEqual(DamageType.PhysicalBullet, ammo.damageTypeOverride,
+                "control: the sentinel enum value is the PhysicalBullet default.");
+
+            DamageContext ctx = DamageContext.FromWeapon(def, ammo: ammo);
+
+            Assert.AreEqual(weaponType, ctx.DamageType,
+                "an ammo row without tipdam (hasDamageTypeOverride == false) must not clobber the " +
+                "weapon's damage type to PhysicalBullet; AS3 gates the override on ammoMod >= 0.");
+            Assert.AreEqual(5f, ctx.Knockback, 0.0001f,
+                "a non-EMP default round leaves the weapon's knockback untouched.");
+            Assert.AreEqual(30f, ctx.DestroyTiles, 0.0001f,
+                "a non-EMP default round leaves the weapon's tile destruction untouched.");
+        }
+
+        [Test]
+        public void FromWeapon_ExplicitOverride_ReplacesTheWeaponDamageType()
+        {
+            var def = MakeGun();
+            def.damageType = DamageType.Laser;
+            var ammo = new AmmoSpec
+            {
+                ammoId = "plasma_round",
+                hasDamageTypeOverride = true,
+                damageTypeOverride = DamageType.Plasma,
+            };
+
+            DamageContext ctx = DamageContext.FromWeapon(def, ammo: ammo);
+
+            Assert.AreEqual(DamageType.Plasma, ctx.DamageType,
+                "hasDamageTypeOverride == true is ammoMod >= 0: the round replaces the weapon's type.");
+        }
+
+        [Test]
+        public void FromWeapon_ExplicitPhysicalBulletOverride_ReplacesANonBulletWeapon()
+        {
+            var def = MakeGun();
+            def.damageType = DamageType.Fire;
+            var ammo = new AmmoSpec
+            {
+                ammoId = "bullet_round",
+                hasDamageTypeOverride = true,
+                damageTypeOverride = DamageType.PhysicalBullet,
+            };
+
+            DamageContext ctx = DamageContext.FromWeapon(def, ammo: ammo);
+
+            Assert.AreEqual(DamageType.PhysicalBullet, ctx.DamageType,
+                "an explicit tipdam='0' override must still replace the weapon's Fire type — the " +
+                "flag, not a value difference, decides whether the override applies.");
+        }
+
+        [Test]
+        public void FromWeapon_ExplicitEmpOverride_ZeroesKnockbackAndTileDestruction()
+        {
+            var def = MakeGun();
+            def.damageType = DamageType.Laser;
+            def.knockback = 5f;
+            def.destroyTiles = 30f;
+            var ammo = new AmmoSpec
+            {
+                ammoId = "emp_round",
+                hasDamageTypeOverride = true,
+                damageTypeOverride = DamageType.EMP,
+                knockbackMultiplier = 1.5f,
+            };
+
+            DamageContext ctx = DamageContext.FromWeapon(def, ammo: ammo);
+
+            Assert.AreEqual(DamageType.EMP, ctx.DamageType,
+                "an EMP round replaces the shot's damage type (Weapon.as:1686-1691).");
+            Assert.AreEqual(0f, ctx.Knockback, 0.0001f,
+                "ammoMod == 8 (D_EMP) zeroes otbros AFTER the ammo knock multiplier (Weapon.as:1671).");
+            Assert.AreEqual(0f, ctx.DestroyTiles, 0.0001f,
+                "ammoMod == 8 (D_EMP) also zeroes destroy.");
+        }
+
         // ── The content contract ─────────────────────────────────────────────────
 
         [Test]
@@ -774,6 +873,52 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.Greater(withDop, 5,
                 "expected a meaningful population of dop weapons (igni/ice/blind/acid/pink); got " +
                 withDop + ", which suggests the attribute stopped being read.");
+        }
+
+        // ── The ammo override contract ───────────────────────────────────────────
+
+        [TestCase("energ")]
+        [TestCase("fuel")]
+        [TestCase("pcryo")]
+        [TestCase("acid")]
+        public void TheRealNonOverrideAmmoAssets_AreNotFlaggedAsOverrides(string id)
+        {
+            var ammo = AssetDatabase.LoadAssetAtPath<AmmoDefinition>(AmmoPath + "/" + id + ".asset");
+
+            Assert.IsNotNull(ammo, id + ".asset must exist at " + AmmoPath + ".");
+            Assert.IsFalse(ammo.hasDamageTypeOverride,
+                id + " has no tipdam attribute in AllData.as, so hasDamageTypeOverride must be false; " +
+                "otherwise every elemental weapon firing it gets its damage type clobbered to PhysicalBullet.");
+        }
+
+        [TestCase("p556_5", DamageType.Plasma)]
+        [TestCase("p12_5", DamageType.Plasma)]
+        [TestCase("gren40_8", DamageType.Plasma)]
+        [TestCase("gren40_9", DamageType.EMP)]
+        public void TheRealOverrideAmmoAssets_CarryTheirExplicitDamageTypeOverride(string id, DamageType expected)
+        {
+            var ammo = AssetDatabase.LoadAssetAtPath<AmmoDefinition>(AmmoPath + "/" + id + ".asset");
+
+            Assert.IsNotNull(ammo, id + ".asset must exist at " + AmmoPath + ".");
+            Assert.IsTrue(ammo.hasDamageTypeOverride,
+                id + " authors a tipdam attribute in AllData.as, so hasDamageTypeOverride must be true.");
+            Assert.AreEqual(expected, ammo.damageTypeOverride,
+                id + "'s tipdam value must survive as its damageTypeOverride.");
+        }
+
+        [Test]
+        public void EveryAmmoAssetWithANonZeroDamageTypeOverride_IsFlaggedAsAnOverride()
+        {
+            foreach (string guid in AssetDatabase.FindAssets("t:AmmoDefinition", new[] { AmmoPath }))
+            {
+                var ammo = AssetDatabase.LoadAssetAtPath<AmmoDefinition>(
+                    AssetDatabase.GUIDToAssetPath(guid));
+                if (ammo == null || ammo.damageTypeOverride == DamageType.PhysicalBullet) continue;
+
+                Assert.IsTrue(ammo.hasDamageTypeOverride,
+                    ammo.ammoId + " carries damageTypeOverride=" + ammo.damageTypeOverride +
+                    " but hasDamageTypeOverride is false, so the override would silently be ignored.");
+            }
         }
     }
 }

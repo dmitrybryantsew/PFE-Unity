@@ -30,6 +30,7 @@ MonoBehaviour:
   precisionMultiplier: 1
   extraDurabilityCost: 0
   fireDamage: 0
+  hasDamageTypeOverride: 1
   damageTypeOverride: 6
   displayName: p12_5
   icon: {fileID: 0}

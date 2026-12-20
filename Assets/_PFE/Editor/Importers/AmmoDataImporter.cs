@@ -195,11 +195,20 @@ namespace PFE.Editor.Importers
                     ParseAndSetInt(fullItemTag, "det", value => ammo.extraDurabilityCost = value != 0);
 
                     // tipdam — damage-type override (Weapon.as:1806-1809 -> `param1.tipDamage = ammoMod`,
-                    // which is a DamageType). AmmoDefinition.damageTypeOverride is non-nullable and
-                    // defaults to PhysicalBullet, so only write it when the row actually carries one.
+                    // which is a DamageType). AS3's ammoMod is -1 when the attribute is absent; the port
+                    // models that sentinel with the explicit hasDamageTypeOverride flag so an absent
+                    // attribute never clobbers the weapon's own damage type.
                     string tipdamValue = ExtractAttribute(fullItemTag, "tipdam");
                     if (!string.IsNullOrEmpty(tipdamValue) && int.TryParse(tipdamValue, out int tipdam))
+                    {
+                        ammo.hasDamageTypeOverride = true;
                         ammo.damageTypeOverride = (DamageType)tipdam;
+                    }
+                    else
+                    {
+                        ammo.hasDamageTypeOverride = false;
+                        ammo.damageTypeOverride = DamageType.PhysicalBullet;
+                    }
 
                     // Save the asset
                     AssetDatabase.CreateAsset(ammo, assetPath);

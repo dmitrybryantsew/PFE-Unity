@@ -101,6 +101,9 @@ namespace PFE.Data.Definitions
         [Tooltip("Fire damage bonus")]
         public int fireDamage = 0;
 
+        [Tooltip("Whether this ammo overrides the weapon's damage type")]
+        public bool hasDamageTypeOverride = false;
+
         [Tooltip("Override damage type")]
         public DamageType damageTypeOverride = DamageType.PhysicalBullet;
 
@@ -125,6 +128,7 @@ namespace PFE.Data.Definitions
         float IAmmoStats.precisionMultiplier => precisionMultiplier;
         bool IAmmoStats.extraDurabilityCost => extraDurabilityCost;
         int IAmmoStats.fireDamage => fireDamage;
+        bool IAmmoStats.hasDamageTypeOverride => hasDamageTypeOverride;
         DamageType IAmmoStats.damageTypeOverride => damageTypeOverride;
         string IAmmoStats.displayName => displayName;
         #endregion

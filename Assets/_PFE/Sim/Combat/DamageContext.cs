@@ -804,11 +804,14 @@ namespace PFE.Systems.Weapons
             // ── Ammo damage-type override (AS3 Weapon.as:1686-1691) ─────────────────────────────
             //
             // `ammoMod` is setAmmo's tenth value — the row's `tipdam` attribute, imported into
-            // AmmoDefinition.damageTypeOverride. -1 means "no override" (AS3's declaration default and
-            // its sentinel for "attribute absent"); the port models the field as a non-nullable
-            // DamageType defaulting to PhysicalBullet, so it cannot represent the sentinel itself.
-            // AmmoDefinition.damageTypeOverride is therefore consumed only when it differs from the
-            // weapon's own type — see below.
+            // AmmoDefinition.damageTypeOverride guarded by AmmoDefinition.hasDamageTypeOverride. In
+            // AS3 `ammoMod` is -1 for "no override" (its declaration default and the sentinel for
+            // "attribute absent"), so consuming it is gated on `ammoMod >= 0`. The port's
+            // `damageTypeOverride` is a non-nullable DamageType defaulting to PhysicalBullet, so it
+            // cannot represent that sentinel itself; `hasDamageTypeOverride` is the explicit flag
+            // that carries the same `ammoMod >= 0` gate. An ammo row without `tipdam` therefore
+            // leaves the weapon's own damage type untouched instead of clobbering it to
+            // PhysicalBullet.
             //
             //   tipDamage = ammoMod      → the shot's damage TYPE is replaced outright.
             //   ammoMod == 8 (D_EMP)     → destroy and otbros are BOTH zeroed: an EMP round knocks
@@ -820,7 +823,7 @@ namespace PFE.Systems.Weapons
             float       shotKnock   = def.knockback * ammoKnock;
             float       shotDestroy = def.destroyTiles;
 
-            if (ammo != null && ammo.damageTypeOverride != def.damageType)
+            if (ammo != null && ammo.hasDamageTypeOverride)
             {
                 shotType = ammo.damageTypeOverride;
                 if (ammo.damageTypeOverride == DamageType.EMP)

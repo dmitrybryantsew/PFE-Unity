@@ -30,6 +30,7 @@ MonoBehaviour:
   precisionMultiplier: 1
   extraDurabilityCost: 0
   fireDamage: 0
+  hasDamageTypeOverride: 1
   damageTypeOverride: 8
   displayName: gren40_9
   icon: {fileID: 0}
