@@ -68,10 +68,13 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             public readonly RangedWeaponController Ctrl;
 
             public Rig(WeaponDefinition def, IAmmoSource ammo = null, IRngService rng = null,
-                       IWeaponStatSource stats = null)
+                       IWeaponStatSource stats = null, bool? ownerIsPlayer = null)
             {
                 Def  = def;
                 State = new WeaponRuntimeState(def);
+                // AS3 `owner.player`: a fixture that hands a stat source stands in for the player,
+                // so it gets a player-owned weapon unless the test states otherwise.
+                State.OwnerIsPlayer = ownerIsPlayer ?? (stats != null);
                 Ctrl  = new RangedWeaponController(State, null, ammo, rng, stats);
             }
 
@@ -355,7 +358,9 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         [Test]
         public void OneTriggerPress_FiresOnce_ConsumingOneRoundAndOneDurability()
         {
-            using var rig = new Rig(MakeDef(magazineSize: 30, maxDurability: 100));
+            // The Rig marks a fixture with a stat source as player-owned: AS3 gates wear on owner.player.
+            using var rig = new Rig(MakeDef(magazineSize: 30, maxDurability: 100),
+                                    stats: new FakeWeaponStats());
 
             int plans = PressOnce(rig);
 
@@ -399,7 +404,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         [Test]
         public void ReleasingAndPressingAgain_FiresASecondTime()
         {
-            using var rig = new Rig(MakeDef(rapid: 10f));
+            using var rig = new Rig(MakeDef(rapid: 10f), stats: new FakeWeaponStats());
 
             int first  = PressOnce(rig);
             int second = PressOnce(rig);
@@ -484,7 +489,8 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         {
             // AS3 dkol = 3: the burst arms t_attack = rapid * (burstCount + 1) and fires on each
             // t_attack that is a multiple of rapid inside the window — i.e. exactly burstCount shots.
-            using var rig = new Rig(MakeDef(magazineSize: 30, maxDurability: 100, rapid: 10f, burstCount: 3));
+            using var rig = new Rig(MakeDef(magazineSize: 30, maxDurability: 100, rapid: 10f, burstCount: 3),
+                                    stats: new FakeWeaponStats());
 
             int plans = HoldFor(rig, 25);
 
@@ -543,7 +549,8 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         public void Fire_WithUnlimitedAmmo_NeverNeedsReload()
         {
             // magazineSize 0 is AS3's "no magazine" weapon: it fires forever and never reloads.
-            using var rig = new Rig(MakeDef(magazineSize: 0, maxDurability: 1000));
+            using var rig = new Rig(MakeDef(magazineSize: 0, maxDurability: 1000),
+                                    stats: new FakeWeaponStats());
 
             Assert.AreEqual(1, PressOnce(rig));
             Assert.AreEqual(1, PressOnce(rig));
@@ -559,7 +566,8 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         public void Shoot_WithAHealthyWeapon_NeverJams_EvenWithTheWorstRng()
         {
             // breaking() is 0 at or above half durability, so the jam roll is never even consulted.
-            using var rig = new Rig(MakeDef(maxDurability: 100), rng: new FixedRng(0f));
+            using var rig = new Rig(MakeDef(maxDurability: 100), rng: new FixedRng(0f),
+                                    stats: new FakeWeaponStats());
 
             int plans = PressOnce(rig);
 
@@ -576,7 +584,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             // reloadTime is non-zero so the jam survives the assertion: an instant reload would
             // complete — and therefore clear the jam — within the same frame.
             using var rig = new Rig(MakeDef(magazineSize: 30, maxDurability: 100, reloadTime: 90f),
-                                    rng: new FixedRng(0.005f));
+                                    rng: new FixedRng(0.005f), stats: new FakeWeaponStats());
             rig.State.CurrentDurability = 25;
 
             int plans = HoldFor(rig, 12);
@@ -605,7 +613,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             // This is where the new path deliberately DIVERGES from the retired WeaponLogicTests,
             // which asserted that a misfire still consumed a round and a point of durability.
             using var rig = new Rig(MakeDef(magazineSize: 30, maxDurability: 100, reloadTime: 90f),
-                                    rng: new FixedRng(0.05f));
+                                    rng: new FixedRng(0.05f), stats: new FakeWeaponStats());
             rig.State.CurrentDurability = 25;
 
             int plans = HoldFor(rig, 12);
@@ -614,6 +622,29 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             Assert.IsFalse(rig.State.Jammed, "A misfire is not a jam — the weapon is not stuck.");
             Assert.AreEqual(30, rig.State.CurrentAmmo, "A misfire costs no round.");
             Assert.AreEqual(25, rig.State.CurrentDurability, "A misfire costs no durability.");
+        }
+
+        [Test]
+        public void EnemyOwnedWeapon_NeverWearsOrJams()
+        {
+            // AS3 Weapon.as:1426 gates the jam/misfire block on `owner.player`, and
+            // Weapon.as:1596-1599 gates durability on `owner.player`. An enemy mount still carries
+            // an EnemyWeaponStatSource (the AI spread channel), so the gate is the state's
+            // OwnerIsPlayer flag stamped by EnemyWeaponMount from `owner.IsPlayer`, not the stat
+            // source. A worn enemy gun keeps firing and never jams or wears down.
+            using var rig = new Rig(MakeDef(magazineSize: 30, maxDurability: 100, reloadTime: 90f),
+                                    rng: new FixedRng(0.0001f),
+                                    stats: new EnemyWeaponStatSource(),
+                                    ownerIsPlayer: false);
+            rig.State.CurrentDurability = 25;   // worn: breaking 0.5 would jam a player weapon
+            rig.State.AutomaticTrigger = true;
+
+            int plans = HoldFor(rig, 30);
+
+            Assert.Greater(plans, 1, "A worn enemy weapon must keep firing.");
+            Assert.IsFalse(rig.State.Jammed, "Enemy weapons never jam (Weapon.as:1426).");
+            Assert.AreEqual(25, rig.State.CurrentDurability,
+                "Enemy weapons never lose durability (Weapon.as:1596-1599).");
         }
 
         // ── Owner stat multipliers (IWeaponStatSource) ────────────────────────
@@ -1081,7 +1112,7 @@ namespace PFE.Tests.EditMode.Systems.Weapons
         [Test]
         public void CurrentDurabilityReactiveProperty_TracksFiring()
         {
-            using var rig = new Rig(MakeDef(maxDurability: 100));
+            using var rig = new Rig(MakeDef(maxDurability: 100), stats: new FakeWeaponStats());
             var seen = new List<int>();
             rig.State.StateChanged += () => seen.Add(rig.State.CurrentDurability);
 

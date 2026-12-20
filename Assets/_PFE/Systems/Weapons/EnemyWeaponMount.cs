@@ -311,16 +311,24 @@ namespace PFE.Systems.Weapons
                 return;
             }
 
+            bool ownerIsPlayer = _owner != null && _owner.IsPlayer;
+
             // ── AS3 `Weapon.as:339-342` — every non-player weapon is `auto = true` at construction ─
             //
             // The oracle sets `this.auto = true` when `!owner.player`, which bypasses the click-edge
             // debounce (`Weapon.as:1297-1302`) for every enemy weapon. The local player arms through
             // PlayerWeaponLoadout, but remote player bodies (PfeRemotePlayerUnit, `IsPlayer`) also use
             // this mount and must keep the debounce their FireHeld input commands expect.
-            if (_owner == null || !_owner.IsPlayer)
+            if (!ownerIsPlayer)
             {
                 _controller.State.AutomaticTrigger = true;
             }
+
+            // AS3 `this.owner.player` — jam/misfire (`Weapon.as:1426`) and durability wear
+            // (`Weapon.as:1596-1599`, `WClub.as:694-707`) are player-only. The factory's `npcOwner`
+            // proxy follows `ammoSource == null`, which a peer body has not received yet on its
+            // first arm; the owner's own `IsPlayer` is the authoritative answer `owner.player` is.
+            _controller.State.OwnerIsPlayer = ownerIsPlayer;
 
             // ── AS3 `Weapon.krep` — set once, at construction, exactly where the oracle sets it ────
             //

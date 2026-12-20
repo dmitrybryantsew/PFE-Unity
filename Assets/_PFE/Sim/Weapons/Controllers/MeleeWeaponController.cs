@@ -338,6 +338,10 @@ namespace PFE.Systems.Weapons.Controllers
         /// </summary>
         private float AllDamMult => _statSource != null ? _statSource.AllDamMult : 1f;
 
+        /// <summary>AS3 <c>World.w.alicorn</c> — wear is skipped while the Alicorn Armor is worn
+        /// (<c>WClub.as:698</c>). Null stat source answers false.</summary>
+        private bool AlicornForm => _statSource != null && _statSource.AlicornForm;
+
         /// <summary>
         /// The owner's weapon-skill <b>tier</b> for this weapon's skill code — AS3
         /// <c>(owner as UnitPlayer).pers.getWeapLevel(this.skill)</c> (<c>Weapon.as:1368</c>), a 0..5
@@ -744,7 +748,13 @@ namespace PFE.Systems.Weapons.Controllers
             // context and fell back to MeleeHitVolume's 1-damage branch. See Shoot().
             Shoot();
 
-            State.CurrentDurability = Mathf.Max(0, State.CurrentDurability - 1);
+            // AS3 WClub.crash (WClub.as:694-707) wears only a player-owned weapon
+            // (`if(owner.player)`) and never under the Alicorn Armor. `loc.train` is a land type the
+            // campaign does not model in this port. `State.OwnerIsPlayer` mirrors owner.player, so
+            // enemy melee weapons never wear out and cannot break. Per-impact crash timing remains
+            // tracked by CMB-12.
+            if (State.OwnerIsPlayer && !AlicornForm)
+                State.CurrentDurability = Mathf.Max(0, State.CurrentDurability - 1);
             State.KolShoot++;
             State.TShoot = 3;
             State.NoteShot();

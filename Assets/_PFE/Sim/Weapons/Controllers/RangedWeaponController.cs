@@ -671,12 +671,11 @@ namespace PFE.Systems.Weapons.Controllers
             }
 
             // ── Jam / misfire check ───────────────────────────────────────────
-            // AS3 (Weapon.as:1426-1446) guards this whole block with `this.owner && this.owner.player`,
-            // so enemy weapons never jam. The port applies it to every owner, which is a real
-            // divergence — but it is not one of the statId gaps this change is closing, and gating it
-            // here would need the test rig to grow a stat source, so it is recorded rather than fixed.
+            // AS3 Weapon.as:1426-1446 guards this whole block with `this.owner && this.owner.player`,
+            // so enemy weapons never jam or misfire. `State.OwnerIsPlayer` mirrors owner.player — the
+            // stat source cannot stand in for it, because enemy mounts carry an EnemyWeaponStatSource.
             float breaking = State.Breaking();
-            if (breaking > 0f)
+            if (State.OwnerIsPlayer && breaking > 0f)
             {
                 float rnd = _rng.NextFloat();
                 int   holderSafe = Mathf.Max(20, _def.magazineSize);
@@ -893,14 +892,26 @@ namespace PFE.Systems.Weapons.Controllers
 
             State.SetReloadState(false, State.ReloadProgress); // not reloading if just fired
 
-            // Consume durability (AS3: hp -= 1 + ammoHP, skipped in training/alicorn mode).
+            // Consume durability (AS3: hp -= 1 + ammoHP).
+            //
             // `ammoHP` is the `det` attribute — the round's extra wear, imported into
             // AmmoDefinition.extraDurabilityCost (Weapon.as:1598 `this.hp -= 1 + this.ammoHP`). It is
             // a bool in the port because no row carries a value other than 1, so a round either costs
             // one extra point or none. An unresolved round (null) adds nothing, matching AS3's
             // ammoHP = 0 default on the "неправильный патрон" branch.
-            int durabilityCost = 1 + (ammo != null && ammo.extraDurabilityCost ? 1 : 0);
-            State.CurrentDurability = Mathf.Max(0, State.CurrentDurability - durabilityCost);
+            //
+            // AS3 Weapon.as:1596-1599 gates the whole hit on
+            // `this.owner.player && this.tip < 4 && this.tip != 0 && !(loc.train || World.w.alicorn)`:
+            // enemies never wear out, tip 0 and tip 4/5+ are exempt, and the Alicorn Armor is exempt.
+            // `loc.train` is a land type the campaign does not model in this port. `State.OwnerIsPlayer`
+            // mirrors owner.player — an enemy mount still carries an EnemyWeaponStatSource.
+            int tip = (int)_def.weaponType;
+            bool wearBearingType = tip > 0 && tip < 4;
+            if (State.OwnerIsPlayer && !AlicornForm && wearBearingType)
+            {
+                int durabilityCost = 1 + (ammo != null && ammo.extraDurabilityCost ? 1 : 0);
+                State.CurrentDurability = Mathf.Max(0, State.CurrentDurability - durabilityCost);
+            }
 
             // Recoil (AS3 Weapon.as:1612-1617): the frame count is scaled, and a weapon that
             // recoils for more than 3 frames never drops below 3.

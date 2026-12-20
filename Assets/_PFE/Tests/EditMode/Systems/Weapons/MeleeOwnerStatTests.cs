@@ -685,5 +685,42 @@ namespace PFE.Tests.EditMode.Systems.Weapons
             UnityEngine.Object.DestroyImmediate(def);
             UnityEngine.Object.DestroyImmediate(udef);
         }
+
+        [Test]
+        public void MeleeWear_OnlyAppliesToAPlayerOwnedWeapon()
+        {
+            // AS3 WClub.crash (WClub.as:694-707) wears only when `owner.player`. The state's
+            // OwnerIsPlayer flag mirrors that, not the stat source: an enemy melee mount still
+            // carries an EnemyWeaponStatSource and must never wear down or break.
+            var def = MakeMelee(rapid: 20f, damage: 10f);
+
+            var playerState = new WeaponRuntimeState(def) { OwnerIsPlayer = true, CurrentDurability = 100 };
+            using (var playerCtrl = new MeleeWeaponController(playerState, new FakeStats()))
+            {
+                playerCtrl.HitVolume = new NullHitVolume();
+                playerCtrl.BeginAttack();
+                for (int i = 0; i < 20; i++)
+                    playerCtrl.Tick(Dt, Vector2.zero, Vector2.zero, new Vector2(5f, 0f));
+            }
+            Assert.AreEqual(99, playerState.CurrentDurability,
+                "A player-owned melee swing wears one point.");
+
+            var enemyState = new WeaponRuntimeState(def)
+            {
+                OwnerIsPlayer = false,
+                CurrentDurability = 100,
+            };
+            using (var enemyCtrl = new MeleeWeaponController(enemyState, new EnemyWeaponStatSource()))
+            {
+                enemyCtrl.HitVolume = new NullHitVolume();
+                enemyCtrl.BeginAttack();
+                for (int i = 0; i < 20; i++)
+                    enemyCtrl.Tick(Dt, Vector2.zero, Vector2.zero, new Vector2(5f, 0f));
+            }
+            Assert.AreEqual(100, enemyState.CurrentDurability,
+                "An enemy-owned melee weapon never loses durability (WClub.as:694-707).");
+
+            UnityEngine.Object.DestroyImmediate(def);
+        }
     }
 }

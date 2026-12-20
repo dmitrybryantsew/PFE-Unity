@@ -227,6 +227,25 @@ namespace PFE.Systems.Weapons
         public FactionType OwnerFaction = FactionType.Neutral;
 
         /// <summary>
+        /// AS3 <c>this.owner.player</c> — whether the unit that owns this weapon is a player.
+        ///
+        /// <para><b>What reads it.</b> The jam/misfire roll is guarded by <c>owner.player</c>
+        /// (<c>Weapon.as:1426</c>), ranged durability wear by
+        /// <c>owner.player &amp;&amp; tip &lt; 4 &amp;&amp; tip != 0</c> (<c>Weapon.as:1596-1599</c>) and melee wear
+        /// by <c>owner.player</c> in <c>WClub.crash</c> (<c>WClub.as:694-707</c>). Non-player
+        /// weapons therefore never jam, never misfire and never lose durability.</para>
+        ///
+        /// <para><b>Why it is not inferred from the stat source.</b> Enemy mounts also receive an
+        /// <c>IWeaponStatSource</c> (<c>EnemyWeaponStatSource</c>, the AI spread channel), so a
+        /// non-null source does not mean "player". The state starts false and is stamped by the
+        /// owner that knows whose weapon it is: <c>WeaponControllerFactory</c> from its
+        /// <c>npcOwner</c> flag (the local player's loadout passes the default <c>false</c>) and
+        /// <c>EnemyWeaponMount.Initialize</c> from <c>owner.IsPlayer</c> (remote player bodies are
+        /// <c>IsPlayer</c>, enemies are not) — the same split as <c>AutomaticTrigger</c>.</para>
+        /// </summary>
+        public bool OwnerIsPlayer;
+
+        /// <summary>
         /// The weapon's root <c>@perk</c> family — AS3's <c>this.opt[family]</c>
         /// (<c>Weapon.as:427</c>), the key <c>Weapon.setPers</c> tests before applying any of the ten
         /// perk stats (<c>:999-1041</c>). <c>null</c> or empty means "no family", which is AS3's state

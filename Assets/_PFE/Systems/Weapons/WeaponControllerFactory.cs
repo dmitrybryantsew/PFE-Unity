@@ -106,6 +106,10 @@ namespace PFE.Systems.Weapons
 
             var state = new WeaponRuntimeState(def);
             state.OwnerFaction = ownerFaction;
+            // AS3 `owner.player` — the jam/misfire and durability gates read this. The factory
+            // default (`npcOwner: false`) is the local player's loadout; EnemyWeaponMount re-stamps
+            // from the real owner's IsPlayer below.
+            state.OwnerIsPlayer = !_npcOwner;
             // AS3 `this.opt[node.@perk] = true` (Weapon.as:427): which of the ten perk families this
             // weapon opted into. `WeaponDefinition` does not carry `@perk` — the importer never read
             // it — so it is resolved from the shipped AllData row here and stamped onto the state,
@@ -167,6 +171,10 @@ namespace PFE.Systems.Weapons
 
             var state = new WeaponRuntimeState(def);
             state.OwnerFaction = ownerFaction;
+            // AS3 `owner.player` — the jam/misfire and durability gates read this. The factory
+            // default (`npcOwner: false`) is the local player's loadout; EnemyWeaponMount re-stamps
+            // from the real owner's IsPlayer below.
+            state.OwnerIsPlayer = !_npcOwner;
             // AS3 `this.opt[node.@perk] = true` (Weapon.as:427): which of the ten perk families this
             // weapon opted into. `WeaponDefinition` does not carry `@perk` — the importer never read
             // it — so it is resolved from the shipped AllData row here and stamped onto the state,
