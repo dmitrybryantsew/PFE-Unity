@@ -674,7 +674,11 @@ namespace PFE.Systems.Map.Rendering
             if (_backgroundSimParent == null)
             {
                 var go = new GameObject("BackgroundSimRooms");
-                go.transform.SetParent(transform, false);
+                // Deliberately NOT parented to RoomVisualController.transform: Initialize() moves
+                // this controller's transform to the host's presentation room origin on every room
+                // transition, which would teleport every background-simulated room right on top of
+                // the room the host just entered.
+                go.transform.position = Vector3.zero;
                 _backgroundSimParent = go.transform;
             }
             return _backgroundSimParent;
@@ -684,9 +688,15 @@ namespace PFE.Systems.Map.Rendering
         {
             if (root == null) return;
             Renderer[] renderers = root.GetComponentsInChildren<Renderer>(true);
+            bool hide = !visible;
             for (int i = 0; i < renderers.Length; i++)
             {
-                if (renderers[i] != null) renderers[i].enabled = visible;
+                // forceRenderingOff rather than enabled: animated props (RoomObjectVisualManager)
+                // and NPCs (UnitNPCController/NpcVisualAnimator) write Renderer.enabled during
+                // updates, which used to re-show parked rooms' props and bubbles; forceRenderingOff
+                // suppresses drawing unconditionally while preserving each renderer's true enabled
+                // state when the room is adopted back into presentation.
+                if (renderers[i] != null) renderers[i].forceRenderingOff = hide;
             }
         }
 
@@ -704,11 +714,14 @@ namespace PFE.Systems.Map.Rendering
 
             debugSettings = ResolveDebugSettings();
             Transform simParent = EnsureBackgroundSimParent();
+            Vector3 roomWorldPos = GetRoomWorldPosition(room);
 
             var bgGo = new GameObject("BgSim_Obj_" + room.id);
             bgGo.transform.SetParent(simParent, false);
+            bgGo.transform.position = roomWorldPos;
             var physGo = new GameObject("BgSim_Phys_" + room.id);
             physGo.transform.SetParent(simParent, false);
+            physGo.transform.position = roomWorldPos;
 
             var triggers = new PFE.Systems.Map.Scripting.AreaTriggerSystem(
                 promptPublisher: null,
@@ -767,12 +780,20 @@ namespace PFE.Systems.Map.Rendering
         /// <summary>Tear down every background-simulated room (land transition or controller destroy).</summary>
         public void ClearAllBackgroundRoomSimulations()
         {
-            if (_backgroundSims.Count == 0) return;
-            var all = new List<BackgroundRoomSim>(_backgroundSims.Values);
-            _backgroundSims.Clear();
-            for (int i = 0; i < all.Count; i++)
+            if (_backgroundSims.Count > 0)
             {
-                DestroyBackgroundSim(all[i]);
+                var all = new List<BackgroundRoomSim>(_backgroundSims.Values);
+                _backgroundSims.Clear();
+                for (int i = 0; i < all.Count; i++)
+                {
+                    DestroyBackgroundSim(all[i]);
+                }
+            }
+
+            if (_backgroundSimParent != null)
+            {
+                DestroyObject(_backgroundSimParent.gameObject);
+                _backgroundSimParent = null;
             }
         }
 
@@ -795,14 +816,17 @@ namespace PFE.Systems.Map.Rendering
             if (_backgroundSims.ContainsKey(roomInstance)) return;
 
             Transform simParent = EnsureBackgroundSimParent();
+            Vector3 parkedWorldPos = GetRoomWorldPosition(roomInstance);
             if (_activeBgObjectsGroup != null)
             {
                 _activeBgObjectsGroup.SetParent(simParent, false);
+                _activeBgObjectsGroup.position = parkedWorldPos;
                 SetRenderersVisible(_activeBgObjectsGroup, false);
             }
             if (_activePhysObjectsGroup != null)
             {
                 _activePhysObjectsGroup.SetParent(simParent, false);
+                _activePhysObjectsGroup.position = parkedWorldPos;
                 SetRenderersVisible(_activePhysObjectsGroup, false);
             }
 
@@ -1039,11 +1063,13 @@ namespace PFE.Systems.Map.Rendering
                 if (_activeBgObjectsGroup != null)
                 {
                     _activeBgObjectsGroup.SetParent(backgroundObjectParent, false);
+                    _activeBgObjectsGroup.localPosition = Vector3.zero;
                     SetRenderersVisible(_activeBgObjectsGroup, true);
                 }
                 if (_activePhysObjectsGroup != null)
                 {
                     _activePhysObjectsGroup.SetParent(backgroundPhysicalObjectParent, false);
+                    _activePhysObjectsGroup.localPosition = Vector3.zero;
                     SetRenderersVisible(_activePhysObjectsGroup, true);
                 }
 
@@ -1275,14 +1301,19 @@ namespace PFE.Systems.Map.Rendering
         /// </summary>
         private Vector3 GetRoomWorldPosition()
         {
-            if (roomInstance == null)
+            return GetRoomWorldPosition(roomInstance);
+        }
+
+        private static Vector3 GetRoomWorldPosition(RoomInstance room)
+        {
+            if (room == null)
                 return Vector3.zero;
 
-            int borderOffset = Mathf.Max(0, roomInstance.borderOffset);
-            
+            int borderOffset = Mathf.Max(0, room.borderOffset);
+
             Vector2 roomPixelPos = new Vector2(
-                WorldCoordinates.RoomOriginPixelX(roomInstance.landPosition.x, borderOffset),
-                WorldCoordinates.RoomOriginPixelY(roomInstance.landPosition.y, borderOffset)
+                WorldCoordinates.RoomOriginPixelX(room.landPosition.x, borderOffset),
+                WorldCoordinates.RoomOriginPixelY(room.landPosition.y, borderOffset)
             );
 
             return WorldCoordinates.PixelToUnity(roomPixelPos);

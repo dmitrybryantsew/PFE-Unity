@@ -51,6 +51,30 @@ namespace PFE.Systems.Map.Rendering
             Vector2 impactPointWorldUnits,
             PfeDebugSettings debugSettings)
         {
+            return ApplyHit(
+                tile, destroyAmount, decal, room, decals, impactPointWorldUnits, debugSettings,
+                out _, out _);
+        }
+
+        /// <summary>
+        /// Overload of <see cref="ApplyHit(TileData, float, DecalType, RoomInstance, TileDecalLayer, Vector2, PfeDebugSettings)"/>
+        /// that also returns whether a wall decal was resolved and the exact world-unit point inside
+        /// the struck tile where it lands (computed even when <paramref name="decals"/> is null for a
+        /// headless/background-simulated room so replication can stamp at the same point on clients).
+        /// </summary>
+        public static bool ApplyHit(
+            TileData tile,
+            float destroyAmount,
+            DecalType decal,
+            RoomInstance room,
+            TileDecalLayer decals,
+            Vector2 impactPointWorldUnits,
+            PfeDebugSettings debugSettings,
+            out bool stampedDecal,
+            out Vector2 stampedDecalWorldUnits)
+        {
+            stampedDecal = false;
+            stampedDecalWorldUnits = default;
             if (tile == null) return false;
 
             bool destroyOn  = room == null || room.environment == null || room.environment.destroyOn;
@@ -85,7 +109,8 @@ namespace PFE.Systems.Map.Rendering
             // the visible half moved ahead of the early return.
             if (decision.DrawDecal)
             {
-                StampDecal(tile, room, decals, decision, impactPointWorldUnits);
+                stampedDecal = true;
+                stampedDecalWorldUnits = StampDecal(tile, room, decals, decision, impactPointWorldUnits);
             }
 
             if (decision.Outcome == TileHitOutcome.Ignored ||
@@ -155,19 +180,13 @@ namespace PFE.Systems.Map.Rendering
         // AS3 `Grafon.dyrka` — the hit mark a non-lethal hit leaves. The rolls are the oracle's own
         // (`_loc11_`, `_loc12_` and the gate roll), which is why this stays on UnityEngine.Random:
         // presentation jitter, exactly as the TileCollider copy it replaces.
-        private static void StampDecal(
+        private static Vector2 StampDecal(
             in TileData tile,
             RoomInstance room,
             TileDecalLayer decals,
             in TileHitDecision decision,
             Vector2 impactPointWorldUnits)
         {
-            if (decals == null)
-            {
-                ReportNoLayer(room);
-                return;
-            }
-
             Rect solid = tile.GetBounds();
             float halfW = solid.width  * 0.5f * TileQueryConstants.PixelToUnit;
             float halfH = solid.height * 0.5f * TileQueryConstants.PixelToUnit;
@@ -180,6 +199,14 @@ namespace PFE.Systems.Map.Rendering
                 new TileDecalRules.TilePointPx(centre.x - halfW, centre.y - halfH),
                 new TileDecalRules.TilePointPx(centre.x + halfW, centre.y + halfH),
                 depth);
+
+            Vector2 placedWorld = new Vector2(placed.X, placed.Y);
+
+            if (decals == null)
+            {
+                ReportNoLayer(room);
+                return placedWorld;
+            }
 
             // The AS3 material argument is the raw `mat` index, not the port's MaterialType — see
             // TileDecalRules.Resolve. `TileData.material` stores the raw index (TileDecoder casts it).
@@ -195,6 +222,7 @@ namespace PFE.Systems.Map.Rendering
                 Random.value);  // AS3 the single gate roll
 
             decals.Stamp(decal, new Vector3(placed.X, placed.Y, 0f), Random.value);
+            return placedWorld;
         }
 
         // Which of this cell's four orthogonal neighbours still hold a solid tile — AS3's "does the

@@ -827,6 +827,20 @@ namespace PFE.Systems.Physics
         public bool WallLeft => wallLeft;
         public bool WallRight => wallRight;
         public int FacingDirection => facingDirection;
+
+        /// <summary>
+        /// Explicitly synchronize the motor's facing direction (e.g. from room placement or NPC turn)
+        /// so step 8 does not overwrite <c>transform.localScale.x</c> back to the default +1 on the
+        /// next tick.
+        /// </summary>
+        public void SetFacingDirection(int direction)
+        {
+            if (direction == 0) return;
+            facingDirection = direction < 0 ? -1 : 1;
+            Vector3 scale = transform.localScale;
+            scale.x = Mathf.Abs(scale.x) * facingDirection;
+            transform.localScale = scale;
+        }
         public float VelocityX => dx;
         public float VelocityY => dy;
         public Vector2 PixelPosition => new Vector2(MotorData.Px, MotorData.Py);

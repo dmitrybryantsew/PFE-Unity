@@ -1548,6 +1548,21 @@ namespace PFE.Systems.Map
             return MapObjectDataUtility.GetAttribute(attributes, key, defaultValue);
         }
 
+        public void SetAttribute(string key, string value)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            attributes ??= new List<MapObjectAttributeData>();
+            for (int i = 0; i < attributes.Count; i++)
+            {
+                if (string.Equals(attributes[i].key, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    attributes[i] = new MapObjectAttributeData { key = key, value = value ?? string.Empty };
+                    return;
+                }
+            }
+            attributes.Add(new MapObjectAttributeData { key = key, value = value ?? string.Empty });
+        }
+
         public void Activate() { }
         public void Deactivate() { }
         public void Update() { }

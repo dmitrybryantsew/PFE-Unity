@@ -72,13 +72,16 @@ namespace PFE.Systems.Map.Rendering
 
         /// <summary>
         /// One mark's CPU-side state. The GPU half lives in the shared mesh at the same index:
-        /// slot i owns vertices <c>[i*4 .. i*4+3]</c>. Only the position is kept — <see cref="ClearCell"/>
-        /// tests it against the cell rect, which is why the erase pass does not need to know the quad.
+        /// slot i owns vertices <c>[i*4 .. i*4+3]</c>. <see cref="SubmeshIndex"/> records which texture
+        /// bucket owns the quad's indices, because every frame under <c>Resources/TileDecals</c> is its
+        /// own PNG rather than an atlas — locking one <c>mainTexture</c> for the whole mesh made every
+        /// later plasma/bullet/laser decal in the room sample whichever texture happened to land first.
         /// </summary>
         struct DecalSlot
         {
             public bool Active;
             public Vector3 WorldPosition;
+            public int SubmeshIndex;
         }
 
         /// <summary>
@@ -119,8 +122,17 @@ namespace PFE.Systems.Map.Rendering
         MeshFilter _meshFilter;
         MeshRenderer _meshRenderer;
         Mesh _mesh;
+        Shader _shader;
+        readonly Dictionary<Texture, int> _textureToSubmesh = new Dictionary<Texture, int>();
+        readonly List<Material> _materials = new List<Material>();
+        bool _materialsDirty;
+        bool _indicesDirty;
+
         DecalVertex[] _vertices;
         int[] _indices;
+        int[] _submeshQuadCounts;
+        int[] _submeshStartOffsets;
+        int[] _submeshWriteOffsets;
         int _touchedFrom = int.MaxValue;
         int _touchedTo;
 
@@ -163,10 +175,19 @@ namespace PFE.Systems.Map.Rendering
             // above hid: one throw on the first hit, then a room full of decals that did not exist.
             if (_meshFilter == null || _meshFilter.sharedMesh == null) return false;
 
+            int submesh = GetOrCreateSubmesh(sprite.texture);
+            if (submesh < 0) return false;
+
             int slot = Take();
             WriteQuad(slot, sprite, worldPosition, scale, rotationRadians * Mathf.Rad2Deg);
-            _slots[slot] = new DecalSlot { Active = true, WorldPosition = worldPosition };
+            _slots[slot] = new DecalSlot
+            {
+                Active = true,
+                WorldPosition = worldPosition,
+                SubmeshIndex = submesh,
+            };
             Touch(slot, slot + 1);
+            _indicesDirty = true;
             Flush();
             return true;
         }
@@ -252,6 +273,7 @@ namespace PFE.Systems.Map.Rendering
             if (dropped > 0)
             {
                 Touch(0, _slots.Count);
+                _indicesDirty = true;
                 Flush();
             }
 
@@ -284,10 +306,16 @@ namespace PFE.Systems.Map.Rendering
         /// </summary>
         public void Clear()
         {
-            for (int i = 0; i < _slots.Count; i++)
+            int count = _slots.Count;
+            if (count > 0)
             {
-                if (_slots[i].Active) ZeroQuad(i);
-                _slots[i] = new DecalSlot();
+                for (int i = 0; i < count; i++)
+                {
+                    if (_slots[i].Active) ZeroQuad(i);
+                }
+                Touch(0, count);
+                _slots.Clear();
+                _indicesDirty = true;
             }
             _next = 0;
             Flush();
@@ -308,6 +336,26 @@ namespace PFE.Systems.Map.Rendering
             int recycled = _next;
             _next = (_next + 1) % _slots.Count;
             return recycled;
+        }
+
+        private int GetOrCreateSubmesh(Texture texture)
+        {
+            if (texture == null || _shader == null) return -1;
+
+            if (_textureToSubmesh.TryGetValue(texture, out int existing))
+            {
+                return existing;
+            }
+
+            var material = new Material(_shader) { name = "TileDecalLayer:" + texture.name };
+            material.SetColor("_Color", Color.white);
+            material.mainTexture = texture;
+
+            int index = _materials.Count;
+            _materials.Add(material);
+            _textureToSubmesh[texture] = index;
+            _materialsDirty = true;
+            return index;
         }
 
         /// <summary>
@@ -339,11 +387,6 @@ namespace PFE.Systems.Map.Rendering
                 new Vector3(scale, scale, 1f));
 
             Texture texture = sprite.texture;
-            if (_meshRenderer != null && _meshRenderer.sharedMaterial != null && _meshRenderer.sharedMaterial.mainTexture == null && texture != null)
-            {
-                _meshRenderer.sharedMaterial.mainTexture = texture;
-            }
-
             float texWidth = texture != null ? texture.width : 1f;
             float texHeight = texture != null ? texture.height : 1f;
             var uvMin = new Vector2(rect.x / texWidth, rect.y / texHeight);
@@ -390,8 +433,9 @@ namespace PFE.Systems.Map.Rendering
         }
 
         /// <summary>
-        /// Uploads the touched vertex range and refreshes bounds and visibility. Stamps are
-        /// event-driven (tile hits), so this runs once per mutation burst, not per frame.
+        /// Uploads the touched vertex range, rebuilds the per-texture submesh index ranges, and
+        /// refreshes bounds and visibility. Stamps are event-driven (tile hits), so this runs once per
+        /// mutation burst, not per frame.
         /// </summary>
         private void Flush()
         {
@@ -424,6 +468,18 @@ namespace PFE.Systems.Map.Rendering
 
             if (!any)
             {
+                if (_indicesDirty && _materials.Count > 0)
+                {
+                    _mesh.subMeshCount = _materials.Count;
+                    for (int m = 0; m < _materials.Count; m++)
+                    {
+                        _mesh.SetSubMesh(
+                            m,
+                            new SubMeshDescriptor(0, 0, MeshTopology.Triangles),
+                            MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
+                    }
+                    _indicesDirty = false;
+                }
                 _meshRenderer.enabled = false;
                 return;
             }
@@ -432,16 +488,89 @@ namespace PFE.Systems.Map.Rendering
             bounds.Expand(4f);
             _mesh.bounds = bounds;
 
-            // The submesh range is fixed (every quad is always addressable, unused ones are degenerate)
-            // but its bounds are not: they were declared empty at creation, so they have to follow the
-            // live slots or the range is culled as an empty box. Same value as `_mesh.bounds`, from the
-            // same pass, so the two cannot drift.
-            _mesh.SetSubMesh(
-                0,
-                new SubMeshDescriptor(0, _indices.Length, MeshTopology.Triangles) { bounds = bounds },
-                MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
+            if (_indicesDirty)
+            {
+                RebuildSubmeshes(bounds);
+                _indicesDirty = false;
+            }
+
+            if (_materialsDirty)
+            {
+                _meshRenderer.sharedMaterials = _materials.ToArray();
+                _materialsDirty = false;
+            }
 
             _meshRenderer.enabled = true;
+        }
+
+        private void RebuildSubmeshes(Bounds bounds)
+        {
+            int submeshCount = _materials.Count;
+            if (submeshCount <= 0) return;
+
+            if (_submeshQuadCounts == null || _submeshQuadCounts.Length < submeshCount)
+            {
+                int newSize = Mathf.Max(submeshCount, 8);
+                _submeshQuadCounts = new int[newSize];
+                _submeshStartOffsets = new int[newSize];
+                _submeshWriteOffsets = new int[newSize];
+            }
+
+            for (int m = 0; m < submeshCount; m++)
+            {
+                _submeshQuadCounts[m] = 0;
+            }
+
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                DecalSlot slot = _slots[i];
+                if (!slot.Active) continue;
+                _submeshQuadCounts[slot.SubmeshIndex]++;
+            }
+
+            int totalIndices = 0;
+            for (int m = 0; m < submeshCount; m++)
+            {
+                _submeshStartOffsets[m] = totalIndices;
+                _submeshWriteOffsets[m] = totalIndices;
+                totalIndices += _submeshQuadCounts[m] * 6;
+            }
+
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                DecalSlot slot = _slots[i];
+                if (!slot.Active) continue;
+
+                int m = slot.SubmeshIndex;
+                int t = _submeshWriteOffsets[m];
+                int v = i * 4;
+                _indices[t + 0] = v + 0;
+                _indices[t + 1] = v + 1;
+                _indices[t + 2] = v + 2;
+                _indices[t + 3] = v + 0;
+                _indices[t + 4] = v + 2;
+                _indices[t + 5] = v + 3;
+                _submeshWriteOffsets[m] = t + 6;
+            }
+
+            if (totalIndices > 0)
+            {
+                _mesh.SetIndexBufferData(
+                    _indices, 0, 0, totalIndices,
+                    MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
+            }
+
+            _mesh.subMeshCount = submeshCount;
+            for (int m = 0; m < submeshCount; m++)
+            {
+                _mesh.SetSubMesh(
+                    m,
+                    new SubMeshDescriptor(_submeshStartOffsets[m], _submeshQuadCounts[m] * 6, MeshTopology.Triangles)
+                    {
+                        bounds = bounds,
+                    },
+                    MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
+            }
         }
 
         /// <summary>
@@ -474,20 +603,14 @@ namespace PFE.Systems.Map.Rendering
             _meshRenderer.shadowCastingMode = ShadowCastingMode.Off;
             _meshRenderer.receiveShadows = false;
 
-            Shader shader = Shader.Find("Universal Render Pipeline/2D/Sprite-Lit-Default")
-                         ?? Shader.Find("Sprites/Default");
+            _shader = Shader.Find("Universal Render Pipeline/2D/Sprite-Lit-Default")
+                   ?? Shader.Find("Sprites/Default");
 
-            if (shader == null)
+            if (_shader == null)
             {
                 Debug.LogError(
                     "[TileDecalLayer] No sprite shader found; tile decals will not draw. " +
                     "Expected Universal Render Pipeline/2D/Sprite-Lit-Default.");
-            }
-            else
-            {
-                var material = new Material(shader) { name = "TileDecalLayer:decals" };
-                material.SetColor("_Color", Color.white);
-                _meshRenderer.sharedMaterial = material;
             }
 
             int vertexCount = MaxDecals * 4;
@@ -501,29 +624,12 @@ namespace PFE.Systems.Map.Rendering
 
             _vertices = new DecalVertex[vertexCount];
             _indices = new int[indexCount];
-            for (int quad = 0; quad < MaxDecals; quad++)
-            {
-                int v = quad * 4;
-                int t = quad * 6;
-                _indices[t + 0] = v + 0;
-                _indices[t + 1] = v + 1;
-                _indices[t + 2] = v + 2;
-                _indices[t + 3] = v + 0;
-                _indices[t + 4] = v + 2;
-                _indices[t + 5] = v + 3;
-            }
 
             _mesh.MarkDynamic();
             _mesh.SetVertexBufferParams(vertexCount, DecalVertex.Layout);
 
-            // Same invariant as RoomTerrainMeshLayer's constructor: the index buffer uploaded below
-            // draws all MaxDecals quads from the first stamp onwards, so every slot must be a defined
-            // degenerate quad before the renderer enables. SetVertexBufferParams promises nothing
-            // about content, and the first stamp's partial upload would otherwise leave hundreds of
-            // never-stamped slots rasterizing whatever the memory happened to hold — full-screen
-            // garbage that differs every run. The managed array is zeroed at creation; upload it once.
-            // (The allocation sits above this call — passing a null array here is the NRE the
-            // projectile-impact path surfaced.)
+            // Same invariant as RoomTerrainMeshLayer's constructor: upload the zeroed vertex array once
+            // so the GPU buffer holds defined coordinates from the first stamp onwards.
             _mesh.SetVertexBufferData(
                 _vertices, 0, 0, vertexCount, 0,
                 MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
@@ -537,24 +643,17 @@ namespace PFE.Systems.Map.Rendering
             _mesh.SetIndexBufferParams(indexCount, IndexFormat.UInt32);
             _mesh.SetIndexBufferData(_indices, 0, 0, indexCount);
 
-            // The same missing-submesh trap as `RoomTerrainMeshLayer.UploadIndexBuffer`: allocating the
-            // index buffer does not give submesh 0 a range, and a mesh whose submesh range is empty
-            // renders nothing while looking perfectly healthy from the C# side. Bounds start empty and
-            // are refreshed from the live slots in `Flush`.
-            _mesh.SetSubMesh(
-                0,
-                new SubMeshDescriptor(0, indexCount, MeshTopology.Triangles),
-                MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
-
             _meshFilter.sharedMesh = _mesh;
         }
 
         private void OnDestroy()
         {
-            if (_meshRenderer != null && _meshRenderer.sharedMaterial != null)
+            for (int i = 0; i < _materials.Count; i++)
             {
-                DestroyObject(_meshRenderer.sharedMaterial);
+                DestroyObject(_materials[i]);
             }
+            _materials.Clear();
+            _textureToSubmesh.Clear();
 
             if (_mesh != null)
             {
