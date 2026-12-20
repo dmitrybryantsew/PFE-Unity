@@ -212,6 +212,25 @@ namespace PFE.Tests.Editor
             Assert.AreEqual(-5, item?.VaultQuantity);
         }
 
+        [Test]
+        public void RemoveItem_LastCarriedUnit_OfStashedItem_KeepsVaultQuantity()
+        {
+            // ITM-01 / Invent.as:1373-1411 — minusItem leaves the row at kol = 0 so `vault` survives.
+            var inventory = new GameInventory();
+            inventory.AddItem(_stackableItem, 10);
+            inventory.GetItem(_stackableItem.itemId).VaultQuantity = 6;
+
+            bool result = inventory.RemoveItem(_stackableItem.itemId, 4);
+
+            Assert.IsTrue(result);
+            var item = inventory.GetItem(_stackableItem.itemId);
+            Assert.IsNotNull(item, "Removing the last carried unit must not delete the stashed row");
+            Assert.AreEqual(0, item.Quantity);
+            Assert.AreEqual(6, item.VaultQuantity, "The vault quantity must survive the removal");
+            Assert.IsTrue(inventory.HasItem(_stackableItem.itemId, 6, checkVault: true));
+            Assert.IsFalse(inventory.HasItem(_stackableItem.itemId, 1, checkVault: false));
+        }
+
         #endregion
 
         #region Query Tests

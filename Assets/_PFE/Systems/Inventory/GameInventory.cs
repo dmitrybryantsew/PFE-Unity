@@ -433,8 +433,11 @@ namespace PFE.Systems.Inventory
                 item.Quantity -= quantity;
             }
 
-            // Remove if empty AND no vault debt
-            if (item.Quantity <= 0 && item.VaultQuantity >= 0)
+            // Remove only when both halves are empty. AS3 `Invent.minusItem` (:1373-1411) leaves
+            // the row at `kol = 0` so a stashed `vault` count survives; a positive VaultQuantity is
+            // live storage and must not be discarded, and a negative one is an `allowVault` debt
+            // that keeps its row too. Zero-vault rows still get cleaned up.
+            if (item.Quantity <= 0 && item.VaultQuantity == 0)
             {
                 items.Remove(itemId);
                 OnItemRemoved?.Invoke(item);
