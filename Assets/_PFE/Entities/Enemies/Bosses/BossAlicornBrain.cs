@@ -764,7 +764,7 @@ namespace PFE.Entities.Enemies.Bosses
             ApplyInvisibilityVisual();
         }
 
-        void LeaveInvisibility()
+        public void LeaveInvisibility()
         {
             _superInvis = false;
             ApplyInvisibilityVisual();

@@ -1,6 +1,9 @@
+using System.Collections.Generic;
 using System.Reflection;
+using Type = System.Type;
 using NUnit.Framework;
 using UnityEngine;
+using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Enemies;
 using PFE.Entities.Enemies.Archetypes;
@@ -8,6 +11,7 @@ using PFE.Entities.Enemies.Bosses;
 using PFE.Entities.Units;
 using PFE.Sim.Units;
 using PFE.Systems.Combat;
+using PFE.Systems.Map;
 
 namespace PFE.Tests.Editor.Combat
 {
@@ -814,6 +818,619 @@ namespace PFE.Tests.Editor.Combat
             {
                 Object.DestroyImmediate(go);
             }
+        }
+    }
+
+    [TestFixture]
+    public sealed class StealthAlphaAndDeathCleanupTests
+    {
+        private sealed class TestUnit : UnitController
+        {
+            protected override bool DropsLootOnDeath => false;
+        }
+
+        private readonly List<Object> _cleanup = new List<Object>();
+        private GameObject _root;
+        private TestUnit _unit;
+        private UnitStats _stats;
+        private UnitDefinition _definition;
+        private SpriteRenderer _renderer;
+
+        [SetUp]
+        public void SetUp()
+        {
+            SimAuthorityContext.Reset();
+
+            _root = new GameObject("StealthAlphaTestUnit");
+            _cleanup.Add(_root);
+            _root.AddComponent<Rigidbody2D>();
+            _root.AddComponent<BoxCollider2D>();
+
+            var visual = new GameObject("Visual");
+            visual.transform.SetParent(_root.transform, false);
+            _renderer = visual.AddComponent<SpriteRenderer>();
+            _renderer.color = Color.white;
+
+            _unit = _root.AddComponent<TestUnit>();
+            _definition = ScriptableObject.CreateInstance<UnitDefinition>();
+            _definition.bloodType = BloodType.Red;
+            _definition.leavesCorpse = true;
+            _cleanup.Add(_definition);
+            _stats = new UnitStats(100f, 100f);
+
+            _unit.SetVisualRenderer(_renderer);
+            _unit.Initialize(_definition, _stats);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            for (int i = _cleanup.Count - 1; i >= 0; i--)
+            {
+                if (_cleanup[i] != null) Object.DestroyImmediate(_cleanup[i]);
+            }
+            _cleanup.Clear();
+            SimAuthorityContext.Reset();
+        }
+
+        private static FieldInfo FieldOf(Type type, string name)
+        {
+            FieldInfo field = type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, "Missing private field " + type.Name + "." + name);
+            return field;
+        }
+
+        private static T GetPrivate<T>(Type type, object target, string name)
+            => (T)FieldOf(type, name).GetValue(target);
+
+        private static void SetPrivate(Type type, object target, string name, object value)
+            => FieldOf(type, name).SetValue(target, value);
+
+        private static void InvokePrivate(Type type, object target, string name, params object[] args)
+        {
+            MethodInfo method = type.GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(method, "Missing private method " + type.Name + "." + name);
+            method.Invoke(target, args);
+        }
+
+        [Test]
+        public void SetStealthAlpha_RestoresRendererAlphaToOne()
+        {
+            _unit.SetStealthAlpha(0.2f);
+            Assert.AreEqual(0.2f, _unit.StealthAlpha, 1e-4f);
+            Assert.AreEqual(0.2f, _renderer.color.a, 1e-4f);
+
+            _unit.SetStealthAlpha(1f);
+            Assert.AreEqual(1f, _unit.StealthAlpha, 1e-4f);
+            Assert.AreEqual(1f, _renderer.color.a, 1e-4f,
+                "restoring stealth alpha to 1 must write alpha 1 back onto the renderer");
+        }
+
+        [Test]
+        public void SetStealthAlphaAtFull_DoesNotClobberUnrelatedRendererAlpha()
+        {
+            _renderer.color = new Color(1f, 0.5f, 0.25f, 0.4f);
+            _unit.SetStealthAlpha(1f);
+
+            Assert.AreEqual(0.4f, _renderer.color.a, 1e-4f,
+                "full stealth alpha with no fade applied must remain a no-op");
+        }
+
+        [Test]
+        public void SetStealthAlpha_OnDeadUnit_StaysOpaque()
+        {
+            _unit.SetStealthAlpha(0.2f);
+            _unit.TakeDamage(100f);
+            Assert.IsFalse(_unit.IsAlive);
+
+            _unit.SetStealthAlpha(0.1f);
+
+            Assert.AreEqual(1f, _unit.StealthAlpha, 1e-4f, "a corpse must not be cloaked");
+            Assert.AreEqual(1f, _renderer.color.a, 1e-4f);
+        }
+
+        [Test]
+        public void OnDeath_ClearsTelekinesisGlow()
+        {
+            Color baseColor = _renderer.color;
+            _unit.SetTelekinesisGlow(true);
+            Assert.IsTrue(_unit.IsTelekinesisGlowActive);
+            Assert.AreNotEqual(baseColor.r, _renderer.color.r);
+
+            _unit.TakeDamage(100f);
+
+            Assert.IsFalse(_unit.IsAlive);
+            Assert.IsFalse(_unit.IsTelekinesisGlowActive, "death must clear the telekinetic aura");
+            Assert.AreEqual(baseColor.r, _renderer.color.r, 1e-4f);
+            Assert.AreEqual(baseColor.g, _renderer.color.g, 1e-4f);
+            Assert.AreEqual(baseColor.b, _renderer.color.b, 1e-4f);
+            Assert.AreEqual(1f, _renderer.color.a, 1e-4f);
+        }
+
+        [Test]
+        public void EnterCorpse_ClearsShieldPoolAndVulnerabilityMultiplier()
+        {
+            _stats.ShitHp = 300f;
+            _unit.AllVulnerabilityMultiplier = 0.6f;
+
+            _unit.TakeDamage(100f);
+
+            Assert.IsFalse(_unit.IsAlive);
+            Assert.AreEqual(0f, _stats.ShitHp, 1e-4f, "a corpse must not keep a shield pool");
+            Assert.AreEqual(0f, _unit.ShieldHp, 1e-4f);
+            Assert.AreEqual(1f, _unit.AllVulnerabilityMultiplier, 1e-4f,
+                "shield resistance must not outlive the shield");
+            Assert.IsTrue(_unit.IsCorpse);
+        }
+
+        [Test]
+        public void ApplyDissolveFrame_ShaderPathUsesFullAlpha_EvenWithStaleStealthAlpha()
+        {
+            _unit.SetStealthAlpha(0.2f);
+            _unit.TakeDamage(100f, DamageType.Plasma);
+
+            Assert.IsFalse(_unit.IsAlive);
+            Assert.IsTrue(_unit.IsDissolvingCorpse, "plasma death starts a dissolve");
+            Assert.AreEqual(1f, _unit.StealthAlpha, 1e-4f, "death clears the cloak opacity");
+            Assert.AreEqual(1f, _renderer.color.a, 1e-4f);
+
+            Material material = GetPrivate<Material>(typeof(UnitController), _unit, "_desintegrMaterial");
+            if (material == null)
+            {
+                Shader shader = Shader.Find("PFE/UnitDissolve");
+                if (shader != null)
+                {
+                    material = new Material(shader);
+                    _cleanup.Add(material);
+                    SetPrivate(typeof(UnitController), _unit, "_desintegrMaterial", material);
+                }
+            }
+            else
+            {
+                _cleanup.Add(material);
+            }
+
+            SetPrivate(typeof(UnitController), _unit, "_stealthAlpha", 0.05f);
+            InvokePrivate(typeof(UnitController), _unit, "ApplyDissolveFrame", 0);
+
+            Assert.AreEqual(1f, _renderer.color.a, 1e-4f,
+                "the shader dissolve path must use full alpha regardless of a stale stealth alpha");
+        }
+    }
+
+    [TestFixture]
+    public sealed class HiddenEnemyDeathVisibilityTests
+    {
+        private sealed class TestAlicornController : AlicornController
+        {
+            protected override bool DropsLootOnDeath => false;
+        }
+
+        private sealed class TestBossNecrController : BossNecrController
+        {
+            protected override bool DropsLootOnDeath => false;
+        }
+
+        private sealed class TestBossAlicornController : BossAlicornController
+        {
+            protected override bool DropsLootOnDeath => false;
+        }
+
+        private sealed class TestBeastController : BeastController
+        {
+            protected override bool DropsLootOnDeath => false;
+        }
+
+        private readonly List<Object> _cleanup = new List<Object>();
+        private bool _originalLandIsAlarmed;
+
+        [SetUp]
+        public void SetUp()
+        {
+            SimAuthorityContext.Reset();
+            _originalLandIsAlarmed = AlicornBrain.LandIsAlarmed;
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            AlicornBrain.LandIsAlarmed = _originalLandIsAlarmed;
+            for (int i = _cleanup.Count - 1; i >= 0; i--)
+            {
+                if (_cleanup[i] != null) Object.DestroyImmediate(_cleanup[i]);
+            }
+            _cleanup.Clear();
+            SimAuthorityContext.Reset();
+        }
+
+        private T Track<T>(T asset) where T : Object
+        {
+            _cleanup.Add(asset);
+            return asset;
+        }
+
+        private GameObject NewUnitObject(string name)
+        {
+            var go = Track(new GameObject(name));
+            go.AddComponent<Rigidbody2D>();
+            go.AddComponent<BoxCollider2D>();
+            return go;
+        }
+
+        private UnitDefinition NewDefinition(string id, BloodType bloodType = BloodType.Red)
+        {
+            var definition = Track(ScriptableObject.CreateInstance<UnitDefinition>());
+            definition.id = id;
+            definition.health = 100f;
+            definition.leavesCorpse = true;
+            definition.bloodType = bloodType;
+            return definition;
+        }
+
+        private static FieldInfo FieldOf(Type type, string name)
+        {
+            FieldInfo field = type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, "Missing private field " + type.Name + "." + name);
+            return field;
+        }
+
+        [Test]
+        public void CloakedAlicorn_BecomesVisibleBeforeCorpseOnDeath()
+        {
+            GameObject go = NewUnitObject("Alicorn");
+            var brain = go.AddComponent<AlicornBrain>();
+            var controller = go.AddComponent<TestAlicornController>();
+            var definition = NewDefinition("alicorn1");
+            var stats = new UnitStats(100f, 100f);
+            controller.Initialize(definition, stats);
+
+            MethodInfo superSila = typeof(AlicornBrain).GetMethod(
+                "SuperSila", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(superSila, "AlicornBrain.SuperSila must exist");
+            superSila.Invoke(brain, null);
+
+            Assert.IsTrue(brain.IsSuperCloaked, "precondition: tr1 cloak is active");
+            Assert.IsFalse(controller.IsVisible, "precondition: the cloaked alicorn is hidden");
+
+            controller.TakeDamage(100f);
+
+            Assert.IsFalse(controller.IsAlive);
+            Assert.IsTrue(controller.IsVisible, "death must unhide the alicorn before EnterCorpse");
+            Assert.IsFalse(brain.IsSuperCloaked);
+            Assert.IsTrue(controller.IsCorpse);
+        }
+
+        [Test]
+        public void HiddenBossNecr_BecomesVisibleOnFinalDeathBeforeCorpse()
+        {
+            GameObject go = NewUnitObject("BossNecr");
+            var brain = go.AddComponent<BossNecrBrain>();
+            var controller = go.AddComponent<TestBossNecrController>();
+            var definition = NewDefinition("bossnecr");
+            var stats = new UnitStats(100f, 100f);
+            controller.Initialize(definition, stats);
+            brain.SetState(EnemyAIState.Alert);
+
+            controller.TakeDamage(100000f);
+            Assert.IsTrue(controller.IsAlive, "first death revives into phase 2");
+            Assert.AreEqual(2, brain.PhaseIndex);
+
+            FieldOf(typeof(BossNecrBrain), "_superInvis").SetValue(brain, true);
+            FieldOf(typeof(BossNecrBrain), "_isShadow").SetValue(brain, true);
+            FieldOf(typeof(BossNecrBrain), "_protTicks").SetValue(brain, 60);
+            controller.SetVisible(false);
+
+            Assert.IsTrue(brain.IsSuperInvisible, "precondition: invisible defence form active");
+            Assert.IsTrue(brain.IsProtectActive, "precondition: protection timer active");
+            Assert.IsFalse(controller.IsVisible, "precondition: hidden by the defence form");
+
+            controller.TakeDamage(100000f);
+
+            Assert.IsFalse(controller.IsAlive);
+            Assert.IsTrue(controller.IsVisible, "final death must restore visibility before EnterCorpse");
+            Assert.IsFalse(brain.IsSuperInvisible);
+            Assert.IsFalse(brain.IsShadow);
+            Assert.IsFalse(brain.IsProtectActive);
+        }
+
+        [Test]
+        public void HiddenBossAlicorn_BecomesVisibleOnFinalDeathBeforeCorpse()
+        {
+            GameObject go = NewUnitObject("BossAlicorn");
+            var brain = go.AddComponent<BossAlicornBrain>();
+            var controller = go.AddComponent<TestBossAlicornController>();
+            var definition = NewDefinition("bossalicorn");
+            var stats = new UnitStats(100f, 100f);
+            controller.Initialize(definition, stats);
+            brain.SetState(EnemyAIState.Alert);
+
+            Assert.IsTrue(brain.IsShit, "precondition: phase-1 dome intact");
+            controller.TakeDamage(100000f);
+            Assert.IsTrue(controller.IsAlive, "first lethal hit breaks the dome and revives");
+            Assert.AreEqual(2, brain.PhaseIndex);
+            Assert.IsFalse(brain.IsShit);
+
+            FieldOf(typeof(BossAlicornBrain), "_superInvis").SetValue(brain, true);
+            controller.SetVisible(false);
+            Assert.IsTrue(brain.IsSuperInvisible, "precondition: phase-2 invisibility active");
+            Assert.IsFalse(controller.IsVisible, "precondition: boss is hidden");
+
+            controller.TakeDamage(100000f);
+
+            Assert.IsFalse(controller.IsAlive);
+            Assert.IsTrue(controller.IsVisible, "final death must leave invisibility before EnterCorpse");
+            Assert.IsFalse(brain.IsSuperInvisible);
+        }
+
+        [Test]
+        public void MineSlime_StaysHiddenWhileAlive_ButBecomesVisibleOnDeath()
+        {
+            GameObject go = NewUnitObject("MineSlime");
+            var brain = go.AddComponent<BeastBrain>();
+            var controller = go.AddComponent<TestBeastController>();
+            var definition = NewDefinition("pinkslime");
+            var stats = new UnitStats(100f, 100f);
+            controller.Initialize(definition, stats);
+
+            Assert.AreEqual(BeastKind.Slime, brain.Kind, "precondition: pinkslime resolves to the slime body");
+
+            controller.ApplyPlacement(new UnitInstance { unitId = "pinkslime", isMine = true });
+
+            Assert.IsTrue(brain.IsMineSlime, "precondition: the mine bit reached the brain");
+            Assert.IsTrue(controller.IsAlive);
+            Assert.IsFalse(controller.IsVisible, "an alive mine slime stays hidden");
+
+            controller.TakeDamage(stats.MaxHp.Value);
+
+            Assert.IsFalse(controller.IsAlive);
+            Assert.IsTrue(controller.IsVisible, "death must unhide a mine slime before EnterCorpse");
+        }
+
+        [Test]
+        public void NpcRevealAlpha_DoesNotClobberRendererAfterDeath()
+        {
+            GameObject go = NewUnitObject("Npc");
+            var visual = Track(new GameObject("Visual"));
+            visual.transform.SetParent(go.transform, false);
+            var renderer = visual.AddComponent<SpriteRenderer>();
+            go.AddComponent<UnitNpcBrain>();
+            var controller = go.AddComponent<UnitNPCController>();
+            controller.SetVisualRenderer(renderer);
+            controller.Initialize(null, new UnitStats(100f, 100f));
+
+            controller.TakeDamage(100f);
+            Assert.IsFalse(controller.IsAlive);
+
+            Color sentinel = new Color(0.2f, 0.4f, 0.6f, 0.75f);
+            renderer.color = sentinel;
+
+            controller.Show();
+
+            Assert.AreEqual(sentinel.a, renderer.color.a, 1e-4f,
+                "ApplyRevealAlpha must not overwrite the renderer of a dead NPC");
+            Assert.AreEqual(sentinel.r, renderer.color.r, 1e-4f);
+            Assert.AreEqual(sentinel.g, renderer.color.g, 1e-4f);
+            Assert.AreEqual(sentinel.b, renderer.color.b, 1e-4f);
+        }
+    }
+
+    [TestFixture]
+    public sealed class ShieldOverlayLifecycleTests
+    {
+        private sealed class TestUnit : UnitController
+        {
+            protected override bool DropsLootOnDeath => false;
+        }
+
+        private readonly List<Object> _cleanup = new List<Object>();
+        private UnitShieldOverlayDefinition _overlayDefinition;
+        private GameObject _root;
+        private GameObject _visual;
+        private TestUnit _owner;
+        private UnitStats _stats;
+        private UnitDefinition _definition;
+        private SpriteRenderer _body;
+
+        [SetUp]
+        public void SetUp()
+        {
+            SimAuthorityContext.Reset();
+
+            _overlayDefinition = Track(ScriptableObject.CreateInstance<UnitShieldOverlayDefinition>());
+            Sprite[] frames = { MakeSprite(), MakeSprite(), MakeSprite() };
+            _overlayDefinition.normal = MakeClip("shit", frames);
+            _overlayDefinition.large = MakeClip("shit2", frames);
+            _overlayDefinition.boss = MakeClip("shit3", frames);
+
+            SetStaticField(typeof(UnitShieldOverlay), "_definition", _overlayDefinition);
+            SetStaticField(typeof(UnitShieldOverlay), "_definitionProbed", true);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            UnitShieldOverlay.ResetDefinitionCache();
+            for (int i = _cleanup.Count - 1; i >= 0; i--)
+            {
+                if (_cleanup[i] != null) Object.DestroyImmediate(_cleanup[i]);
+            }
+            _cleanup.Clear();
+            SimAuthorityContext.Reset();
+        }
+
+        private T Track<T>(T asset) where T : Object
+        {
+            _cleanup.Add(asset);
+            return asset;
+        }
+
+        private Sprite MakeSprite()
+        {
+            var texture = Track(new Texture2D(4, 4));
+            var sprite = Track(Sprite.Create(texture, new Rect(0f, 0f, 4f, 4f), new Vector2(0.5f, 0.5f)));
+            return sprite;
+        }
+
+        private static CharacterOverlayDefinition MakeClip(string name, Sprite[] frames)
+        {
+            return new CharacterOverlayDefinition
+            {
+                overlayName = name,
+                frames = frames,
+                localPosition = Vector2.zero,
+                localScale = 1f,
+                loopMode = AnimationLoopMode.ClampForever,
+            };
+        }
+
+        private static FieldInfo StaticFieldOf(Type type, string name)
+        {
+            FieldInfo field = type.GetField(name, BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, "Missing private static field " + type.Name + "." + name);
+            return field;
+        }
+
+        private static void SetStaticField(Type type, string name, object value)
+            => StaticFieldOf(type, name).SetValue(null, value);
+
+        private static void TickOverlay(UnitShieldOverlay overlay)
+        {
+            MethodInfo update = typeof(UnitShieldOverlay).GetMethod(
+                "Update", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(update, "UnitShieldOverlay.Update must exist");
+            update.Invoke(overlay, null);
+        }
+
+        private static SpriteRenderer DomeRendererOf(UnitShieldOverlay overlay)
+        {
+            Transform dome = overlay.transform.Find(UnitShieldOverlay.DomeObjectName);
+            Assert.IsNotNull(dome, "Initialize must create the dome child");
+            return dome.GetComponent<SpriteRenderer>();
+        }
+
+        private void CreateOwner(BloodType bloodType, bool leavesCorpse)
+        {
+            _root = Track(new GameObject("ShieldOwner"));
+            _root.AddComponent<Rigidbody2D>();
+            _root.AddComponent<BoxCollider2D>();
+
+            _visual = Track(new GameObject("Visual"));
+            _visual.transform.SetParent(_root.transform, false);
+            _body = _visual.AddComponent<SpriteRenderer>();
+
+            _owner = _root.AddComponent<TestUnit>();
+            _definition = Track(ScriptableObject.CreateInstance<UnitDefinition>());
+            _definition.bloodType = bloodType;
+            _definition.leavesCorpse = leavesCorpse;
+            _stats = new UnitStats(100f, 100f);
+            _owner.SetVisualRenderer(_body);
+            _owner.Initialize(_definition, _stats);
+        }
+
+        private UnitShieldOverlay CreateOverlay(int tier, bool boss, bool passOwner)
+        {
+            var overlay = _visual.AddComponent<UnitShieldOverlay>();
+            bool built = passOwner
+                ? overlay.Initialize(_stats, tier, boss, _body, _owner)
+                : overlay.Initialize(_stats, tier, boss, _body);
+            Assert.IsTrue(built, "fixture precondition: synthetic dome clip must resolve");
+            return overlay;
+        }
+
+        [Test]
+        public void PoolDome_HidesWhenOwnerHidden_AndResumesWhenVisible()
+        {
+            CreateOwner(BloodType.None, leavesCorpse: true);
+            _stats.ShitHp = 100f;
+            UnitShieldOverlay overlay = CreateOverlay(tier: 1, boss: false, passOwner: true);
+
+            TickOverlay(overlay);
+            Assert.IsTrue(overlay.IsShown, "a living visible unit with a pool shows its dome");
+            Assert.IsTrue(DomeRendererOf(overlay).enabled);
+
+            _owner.SetVisible(false);
+            TickOverlay(overlay);
+            Assert.IsFalse(overlay.IsShown, "a cloaked/hidden owner must hide the pool dome");
+            Assert.IsFalse(DomeRendererOf(overlay).enabled);
+
+            _owner.SetVisible(true);
+            TickOverlay(overlay);
+            Assert.IsTrue(overlay.IsShown, "a visible living owner with a pool resumes its dome");
+            Assert.IsTrue(DomeRendererOf(overlay).enabled);
+        }
+
+        [Test]
+        public void PoolDome_HidesWhenOwnerDies_AndShitHpIsCleared()
+        {
+            CreateOwner(BloodType.None, leavesCorpse: true);
+            _stats.ShitHp = 100f;
+            UnitShieldOverlay overlay = CreateOverlay(tier: 1, boss: false, passOwner: false);
+
+            TickOverlay(overlay);
+            Assert.IsTrue(overlay.IsShown);
+
+            _owner.TakeDamage(100f);
+
+            Assert.IsFalse(_owner.IsAlive);
+            Assert.AreEqual(0f, _stats.ShitHp, 1e-4f, "EnterCorpse must clear the shield pool");
+
+            TickOverlay(overlay);
+            Assert.IsFalse(overlay.IsShown, "a dead owner must hide the pool dome");
+            Assert.IsFalse(DomeRendererOf(overlay).enabled);
+
+            _stats.ShitHp = 50f;
+            TickOverlay(overlay);
+            Assert.IsFalse(overlay.IsShown, "!IsAlive alone must suppress the dome");
+        }
+
+        [Test]
+        public void OneShotDome_KeepsIntactAndBreakOnceBehaviour()
+        {
+            CreateOwner(BloodType.None, leavesCorpse: true);
+            UnitShieldOverlay overlay = CreateOverlay(tier: 3, boss: true, passOwner: true);
+
+            Assert.IsTrue(overlay.IsOneShotDome);
+            Assert.IsTrue(overlay.IsShown);
+            Assert.IsTrue(overlay.IsIntact);
+            Assert.IsTrue(DomeRendererOf(overlay).enabled);
+            Assert.AreEqual(0, overlay.CurrentFrame);
+
+            TickOverlay(overlay);
+            Assert.IsTrue(overlay.IsIntact, "a one-shot dome must not be hidden by the zero pool poll");
+
+            overlay.BreakOnce();
+            Assert.IsTrue(overlay.IsBreaking);
+            Assert.IsFalse(overlay.IsIntact);
+            Assert.IsTrue(overlay.IsShown);
+            Assert.AreEqual(1, overlay.CurrentFrame, "the break starts on frame 2 (index 1)");
+            Assert.IsTrue(DomeRendererOf(overlay).enabled);
+
+            overlay.BreakOnce();
+            Assert.AreEqual(1, overlay.CurrentFrame, "BreakOnce is idempotent while the break plays");
+        }
+
+        [Test]
+        public void OneShotDome_StaysShownOnNonRemovedCorpse_AndHidesWhenOwnerRemoved()
+        {
+            CreateOwner(BloodType.None, leavesCorpse: true);
+            UnitShieldOverlay overlay = CreateOverlay(tier: 3, boss: true, passOwner: true);
+            Assert.IsTrue(overlay.IsIntact);
+
+            _owner.TakeDamage(100f);
+            Assert.IsTrue(_owner.IsCorpse);
+            Assert.IsFalse(_owner.IsCorpseRemoved);
+
+            TickOverlay(overlay);
+            Assert.IsTrue(overlay.IsShown, "only IsCorpseRemoved may hide a one-shot dome");
+            Assert.IsTrue(overlay.IsIntact);
+
+            _owner.TakeDamage(200f);
+            Assert.IsTrue(_owner.IsCorpseRemoved);
+
+            TickOverlay(overlay);
+            Assert.IsFalse(overlay.IsShown, "the one-shot dome hides once the owner is removed");
+            Assert.IsFalse(overlay.IsIntact);
+            Assert.IsFalse(DomeRendererOf(overlay).enabled);
         }
     }
 }

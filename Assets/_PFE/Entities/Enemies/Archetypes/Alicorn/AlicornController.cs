@@ -340,6 +340,11 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </param>
         public void UpdateShieldTick(bool alerted)
         {
+            if (!IsAlive)
+            {
+                return;
+            }
+
             _tShit = AlicornShieldRules.Tick(_tShit, alerted, Tier, _osob);
 
             if (AlicornShieldRules.ShouldCast(ShieldHp, _tShit)) CastShield();
@@ -379,8 +384,10 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </remarks>
         protected override void OnDeath()
         {
-            base.OnDeath();
             AlicornBrain brain = _brain as AlicornBrain;
+            brain?.EndSuperInvisibility();
+
+            base.OnDeath();
             if (brain == null) return;
 
             // AS3 `die()` (:452-468), in the oracle's order: `superSilaVse(); dropTeleObj(); budilo();

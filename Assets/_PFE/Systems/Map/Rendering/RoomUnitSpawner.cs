@@ -1974,7 +1974,8 @@ namespace PFE.Systems.Map.Rendering
                     stats,
                     controller.ShieldOverlayTier,
                     controller.UsesBossShieldOverlay,
-                    renderer);
+                    renderer,
+                    controller);
             }
 
             // ...and this is the seam that stops it falling through the floor. A unit's groundedness is

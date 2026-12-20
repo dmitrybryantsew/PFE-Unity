@@ -837,6 +837,7 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         protected override void OnFinalDeath()
         {
+            (BossBrain as BossNecrBrain)?.ResetProtect();
             (BossBrain as BossNecrBrain)?.KillSummons();
 
             Vector2 feet = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
@@ -1110,6 +1111,8 @@ namespace PFE.Entities.Enemies.Bosses
         /// </summary>
         protected override void OnFinalDeath()
         {
+            (BossBrain as BossAlicornBrain)?.LeaveInvisibility();
+
             Vector2 world = (Vector2)transform.position * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel;
             EmitParticle("bloodblast", world);
 

@@ -67,6 +67,7 @@ namespace PFE.Entities.Units
 
         SpriteRenderer _renderer;
         UnitStats _stats;
+        UnitController _owner;
         CharacterOverlayDefinition _clip;
         int _frame;
         bool _visible;
@@ -159,10 +160,17 @@ namespace PFE.Entities.Units
         /// The unit's body renderer, read for its sorting layer and order so the dome lands directly
         /// above the body. Null is legal and falls back to the map's physical-object layer.
         /// </param>
+        /// <param name="owner">
+        /// The unit that owns this dome, when the caller has it — the spawner does. Null falls back to
+        /// <c>GetComponentInParent&lt;UnitController&gt;()</c> so a dome parented under its unit still
+        /// binds.
+        /// </param>
         /// <returns>True when a dome clip resolved and a renderer was built.</returns>
-        public bool Initialize(UnitStats stats, int tier, bool boss, SpriteRenderer body)
+        public bool Initialize(UnitStats stats, int tier, bool boss, SpriteRenderer body,
+            UnitController owner = null)
         {
             _stats = stats;
+            _owner = owner != null ? owner : GetComponentInParent<UnitController>();
             _clip = UnitShieldOverlayRules.Select(Definition, tier, boss);
 
             if (_clip == null)
@@ -290,6 +298,12 @@ namespace PFE.Entities.Units
 
             if (_stats == null) return;
 
+            if (IsOwnerSuppressed())
+            {
+                if (_visible) Fall();
+                return;
+            }
+
             float shitHp = _stats.ShitHp;
 
             if (SpellShield.ShouldShow(shitHp, _visible))
@@ -313,6 +327,20 @@ namespace PFE.Entities.Units
             }
         }
 
+        bool IsOwnerSuppressed()
+        {
+            if (_owner == null) return false;
+
+            if (!_owner.IsAlive
+                || _owner.IsDissolvingCorpse
+                || _owner.IsCorpseRemoved)
+            {
+                return true;
+            }
+
+            return !_owner.IsVisible;
+        }
+
         /// <summary>
         /// The one-shot timeline: nothing while intact, then the break's frames once each, then gone.
         /// </summary>
@@ -324,6 +352,12 @@ namespace PFE.Entities.Units
         /// </remarks>
         void TickOneShot()
         {
+            if (_owner != null && _owner.IsCorpseRemoved)
+            {
+                if (_visible || _breaking) HideAfterBreak();
+                return;
+            }
+
             if (!_breaking || !_visible) return;
 
             _timer += Time.deltaTime;

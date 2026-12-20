@@ -371,6 +371,15 @@ namespace PFE.Entities.Enemies.Archetypes
             _controller?.SetVisible(true);
         }
 
+        /// <summary>
+        /// End the <c>tr1</c> cloak immediately — the public half of <see cref="SuperSilaVse"/> used
+        /// on death, so a cloaked alicorn is visible before the corpse/dissolve begins.
+        /// </summary>
+        public void EndSuperInvisibility()
+        {
+            SuperSilaVse();
+        }
+
         // ── the reactive reflexes (UnitAlicorn.damage():415-429) ──────────────────────────────────
 
         /// <summary>

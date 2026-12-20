@@ -635,13 +635,17 @@ namespace PFE.Entities.Units
         /// "do not draw this at all" — and the two compose: a hidden unit is hidden whatever its
         /// alpha.</para>
         ///
-        /// <para><b>Not a tint.</b> The corpse dissolve writes the same <c>SpriteRenderer.color</c>, and
-        /// the two compose multiplicatively by design — see <see cref="ApplyDissolveFrame"/>, which
-        /// multiplies its own fade by this value so a body that dies while cloaked fades in as the
-        /// oracle's <c>sost &gt; 1 → shine = 100</c> ramps it.</para>
+        /// <para><b>Not a tint.</b> The corpse dissolve writes the same <c>SpriteRenderer.color</c>, but
+        /// it is not multiplied by this value: <see cref="OnDeath"/> resets the cloak to 1 and
+        /// <see cref="ApplyDissolveFrame"/> uses full alpha, so a body that dies while cloaked still
+        /// shows its death and dissolve as the oracle's <c>sost &gt; 1 → shine = 100</c> makes it
+        /// opaque.</para>
         /// </remarks>
         [LocalOnly(Note = "View/cosmetic opacity; replicated separately as SimUnitState.CloakAlpha")]
         protected float _stealthAlpha = 1f;
+
+        [LocalOnly(Note = "View/cosmetic; whether the stealth fade wrote a sub-1 alpha onto the renderer")]
+        private bool _stealthAlphaApplied;
 
         /// <summary>
         /// AS3 <c>UnitZebra.invis</c> — <c>shine &lt; 15</c>, the flag other units' targeting refuses
@@ -1927,7 +1931,15 @@ namespace PFE.Entities.Units
         /// </remarks>
         public void SetStealthAlpha(float alpha)
         {
-            _stealthAlpha = alpha < 0f ? 0f : (alpha > 1f ? 1f : alpha);
+            if (_unitStats != null && !IsAlive)
+            {
+                _stealthAlpha = 1f;
+            }
+            else
+            {
+                _stealthAlpha = alpha < 0f ? 0f : (alpha > 1f ? 1f : alpha);
+            }
+
             ApplyStealthAlpha();
         }
 
@@ -1941,20 +1953,39 @@ namespace PFE.Entities.Units
         /// Pushes <see cref="_stealthAlpha"/> onto the renderer's colour, preserving its RGB.
         /// </summary>
         /// <remarks>
-        /// A no-op at 1, which is every unit but a cloaked zebra: writing white unconditionally would
-        /// stamp over the corpse dissolve's tint and the desintegr shader's per-frame colour, so the
-        /// early-out is what keeps this change invisible to everything else.
+        /// A no-op at 1 unless a sub-1 alpha was previously applied, which is every unit but a cloaked
+        /// zebra: writing white unconditionally would stamp over the corpse dissolve's tint and the
+        /// desintegr shader's per-frame colour, so the early-out is what keeps this change invisible to
+        /// everything else. Once a fade has been written, restoring 1 must write it back onto the
+        /// renderer instead of leaving the last low opacity in place.
         /// </remarks>
         void ApplyStealthAlpha()
         {
-            if (_visualRenderer == null || _stealthAlpha >= 1f)
+            if (_visualRenderer == null)
+            {
+                return;
+            }
+
+            bool translucent = _stealthAlpha < 1f;
+            if (!translucent && !_stealthAlphaApplied)
             {
                 return;
             }
 
             Color color = _visualRenderer.color;
-            color.a = _stealthAlpha;
+            color.a = translucent ? _stealthAlpha : 1f;
             _visualRenderer.color = color;
+            _stealthAlphaApplied = translucent;
+        }
+
+        /// <summary>
+        /// Clear the cloak for a dying body so EnterCorpse / ApplyDissolveFrame start from full opacity.
+        /// </summary>
+        void ResetStealthForDeath()
+        {
+            _isCloaked = false;
+            _stealthAlpha = 1f;
+            ApplyStealthAlpha();
         }
 
         /// <summary>
@@ -7846,6 +7877,9 @@ namespace PFE.Entities.Units
             // budget and could dissolve a body from a wound dealt before it died.
             ClearStatus();
 
+            SetTelekinesisGlow(false);
+            ResetStealthForDeath();
+
             // Was unconditional, and that is the one line in this method that cost more than it said.
             // In the Editor every Debug.Log extracts a stack trace and re-flows the Console, and a
             // single firefight in a 100-unit room retires dozens of units — so a death wave paid it
@@ -7952,6 +7986,12 @@ namespace PFE.Entities.Units
             if (IsPlayer || CorpseData.State != CorpseState.None)
             {
                 return;
+            }
+
+            if (_unitStats != null)
+            {
+                _unitStats.ShitHp = 0f;
+                AllVulnerabilityMultiplier = 1f;
             }
 
             // ── AS3's `param1 > 0` arm — the killing blow asked for a burn (`Unit.as:4325-4333`) ─────
@@ -8123,11 +8163,9 @@ namespace PFE.Entities.Units
 
             if (_visualRenderer != null)
             {
-                // Captured with alpha 1, not with whatever the body is currently drawn at. A cloaked
-                // zebra can die at alpha 0.05, and the dissolve multiplies its own fade by
-                // `_stealthAlpha` (see ApplyDissolveFrame) — so capturing the cloak alpha here would
-                // count it twice and leave a corpse that never becomes opaque. The oracle's corpse does
-                // become opaque: `sost > 1` pins `shine` to 100 and the ramp finishes in ≤10 ticks.
+                // Captured with alpha 1: the cloak fade is cleared on death
+                // (OnDeath -> ResetStealthForDeath) and the dissolve uses its own full-alpha frame,
+                // so a body that dies cloaked cannot dissolve at 5 % for its whole 40 frames.
                 Color baseColor = _visualRenderer.color;
                 baseColor.a = 1f;
                 _corpseBaseColor = baseColor;
@@ -8270,22 +8308,20 @@ namespace PFE.Entities.Units
                     (rgb & 0xFF) / 255f,
                     1f));
 
-                // The shader path never touches `renderer.color`, so the cloak's opacity has to be
-                // written here or a body that dies cloaked dissolves at 5 % for its whole 40 frames.
-                // `_corpseBaseColor` is captured at alpha 1 (see BeginDissolve), so this is the only
-                // place the cloak alpha enters this path.
+                // The shader's `_Dissolve` erosion owns the fade; keep the renderer at full alpha so
+                // a stale cloak value can never make the dissolving body invisible.
                 Color shaderColor = _visualRenderer.color;
-                shaderColor.a = _stealthAlpha;
+                shaderColor.a = 1f;
                 _visualRenderer.color = shaderColor;
                 return;
             }
 
             // No shader: the pre-existing fade, unchanged so that its behaviour stays pinned by
-            // CorpseLifecycleTests. The cloak alpha multiplies it exactly as AS3 multiplies
-            // `vis.alpha` by the dissolve's own fade — 1 for every unit but a zebra.
+            // CorpseLifecycleTests. `_corpseBaseColor` is captured at alpha 1 and the cloak is reset
+            // on death, so a stale low cloak alpha cannot multiply this fade down either.
             float t = Mathf.Clamp01(CorpseData.DissolveFrames / CorpseDamageMath.DissolveFrames);
             Color color = _corpseBaseColor;
-            color.a *= (1f - t) * _stealthAlpha;
+            color.a *= 1f - t;
             _visualRenderer.color = color;
         }
 

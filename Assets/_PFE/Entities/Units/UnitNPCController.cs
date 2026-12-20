@@ -1752,7 +1752,7 @@ namespace PFE.Entities.Units
 
         void ApplyRevealAlpha()
         {
-            if (_npcRenderer == null)
+            if (_npcRenderer == null || !IsAlive)
             {
                 return;
             }

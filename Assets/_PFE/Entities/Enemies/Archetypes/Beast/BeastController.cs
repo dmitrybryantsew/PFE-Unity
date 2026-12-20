@@ -144,6 +144,16 @@ namespace PFE.Entities.Enemies.Archetypes
             EnsurePunchWeapon();
         }
 
+        protected override void OnDeath()
+        {
+            if (Brain != null && Brain.IsMineSlime)
+            {
+                SetVisible(true);
+            }
+
+            base.OnDeath();
+        }
+
         /// <summary>
         /// Mount the definition's first weapon as <see cref="SpitMount"/>, if this is a slime.
         /// </summary>

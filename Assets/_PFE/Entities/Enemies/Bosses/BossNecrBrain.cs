@@ -730,7 +730,7 @@ namespace PFE.Entities.Enemies.Bosses
         }
 
         /// <summary><c>resetProtect()</c> (<c>:718-724</c>) — drop every form at once.</summary>
-        protected virtual void ResetProtect()
+        public virtual void ResetProtect()
         {
             _isShadow = false;
             _superInvis = false;
