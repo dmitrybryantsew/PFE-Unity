@@ -1,6 +1,8 @@
 using System;
 using System.Globalization;
 using PFE.Entities.Enemies;
+using PFE.Systems.Map;
+using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
 {
@@ -17,8 +19,76 @@ namespace PFE.Entities.Enemies.Archetypes
     /// </summary>
     public static class TurretMountMath
     {
-        /// <summary>The prefix <c>UnitTurret.as:94</c> stamps every mount id with.</summary>
+        /// <summary>AS3 <c>UnitTurret.as:94</c> stamps every mount id with.</summary>
         public const string IdPrefix = "turret";
+
+        // ── UnitTurret.setLevel (UnitTurret.as:271-286) ──────────────────────────────────────────
+        // The turret overrides Unit.setLevel without calling super, so every per-level factor here
+        // is its own number rather than the base table's.
+
+        public const float LevelHpPerLevel = 0.2f;
+        public const float LevelArmourPerLevel = 0.1f;
+        public const float LevelArmourHpPerLevel = 0.2f;
+        public const float LevelSkinPerLevel = 0.1f;
+        public const float LevelCritPerLevel = 0.01f;
+        public const int LevelObservationMaxLevel = 20;
+        public const float LevelObservationBase = 0.8f;
+        public const float LevelObservationSpan = 0.4f;
+        public const float LevelWeaponDamagePerLevel = 0.12f;
+
+        public static float LevelHpScale(int level) => 1f + Level(level) * LevelHpPerLevel;
+        public static float LevelArmourScale(int level) => 1f + Level(level) * LevelArmourPerLevel;
+        public static float LevelArmourHpScale(int level) => 1f + Level(level) * LevelArmourHpPerLevel;
+        public static float LevelSkinScale(int level) => 1f + Level(level) * LevelSkinPerLevel;
+        public static float LevelCritFlat(int level) => Level(level) * LevelCritPerLevel;
+
+        /// <summary><c>observ += min(param1, 20) * (0.8 + random * 0.4)</c> (<c>:282</c>).</summary>
+        public static float LevelObservationBonus(int level, float roll01)
+        {
+            float capped = level > LevelObservationMaxLevel ? LevelObservationMaxLevel : Mathf.Max(0, level);
+            float roll = Mathf.Clamp01(roll01);
+            return capped * (LevelObservationBase + roll * LevelObservationSpan);
+        }
+
+        public static float LevelWeaponDamageScale(int level) => 1f + Level(level) * LevelWeaponDamagePerLevel;
+
+        static int Level(int level) => level > 0 ? level : 0;
+
+        /// <summary>
+        /// AS3 <c>UnitTurret.setPos</c> (<c>:334-341</c>) probes the support tile 50 px above the
+        /// mount's feet: <c>loc.getAbsTile(X, Y - 50)</c> in Flash's y-down space. In the port's
+        /// y-up room pixels that is 50 px UP from the feet.
+        /// </summary>
+        public const float OsnovaProbeOffsetPixels = 50f;
+
+        /// <summary>
+        /// <c>UnitTurret.control()</c> (<c>:640-643</c>): the mount dies when its recorded support
+        /// tile is non-solid. AS3 tests <c>osnova.phis == 0</c>; in the port's model every solid
+        /// (phis 1/2) is <see cref="TilePhysicsType.Wall"/> while air, platform and stair are
+        /// phis 0 — and a missing tile is the oracle's out-of-bounds sentinel with <c>phis = 0</c>.
+        /// </summary>
+        public static bool SupportTileLost(TileData tile)
+            => tile == null || tile.physicsType != TilePhysicsType.Wall;
+
+        /// <summary>
+        /// <c>UnitTurret.command("port", "x:y")</c> (<c>UnitTurret.as:481-489</c>):
+        /// <c>((int(x) + 0.5) * tileX, (int(y) + 1) * tileY)</c> in AS3 room-local pixels (y down),
+        /// converted to the port's y-up room-local pixels.
+        /// </summary>
+        public static Vector2 PortDestinationRoomLocalPixels(int tileX, int tileY, int roomHeightTiles, int borderOffsetTiles)
+        {
+            int border = borderOffsetTiles > 0 ? borderOffsetTiles : 0;
+            float tile = WorldConstants.TILE_SIZE;
+            return new Vector2(
+                (tileX + border + 0.5f) * tile,
+                (roomHeightTiles - border - tileY - 1) * tile);
+        }
+
+        /// <summary>AS3 <c>UnitTurret.otryv()</c> spawns <c>newPart("iskr_bul", 20)</c> (<c>:449</c>).</summary>
+        public const int OtryvSparkCount = 20;
+
+        /// <summary>AS3 <c>UnitTurret.hack(0)</c> parks the barrel at <c>Math.PI / 2</c> (<c>:391</c>).</summary>
+        public const float HackParkedRot = TurretSweepMath.HiddenParkedRot;
 
         /// <summary>
         /// AS3 <c>UnitTurret.turrettip</c> from the definition id — <c>UnitTurret.as:94</c> composes

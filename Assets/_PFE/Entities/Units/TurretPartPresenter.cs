@@ -86,6 +86,7 @@ namespace PFE.Entities.Units
         int _drawnGunFrame = -1;
         int _drawnLampFrame = -1;
         float _drawnRotation = float.NaN;
+        bool _shutterClosed;
         Material _mirroredMaterial;
         Color _mirroredColor = Color.white;
         bool _hasMirroredVisualState;
@@ -99,6 +100,28 @@ namespace PFE.Entities.Units
 
         /// <summary>True when this mount mirrors its body/shield with the unit's facing (<c>turret3</c>).</summary>
         public bool MirrorsBodyWithFacing => _mirrorsBodyWithFacing;
+
+        /// <summary>
+        /// Whether the hidden shutter is closed (dormant state 0): the barrel is retracted and the
+        /// lamp is dark. Exposed so a fixture can assert the closed-shutter visual without art frames.
+        /// </summary>
+        public bool ShutterClosed => _shutterClosed;
+
+        /// <summary>
+        /// Apply the closed/open shutter visual. The oracle plays the shutter frames
+        /// (<c>vis.osn.gotoAndPlay(2)</c> / <c>(7)</c>, <c>UnitTurret.as:319-327</c>); those frames are
+        /// not baked here, so a closed mount retracts its barrel instead of drawing it mid-shutter.
+        /// </summary>
+        public void ApplyShutter(bool closed)
+        {
+            if (_shutterClosed == closed) return;
+
+            _shutterClosed = closed;
+            if (_gun != null)
+            {
+                _gun.enabled = !closed;
+            }
+        }
 
         /// <summary>The sibling container under the unit root holding the gun and lamp pivots.</summary>
         public Transform PartsRoot => _partsRoot;
@@ -272,6 +295,7 @@ namespace PFE.Entities.Units
             _weapon = weapon;
             _brain = brain;
             _tr = tr;
+            ApplyShutter(brain != null && TurretParts.IsShutterClosed(brain.LampStateIndex));
         }
 
         /// <summary>
@@ -389,6 +413,7 @@ namespace PFE.Entities.Units
             if (_partsRoot == null || !_partsRoot.gameObject.activeSelf) return;
 
             ApplyGun();
+            ApplyShutter(_brain != null && TurretParts.IsShutterClosed(_brain.LampStateIndex));
             ApplyLamp();
         }
 

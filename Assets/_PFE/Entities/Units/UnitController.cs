@@ -954,22 +954,53 @@ namespace PFE.Entities.Units
             _eliteDamageMultiplier *= multiplier;
         }
 
-        /// <summary>
-        /// The XP this unit is worth — AS3 <c>this.xp</c> after <c>setHero</c>'s <c>×5</c>.
+        /// <summary>The XP this unit is worth — AS3 <c>this.xp</c> after <c>setHero</c>'s <c>×5</c>.</summary>
         ///
         /// <para>Read by the death award (<c>Unit.as:4397</c>) <b>and</b> by the gem roll
         /// (<c>:4460-4466</c>), which is why it is a property: the oracle's gem chance reads the same
         /// <c>this.xp</c> the award pays out, so a starred enemy is both worth more and more likely to
         /// drop a gem.</para>
-        /// </summary>
+        ///
+        /// <para><b>Runtime override.</b> AS3's <c>UnitTurret.hack(1)</c> and <c>otryv()</c> pay this
+        /// XP early and then assign <c>xp = 0</c> so a later death cannot pay it twice; <c>hack(2)</c>
+        /// zeroes it without paying. <c>_runtimeXpReward</c> is that assignment — negative means the
+        /// definition still decides.</para>
+        private int _runtimeXpReward = -1;
+
         public int XpReward
         {
             get
             {
+                if (_runtimeXpReward >= 0) return _runtimeXpReward;
                 if (_stats == null) return 0;
                 float scaled = _stats.xpReward * _eliteXpMultiplier;
                 return scaled > 0f ? Mathf.RoundToInt(scaled) : 0;
             }
+        }
+
+        /// <summary>Override <see cref="XpReward"/> for this instance — AS3's <c>xp = 0</c>.</summary>
+        public void SetXpReward(int value)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            _runtimeXpReward = value < 0 ? 0 : value;
+        }
+
+        /// <summary>
+        /// Pay this unit's <see cref="XpReward"/> to the player immediately — AS3
+        /// <c>loc.takeXP(xp, X, Y, true)</c>, the call <c>UnitTurret.hack(1)</c> and <c>otryv()</c>
+        /// make before zeroing <c>xp</c>. Returns the amount paid (0 when nothing was due or no
+        /// player exists, which is the bare-fixture case).
+        /// </summary>
+        public int AwardXpToPlayer()
+        {
+            int xp = XpReward;
+            if (xp <= 0) return 0;
+
+            var player = PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
+            if (player == null || player.CharacterStats == null) return 0;
+
+            player.CharacterStats.AddXp(xp, transform.position.x, transform.position.y);
+            return xp;
         }
 
         /// <summary>Guards <see cref="ApplyHeroTier"/> against a second <see cref="ApplyPlacement"/>.</summary>
@@ -1546,6 +1577,29 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
+        /// The once-only latch and level assignment shared by every <c>setLevel</c> body.
+        /// <see cref="ApplySpawnLevel"/> and a subclass that replaces it (the turret) both call this;
+        /// a re-entered <c>Initialize</c> on a pooled unit returns <c>false</c> and compounds nothing.
+        /// </summary>
+        protected bool BeginSpawnLevel()
+        {
+            if (_levelApplied)
+            {
+                return false;
+            }
+
+            _levelApplied = true;
+            UnitLevel = _spawnLevel;
+            return true;
+        }
+
+        /// <summary>Level factor for the armour pool (<c>armor_hp *= 1 + level * 0.1</c>).</summary>
+        protected virtual float ArmourPoolLevelScale(int level) => UnitLevelRules.ArmourHpScale(level);
+
+        /// <summary>Level factor for the armour rating (<c>armor *= 1 + level * 0.05</c>).</summary>
+        protected virtual float ArmourRatingLevelScale(int level) => UnitLevelRules.ArmourScale(level);
+
+        /// <summary>
         /// AS3 <c>Unit.setLevel(level)</c> (<c>Unit.as:1598-1622</c>) — the per-room difficulty bonus
         /// that every spawned enemy carries, applied once at construction.
         ///
@@ -1577,13 +1631,10 @@ namespace PFE.Entities.Units
         /// </summary>
         protected virtual void ApplySpawnLevel()
         {
-            if (_levelApplied)
+            if (!BeginSpawnLevel())
             {
                 return;
             }
-
-            _levelApplied = true;
-            UnitLevel = _spawnLevel;
 
             if (_stats == null)
             {
@@ -1744,8 +1795,8 @@ namespace PFE.Entities.Units
                 // `armor_hp *= 1 + level * 0.1` and `armor *= 1 + level * 0.05` (:1609-1612). Applied
                 // at construction because the pool is a projection: scaling it afterwards would mean
                 // rebuilding it, and the fallback arm must still read the PRE-level HP.
-                capacityScale: UnitLevelRules.ArmourHpScale(_spawnLevel),
-                ratingScale: UnitLevelRules.ArmourScale(_spawnLevel));
+                capacityScale: ArmourPoolLevelScale(_spawnLevel),
+                ratingScale: ArmourRatingLevelScale(_spawnLevel));
 
             // Nothing authored, or no capacity to wear — leave the projection at None rather than
             // publishing a zeroed one. `SetArmour` recomputes the vulnerability table, and an unarmoured
@@ -6916,7 +6967,32 @@ namespace PFE.Entities.Units
         /// making the definition mutable. Same shape as <see cref="Knocked"/> and <see cref="Mass"/>,
         /// which read the definition for the same reason.</para>
         /// </remarks>
-        public virtual bool IsFixed => _stats != null && _stats.isFixed;
+        public virtual bool IsFixed => _stats != null && _stats.isFixed && !_detached;
+
+        [Authoritative(Note = "AS3 Unit.fixed cleared by otryv; host-owned Sim truth (F-02)")]
+        private bool _detached;
+
+        /// <summary>Whether <see cref="Otryv"/> has cleared this unit's fixed flag.</summary>
+        public bool IsDetached => _detached;
+
+        /// <summary>
+        /// Clear AS3 <c>Unit.fixed</c> at runtime — the body of <c>Unit.otryv()</c> and the tear-off
+        /// <c>UnitTurret.otryv()</c> performs after 75 telekinetic hold ticks (<c>Unit.as:3124-3136</c>).
+        /// </summary>
+        public void SetDetached()
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            _detached = true;
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.otryv()</c> (<c>Unit.as:2828-2831</c>) — the base implementation only clears
+        /// <c>fixed</c>. <c>UnitTurret</c> overrides it to also tear the mount off its base.
+        /// </summary>
+        public virtual void Otryv()
+        {
+            SetDetached();
+        }
 
         /// <summary>
         /// Adds a knockback impulse to this unit's velocity — AS3's <c>dx += …; dy += …</c>.
@@ -7986,11 +8062,7 @@ namespace PFE.Entities.Units
                 using (PfeProfiler.Region("unit.xpAward",
                     "sim: award the corpse's XP (can cross a level boundary and rebuild HUD/derived stats)"))
                 {
-                    var player = PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
-                    if (player != null && player.CharacterStats != null)
-                    {
-                        player.CharacterStats.AddXp(XpReward, transform.position.x, transform.position.y);
-                    }
+                    AwardXpToPlayer();
                 }
             }
 

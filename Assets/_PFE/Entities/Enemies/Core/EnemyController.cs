@@ -275,6 +275,19 @@ namespace PFE.Entities.Enemies
         }
 
         /// <summary>
+        /// Release (or hold) the trigger on every weapon mount this enemy carries. Used by the
+        /// frozen / stunned gates, which skip the family tick that would otherwise clear it — a
+        /// mount latched on at the moment of a freeze would keep firing forever.
+        /// </summary>
+        public void SetAllWeaponMountsFiring(bool firing)
+        {
+            for (int i = 0; i < _weaponMountOrder.Count; i++)
+            {
+                _weaponMountOrder[i]?.SetFiring(firing);
+            }
+        }
+
+        /// <summary>
         /// Aim every weapon this enemy carries at one world point — AS3's <c>celX</c>/<c>celY</c>
         /// (<c>Unit.as:4703-4735</c>), which every <c>Weapon.actions()</c> reads to compute its barrel
         /// angle (<c>Weapon.as:1074-1086</c>).

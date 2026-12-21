@@ -5,8 +5,10 @@ using PFE.Entities.Units;
 using PFE.Systems.Combat;
 using PFE.Systems.Interaction;
 using PFE.Systems.Map;
+using PFE.Systems.Physics;
 using PFE.Systems.RPG;
 using PFE.Systems.Weapons;
+using PFE.Systems.Weapons.Controllers;
 using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
@@ -307,6 +309,39 @@ namespace PFE.Entities.Enemies.Archetypes
         }
 
         /// <summary>
+        /// Move this unit to a <b>room-local pixel</b> position — the port's stand-in for AS3
+        /// <c>Unit.teleport(x, y, 1)</c> (<c>Unit.as:2804-2826</c>) that the turret's <c>port</c>
+        /// command and the <c>tele</c> particle use. Zeroes velocity, clears levitation and clears
+        /// groundedness, matching the oracle's <c>levit = 0; isLaz = 0</c>.
+        /// </summary>
+        public void TeleportToRoomLocalPixels(Vector2 roomLocalPixels)
+        {
+            PFE.Core.HostWriteGuard.Check(PFE.Core.SimAuthority.Authoritative);
+
+            Vector2 origin = TileQuery != null
+                ? TileQuery.OriginPixel
+                : WorldCoordinates.RoomOriginPixel(Room);
+            Vector2 worldPixels = roomLocalPixels + origin;
+
+            TilePhysicsController motor = GetComponent<TilePhysicsController>();
+            if (motor != null)
+            {
+                motor.TeleportTo(worldPixels.x, worldPixels.y);
+            }
+            else
+            {
+                transform.position = WorldCoordinates.PixelToUnity(worldPixels);
+            }
+
+            SetVelocityPixelsPerFrame(Vector2.zero);
+            SetGrounded(false);
+            if (IsLevitated)
+            {
+                SetLevitated(false);
+            }
+        }
+
+        /// <summary>
         /// AS3 <c>UnitDamager.command("dam")</c> (<c>UnitDamager.as:374-380</c>) — <c>activate()</c>,
         /// and nothing else.
         ///
@@ -394,6 +429,65 @@ namespace PFE.Entities.Enemies.Archetypes
         public EnemyWeaponMount TurretWeaponMount =>
             _turretWeaponId != null ? GetWeaponMount(_turretWeaponId) : null;
 
+        /// <summary>
+        /// AS3 <c>UnitTurret</c>'s constructor (<c>:121-125</c>): <c>if(turrettip == 5) { invulner = true; }</c>.
+        /// The boss mount cannot be hurt at all.
+        /// </summary>
+        public override bool IsInvulnerable =>
+            base.IsInvulnerable
+            || TurretMountMath.TipOfDefinitionId(Definition != null ? Definition.id : null) == 5;
+
+        protected override float ArmourPoolLevelScale(int level) =>
+            TurretMountMath.LevelArmourHpScale(level);
+
+        protected override float ArmourRatingLevelScale(int level) =>
+            TurretMountMath.LevelArmourScale(level);
+
+        /// <summary>
+        /// AS3 <c>UnitTurret.setLevel</c> (<c>UnitTurret.as:271-286</c>) — replaces
+        /// <c>Unit.setLevel</c> without calling super, so every factor is the turret's own: HP and
+        /// armour pool × (1 + 0.2·L), armour/marmor/skin × (1 + 0.1·L), crit +0.01·L, observation
+        /// <c>min(L, 20) · (0.8..1.2)</c>, weapon damage × (1 + 0.12·L).
+        /// </summary>
+        protected override void ApplySpawnLevel()
+        {
+            if (!BeginSpawnLevel())
+            {
+                return;
+            }
+
+            if (_stats == null)
+            {
+                return;
+            }
+
+            // This override does not call super, so damWall stays the row's unscaled value.
+            SetSpawnWallDamage(_stats.wallDamage);
+
+            if (_unitStats == null || SpawnLevelValue <= 0)
+            {
+                return;
+            }
+
+            int level = SpawnLevelValue;
+
+            float hp = BaseMaxHpValue * TurretMountMath.LevelHpScale(level);
+            _unitStats.MaxHp.Value = hp;
+            _unitStats.CurrentHp.Value = hp;
+            _unitStats.critChanceBonus = TurretMountMath.LevelCritFlat(level);
+            _unitStats.skinResistance = _stats.skinThickness * TurretMountMath.LevelSkinScale(level);
+            SetLevelObservationBonus(
+                TurretMountMath.LevelObservationBonus(level, UnityEngine.Random.value));
+        }
+
+        /// <summary>
+        /// AS3 <c>currentWeapon.damage *= 1 + level * 0.12</c> (<c>UnitTurret.as:285</c>) — the
+        /// turret's weapon factor is the same for every weapon it can equip (there is no tip==0
+        /// split on the turret override).
+        /// </summary>
+        protected override float LevelWeaponDamageScale(WeaponDefinition def) =>
+            TurretMountMath.LevelWeaponDamageScale(UnitLevel);
+
         protected override void Awake()
         {
             base.Awake();
@@ -449,26 +543,23 @@ namespace PFE.Entities.Enemies.Archetypes
         /// AS3 <c>UnitTurret.hack(param1)</c> (<c>UnitTurret.as:385-414</c>) — the mount is the only
         /// unit in the game that answers a <c>hack_robot</c> terminal.
         ///
-        /// <para><b>Three arms, and the difference between them is who the turret shoots.</b>
-        /// <c>0</c> shuts it down (<c>sleep = true</c>, aim forced to <c>π/2</c>, no target search);
-        /// <c>1</c> and <c>2</c> both hand it to the player (<c>fraction = F_PLAYER</c>) — <c>1</c>
-        /// additionally resets the AI cadence and pays the turret's XP to the player, which is why it is
-        /// the arm a security perk reaches. <c>warn = 0</c> at the end of all three.</para>
-        ///
-        /// <para><b>Not ported: the <c>π/2</c> barrel rotation and <c>findCel = false</c>.</b> Both are
-        /// presentation/aim state that <see cref="TrapBrain.Disabled"/> already produces the visible
-        /// effect of — no acquisition, no firing — and forcing the mount's rotation would fight the
-        /// aim the brain republishes every tick. The XP payout on arm 1 is also skipped: the port's
-        /// <c>loc.takeXP</c> has no equivalent call site here, and paying XP for a hack would need the
-        /// award pipeline wired through the campaign.</para>
+        /// <para><c>0</c> shuts it down (<c>sleep = true</c>, barrel parked at <c>π/2</c>,
+        /// <c>findCel = false</c>); <c>1</c> and <c>2</c> both hand it to the player
+        /// (<c>fraction = F_PLAYER</c>) — <c>1</c> additionally pays the turret's XP once, resets the
+        /// AI ladder to Watch and drops the target. Every non-zero arm zeroes <c>xp</c>.</para>
         /// </summary>
         public override void Hack(int mode = 0)
         {
+            EnemyWeaponMount mount = TurretWeaponMount;
+            RangedWeaponController ranged = mount != null ? mount.Controller as RangedWeaponController : null;
+
+            int awardXp = mode == 1 && Faction != FactionType.Player && XpReward > 0 ? XpReward : 0;
+
             base.Hack(mode);
 
             // UnitTurret.as:396 / :409 — hack(1) and hack(2) both write `this.reprog = true`.
             // hack(0) only sleeps the mount and leaves `reprog` untouched (UnitTurret.as:385-393).
-            if (mode == 1 || mode == 2)
+            if (mode != 0)
             {
                 IsReprogrammed = true;
             }
@@ -485,23 +576,54 @@ namespace PFE.Entities.Enemies.Archetypes
 
                     case 1:
                     case 2:
+                    default:
                         trap.Disabled = false;
                         trap.IsArmed = true;
                         SetRuntimeFaction(FactionType.Player);
                         break;
                 }
             }
-            else
+            else if (mode != 0)
             {
-                // No brain (a definition-less test spawn): the faction is the only observable part.
-                if (mode == 1 || mode == 2)
-                {
-                    SetRuntimeFaction(FactionType.Player);
-                }
+                SetRuntimeFaction(FactionType.Player);
             }
 
-            Debug.Log($"[Turret] '{name}' hacked with mode {mode} " +
-                      $"({(mode == 0 ? "shut down" : "reprogrammed to the player")}).");
+            if (mode == 0)
+            {
+                mount?.SetFiring(false);
+                if (ranged != null)
+                {
+                    ranged.ForceRot = TurretMountMath.HackParkedRot;
+                    ranged.Drot = TurretSweepMath.HiddenDrot;
+                }
+
+                Brain?.OnHacked(0);
+                return;
+            }
+
+            // `if(fraction != F_PLAYER && xp > 0 && loc) loc.takeXP(xp, X, Y, true); … xp = 0;`
+            if (awardXp > 0)
+            {
+                AwardXpToPlayer();
+            }
+            SetXpReward(0);
+
+            Brain?.OnHacked(mode);
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitTurret.otryv()</c> (<c>UnitTurret.as:443-463</c>) — the turret override of
+        /// <c>Unit.otryv()</c>, delegated to the brain which owns the mount tip and the effects.
+        /// </summary>
+        public override void Otryv()
+        {
+            if (Brain != null)
+            {
+                Brain.DetachFromMount();
+                return;
+            }
+
+            base.Otryv();
         }
 
         /// <summary>
@@ -528,14 +650,57 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             if (Brain != null
                 && Brain.Kind == TrapKind.Turret
-                && verb != null
-                && string.Equals(verb.Trim(), "shoot", StringComparison.OrdinalIgnoreCase))
+                && verb != null)
             {
-                PFE.Core.HostWriteGuard.Check(PFE.Core.SimAuthority.Authoritative);
-                return Brain.ShootTurret();
+                string v = verb.Trim();
+
+                if (string.Equals(v, "shoot", StringComparison.OrdinalIgnoreCase))
+                {
+                    PFE.Core.HostWriteGuard.Check(PFE.Core.SimAuthority.Authoritative);
+                    return Brain.ShootTurret();
+                }
+
+                if (string.Equals(v, "alarma", StringComparison.OrdinalIgnoreCase))
+                {
+                    PFE.Core.HostWriteGuard.Check(PFE.Core.SimAuthority.Authoritative);
+                    Alarma();
+                    return true;
+                }
+
+                if (string.Equals(v, "hack", StringComparison.OrdinalIgnoreCase))
+                {
+                    PFE.Core.HostWriteGuard.Check(PFE.Core.SimAuthority.Authoritative);
+                    Hack(0);
+                    return true;
+                }
+
+                if (string.Equals(v, "port", StringComparison.OrdinalIgnoreCase))
+                {
+                    PFE.Core.HostWriteGuard.Check(PFE.Core.SimAuthority.Authoritative);
+                    TryPortCommand(value);
+                    return true;
+                }
             }
 
             return base.Command(verb, value);
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitTurret.command("port", "x:y")</c> (<c>UnitTurret.as:481-489</c>):
+        /// <c>teleport((int(x) + 0.5) * tileX, (int(y) + 1) * tileY, 1); aiState = 2; aiTCh = 60;</c>.
+        /// </summary>
+        void TryPortCommand(string value)
+        {
+            if (!AreaPortRules.TryParsePort(value, out int tileX, out int tileY)) return;
+
+            RoomInstance room = Room;
+            int roomHeight = room != null ? room.height : WorldConstants.ROOM_HEIGHT;
+            int border = room != null ? room.borderOffset : 0;
+            Vector2 destination = TurretMountMath.PortDestinationRoomLocalPixels(
+                tileX, tileY, roomHeight, border);
+
+            TeleportToRoomLocalPixels(destination);
+            Brain?.SetTurretLadderState(TurretAIStateMath.Spotted, 60);
         }
 
         /// <summary>

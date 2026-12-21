@@ -86,6 +86,18 @@ namespace PFE.Systems.Telekinesis
         public const float PlayerThrowCenterHeightPixels = PlayerBodyHeightPixels * 0.5f;
 
         /// <summary>
+        /// <c>Unit.as:3124-3136</c> — <c>if(this.fixed) { if(this.levit_r &gt; 75) this.otryv(); }</c>.
+        /// The telekinetic hold counters <c>levit_r</c> every held tick; a fixed unit held past this
+        /// threshold tears off (its <c>otryv()</c> clears <c>fixed</c>, and a turret's override also
+        /// sleeps the mount, sheds sparks and releases its XP).
+        /// </summary>
+        public const int UnitTearOffLevitTicks = 75;
+
+        /// <summary>The strict <c>levit_r &gt; 75</c> test from <c>Unit.as:3131</c>.</summary>
+        public static bool ShouldTearOffFixedUnit(int levitTicks, bool isFixed)
+            => isFixed && levitTicks > UnitTearOffLevitTicks;
+
+        /// <summary>
         /// AS3's frame rate. <c>SimClock.CanonicalTicksPerSecond</c> is the same 30, and
         /// <c>RoomInstance.Update(SimClock.SimDt)</c> is documented as "exactly one AS3 frame at
         /// 30 fps" — so every velocity above is <b>pixels per frame</b>, not per second.

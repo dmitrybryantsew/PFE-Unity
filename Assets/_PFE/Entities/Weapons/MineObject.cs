@@ -59,6 +59,21 @@ namespace PFE.Entities.Weapons
 
         private static readonly List<MineObject> _allMines = new();
 
+        /// <summary>All live mines currently enabled in the scene.</summary>
+        public static IReadOnlyList<MineObject> All => _allMines;
+
+        /// <summary>Whether player telekinesis currently holds this mine (<c>UnitTurret.as:625-633</c>).</summary>
+        public bool IsHeldByTelekinesis { get; private set; }
+
+        /// <summary>Mark this mine as carried by telekinesis, or released.</summary>
+        public void SetTelekinesisHeld(bool held)
+        {
+            IsHeldByTelekinesis = held;
+        }
+
+        /// <summary>The room this mine belongs to, or null for a scene-only fixture.</summary>
+        public RoomInstance Room => _tileQuery != null ? _tileQuery.Room : null;
+
         /// <summary>
         /// Radio detonation — AS3 <c>WThrow.detonator()</c> (<c>WThrow.as:297-312</c>), called from the
         /// RELOAD key (<c>UnitPlayer.as:2358</c>). Iterates every live mine whose id matches (and whose

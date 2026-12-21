@@ -595,6 +595,20 @@ namespace PFE.Systems.Map
             // it exactly like an authored id (`Res.txt("u", …)` with a raw fallback), so no second code
             // path is needed to tell a literal from a localisation key.
             List<MapObjectAttributeData> placementAttributes = MapObjectDataUtility.CloneAttributes(attributes);
+
+            // AS3 UnitTurret.as:78-85 + :144-147 — the hidden flag rides on the *definition cid*
+            // (`hidden` / `hidden2`) but the spawned id collapses to `turret0`. Carry it onto the
+            // placement as `hidden=1|2` so TurretTrapModule.ResolveHidden sees it after resolution.
+            int turretHidden = UnitVariantResolver.TurretHidden(requestedId, effectiveCid);
+            if (turretHidden > 0 && !MapObjectDataUtility.HasAttribute(placementAttributes, "hidden"))
+            {
+                placementAttributes.Add(new MapObjectAttributeData
+                {
+                    key = "hidden",
+                    value = turretHidden.ToString(CultureInfo.InvariantCulture)
+                });
+            }
+
             if (eliteTier > 0)
             {
                 // An AUTHORED `hero="3"` is already in the clone; adding a second entry for the same key

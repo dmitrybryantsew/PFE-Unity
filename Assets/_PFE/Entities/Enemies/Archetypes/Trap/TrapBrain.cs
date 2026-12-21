@@ -103,6 +103,7 @@ namespace PFE.Entities.Enemies.Archetypes
                 // half (the ladder's dark-lamp reset; the lamp going dark is the only in-world signal
                 // that a terminal did something).
                 _module.OnDisabled();
+                CeaseAllFire();
 
                 SetState(EnemyAIState.Idle);
             }
@@ -131,15 +132,53 @@ namespace PFE.Entities.Enemies.Archetypes
         protected override bool StopsToAttack => false;
 
         /// <summary>
-        /// Promotes a mounted turret to mobile when knocked off its mount.
-        /// <para><b>The citation this method used to carry was wrong.</b> It said
-        /// <c>AS3 UnitTurret.otryv()</c>, but <c>otryv</c> exists only on <c>inter/Camera.as</c>
-        /// (a camera-lead field) — there is no <c>UnitTurret.otryv</c> anywhere in the oracle. The
-        /// method is kept because detaching is a real port behaviour; the invented
-        /// <c>MakeNoise(100, true)</c> is removed, since no oracle brain makes noise on detach.</para>
+        /// AS3 <c>UnitTurret.otryv()</c> (<c>UnitTurret.as:443-463</c> + <c>Unit.as:3124-3136</c>):
+        /// the telekinetic tear-off. A boss mount (<c>turret5</c>) is a no-op and stays fixed; tips
+        /// 0/2/4 emit 20 <c>iskr_bul</c> sparks, sleep (disabled), drop their target, pay their XP
+        /// once and then clear it, and clear <c>fixed</c>. Every other tip simply clears <c>fixed</c>,
+        /// matching the base <c>Unit.otryv()</c>.
         /// </summary>
         public virtual void DetachFromMount()
         {
+            SyncModule();
+
+            if (_controller == null)
+            {
+                return;
+            }
+
+            if (_module is TurretTrapModule turret)
+            {
+                // `if(this.turrettip == 5) return;` — the boss mount does not tear off at all.
+                if (turret.IsBossMount)
+                {
+                    return;
+                }
+
+                if (turret.TearsOffWhenLevitated)
+                {
+                    Vector2 centrePixels =
+                        (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                        + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+
+                    _controller.EmitParticle(
+                        "iskr_bul",
+                        centrePixels,
+                        new ParticleSpec { Kol = TurretMountMath.OtryvSparkCount });
+
+                    // `sleep = true; aiState = 0; currentWeapon.findCel = false; warn = 0;`
+                    Disabled = true;
+
+                    // `if(xp > 0) loc.takeXP(xp, X, Y, true); xp = 0;`
+                    if (_controller.XpReward > 0)
+                    {
+                        _controller.AwardXpToPlayer();
+                    }
+                    _controller.SetXpReward(0);
+                }
+            }
+
+            _controller.SetDetached();
         }
 
         protected override void Awake()
@@ -192,7 +231,7 @@ namespace PFE.Entities.Enemies.Archetypes
         /// against any other writer. Per-kind state lives on the module, so a kind swap builds a
         /// fresh module exactly as the fused code's switch used to read the freshly-written kind.
         /// </summary>
-        private void SyncModule()
+        public void SyncModule()
         {
             if (_module != null && _module.Kind == _kind)
             {
@@ -253,6 +292,7 @@ namespace PFE.Entities.Enemies.Archetypes
             // called here exactly as the live path's own tail calls it.
             if (EnemyActivity.IsFrozen)
             {
+                CeaseAllFire();
                 AdvanceModuleVisual();
                 TickWeapons();
                 return;
@@ -266,15 +306,18 @@ namespace PFE.Entities.Enemies.Archetypes
             // was firing when it was hacked must stop, not finish its burst.
             if (_disabled)
             {
-                if (_controller is TurretController hackedTurret && hackedTurret.TurretWeaponMount != null)
-                {
-                    hackedTurret.TurretWeaponMount.SetFiring(false);
-                }
-
+                CeaseAllFire();
                 StopMovement();
                 AdvanceModuleVisual();
                 TickWeapons();
                 return;
+            }
+
+            // A stunned emplacement holds its fire; the per-family modules also gate their own
+            // perception and firing, so a stunned turret neither acquires nor shoots.
+            if (_controller != null && _controller.IsStunned)
+            {
+                CeaseAllFire();
             }
 
             if (_fireCooldownTicks > 0) _fireCooldownTicks--;
@@ -322,6 +365,14 @@ namespace PFE.Entities.Enemies.Archetypes
             _module.TickVisual();
         }
 
+        private void CeaseAllFire()
+        {
+            if (_controller is EnemyController enemy)
+            {
+                enemy.SetAllWeaponMountsFiring(false);
+            }
+        }
+
         // ── Perception cadence ───────────────────────────────────────────────────────────────────────
         //
         // An emplacement in AS3 looks once every ten ticks, not every tick:
@@ -354,7 +405,7 @@ namespace PFE.Entities.Enemies.Archetypes
             // `tickIndex % cadence == RaycastPhase`, which ignores `RaycastStagger` — and a staggered
             // trap would then have set `_lookedThisTick` on a tick the base class skips, so it would
             // report "I looked" while sampling nothing, forever. One predicate, two readers.
-            _lookedThisTick = _sensors.ShouldSampleOn(tickIndex);
+            _lookedThisTick = EnemyActivity.RunsCadence && _sensors.ShouldSampleOn(tickIndex);
 
             if (!_lookedThisTick)
             {
@@ -416,6 +467,23 @@ namespace PFE.Entities.Enemies.Archetypes
             return _module.TryShoot();
         }
 
+        /// <summary><c>UnitTurret.hack(mode)</c>'s ladder half — forwards to the turret module.</summary>
+        public void OnHacked(int mode)
+        {
+            SyncModule();
+            _module.OnHacked(mode);
+        }
+
+        /// <summary><c>UnitTurret.command("port")</c>'s <c>aiState = 2; aiTCh = 60;</c> tail.</summary>
+        public void SetTurretLadderState(int state, int ticks)
+        {
+            SyncModule();
+            if (_module is TurretTrapModule turret)
+            {
+                turret.SetLadderState(state, ticks);
+            }
+        }
+
         /// <summary>The live damager state — 0 dormant, 1 awake, 2 disarmed. Forwarded from the damager module;
         /// 0 for every other family.</summary>
         public int DamagerStatus => (_module as DamagerTrapModule)?.Status ?? 0;
@@ -426,6 +494,19 @@ namespace PFE.Entities.Enemies.Archetypes
 
         /// <summary>Whether a trigger trap has been disarmed (<c>UnitTrigger.status == 2</c>).</summary>
         public bool IsTriggerDisarmed => (_module as TriggerTrapModule)?.Status == TriggerTrapModule.StatusDisarmed;
+
+        /// <summary>The turret ladder's current <c>aiSpok</c> — 0 for other families.</summary>
+        public int TurretSpok
+        {
+            get
+            {
+                SyncModule();
+                return _module is TurretTrapModule turret ? turret.AIState.Spok : 0;
+            }
+        }
+
+        /// <summary>The blackboard's current target unit — read by tests after Hack(1) drops it.</summary>
+        public UnitController BlackboardTarget => _blackboard?.TargetUnit;
 
         /// <summary>AS3 <c>UnitTrap.disarm()</c> when armed — snaps the jaws without self-damaging.</summary>
         public bool DisarmBearTrap()

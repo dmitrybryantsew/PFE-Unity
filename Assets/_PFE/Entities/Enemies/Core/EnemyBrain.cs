@@ -771,6 +771,17 @@ namespace PFE.Entities.Enemies
                     // again. See RaiseAlarm's remarks.
                     caughtUnawares: neighbour._currentState == EnemyAIState.Idle
                                     || neighbour._currentState == EnemyAIState.Patrol);
+
+                // AS3 `Unit.budilo` calls `_loc2_.alarma(X + jitter, Y + jitter)` for every
+                // same-faction unit in range. For a turret that is a ladder jump (`UnitTurret.as:343-362`),
+                // not merely the generic hearing flag — `UnitTurret` overrides `alarma()`. Ordinary
+                // brains read the alarm through RaiseAlarm, which is the port's generic substitute;
+                // a turret needs the extra call so its `aiState` leaves Watch.
+                if (neighbour is PFE.Entities.Enemies.Archetypes.TrapBrain turretBrain
+                    && turretBrain.Kind == PFE.Entities.Enemies.Archetypes.TrapKind.Turret)
+                {
+                    neighbour.Alarma(selfPx.x + jitter.X, selfPx.y + jitter.Y);
+                }
             }
         }
 

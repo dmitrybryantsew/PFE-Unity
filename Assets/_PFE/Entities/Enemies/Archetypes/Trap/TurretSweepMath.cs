@@ -198,6 +198,17 @@ namespace PFE.Entities.Enemies.Archetypes
         }
 
         /// <summary>
+        /// <c>UnitTurret.control()</c>'s <c>storona</c> rule for states 0/1 (<c>:688, :706</c>):
+        /// <c>currentWeapon.rot &gt; -π/2 &amp;&amp; currentWeapon.rot &lt;= π/2 ? 1 : -1</c>. The
+        /// same interval works in Unity's y-up angle convention because it is exactly the half where
+        /// <c>cos(rot) &gt;= 0</c> — the barrel points to the right.
+        /// </summary>
+        public static int FacingFromRot(float rot)
+        {
+            return rot > -Mathf.PI / 2f && rot <= Mathf.PI / 2f ? 1 : -1;
+        }
+
+        /// <summary>
         /// The barrel angle a hidden mount parks at — <c>UnitTurret.as:227</c> and <c>:599</c> both write
         /// <c>forceRot = Math.PI / 2</c>, which in Flash's Y-down space is <b>straight down</b>. The
         /// physical direction is unchanged by the mirror; only the angle's sign is, so the port's value
