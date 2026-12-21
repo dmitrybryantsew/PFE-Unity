@@ -31,7 +31,7 @@ MonoBehaviour:
   runMultiplier: 2
   runSpeed: 0
   acceleration: 2
-  braking: 1
+  braking: 0.3
   jumpForce: 16
   knocked: 1
   levitationMaxHeight: 60
@@ -40,7 +40,8 @@ MonoBehaviour:
   canLevitate: 0
   canBeKnockedDown: 1
   isFixed: 0
-  wallDamage: 0
+  wallDamage: 35
+  levitAttack: 0
   stepThreshold: 0
   health: 150
   armor: 15
@@ -58,7 +59,7 @@ MonoBehaviour:
   damageType: 2
   isStable: 1
   weaponKrep: 1
-  bloodType: 0
+  bloodType: 1
   leavesCorpse: 1
   isInvulnerable: 0
   canActivateTraps: 1
@@ -70,8 +71,9 @@ MonoBehaviour:
   isInsect: 0
   isMechanical: 0
   isAlicorn: 0
-  heroType: 
-  hasHeroBonus: 0
+  heroType: slaver
+  hasHeroBonus: 1
+  izvrat: 1
   vulnerabilities:
     bullet: 1
     blade: 1
@@ -85,12 +87,12 @@ MonoBehaviour:
     cryo: 1
     venom: 1
     poison: 1
-    bleed: 0
+    bleed: 1
     fang: 1
     emp: 0
     pink: 1
     necro: 1
-  noiseRun: 200
+  noiseRun: 600
   visualDamageLevel: 1
   splashDamage: 0
   tripDamage: 0

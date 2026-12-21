@@ -306,6 +306,15 @@ namespace PFE.Editor.Importers
                     // source is silent", so it cannot run after the source has spoken.
                     SetUnitDefaults(unit);
 
+                    // AS3 `UnitRaider.getXmlParam` calls `super.getXmlParam(this.parentId)` before
+                    // `super.getXmlParam()`, so `<move>`, `<comb>`, `<vis>`, `<un>` and `<param>`
+                    // inherit down the `parent` chain with the variant's own attributes winning.
+                    string mergedParentId = explicitParent.TryGetValue(id, out string parentForMerge)
+                        ? parentForMerge
+                        : UnitFamilyInheritance.ReadParentId(unitContent);
+                    string mergedContent = UnitFamilyInheritance.BuildMergedContent(
+                        id, mergedParentId, unitContent, nodeText);
+
                     // Parse physics (<phis> tag)
                     ParsePhysics(unit, unitContent);
 
@@ -329,23 +338,25 @@ namespace PFE.Editor.Importers
                             walkId = nextParent;
                         }
                     }
-                    ParseParams(unit, unitContent, familyParamBlocks);
+                    ParseParams(unit, mergedContent, familyParamBlocks);
+                    UnitFamilyInheritance.ApplyToDefinition(unit, mergedContent);
 
                     // Parse unit extras (<un> tag) — AS3 `node0.un` (`UnitZombie.as:151-165`).
                     // Reads `parentId`, which ParseParams does not touch, so the two are independent.
-                    ParseUnitExtras(unit, unitContent);
+                    ParseUnitExtras(unit, mergedContent);
 
                     // Parse movement (<move> tag)
-                    ParseMovement(unit, unitContent);
+                    ParseMovement(unit, mergedContent);
 
                     // Parse combat (<comb> tag)
-                    ParseCombat(unit, unitContent);
+                    ParseCombat(unit, mergedContent);
 
-                    // Parse vulnerabilities (<vulner> tag)
+                    // Parse vulnerabilities (<vulner> tag). MUST run after ParseParams: it reads
+                    // unit.bloodType, and an inherited `blood='1'` is what keeps D_BLEED at 1.
                     ParseVulnerabilities(unit, unitContent);
 
                     // Parse vision (<vis> tag)
-                    ParseVision(unit, unitContent);
+                    ParseVision(unit, mergedContent);
 
                     // Parse animations (<blit> rows), joined with the unit's family node.
                     //
@@ -630,6 +641,18 @@ namespace PFE.Editor.Importers
                     string hero = heroMatch.Groups[1].Success ? heroMatch.Groups[1].Value : heroMatch.Groups[2].Value;
                     SetPrivateField(unit, "heroType", hero);
                 }
+
+                bool? invulnerable = UnitExtrasParser.ParseInvulnerable(content);
+                if (invulnerable.HasValue) SetPrivateField(unit, "isInvulnerable", invulnerable.Value);
+
+                bool? isNpc = UnitExtrasParser.ParseIsNpc(content);
+                if (isNpc.HasValue) SetPrivateField(unit, "isNpc", isNpc.Value);
+
+                if (UnitExtrasParser.ParseHasHeroBonus(content))
+                    SetPrivateField(unit, "hasHeroBonus", true);
+
+                if (UnitExtrasParser.ParseIzvrat(content))
+                    SetPrivateField(unit, "izvrat", true);
             }
 
             // AS3 `Unit.as:1376-1401` — `setOpts` reads presence of each family flag on the `<param>`
@@ -714,6 +737,11 @@ namespace PFE.Editor.Importers
                 SetPrivateField(unit, "willStayInPlace", true);
             }
 
+            if (UnitExtrasParser.ParseHasGrenades(content))
+            {
+                SetPrivateField(unit, "hasGrenades", true);
+            }
+
             // ── The four numeric reads (2026-10-19) ─────────────────────────────────────────────────
             //
             // Each is written only when the row authors it, and each destination starts at AS3's own
@@ -787,7 +815,11 @@ namespace PFE.Editor.Importers
             // one in this method. 48 rows author it (18 at 0, 30 at 1); absent keeps the oracle's own
             // declaration default of 2 (Unit.as:430).
             int? activateTrap = UnitExtrasParser.ParseActivateTrap(content);
-            if (activateTrap.HasValue) SetPrivateField(unit, "activateTrap", activateTrap.Value);
+            if (activateTrap.HasValue)
+            {
+                SetPrivateField(unit, "activateTrap", activateTrap.Value);
+                SetPrivateField(unit, "canActivateTraps", activateTrap.Value > 0);
+            }
 
             // ── The zombie super (2026-10-19) ───────────────────────────────────────────────────────
             //
@@ -924,6 +956,12 @@ namespace PFE.Editor.Importers
             {
                 float brake = ParseFloat(brakeMatch.Groups[1].Value);
                 SetPrivateField(unit, "braking", brake);
+            }
+
+            int? wallDamage = UnitFamilyInheritance.ParseIntAttribute(attrs, "damwall");
+            if (wallDamage.HasValue)
+            {
+                SetPrivateField(unit, "wallDamage", Mathf.Max(0, wallDamage.Value));
             }
 
             // `<move levit='0'>` clears Obj.levitPoss (Unit.as:1094-1097); `levit_max` is the hold
@@ -1160,6 +1198,12 @@ namespace PFE.Editor.Importers
                 float ear = ParseFloat(earMatch.Groups[1].Value);
                 SetPrivateField(unit, "ear", ear);
             }
+
+            float? levitAttack = UnitFamilyInheritance.ParseFloatAttribute(attrs, "levitatk");
+            if (levitAttack.HasValue)
+            {
+                SetPrivateField(unit, "levitAttack", levitAttack.Value);
+            }
         }
 
         /// <summary>
@@ -1317,6 +1361,13 @@ namespace PFE.Editor.Importers
                 string sex = sexMatch.Groups[1].Value;
                 Gender gender = sex == "m" ? Gender.Male : (sex == "w" ? Gender.Female : Gender.Other);
                 SetPrivateField(unit, "gender", gender);
+            }
+
+            string telecolor = UnitFamilyInheritance.ParseStringAttribute(attrs, "telecolor");
+            if (!string.IsNullOrEmpty(telecolor) &&
+                UnitFamilyInheritance.TryParseHexColor(telecolor, out Color teleportColor))
+            {
+                SetPrivateField(unit, "teleportColor", teleportColor);
             }
         }
 
@@ -1493,6 +1544,14 @@ namespace PFE.Editor.Importers
             // here so "the source is silent" is an explicit false rather than whatever the previous row
             // left behind, the same reason `isFixed` above is written.
             SetPrivateField(unit, "isMechanical", false);
+            SetPrivateField(unit, "wallDamage", 0);
+            SetPrivateField(unit, "levitAttack", UnitFamilyInheritance.DefaultLevitAttack);
+            SetPrivateField(unit, "hasGrenades", false);
+            SetPrivateField(unit, "hasHeroBonus", false);
+            SetPrivateField(unit, "izvrat", false);
+            SetPrivateField(unit, "isNpc", false);
+            SetPrivateField(unit, "activateTrap", 2);
+            SetPrivateField(unit, "teleportColor", Color.white);
             // The other five `opt` family flags (`Unit.as:1376-1401`). Same explicit-reset rule: the
             // damage path reads them, so a row that authors nothing must not inherit the previous
             // row's value during an importer run.

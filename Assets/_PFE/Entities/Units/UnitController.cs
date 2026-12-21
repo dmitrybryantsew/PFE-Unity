@@ -1564,6 +1564,11 @@ namespace PFE.Entities.Units
             // so the hero's ×2.5 lands on an already-levelled body exactly as the oracle's does.
             ApplySpawnLevel();
 
+            // Seed the throw state's wall-slam damage from the definition (`<move damwall>`), scaled by
+            // `Unit.as:1622`'s `damWall *= 1 + level * 0.04`. `ConfiguredWallDamage` is the same value
+            // for callers that arm a throw from outside (PlayerTelekinesisController).
+            WallDamage = ConfiguredWallDamage;
+
             // The stats object now exists, so the effect payloads have somewhere to route their damage.
             AttachEffectSinks();
         }
@@ -1579,12 +1584,12 @@ namespace PFE.Entities.Units
         /// <c>EnemyController.EquipWeapon</c>, because mounts are built by the archetype after this
         /// class's <c>Initialize</c> returns.</para>
         ///
-        /// <para><b>Three oracle statements have no port destination and are therefore not invented
+        /// <para><b>Two oracle statements have no port destination and are therefore not invented
         /// here:</b> <c>radDamage *= 1 + 0.1·L</c> (the port's <c>UnitDefinition.radiationDamage</c>
-        /// has no runtime reader), <c>damWall *= 1 + 0.04·L</c> (same — <c>wallDamage</c> is read
-        /// nowhere), and <c>weaponSkill *= 1 + 0.035·L</c> (the port's weapon skill is an integer tier,
-        /// which a 3.5 %-per-level float cannot represent). Each is named rather than silently
-        /// dropped; see <see cref="UnitLevelRules"/> for the literals.</para>
+        /// has no runtime reader) and <c>weaponSkill *= 1 + 0.035·L</c> (the port's weapon skill is an
+        /// integer tier, which a 3.5 %-per-level float cannot represent). The third — <c>damWall</c> —
+        /// is seeded into <see cref="WallDamage"/> from <see cref="ConfiguredWallDamage"/> right after
+        /// this method returns.</para>
         ///
         /// <para><b>Virtual for exactly one class today:</b> <see cref="TrainingDummyController"/>
         /// overrides <c>UnitTrain.setLevel</c> to a no-op (<c>UnitTrain.as:78-80</c>) because a dummy
@@ -7110,6 +7115,15 @@ namespace PFE.Entities.Units
 
         [Authoritative(Note = "AS3 damWall; host-owned Sim truth (F-02)")]
         public float WallDamage { get; private set; }
+
+        /// <summary>
+        /// AS3 <c>Unit.damWall</c> from <c>&lt;move damwall&gt;</c>, scaled by
+        /// <c>UnitLevelRules.WallDamageScale(level)</c> (<c>Unit.as:1622</c>).
+        /// </summary>
+        public float ConfiguredWallDamage =>
+            _stats != null && _stats.wallDamage > 0
+                ? _stats.wallDamage * UnitLevelRules.WallDamageScale(_spawnLevel)
+                : 0f;
 
         /// <summary>Arm or retune the thrown-unit state — AS3 <c>t_throw = N; damWall = X;</c>.</summary>
         public void SetThrowState(int throwTicks, float wallDamage)

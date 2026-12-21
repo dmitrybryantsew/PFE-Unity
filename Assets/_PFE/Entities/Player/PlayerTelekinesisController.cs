@@ -2621,7 +2621,8 @@ namespace PFE.Entities.Player
 
             string thrownId = _lastHeldObjectId;
             // `if(teleObj is Unit) { teleObj.t_throw = 45; }` (UnitPlayer.as:1873-1876).
-            unit.SetThrowState(45, unit.WallDamage);
+            // The wall-slam damage is the unit's own `<move damwall>` value, level-scaled (Unit.as:1622).
+            unit.SetThrowState(45, unit.ConfiguredWallDamage);
 
             _heldUnit = null;
             _heldUnitLevitR = 0;

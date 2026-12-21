@@ -211,8 +211,14 @@ namespace PFE.Systems.Map
                 // unreachable from Location — differs per class (9/6/3/1/5/1) and is not modelled here.
                 // `raider` itself is above; these are its five siblings.
 
-                // UnitSlaver.as:8-14 — `parentId = "slaver"`, `kolTrs = 6`.
-                ["slaver"] = (selector, _) => "slaver" + AtLeastOne(ParseTr(selector)),
+                // UnitSlaver.as:8-14 — `parentId = "slaver"`, `kolTrs = 6`;
+                // `if(int(param1) > kolTrs) param1 = "1"` clamps tr > 6 back to slaver1.
+                ["slaver"] = (selector, _) =>
+                {
+                    int tr = ParseTr(selector);
+                    if (tr > 6) tr = 1;
+                    return "slaver" + AtLeastOne(tr);
+                },
 
                 // UnitZebra.as:19 — `parentId = "zebra"`, `kolTrs = 5`.
                 ["zebra"] = (selector, _) => "zebra" + AtLeastOne(ParseTr(selector)),

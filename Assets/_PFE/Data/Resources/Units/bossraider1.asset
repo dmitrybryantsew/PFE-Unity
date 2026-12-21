@@ -40,7 +40,8 @@ MonoBehaviour:
   canLevitate: 0
   canBeKnockedDown: 1
   isFixed: 0
-  wallDamage: 0
+  wallDamage: 25
+  levitAttack: 1
   stepThreshold: 0
   health: 2000
   armor: 10
@@ -53,7 +54,7 @@ MonoBehaviour:
   skinThickness: 0
   dexterity: 0.5
   skill: 1.2
-  armourQuality: 0
+  armourQuality: 0.25
   ear: 1
   damageType: 2
   isStable: 0
@@ -65,13 +66,14 @@ MonoBehaviour:
   usesSpecialStats: 0
   isNpc: 0
   canOverlook: 0
-  isPony: 0
+  isPony: 1
   isZombie: 0
   isInsect: 0
   isMechanical: 0
   isAlicorn: 0
   heroType: 
   hasHeroBonus: 0
+  izvrat: 0
   vulnerabilities:
     bullet: 1
     blade: 1

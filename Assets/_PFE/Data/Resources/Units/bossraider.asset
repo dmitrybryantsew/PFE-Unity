@@ -40,7 +40,8 @@ MonoBehaviour:
   canLevitate: 0
   canBeKnockedDown: 1
   isFixed: 0
-  wallDamage: 0
+  wallDamage: 25
+  levitAttack: 1
   stepThreshold: 0
   health: 2000
   armor: 10
@@ -72,6 +73,7 @@ MonoBehaviour:
   isAlicorn: 0
   heroType: 
   hasHeroBonus: 0
+  izvrat: 0
   vulnerabilities:
     bullet: 1
     blade: 1

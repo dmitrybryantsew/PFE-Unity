@@ -218,6 +218,12 @@ namespace PFE.Data.Definitions
         public static int? ParseGrenadeCount(string unitContent) => ReadInt(UnAttributes(unitContent), "grenader");
 
         /// <summary>
+        /// True when the unit's <c>&lt;un&gt;</c> element declares <c>gren</c> — AS3
+        /// <c>UnitRaider.as:339-342</c>.
+        /// </summary>
+        public static bool ParseHasGrenades(string unitContent) => Declares(UnAttributes(unitContent), "gren");
+
+        /// <summary>
         /// The unit's <c>&lt;un tip='…'&gt;</c> — AS3 <c>UnitDamager.tipDamager</c>
         /// (<c>UnitDamager.as:107</c>, declared <c>= 1</c> at <c>:32</c>).
         ///
@@ -329,6 +335,63 @@ namespace PFE.Data.Definitions
         /// </summary>
         public static int? ParseActivateTrap(string unitContent)
             => ReadInt(ParamAttributes(unitContent), "acttrap");
+
+        /// <summary>
+        /// The unit's <c>&lt;param blood='…'&gt;</c> — AS3 <c>Unit.blood</c>
+        /// (<c>Unit.as:416</c>, read at <c>:1363-1366</c>), or <c>null</c> when absent.
+        /// </summary>
+        public static int? ParseBlood(string unitContent)
+            => ReadInt(ParamAttributes(unitContent), "blood");
+
+        /// <summary>
+        /// The unit's <c>&lt;param hero='…'&gt;</c> hero-name key — AS3 <c>Unit.id_name</c>
+        /// (<c>Unit.as:1371-1375</c>), or <c>null</c> when absent.
+        /// </summary>
+        public static string ParseHero(string unitContent)
+            => ReadString(ParamAttributes(unitContent), "hero");
+
+        /// <summary>
+        /// True when <c>&lt;param&gt;</c> declares <c>hbonus</c> — AS3 <c>opt.hbonus</c>
+        /// (<c>Unit.as:1407-1410</c>, presence-tested).
+        /// </summary>
+        public static bool ParseHasHeroBonus(string unitContent)
+            => Declares(ParamAttributes(unitContent), "hbonus");
+
+        /// <summary>
+        /// True when <c>&lt;param&gt;</c> declares <c>izvrat</c> — AS3 <c>opt.izvrat</c>
+        /// (<c>Unit.as:1411-1414</c>, presence-tested).
+        /// </summary>
+        public static bool ParseIzvrat(string unitContent)
+            => Declares(ParamAttributes(unitContent), "izvrat");
+
+        /// <summary>
+        /// The <c>&lt;param invulner='…'&gt;</c> flag — AS3 <c>Unit.invulner</c>
+        /// (<c>Unit.as:1339-1342</c>), or <c>null</c> when absent.
+        /// </summary>
+        public static bool? ParseInvulnerable(string unitContent)
+        {
+            int? value = ReadInt(ParamAttributes(unitContent), "invulner");
+            return value.HasValue ? value.Value > 0 : (bool?)null;
+        }
+
+        /// <summary>
+        /// The <c>&lt;param npc='…'&gt;</c> flag — AS3 <c>Unit.npc</c>
+        /// (<c>Unit.as:1355-1358</c>), or <c>null</c> when absent.
+        /// </summary>
+        public static bool? ParseIsNpc(string unitContent)
+        {
+            int? value = ReadInt(ParamAttributes(unitContent), "npc");
+            return value.HasValue ? value.Value > 0 : (bool?)null;
+        }
+
+        /// <summary>
+        /// The <c>&lt;param acttrap='…'&gt;</c> flag as a bool — true for any positive value.
+        /// </summary>
+        public static bool? ParseCanActivateTraps(string unitContent)
+        {
+            int? value = ReadInt(ParamAttributes(unitContent), "acttrap");
+            return value.HasValue ? value.Value > 0 : (bool?)null;
+        }
 
         /// <summary>
         /// The unit's <c>&lt;param retdam='…'&gt;</c> — AS3 <c>Unit.retDamage</c>

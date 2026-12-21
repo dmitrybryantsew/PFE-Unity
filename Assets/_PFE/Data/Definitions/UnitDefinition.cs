@@ -566,6 +566,10 @@ namespace PFE.Data.Definitions
         [Tooltip("Damage type")]
         public DamageType damageType = DamageType.PhysicalMelee;
 
+        [Tooltip("AS3 'levitatk' (<comb>) — 1 = attacks while levitated, 0 = cannot. AS3 default 1.")]
+        [Range(0f, 1f)]
+        public float levitAttack = 1f;
+
         [Tooltip("Is stable (cannot be knocked down)")]
         public bool isStable = false;
 
@@ -679,6 +683,9 @@ namespace PFE.Data.Definitions
 
         [Tooltip("Has hero bonus")]
         public bool hasHeroBonus = false;
+
+        [Tooltip("AS3 opt.izvrat (<param izvrat>) — sees through the socks disguise")]
+        public bool izvrat = false;
 
         #endregion
 

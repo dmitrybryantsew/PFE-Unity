@@ -40,7 +40,8 @@ MonoBehaviour:
   canLevitate: 0
   canBeKnockedDown: 1
   isFixed: 0
-  wallDamage: 0
+  wallDamage: 35
+  levitAttack: 0
   stepThreshold: 0
   health: 50
   armor: 0
@@ -71,7 +72,8 @@ MonoBehaviour:
   isMechanical: 0
   isAlicorn: 0
   heroType: slaver
-  hasHeroBonus: 0
+  hasHeroBonus: 1
+  izvrat: 1
   vulnerabilities:
     bullet: 1
     blade: 1

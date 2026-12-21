@@ -633,9 +633,17 @@ namespace PFE.Entities.Enemies.Archetypes
             PlacementWeaponMode mode = PlacementWeaponMode;
             if (mode == PlacementWeaponMode.Roll)
             {
-                // No re-roll, but the hero tier is only known now (base.ApplyPlacement read it), so the
-                // weapon upgrade still has to be evaluated here.
+                // No re-roll, but the hero tier is only known now (base.ApplyPlacement read it). The
+                // mounted weapon was built during Initialize with the pre-hero variant, so re-arm it
+                // when the roll upgrades the tier — otherwise the live gun keeps base stats while
+                // DropWieldedWeapon() reports the `^1` id.
+                int variantBeforeHeroRoll = HeldWeaponVariant;
                 ApplyHeroWeaponVariant();
+                if (HeldWeaponVariant != variantBeforeHeroRoll)
+                {
+                    ClearWeaponMounts();
+                    EquipRolledWeapon();
+                }
                 return;
             }
 
@@ -644,10 +652,11 @@ namespace PFE.Entities.Enemies.Archetypes
             // which `RollWeapon` only consults on the `Roll` arm, so a null here costs nothing.
             ClearWeaponMounts();
             RollWeapon(Definition);
-            EquipRolledWeapon();
 
-            // After the re-roll, because a `weap`-fixed weapon is the one that ends up held.
+            // Before EquipRolledWeapon, so the mount is built from the `^1` effective definition
+            // (`WeaponVariantStats.Effective`) rather than upgraded after the fact.
             ApplyHeroWeaponVariant();
+            EquipRolledWeapon();
         }
 
         /// <summary>AS3's placement attribute — <c>UnitRaider.as:206</c>.</summary>

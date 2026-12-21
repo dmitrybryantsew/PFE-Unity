@@ -1598,16 +1598,21 @@ namespace PFE.Systems.Security
         /// seed — which is exactly what AS3 does.</para>
         /// </summary>
         private static string ResolveReinforcementUnitId(string groupId, RoomInstance room)
-        {            if (string.IsNullOrEmpty(groupId)) return null;
-
-            // An authored marker that already names a unit (a hand-placed `enl2` variant, or the F2
-            // debug spawn) is used as-is: `randomUnit` has no case for it and would return "".
-            if (!LocationEnemySelector.IsGroupId(groupId)) return groupId;
+        {
+            if (string.IsNullOrEmpty(groupId)) return null;
 
             LocationEnemyContext context = RoomPopulator.EnemyContextFor(room);
 
-            string family = LocationEnemySelector.RandomUnit(groupId, context, water: false, Rng);
-            if (string.IsNullOrEmpty(family)) family = groupId;
+            // An authored marker that names a concrete unit (e.g. raider3, slaver2) passes through
+            // ResolveSpawnId unchanged; a family id like "slaver" is not a spawn group either, but
+            // ResolveSpawnId runs its RandomCid roll and slaver1..6 composition so the den does not
+            // spawn the bare template (SLAV-02).
+            string family = groupId;
+            if (LocationEnemySelector.IsGroupId(groupId))
+            {
+                family = LocationEnemySelector.RandomUnit(groupId, context, water: false, Rng);
+                if (string.IsNullOrEmpty(family)) family = groupId;
+            }
 
             return UnitVariantResolver.ResolveSpawnId(
                 family, context.Difficulty, Rng, context.ToVariantContext());
