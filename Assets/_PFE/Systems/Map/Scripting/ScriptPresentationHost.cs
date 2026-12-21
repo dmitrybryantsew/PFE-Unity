@@ -355,7 +355,7 @@ namespace PFE.Systems.Map.Scripting
             _music.PlayTrack(trackId, loops);
         }
 
-        public void ClearCameraIntro() => ReportUnconsumed("show", null);
+        public void ClearCameraIntro() => PFE.Core.CameraFollow.ClearShowOn();
 
         public void OpenPipPage(string page, string subPage) =>
             ReportUnconsumed("pip", page + " " + subPage);

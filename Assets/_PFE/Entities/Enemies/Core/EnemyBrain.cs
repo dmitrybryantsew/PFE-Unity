@@ -470,21 +470,65 @@ namespace PFE.Entities.Enemies
             // seed in Initialize could not have seen it.
             SyncFacingFromController();
 
-            // AS3 `Unit.as:1566-1586` — `scrAlarm` is built here, from `mapxml.@alarm` and from the
-            // unit's `<scr eve="alarm">` child, and it is the *only* thing that lets a sighting call for
-            // help. See the gate in UpdateSenses.
+            // AS3 `Unit.as:1566-1586` — `scrAlarm` is built here from the placement's `alarm`
+            // attribute and its `<scr eve="alarm">` child. The brain only records whether the
+            // placement authored one; the room's scripting layer resolves and runs it when the first
+            // sighting commits. See TryStartAuthoredAlarmScript.
             _hasAuthoredAlarmScript = PlacementAuthorsAlarmScript(placement);
         }
 
         /// <summary>
-        /// Whether this unit may raise a room alarm when it sights the player — AS3's
-        /// <c>scrAlarm != null</c>, resolved from the placement at spawn.
+        /// Whether this unit's placement authored an alarm script — AS3's <c>scrAlarm != null</c>,
+        /// resolved from the placement at spawn.
         ///
         /// <para><b>Why this is a field and not a live lookup.</b> The placement arrives once
         /// (<see cref="OnPlacementApplied"/>) and is not reachable from the brain afterwards — the same
         /// reason <c>_digger</c> is cached. One bool, written once, read every perception tick.</para>
         /// </summary>
         private bool _hasAuthoredAlarmScript;
+
+        /// <summary>
+        /// AS3 <c>UnitRaider.scrAlarmOn</c> (<c>UnitRaider.as:59</c>, default <c>true</c>) — the
+        /// one-shot latch on the authored unit alarm script. The first committed sighting clears it
+        /// and starts the script once (<c>:802-806</c>); taking damage clears it too
+        /// (<c>:1457</c>), so a unit shot before it ever saw the player never plays the scene.
+        /// </summary>
+        protected bool _scrAlarmOn = true;
+
+        /// <summary>
+        /// The oracle's <c>if(scrAlarmOn &amp;&amp; scrAlarm) { scrAlarm.start(); scrAlarmOn = false;
+        /// return; }</c> (<c>UnitRaider.as:800-807</c>) — the alarm-script half of the first committed
+        /// sighting.
+        ///
+        /// <para><b>Why it is separate from the perception pass.</b> The script belongs to the room's
+        /// <c>ScriptRunner</c>, which this brain cannot reach; <see cref="RunAuthoredAlarmScript"/>
+        /// asks the controller to raise <see cref="UnitController.UnitAlarmScriptRequested"/>, which
+        /// <c>RoomUnitSpawner</c> forwards to <c>AreaTriggerSystem.OnUnitAlarm</c> — the same split
+        /// <c>OnUnitDestroyed</c> uses for death scripts.</para>
+        ///
+        /// <para><b>Not a room alarm.</b> The authored <c>eve="alarm"</c> script is a per-unit story
+        /// beat (the slaver <c>overseer</c> freezing itself to talk); a script that wants the room
+        /// alarm says <c>&lt;s act="alarm"/&gt;</c>, which the runner routes to
+        /// <c>SecurityRuntime.RaiseAlarm</c>. Calling <c>SecurityRuntime.NotifySighting</c> here
+        /// substituted "any armed panel in the room" for the authored script — a different mechanic.</para>
+        /// </summary>
+        protected bool TryStartAuthoredAlarmScript()
+        {
+            if (!_hasAuthoredAlarmScript || !_scrAlarmOn || _blackboard.TargetUnit == null)
+            {
+                return false;
+            }
+
+            _scrAlarmOn = false;
+            RunAuthoredAlarmScript();
+            return true;
+        }
+
+        /// <summary>Start this unit's authored alarm script through the controller's room seam.</summary>
+        protected virtual void RunAuthoredAlarmScript()
+        {
+            _controller?.RequestUnitAlarmScript();
+        }
 
         /// <summary>
         /// Read AS3's two sources of <c>scrAlarm</c> off a placement: the <c>alarm="…"</c> attribute
@@ -1215,31 +1259,24 @@ namespace PFE.Entities.Enemies
             Vector2 eyePosPx = GetEyePositionPixels();
             _sensors.Evaluate(_blackboard, eyePosPx, _blackboard.FacingDirection, _tileQuery, _targetCandidates, tickIndex, rayOriginPx);
 
-            // ── A sighting is what calls for help — but only if this unit has a way to call ────────
+            // ── The authored unit alarm script, started once on the first committed sighting ──────
             //
-            // AS3 starts the unit's authored `alarm="…"` script the first time `findCel()` commits a
-            // target (`UnitRaider.as:800-806`: `if(this.scrAlarmOn && Boolean(scrAlarm)) scrAlarm.start()`),
-            // and those scripts are `<s act="alarm"/>` → `World.w.loc.signal()` (`Script.as:480-483`).
+            // AS3 `UnitRaider.as:800-807` inside `findCel()`:
+            //   if(celUnit) { … if(this.scrAlarmOn && Boolean(scrAlarm)) {
+            //       scrAlarm.start(); this.scrAlarmOn = false; return; } }
             //
-            // The port does not run unit alarm scripts yet, and it used to substitute "any first
-            // sighting in a room with an armed panel" for that condition — which is not a substitution,
-            // it is a different game: `scrAlarm` is null unless the placement authors one, and only
-            // THREE shipped placements do (`<obj id="ranger" alarm="rangerStory3">` in `RoomsMbase`;
+            // `scrAlarm` is built from the placement at spawn (`Unit.as:1566-1586` — an
+            // `<scr eve="alarm">` child or the `alarm="…"` attribute), and only three shipped
+            // placements author one: `<obj id="ranger" alarm="rangerStory3">` in `RoomsMbase`, and an
             // `<scr eve="alarm">` on the raider in `Rooms`' room_3_1 and the slaver in `RoomsSerial`'
-            // room_6_0). A room alarm is not a quiet state either — it pulses `budilo(…, 1500)`
-            // every 30 ticks for 240 ticks (`Interact.as:638-647`), waking everything within 15 units.
-            // That is the "breaking a barricade alerted enemies in a large radius" report: the hole let
-            // one guard see the player, and one sighting woke the room. See
-            // `PlacementAuthorsAlarmScript` for the oracle's own condition.
+            // room_6_0. The script runs through the room's ScriptRunner
+            // (`AreaTriggerSystem.OnUnitAlarm`), once, latched by `_scrAlarmOn`.
             //
-            // So the gate is the oracle's, and the script half stays an open item: until unit `<scr>`
-            // alarm scripts run, this is reachable only for a unit that authors one — which, for now,
-            // means the room alarm is raised by an alarm panel or a script command, exactly as the
-            // oracle's other two callers do.
-            if (_hasAuthoredAlarmScript && _blackboard.TargetUnit != null)
-            {
-                PFE.Systems.Security.SecurityRuntime.NotifySighting(_controller, _blackboard.TargetUnit);
-            }
+            // A room alarm is NOT this: `scrAlarm` is null unless the placement authors it, and a room
+            // alarm only fires from an alarm panel or a script's `<s act="alarm"/>`. Routing a unit
+            // alarm script through `SecurityRuntime.NotifySighting` was the misroute that woke every
+            // would-be guard with an armed panel instead of running the authored scene.
+            TryStartAuthoredAlarmScript();
         }
 
         /// <summary>

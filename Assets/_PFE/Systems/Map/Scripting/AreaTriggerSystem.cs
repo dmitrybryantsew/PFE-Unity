@@ -673,10 +673,11 @@ namespace PFE.Systems.Map.Scripting
         /// three <c>up</c> lifts, <c>workshop/room_0_2</c>'s four platforms, <c>lair</c>'s
         /// <c>stage killMadfox</c> — and six carry the attribute half.</para>
         ///
-        /// <para><b>Not covered: <c>scrAlarm</c>.</b> <c>eve="alarm"</c> and <c>@alarm</c> fill the same
-        /// shape (<c>:1576-1585</c>) but fire on the alarm path, not on death — two shipped placements
-        /// (<c>raiders/room_6_0</c>, <c>surf/room_3_1</c>). Left alone deliberately; this method is the
-        /// death latch only.</para>
+        /// <para><b>The alarm half is <see cref="OnUnitAlarm"/>.</b> <c>eve="alarm"</c> and
+        /// <c>@alarm</c> fill the same shape (<c>:1576-1585</c>) but fire on the alarm path, not on
+        /// death — two shipped placements (<c>raiders/room_6_0</c>, <c>surf/room_3_1</c>). Both share
+        /// this class's owner resolution, so a script command <c>targ="this"</c> lands on the same
+        /// unit either way.</para>
         /// </summary>
         public void OnUnitDestroyed(RoomInstance room, UnitInstance unit)
         {
@@ -714,6 +715,54 @@ namespace PFE.Systems.Map.Scripting
             if (death == null) return;
 
             ExecuteScript(room, death, null, UnitOwnerKey(unit));
+        }
+
+        /// <summary>
+        /// Runs a <b>unit's</b> authored alarm script — AS3 <c>Unit.as:1566-1586</c>'s <c>scrAlarm</c>,
+        /// started once by <c>UnitRaider.as:800-807</c> when <c>findCel()</c> first commits a target.
+        ///
+        /// <para><b>The precedence is the oracle's.</b> The <c>&lt;scr eve="alarm"&gt;</c> child is
+        /// kept from the child loop (<c>:1574-1577</c> — last match wins), then the <c>alarm="id"</c>
+        /// attribute <b>replaces</b> it (<c>:1584-1587</c>:
+        /// <c>this.scrAlarm = World.w.game.getScript(this.mapxml.@alarm, this)</c>), so only one script
+        /// ever runs. The unit is the script owner either way, which is what lets
+        /// <c>&lt;s act="off" targ="this"/&gt;</c> reach the slaver's own <c>command()</c>.</para>
+        ///
+        /// <para><b>Not <c>NotifySighting</c>.</b> The alarm script is authored data
+        /// (<c>room_6_0</c>'s slaver <c>overseer</c> freezes itself and plays <c>surfDialHello2</c>), not
+        /// a room alarm: a script that wants the room alarm says <c>&lt;s act="alarm"/&gt;</c>, which
+        /// <see cref="ScriptRunner"/> already routes to <c>SecurityRuntime.RaiseAlarm</c>.</para>
+        /// </summary>
+        public void OnUnitAlarm(RoomInstance room, UnitInstance unit)
+        {
+            if (!IsScriptAuthority) return;
+            if (unit == null) return;
+
+            string authored = unit.GetAttribute("alarm", string.Empty);
+            if (!string.IsNullOrEmpty(authored))
+            {
+                Runner?.RunAuthored(room, authored, null, UnitOwnerKey(unit));
+                return;
+            }
+
+            if (unit.scripts == null) return;
+
+            // AS3 assigns `scrAlarm` on every matching child (`:1574-1577`), so the LAST one wins.
+            MapObjectScriptData alarm = null;
+            for (int i = 0; i < unit.scripts.Count; i++)
+            {
+                MapObjectScriptData script = unit.scripts[i];
+                if (script == null) continue;
+
+                if (string.Equals(script.eventName, "alarm", StringComparison.OrdinalIgnoreCase))
+                {
+                    alarm = script;
+                }
+            }
+
+            if (alarm == null) return;
+
+            ExecuteScript(room, alarm, null, UnitOwnerKey(unit));
         }
 
         /// <summary>

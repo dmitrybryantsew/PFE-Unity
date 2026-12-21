@@ -42,6 +42,43 @@ namespace PFE.Core
         /// </summary>
         public static bool AutoFitOversizedSkyRooms { get; set; } = true;
 
+        /// <summary>
+        /// AS3 <c>Camera.showOn</c> (<c>Camera.as:58</c>) — a scripted focus on a unit
+        /// (<c>Obj.command("show")</c>, <c>Obj.as:221-229</c> sets <c>showOn/showX/showY</c>). While
+        /// true the camera pans toward <see cref="ShowTarget"/> and stops following the player until
+        /// it arrives or <see cref="ClearShowOn"/> clears it.
+        /// </summary>
+        public static bool ShowOn { get; private set; }
+
+        /// <summary>The world-space point <see cref="ShowOn"/> is panning toward.</summary>
+        public static Vector3 ShowTarget { get; private set; }
+
+        /// <summary>
+        /// Raised whenever <see cref="ShowOnUnit"/> is called, with the world-space target. The
+        /// camera's own pan reads the static state; this event lets an offline fixture (or a custom
+        /// camera rig) observe the request without needing a <c>LateUpdate</c>.
+        /// </summary>
+        public static event System.Action<Vector3> FocusRequested;
+
+        /// <summary>
+        /// AS3 <c>Obj.command("show")</c> (<c>Obj.as:221-229</c>) — focus the camera on
+        /// <paramref name="worldPosition"/> (a unit's <c>transform.position</c>).
+        /// </summary>
+        public static void ShowOnUnit(Vector3 worldPosition)
+        {
+            ShowOn = true;
+            ShowTarget = worldPosition;
+            FocusRequested?.Invoke(worldPosition);
+        }
+
+        /// <summary>
+        /// AS3 <c>Script.com("show")</c> (<c>Script.as:416-419</c>) — clears the camera's focus pan.
+        /// </summary>
+        public static void ClearShowOn()
+        {
+            ShowOn = false;
+        }
+
         /// <summary>Standard room size in Unity units: 48 x 25 cells of 40 px at 100 px/unit.</summary>
         public static Vector2 RoomSizeUnity => WorldConstants.CellSizePixels / 100f;
 
@@ -283,6 +320,25 @@ namespace PFE.Core
                 if (cam != null)
                     cam.orthographicSize = _followOrthographicSize;
                 _followOrthographicSize = -1f;
+            }
+
+            // A scripted focus (`show` on a unit) takes over from the player follow until the pan
+            // arrives. AS3's camera blends toward `showX/showY` while `showOn` is set
+            // (`Camera.as:178-215`); this is the follow-camera equivalent.
+            if (ShowOn)
+            {
+                Vector3 showPosition = new Vector3(ShowTarget.x, ShowTarget.y, 0f) + offset;
+                Vector3 advanced = Vector3.Lerp(
+                    transform.position, showPosition, smoothSpeed * UnityEngine.Time.deltaTime);
+                if (snapToPixelGrid)
+                    advanced = SnapToPixelGrid(advanced);
+                transform.position = advanced;
+
+                Vector2 residual = new Vector2(
+                    transform.position.x - ShowTarget.x, transform.position.y - ShowTarget.y);
+                if (residual.sqrMagnitude <= 0.0025f)
+                    ShowOn = false;
+                return;
             }
 
             if (target == null)

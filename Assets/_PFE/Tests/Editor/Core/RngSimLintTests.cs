@@ -132,6 +132,7 @@ namespace PFE.Tests.Editor.Core
             { "Entities/Player/PlayerController.cs", RngClass.Authoritative },
             { "Entities/Player/PlayerRadiationTicker.cs", RngClass.Authoritative },
             { "Entities/Units/UnitController.cs", RngClass.Authoritative },
+            { "Entities/Units/UnitCaptiveController.cs", RngClass.Authoritative },
             { "Entities/Weapons/MeleeHitVolume.cs", RngClass.Authoritative },
             { "Systems/Inventory/PlayerInventory.cs", RngClass.Authoritative },
             { "Systems/Inventory/WorldItemPickup.cs", RngClass.Authoritative },
@@ -235,12 +236,14 @@ namespace PFE.Tests.Editor.Core
         [Test]
         public void ClassifiedInventory_HasExpectedCount()
         {
-            Assert.That(ClassifiedRngFiles.Count, Is.EqualTo(44),
+            Assert.That(ClassifiedRngFiles.Count, Is.EqualTo(45),
                 "Readiness §6.8 source-verified 40 non-test files with live RNG calls on 2026-11-04; " +
                 "BossEnclBrain.cs (the enclosure boss brain) is the 41st, classified Authoritative like " +
                 "the other boss brains, and the archetype split (da36467d) moved TrapBrain's draws into " +
-                "TurretTrapModule and added four per-kind modules. The inventory count drifted — re-run " +
-                "discovery and re-classify.");
+                "TurretTrapModule and added four per-kind modules. UnitCaptiveController.cs (the " +
+                "captive's random tr/t_replic draws and neutral chatter) is the 45th, classified " +
+                "Authoritative like UnitController. The inventory count drifted — re-run discovery and " +
+                "re-classify.");
         }
 
         // ── 5. Mutation control: removing a routed draw is detected ────────────

@@ -42,6 +42,8 @@ namespace PFE.Tests.Editor.Combat
         private const string HitVolumePath = "Entities/Weapons/MeleeHitVolume.cs";
         private const string DoorPresenterPath = "Systems/Map/Rendering/DoorPropPresenter.cs";
         private const string EnemyBrainPath = "Entities/Enemies/Core/EnemyBrain.cs";
+        private const string ArmedShooterBrainPath = "Entities/Enemies/Archetypes/ArmedShooter/ArmedShooterBrain.cs";
+        private const string AreaTriggerSystemPath = "Systems/Map/Scripting/AreaTriggerSystem.cs";
         private const string SecurityPath = "Systems/Security/SecurityRuntime.cs";
         private const string UnitControllerPath = "Entities/Units/UnitController.cs";
 
@@ -425,19 +427,20 @@ namespace PFE.Tests.Editor.Combat
         }
 
         /// <summary>
-        /// The brain may raise the alarm only for a unit that authored a <c>scrAlarm</c>.
+        /// A unit's authored <c>scrAlarm</c> (<c>&lt;scr eve="alarm"&gt;</c> or <c>alarm="…"</c>) runs
+        /// once on the first committed sighting — it is NOT a room alarm.
         ///
-        /// <para><b>The oracle's condition</b> is <c>scrAlarm != null</c>
-        /// (<c>UnitRaider.as:800-806</c>), built in <c>Unit.as:1566-1586</c> from
-        /// <c>mapxml.@alarm</c> or a <c>&lt;scr eve="alarm"&gt;</c> child. Only <b>three</b> shipped
-        /// placements author one — <c>&lt;obj id="ranger" alarm="rangerStory3"&gt;</c> in
-        /// <c>RoomsMbase</c>, and a <c>&lt;scr eve="alarm"&gt;</c> on the raider in <c>Rooms</c>'
-        /// <c>room_3_1</c> and the slaver in <c>RoomsSerial</c>' <c>room_6_0</c>. The port's
-        /// substitute, "any first sighting in a room with an armed panel", is not a substitution but a
-        /// different game.</para>
+        /// <para><b>The oracle's condition</b> is <c>if(scrAlarmOn &amp;&amp; scrAlarm) { scrAlarm.start();
+        /// scrAlarmOn = false; return; }</c> (<c>UnitRaider.as:800-807</c>), where <c>scrAlarm</c> is
+        /// built in <c>Unit.as:1566-1586</c> from <c>mapxml.@alarm</c> or a <c>&lt;scr eve="alarm"&gt;</c>
+        /// child. Only <b>three</b> shipped placements author one — <c>&lt;obj id="ranger"
+        /// alarm="rangerStory3"&gt;</c> in <c>RoomsMbase</c>, and a <c>&lt;scr eve="alarm"&gt;</c> on the
+        /// raider in <c>Rooms</c>' <c>room_3_1</c> and the slaver in <c>RoomsSerial</c>' <c>room_6_0</c>.
+        /// Routing a sighting through <c>SecurityRuntime.NotifySighting</c> raised a room-wide alarm
+        /// instead of executing the authored scene (the overseer slaver's freeze + dialogue).</para>
         /// </summary>
         [Test]
-        public void UpdateSenses_RaisesTheAlarmOnlyForAUnitThatAuthoredOne()
+        public void UpdateSenses_StartsTheAuthoredUnitAlarmScript_NotNotifySighting()
         {
             string source = SourceLint.ReadStripped(EnemyBrainPath);
             string body = SourceLint.MethodBody(source, "protected virtual void UpdateSenses(int tickIndex)");
@@ -445,24 +448,31 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(body, Does.Contain("_sensors.Evaluate"),
                 "positive control: this has to be UpdateSenses' real body");
 
-            int call = body.IndexOf("NotifySighting", System.StringComparison.Ordinal);
-            Assert.That(call, Is.GreaterThanOrEqualTo(0),
-                "positive control: the call has to still be there — this lint is about its guard");
+            Assert.That(body, Does.Contain("TryStartAuthoredAlarmScript()"),
+                "the first committed sighting must attempt the authored unit alarm script");
+            Assert.That(body, Does.Not.Contain("NotifySighting"),
+                "an authored unit alarm script is not a room alarm — a script that wants the room alarm " +
+                "runs `<s act=\"alarm\"/>`, which ScriptRunner routes to SecurityRuntime.RaiseAlarm");
 
-            // The guard is the `if (` that immediately precedes the call. Reformatting the condition is
-            // fine; dropping the flag from it is not.
-            int guard = body.LastIndexOf("if (", call, System.StringComparison.Ordinal);
-            Assert.That(guard, Is.GreaterThanOrEqualTo(0),
-                "the alarm call must sit inside a conditional");
-
-            string condition = body.Substring(guard, call - guard);
-            Assert.That(condition, Does.Contain("_hasAuthoredAlarmScript"),
-                "without this the room alarm is raised by the first sighting of any hostile in a room " +
-                "with an armed panel, which pulses budilo(…, 1500) eight times — that is the " +
-                "'breaking a barricade alerted the whole level' report");
+            string starter = SourceLint.MethodBody(source, "protected bool TryStartAuthoredAlarmScript()");
+            Assert.That(starter, Does.Contain("_hasAuthoredAlarmScript"),
+                "positive control: the placement flag gates the start");
+            Assert.That(starter, Does.Contain("_scrAlarmOn = false"),
+                "the oracle's one-shot latch (`UnitRaider.as:805`), cleared before the script starts");
+            Assert.That(starter, Does.Contain("RunAuthoredAlarmScript()"),
+                "the room seam must be reached through the controller's alarm-script event");
 
             Assert.That(source, Does.Contain("_hasAuthoredAlarmScript = PlacementAuthorsAlarmScript"),
                 "and the flag has to be resolved from the placement, not guessed");
+
+            string shooter = SourceLint.ReadStripped(ArmedShooterBrainPath);
+            string damaged = SourceLint.MethodBody(shooter, "public override void OnDamaged(float amount, Vector2 damageSourcePx)");
+            Assert.That(damaged, Does.Contain("_scrAlarmOn = false"),
+                "`this.scrAlarmOn = false;` (`UnitRaider.as:1457`) — damage spends the one-shot script");
+
+            string area = SourceLint.ReadStripped(AreaTriggerSystemPath);
+            Assert.That(area, Does.Contain("public void OnUnitAlarm(RoomInstance room, UnitInstance unit)"),
+                "the scripting layer must own the alarm-script runner, beside OnUnitDestroyed");
         }
 
         // ── 7. The swing that could not find a wall (play-test 2026-12-11) ──────

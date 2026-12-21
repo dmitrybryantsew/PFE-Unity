@@ -686,6 +686,8 @@ namespace PFE.Systems.Map.Rendering
             // room rebuild in the editor's domain-reload-off mode.
             controller.Died -= OnUnitDied;
             controller.Died += OnUnitDied;
+            controller.UnitAlarmScriptRequested -= OnUnitAlarmScriptRequested;
+            controller.UnitAlarmScriptRequested += OnUnitAlarmScriptRequested;
             _deathOwners[controller] = unit;
         }
 
@@ -707,7 +709,21 @@ namespace PFE.Systems.Map.Rendering
             if (owner == null) return;
 
             owner.Died -= OnUnitDied;
+            owner.UnitAlarmScriptRequested -= OnUnitAlarmScriptRequested;
             _deathOwners.Remove(owner);
+        }
+
+        /// <summary>
+        /// The unit-side half of AS3 <c>Unit.as:1566-1586</c>'s <c>scrAlarm</c> — the brain's first
+        /// sighting asks for the placement's authored alarm script and this forwards it to the room's
+        /// scripting layer, the same owner split as <see cref="OnUnitDied"/>'s death script.
+        /// </summary>
+        void OnUnitAlarmScriptRequested(UnitController controller)
+        {
+            if (controller == null || _room == null) return;
+            if (!_deathOwners.TryGetValue(controller, out UnitInstance unit)) return;
+
+            _deathScripts?.OnUnitAlarm(_room, unit);
         }
 
         void OnUnitDied(UnitController controller)
@@ -1110,6 +1126,7 @@ namespace PFE.Systems.Map.Rendering
                 if (pair.Value.TryGetComponent(out UnitController unitController))
                 {
                     unitController.AttachViewRegistries(_unitViewRegistry, _eliteRegistry);
+                    unitController.SetSoundService(_soundService);
                 }
 
                 if (pair.Value.TryGetComponent(out EnemyController enemy))
@@ -1768,6 +1785,7 @@ namespace PFE.Systems.Map.Rendering
             // with no resolver attaches nothing and the unit lives outside both lists.
             EnsureCombatServices();
             controller.AttachViewRegistries(_unitViewRegistry, _eliteRegistry);
+            controller.SetSoundService(_soundService);
 
             // The interned definition id, from the same content id the definition lookup used. `unitType`
             // is `RoomPopulator`'s resolved content id (RoomPopulator.cs:511) and is what SimUnitState's

@@ -1232,6 +1232,15 @@ namespace PFE.Entities.Units
         private FactionType? _instanceFaction;
 
         /// <summary>
+        /// The runtime <c>npc</c> override (AS3 <c>Unit.npc</c>, set <c>false</c> by
+        /// <c>UnitCaptive.free()</c> at <c>UnitCaptive.as:124</c>), or <c>null</c> to fall back to
+        /// <see cref="UnitDefinition.isNpc"/>. Kept off the shared definition for the same reason as
+        /// <see cref="_instanceFaction"/>.
+        /// </summary>
+        [Authoritative(Note = "Runtime npc override; host-owned Sim truth (F-02)")]
+        private bool? _instanceIsNpc;
+
+        /// <summary>
         /// The port's damage authority, used by <see cref="ReportPropImpact"/>.
         /// </summary>
         /// <remarks>
@@ -5059,7 +5068,7 @@ namespace PFE.Entities.Units
         /// of a <c>#male|female#</c> splice. Deriving it as <c>gender == Male</c> would send every
         /// unspecified unit — which is most of them — down the female branch.</para>
         /// </summary>
-        public bool ReplicUsesMaleForms => Definition == null || Definition.gender != Gender.Female;
+        public virtual bool ReplicUsesMaleForms => Definition == null || Definition.gender != Gender.Female;
 
         /// <summary>
         /// Set the voice set explicitly, for a unit whose id does not resolve one — an NPC persona
@@ -5438,14 +5447,29 @@ namespace PFE.Entities.Units
             UnitPlacementWeapon.Resolve(_placementWeapPresent, _placementWeapText);
 
         /// <summary>
+        /// Raised by the brain when it starts a placement's authored unit alarm script
+        /// (<c>&lt;scr eve="alarm"&gt;</c> / <c>alarm="…"</c>). <c>RoomUnitSpawner</c> subscribes and
+        /// forwards to its <c>AreaTriggerSystem</c>, which owns the room's <c>ScriptRunner</c> — the
+        /// same ownership split as the death script (<c>AreaTriggerSystem.OnUnitDestroyed</c>).
+        /// </summary>
+        public event System.Action<UnitController> UnitAlarmScriptRequested;
+
+        /// <summary>Ask the room's scripting layer to start this unit's authored alarm script.</summary>
+        public void RequestUnitAlarmScript()
+        {
+            UnitAlarmScriptRequested?.Invoke(this);
+        }
+
+        /// <summary>
         /// AS3 <c>Unit.command(param1, param2)</c> (<c>Unit.as:4784-4811</c>) — a script action
         /// addressed to this unit by uid or code.
         ///
-        /// <para><b>This is the base class's vocabulary, and it is short on purpose.</b> The oracle's
-        /// base <c>Unit.command</c> handles exactly two verbs, <c>activate</c> and <c>fraction</c>; the
-        /// rest of the script-facing verbs live on <c>UnitNPC</c> (<c>show</c>, <c>fly</c>,
-        /// <c>sign</c>, <c>ai</c>, <c>rep</c>, …) and on the other subclasses. Putting the NPC verbs
-        /// here would make every raider answer a <c>show</c> it has no art for.</para>
+        /// <para><b>The base vocabulary is short on purpose.</b> <c>Unit.command</c> forwards to
+        /// <c>Obj.command</c> (<c>Obj.as:221-229</c> — whose verb is <c>show</c>, the camera focus) and
+        /// then handles <c>activate</c> and <c>fraction</c>. The rest of the script-facing verbs live
+        /// on subclasses: <c>UnitNPC</c> (<c>show</c>, <c>fly</c>, <c>sign</c>, <c>ai</c>, <c>rep</c>, …)
+        /// and the raider family's <c>off</c>/<c>on</c>/<c>turn</c> (<c>UnitRaider.as:1559-1588</c>).
+        /// Putting those family verbs here would make every unit answer them.</para>
         ///
         /// <para><b><c>activate</c> is the resurrection verb, not a spawn.</b>
         /// <c>Unit.as:4787-4798</c> clears <c>noAct</c>/<c>disabled</c>, re-runs <c>setNull(true)</c> +
@@ -5492,6 +5516,13 @@ namespace PFE.Entities.Units
                         _instanceFaction = (FactionType)fraction;
                     }
 
+                    return true;
+
+                case "show":
+                    // Obj.as:221-229 (`Unit.as:4784-4811` calls super.command): `cam.showOn = true;
+                    // showX = X; showY = Y;`. The script action `show targ="sharp"` reaches this
+                    // through RoomUnitSpawner.UnitCommand, so it returns handled rather than warning.
+                    CameraFollow.ShowOnUnit(transform.position);
                     return true;
 
                 default:
@@ -6048,6 +6079,24 @@ namespace PFE.Entities.Units
         {
             HostWriteGuard.Check(SimAuthority.Authoritative);
             _instanceFaction = faction;
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.npc</c> — whether this unit is a non-combatant (captives, NPCs, vendors). Read
+        /// from the definition's <c>&lt;param npc&gt;</c> unless a runtime override was written; see
+        /// <see cref="SetRuntimeIsNpc"/>.
+        /// </summary>
+        public virtual bool IsNpc => _instanceIsNpc ?? (_stats != null && _stats.isNpc);
+
+        /// <summary>
+        /// Re-point this unit's <c>npc</c> flag at runtime — AS3 <c>UnitCaptive.free()</c>'s
+        /// <c>npc = false</c> (<c>UnitCaptive.as:124</c>). Writes the per-instance override, never
+        /// the shared definition.
+        /// </summary>
+        public void SetRuntimeIsNpc(bool isNpc)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            _instanceIsNpc = isNpc;
         }
 
         /// <summary>
@@ -7936,6 +7985,22 @@ namespace PFE.Entities.Units
         /// error and nothing logs it.</para>
         /// </remarks>
         protected virtual ISoundService DeathSoundService => null;
+
+        /// <summary>
+        /// Optional handover for interactable units (the captive's <c>metal_door_open</c>), so a unit
+        /// built with <c>AddComponent</c> can play a sound without being an <c>EnemyController</c>.
+        /// </summary>
+        [LocalOnly(Note = "Sound service reference handed over by the spawner; never replicated")]
+        private ISoundService _interactionSoundService;
+
+        /// <summary>Hand over the scene's sound service for this unit's interaction sounds.</summary>
+        public void SetSoundService(ISoundService soundService)
+        {
+            _interactionSoundService = soundService;
+        }
+
+        /// <summary>The sound service interaction code plays through; null means silence.</summary>
+        protected ISoundService InteractionSoundService => _interactionSoundService ?? DeathSoundService;
 
         /// <summary>
         /// The audio service corpse-dropped loot plays its landing samples through, or <c>null</c> for

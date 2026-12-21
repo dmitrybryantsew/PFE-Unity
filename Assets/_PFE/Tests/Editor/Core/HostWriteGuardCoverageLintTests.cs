@@ -58,6 +58,7 @@ namespace PFE.Tests.Editor.Core
             UnitController + "::public void ApplySpellDash(Vector2 velocityPixelsPerFrame, int frames)",
             UnitController + "::public void ApplySlow(int frames)",
             UnitController + "::public virtual void SetDropThroughPlatforms(bool shouldDropThrough)",
+            UnitController + "::public void SetRuntimeIsNpc(bool isNpc)",
             UnitController + "::public void SetGrounded(bool grounded)",
             UnitController + "::public void SetThrowState(int throwTicks, float wallDamage)",
             UnitController + "::public void SetRuntimeFaction(FactionType faction)",
@@ -178,8 +179,9 @@ namespace PFE.Tests.Editor.Core
             // and ApplySlow is `inhibitor`'s cross-unit slow write. SetTelekineticHoldState,
             // ClearTelekineticHoldState and SetThrowState carried guard lines without list entries, so
             // they are registered here. The typed TakeDamage overload and SetLastDamageType joined with
-            // the corpse damage-type fix.
-            AssertCount(UnitController, 26);
+            // the corpse damage-type fix. SetRuntimeIsNpc joined with the captive's cage-open
+            // transition (`UnitCaptive.as:124`).
+            AssertCount(UnitController, 27);
             // 10, not 9: the reviewed list above already names all ten PlayerController mutators
             // (the last is ApplyDrownDamage); only this constant was left behind, so the count failed
             // on a set that was fully reviewed. Every guard line in the file maps to an entry.

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
@@ -141,6 +142,15 @@ namespace PFE.Entities.Enemies.Archetypes
         /// flag, which the base <c>EnemyBrain</c> type does not have.
         /// </summary>
         protected ArmedShooterBrain ShooterBrain => _brain as ArmedShooterBrain;
+
+        /// <summary>
+        /// AS3 <c>UnitRaider.controlOn</c> (<c>UnitRaider.as:61</c>, default <c>true</c>) — the
+        /// script gate on the family's control loop. <c>off</c> clears it and zeroes movement /
+        /// releases the weapon trigger; <c>on</c> restores it (<c>:1579-1587</c>). While false the
+        /// brain skips its state machine and attack logic but physics, timers and death keep
+        /// running (<c>:676-679</c>).
+        /// </summary>
+        public bool ControlOn { get; set; } = true;
 
         /// <summary>
         /// AS3 <c>Unit.isFly</c>, handed to the physics layer.
@@ -782,6 +792,70 @@ namespace PFE.Entities.Enemies.Archetypes
                 kol: EnemyWeaponDropRules.DroppedWeaponKol,
                 nx: transform.position.x,
                 ny: centreY);
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitRaider.command(param1, param2)</c> (<c>UnitRaider.as:1559-1588</c>) — the
+        /// family's script-facing verbs <c>turn</c>, <c>off</c> and <c>on</c>, on top of the base
+        /// <c>Unit.command</c> vocabulary (<c>activate</c>, <c>fraction</c>, <c>show</c>).
+        ///
+        /// <para><b><c>turn</c></b>: <c>"0"</c> flips the current facing, <c>"-1"</c> faces left,
+        /// anything else faces right; the facing is applied immediately (<c>setVisPos()</c>), and the
+        /// perception cone is re-seeded from it. <b><c>off</c></b>: <c>walk = 0; controlOn = false</c>
+        /// — stops horizontal movement and releases the held trigger. <b><c>on</c></b>: restores
+        /// <see cref="ControlOn"/>.</para>
+        /// </summary>
+        public override bool Command(string verb, string value)
+        {
+            if (base.Command(verb, value))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrEmpty(verb))
+            {
+                return false;
+            }
+
+            switch (verb.Trim().ToLowerInvariant())
+            {
+                case "off":
+                    ControlOn = false;
+                    ShooterBrain?.HaltForControlOff();
+                    return true;
+
+                case "on":
+                    ControlOn = true;
+                    return true;
+
+                case "turn":
+                    ApplyTurnCommand(value);
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
+
+        void ApplyTurnCommand(string value)
+        {
+            string raw = value != null ? value.Trim() : string.Empty;
+            int facing;
+            if (string.Equals(raw, "0", StringComparison.Ordinal))
+            {
+                facing = FacingDirection >= 0 ? -1 : 1;
+            }
+            else if (string.Equals(raw, "-1", StringComparison.Ordinal))
+            {
+                facing = -1;
+            }
+            else
+            {
+                facing = 1;
+            }
+
+            SetFacing(facing);
+            ShooterBrain?.SyncFacingAfterTurn();
         }
     }
 

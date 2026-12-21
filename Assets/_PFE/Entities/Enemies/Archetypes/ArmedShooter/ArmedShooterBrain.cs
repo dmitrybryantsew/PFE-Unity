@@ -391,6 +391,28 @@ namespace PFE.Entities.Enemies.Archetypes
             if (_locomotion == null) _locomotion = ArmedShooterModules.CreateLocomotion(this);
         }
 
+        /// <summary>
+        /// AS3 <c>UnitRaider.command("off")</c> (<c>UnitRaider.as:1579-1583</c>:
+        /// <c>walk = 0; this.controlOn = false;</c>) — halt horizontal movement and release the
+        /// weapon trigger so the slaver stops attacking the moment the overseer's alarm script
+        /// freezes it.
+        /// </summary>
+        public void HaltForControlOff()
+        {
+            SyncModules();
+            StopMovement();
+            _weapon.ReleaseTriggers();
+        }
+
+        /// <summary>
+        /// Re-seed the perception cone after a scripted <c>turn</c> command
+        /// (<c>UnitRaider.as:1562-1578</c>) writes the controller's facing directly.
+        /// </summary>
+        public void SyncFacingAfterTurn()
+        {
+            SyncFacingFromController();
+        }
+
         protected virtual void ApplyDefinitionTuning()
         {
             // The collaborators exist from the first tuning call on, so a controller that asks
@@ -918,6 +940,29 @@ namespace PFE.Entities.Enemies.Archetypes
                 if (_aiSpok > 0 && tickIndex % 10 == 0) _aiSpok--;
             }
 
+            // ── AS3 `if(!this.controlOn) return;` (`UnitRaider.as:676-679`) ───────────────────────
+            //
+            // The early return sits after the facing/turn bookkeeping (`t_turn`/`dexter`, `:655-675`)
+            // and before the freeze gate, the `aiLaz`/`aiJump`/`aiTCh` decrements, `findCel()` and the
+            // whole state/`attack()` body (`:680-1452`). `Unit.run()` (physics), `actions()`,
+            // `animate()` and `damage()` are separate Unit methods and keep running: the unit's own
+            // `UnitController` step still integrates physics, the timers above still ticked, and a
+            // corpse still animates through the dead branch of `base.SimTick`. What is skipped is the
+            // decision half — perception, the state machine and every attack arm.
+            if (ShooterController != null && !ShooterController.ControlOn)
+            {
+                if (_controller == null || !_controller.IsAlive)
+                {
+                    base.SimTick(tickIndex);
+                }
+                else
+                {
+                    _weapon.ReleaseTriggers();
+                    UpdateAnimation();
+                }
+                return;
+            }
+
             // ── overLook → the sensors' cone switch, BEFORE the sensors run ────────────────────────
             //
             // `findCel()` is called at `UnitRaider.as:794`, which is ~380 lines ABOVE the state bodies
@@ -1244,6 +1289,10 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </remarks>
         public override void OnDamaged(float amount, Vector2 damageSourcePx)
         {
+            // `this.scrAlarmOn = false;` (`UnitRaider.as:1457`) — a hit before the first sighting
+            // spends the one-shot authored alarm script, so the story beat cannot play after combat.
+            _scrAlarmOn = false;
+
             // `if(sost == 1) if(aiState <= 1) budilo();`
             if (_controller != null && _controller.IsAlive && _familyState <= 1)
             {

@@ -763,7 +763,12 @@ namespace PFE.Systems.Map.Scripting
                     _presentation?.PlayMusic(action.val, ParseInt(action.n));
                     break;
 
-                case "show": _presentation?.ClearCameraIntro(); break;
+                case "show":
+                    // Script.as:416-419 — `World.w.cam.showOn = false`. Clears the scripted focus set
+                    // by `show targ="unit"` (CameraFollow.ShowOn) and the camera's opening pan.
+                    CameraFollow.ClearShowOn();
+                    _presentation?.ClearCameraIntro();
+                    break;
                 case "pip": _presentation?.OpenPipPage(action.val, action.n); break;
 
                 // ── Progression ────────────────────────────────────────────────────────────────────
@@ -935,13 +940,16 @@ namespace PFE.Systems.Map.Scripting
         /// room scripts quietly did nothing.</para>
         ///
         /// <para><b>A unit owner is a different host, not a missing object.</b> AS3's <c>Script.owner</c>
-        /// for a unit's own script — the death script <c>Unit.as:1580-1582</c> builds, and the dialogue
-        /// scripts <c>NPC.as:322</c> builds — is the <c>Unit</c>, and <c>Unit.command</c>
-        /// (<c>Unit.as:4784-4811</c>) forwards to <c>Obj.command</c> (<c>Obj.as:221-229</c>), whose whole
-        /// vocabulary is <c>show</c> plus the <c>activate</c>/<c>fraction</c> pair <c>Unit</c> adds. So
-        /// <c>off this</c> — the last action of <c>commStory2</c>, a unit death script — is a
-        /// <b>no-op</b> in the oracle, not an error. Routing it through the unit host keeps the verb
-        /// that <i>does</i> exist working, and says plainly once when one does not.</para>
+        /// for a unit's own script — the death script <c>Unit.as:1580-1582</c> builds, the alarm script
+        /// <c>Unit.as:1566-1585</c> builds, and the dialogue scripts <c>NPC.as:322</c> builds — is the
+        /// <c>Unit</c>. <c>Unit.command</c> (<c>Unit.as:4784-4811</c>) forwards to <c>Obj.command</c>
+        /// (<c>Obj.as:221-229</c> — whose verb is <c>show</c>, the camera focus) and adds the
+        /// <c>activate</c>/<c>fraction</c> pair; the raider family's subclasses add
+        /// <c>turn</c>/<c>off</c>/<c>on</c> (<c>UnitRaider.as:1559-1588</c>). An action a unit class does
+        /// not implement is a <b>no-op</b> in the oracle, not an error: routing it through the unit host
+        /// keeps every implemented verb working — including the alarm script's
+        /// <c>&lt;s act="off" targ="this"/&gt;</c> on <c>overseer</c> — and says plainly once when one
+        /// is refused.</para>
         /// </summary>
         private void CommandOwner(RoomInstance room, ObjectInstance owner, string unitOwner,
                                   string command, string value)
@@ -959,8 +967,9 @@ namespace PFE.Systems.Map.Scripting
 
                 ReportOnce("(unit owner)",
                     $"[ScriptRunner] `{command}` targets 'this' on unit '{unitOwner}', which does not " +
-                    "understand it. AS3's `Unit.command` forwards to `Obj.command`, whose only verb is " +
-                    "`show`, so the oracle treats this as a no-op — nothing is broken.");
+                    "understand it. AS3's `Unit.command` only answers the verbs its class implements " +
+                    "(`show`, `activate`, `fraction`, and the raider family's `turn`/`off`/`on`), so the " +
+                    "oracle treats this as a no-op — nothing is broken.");
                 return;
             }
 
