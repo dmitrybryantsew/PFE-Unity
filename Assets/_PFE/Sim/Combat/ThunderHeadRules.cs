@@ -544,6 +544,21 @@ namespace PFE.Systems.Combat
             return ticks < 0 ? 0 : ticks;
         }
 
+        /// <summary>
+        /// <c>UnitThunderHead.as:211</c> — <c>vis.osn.korp.rotation = param4 * 90</c>, the torso's
+        /// quarter turns. The port applies it to the turret's whole body visual because the imported
+        /// <c>visualTTurret</c> is a single sprite rather than the oracle's <c>osn.korp</c> child.
+        /// </summary>
+        /// <remarks>
+        /// <b>The sign is irrelevant for the shipped table, and that is a coincidence worth naming.</b>
+        /// Flash's positive rotation is clockwise and Unity's positive z is counter-clockwise, so an
+        /// exact port would negate; every authored row is <c>0</c> or <c>2</c>, and a half turn is the
+        /// same picture either way. Keeping the oracle's own arithmetic means a future row of
+        /// <c>1</c> fails visibly in one place (here) rather than silently agreeing with a fixture
+        /// written from the port.
+        /// </remarks>
+        public static float TurretBodyRotationDegrees(int quarterTurns) => quarterTurns * 90f;
+
         /// <summary><c>:105</c> — <c>newPart("metal", 4)</c>: the debris a turret sheds when it dies.</summary>
         public const int TurretMetalPartsOnDeath = 4;
 

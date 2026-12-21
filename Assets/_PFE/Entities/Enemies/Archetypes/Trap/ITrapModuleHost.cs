@@ -27,6 +27,34 @@ namespace PFE.Entities.Enemies.Archetypes
         /// gates dispatch on it — but host implementations still null-guard every effect.</summary>
         UnitController Controller { get; }
 
+        /// <summary>
+        /// <c>World.w.gg</c> — the local player, or <c>null</c> in a fixture that has not installed
+        /// one. The transmitter is the only family that reads it: every other family works off the
+        /// shared blackboard.
+        /// </summary>
+        UnitController Player { get; }
+
+        /// <summary>
+        /// <c>loc == World.w.gg.loc</c> (<c>UnitTransmitter.as:91</c>) — the transmitter hums and
+        /// damages only while the player is standing in its own room.
+        /// </summary>
+        /// <remarks>
+        /// <para>An emplacement with no bound room (a bare test spawn) answers <c>true</c>: the oracle
+        /// always has a location, so "no room" is the fixture's state rather than a reason to go
+        /// silent.</para>
+        ///
+        /// <para><b>The player is passed in, not resolved twice.</b> The transmitter needs the
+        /// <c>World.w.gg</c> handle for its distance and its damage target, and resolving the global a
+        /// second time here would double the per-tick scene search for every emitter in the room.</para>
+        /// </remarks>
+        bool IsPlayerInSameRoom(UnitController player);
+
+        /// <summary>
+        /// <c>loc.active</c> — the gate on the transmitter's proximity hum only
+        /// (<c>UnitTransmitter.as:104</c>). The particle and the damage pulse are not gated by it.
+        /// </summary>
+        bool RoomActive { get; }
+
         /// <summary>The shared situational data — the ONLY writer is <see cref="EnemySensors"/>, and
         /// modules read the same fields the fused methods used to.</summary>
         EnemyBlackboard Blackboard { get; }
@@ -208,6 +236,26 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <c>mine_bip</c>, <c>trigcans</c> <c>cans</c>; <c>trigridge</c> authors none.
         /// </summary>
         void PlaySound(string soundId);
+
+        /// <summary>
+        /// A <b>looping</b> sound whose volume tracks a coefficient — AS3 <c>Snd.pshum(sndRun, koef)</c>
+        /// (<c>UnitTransmitter.as:104-107</c>). <paramref name="volumeScale"/> is 0..1; <b>0 stops
+        /// the loop</b>.
+        /// </summary>
+        /// <remarks>
+        /// <b>Not <see cref="PlaySound(string)"/>.</b> The transmitter's clip is a 14-second hum;
+        /// retriggering it every third tick would restart it from the top and read as static. The host
+        /// therefore owns one keyed loop per unit and this method either starts it, updates its
+        /// volume, or stops it.
+        /// </remarks>
+        void SetHum(string soundId, float volumeScale);
+
+        /// <summary>
+        /// Emit a particle anchored at this unit plus a room-pixel offset — AS3
+        /// <c>Emitter.emit(id, loc, X + dx, Y + dy, {alpha})</c>. The offset is y-up room pixels, so
+        /// the transmitter's <c>Y - 10</c> (AS3 y-down) is <c>+10</c> here.
+        /// </summary>
+        void EmitParticle(string particleId, Vector2 offsetPixels, float alpha);
 
         /// <summary>Log a warning naming this unit.</summary>
         void Warn(string message);

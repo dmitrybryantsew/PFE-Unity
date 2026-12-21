@@ -1226,6 +1226,7 @@ namespace PFE.Tests.EditMode.Entities.Enemies
                 => Plays.Add((id, worldPos, volumeScale));
 
             public void PlayLoop(string id, object key, float volume = 1f) { }
+            public void SetLoopVolume(object key, float volume) { }
             public void PlayLoopFromTime(string id, object key, float startTimeSec, float volume = 1f) { }
             public float GetLoopTime(object key) => -1f;
             public void StopLoop(object key) { }

@@ -5,6 +5,7 @@ using PFE.Entities.Units;
 using PFE.Systems.Combat;
 using PFE.Systems.Interaction;
 using PFE.Systems.Map;
+using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Physics;
 using PFE.Systems.RPG;
 using PFE.Systems.Weapons;
@@ -32,6 +33,34 @@ namespace PFE.Entities.Enemies.Archetypes
         public const int BearTrapRearmRepairLevel = 3;
 
         public new TrapBrain Brain => _brain as TrapBrain;
+
+        /// <summary>
+        /// AS3 <c>UnitTransmitter.fixed</c> as set by <c>putLoc()</c> for a ceiling/wall mount and by
+        /// <c>new UnitTransmitter("box")</c> for a shelf box (<c>UnitTransmitter.as:38-67</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why the body must be pinned.</b> A <c>transm</c> row in <c>rooms_canter</c> is
+        /// authored wherever a vent or a wall bracket is, not on the floor. Without this flag the motor
+        /// applies gravity on the first step and the transmitter — a 20 HP, 30x20 body with no legs —
+        /// drops to the ground, which also moves it out of the 400 px band the room was built around.
+        /// The oracle's <c>fixed</c> is exactly this gate: <c>TilePhysicsController</c> reads
+        /// <see cref="UnitController.IsFixed"/> and skips the position write.</para>
+        ///
+        /// <para><b>Written by <see cref="ApplyTransmitterPlacement"/>, not by the data.</b> The
+        /// answer is a function of the tiles around the spawn point, so the only place that can know
+        /// it is the placement seam that can probe them. <c>transmitter.asset</c> keeps
+        /// <c>isFixed: 0</c> because AS3's own row does not author the flag either.</para>
+        /// </remarks>
+        public bool Pinned { get; set; }
+
+        /// <summary><see cref="Pinned"/> OR the definition's own <c>fix</c>.</summary>
+        public override bool IsFixed => Pinned || base.IsFixed;
+
+        /// <summary>
+        /// The <c>putLoc</c> branch this transmitter resolved to — <see cref="TransmitterMountKind.Free"/>
+        /// until <see cref="ApplyTransmitterPlacement"/> runs, and for every non-transmitter trap.
+        /// </summary>
+        public TransmitterMountKind TransmitterMount { get; private set; } = TransmitterMountKind.Free;
 
         /// <summary>
         /// The weapon id this damager equipped, or <c>null</c> when it is not a <c>UnitDamager</c> or a
@@ -236,9 +265,125 @@ namespace PFE.Entities.Enemies.Archetypes
                 return;
             }
 
-            if (Brain.Kind != TrapKind.Damager) return;
+            if (Brain.Kind == TrapKind.Damager)
+            {
+                EquipDamagerWeapon(placement);
+                return;
+            }
 
-            EquipDamagerWeapon(placement);
+            if (Brain.Kind == TrapKind.Transmitter)
+            {
+                // AS3's constructor/`putLoc` pair. `putLoc` is the last thing that runs before the
+                // unit is pushed into `loc.units`, so it belongs on the placement seam and not on
+                // the module — the module only ever sees the resolved mount.
+                ApplyTransmitterPlacement(placement);
+            }
+        }
+
+        /// <summary>
+        /// <c>UnitTransmitter.putLoc()</c> (<c>UnitTransmitter.as:38-67</c>) — decide the mount from
+        /// the tiles around the spawn point, then move, turn and pin the body.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Only when <c>cep &lt; 0</c>, which is why the box branch comes first.</b>
+        /// <c>new UnitTransmitter("box")</c> sets <c>cep = 0</c> in the constructor
+        /// (<c>:32-36</c>), so the oracle skips the tile ladder entirely; the box spawn carries that
+        /// fact as a <c>transm="box"</c> placement attribute and lands in
+        /// <see cref="TransmitterMountPlacement.ShelfBox"/>.</para>
+        ///
+        /// <para><b>The probes are four <c>getAbsTile</c> calls and their order is the oracle's.</b>
+        /// Ground at <c>+10</c> (AS3 y-down, so 10 px <i>below</i> the feet) short-circuits the whole
+        /// method; then ceiling at <c>-50</c>, then the left wall at <c>(-40, -10)</c>, then the
+        /// right. Each of the last three sets <c>fixed</c>, moves the body and draws frame 2.</para>
+        /// </remarks>
+        private void ApplyTransmitterPlacement(UnitInstance placement)
+        {
+            string marker = placement != null
+                ? placement.GetAttribute(TransmitterRules.ShelfBoxAttribute, string.Empty)
+                : string.Empty;
+
+            if (string.Equals(marker, TransmitterRules.BoxMountMarker, StringComparison.OrdinalIgnoreCase))
+            {
+                ApplyTransmitterMount(TransmitterMountPlacement.ShelfBox);
+                return;
+            }
+
+            RoomInstance room = Room;
+            if (room == null) return;
+
+            Vector2 feetPixels = RoomLocalFeetPixels();
+            float spriteWidth = SpriteSizePixels.x > 0f ? SpriteSizePixels.x : 30f;
+
+            // AS3's `param3 + 10` / `param3 - 50` / `(param2 ± 40, param3 - 10)` are y-down; the
+            // port's room-local space is y-up, so "below" subtracts and "above" adds.
+            bool groundEmpty = !room.IsWallAtRoomLocalPixels(
+                feetPixels + new Vector2(0f, -TransmitterRules.GroundProbeBelowPixels));
+            if (!groundEmpty)
+            {
+                // `putLoc`'s gate fails: the transmitter is standing on something and every branch
+                // below is skipped. Frame 1, no rotation, and — as in AS3 — no `fixed`.
+                ApplyTransmitterMount(TransmitterMountPlacement.FreeStanding);
+                return;
+            }
+
+            bool ceilingSolid = room.IsWallAtRoomLocalPixels(
+                feetPixels + new Vector2(0f, TransmitterRules.CeilingProbeAbovePixels));
+            bool leftWallSolid = room.IsWallAtRoomLocalPixels(
+                feetPixels + new Vector2(-TransmitterRules.WallProbePixels,
+                                          TransmitterRules.WallProbeAbovePixels));
+            bool rightWallSolid = room.IsWallAtRoomLocalPixels(
+                feetPixels + new Vector2(TransmitterRules.WallProbePixels,
+                                          TransmitterRules.WallProbeAbovePixels));
+
+            ApplyTransmitterMount(TransmitterRules.ResolveMount(
+                groundEmpty, ceilingSolid, leftWallSolid, rightWallSolid, spriteWidth));
+        }
+
+        /// <summary>
+        /// Apply one resolved <c>putLoc</c> branch: nudge the body, draw the mounted frame, rotate or
+        /// mirror it, and pin it.
+        /// </summary>
+        /// <remarks>
+        /// <b>The rotation sign differs from AS3's.</b> Flash's positive rotation is clockwise; Unity's
+        /// positive z is counter-clockwise, so <c>vis.osn.rotation = 90</c> is <c>-90</c> here. The
+        /// transmitter's ceiling art is asymmetric, so getting this backwards is visible.
+        /// </remarks>
+        private void ApplyTransmitterMount(TransmitterMountPlacement mount)
+        {
+            TransmitterMount = mount.Kind;
+            Pinned = mount.IsFixed;
+            if (!mount.IsMounted) return;
+
+            if (mount.OffsetPixels != Vector2.zero)
+            {
+                transform.position += WorldCoordinates.PixelToUnity(mount.OffsetPixels);
+            }
+
+            ApplySpriteSheetFrame(mount.VisualFrameIndex);
+
+            if (!Mathf.Approximately(mount.RotationDegrees, 0f))
+            {
+                UnitAnimator animator = GetComponentInChildren<UnitAnimator>(true);
+                animator?.SetVisualRotationDegrees(mount.RotationDegrees);
+            }
+
+            if (mount.MirrorVisual && _visualRenderer != null)
+            {
+                _visualRenderer.flipX = true;
+            }
+        }
+
+        /// <summary>
+        /// This body's feet in <b>room-local pixels</b> — the space AS3's <c>X</c>/<c>Y</c> and
+        /// <c>getAbsTile</c> share.
+        /// </summary>
+        private Vector2 RoomLocalFeetPixels()
+        {
+            Vector2 worldPixels = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+            Vector2 origin = TileQuery != null
+                ? TileQuery.OriginPixel
+                : WorldCoordinates.RoomOriginPixel(Room);
+            return worldPixels - origin;
         }
 
         /// <summary>
@@ -395,6 +540,20 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             Brain?.OnControllerDeath();
             DamagerWeaponMount?.SetHeldVisualVisible(false);
+
+            // `UnitTransmitter.expl()` (`UnitTransmitter.as:69-72`) — `newPart("metal", 4)`. The
+            // oracle's `Unit.die()` only calls `expl()` on the non-dissolving exterminate arm, so a
+            // transmitter that burns away leaves no debris; `IsCorpseRemoved` is that arm.
+            if (Brain != null && Brain.Kind == TrapKind.Transmitter && IsCorpseRemoved)
+            {
+                Vector2 centrePixels = (Vector2)transform.position * TileQueryConstants.UnitToPixel
+                                       + new Vector2(0f, SpriteSizePixels.y * 0.5f);
+                for (int i = 0; i < TransmitterRules.MetalPartsOnDeath; i++)
+                {
+                    EmitParticle("metal", centrePixels);
+                }
+            }
+
             base.OnDeath();
         }
     }

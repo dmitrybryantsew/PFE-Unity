@@ -1197,6 +1197,92 @@ namespace PFE.Systems.Map
             obj.InitializeDynamicRuntimeState();
             obj.RefreshLegacyParameters();
             room.AddObject(obj);
+
+            // `Location.as:2015-2018` — `if(Boolean(xml) && xml.@transm == "1") createTransmitter(obj)`.
+            // The check is deliberately after the object is in the room: the transmitter's own
+            // collision test (`Location.as:1289`) walks the room's units and must see everything that
+            // has already been placed this pass.
+            PlaceShelfTransmitter(room, obj, x, y);
+        }
+
+        /// <summary>
+        /// <c>Location.createTransmitter</c> (<c>Location.as:1277-1297</c>) — a transmitter bolted to
+        /// a <b>shelf box</b>, spawned by the box's own <c>transm="1"</c> attribute rather than by an
+        /// authored unit row.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>15 shipped placements carry this attribute</b> and all of them are in
+        /// <c>rooms_canter</c> (the ventilation closets); before this, none of them produced a
+        /// transmitter. The oracle's gate is <c>!Box.wall &amp;&amp; Box.shelf</c>; the port's
+        /// <c>ObjectInstance.IsShelf</c> folds in the same two rules, and
+        /// <see cref="TransmitterRules.SpawnsShelfTransmitter"/> owns the three-term predicate so it
+        /// can be pinned offline.</para>
+        ///
+        /// <para><b>Position is <c>Box.Y1 - 1</c>.</b> The placement's <c>y</c> is the box's bottom
+        /// edge, so the shelf top is <c>y + pixelHeight</c> and the transmitter's feet sit one pixel
+        /// above it — the same <c>param1.Y1 - 1</c> the oracle passes to <c>putLoc</c>.</para>
+        ///
+        /// <para><b>The record, not a live spawn.</b> Appending a <c>UnitInstance</c> is what makes
+        /// the transmitter part of the room's own roster: the spawner builds it, the room's save and
+        /// re-entry rebuild see it, and its death is written back like every other unit's. Spawning
+        /// a GameObject directly from the populator would bypass all three.</para>
+        /// </remarks>
+        private static void PlaceShelfTransmitter(RoomInstance room, ObjectInstance box, float x, float y)
+        {
+            if (room == null || box == null) return;
+
+            if (!TransmitterRules.SpawnsShelfTransmitter(
+                    box.IsBoxPlacement,
+                    box.GetAttribute(TransmitterRules.ShelfBoxAttribute, string.Empty),
+                    box.IsShelf()))
+            {
+                return;
+            }
+
+            Vector2 boxSize = box.GetApproximatePixelSize();
+            float feetY = TransmitterRules.ShelfTransmitterFeetY(y, boxSize.y);
+
+            // `if(this.collisionUnit(param1.X, param1.Y1 - 1, 30, 20)) return false;`
+            // (Location.as:1289). The port has no unit-vs-rectangle helper on this layer, so the
+            // same 30x20 band is tested against each record's feet: a transmitter is never stacked
+            // on top of whatever else the author put on the crate.
+            const float footprintWidth = 30f;
+            const float footprintHeight = 20f;
+            for (int i = 0; i < room.units.Count; i++)
+            {
+                UnitInstance existing = room.units[i];
+                if (existing == null || existing.IsDead) continue;
+
+                Vector2 other = existing.position;
+                if (Mathf.Abs(other.x - x) <= footprintWidth * 0.5f &&
+                    other.y >= feetY - footprintHeight &&
+                    other.y <= feetY + footprintHeight)
+                {
+                    return;
+                }
+            }
+
+            var transmitter = new UnitInstance
+            {
+                unitId = "transmitter",
+                unitType = "transmitter",
+                position = new Vector2(x, feetY),
+                facingDirection = 1,
+                isDead = false,
+                attributes = new List<MapObjectAttributeData>
+                {
+                    // The constructor argument: `new UnitTransmitter("box")` ⇒ cep 0, frame 1,
+                    // `fixed = true` at the spawn seam. It rides the placement because that is the
+                    // only per-instance channel a UnitInstance has.
+                    new MapObjectAttributeData
+                    {
+                        key = TransmitterRules.ShelfBoxAttribute,
+                        value = TransmitterRules.BoxMountMarker,
+                    },
+                },
+            };
+
+            room.units.Add(transmitter);
         }
 
         /// <summary>

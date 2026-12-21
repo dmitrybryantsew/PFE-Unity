@@ -58,6 +58,16 @@ namespace PFE.Entities.Enemies.Archetypes
         protected int _fireCooldownTicks;
         protected float _wallDecayAccumulator;
 
+        /// <summary>
+        /// The sound service a running hum loop was started on, or null when no loop is active.
+        /// Cached rather than re-read from the controller so <see cref="OnDestroy"/> can stop it after
+        /// the unit's components are torn down.
+        /// </summary>
+        ISoundService _humSound;
+
+        /// <summary>Whether <see cref="_humSound"/> has a live loop keyed on this brain.</summary>
+        bool _humActive;
+
         /// <summary>Whether the sensors ran a look this tick — set by <see cref="UpdateSenses"/>'s
         /// cadence gate, read by the turret module's ladder promotions through the host.</summary>
         protected bool _lookedThisTick;
@@ -293,6 +303,7 @@ namespace PFE.Entities.Enemies.Archetypes
             if (EnemyActivity.IsFrozen)
             {
                 CeaseAllFire();
+                StopHum();
                 AdvanceModuleVisual();
                 TickWeapons();
                 return;
@@ -308,6 +319,7 @@ namespace PFE.Entities.Enemies.Archetypes
             {
                 CeaseAllFire();
                 StopMovement();
+                StopHum();
                 AdvanceModuleVisual();
                 TickWeapons();
                 return;
@@ -327,6 +339,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
             if (_controller == null || !_controller.IsAlive)
             {
+                StopHum();
                 AdvanceModuleVisual();
                 return;
             }
@@ -553,6 +566,8 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         public void OnControllerDeath()
         {
+            StopHum();
+
             SyncModule();
             if (_module is TriggerTrapModule trigger)
             {
@@ -749,6 +764,38 @@ namespace PFE.Entities.Enemies.Archetypes
         UnitController ITrapModuleHost.Controller => _controller;
         EnemyBlackboard ITrapModuleHost.Blackboard => _blackboard;
         EnemySensors ITrapModuleHost.Sensors => _sensors;
+
+        /// <summary>
+        /// <c>World.w.gg</c> — the global the transmitter reads three times
+        /// (<c>UnitTransmitter.as:91, 109</c>). The player is not a candidate the sensors pick; it is
+        /// whoever holds the single-player slot, which is why this goes through the slot context and
+        /// not through <see cref="EnemyBlackboard.TargetUnit"/>.
+        /// </summary>
+        UnitController ITrapModuleHost.Player => PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
+
+        /// <summary>
+        /// <c>loc == World.w.gg.loc</c>. A unit with no room is a fixture spawn and answers
+        /// <c>true</c>, because the oracle always has a location — the alternative would silently
+        /// disable every transmitter in a test scene.
+        /// </summary>
+        bool ITrapModuleHost.IsPlayerInSameRoom(UnitController player)
+        {
+            if (player == null) return false;
+            if (_controller == null) return true;
+
+            RoomInstance room = _controller.Room;
+            return room == null || ReferenceEquals(room, player.Room);
+        }
+
+        /// <summary><c>loc.active</c> — no room is the fixture case and reads as live.</summary>
+        bool ITrapModuleHost.RoomActive
+        {
+            get
+            {
+                RoomInstance room = _controller != null ? _controller.Room : null;
+                return room == null || room.isActive;
+            }
+        }
 
         EnemyWeaponMount ITrapModuleHost.TurretMount =>
             _controller is TurretController turretController ? turretController.TurretWeaponMount : null;
@@ -958,6 +1005,97 @@ namespace PFE.Entities.Enemies.Archetypes
 
             ISoundService sound = (_controller as EnemyController)?.Sound;
             sound?.Play(soundId, transform.position);
+        }
+
+        /// <summary>
+        /// <c>Snd.pshum(sndRun, koef)</c> (<c>UnitTransmitter.as:104-107</c>) — one keyed loop whose
+        /// volume is the proximity/warm-up coefficient. Zero stops it.
+        /// </summary>
+        void ITrapModuleHost.SetHum(string soundId, float volumeScale)
+        {
+            ISoundService sound = (_controller as EnemyController)?.Sound ?? _humSound;
+            if (sound == null) return;
+
+            if (volumeScale <= 0f || string.IsNullOrEmpty(soundId))
+            {
+                StopHum();
+                return;
+            }
+
+            // A room teardown can destroy the service before this brain, and a destroyed
+            // UnityEngine.Object is not reference-null — check the Unity identity before reusing it.
+            bool humSoundDestroyed = _humSound is UnityEngine.Object humObject && humObject == null;
+
+            if (!_humActive || humSoundDestroyed)
+            {
+                _humSound = sound;
+                sound.PlayLoop(soundId, this, Mathf.Clamp01(volumeScale));
+                _humActive = true;
+                return;
+            }
+
+            _humSound.SetLoopVolume(this, volumeScale);
+        }
+
+        /// <summary>Stop the transmitter hum, if this brain started one.</summary>
+        /// <remarks>
+        /// The loop lives on the sound service, not on this component, so a room teardown would leave
+        /// it playing after its emitter is gone. <see cref="OnDestroy"/> and the death hook are both
+        /// stop sites for that reason; the cache is checked for Unity's destroyed-object equality
+        /// before it is called.
+        /// </remarks>
+        void StopHum()
+        {
+            if (!_humActive)
+            {
+                _humSound = null;
+                return;
+            }
+
+            _humActive = false;
+
+            if (_humSound is UnityEngine.Object soundObject && soundObject == null)
+            {
+                _humSound = null;
+                return;
+            }
+
+            _humSound?.StopLoop(this);
+            _humSound = null;
+        }
+
+        protected override void OnDestroy()
+        {
+            StopHum();
+            base.OnDestroy();
+        }
+
+        /// <summary>
+        /// <c>Emitter.emit(id, loc, X, Y - 10, {alpha})</c> (<c>UnitTransmitter.as:105-108</c>) — a
+        /// particle anchored on this unit plus a room-pixel offset.
+        /// </summary>
+        /// <remarks>
+        /// <b>The offset is y-up</b>, matching <see cref="ITrapModuleHost.EmitParticle"/>'s contract;
+        /// <see cref="UnitController.EmitParticle"/> takes <b>world</b> pixels, so the unit's own
+        /// room-local position is multiplied out and the offset added afterwards. Since both terms are
+        /// a difference from the same origin, the room's world offset cancels.
+        /// </remarks>
+        void ITrapModuleHost.EmitParticle(string particleId, Vector2 offsetPixels, float alpha)
+        {
+            if (_controller == null || string.IsNullOrEmpty(particleId)) return;
+
+            Vector2 worldPixels = (Vector2)_controller.transform.position
+                                  * TileQueryConstants.UnitToPixel + offsetPixels;
+
+            var spec = new ParticleSpec();
+            if (alpha > 0f)
+            {
+                // AS3's `param4.alpha` is truthy-tested, so a zero would mean "use the definition's";
+                // only a positive coefficient is a suppression worth asking for.
+                spec.Alpha = Mathf.Clamp01(alpha);
+            }
+
+            _controller.EmitParticle(particleId, worldPixels, spec);
         }
 
     }

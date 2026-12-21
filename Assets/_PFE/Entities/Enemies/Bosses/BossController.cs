@@ -8,6 +8,7 @@ using PFE.Systems.Combat;
 using PFE.Systems.Loot;
 using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
+using PFE.Systems.Physics;
 using PFE.Systems.Security;
 using PFE.Systems.Weapons;
 using PFE.Systems.Weapons.Controllers;
@@ -1759,11 +1760,38 @@ namespace PFE.Entities.Enemies.Bosses
         int _waitTicks;
         bool _mega;
 
+        /// <summary><c>UnitThunderHead.as:211</c> — <c>korp.rotation = quarterTurns * 90</c>.</summary>
+        int _quarterTurns;
+
+        /// <summary>The body animator the quarter-turn rotation is applied to, if the view built one.</summary>
+        UnitAnimator _animator;
+
+        /// <summary>The body renderer, cached for the mega pole's sorting layer/order.</summary>
+        SpriteRenderer _bodyRenderer;
+
+        /// <summary>The mega-only pole indicator, created on the first <see cref="Mega"/>.</summary>
+        Transform _megaPole;
+
+        float _bodyRotationDegrees;
+
         /// <summary><c>mega()</c> — <c>invulner = true</c> and <c>hp *= 10</c> (<c>:44-48</c>).</summary>
         public bool IsMega => _mega;
 
         /// <summary>The weapon tier, 1..6 — AS3 <c>tr</c>, which builds <c>"ttweap" + tr</c>.</summary>
         public int WeaponTier => _tier;
+
+        /// <summary><c>quarterTurns</c> from this turret's bind row — 0 upright, 2 upside-down.</summary>
+        public int QuarterTurns => _quarterTurns;
+
+        /// <summary>The z rotation written to the body visual, in Unity degrees.</summary>
+        public float BodyRotationDegrees => _bodyRotationDegrees;
+
+        /// <summary>The node the quarter-turn rotation is applied to, or null when the view has none.</summary>
+        public Transform BodyVisual => _animator != null ? _animator.transform
+            : (_bodyRenderer != null ? _bodyRenderer.transform : null);
+
+        /// <summary>Whether the mega pole indicator is on screen — AS3 <c>vis.osn.pole.visible</c>.</summary>
+        public bool IsMegaPoleVisible => _megaPole != null && _megaPole.gameObject.activeSelf;
 
         /// <summary>The turret's position in AS3 room-local pixels, written by <see cref="SyncToHead"/>.</summary>
         public Vector2 As3Position => _as3Position;
@@ -1801,8 +1829,14 @@ namespace PFE.Entities.Enemies.Bosses
         {
             _head = head;
             _tier = bind.Tier;
+            _quarterTurns = bind.QuarterTurns;
             _weaponId = "ttweap" + bind.Tier;
             _waitTicks = ThunderHeadRules.TurretWaitTicks(waitRoll);
+
+            // `vis.osn.korp.rotation = param4 * 90` (UnitThunderHead.as:211). AS3 writes it once,
+            // in createTurret, right after the unit is built; the port's equivalent moment is this
+            // one, because Configure is the only place the bind row exists.
+            ApplyBodyOrientation();
 
             // `setLevel` (:90-100) runs before `mega()` would multiply by 10 in AS3's own order —
             // `createTurret` calls `mega()` after the unit is constructed, and `setLevel` is called by
@@ -1841,16 +1875,232 @@ namespace PFE.Entities.Enemies.Bosses
             stats.CurrentHp.Value = stats.MaxHp.Value;
         }
 
+        /// <summary>
+        /// Apply this row's <c>korp.rotation</c> to the body visual — <c>UnitThunderHead.as:211</c>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why the whole Visual and not a torso child.</b> The imported <c>visualTTurret</c>
+        /// is one 90x90 sprite (<c>Art/Units/Visuals/visualTTurret/f001.png</c>), not the oracle's
+        /// <c>osn.korp</c> sub-clip. Rotating the container that holds the body is the same transform
+        /// about the same registration point, and it is the only handle the port's view has.</para>
+        ///
+        /// <para><b>The 12 underside turrets depend on this.</b> Half of <c>putLoc</c>'s table is
+        /// authored <c>quarterTurns = 2</c>; without the write they all draw upright, which reads as
+        /// "the bottom of the boss has a row of normal turrets on it".</para>
+        ///
+        /// <para><b>The root scale is reset here, and that is the second half of the fix.</b>
+        /// <c>UnitThunderTurret</c> never writes <c>vis.scaleX</c>; the port's root flip comes from
+        /// <c>UnitController.ApplyFacingToTransform</c>. A negative spawn facing would mirror the
+        /// sprite, so the one moment the class knows its own art is this one.</para>
+        /// </remarks>
+        void ApplyBodyOrientation()
+        {
+            if (_bodyRenderer == null) _bodyRenderer = GetComponentInChildren<SpriteRenderer>(true);
+            if (_animator == null) _animator = GetComponentInChildren<UnitAnimator>(true);
+
+            if (transform.localScale.x < 0f)
+            {
+                transform.localScale = new Vector3(1f, 1f, transform.localScale.z);
+            }
+
+            _bodyRotationDegrees = ThunderHeadRules.TurretBodyRotationDegrees(_quarterTurns);
+            if (_animator != null && !Mathf.Approximately(_bodyRotationDegrees, 0f))
+            {
+                _animator.SetVisualRotationDegrees(_bodyRotationDegrees);
+            }
+        }
+
+        /// <summary>
+        /// Undo the base step's art mirror after it runs.
+        /// </summary>
+        /// <remarks>
+        /// <b>Only the motor-less path reaches this.</b> A spawned turret normally has a
+        /// <see cref="TilePhysicsController"/>, which owns its own facing and never calls
+        /// <c>UnitController.ApplyFacingToTransform</c>; <see cref="SetFacing"/> keeps that motor at
+        /// +1. With <c>PfeDebugSettings.UnitMotor</c> off, <c>StepUnit</c>/<c>Move</c> runs instead and
+        /// writes <c>localScale.x = _facingDirection</c> every step, so the override restores the art
+        /// in the same tick — before anything draws — while leaving <see cref="UnitController.FacingDirection"/>
+        /// truthful for the weapon.
+        /// </remarks>
+        protected override void StepUnit()
+        {
+            base.StepUnit();
+
+            if (transform.localScale.x < 0f)
+            {
+                transform.localScale = new Vector3(1f, 1f, transform.localScale.z);
+            }
+        }
+
+        /// <summary>
+        /// <c>storona = celDX &gt; 0 ? 1 : -1</c> (<c>UnitThunderTurret.as:80</c>) — the side is used
+        /// by <c>setCel</c>'s quarter-width lead and by the weapon's rigid aim formula, but
+        /// <b><c>UnitThunderTurret</c> never flips its own art</b>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why this override exists.</b> The base <see cref="UnitController.SetFacing"/>
+        /// writes <c>localScale.x</c>, and that mirrors the body sprite. The old <c>TickTurret</c>
+        /// called it every tick, so a turret facing left had its whole 90 px disc flipped — including
+        /// the underside ones whose torso the quarter-turn rotation had just been applied to.</para>
+        ///
+        /// <para><b>What still reads the value.</b> <c>EnemyWeaponMount</c> copies
+        /// <c>OwnerFacingSign</c> from <see cref="UnitController.FacingDirection"/> every tick, and
+        /// <c>RangedWeaponController</c>'s rigid arm aims with <c>atan2(dy, |dx| * storona)</c>
+        /// (<c>Weapon.as:1080</c>). So the facing half has to stay truthful or the barrel points the
+        /// wrong way on one side; only the <i>art</i> write is undone, and on a motored unit it is
+        /// undone by holding the motor's own facing at +1.</para>
+        /// </remarks>
+        public override void SetFacing(int direction)
+        {
+            // Base first: it writes `_facingDirection` — which the weapon's rigid aim reads — and,
+            // on a spawned unit, hands the side to the motor.
+            base.SetFacing(direction);
+
+            // Then undo the ART half. The oracle's turret never mirrors; the motor's step 8 rewrites
+            // `localScale.x` from its own facing every frame, so the only durable answer is to keep
+            // the motor at +1 while the unit's facing stays whatever the target needs.
+            TilePhysicsController motor = GetComponent<TilePhysicsController>();
+            if (motor != null)
+            {
+                motor.SetFacingDirection(1);
+            }
+            else if (transform.localScale.x < 0f)
+            {
+                transform.localScale = new Vector3(1f, 1f, transform.localScale.z);
+            }
+        }
+
         /// <summary><c>mega()</c> — ten times the health and total invulnerability.</summary>
         void Mega()
         {
             _mega = true;
+
+            // `vis.osn.pole.visible = true;` (:44-45).
+            ShowMegaPole();
 
             UnitStats stats = this.UnitStats;
             if (stats == null) return;
 
             stats.MaxHp.Value *= 10f;
             stats.CurrentHp.Value = stats.MaxHp.Value;
+        }
+
+        /// <summary>
+        /// Raise the mega pole — AS3 <c>vis.osn.pole.visible = true</c> (<c>:44</c>).
+        /// </summary>
+        /// <remarks>
+        /// <b>The imported art does not contain <c>pole</c>.</b> <c>visualTTurret</c> was exported as
+        /// the single <c>f001</c> body cell; the oracle's <c>pole</c> child (a striped mast) has no
+        /// sprite under <c>Art/Units/Visuals</c> and no bake of its own. Rather than leave the mega
+        /// state invisible, this draws a stand-in mast generated at runtime, parented to the UNIT ROOT
+        /// rather than the rotated body so it keeps pointing up exactly as the oracle's un-rotated
+        /// sibling does. Tint and size are the only invented values; the visibility rule — mega only,
+        /// hidden on death — is the oracle's.
+        /// </remarks>
+        void ShowMegaPole()
+        {
+            if (_megaPole != null)
+            {
+                _megaPole.gameObject.SetActive(true);
+                SyncMegaPoleSorting();
+                return;
+            }
+
+            var poleObject = new GameObject("megaPole");
+            poleObject.transform.SetParent(transform, false);
+
+            // The turret sprite is drawn at AS3's 3× scale (the row's `osn.scaleX = scaleY = 3`,
+            // baked into the exported pixels-per-unit), so the mast must sit near the top of the
+            // DRAWN height, not the 90 px collision height, or it is buried inside the disc.
+            float visualHeightPixels = SpriteSizePixels.y;
+            if (_bodyRenderer != null && _bodyRenderer.sprite != null)
+            {
+                visualHeightPixels = _bodyRenderer.sprite.bounds.size.y
+                                     * TileQueryConstants.UnitToPixel;
+            }
+
+            poleObject.transform.localPosition = WorldCoordinates.PixelToUnity(
+                new Vector2(0f, Mathf.Max(0f, visualHeightPixels * MegaPoleHeightFraction)));
+            poleObject.transform.localScale = new Vector3(
+                MegaPoleVisualScale, MegaPoleVisualScale, 1f);
+
+            var renderer = poleObject.AddComponent<SpriteRenderer>();
+            renderer.sprite = MegaPoleSprite;
+            renderer.color = MegaPoleTint;
+
+            _megaPole = poleObject.transform;
+            SyncMegaPoleSorting();
+        }
+
+        /// <summary>Keep the stand-in mast on the body's sorting layer and two steps in front of it.</summary>
+        void SyncMegaPoleSorting()
+        {
+            if (_megaPole == null) return;
+
+            var renderer = _megaPole.GetComponent<SpriteRenderer>();
+            if (renderer == null) return;
+
+            if (_bodyRenderer != null)
+            {
+                renderer.sortingLayerName = _bodyRenderer.sortingLayerName;
+                renderer.sortingOrder = _bodyRenderer.sortingOrder + 2;
+            }
+        }
+
+        /// <summary>How far up the DRAWN body the stand-in mast starts, as a fraction of its height.</summary>
+        const float MegaPoleHeightFraction = 0.85f;
+
+        /// <summary>AS3's `osn` is scaled 3×, so the mast is too (`UnitThunderHead.as:15-20`).</summary>
+        const float MegaPoleVisualScale = 3f;
+
+        /// <summary>The stand-in mast's tint — a warm warning red, deliberately unlike any body art.</summary>
+        static readonly Color MegaPoleTint = new Color(1f, 0.35f, 0.28f, 1f);
+
+        static Sprite _megaPoleSprite;
+
+        /// <summary>
+        /// A generated 3x28 px striped mast, created once per session.
+        /// </summary>
+        /// <remarks>
+        /// Same reason as the method that uses it: no exported <c>pole</c> art exists to load. A
+        /// procedural sprite keeps the indicator honest — it is visibly a stand-in, not a
+        /// half-remembered approximation of an asset someone might later find.
+        /// </remarks>
+        static Sprite MegaPoleSprite
+        {
+            get
+            {
+                if (_megaPoleSprite != null) return _megaPoleSprite;
+
+                const int width = 3;
+                const int height = 28;
+
+                var texture = new Texture2D(width, height, TextureFormat.RGBA32, false)
+                {
+                    name = "ttur_mega_pole",
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    hideFlags = HideFlags.HideAndDontSave,
+                };
+
+                var pixels = new Color32[width * height];
+                for (int y = 0; y < height; y++)
+                {
+                    Color32 band = (y / 5) % 2 == 0
+                        ? new Color32(255, 236, 214, 255)
+                        : new Color32(255, 96, 72, 255);
+                    for (int x = 0; x < width; x++) pixels[y * width + x] = band;
+                }
+
+                texture.SetPixels32(pixels);
+                texture.Apply();
+
+                _megaPoleSprite = Sprite.Create(
+                    texture, new Rect(0f, 0f, width, height), new Vector2(0.5f, 0f), 100f);
+                _megaPoleSprite.name = "ttur_mega_pole";
+                _megaPoleSprite.hideFlags = HideFlags.HideAndDontSave;
+                return _megaPoleSprite;
+            }
         }
 
         /// <summary>
@@ -1919,10 +2169,14 @@ namespace PFE.Entities.Enemies.Bosses
             EnemyWeaponMount mount = GetWeaponMount(_weaponId);
             if (mount == null) return;
 
-            // `setCel(World.w.gg); storona = celDX > 0 ? 1 : -1;` (:90-91).
-            Vector3 target = player.transform.position;
+            // `setCel(World.w.gg); storona = celDX > 0 ? 1 : -1;` (:79-80). `setCel` is
+            // `Unit.as:4707-4708` — the target's torso plus a quarter-width lead, NOT its transform
+            // origin (which is its feet, `Unit.as:1875`: `Y2 = Y`). Aiming at the feet is the
+            // reported "the turrets shoot the floor", and the same fix already lives in
+            // `TurretTrapModule.Tick`.
+            Vector2 target = EnemySensors.GetUnitAimWorld(player);
             SetWeaponAimPoint(target);
-            SetFacing(target.x >= transform.position.x ? 1 : -1);
+            SetFacing(target.x > transform.position.x ? 1 : -1);
 
             // `currentWeapon.reloadMult = 1 / this.head.reloadDiv;` (:88) — set every tick, inside the
             // same gate as the shot, so a reload that starts this tick already carries the head's
@@ -1957,6 +2211,13 @@ namespace PFE.Entities.Enemies.Bosses
             if (!string.IsNullOrEmpty(_weaponId))
             {
                 GetWeaponMount(_weaponId)?.SetHeldVisualVisible(false);
+            }
+
+            // The mast is not part of the body renderer, so the ordinary visibility path cannot take
+            // it down; `remVisual()` removes every child display object, this is that.
+            if (_megaPole != null)
+            {
+                _megaPole.gameObject.SetActive(false);
             }
 
             _head?.OnTurretDied();

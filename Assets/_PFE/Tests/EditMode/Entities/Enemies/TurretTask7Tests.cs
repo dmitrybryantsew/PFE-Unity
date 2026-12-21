@@ -234,6 +234,7 @@ namespace PFE.Tests.EditMode.Entities.Enemies
         private sealed class FakeHost : ITrapModuleHost
         {
             public UnitController Controller { get; set; }
+            public UnitController Player { get; set; }
             public EnemyBlackboard Blackboard { get; } = new EnemyBlackboard();
             public EnemySensors Sensors { get; } = new EnemySensors();
             public EnemyWeaponMount TurretMount { get; set; }
@@ -243,6 +244,8 @@ namespace PFE.Tests.EditMode.Entities.Enemies
             public string UnitName => "turret";
             public bool LookedThisTick { get; set; }
             public bool Disabled { get; set; }
+            public bool IsPlayerInSameRoom(UnitController player) => true;
+            public bool RoomActive { get; set; } = true;
             public float Range { get; set; } = 600f;
             public float Damage { get; set; } = 35f;
             public bool Armed { get; set; } = true;
@@ -280,6 +283,8 @@ namespace PFE.Tests.EditMode.Entities.Enemies
             public bool RequestReinforcement() => false;
             public int BroadcastInteraction(string variable, string action) => 0;
             public void PlaySound(string soundId) { }
+            public void SetHum(string soundId, float volumeScale) { }
+            public void EmitParticle(string particleId, Vector2 offsetPixels, float alpha) { }
             public void Warn(string message) => Warnings.Add(message);
             public void SetWeaponFiring(bool firing) { }
             public void AimWeaponAt(Vector2 target) { }
