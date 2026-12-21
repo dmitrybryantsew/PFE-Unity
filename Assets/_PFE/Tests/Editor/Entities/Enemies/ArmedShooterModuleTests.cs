@@ -63,7 +63,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
         }
 
         [Test]
-        public void RangeTest_ContactAndThrown_UseTheOptDistWindow()
+        public void RangeTest_Contact_UsesTheOptDistWindow_ThrownIsNotRangeCapped()
         {
             var host = new FakeHost { AttackerType = 0 };
             var module = new ArmedShooterWeaponModule(host);
@@ -71,10 +71,10 @@ namespace PFE.Tests.Editor.Entities.Enemies
 
             host.Blackboard.TargetDistance = 199f;
             host.Blackboard.TargetDeltaY = 79f;
-            Assert.IsTrue(module.IsTargetInAttackRange(), "inside the 200 px window");
+            Assert.IsTrue(module.IsTargetInAttackRange(), "inside the 200 px contact window");
 
             host.Blackboard.TargetDistance = 201f;
-            Assert.IsFalse(module.IsTargetInAttackRange(), "past optDistAtt (UnitRaider.as:1483's 200 px)");
+            Assert.IsFalse(module.IsTargetInAttackRange(), "past optDistAtt (contact body reach)");
 
             host.Blackboard.TargetDistance = 100f;
             host.Blackboard.TargetDeltaY = 81f;
@@ -82,7 +82,12 @@ namespace PFE.Tests.Editor.Entities.Enemies
 
             host.AttackerType = 3;
             host.Blackboard.TargetDeltaY = 0f;
-            Assert.IsTrue(module.IsTargetInAttackRange(), "thrown shares the contact window");
+            host.Blackboard.TargetDistance = 800f;
+            Assert.IsTrue(module.IsTargetInAttackRange(),
+                "attackerType 3 has no range gate in AS3 (UnitRaider.as:1542-1556) — RAID-10");
+
+            host.Blackboard.TargetUnit = null;
+            Assert.IsFalse(module.IsTargetInAttackRange(), "a throw needs a live celUnit (`Boolean(celUnit)`)");
         }
 
         [Test]
@@ -107,22 +112,31 @@ namespace PFE.Tests.Editor.Entities.Enemies
         }
 
         [Test]
-        public void RangeTest_Ranged_IsAiDistPlusLineOfSight()
+        public void RangeTest_Ranged_NeedsACelGoal_NotAiDistOrLineOfSight()
         {
             var host = new FakeHost { AttackerType = 2, AiDist = 1000f };
             var module = new ArmedShooterWeaponModule(host);
             host.Blackboard.TargetUnit = BareUnit();
 
-            host.Blackboard.TargetDistance = 999f;
-            host.Blackboard.HasLineOfSight = true;
-            Assert.IsTrue(module.IsTargetInAttackRange(), "inside aiDist with sight");
-
-            host.Blackboard.TargetDistance = 1001f;
-            Assert.IsFalse(module.IsTargetInAttackRange(), "past aiDist");
-
-            host.Blackboard.TargetDistance = 500f;
+            host.Blackboard.TargetDistance = 1500f;
             host.Blackboard.HasLineOfSight = false;
-            Assert.IsFalse(module.IsTargetInAttackRange(), "the port's recorded stricter-than-oracle LOS gate");
+            Assert.IsTrue(module.IsTargetInAttackRange(),
+                "attackerType 2 has no dist<=aiDist and no live-LOS gate (UnitRaider.as:1507-1541) — RAID-09");
+
+            host.Blackboard.TargetUnit = null;
+            host.Blackboard.HasLastKnownTargetPosition = true;
+            Assert.IsTrue(module.IsTargetInAttackRange(),
+                "a last-known cel still permits firing (the celUnit == null 3 % / burst arm)");
+
+            host.IsSniper = true;
+            host.BurstCadence = 60;
+            Assert.IsFalse(module.IsTargetInAttackRange(),
+                "a sniper with a burst requires a live target (`!sniper || celUnit`, :1525)");
+
+            host.IsSniper = false;
+            host.Blackboard.HasLastKnownTargetPosition = false;
+            host.Blackboard.HasHeardNoise = false;
+            Assert.IsFalse(module.IsTargetInAttackRange(), "no cel goal at all → no firing decision");
         }
 
         // ── ExecuteAttack's guards ───────────────────────────────────────────────
@@ -421,6 +435,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public float AiDist { get; set; } = 1000f;
             public float StalkDistance { get; set; } = 500f;
             public bool IsFlyer { get; set; }
+            public bool IsSniper { get; set; }
 
             public readonly List<float> HorizontalSpeeds = new List<float>();
             public readonly List<float> VerticalSpeeds = new List<float>();

@@ -189,6 +189,15 @@ namespace PFE.Systems.Combat
         public readonly bool HasBullet;
 
         /// <summary>
+        /// Whether this hit is the <c>param4 = true</c> shape of <c>Unit.damage()</c> — a periodic
+        /// effect payload or an environmental tick, which grants <b>no</b> stagger
+        /// (<c>Effect.as:417/423/434/438</c>, <c>Unit.as:3186</c>). Stamped onto the resolved
+        /// <see cref="DamageOutcome"/> by <c>DamageSystem</c> so the target's controller can pass it as
+        /// <c>suppress</c> to <c>StaggerMath.FromDamage</c>.
+        /// </summary>
+        public readonly bool SuppressStagger;
+
+        /// <summary>
         /// The delivering bullet's position at the moment of contact, in Unity world space — AS3's
         /// <c>param3.X</c>/<c>param3.Y</c>.
         /// </summary>
@@ -232,7 +241,8 @@ namespace PFE.Systems.Combat
             bool reachedDamageWithoutUdarBullet,
             bool skipsDamageVariance,
             Vector3? bulletPosition,
-            object attacker)
+            object attacker,
+            bool suppressStagger = false)
         {
             Context                       = context;
             Target                        = target;
@@ -249,6 +259,7 @@ namespace PFE.Systems.Combat
             HasBullet                     = bulletPosition.HasValue;
             BulletPosition                = bulletPosition ?? impactPosition;
             Attacker                      = attacker;
+            SuppressStagger               = suppressStagger;
         }
 
         /// <summary>A single-target hit — a bullet, a melee sweep, anything that reads <c>BaseDamage</c>.</summary>
@@ -291,8 +302,13 @@ namespace PFE.Systems.Combat
         /// citations — this is the only path in the oracle that skips the spread, so the two flags
         /// happen to agree here and diverge everywhere else.
         /// </remarks>
+        /// <param name="suppressStagger">
+        /// <c>true</c> for the <c>param4 = true</c> shape — a periodic effect payload or environmental
+        /// tick (<c>ReportEffectDamage</c>), which grants no stagger.
+        /// </param>
         public static PendingDamage Contact(
-            in DamageContext context, IDamageable target, Vector3 impactPosition)
+            in DamageContext context, IDamageable target, Vector3 impactPosition,
+            bool suppressStagger = false)
             => new PendingDamage(context, target, impactPosition,
                                  isExplosion: false,
                                  explosionCentre: impactPosition,
@@ -304,7 +320,8 @@ namespace PFE.Systems.Combat
                                  reachedDamageWithoutUdarBullet: true,
                                  skipsDamageVariance: true,
                                  bulletPosition: null,
-                                 attacker: null);
+                                 attacker: null,
+                                 suppressStagger: suppressStagger);
 
         /// <summary>
         /// An AoE blast against one target in range. The caller has already enumerated the overlap and

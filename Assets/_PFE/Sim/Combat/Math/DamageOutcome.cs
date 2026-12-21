@@ -68,6 +68,17 @@ namespace PFE.Systems.Combat
         /// </summary>
         public bool AnyCritical => IsCritical || IsStealthCritical;
 
+        /// <summary>
+        /// Whether this hit suppresses the target's damage stagger (AS3 <c>Unit.damage</c>'s fourth
+        /// argument, <c>param4</c>).
+        ///
+        /// <para><c>Effect.as</c> passes <c>true</c> for every periodic payload and the environment
+        /// does for drowning/radiation/water (<c>Unit.as:3186</c>), so a burn tick never reels a unit
+        /// the way a bullet does. <see cref="DamageOutcome"/> carries it from the reported hit so the
+        /// enemy controller can pass it as <c>suppress</c> to <c>StaggerMath.FromDamage</c>.</para>
+        /// </summary>
+        public readonly bool SuppressStagger;
+
         /// <summary>Nothing happened — a dead target, a null target, or a zero-damage context.</summary>
         public static readonly DamageOutcome None = default;
 
@@ -126,7 +137,8 @@ namespace PFE.Systems.Combat
             bool isCritical = false,
             bool isStealthCritical = false,
             float shieldHpAfter = NoShield,
-            DamageType damageType = default)
+            DamageType damageType = default,
+            bool suppressStagger = false)
         {
             HpDamage = hpDamage;
             ArmourIntegrityDamage = armourIntegrityDamage;
@@ -136,6 +148,7 @@ namespace PFE.Systems.Combat
             IsStealthCritical = isStealthCritical;
             ShieldHpAfter = shieldHpAfter;
             DamageType = damageType;
+            SuppressStagger = suppressStagger;
         }
 
         /// <summary>Returns a copy of this outcome with <see cref="ShieldHpAfter"/> replaced.</summary>
@@ -149,7 +162,24 @@ namespace PFE.Systems.Combat
                 isCritical: IsCritical,
                 isStealthCritical: IsStealthCritical,
                 shieldHpAfter: shieldHpAfter,
-                damageType: DamageType);
+                damageType: DamageType,
+                suppressStagger: SuppressStagger);
+        }
+
+        /// <summary>Returns a copy of this outcome with <see cref="SuppressStagger"/> replaced.</summary>
+        public DamageOutcome WithSuppressStagger(bool suppressStagger)
+        {
+            if (suppressStagger == SuppressStagger) return this;
+            return new DamageOutcome(
+                hpDamage: HpDamage,
+                armourIntegrityDamage: ArmourIntegrityDamage,
+                armourBroke: ArmourBroke,
+                armourReduced: ArmourReduced,
+                isCritical: IsCritical,
+                isStealthCritical: IsStealthCritical,
+                shieldHpAfter: ShieldHpAfter,
+                damageType: DamageType,
+                suppressStagger: suppressStagger);
         }
 
         /// <summary>True when armour ate the whole hit — useful for feedback and for tests.</summary>

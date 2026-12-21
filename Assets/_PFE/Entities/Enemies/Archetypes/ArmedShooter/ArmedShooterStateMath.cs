@@ -348,6 +348,51 @@ namespace PFE.Entities.Enemies.Archetypes
             return roll < BackHopChance;
         }
 
+        // ── The attackerType == 1 hold band (:988-998) ─────────────────────────────────────────
+
+        /// <summary><c>Math.abs(celX - X) &gt; 50</c> (<c>UnitRaider.as:990</c>) — the inner edge of the
+        /// melee-weapon hold band.</summary>
+        public const float MeleeHoldMinDxPixels = 50f;
+
+        /// <summary><c>Math.abs(celX - X) &lt; 100</c> (<c>:990</c>) — the outer edge.</summary>
+        public const float MeleeHoldMaxDxPixels = 100f;
+
+        /// <summary><c>celDY &lt; 80 &amp;&amp; celDY &gt; -80</c> (<c>:990</c>) — the vertical window a
+        /// melee-weapon attacker must also be inside to enter the hold.</summary>
+        public const float MeleeHoldMaxAbsDyPixels = 80f;
+
+        /// <summary>
+        /// The whole predicate at <c>UnitRaider.as:990</c>:
+        /// <c>celDY &lt; 80 &amp;&amp; celDY &gt; -80 &amp;&amp; |celDX| &lt; 100 &amp;&amp; |celDX| &gt; 50</c>.
+        /// </summary>
+        public static bool InMeleeHoldBand(float celDx, float celDy)
+        {
+            float absDx = Mathf.Abs(celDx);
+            return Mathf.Abs(celDy) < MeleeHoldMaxAbsDyPixels
+                && absDx < MeleeHoldMaxDxPixels
+                && absDx > MeleeHoldMinDxPixels;
+        }
+
+        /// <summary>
+        /// <c>if(aiState == 3 &amp;&amp; celUnit &amp;&amp; celDY &lt; 80 &amp;&amp; celDY &gt; -80 &amp;&amp;
+        /// |celX - X| &lt; 100 &amp;&amp; |celX - X| &gt; 50) aiState = 4;</c> (<c>:990-993</c>).
+        /// </summary>
+        public static bool ShouldEnterMeleeHold(int familyState, bool hasTarget, float celDx, float celDy)
+        {
+            return familyState == Chase && hasTarget && InMeleeHoldBand(celDx, celDy);
+        }
+
+        /// <summary>
+        /// <c>if(aiState == 4 &amp;&amp; !(|celX - X| &lt; 100 &amp;&amp; |celX - X| &gt; 50)) aiState = 3;</c>
+        /// (<c>:994-997</c>). The exit deliberately ignores <c>celDY</c> and <c>celUnit</c> — only the
+        /// horizontal band matters.
+        /// </summary>
+        public static bool ShouldExitMeleeHold(float celDx)
+        {
+            float absDx = Mathf.Abs(celDx);
+            return !(absDx < MeleeHoldMaxDxPixels && absDx > MeleeHoldMinDxPixels);
+        }
+
         // ── The chase's ledge hop (:1372-1375) ──────────────────────────────────────────────────
 
         /// <summary>
@@ -507,6 +552,70 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             float multiplier = dashes ? 3f : (runMultiplier > 0f ? runMultiplier : 2f);
             return maxSpeed * multiplier;
+        }
+
+        // ── The state 2/3 speed ladder (:1013-1033) ──────────────────────────────────────────────
+
+        /// <summary><c>aiState == 8 → maxSpeed = runSpeed * 2.5</c> (<c>UnitRaider.as:1030-1033</c>).</summary>
+        public const float ChargeSpeedMultiplier = 2.5f;
+
+        /// <summary>
+        /// <c>if(attackerType == 0 &amp;&amp; aiAttack) maxSpeed = runSpeed * 1.5</c>
+        /// (<c>UnitRaider.as:1017-1020</c>) — a melee *contact* attacker closes 50 % faster than it
+        /// runs, which is why raider1/raider3 are a rush rather than a chase.
+        /// </summary>
+        public const float ContactChaseSpeedMultiplier = 1.5f;
+
+        /// <summary><c>aiAttack</c> — the combat states 3, 4, 6 and 8 (<c>UnitRaider.as:1441-1448</c>).</summary>
+        public static bool IsAiAttackState(int familyState)
+        {
+            return familyState == Chase || familyState == Hold
+                || familyState == Grenade || familyState == Charge;
+        }
+
+        /// <summary>
+        /// <c>maxSpeed</c> for the shared state-2/3 body (<c>UnitRaider.as:1013-1021</c>) and its state-8
+        /// override (<c>:1030-1033</c>):
+        /// <code>
+        /// maxSpeed = walkSpeed;
+        /// if(!flyer &amp;&amp; (durak || attackerType == 0 &amp;&amp; aiSpok &gt;= maxSpok) &amp;&amp; (aiState == 2 || aiState == 3)) {
+        ///     maxSpeed = runSpeed;
+        ///     if(attackerType == 0 &amp;&amp; aiAttack) maxSpeed = runSpeed * 1.5;
+        /// }
+        /// if(aiState == 8) maxSpeed = runSpeed * 2.5;
+        /// </code>
+        /// </summary>
+        /// <param name="flying"><c>flyer</c> — the outer speed boost is skipped in the air.</param>
+        /// <param name="durak"><c>UnitRaider.durak</c> — run in states 2/3 regardless of attackerType.</param>
+        /// <param name="attackerType">AS3 <c>attackerType</c>; 0 is the contact charge.</param>
+        /// <param name="aware"><c>aiSpok &gt;= maxSpok</c> — the non-durak contact attacker's run gate.</param>
+        /// <param name="aiAttack"><c>IsAiAttackState(familyState)</c> — the ×1.5 melee-chase gate.</param>
+        /// <param name="familyState">AS3 <c>aiState</c> — 8 is the charge's 2.5× arm.</param>
+        public static float SpeedFor(
+            bool flying, bool durak, int attackerType, bool aware, bool aiAttack, int familyState,
+            float walkSpeed, float runSpeed)
+        {
+            if (familyState == Charge)
+            {
+                return runSpeed * ChargeSpeedMultiplier;
+            }
+
+            if (flying)
+            {
+                return durak ? runSpeed : walkSpeed;
+            }
+
+            float speed = walkSpeed;
+            if (durak || (attackerType == 0 && aware))
+            {
+                speed = runSpeed;
+                if (attackerType == 0 && aiAttack)
+                {
+                    speed = runSpeed * ContactChaseSpeedMultiplier;
+                }
+            }
+
+            return speed;
         }
 
         // ── The search's arrival tolerance ──────────────────────────────────────────────────────────

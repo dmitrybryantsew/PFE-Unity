@@ -110,14 +110,23 @@ namespace PFE.Entities.Enemies.Archetypes
             EnemyWeaponMount mount = ctrl.WeaponMount;
             if (mount == null) return;
 
-            if (firing && _host.Blackboard.TargetUnit != null)
+            if (firing)
             {
-                // `setCel`'s point, not the target's origin. AS3's `celY` is `param1.Y - param1.scY/2`
-                // (`Unit.as:4708`), i.e. mid-body, plus a quarter-width bias along the target's facing
-                // (`:4707`); a unit's transform sits on its feet, so aiming at `transform.position`
-                // points the barrel half a body too low — visible as a gun that fires into the floor
-                // when the shooter is a griffin hovering at head height.
-                mount.SetAimTarget(EnemySensors.GetUnitAimWorld(_host.Blackboard.TargetUnit));
+                if (_host.Blackboard.TargetUnit != null)
+                {
+                    // `setCel`'s point, not the target's origin. AS3's `celY` is `param1.Y - param1.scY/2`
+                    // (`Unit.as:4708`), i.e. mid-body, plus a quarter-width bias along the target's facing
+                    // (`:4707`); a unit's transform sits on its feet, so aiming at `transform.position`
+                    // points the barrel half a body too low — visible as a gun that fires into the floor
+                    // when the shooter is a griffin hovering at head height.
+                    mount.SetAimTarget(EnemySensors.GetUnitAimWorld(_host.Blackboard.TargetUnit));
+                }
+                else
+                {
+                    // No live target: the oracle's `celX`/`celY` is the last-known/noise point, so a
+                    // ranged raider firing while hunting aims there (`ResolveAimWorldPoint`).
+                    mount.SetAimTarget(ResolveAimWorldPoint());
+                }
             }
 
             mount.SetFiring(firing);
@@ -289,11 +298,13 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         public bool IsTargetInAttackRange()
         {
-            if (_host.Blackboard.TargetUnit == null) return false;
-            float dist = _host.Blackboard.TargetDistance;
+            EnemyBlackboard bb = _host.Blackboard;
+            int attackerType = _host.AttackerType;
 
-            if (_host.AttackerType == 1)
+            if (attackerType == 1)
             {
+                if (bb.TargetUnit == null) return false;
+
                 // AS3 `UnitRaider.attack()`'s melee-weapon gate (`:1496-1499`):
                 // `Math.abs(celDX) < 120 && Math.abs(celDY) < currentWeapon.rapid * 8`.
                 //
@@ -308,21 +319,43 @@ namespace PFE.Entities.Enemies.Archetypes
                     : 0f;
                 float yLimit = rapid > 0f ? rapid * 8f : 60f;
 
-                return Mathf.Abs(_host.Blackboard.TargetDeltaX) <= 120f
-                    && Mathf.Abs(_host.Blackboard.TargetDeltaY) <= yLimit;
+                return Mathf.Abs(bb.TargetDeltaX) <= 120f
+                    && Mathf.Abs(bb.TargetDeltaY) <= yLimit;
             }
 
-            if (_host.AttackerType == 0 || _host.AttackerType == 3)
+            if (attackerType == 0)
             {
-                return dist <= OptDistAttackPixels && Mathf.Abs(_host.Blackboard.TargetDeltaY) <= 80f;
+                return bb.TargetUnit != null
+                    && bb.TargetDistance <= OptDistAttackPixels
+                    && Mathf.Abs(bb.TargetDeltaY) <= 80f;
             }
 
-            // Ranged. AS3 engages on `aiSpok >= maxSpok + 8 && dist² < aiDist²` (`:756`) — the awareness
-            // budget, not a sighting — plus the `isLaz == 0` groundedness gate on the firing branch. The
-            // port's `HasLineOfSight` here is stricter than the oracle's and is recorded rather than
-            // changed: the ranged branch already requires a target to aim at, and loosening the range
-            // test without the `aiAttackOch` work below would fire at nothing.
-            return dist <= _host.AiDist && _host.Blackboard.HasLineOfSight;
+            if (attackerType == 3)
+            {
+                // AS3 `UnitRaider.attack()`'s thrown arm (`:1542-1556`) has no range gate: only
+                // `Boolean(celUnit)`. `raider9`'s `<un dist='700'>` is never consulted for a throw,
+                // and `raider8`'s molotov is the same arm. The old 200 px / 80 dy cap was invented
+                // (RAID-10).
+                return bb.TargetUnit != null;
+            }
+
+            // Ranged (`attackerType == 2`): AS3 `attack()` (`:1507-1541`) has NO `dist <= aiDist` gate
+            // and NO live-line-of-sight gate — `aiDist` only chooses state 4 at the re-roll (`:756`).
+            // Firing is unbounded (sight range) and continues while hunting a last-known `cel`
+            // (`celUnit == null`). The one target-dependent arm is a sniper's burst cadence:
+            // `if(aiAttackOch > 0 && (!sniper || celUnit))` (`:1525`), so a row-flagged sniper with a
+            // burst needs a live target (RAID-09).
+            bool hasCel = bb.TargetUnit != null
+                || bb.HasLastKnownTargetPosition
+                || bb.HasHeardNoise;
+            if (!hasCel) return false;
+
+            if (_host.BurstCadence > 0 && _host.IsSniper && bb.TargetUnit == null)
+            {
+                return false;
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -339,25 +372,25 @@ namespace PFE.Entities.Enemies.Archetypes
         public void ExecuteAttack()
         {
             if (_host.Controller == null || !_host.Controller.IsAlive) return;
-            if (_host.Blackboard.TargetUnit == null) return;
 
-            // AS3 tests `shok <= 0` inside each branch; hoisting it is equivalent for every branch that
-            // exists here, because all four require a live target anyway.
-            if (StaggerMath.BlocksAttack(_host.Blackboard.ShockTimerTicks))
-            {
-                return;
-            }
+            EnemyBlackboard bb = _host.Blackboard;
 
-            // `if((attackerType == 0 || aiState == 8) && celUnit && shok <= 0)` — the contact arm, which
-            // also owns the state-8 charge: a charging unit damages with its body whatever it is holding.
-            if (_host.AttackerType == 0 || _host.FamilyState == 8)
+            // AS3 `UnitRaider.attack()`'s first arm (`:1486-1495`):
+            // `if((attackerType == 0 || aiState == 8) && celUnit && shok <= 0)`.
+            //
+            // It is the first `if` of an `else if` ladder: when the condition fails (no live target, or
+            // staggering) an attackerType 1/2/3 unit still falls through to its own arm below — which
+            // is why the body sub-hits and thrown arm stay reachable while `shok > 0` (RAID-11).
+            if ((_host.AttackerType == 0 || _host.FamilyState == 8)
+                && bb.TargetUnit != null
+                && !StaggerMath.BlocksAttack(bb.ShockTimerTicks))
             {
                 // `attKorp(celUnit, Math.abs(dx) > 8 ? 1 : 0.5)` — a body moving faster than 8 px/frame
                 // hits for full scale, a standing one for half. `dx` is the unit's own per-frame x
                 // velocity, which is what the motor's State.Velocity carries.
                 float speed = Mathf.Abs(_host.Motor != null ? _host.Motor.State.Velocity.x : 0f);
                 bool connected = _host.Controller.TryContactAttack(
-                    _host.Blackboard.TargetUnit, speed > 8f ? 1f : 0.5f);
+                    bb.TargetUnit, speed > 8f ? 1f : 0.5f);
 
                 // `if(attKorp(...)) { if(aiState == 8) aiTCh = 5; }` (`:1486-1493`) — a landed charge hit
                 // cuts the remaining charge short. Without it the zebra keeps ploughing through the
@@ -398,28 +431,41 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </remarks>
         void AttackWithMeleeWeapon()
         {
-            // A unit whose mount could not be built (a bare test spawn, or a missing WeaponDefinition)
-            // keeps the old body hit rather than becoming harmless. Gated on range so it is not a
-            // per-tick damage aura.
+            EnemyBlackboard bb = _host.Blackboard;
+
             if (_host.Shooter == null || _host.Shooter.WeaponMount == null)
             {
-                if (IsTargetInAttackRange())
+                // A unit whose mount could not be built (a bare test spawn, or a missing WeaponDefinition)
+                // keeps a body hit rather than becoming harmless — but on AS3's per-frame probabilities
+                // (30 % swing-equivalent, 10 % body sub-hit), never a per-tick damage aura (SLAV-20#3).
+                if (!StaggerMath.BlocksAttack(bb.ShockTimerTicks)
+                    && IsTargetInAttackRange()
+                    && UnityEngine.Random.value < 0.3f)
                 {
-                    _host.Controller.TryContactAttack(_host.Blackboard.TargetUnit, 1f);
+                    _host.Controller.TryContactAttack(bb.TargetUnit, 1f);
+                }
+
+                if (UnityEngine.Random.value < 0.1f)
+                {
+                    _host.Controller.TryContactAttack(bb.TargetUnit, 0.5f);
                 }
                 return;
             }
 
-            if (IsTargetInAttackRange() && UnityEngine.Random.value < 0.3f)
+            // `if(Math.abs(celDX) < 120 && Math.abs(celDY) < currentWeapon.rapid * 8 && shok <= 0 &&
+            // isrnd(0.3)) currentWeapon.attack();` — `shok` gates this swing roll ONLY (RAID-11).
+            if (!StaggerMath.BlocksAttack(bb.ShockTimerTicks)
+                && IsTargetInAttackRange()
+                && UnityEngine.Random.value < 0.3f)
             {
                 _triggerHeld = true;
                 SetWeaponTrigger(true);
             }
 
-            // The body hit rides alongside the swing and is not gated on the swing's roll or on range.
+            // The body hit rides alongside the swing and is not gated on the swing's roll, range or `shok`.
             if (UnityEngine.Random.value < 0.1f)
             {
-                _host.Controller.TryContactAttack(_host.Blackboard.TargetUnit, 0.5f);
+                _host.Controller.TryContactAttack(bb.TargetUnit, 0.5f);
             }
         }
 
@@ -454,57 +500,114 @@ namespace PFE.Entities.Enemies.Archetypes
         /// hands every enemy mount an <c>EnemyWeaponStatSource</c> whose <c>MazilAdd</c> reads the
         /// controller's live value, so the spread comes from the same unit state the AI does.</para>
         ///
-        /// <para><b>The other <c>sniper</c> reader is satisfied structurally, not skipped.</b>
-        /// <c>if(this.aiAttackOch &gt; 0 &amp;&amp; (!this.sniper || celUnit))</c> (<c>:1525</c>) means a
-        /// sniper only holds its burst cadence with a target in view. Every caller of this method has
-        /// already required a live target (see the brain's <c>TickCombatChase</c> guard), so the
-        /// <c>celUnit</c> term is true by construction and the test reduces to the plain
-        /// <c>_aiAttackOch &gt; 0</c> already written below.</para>
+        /// <para><b>The <c>sniper</c> reader.</b> <c>if(this.aiAttackOch &gt; 0 &amp;&amp; (!this.sniper ||
+        /// celUnit))</c> (<c>:1525</c>) means a row-flagged sniper needs a live target for its burst
+        /// cadence, while every other ranged raider/slaver keeps firing while hunting a last-known
+        /// <c>cel</c>; the <c>och == 0</c> arm is gated on <c>shok &lt;= 0</c> (<c>:1521</c>), not on the
+        /// sniper flag.</para>
         /// </remarks>
         void AttackWithRangedWeapon()
         {
+            EnemyBlackboard bb = _host.Blackboard;
+
+            // AS3 `:1513-1520`: `if(levit > 0 && levitAttack < 1 && (levitAttack == 0 ||
+            // Math.random() > levitAttack)) return;`. Raider/slaver family authors `levitatk='0'`, so a
+            // held raider/slaver is silenced for as long as the levitation lasts (RAID-17 / SLAV-05).
+            if (IsLevitationBlockingFire()) return;
+
+            bool hasLiveTarget = bb.TargetUnit != null;
+
             if (_host.Shooter == null || _host.Shooter.WeaponMount == null)
             {
-                // No mount to fire through. Keep the old direct report, on the window cadence, so a unit
-                // whose weapon could not be equipped is not completely harmless — and so this is visibly
-                // the fallback rather than a second damage path that could double-hit.
-                if (_host.BurstTimer <= 0)
+                // No mount to fire through. Keep the old direct report, but on AS3's own cadence /
+                // probabilities: `BurstCadence == 0` used to re-arm the timer to 0 and fire every tick
+                // — a per-tick damage aura (SLAV-20#3).
+                if (_host.BurstCadence > 0)
                 {
-                    _host.BurstTimer = Mathf.RoundToInt(
-                        (UnityEngine.Random.value * 0.4f + 0.8f) * _host.BurstCadence);
-                    FireRangedAttack();
+                    if (!_host.IsSniper || hasLiveTarget)
+                    {
+                        if (_host.BurstTimer <= 0)
+                        {
+                            _host.BurstTimer = Mathf.RoundToInt(
+                                (UnityEngine.Random.value * 0.4f + 0.8f) * _host.BurstCadence);
+                            FireRangedAttack();
+                        }
+                    }
                 }
+                else if (!StaggerMath.BlocksAttack(bb.ShockTimerTicks))
+                {
+                    float chance = hasLiveTarget ? 0.1f : 0.03f;
+                    if (UnityEngine.Random.value < chance) FireRangedAttack();
+                }
+
+                RangedContactSubHit(bb);
                 return;
             }
 
             if (_host.BurstCadence > 0)
             {
-                if (_host.BurstTimer <= 0)
+                // AS3 `:1525` — `if(this.aiAttackOch > 0 && (!this.sniper || celUnit))`. A sniper needs
+                // a live target; every other ranged raider/slaver keeps its duty cycle on a last-known
+                // cel as well. No `shok` gate on this arm (`:1525-1535`) — only the `och == 0` arm is
+                // gated at `:1521`.
+                if (!_host.IsSniper || hasLiveTarget)
                 {
-                    // AS3's formula, verbatim. The port used to substitute a flat 40 for a sniper; the
-                    // oracle has no such special case — its only sniper test is `(!this.sniper || celUnit)`,
-                    // which is already satisfied here because a target is required to get this far.
-                    _host.BurstTimer = Mathf.RoundToInt(
-                        (UnityEngine.Random.value * 0.4f + 0.8f) * _host.BurstCadence);
-                }
+                    if (_host.BurstTimer <= 0)
+                    {
+                        // AS3's formula, verbatim: round((rand * 0.4 + 0.8) * aiAttackOch).
+                        _host.BurstTimer = Mathf.RoundToInt(
+                            (UnityEngine.Random.value * 0.4f + 0.8f) * _host.BurstCadence);
+                    }
 
-                if (_host.BurstTimer > _host.BurstCadence * 0.25f)
+                    if (_host.BurstTimer > _host.BurstCadence * 0.25f)
+                    {
+                        _triggerHeld = true;
+                        SetWeaponTrigger(true);
+                    }
+                }
+            }
+            else if (!StaggerMath.BlocksAttack(bb.ShockTimerTicks))
+            {
+                // `aiAttackOch == 0 && shok <= 0 && (celUnit != null && isrnd(0.1) ||
+                // celUnit == null && isrnd(0.03))` (`:1521`).
+                float chance = hasLiveTarget ? 0.1f : 0.03f;
+                if (UnityEngine.Random.value < chance)
                 {
                     _triggerHeld = true;
                     SetWeaponTrigger(true);
                 }
             }
-            else if (UnityEngine.Random.value < 0.1f)
-            {
-                // `aiAttackOch == 0` — the constant-free branch, a 10 % per-frame trigger.
-                _triggerHeld = true;
-                SetWeaponTrigger(true);
-            }
 
-            if (_host.Blackboard.TargetDistance <= 100f && UnityEngine.Random.value < 0.1f)
+            RangedContactSubHit(bb);
+        }
+
+        /// <summary>
+        /// AS3 <c>:1537-1539</c> — <c>if(celDX² + celDY² &lt; 100² &amp;&amp; isrnd(0.1)) attKorp(celUnit, 0.5);</c>.
+        /// Deliberately NOT gated on <c>shok</c>; the ranged stagger gate covers the firing arm only.
+        /// </summary>
+        void RangedContactSubHit(EnemyBlackboard bb)
+        {
+            if (bb.TargetDistance <= 100f && UnityEngine.Random.value < 0.1f)
             {
-                _host.Controller.TryContactAttack(_host.Blackboard.TargetUnit, 0.5f);
+                _host.Controller.TryContactAttack(bb.TargetUnit, 0.5f);
             }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitRaider.attack()</c> <c>:1513-1520</c>: a levitated unit with
+        /// <c>levitAttack &lt; 1</c> may not fire — always when it is 0, otherwise on a
+        /// <c>Math.random() &gt; levitAttack</c> roll. <c>levitAttack == 1</c> is unrestricted.
+        /// </summary>
+        bool IsLevitationBlockingFire()
+        {
+            UnitController controller = _host.Controller;
+            if (controller == null || !controller.IsLevitated) return false;
+
+            UnitDefinition def = controller.Definition;
+            float levitAttack = def != null ? def.levitAttack : 1f;
+            if (levitAttack >= 1f) return false;
+            if (levitAttack <= 0f) return true;
+            return UnityEngine.Random.value > levitAttack;
         }
 
         /// <summary>
@@ -529,6 +632,12 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </remarks>
         void AttackWithThrownWeapon()
         {
+            EnemyBlackboard bb = _host.Blackboard;
+
+            // AS3 `:1544` — `if(Boolean(celUnit) && isrnd(0.02))`. The whole thrown arm is NOT gated
+            // by `shok` (RAID-10 / RAID-11).
+            if (bb.TargetUnit == null) return;
+
             float speed = Mathf.Abs(_host.Motor != null ? _host.Motor.State.Velocity.x : 0f);
 
             if (_host.Shooter == null || _host.Shooter.WeaponMount == null)
@@ -540,10 +649,8 @@ namespace PFE.Entities.Enemies.Archetypes
                     _host.BurstTimer = UnityEngine.Random.Range(60, 100);
                     FireThrownAttack();
                 }
-                return;
             }
-
-            if (UnityEngine.Random.value < 0.02f)
+            else if (UnityEngine.Random.value < 0.02f)
             {
                 _triggerHeld = true;
                 SetWeaponTrigger(true);
@@ -554,9 +661,11 @@ namespace PFE.Entities.Enemies.Archetypes
                 }
             }
 
-            if (_host.Blackboard.TargetDistance <= 100f && UnityEngine.Random.value < 0.1f)
+            // `if(celDX * celDX + celDY * celDY < 100 * 100 && isrnd(0.1)) attKorp(celUnit, ...)`
+            // (`:1552-1555`) — not gated on `shok` and runs with or without a mount.
+            if (bb.TargetDistance <= 100f && UnityEngine.Random.value < 0.1f)
             {
-                _host.Controller.TryContactAttack(_host.Blackboard.TargetUnit, speed > 8f ? 1f : 0.5f);
+                _host.Controller.TryContactAttack(bb.TargetUnit, speed > 8f ? 1f : 0.5f);
             }
         }
 

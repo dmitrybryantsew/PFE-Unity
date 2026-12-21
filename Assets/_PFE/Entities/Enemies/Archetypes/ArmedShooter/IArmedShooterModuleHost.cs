@@ -110,6 +110,14 @@ namespace PFE.Entities.Enemies.Archetypes
         /// the locomotion module's runtime <c>isFly</c>.</summary>
         bool IsFlyer { get; }
 
+        /// <summary>
+        /// AS3 <c>UnitRaider.sniper</c> (<c>UnitRaider.as:31</c>, set from the row's
+        /// <c>&lt;un sniper&gt;</c> at <c>:335-337</c>) — the gate on the burst cadence's
+        /// <c>(!this.sniper || celUnit)</c> test (<c>:1525</c>). A sniper does not fire the burst while
+        /// hunting a last-known position.
+        /// </summary>
+        bool IsSniper { get; }
+
         // ── Unit effects (the brain's protected helpers, bounded) ────────────────────────────────
 
         /// <summary>The brain's <c>MoveHorizontal</c> — a desired speed, px/frame.</summary>

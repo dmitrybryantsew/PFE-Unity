@@ -7,11 +7,16 @@ namespace PFE.Systems.Weapons
     {
         private readonly Func<float> _mazil;
         private readonly Func<float> _precMultCont;
+        private readonly Func<float> _weaponSkillMultiplier;
 
-        public EnemyWeaponStatSource(Func<float> mazil = null, Func<float> precMultCont = null)
+        public EnemyWeaponStatSource(
+            Func<float> mazil = null,
+            Func<float> precMultCont = null,
+            Func<float> weaponSkillMultiplier = null)
         {
             _mazil = mazil;
             _precMultCont = precMultCont;
+            _weaponSkillMultiplier = weaponSkillMultiplier;
         }
 
         public float ReloadMult => 1f;
@@ -36,7 +41,7 @@ namespace PFE.Systems.Weapons
         public float WeaponRotationMultiplier => 1f;
         public float PrecisionMultiplier => 1f;
         public float PrecMultCont => _precMultCont != null ? _precMultCont() : 1f;
-        public float WeaponSkillMultiplier(int skillCode) => 1f;
+        public float WeaponSkillMultiplier(int skillCode) => _weaponSkillMultiplier != null ? _weaponSkillMultiplier() : 1f;
         public int OwnerWeaponSkillLevel(int skillCode) => HitAvoidance.UnknownOwnerSkillLevel;
         public float AllDamMult => 1f;
         public float GunsDamMult => 1f;

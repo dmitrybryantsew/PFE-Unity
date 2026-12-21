@@ -668,6 +668,11 @@ namespace PFE.Systems.Combat
                 outcome = outcome.WithShieldHpAfter(DamageOutcome.NoShield);
             }
 
+            if (hit.SuppressStagger)
+            {
+                outcome = outcome.WithSuppressStagger(true);
+            }
+
             target.ApplyDamage(outcome);
             ResolvedCount++;
 

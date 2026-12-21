@@ -373,11 +373,8 @@ namespace PFE.Entities.Enemies
         /// <para><b>The <c>tip == 0</c> gate is load-bearing.</b> <c>WeaponType.Internal</c> is AS3's
         /// base <c>Weapon</c> class — the punch, the alicorn's light blades, the zombie spitter — and
         /// those take the damage factor. Guns, melee, thrown and magic take the <i>skill</i> factor
-        /// instead, which the port cannot express: its weapon skill is an integer tier
-        /// (<see cref="PFE.Sim.Combat.IWeaponStats.weaponSkillLevel"/>), and a 3.5 %-per-level float has
-        /// nowhere to land. Scaling every mount uniformly would make deep-room gunfire hit harder than
-        /// the oracle's, so this returns <c>1</c> for every non-<c>Internal</c> row and the divergence is
-        /// named here rather than hidden in a multiplier.</para>
+        /// instead, which is now carried by <see cref="EffectiveWeaponSkill"/> through the enemy
+        /// stat source rather than folded into the mount's damage scale.</para>
         ///
         /// <para><b>Read from <see cref="UnitController.UnitLevel"/> rather than a stored factor.</b>
         /// The level is pushed in by <c>SetSpawnLevel</c> <i>before</i> <c>Initialize</c>, so the
@@ -540,6 +537,30 @@ namespace PFE.Entities.Enemies
         protected virtual float ResolveEnemyMazil() => 0f;
 
         /// <summary>
+        /// AS3 <c>Unit.weaponSkill</c> (<c>Unit.as:314</c>, default 1) as every weapon this enemy fires
+        /// sees it — the shot's spread divisor and damage factor (<c>Weapon.as:1451-1460</c>,
+        /// <c>:1627-1630</c>; <c>WThrow.as:185-186</c>; <c>WClub</c>).
+        ///
+        /// <para><b>Three terms, all the oracle's:</b> the row's <c>&lt;comb skill&gt;</c>
+        /// (<c>Unit.as:1182-1185</c>, fallback 1); the placement's <c>ai="sniper"</c> override to
+        /// <b>2</b> (<c>UnitRaider.as:236-241</c>); and <c>setLevel</c>'s
+        /// <c>weaponSkill *= 1 + level * 0.035</c> (<c>Unit.as:1620</c>,
+        /// <see cref="UnitLevelRules.WeaponSkillScale"/>). The row value is read on every call, so a
+        /// late definition, placement or spawn level is reflected without re-equipping the mount.</para>
+        /// </summary>
+        public float EffectiveWeaponSkill
+        {
+            get
+            {
+                UnitDefinition def = Definition;
+                float baseSkill = PlacementUsesSniperSkill
+                    ? 2f
+                    : (def != null && def.skill > 0f ? def.skill : 1f);
+                return baseSkill * UnitLevelRules.WeaponSkillScale(UnitLevel);
+            }
+        }
+
+        /// <summary>
         /// The one stat source every mount this enemy builds reads live from. Cached per controller so
         /// a multi-weapon enemy — an alicorn's <c>alilight</c> and <c>alipsy</c>, a boss's gun — reuses
         /// one wrapper and one pair of delegates instead of allocating a source per mount. Both
@@ -602,7 +623,8 @@ namespace PFE.Entities.Enemies
 
             _weaponStatSource ??= new EnemyWeaponStatSource(
                 mazil: ResolveEnemyMazil,
-                precMultCont: () => UnitStats != null ? UnitStats.PrecMultCont : 1f);
+                precMultCont: () => UnitStats != null ? UnitStats.PrecMultCont : 1f,
+                weaponSkillMultiplier: () => EffectiveWeaponSkill);
 
             mount.Initialize(def, Faction, _projectileFactory, _resolver, _soundService, _debugSettings, _rng,
                 statSource: _weaponStatSource);
@@ -711,6 +733,7 @@ namespace PFE.Entities.Enemies
             base.TakeDamage(damage);
             if (_brain != null && IsAlive)
             {
+                RaiseDamageStagger(damage, IsDotOrIndirect(IncomingDamageType));
                 _brain.OnDamaged(damage, (Vector2)transform.position * 100f);
             }
         }
@@ -720,9 +743,60 @@ namespace PFE.Entities.Enemies
             bool broke = base.ApplyDamage(outcome);
             if (_brain != null && IsAlive)
             {
+                RaiseDamageStagger(outcome.HpDamage, outcome.SuppressStagger);
                 _brain.OnDamaged(outcome.HpDamage, (Vector2)transform.position * 100f);
             }
             return broke;
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.damage()</c>'s stagger write (<c>Unit.as:3700-3712</c>):
+        /// <c>shok = max(shok, round((rand * 0.8 + 0.2) * maxShok * 4 * damage / maxhp))</c>, clamped to
+        /// <c>maxShok</c>, zeroed below 5 or when <c>param4</c> says "no stagger".
+        ///
+        /// <para><b>Why here.</b> <see cref="EnemyController.ApplyDamage"/> is the runtime enemy entry
+        /// point (<c>DamageSystem</c> calls it with the post-mitigation <c>HpDamage</c>), and
+        /// <see cref="TakeDamage"/> is the raw/indirect one; both know the health pool
+        /// (<c>UnitStats.MaxHp</c>). The roll comes from the deterministic AI stream, so it does not add
+        /// a new <c>UnityEngine.Random</c> site to the linted inventory.</para>
+        /// </summary>
+        void RaiseDamageStagger(float hpDamage, bool suppress)
+        {
+            if (_brain == null || hpDamage <= 0f) return;
+
+            float maxHp = UnitStats != null ? UnitStats.MaxHp.Value : 0f;
+            if (maxHp <= 0f) return;
+
+            float roll = AiRng != null ? AiRng.NextFloat() : 0f;
+            int candidate = StaggerMath.FromDamage(hpDamage, maxHp, roll, suppress);
+
+            EnemyBlackboard blackboard = _brain.Blackboard;
+            if (blackboard == null) return;
+            blackboard.ShockTimerTicks = StaggerMath.Raise(blackboard.ShockTimerTicks, candidate);
+        }
+
+        /// <summary>
+        /// The damage channels AS3 passes <c>param4 = true</c> for when they arrive as raw,
+        /// untargeted damage: periodic effect payloads and environmental ticks
+        /// (<c>Effect.as:417/423/434/438</c>, <c>Unit.as:3186</c>). A direct weapon hit of the same
+        /// <see cref="DamageType"/> travels through <c>DamageSystem</c> and is <i>not</i> suppressed
+        /// unless the report itself was effect-shaped (<see cref="PFE.Systems.Combat.DamageOutcome.SuppressStagger"/>).
+        /// </summary>
+        static bool IsDotOrIndirect(DamageType type)
+        {
+            switch (type)
+            {
+                case DamageType.Poison:
+                case DamageType.Bleed:
+                case DamageType.Internal:
+                case DamageType.Spark:
+                case DamageType.Venom:
+                case DamageType.Pink:
+                case DamageType.Necrotic:
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         /// <summary>

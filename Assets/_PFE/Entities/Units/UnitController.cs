@@ -1586,10 +1586,11 @@ namespace PFE.Entities.Units
         ///
         /// <para><b>Two oracle statements have no port destination and are therefore not invented
         /// here:</b> <c>radDamage *= 1 + 0.1·L</c> (the port's <c>UnitDefinition.radiationDamage</c>
-        /// has no runtime reader) and <c>weaponSkill *= 1 + 0.035·L</c> (the port's weapon skill is an
-        /// integer tier, which a 3.5 %-per-level float cannot represent). The third — <c>damWall</c> —
-        /// is seeded into <see cref="WallDamage"/> from <see cref="ConfiguredWallDamage"/> right after
-        /// this method returns.</para>
+        /// has no runtime reader) and <c>weaponSkill *= 1 + 0.035·L</c> — the latter is now read live
+        /// by <c>EnemyController.EffectiveWeaponSkill</c> through
+        /// <see cref="UnitLevelRules.WeaponSkillScale"/>, keyed off <see cref="UnitLevel"/>. The third
+        /// — <c>damWall</c> — is seeded into <see cref="WallDamage"/> from
+        /// <see cref="ConfiguredWallDamage"/> right after this method returns.</para>
         ///
         /// <para><b>Virtual for exactly one class today:</b> <see cref="TrainingDummyController"/>
         /// overrides <c>UnitTrain.setLevel</c> to a no-op (<c>UnitTrain.as:78-80</c>) because a dummy
@@ -2220,7 +2221,8 @@ namespace PFE.Entities.Units
                 _damageSystem.Report(PendingDamage.Contact(
                     DamageContext.Contact(damage, type),
                     this,
-                    transform.position));
+                    transform.position,
+                    suppressStagger: true));
                 return;
             }
 
@@ -5252,19 +5254,11 @@ namespace PFE.Entities.Units
         /// by the <c>sniper</c> spelling alone (<c>UnitRaider.as:236-241</c>).
         /// </summary>
         /// <remarks>
-        /// <para><b>Named, not consumed.</b> <c>Unit.weaponSkill</c> (<c>Unit.as:314</c>, default 1,
-        /// otherwise the unit row's <c>&lt;comb skill&gt;</c> at <c>:1184</c>) reaches the shot through
-        /// <c>owner.weaponSkill</c>, where it <i>divides</i> the spread —
-        /// <c>deviation * (1 + breaking * 2) / skillConf / (_loc1_ + 0.01)</c>
-        /// (<c>Weapon.as:1454-1458</c>, and the same read in <c>WClub.as:575</c> and
-        /// <c>WThrow.as:133</c>). So <c>2</c> means "half the spread".</para>
-        ///
-        /// <para>The port's enemy weapons get their skill from an <c>IWeaponStatSource</c>, and an enemy
-        /// unit has none — <c>RangedWeaponController</c> resolves
-        /// <c>HitAvoidance.UnknownOwnerSkillLevel</c> and the spread is the weapon's own. Feeding the
-        /// flag into that chain is enemy weapon-skill plumbing, not import repair, and landing the read
-        /// without the consumer would be exactly the "writer before reader" trap
-        /// <c>UnitDefinition.canResurrect</c> was already in. Recorded here so the switch is not lost.</para>
+        /// <para><b>Consumed since Block 3.</b> <c>EnemyController.EffectiveWeaponSkill</c> reads this
+        /// flag (with the row's <c>&lt;comb skill&gt;</c> and <c>setLevel</c>'s 3.5 %-per-level scale)
+        /// and feeds it to <c>EnemyWeaponStatSource.WeaponSkillMultiplier</c>, which divides the spread
+        /// (<c>Weapon.as:1454-1458</c>) and multiplies damage (<c>:1627-1630</c>) — so <c>2</c> is
+        /// "half the spread" for a sniper placement (RAID-04 / SLAV-06).</para>
         /// </remarks>
         public bool PlacementUsesSniperSkill => (_placementAi & PlacementAiEffect.SniperSkill) != 0;
 

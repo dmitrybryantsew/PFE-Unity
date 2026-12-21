@@ -831,6 +831,39 @@ namespace PFE.Entities.Enemies.Archetypes
             return null;
         }
 
+        protected void StepLevitationWake()
+        {
+            if (_controller == null || !_controller.IsAlive || !_controller.IsLevitated) return;
+
+            // AS3 `UnitRaider.control()` (:633-642):
+            //   if(levit) {
+            //      if(aiState <= 1) { shok = 45; aiState = 3; budilo(); }
+            //      this.replic("levit");
+            //   }
+            // A calm unit that gets lifted is shocked awake into the chase and shouts; while it
+            // stays lifted it keeps trying the levit voice (TryReplic charges/enforces the cooldown).
+            if (_familyState <= 1)
+            {
+                bool wasCalm = _currentState == EnemyAIState.Idle
+                    || _currentState == EnemyAIState.Patrol;
+                if (wasCalm)
+                {
+                    // Routing through Alert suppresses EnemyBrain.SetState's Idle/Patrol→Chase arm
+                    // (which would roll its own 5..19 shock and shout a second time).
+                    SetState(EnemyAIState.Alert);
+                }
+
+                _familyState = 3;
+                _blackboard.AlertTimerTicks = EnemyAwarenessMath.FullAwarenessTicks;
+                SetState(EnemyAIState.CombatChase);
+                _blackboard.ShockTimerTicks = Math.Max(_blackboard.ShockTimerTicks, 45);
+
+                Budilo(ShoutRadius);
+            }
+
+            _controller.TryReplic(ReplicKind.Levit);
+        }
+
         public override void SimTick(int tickIndex)
         {
             SyncModules();
@@ -857,6 +890,10 @@ namespace PFE.Entities.Enemies.Archetypes
             // It stays OUTSIDE the freeze guard below on purpose: a frozen shooter must stop firing, and
             // this is the line that says so.
             _weapon.ReleaseTriggers();
+
+            // AS3's `levit` reaction sits at the top of `control()`, before the freeze gate
+            // (`UnitRaider.as:633-642`). It runs outside the timers' freeze guard on purpose.
+            StepLevitationWake();
 
             // ── AS3's freeze gate, and where it sits relative to these decrements ──────────────────
             //
@@ -1481,7 +1518,16 @@ namespace PFE.Entities.Enemies.Archetypes
                     moveDir = _locomotion.HandleChaseObstacles(moveDir);
                 }
 
-                MoveHorizontal(moveDir * _alertSpeed);
+                float speed = ArmedShooterStateMath.SpeedFor(
+                    _locomotion.IsFlying,
+                    _durak,
+                    _attackerType,
+                    aware: _aiSpok >= _maxSpok,
+                    aiAttack: false,
+                    ArmedShooterStateMath.Alert,
+                    _walkSpeed,
+                    _runSpeed);
+                MoveHorizontal(moveDir * speed);
             }
             else
             {
@@ -1558,6 +1604,15 @@ namespace PFE.Entities.Enemies.Archetypes
                 // at chase speed, until the budget drains. AS3 `UnitRaider.control()`'s state-3 arm
                 // steers on `celX`/`celY` exactly like this.
                 ChaseLastKnownPosition(tickIndex);
+
+                // AS3 `UnitRaider.attack()`'s ranged arm has no live-target requirement: the
+                // `celUnit == null` 3 % roll (`aiAttackOch == 0`, :1521) and the non-sniper burst
+                // cadence (`aiAttackOch > 0 && (!sniper || celUnit)`, :1525) both fire at the
+                // last-known cel while the hunt is alive (RAID-09).
+                if (_attackerType == 2 && IsTargetInAttackRange())
+                {
+                    ExecuteAttackAction();
+                }
                 return;
             }
 
@@ -1601,18 +1656,51 @@ namespace PFE.Entities.Enemies.Archetypes
                 ReRollFamilyState(distSq);
             }
 
+            // ── `attackerType == 1` hold band (:988-998) ─────────────────────────────────────────
+            //
+            //     if(aiState == 3 && celUnit && celDY < 80 && celDY > -80
+            //        && |celX-X| < 100 && |celX-X| > 50) aiState = 4;
+            //     if(aiState == 4 && !(|celX-X| < 100 && |celX-X| > 50)) aiState = 3;
+            //
+            // The oracle's check sits *before* the state bodies, so the chosen body runs this frame.
+            // Entering re-arms with the melee-hold timer (`NextStateTimerTicks` → 10..19) so a
+            // weapon-swing raider/slaver cycles around the sweet spot instead of running through.
+            if (_attackerType == 1)
+            {
+                if (ArmedShooterStateMath.ShouldEnterMeleeHold(
+                        _familyState, _blackboard.TargetUnit != null, dx, _blackboard.TargetDeltaY))
+                {
+                    _familyState = ArmedShooterStateMath.Hold;
+                    _aiTCh = ArmedShooterStateMath.NextStateTimerTicks(
+                        _familyState, _attackerType,
+                        UnityEngine.Random.Range(0, ArmedShooterStateMath.StateTimerRollRange));
+                }
+                else if (_familyState == ArmedShooterStateMath.Hold
+                    && ArmedShooterStateMath.ShouldExitMeleeHold(dx))
+                {
+                    _familyState = ArmedShooterStateMath.Chase;
+                }
+            }
+
             // ── `aiState == 4` (:1418-1428) ─────────────────────────────────────────────────────────
             if (_familyState == ArmedShooterStateMath.Hold)
             {
                 TickHoldState(dx, distSq);
 
-                // `aiAttack = 1` covers states 3, 4, 6 and 8 (`:1442-1452`), so the hold still fires.
-                if (IsTargetInAttackRange())
+                if (_familyState == ArmedShooterStateMath.Hold)
                 {
-                    ExecuteAttackAction();
+                    // `aiAttack = 1` covers states 3, 4, 6 and 8 (`:1442-1452`), so the hold still fires.
+                    if (IsTargetInAttackRange())
+                    {
+                        ExecuteAttackAction();
+                    }
+                    return;
                 }
 
-                return;
+                // A ranged hold's back-hop flips to chase after its body ran; do not move again this
+                // tick. A melee band exit happens before the state body in the oracle, so it falls
+                // through to the chase body below.
+                if (_attackerType != 1) return;
             }
 
             // ── `aiState == 2 || 3 || 6 || 8` (:1174-1416) ──────────────────────────────────────────
@@ -1653,8 +1741,15 @@ namespace PFE.Entities.Enemies.Archetypes
                 ApplyFacing(_aiNapr);
             }
 
-            float speed = _familyState == ArmedShooterStateMath.Charge ? _runSpeed * 2.5f
-                        : _durak ? _runSpeed : _walkSpeed;
+            float speed = ArmedShooterStateMath.SpeedFor(
+                _locomotion.IsFlying,
+                _durak,
+                _attackerType,
+                aware: _aiSpok >= _maxSpok,
+                aiAttack: ArmedShooterStateMath.IsAiAttackState(_familyState),
+                _familyState,
+                _walkSpeed,
+                _runSpeed);
 
             // `if(storona * aiNapr < 0) maxSpeed = walkSpeed;` (`:1041-1044`) — back-pedalling is a
             // walk. Only reachable for the ranged arm above, since everyone else faces `aiNapr`.
@@ -1795,6 +1890,17 @@ namespace PFE.Entities.Enemies.Archetypes
             _aiNapr = dx >= 0f ? 1 : -1;
             ApplyFacing(_aiNapr);
 
+            // A melee-weapon attacker leaves the hold the moment |celDX| is outside (50, 100)
+            // (`UnitRaider.as:994-997`).
+            if (_attackerType == 1)
+            {
+                if (ArmedShooterStateMath.ShouldExitMeleeHold(dx))
+                {
+                    _familyState = ArmedShooterStateMath.Chase;
+                }
+                return;
+            }
+
             if (!ArmedShooterStateMath.ShouldEndHold(_attackerType == 2, distSq)) return;
 
             if (ArmedShooterStateMath.ShouldBackHop(UnityEngine.Random.value))
@@ -1858,6 +1964,10 @@ namespace PFE.Entities.Enemies.Archetypes
                 if (ShowingAnimState("fall")) return "fall";
                 return ShowingAnimState("death") ? "fall" : "die";
             }
+
+            // `else if(levit) animState = "derg"` (`UnitRaider.as:456-459`) — a lifted body folds its
+            // legs and stops using the grounded walk ladder.
+            if (_controller.IsLevitated) return "derg";
 
             float currentSpeed = Mathf.Abs(_motor != null ? _motor.State.Velocity.x : 0f);
 
@@ -1961,6 +2071,7 @@ namespace PFE.Entities.Enemies.Archetypes
         float IArmedShooterModuleHost.AiDist => _aiDist;
         float IArmedShooterModuleHost.StalkDistance => _stalkDistance;
         bool IArmedShooterModuleHost.IsFlyer => _isFlyer;
+        bool IArmedShooterModuleHost.IsSniper => _isSniper;
 
         void IArmedShooterModuleHost.MoveHorizontal(float speedPixelsPerFrame) => MoveHorizontal(speedPixelsPerFrame);
         void IArmedShooterModuleHost.ApplyFacing(int direction) => ApplyFacing(direction);
