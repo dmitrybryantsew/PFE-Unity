@@ -388,18 +388,41 @@ namespace PFE.Entities.Enemies.Archetypes
         /// their <c>control()</c> ever writes <c>isFly</c> again. So the capability and the state are the
         /// same fact, and the kind alone decides it — no runtime field, no per-tick update.</para>
         ///
-        /// <para><b>The damping is the flyer arm's, not the class's own.</b> <c>UnitSpriteBot.forces()</c>
-        /// and <c>UnitVortex.forces()</c> override the <c>isFly</c> arm with <c>dx *= 0.95; dy *= 0.95;</c>
-        /// instead of <c>Unit.as</c>'s cap-and-deadzone, and that difference is <b>not</b> ported here:
-        /// <c>IsFlying</c> routes them through
-        /// <see cref="PFE.Systems.Physics.UnitFlyPhysics.ApplyBrake"/> like every other
-        /// flyer. Recorded rather than silently approximated — see the audit's divergence list.</para>
+        /// <para><b>The damping is the class's own, not the flyer arm's.</b> <c>UnitSpriteBot.forces()</c>
+        /// (<c>:41-52</c>) overrides the <c>isFly</c> arm with pure <c>dx *= 0.95; dy *= 0.95;</c> —
+        /// no <c>maxSpeed</c> cap and no <c>brake</c> dead-zone. That arm is supplied through
+        /// <see cref="FlightCoastDamping"/> (below), so the shared
+        /// <see cref="PFE.Systems.Physics.UnitFlyPhysics.ApplyBrake"/> path handles the drone and vortex
+        /// while a live spritebot coasts through
+        /// <see cref="PFE.Systems.Physics.UnitFlyPhysics.ApplyCoast"/>.</para>
         /// </remarks>
         protected override bool IsFlying =>
             Brain != null
             && (Brain.Kind == RobotKind.Drone
                 || Brain.Kind == RobotKind.SpriteBot
                 || Brain.Kind == RobotKind.Vortex);
+
+        /// <summary>
+        /// AS3 <c>UnitSpriteBot.forces()</c> (<c>:41-52</c>) — the live spritebot replaces the flyer
+        /// cap-and-deadzone with a pure 0.95 per-frame coast damping. <c>Unit.as:4371</c> zeroes
+        /// <c>elast</c> on death, and a dead spritebot no longer runs its own <c>forces()</c> arm, so
+        /// the override is gated on <see cref="UnitController.IsAlive"/>.
+        /// </summary>
+        protected override float? FlightCoastDamping =>
+            IsAlive && Brain != null && Brain.Kind == RobotKind.SpriteBot
+                ? PFE.Systems.Physics.UnitFlyPhysics.SpriteBotCoastDampingPerFrame
+                : (float?)null;
+
+        /// <summary>
+        /// AS3 <c>UnitSpriteBot.as:30</c> — <c>elast = 0.8</c>, so a spritebot reflects off a wall at
+        /// 80 % of its speed instead of stopping dead (<c>Unit.as:2144</c> / <c>:2221</c>). Death
+        /// zeroes <c>elast</c> (<c>Unit.as:4371</c>) — see <see cref="PFE.Entities.Enemies.Archetypes.FlyerController"/>
+        /// for the bat's 0.5 rule.
+        /// </summary>
+        protected override float WallElasticity =>
+            IsAlive && Brain != null && Brain.Kind == RobotKind.SpriteBot
+                ? RobotSpriteBotRules.WallElasticity
+                : base.WallElasticity;
 
         protected override void Awake()
         {
@@ -408,6 +431,26 @@ namespace PFE.Entities.Enemies.Archetypes
             {
                 _brain = GetComponent<RobotBrain>();
             }
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.command("activate")</c> re-runs <c>setNull(true)</c> (<c>Unit.as:4791</c>).
+        /// The base verb only restores visibility; the spritebot's per-class reset — vision 0.3,
+        /// <c>aiState = 0</c>, the 5..54-tick <c>aiTCh</c> roll and visual frame 1
+        /// (<c>UnitSpriteBot.as:54-64</c>) — lives on the brain, the same seam
+        /// <see cref="PFE.Entities.Enemies.Archetypes.FlyerController.Command"/> uses for its flyer
+        /// family's setNull overrides.
+        /// </summary>
+        public override bool Command(string verb, string value)
+        {
+            bool handled = base.Command(verb, value);
+            if (handled && !string.IsNullOrEmpty(verb)
+                && string.Equals(verb.Trim(), "activate", System.StringComparison.OrdinalIgnoreCase))
+            {
+                Brain?.ResetOnSetNull(true);
+            }
+
+            return handled;
         }
 
 

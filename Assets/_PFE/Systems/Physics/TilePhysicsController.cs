@@ -1965,14 +1965,14 @@ namespace PFE.Systems.Physics
                         wallLeft = true;
                         Unit?.LatchTurnX(1);
                         Unit?.ApplyThrowWallImpact(UnitController.WallSideLeft, new Vector2(dx, dy));
-                        dx = Mathf.Abs(dx) * elasticity;
+                        dx = PFE.Systems.Physics.UnitFlyPhysics.WallBounceVelocityX(dx, leftWall: true, elasticity);
                     }
                     else if (moveX > 0f)
                     {
                         wallRight = true;
                         Unit?.LatchTurnX(-1);
                         Unit?.ApplyThrowWallImpact(UnitController.WallSideRight, new Vector2(dx, dy));
-                        dx = -Mathf.Abs(dx) * elasticity;
+                        dx = PFE.Systems.Physics.UnitFlyPhysics.WallBounceVelocityX(dx, leftWall: false, elasticity);
                     }
                     else
                     {

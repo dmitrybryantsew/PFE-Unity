@@ -447,6 +447,39 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
+        /// Park the current state on a 1-based frame and stop advancing — AS3
+        /// <c>vis.osn.gotoAndStop(frame)</c>.
+        ///
+        /// <para><b>Why <see cref="SetStab"/> is not enough.</b> <c>setStab</c> poses a <c>stab</c>
+        /// row from a progress fraction; this is the ordinary stop-on-frame call a MovieClip timeline
+        /// gets — <c>UnitSpriteBot</c> holds frame 1 while asleep and frame 2 after <c>zlo()</c>
+        /// (<c>UnitSpriteBot.as:59</c>, <c>:90-93</c>). <see cref="AnimationFrame.Restart"/> (run by
+        /// <see cref="SetState"/> on a state change) clears the stop, matching Flash's <c>gotoAndPlay</c>.
+        /// </para>
+        /// </summary>
+        /// <param name="frameNumber">1-based cell within the current state, AS3's frame number.</param>
+        /// <returns>True when the current state has frames and the frame was held.</returns>
+        public bool HoldFrame(int frameNumber)
+        {
+            if (!_state.HasFrames)
+            {
+                return false;
+            }
+
+            int offset = Mathf.Clamp(frameNumber - 1, 0, _state.length - 1);
+            _frame = _state.firstFrame + offset;
+            _stopped = true;
+            _timer = 0f;
+            _drawnCell = -1;
+            if (_renderer != null)
+            {
+                Draw();
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Advance exactly one animation frame and draw it — the oracle's whole loop body.
         ///
         /// <para>Public and separate from <see cref="FixedUpdate"/> so a test can drive it

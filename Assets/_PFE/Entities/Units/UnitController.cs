@@ -3049,8 +3049,26 @@ namespace PFE.Entities.Units
         /// <para><b>Not <see cref="ObservationPower"/>.</b> <c>vision</c> scales how <i>far</i> this
         /// unit can see; <c>observ</c> scales how <i>fast</i> it becomes suspicious of what it sees.
         /// Two authored rows set it (0.8 and 0.3) and the rest keep the neutral 1.</para>
+        ///
+        /// <para><b>Runtime writes override the row.</b> <c>UnitSpriteBot.setNull(true)</c> sets
+        /// <c>vision = 0.3</c> and <c>zlo()</c> sets <c>vision = 1</c> (<c>UnitSpriteBot.as:60</c>,
+        /// <c>:88</c>), so the mutable <c>vision</c> field needs a per-instance override rather than
+        /// mutating the shared definition.</para>
         /// </summary>
-        public float VisionPower => _stats != null ? _stats.vision : 1f;
+        public float VisionPower => _visionOverride ?? (_stats != null ? _stats.vision : 1f);
+
+        [Authoritative(Note = "AS3 Unit.vision runtime write (UnitSpriteBot setNull/zlo); host-owned Sim truth (F-02)")]
+        private float? _visionOverride;
+
+        /// <summary>
+        /// Set AS3's runtime <c>Unit.vision</c> override — <c>UnitSpriteBot.setNull(true)</c>
+        /// (<c>:60</c>) and <c>zlo()</c> (<c>:88</c>). The caller also refreshes
+        /// <c>EnemySensors.VisionPower</c>, which is the cached copy perception reads.
+        /// </summary>
+        public void SetVisionPowerOverride(float vision)
+        {
+            _visionOverride = vision;
+        }
 
         /// <summary>Whether this unit is mechanical — AS3 <c>opt.robot</c>, the alarm-propagation exception.</summary>
         public bool IsMechanical => _stats != null && _stats.isMechanical;
@@ -4769,7 +4787,9 @@ namespace PFE.Entities.Units
         /// </summary>
         public Vector2 ApplyFlightBrakeToPixels(Vector2 velocityPixelsPerFrame, float rateFrames)
         {
-            if (ThrowTicks > 0)
+            // A coaster (spritebot) replaces the `isFly` arm wholesale, including its `t_throw` gate:
+            // `UnitSpriteBot.forces()` (:41-52) is only `dx *= 0.95; dy *= 0.95;` while flying.
+            if (!FlightCoastDamping.HasValue && ThrowTicks > 0)
             {
                 return velocityPixelsPerFrame;
             }
@@ -4792,6 +4812,14 @@ namespace PFE.Entities.Units
         /// </summary>
         protected virtual Vector2 ApplyFlightBrakeCore(Vector2 velocityPixelsPerFrame, float rateFrames)
         {
+            // AS3 `UnitSpriteBot.forces()` (:41-52) replaces the whole `isFly` arm with exponential
+            // coast damping — no `maxSpeed` cap, no `brake` dead-zone, and no `t_throw` test.
+            float? coastDamping = FlightCoastDamping;
+            if (coastDamping.HasValue)
+            {
+                return UnitFlyPhysics.ApplyCoast(velocityPixelsPerFrame, coastDamping.Value, rateFrames);
+            }
+
             // AS3's `maxSpeed` is not a constant: `control()` rewrites it every frame from the unit's
             // own state (`UnitBloat.as:232`/`:237`/`:250` — `runSpeed`/`walkSpeed`/`sitSpeed`;
             // `UnitBat.as:251`/`:269` — `runSpeed`/`walkSpeed`/`runSpeed * 2.5`/`0`). The definition
@@ -5097,8 +5125,7 @@ namespace PFE.Entities.Units
                 bool hitLeftWall = deltaXUnits < 0f;
                 LatchTurnX(hitLeftWall ? 1 : -1);
 
-                float reflected = Mathf.Abs(_velocity.x) * WallElasticity;
-                SetVelocityX(hitLeftWall ? reflected : -reflected);
+                SetVelocityX(UnitFlyPhysics.WallBounceVelocityX(_velocity.x, hitLeftWall, WallElasticity));
             }
 
             return resolution;
@@ -7724,6 +7751,19 @@ namespace PFE.Entities.Units
             ReportEffectDamage(damage, DamageType.Spark);
             return true;
         }
+
+        /// <summary>
+        /// When non-null, the flyer arm of <c>forces()</c> is a pure per-frame exponential coast damp —
+        /// AS3 <c>UnitSpriteBot.forces()</c> (<c>UnitSpriteBot.as:41-52</c>): <c>dx *= 0.95;
+        /// dy *= 0.95;</c>, with no <c>maxSpeed</c> cap and no <c>brake</c> dead-zone.
+        ///
+        /// <para><b>Why a nullable property and not a flag.</b> The value is the damping factor, so a
+        /// null is the ordinary flyer (<see cref="UnitFlyPhysics.ApplyBrake"/>) and a number is the
+        /// overridden arm. Both drivers reach it through <see cref="ApplyFlightBrakeCore"/>, so the
+        /// motor and the motor-less step cannot disagree.</para>
+        /// </summary>
+        protected virtual float? FlightCoastDamping => null;
+
         /// both arms of <c>Trap.attKorp</c> test.
         ///
         /// <para><b>Two consumers, and they must not be allowed to disagree.</b> The trap rule above asks

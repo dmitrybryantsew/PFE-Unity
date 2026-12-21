@@ -81,6 +81,13 @@ namespace PFE.Systems.Physics
         public const float As3DefaultBrake = 1f;
 
         /// <summary>
+        /// AS3 <c>UnitSpriteBot.as:45-46</c> — the per-frame coast damping that replaces the
+        /// <c>isFly</c> arm for a live spritebot: <c>dx *= 0.95; dy *= 0.95;</c>, with no
+        /// <c>maxSpeed</c> cap and no <c>brake</c> dead-zone.
+        /// </summary>
+        public const float SpriteBotCoastDampingPerFrame = 0.95f;
+
+        /// <summary>
         /// The speed cap to hand <see cref="ApplyBrake"/>, given a unit definition's value.
         ///
         /// <para><b>A named gap, not a silent substitution.</b> AS3's <c>maxSpeed</c> and this port's
@@ -139,5 +146,35 @@ namespace PFE.Systems.Physics
 
             return new Vector2(dx, dy);
         }
+
+        /// <summary>
+        /// One step of AS3 <c>UnitSpriteBot.forces()</c> (<c>UnitSpriteBot.as:41-52</c>): an
+        /// unconditional exponential coast damp, <c>dx *= 0.95; dy *= 0.95;</c> per 30 Hz frame,
+        /// exponentiated by <paramref name="rateFrames"/> on non-30 Hz steps.
+        ///
+        /// <para><b>Why this is not <see cref="ApplyBrake"/>.</b> The base <c>isFly</c> arm
+        /// (<c>Unit.as:1934-1952</c>) clamps over-speed to <c>maxSpeed</c> by <c>0.7</c> and then
+        /// zeroes each axis below <c>brake</c>. The spritebot overrides that arm entirely: it has no
+        /// cap, so a <c>runSpeed</c> roll (≈ 15.6 px/f against <c>moveSpeed</c> 8) is preserved, and no
+        /// dead-zone, so a coast below <c>brake</c> 1 keeps bleeding off smoothly instead of snapping
+        /// to zero. There is no <c>t_throw</c> test in the override either.</para>
+        /// </summary>
+        public static Vector2 ApplyCoast(Vector2 velocityPixelsPerFrame, float dampingPerFrame,
+            float rateFrames)
+        {
+            float factor = Mathf.Pow(dampingPerFrame, Mathf.Max(0f, rateFrames));
+            return new Vector2(velocityPixelsPerFrame.x * factor, velocityPixelsPerFrame.y * factor);
+        }
+
+        /// <summary>
+        /// AS3's wall reflection formula, <c>dx = ±Mathf.Abs(dx) * elast</c>
+        /// (<c>Unit.as:2069-2080</c> / <c>:2225</c>): a left-wall hit sends the horizontal speed
+        /// positive, a right-wall hit negative, preserving magnitude times the unit's elasticity.
+        /// </summary>
+        /// <param name="incomingVelocityX">The pre-hit horizontal velocity.</param>
+        /// <param name="leftWall">True for the left wall (<c>turnX = 1</c>), false for the right.</param>
+        /// <param name="elasticity">AS3 <c>Unit.elast</c>.</param>
+        public static float WallBounceVelocityX(float incomingVelocityX, bool leftWall, float elasticity)
+            => (leftWall ? 1f : -1f) * Mathf.Abs(incomingVelocityX) * elasticity;
     }
 }
