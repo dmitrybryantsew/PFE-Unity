@@ -324,7 +324,11 @@ namespace PFE.Entities.Units
             _visualOffsetPixels = Vector2.zero;
             _visualScale = Vector2.one;
             transform.localRotation = Quaternion.identity;
-            transform.localScale = Vector3.one;
+            // Do NOT reset transform.localScale here. UnitView.Configure already resets the
+            // transform for pool reuse (localPosition/localScale/localRotation) and then anchors
+            // the resting sprite. For a villager pony that anchor carries the SWF's 0.5463
+            // osn->pon scale; wiping it here draws the 183x180 frame at 1.0 (1.83x too large)
+            // and leaves the feet offset, which was computed with that scale, mis-anchored.
 
             // A different definition has a different sheet, so a surviving override would address the
             // new definition's rows through the old sheet's cells. Cleared here rather than in Rebind
