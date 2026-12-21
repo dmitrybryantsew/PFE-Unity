@@ -1564,6 +1564,87 @@ namespace PFE.Systems.Security
         }
 
         /// <summary>
+        /// AS3 <c>loc.createUnit("vortex", X, Y - scY/2, true)</c> (<c>UnitBossRaider.as:247</c>,
+        /// <c>UnitRaider.as:543</c>) — spawn an <b>exact unit id</b> at a chosen world point, inheriting
+        /// the caller's faction. The shared seam for the raider boss's eight vortex summons and
+        /// Madfox's three (<c>RAID-13</c>, <c>RAID-22</c>).
+        ///
+        /// <para><b>Why a separate seam.</b> The alarm's reinforcement API
+        /// (<see cref="SpawnRoomReinforcement"/>, <see cref="SpawnFamilyReinforcement"/>) picks an
+        /// <c>enspawn</c> marker and resolves a family through <c>randomCid</c>; neither can place a
+        /// named id at the caster's body centre. This is the same shape as
+        /// <c>BossSummonSpawner.Summon</c> and <c>FlyerSpawner.Spawn</c> — build a
+        /// <see cref="UnitInstance"/>, then hand it to
+        /// <see cref="RoomVisualController.SpawnUnitNow"/> so the record is appended to
+        /// <c>room.units</c> and the presenter is rebuilt in one call.</para>
+        ///
+        /// <para><b><paramref name="pixelPos"/> is in world pixels</b> (the space
+        /// <c>(Vector2)transform.position * 100f</c>, <c>EnemySensors.GetUnitAimPixels</c> and
+        /// <c>EmitParticle</c> use). <c>SpawnUnitNow</c> takes Unity world units and converts back to
+        /// room-local pixels through the room's physical parent.</para>
+        /// </summary>
+        /// <returns>The spawned unit's controller, or <c>null</c> when the room, definition, live
+        /// visual controller or spawner is missing.</returns>
+        public static UnitController SpawnExactUnitAt(
+            RoomInstance room, string unitId, Vector2 pixelPos, FactionType faction)
+        {
+            if (room == null || string.IsNullOrEmpty(unitId))
+            {
+                return null;
+            }
+
+            if (!ResourcesUnitDefinitionProvider.Shared.TryGetUnit(unitId, out UnitDefinition definition)
+                || definition == null)
+            {
+                Debug.LogWarning(
+                    $"[Security] SpawnExactUnitAt: '{unitId}' has no UnitDefinition — the spawn was " +
+                    "dropped. AS3's createUnit always has a definition from AllData.");
+                return null;
+            }
+
+            RoomVisualController controller = ResolveController(room);
+            if (controller == null)
+            {
+                Debug.LogWarning(
+                    $"[Security] SpawnExactUnitAt: no live RoomVisualController owns room '{room.id}', " +
+                    $"so '{unitId}' could not be spawned. AS3 cannot reach this state — `loc` is the location.");
+                return null;
+            }
+
+            var instance = new UnitInstance
+            {
+                entityId = RuntimeEntityIdContext.AllocateRuntimeId().ToString(),
+                unitId = unitId,
+                unitType = unitId,
+                isDead = false,
+                maxHealth = definition.health,
+                currentHealth = definition.health,
+                // Empty, so RoomUnitSpawner falls through to the definition's controllerId.
+                controllerId = string.Empty,
+                attributes = new List<MapObjectAttributeData>(),
+                facingDirection = 1,
+                fraction = faction,
+                // 0 = never buries: a summoned vortex is on screen the moment it is created.
+                digger = 0,
+            };
+
+            if (!controller.SpawnUnitNow(instance, WorldCoordinates.PixelToUnity(pixelPos)))
+            {
+                Debug.LogWarning(
+                    $"[Security] SpawnExactUnitAt: '{unitId}' could not be spawned in '{room.id}' " +
+                    "(SpawnUnitNow refused — no spawner or no physical parent).");
+                return null;
+            }
+
+            if (!controller.TryGetSpawnedUnit(instance, out GameObject spawned) || spawned == null)
+            {
+                return null;
+            }
+
+            return spawned.GetComponent<UnitController>();
+        }
+
+        /// <summary>
         /// <c>randomCid(family)</c> for a caller that named a family outright.
         ///
         /// <para>Separate from <see cref="ResolveReinforcementUnitId"/> because that one starts from a

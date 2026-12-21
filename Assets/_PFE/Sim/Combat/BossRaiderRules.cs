@@ -166,6 +166,63 @@ namespace PFE.Systems.Combat
         /// <summary><c>tr == 2</c> — the flamer is the only variant with a reinforcement budget.</summary>
         public const int ReinforcementVariant = 2;
 
+        // ─────────────────────────────────────────────────────────────────────────────────────────
+        //  setLevel's global-difficulty boost (UnitBossRaider.as:112-131)
+        // ─────────────────────────────────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// <c>_loc3_ = 1; if(globalDif == 3) 1.2; if(globalDif == 4) 1.5;</c> (<c>:116-124</c>).
+        ///
+        /// <para><b>Two independent <c>if</c>s and exact equality</b>, the same shape
+        /// <see cref="BossEnclRules.DifficultyScale"/> documents: 0, 1 and 2 (and a hypothetical
+        /// value above 4) leave the factor at 1. The oracle multiplies
+        /// <c>hp = maxhp = hp * _loc3_</c>, <c>dam *= _loc3_</c> and
+        /// <c>currentWeapon.damage *= _loc3_</c> (<c>:125-130</c>) on top of the base
+        /// <c>super.setLevel</c> scaling — this is the raider boss's own extra 1.2 / 1.5, not the
+        /// <c>Land.setLocDif</c> enemy-level bonus (<c>Land.as:992-995</c>), which the port's
+        /// <c>LocationDifficultyPlanner</c> already folds into <c>RoomDifficulty.enemyLevel</c> and
+        /// <c>UnitLevelRules.HpScale</c> applies once. The two are separate terms in the oracle.</para>
+        /// </summary>
+        public static float DifficultyScale(int difficulty)
+        {
+            float scale = 1f;
+            if (difficulty == 3) scale = 1.2f;
+            if (difficulty == 4) scale = 1.5f;
+            return scale;
+        }
+
+        // ─────────────────────────────────────────────────────────────────────────────────────────
+        //  emit() — the state-5 vortex beat (UnitBossRaider.as:20, 245-252, 544-547)
+        // ─────────────────────────────────────────────────────────────────────────────────────────
+
+        /// <summary><c>public var kol_emit:* = 8;</c> (<c>:20</c>) — the carbine boss's vortex budget.</summary>
+        public const int InitialVortexBudget = 8;
+
+        /// <summary>
+        /// <c>this.emit_t = 500;</c> (<c>:250</c>). The oracle writes this window but never reads it —
+        /// the state-5 arm fires on the <c>aiTCh == 5</c> beat while <c>kol_emit</c> is non-zero
+        /// (<c>:544</c>). Kept as a named constant so the field it sets is not a bare literal.
+        /// </summary>
+        public const int VortexEmitCooldownTicks = 500;
+
+        /// <summary>
+        /// <c>if(aiTCh == 5 &amp;&amp; this.kol_emit &amp;&amp; this.tr == 1) this.emit();</c>
+        /// (<c>:544-547</c>). Only the carbine (<c>tr == 1</c>) summons vortices, and only while the
+        /// budget remains.
+        /// </summary>
+        public static bool CanEmitVortex(int variant, int remaining) => variant == 1 && remaining > 0;
+
+        /// <summary>
+        /// <c>loc.createUnit("vortex", X, Y - scY / 2, true)</c> (<c>:247</c>) — a vortex is spawned at
+        /// the boss's body centre. AS3's Y grows down, so <c>Y - scY/2</c> is half a body <i>above</i>
+        /// the feet; the port's Y grows up, where that is <c>feetY + scY/2</c>
+        /// (<see cref="EnemyAimMath.TargetCentre"/>).
+        /// </summary>
+        public static UnityEngine.Vector2 VortexSpawnPixels(
+            UnityEngine.Vector2 feetPixels, float spriteHeightPixels)
+            => EnemyAimMath.TargetCentre(
+                feetPixels, new UnityEngine.Vector2(0f, spriteHeightPixels));
+
         /// <summary>
         /// <c>_loc6_ = Math.floor((maxhp - hp) / maxhp * 4)</c> — how many quarters are gone, <b>0..4</b>.
         /// The oracle keeps this in a local of <c>damage()</c>; it is a rule, so it lives here.

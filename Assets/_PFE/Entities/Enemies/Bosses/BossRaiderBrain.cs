@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
@@ -49,13 +50,15 @@ namespace PFE.Entities.Enemies.Bosses
     /// <c>"stay"</c> from <see cref="ResolveAnimState"/> for every state, which is the "no animation"
     /// half: <c>run</c>, <c>trot</c>, <c>jump</c> and <c>bac</c> were unreachable.</para>
     ///
-    /// <para><b>Deliberately not ported, with the reason at the call site:</b> <c>loc.earthQuake</c>'s
-    /// camera shake (<see cref="QuakeRequested"/> is the seam, and the port has no shake system),
-    /// <c>emit()</c>'s vortex child unit (<see cref="OnVortexEmitRequested"/> — the room API can spawn a
-    /// <i>family</i>, not an exact unit id), the <c>porog</c>/<c>destroy</c> writes (the port's step-up
-    /// is a constant by an existing decision — <c>UnitWallMotion</c>, <c>UnitDropThroughMath</c>), the
-    /// pet-targeting 40 % roll (no companion exists in the port), and <c>setLevel</c>'s
-    /// difficulty HP/damage multiply (no unit-level <c>setLevel</c> exists anywhere in the port yet).</para>
+    /// <para><b>Port seams for the remaining oracle hooks:</b> <c>loc.earthQuake</c>'s camera shake
+    /// rides <see cref="QuakeRequested"/> into <c>BossRaiderController</c> &rarr;
+    /// <c>CameraFollow.RequestQuake</c> plus the <c>quake</c> particle, <c>emit()</c>'s vortex child
+    /// rides <see cref="OnVortexEmitRequested"/> into <c>BossRaiderController.SpawnVortex</c> &rarr;
+    /// <c>SecurityRuntime.SpawnExactUnitAt</c>, and <c>setLevel</c>'s global-difficulty multiply is
+    /// applied by <c>BossRaiderController.ApplyDifficultyScaling</c> using
+    /// <see cref="BossRaiderRules.DifficultyScale"/>. Still not ported: the <c>porog</c>/<c>destroy</c>
+    /// writes (the port's step-up is a constant by an existing decision — <c>UnitWallMotion</c>,
+    /// <c>UnitDropThroughMath</c>) and the pet-targeting 40 % roll (no companion exists in the port).</para>
     /// </summary>
     public class BossRaiderBrain : BossBrain
     {
@@ -134,16 +137,16 @@ namespace PFE.Entities.Enemies.Bosses
         protected int _aiJump;
         protected int _aiAttackT;
         protected float _mazil;
-        protected int _kolEmit = 8;
+        protected int _kolEmit = BossRaiderRules.InitialVortexBudget;
 
         /// <summary>AS3 <c>called</c> (<c>:22</c>) — how many quarter-HP reinforcements have been called.</summary>
         protected int _called;
 
         /// <summary>AS3 <c>celX</c>/<c>celY</c>, in pixels, refreshed on the <see cref="CelCadence"/> poll.</summary>
-        float _celX;
-        float _celY;
-        float _celDX;
-        float _celDY;
+        protected float _celX;
+        protected float _celY;
+        protected float _celDX;
+        protected float _celDY;
         int _aiVNapr;
 
         float _spawnWorldY;
@@ -156,6 +159,15 @@ namespace PFE.Entities.Enemies.Bosses
         public int Variant { get => _variant; set => _variant = value; }
         public int AiTicks => _aiTCh;
         public float Mazil => _mazil;
+
+        /// <summary>The live <c>celX</c>/<c>celY</c> goal, in world pixels, as last polled.</summary>
+        public Vector2 CelPixels => new Vector2(_celX, _celY);
+
+        /// <summary>Remaining vortex summons (<c>kol_emit</c>) — 8 at spawn, decremented on a successful spawn.</summary>
+        public int EmitBudget => _kolEmit;
+
+        /// <summary>The latched HP ceiling the quarter-HP latch measures against (see <see cref="BossBrain.InitializeBossStats"/>).</summary>
+        public float MaxHp => _maxHp;
 
         /// <summary>How many quarter-HP reinforcement calls have been made (<c>called</c>, <c>:22</c>).</summary>
         public int ReinforcementsCalled => _called;
@@ -247,6 +259,10 @@ namespace PFE.Entities.Enemies.Bosses
             // only read `_variant`), but both must run after the `tr` read above.
             RaiderController?.ApplyVariantVisual();
             RaiderController?.EquipBossWeapon();
+
+            // `ApplyPlacement` runs the hero tier first (`ApplyHeroTier` multiplies MaxHp), so the
+            // ceiling `BossBrain` latched at `Initialize` can be stale on a starred placement.
+            RefreshBossMaxHp();
         }
 
         /// <summary>
@@ -298,8 +314,10 @@ namespace PFE.Entities.Enemies.Bosses
 
             // `if(World.w.enemyAct <= 0)` — the boss stops deciding, but keeps drawing and keeps its
             // weapon ticking (the oracle's `control()` returns mid-frame; physics and `animate()` run on).
+            // A frozen boss must not keep a trigger held from the burst it was in when the freeze hit.
             if (EnemyActivity.IsFrozen)
             {
+                SetWeaponTrigger(false);
                 UpdateAnimation();
                 TickWeapons();
                 return;
@@ -348,18 +366,32 @@ namespace PFE.Entities.Enemies.Bosses
         /// </summary>
         protected virtual void TickControl(int tickIndex)
         {
-            // `if(stun) { aiState = 0; aiTCh = 3; walk = 0; }` (<c>:294-299</c>).
-            if (_blackboard.ShockTimerTicks > 0)
+            // `if(stun) { aiState = 0; aiTCh = 3; walk = 0; }` (<c>:294-299</c>). `stun` is `Unit.stun`
+            // (wall-slam / EMP), NOT `shok`: the base `EnemyBrain.OnDamaged` alarm stagger writes
+            // `ShockTimerTicks`, and reading that field here made the boss's first scratch reset the
+            // rotation while a real stun locked nothing.
+            if (_controller.IsStunned)
             {
                 _bossState = 0;
                 _aiTCh = 3;
+                StopMovement();
             }
 
-            // `if(this.aiJump > 0) --this.aiJump;` (<c>:316-319</c>). `aiLaz` is not modelled: it is the
+            // `if(loc.gg.invulner) return;` (<c>:302-305`) — during a dialogue/cutscene the boss stops
+            // deciding entirely and must let go of a held burst trigger rather than keep firing into
+            // an invulnerable player through the freeze.
+            UnitController player = FindPlayerUnit();
+            if (player != null && player.IsInvulnerable)
+            {
+                SetWeaponTrigger(false);
+                return;
+            }
+
+            // `if(this.aiJump > 0) --this.aiJump;` (<c>:316-319`). `aiLaz` is not modelled: it is the
             // levitation latch, and this unit is not a levitator.
             if (_aiJump > 0) _aiJump--;
 
-            // `if(aiTCh > 0) --aiTCh; else { ++aiState; if(aiState > 5) aiState = 1; ... }` (<c>:320-339</c>).
+            // `if(aiTCh > 0) --aiTCh; else { ++aiState; if(aiState > 5) aiState = 1; ... }` (<c>:320-339`).
             if (_aiTCh > 0)
             {
                 _aiTCh--;
@@ -369,11 +401,20 @@ namespace PFE.Entities.Enemies.Bosses
                 AdvanceRotation();
             }
 
-            // `if(aiTCh % 10 == 1) { if(pet && ...) setCel(pet); else setCel(gg); }` (<c>:340-350</c>).
+            // `if(aiTCh % 10 == 1) { if(pet && ...) setCel(pet); else setCel(gg); }` (<c>:340-350`).
             // The pet half is not ported — the port has no companion unit.
             if (_aiTCh % CelCadence == 1)
             {
                 RefreshCel();
+            }
+
+            // AS3 `Unit.setCel` (called by the poll above) raises the boss's combat music claim when it
+            // targets the player (`Unit.as:4715-4718`). The port mirrors that through the controller's
+            // `OnAIStateChanged` music seam; the boss's own 0..5 ladder does not drive `SetState`, so
+            // `_currentState` would otherwise stay `Idle` and `boss_1` would never start.
+            if (_controller != null && _controller.IsAlive && player != null && player.IsAlive)
+            {
+                EngageCombatMusic();
             }
 
             UpdateCelDeltas();
@@ -656,15 +697,19 @@ namespace PFE.Entities.Enemies.Bosses
         /// <c>emit()</c> (<c>:245-252</c>) — <c>loc.createUnit("vortex", X, Y - scY/2, true)</c>, then
         /// <c>emit_t = 500; --kol_emit;</c>.
         ///
-        /// <para><b>Blocked, and named rather than faked.</b> The port's runtime spawn API
-        /// (<see cref="SecurityRuntime.SpawnFamilyReinforcement"/>) resolves a <i>family</i> to a variant
-        /// through <c>randomCid</c>; it cannot spawn an exact unit id at a chosen point, which is what
-        /// <c>createUnit("vortex", …)</c> is. An override that did nothing but decrement the counter would
-        /// be a lie in the log, so the counter is only decremented by a caller that actually spawned one.
-        /// </para>
+        /// <para><b>Decremented only on a successful spawn.</b> <c>loc.createUnit</c> has no failure
+        /// return, but the port's spawn seam can refuse (no room, no live visual controller); a comment
+        /// that counted a refused emit as one of the eight summons would be a lie in the log, so
+        /// <c>_kolEmit</c> moves only when <see cref="BossRaiderController.SpawnVortex"/> returned
+        /// <c>true</c>. See <c>SecurityRuntime.SpawnExactUnitAt</c> for the spawn-at-position seam.</para>
         /// </summary>
         protected virtual void OnVortexEmitRequested()
         {
+            BossRaiderController controller = RaiderController;
+            if (controller != null && controller.SpawnVortex())
+            {
+                _kolEmit--;
+            }
         }
 
         /// <summary>
@@ -732,7 +777,16 @@ namespace PFE.Entities.Enemies.Bosses
         /// </summary>
         protected virtual void RefreshCel()
         {
-            UnitController target = _blackboard.TargetUnit;
+            // `setCel(loc.gg)` (`:348`, `Unit.as:4703-4732`) — the boss polls the player directly, not
+            // through the sensor suspicion meter. `findCel` is a raider-family rule; `UnitBossRaider`
+            // never calls it, so the oracle boss knows the player's `cel` regardless of vision cones,
+            // obstruction or the observation meter, and runs the player down behind walls.
+            UnitController target = FindPlayerUnit();
+            if (target == null || !target.IsAlive)
+            {
+                target = _blackboard.TargetUnit;
+            }
+
             if (target != null)
             {
                 // `celX = param1.X + param1.scX / 4 * param1.storona; celY = param1.Y - param1.scY / 2;`
@@ -763,6 +817,59 @@ namespace PFE.Entities.Enemies.Bosses
 
             _celX = feet.x;
             _celY = feet.y + heightPx * 0.5f;
+        }
+
+        /// <summary>
+        /// The room's player from the view registry — the port's <c>World.w.gg</c>. Mirrors
+        /// <c>ArmedShooterBrain.FindPlayerUnit</c>: the boss has no global handle on the player, and
+        /// the registry is what the spawner hands every unit.
+        /// </summary>
+        UnitController FindPlayerUnit()
+        {
+            UnitViewRegistry registry = _controller != null ? _controller.ViewRegistry : null;
+            IReadOnlyList<UnitController> live = registry != null ? registry.Live : null;
+            if (live == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < live.Count; i++)
+            {
+                if (live[i] != null && live[i].IsPlayer)
+                {
+                    return live[i];
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Signal the controller's combat-music seam that the boss is engaged. Written directly onto
+        /// <see cref="_currentState"/> rather than through <see cref="EnemyBrain.SetState"/> so the
+        /// state machine's alarm arm cannot roll a stagger or shout; `OnAIStateChanged` is the
+        /// controller's one mapping into <c>UnitCombatMusicEmitter</c>.
+        /// </summary>
+        void EngageCombatMusic()
+        {
+            if (_currentState == EnemyAIState.CombatChase || _currentState == EnemyAIState.Dead)
+            {
+                return;
+            }
+
+            _currentState = EnemyAIState.CombatChase;
+            (_controller as EnemyController)?.OnAIStateChanged(EnemyAIState.CombatChase);
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitBossRaider.damage()</c> (<c>:229-243</c>) only runs the quarter-HP reinforcement
+        /// and calls <c>super.damage()</c>; it never promotes the boss into an alarm state. The base
+        /// <see cref="EnemyBrain.OnDamaged"/> would raise a 90-tick alarm and flip Idle/Patrol to
+        /// <see cref="EnemyAIState.Alert"/>, which is not a state in the boss's 0..5 rotation ladder
+        /// and would replace the engaged music with an investigating one.
+        /// </summary>
+        public override void OnDamaged(float amount, Vector2 damageSourcePx)
+        {
         }
 
         /// <summary>

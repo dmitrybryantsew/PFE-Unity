@@ -79,6 +79,71 @@ namespace PFE.Core
             ShowOn = false;
         }
 
+        /// <summary>AS3 <c>World.w.quake(param1, param2)</c> (<c>World.as:1420-1447</c>) clamps the
+        /// camera's shake offset to ±20 px; <c>Location.earthQuake(40)</c> calls
+        /// <c>quake(40, 10)</c> (<c>Location.as:3032-3039</c>).</summary>
+        public const float MaxQuakePixels = 20f;
+
+        /// <summary>How long a quake offset decays over, in seconds.</summary>
+        const float QuakeDurationSeconds = 0.35f;
+
+        /// <summary>The latched quake strength in pixels (<c>0</c> when idle), clamped to
+        /// <see cref="MaxQuakePixels"/>.</summary>
+        public static float QuakeMagnitude { get; private set; }
+
+        /// <summary>Seconds left on the current quake decay.</summary>
+        public static float QuakeTimeRemaining { get; private set; }
+
+        static float s_quakePhase;
+
+        /// <summary>
+        /// Raised whenever <see cref="RequestQuake"/> is called, with the requested magnitude
+        /// (<c>40</c> from the raider boss's <c>quake()</c>). Lets an offline fixture observe the shake
+        /// request without running <c>LateUpdate</c>, the same contract as
+        /// <see cref="FocusRequested"/>.
+        /// </summary>
+        public static event System.Action<float> QuakeRequested;
+
+        /// <summary>
+        /// AS3 <c>Location.earthQuake</c> / <c>World.quake</c> — request a camera shake. The port has
+        /// no per-room quake buffer yet, so the largest recent request wins; the offset in
+        /// <c>LateUpdate</c> applies <see cref="MaxQuakePixels"/> and decays it with a deterministic
+        /// oscillation (no new unseeded RNG site).
+        /// </summary>
+        public static void RequestQuake(float magnitude)
+        {
+            if (magnitude <= 0f) return;
+
+            QuakeMagnitude = Mathf.Clamp(magnitude, 0f, MaxQuakePixels);
+            QuakeTimeRemaining = QuakeDurationSeconds;
+            s_quakePhase = 0f;
+            QuakeRequested?.Invoke(magnitude);
+        }
+
+        /// <summary>Drop any active quake — fixtures and room transitions.</summary>
+        public static void ResetQuakeForTests()
+        {
+            QuakeMagnitude = 0f;
+            QuakeTimeRemaining = 0f;
+            s_quakePhase = 0f;
+        }
+
+        static Vector3 ConsumeQuakeOffset()
+        {
+            if (QuakeTimeRemaining <= 0f) return Vector3.zero;
+
+            float dt = UnityEngine.Time.deltaTime;
+            QuakeTimeRemaining = Mathf.Max(0f, QuakeTimeRemaining - dt);
+            s_quakePhase += dt * 90f;
+
+            float fade = QuakeTimeRemaining / QuakeDurationSeconds;
+            float amplitudeUnits = QuakeMagnitude * fade * 0.01f; // pixels -> Unity units (100 px/unit)
+            return new Vector3(
+                Mathf.Sin(s_quakePhase) * amplitudeUnits,
+                Mathf.Cos(s_quakePhase * 1.7f) * amplitudeUnits * 0.25f,
+                0f);
+        }
+
         /// <summary>Standard room size in Unity units: 48 x 25 cells of 40 px at 100 px/unit.</summary>
         public static Vector2 RoomSizeUnity => WorldConstants.CellSizePixels / 100f;
 
@@ -263,6 +328,8 @@ namespace PFE.Core
                 _camera = GetComponent<Camera>();
             Camera cam = _camera;
 
+            Vector3 quakeOffset = ConsumeQuakeOffset();
+
             // Whole-room fit for an oversized room (the Thunder Head arena): AS3 `Land.as:1267-1272`
             // forces `cam.setZoom(2)` on entry to a sky room, which fits the whole 5760×3000 arena
             // onto one stage at `scaleV = min(1280/5760, 800/3000)` and centres it — the view never
@@ -276,7 +343,7 @@ namespace PFE.Core
                 Vector3 fitParked = fitCenter + new Vector3(0f, 0f, offset.z);
                 if (snapToPixelGrid)
                     fitParked = SnapToPixelGrid(fitParked);
-                transform.position = fitParked;
+                transform.position = fitParked + quakeOffset;
 
                 if (_followOrthographicSize < 0f)
                     _followOrthographicSize = cam.orthographicSize;
@@ -299,7 +366,7 @@ namespace PFE.Core
                 Vector3 parked = center + new Vector3(0f, 0f, offset.z);
                 if (snapToPixelGrid)
                     parked = SnapToPixelGrid(parked);
-                transform.position = parked;
+                transform.position = parked + quakeOffset;
 
                 if (cam != null)
                 {
@@ -332,17 +399,20 @@ namespace PFE.Core
                     transform.position, showPosition, smoothSpeed * UnityEngine.Time.deltaTime);
                 if (snapToPixelGrid)
                     advanced = SnapToPixelGrid(advanced);
-                transform.position = advanced;
+                transform.position = advanced + quakeOffset;
 
                 Vector2 residual = new Vector2(
-                    transform.position.x - ShowTarget.x, transform.position.y - ShowTarget.y);
+                    advanced.x - ShowTarget.x, advanced.y - ShowTarget.y);
                 if (residual.sqrMagnitude <= 0.0025f)
                     ShowOn = false;
                 return;
             }
 
             if (target == null)
+            {
+                transform.position += quakeOffset;
                 return;
+            }
 
             // Calculate desired position
             Vector3 desiredPosition = target.position + offset;
@@ -366,7 +436,7 @@ namespace PFE.Core
                 smoothedPosition = SnapToPixelGrid(smoothedPosition);
             }
 
-            transform.position = smoothedPosition;
+            transform.position = smoothedPosition + quakeOffset;
             }
         }
 

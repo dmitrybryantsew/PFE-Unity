@@ -719,6 +719,28 @@ namespace PFE.Entities.Enemies.Archetypes
             public int MaxSpok { get; }
         }
 
+        // ── emit() — the Madfox vortex summons (UnitRaider.as:202-205, 541-548, 650-653, 704-707,
+        //      824-827) ─────────────────────────────────────────────────────────────────────────────
+
+        /// <summary>The unit id <c>loc.createUnit("vortex", …)</c> names (<c>UnitRaider.as:543</c>).</summary>
+        public const string VortexUnitId = "vortex";
+
+        /// <summary>
+        /// <c>this.emit_t = 300;</c> (<c>UnitRaider.as:546</c>) — the cooldown between two vortex
+        /// summons. <c>control()</c> decrements it once per tick (<c>:650-653</c>) and the two summon
+        /// gates require <c>emit_t &lt;= 0</c> (<c>:704</c>, <c>:824</c>).
+        /// </summary>
+        public const int VortexEmitCooldownTicks = 300;
+
+        /// <summary>
+        /// <c>if(this.kol_emit &gt; 0 &amp;&amp; this.emit_t &lt;= 0) this.emit();</c> — the budget and
+        /// cooldown gate shared by the state-5 expiry and the committed-sighting arm. The caller
+        /// decrements <c>kol_emit</c> and sets <c>emit_t = 300</c> only after the spawn succeeds,
+        /// which is the port's honesty rule for a runtime spawn that can be refused.
+        /// </summary>
+        public static bool CanEmitVortex(int kolEmit, int emitCooldownTicks) =>
+            kolEmit > 0 && emitCooldownTicks <= 0;
+
         /// <summary>
         /// The constants for one family id, transcribed from the class constructors.
         /// </summary>

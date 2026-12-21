@@ -165,6 +165,57 @@ namespace PFE.Entities.Enemies.Bosses
 
         public int ReinforcementsSpawned { get; private set; }
 
+        /// <summary>Latched so the global-difficulty multipliers are applied exactly once.</summary>
+        bool _difficultyApplied;
+
+        /// <summary><c>BossRaiderRules.DifficultyScale(globalDif)</c>, held for mounts built later.</summary>
+        float _difficultyScale = 1f;
+
+        /// <summary>Whether the currently equipped mount has taken its difficulty factor.</summary>
+        bool _weaponDifficultyScaled;
+
+        /// <summary>Deterministic ±20 px quake dust jitter (AS3 <c>Math.random() * 40 - 20</c>).</summary>
+        int _quakeJitterIndex;
+
+        protected override void Awake()
+        {
+            base.Awake();
+            SubscribeQuake();
+        }
+
+        void SubscribeQuake()
+        {
+            if (BossBrain is BossRaiderBrain raiderBrain)
+            {
+                raiderBrain.QuakeRequested -= OnQuakeRequested;
+                raiderBrain.QuakeRequested += OnQuakeRequested;
+            }
+        }
+
+        protected override void OnDestroy()
+        {
+            if (BossBrain is BossRaiderBrain raiderBrain)
+            {
+                raiderBrain.QuakeRequested -= OnQuakeRequested;
+            }
+
+            base.OnDestroy();
+        }
+
+        /// <summary>
+        /// <c>quake()</c>'s presentation half (<c>UnitBossRaider.as:563-567</c>):
+        /// <c>loc.earthQuake(40)</c> becomes <see cref="PFE.Core.CameraFollow.RequestQuake"/> and
+        /// <c>Emitter.emit("quake", loc, X + random*40 - 20, Y)</c> becomes a <c>quake</c> particle at
+        /// the boss's feet with ±20 px horizontal jitter. No damage — the oracle's quake only shakes.
+        /// </summary>
+        void OnQuakeRequested(float magnitude)
+        {
+            PFE.Core.CameraFollow.RequestQuake(magnitude);
+            Vector2 feetPixels = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+            float jitter = ((_quakeJitterIndex++ * 17) % 41) - 20f;
+            EmitParticle("quake", feetPixels + new Vector2(jitter, 0f));
+        }
+
         /// <summary>
         /// The weapon id a <c>tr</c> value selects — <c>if(this.tr == 2) { … "flamer" } else { …
         /// "carbine" }</c> (<c>UnitBossRaider.as:71-80</c>).
@@ -202,7 +253,12 @@ namespace PFE.Entities.Enemies.Bosses
             if (EquippedWeaponId == weaponId) return;
 
             EquippedWeaponId = weaponId;
+            _weaponDifficultyScaled = false;
             EquipWeapon(weaponId);
+
+            // A placement's `tr` can select the flamer after `Initialize` already ran
+            // `ApplyDifficultyScaling`, so a mount built later still takes the same factor.
+            ScaleEquippedWeaponIfNeeded();
         }
 
         protected override void OnWeaponServicesReady() => EquipBossWeapon();
@@ -210,8 +266,92 @@ namespace PFE.Entities.Enemies.Bosses
         public override void Initialize(UnitDefinition definition, UnitStats stats)
         {
             base.Initialize(definition, stats);
+            SubscribeQuake();
             EquipBossWeapon();
+            ApplyDifficultyScaling();
+            BossBrain?.RefreshBossMaxHp();
         }
+
+        /// <summary>
+        /// <c>UnitBossRaider.setLevel()</c>'s extra difficulty boost (<c>:112-131</c>):
+        /// <c>_loc3_ = 1.2 at globalDif == 3, 1.5 at globalDif == 4</c>; then
+        /// <c>hp = maxhp = hp * _loc3_; dam *= _loc3_; if(currentWeapon) currentWeapon.damage *= _loc3_;</c>.
+        ///
+        /// <para><b>Applied once, on the instance.</b> <c>RoomUnitSpawner</c> has already applied the
+        /// room's <c>enemyLevel</c> (which includes <c>Land.setLocDif</c>'s <c>+ (globalDif - 2) * 2</c>
+        /// bonus via <c>LocationDifficultyPlanner</c>) and the base <c>ApplySpawnLevel</c>. This
+        /// 1.2 / 1.5 is the raider boss's own <c>setLevel</c> factor on top of that — the same
+        /// composition <see cref="BossEnclController.ApplyCommanderDifficulty"/> and
+        /// <c>BossAlicornController.ApplyDifficultyScaling</c> document, and not a double-count of the
+        /// enemy-level bonus.</para>
+        /// </summary>
+        void ApplyDifficultyScaling()
+        {
+            if (_difficultyApplied) return;
+            _difficultyApplied = true;
+
+            _difficultyScale = BossRaiderRules.DifficultyScale(GlobalDifficulty.Value);
+            if (!Mathf.Approximately(_difficultyScale, 1f) && UnitStats != null)
+            {
+                UnitStats.MaxHp.Value *= _difficultyScale;
+                UnitStats.CurrentHp.Value = UnitStats.MaxHp.Value;
+                ScaleMeleeDamage(_difficultyScale);
+            }
+
+            ScaleEquippedWeaponIfNeeded();
+        }
+
+        /// <summary>
+        /// Stamp <see cref="_difficultyScale"/> onto the equipped mount's
+        /// <c>WeaponRuntimeState.DamageScale</c> exactly once. Kept separate from
+        /// <see cref="ApplyDifficultyScaling"/> because <c>OnWeaponServicesReady</c> and the placement's
+        /// <c>tr</c> can build the mount on either side of <c>Initialize</c>.
+        /// </summary>
+        void ScaleEquippedWeaponIfNeeded()
+        {
+            if (!_difficultyApplied || _weaponDifficultyScaled) return;
+
+            EnemyWeaponMount mount = WeaponMount;
+            if (mount?.Controller == null) return;
+
+            if (!Mathf.Approximately(_difficultyScale, 1f))
+            {
+                mount.Controller.State.DamageScale *= _difficultyScale;
+            }
+
+            _weaponDifficultyScaled = true;
+        }
+
+        /// <summary>
+        /// <c>emit()</c> (<c>UnitBossRaider.as:245-252</c>): <c>loc.createUnit("vortex", X, Y - scY/2,
+        /// true)</c> with the boss's own <c>fraction</c>. Returns whether the vortex was actually built,
+        /// so the brain decrements <c>kol_emit</c> only on success.
+        /// </summary>
+        public virtual bool SpawnVortex()
+        {
+            RoomInstance room = Room;
+            if (room == null)
+            {
+                return false;
+            }
+
+            Vector2 feetPixels = WorldCoordinates.UnityToPixel(transform.position);
+            Vector2 sizePixels = SpriteSizePixels;
+            if (sizePixels.y <= 0f && Definition != null)
+            {
+                sizePixels = new Vector2(
+                    Definition.Width * TileQueryConstants.UnitToPixel,
+                    Definition.Height * TileQueryConstants.UnitToPixel);
+            }
+
+            Vector2 centrePixels = BossRaiderRules.VortexSpawnPixels(feetPixels, sizePixels.y);
+            return SpawnVortexUnit(room, ArmedShooterStateMath.VortexUnitId, centrePixels, Faction) != null;
+        }
+
+        /// <summary>Fixture seam over <see cref="SecurityRuntime.SpawnExactUnitAt"/>.</summary>
+        protected virtual UnitController SpawnVortexUnit(
+            RoomInstance room, string unitId, Vector2 pixelPos, FactionType faction)
+            => SecurityRuntime.SpawnExactUnitAt(room, unitId, pixelPos, faction);
 
         /// <summary>
         /// The definition id this boss is <b>drawn</b> with — <see cref="BossRaiderVariants"/>'s answer

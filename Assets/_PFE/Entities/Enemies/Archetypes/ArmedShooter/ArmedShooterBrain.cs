@@ -232,6 +232,21 @@ namespace PFE.Entities.Enemies.Archetypes
         protected int _aiTCh;
 
         /// <summary>
+        /// AS3 <c>kol_emit</c> (<c>UnitRaider.as:43</c>, default 0) — how many <c>vortex</c> summons
+        /// this placement may still create. Written from the placement's <c>emit</c> attribute by
+        /// <see cref="ArmedShooterController.ApplyPlacement"/> (Madfox in
+        /// <c>rooms_prob/lair.asset</c> authors <c>emit="3"</c>).
+        /// </summary>
+        protected int _kolEmit;
+
+        /// <summary>
+        /// AS3 <c>emit_t</c> (<c>UnitRaider.as:99</c>, default 0) — 300-tick cooldown between vortex
+        /// summons. Decremented once per tick at the top of <c>control()</c>
+        /// (<c>:650-653</c>), before the <c>controlOn</c> and freeze gates.
+        /// </summary>
+        protected int _emitCooldownTicks;
+
+        /// <summary>
         /// AS3 <c>aiNapr</c> (<c>Unit.as:348</c>, aliased to <c>storona</c> wherever either is written) —
         /// the direction this unit <b>wants to move</b>, as a <i>latched</i> value.
         ///
@@ -298,6 +313,45 @@ namespace PFE.Entities.Enemies.Archetypes
 
         public int AttackerType { get => _attackerType; set => _attackerType = value; }
         public int FamilyState => _familyState;
+
+        /// <summary>Remaining vortex summons (<c>kol_emit</c>) — zero for every placement without <c>emit</c>.</summary>
+        public int KolEmit => _kolEmit;
+
+        /// <summary>Ticks left before the next vortex summon (<c>emit_t</c>).</summary>
+        public int EmitCooldownTicks => _emitCooldownTicks;
+
+        /// <summary>
+        /// Seed the vortex budget from the placement's <c>emit</c> attribute
+        /// (<c>UnitRaider.as:202-205</c>). Called once after <c>ApplyPlacement</c> has read the attrs.
+        /// </summary>
+        public void SetEmitBudget(int budget)
+        {
+            _kolEmit = Mathf.Max(0, budget);
+        }
+
+        /// <summary>
+        /// <c>emit()</c> (<c>UnitRaider.as:541-548</c>): <c>loc.createUnit("vortex", X, Y - scY/2,
+        /// true)</c>, same faction, <c>emit_t = 300</c>, <c>--kol_emit</c>. Both call sites in
+        /// <c>control()</c> gate on <c>kol_emit &gt; 0 &amp;&amp; emit_t &lt;= 0</c> (<c>:704-707</c>
+        /// and <c>:824-827</c>); the budget and cooldown only move when the runtime spawn succeeds.
+        /// </summary>
+        protected virtual bool TryEmitVortex()
+        {
+            if (!ArmedShooterStateMath.CanEmitVortex(_kolEmit, _emitCooldownTicks))
+            {
+                return false;
+            }
+
+            ArmedShooterController controller = ShooterController;
+            if (controller == null || !controller.SpawnVortex())
+            {
+                return false;
+            }
+
+            _kolEmit--;
+            _emitCooldownTicks = ArmedShooterStateMath.VortexEmitCooldownTicks;
+            return true;
+        }
 
         /// <summary>
         /// This unit as an <see cref="ArmedShooterController"/>, which is where the rolled weapon and its
@@ -917,6 +971,11 @@ namespace PFE.Entities.Enemies.Archetypes
             // (`UnitRaider.as:633-642`). It runs outside the timers' freeze guard on purpose.
             StepLevitationWake();
 
+            // `if(this.emit_t > 0) --this.emit_t;` (`UnitRaider.as:650-653`) — after the stun/levit
+            // block and before the `controlOn` and `enemyAct` gates, so the vortex cooldown keeps
+            // draining during a control-off / freeze exactly as the oracle's does.
+            if (_emitCooldownTicks > 0) _emitCooldownTicks--;
+
             // ── AS3's freeze gate, and where it sits relative to these decrements ──────────────────
             //
             // `UnitRaider.control()` checks `World.w.enemyAct <= 0` at :680 and returns at :684. The
@@ -1021,6 +1080,11 @@ namespace PFE.Entities.Enemies.Archetypes
                 if (_familyState > 1)
                 {
                     _controller.TryReplic(ReplicKind.Attack);
+
+                    // `findCel()`'s committed-target arm (`UnitRaider.as:824-827`):
+                    // `if(this.kol_emit > 0 && this.emit_t <= 0) this.emit();`. The cooldown makes
+                    // this idempotent across ticks and across the state-5 expiry below.
+                    TryEmitVortex();
                 }
             }
 
@@ -1468,6 +1532,10 @@ namespace PFE.Entities.Enemies.Archetypes
                         // sight: `if(celUnit) { this.replic("attack"); aiSpok = maxSpok + 10; … }`. This
                         // is the engagement bark; the ongoing re-shout lives at `findCel`'s re-arm.
                         _controller.TryReplic(ReplicKind.Attack);
+
+                        // `if(this.kol_emit > 0 && this.emit_t <= 0) this.emit();` (`:704-707`) — the
+                        // state-5 expiry is the other vortex summon gate (Madfox's signature).
+                        TryEmitVortex();
 
                         _familyState = 3;
                         SetState(EnemyAIState.CombatChase);

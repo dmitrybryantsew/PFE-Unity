@@ -5,6 +5,8 @@ using PFE.Entities.Units;
 using PFE.Systems.Combat;
 using PFE.Systems.Loot;
 using PFE.Systems.Map;
+using PFE.Systems.Map.TileQuery;
+using PFE.Systems.Security;
 using PFE.Systems.Weapons;
 using UnityEngine;
 
@@ -276,6 +278,19 @@ namespace PFE.Entities.Enemies.Archetypes
         /// (<c>UnitRaider.as:206-209</c>). Two shipped slaver placements author <c>nodrop="1"</c>.
         /// </summary>
         private bool _placementNoDrop;
+
+        /// <summary>
+        /// AS3 <c>kol_emit</c> (<c>UnitRaider.as:202-205</c>) — read from the placement's
+        /// <c>emit</c> attribute and handed to the brain. Madfox (<c>rooms_prob/lair.asset</c>)
+        /// authors <c>emit="3"</c>; every other raider placement leaves it at zero.
+        /// </summary>
+        private int _kolEmit;
+
+        /// <summary>One-shot latch so a re-applied placement cannot refill a spent vortex budget.</summary>
+        private bool _emitBudgetApplied;
+
+        /// <summary>The vortex budget read off the placement (<c>kol_emit</c>), for diagnostics.</summary>
+        public int KolEmit => _kolEmit;
 
         /// <summary>
         /// Whether the hero-tier weapon roll has already run. It must run <b>once</b>, after the final
@@ -638,6 +653,23 @@ namespace PFE.Entities.Enemies.Archetypes
             // Presence, not value: `nodrop="0"` disables the drop just as `nodrop="1"` does.
             _placementNoDrop = MapObjectDataUtility.HasAttribute(placement.attributes, NoDropAttributeName);
 
+            // `UnitRaider.as:202-205` — `if(param3 && param3.@emit.length()) this.kol_emit = param3.@emit;`.
+            // Read once per placement and pushed into the brain, which owns the budget and the 300-tick
+            // cooldown of the vortex summon (`RAID-13`).
+            if (!_emitBudgetApplied)
+            {
+                _emitBudgetApplied = true;
+                _kolEmit = 0;
+                string emitText = placement.GetAttribute("emit", null);
+                if (!string.IsNullOrEmpty(emitText) && int.TryParse(emitText.Trim(), out int emitBudget)
+                    && emitBudget > 0)
+                {
+                    _kolEmit = emitBudget;
+                }
+
+                ShooterBrain?.SetEmitBudget(_kolEmit);
+            }
+
             if (!_weaponRolled) return;
 
             PlacementWeaponMode mode = PlacementWeaponMode;
@@ -732,6 +764,43 @@ namespace PFE.Entities.Enemies.Archetypes
 
             HeldWeaponVariant = EnemyWeaponDropRules.HeroVariant;
         }
+
+        /// <summary>
+        /// <c>emit()</c>'s runtime half (<c>UnitRaider.as:541-548</c>): create a <c>vortex</c> at this
+        /// unit's body centre — <c>loc.createUnit("vortex", X, Y - scY/2, true)</c>, then the caller's
+        /// <c>_loc1_.fraction = fraction</c> — through the shared
+        /// <see cref="SecurityRuntime.SpawnExactUnitAt"/> seam. Returns whether the summon was actually
+        /// built; the brain decrements <c>kol_emit</c> and arms the cooldown only on <c>true</c>.
+        /// </summary>
+        public virtual bool SpawnVortex()
+        {
+            RoomInstance room = Room;
+            if (room == null)
+            {
+                return false;
+            }
+
+            Vector2 feetPixels = WorldCoordinates.UnityToPixel(transform.position);
+            Vector2 sizePixels = SpriteSizePixels;
+            if (sizePixels.y <= 0f && Definition != null)
+            {
+                sizePixels = new Vector2(
+                    Definition.Width * TileQueryConstants.UnitToPixel,
+                    Definition.Height * TileQueryConstants.UnitToPixel);
+            }
+
+            // `Y - scY / 2` in AS3's down-positive Y is `feetY + scY / 2` in the port's up-positive Y.
+            Vector2 centrePixels = EnemyAimMath.TargetCentre(feetPixels, sizePixels);
+            return SpawnVortexUnit(room, ArmedShooterStateMath.VortexUnitId, centrePixels, Faction) != null;
+        }
+
+        /// <summary>
+        /// The controller's call into the runtime spawn seam, split out so a fixture can observe the
+        /// unit id, position and faction without a live <c>RoomVisualController</c>.
+        /// </summary>
+        protected virtual UnitController SpawnVortexUnit(
+            RoomInstance room, string unitId, Vector2 pixelPos, FactionType faction)
+            => SecurityRuntime.SpawnExactUnitAt(room, unitId, pixelPos, faction);
 
         /// <summary>
         /// AS3 <c>UnitRaider.dropLoot</c>'s second half (<c>UnitRaider.as:507-523</c>) — hide the held

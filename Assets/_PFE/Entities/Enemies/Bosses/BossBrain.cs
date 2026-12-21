@@ -61,13 +61,45 @@ namespace PFE.Entities.Enemies.Bosses
             InitializeBossStats();
         }
 
+        /// <summary>
+        /// Latch the boss's HP ceiling from the live <see cref="UnitStats"/> the spawner built, not the
+        /// raw <see cref="UnitDefinition.health"/> row.
+        ///
+        /// <para><b>Why <c>UnitStats.MaxHp</c>.</b> AS3's <c>Location.createUnit</c> calls
+        /// <c>setLevel(enemyLevel)</c> after the unit's constructor, so the oracle's <c>maxhp</c> —
+        /// the value every quarter-HP formula and <c>CurrentHpFraction</c> divides by — is <b>already
+        /// scaled</b> by <c>1 + level * 0.11</c> (<c>Unit.as:1605</c>), by the difficulty cut in the
+        /// constructor and, for several bosses, by their own <c>setLevel</c> override. The port's
+        /// <c>UnitController.Initialize</c> runs <c>ApplySpawnLevel</c> before
+        /// <c>EnemyController.Initialize</c> calls <c>OnDefinitionAssigned</c>, so
+        /// <c>UnitStats.MaxHp.Value</c> is the oracle's <c>maxhp</c> at this moment. Reading
+        /// <c>Definition.health</c> here gave the flamer boss a raw 2000 and made its 25/50/75%
+        /// reinforcement waves fire at the last few percent of a level-10 spawn (<c>RAID-19</c>).</para>
+        /// </summary>
         protected virtual void InitializeBossStats()
         {
-            if (_controller != null && _controller.Definition != null)
+            if (_controller == null) return;
+
+            UnitStats stats = _controller.UnitStats;
+            if (stats != null && stats.MaxHp.Value > 0f)
             {
-                _maxHp = _controller.Definition.health > 0 ? _controller.Definition.health : 2000f;
+                _maxHp = stats.MaxHp.Value;
+                return;
+            }
+
+            if (_controller.Definition != null && _controller.Definition.health > 0f)
+            {
+                _maxHp = _controller.Definition.health;
             }
         }
+
+        /// <summary>
+        /// Re-read the HP ceiling after an instance-level scale has been applied to
+        /// <see cref="UnitController.UnitStats"/> (the raider boss's global-difficulty 1.2 / 1.5 and
+        /// the hero tier's ×2.5). Keeps <c>_maxHp</c>, <see cref="CurrentHpFraction"/> and the
+        /// quarter-HP latch on the same ceiling the player's damage actually reduces.
+        /// </summary>
+        public void RefreshBossMaxHp() => InitializeBossStats();
 
         public virtual void SetArenaBounds(Rect bounds)
         {
