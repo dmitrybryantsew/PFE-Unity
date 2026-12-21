@@ -53,8 +53,21 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </remarks>
         public void OnRoomExit() => UpKoef = 0f;
 
+        /// <summary>Client mirror: adopt the host's replicated warm-up coefficient.</summary>
+        public void ApplyMirroredUpKoef(float value)
+        {
+            if (float.IsNaN(value) || value < 0f) value = 0f;
+            if (value > 1f) value = 1f;
+            UpKoef = value;
+        }
+
         public override void Tick(int tickIndex)
         {
+            // Host-only: the pulse damages the player and drives the authoritative hum. A client
+            // reads the replicated UpKoef through TrapBrain.ApplyReplicatedExtras and drives only
+            // its own local audio/particle cue.
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
+
             // `UnitTransmitter.control()` opens with `if(sost >= 3) return;` (:89-92). The brain's
             // `IsAlive` gate covers the same state, but the module is ticked directly by fixtures.
             UnitController controller = Host.Controller;

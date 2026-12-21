@@ -10,6 +10,7 @@ using PFE.Systems.Weapons;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.TileQuery;
+using PFE.Sim.State;
 using PFE.Sim.Units;
 using PFE.Systems.Particles;
 using PFE.Systems.Physics;
@@ -62,8 +63,14 @@ namespace PFE.Entities.Enemies.Archetypes
     /// Robot enemy brain — a high-fidelity port of AS3 <c>fe/unit/UnitAIRobot.as</c> and small robot classes
     /// (UnitDron, UnitGutsy, UnitProtect, UnitSentinel, UnitSpriteBot, UnitVortex, UnitRoller, UnitMsp).
     /// </summary>
-    public class RobotBrain : EnemyBrain
+    public class RobotBrain : EnemyBrain, IReplicatedUnitExtras
     {
+        // ── Robot replication (ROBOT-10) ──────────────────────────────────────────────────────
+        byte _replicatedEvents;
+        int _lastReplicatedShots;
+        byte _lastMirroredEvents;
+        bool _mirroredEventsInitialized;
+
         [SerializeField] protected RobotKind _kind = RobotKind.Standard;
 
         /// <summary>
@@ -652,6 +659,11 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         public override void OnDamaged(float amount, Vector2 damageSourcePx)
         {
+            if (PFE.Core.SimAuthorityContext.IsHostPeer)
+            {
+                _replicatedEvents ^= SimUnitState.RobotEventHit;
+            }
+
             if (!_isAirRobotFamily)
             {
                 base.OnDamaged(amount, damageSourcePx);
@@ -799,6 +811,10 @@ namespace PFE.Entities.Enemies.Archetypes
 
         public override void SimTick(int tickIndex)
         {
+            // Host-authority gate: a joined client mirrors robots from the snapshot; running the
+            // decision half locally would duplicate every spawn, alarm, explosion and teleport.
+            if (PFE.Core.SimAuthorityContext.IsClientPeer) return;
+
             // AS3 UnitAIRobot.control() (:145-160): the levitation panic sits before the freeze and
             // stun gates, so a lifted robot is roused even while the rest of the AI is frozen.
             UpdateLevitationPanic();
@@ -1452,6 +1468,7 @@ namespace PFE.Entities.Enemies.Archetypes
                 RobotCtrl?.Sound?.Play(RobotSmallRobotRules.VortexCutSoundId, transform.position);
 
                 DamageVortexWallTile(oldFacing, feetPx);
+                _replicatedEvents ^= SimUnitState.RobotEventVortexCut;
 
                 _vortexSpdX = RobotSmallRobotRules.VortexWallBounceHorizontal(_vortexSpdX, turnX);
                 ApplyFacing(turnX);
@@ -1518,6 +1535,8 @@ namespace PFE.Entities.Enemies.Archetypes
 
         private void DamageVortexWallTile(int facing, Vector2 feetWorldPixels)
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
+
             ITileQueryService query = EffectiveTileQuery;
             RoomInstance room = query != null ? query.Room : null;
             if (room == null || _controller == null) return;
@@ -2251,6 +2270,7 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         public void HandleSmallRobotDeath()
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
             if (_controller == null) return;
 
             if (_controller.IsCorpseRemoved)
@@ -2290,6 +2310,8 @@ namespace PFE.Entities.Enemies.Archetypes
         private void SpawnRobotExplosion(float damage, DamageType damageType, float radiusPixels,
             float destroyTiles, float knockback, DecalType decal, float alarmRadiusPixels)
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
+
             float radiusUnits = radiusPixels * TileQueryConstants.PixelToUnit;
             Vector3 centre = transform.position + Vector3.up * (3f * TileQueryConstants.PixelToUnit);
 
@@ -2727,6 +2749,7 @@ namespace PFE.Entities.Enemies.Archetypes
         public override bool TryDeflectProjectile(
             in DamageContext context, Vector2 projectileVelocityUnitsPerSecond)
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return false;
             if (_kind != RobotKind.Drone || _controller == null || !_controller.IsAlive) return false;
 
             // AS3 `param1.vel` is the round's scalar speed stamped at fire time from the weapon's
@@ -2757,6 +2780,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
             _controller.AddVelocityPixelsPerFrame(impulse);
             _droneTKrut = DroneRules.BulletDeflectionCooldownTicks;
+            _replicatedEvents ^= SimUnitState.RobotEventHit;
             return true;
         }
 
@@ -3274,6 +3298,7 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         private bool TryActPort(bool randomRoomOnly, int tickIndex)
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return false;
             if (!_isAirRobotFamily || _airFamily != RobotAirFamily.Eqd) return false;
             if (_controller == null || !_controller.IsAlive || IsReplicatedMirror) return false;
             if (_tileQuery == null || _tileQuery.Room == null) return false;
@@ -3412,6 +3437,9 @@ namespace PFE.Entities.Enemies.Archetypes
             Vector2 newCentre = destinationWorldPx + new Vector2(0f, heightPx * 0.5f);
             _controller.EmitParticle("teleport", newCentre);
             RobotCtrl?.Sound?.Play("teleport", destinationWorldPx * TileQueryConstants.PixelToUnit);
+
+            // Toggle the replicated teleport event so a client snaps and plays the same flashes.
+            _replicatedEvents ^= SimUnitState.RobotEventTeleport;
 
             bool foundTarget = TryFindTargetAfterTeleport(tickIndex) && _blackboard.TargetUnit != null;
 
@@ -3937,6 +3965,243 @@ namespace PFE.Entities.Enemies.Archetypes
         protected virtual void ReleaseSecondaryTrigger()
         {
             RobotCtrl?.SecondaryMount?.SetFiring(false);
+        }
+
+        // ── IReplicatedUnitExtras (ROBOT-10) ─────────────────────────────────────────────────────────
+
+        public void StampReplicatedExtras(ref SimUnitState state)
+        {
+            byte flags = 0;
+            switch (_kind)
+            {
+                case RobotKind.Drone:
+                    if (_droneAggressive) flags |= SimUnitState.RobotFlagDroneAggressive;
+                    state.RobotState = (byte)Mathf.Clamp(_droneAiState, 0, 255);
+                    state.RobotAngle = SimUnitState.EncodeRobotAngleDegrees(
+                        DroneRules.VisualRotationDegrees(_droneBr, _controller != null && _controller.FacingDirection < 0 ? -1 : 1));
+                    break;
+
+                case RobotKind.SpriteBot:
+                    if (_spriteBotHostile) flags |= SimUnitState.RobotFlagSpriteBotHostile;
+                    state.RobotState = _spriteBotHostile ? (byte)1 : (byte)0;
+                    break;
+
+                case RobotKind.Roller:
+                    if (_rollerFrame > 1) flags |= SimUnitState.RobotFlagRollerAggro;
+                    state.RobotState = (byte)Mathf.Clamp(_rollerFrame, 0, 255);
+                    state.RobotAngle = SimUnitState.EncodeRobotAngleDegrees(_rollerRotationDeg);
+                    break;
+
+                case RobotKind.Vortex:
+                    state.RobotState = (byte)Mathf.Clamp(_vortexSteerState, 0, 255);
+                    state.RobotAngle = SimUnitState.EncodeRobotAngleDegrees(
+                        RobotSmallRobotRules.VortexVisualRotationDegrees(
+                            _vortexSpinBr, _controller != null && _controller.FacingDirection < 0 ? -1 : 1));
+                    break;
+
+                case RobotKind.Msp:
+                    state.RobotAux |= _mspFixed
+                        ? SimUnitState.RobotAuxMspFixed
+                        : (byte)0;
+                    state.RobotAux |= !_isDormant
+                        ? SimUnitState.RobotAuxMspAwake
+                        : (byte)0;
+                    state.RobotState = (byte)(((_mspCep & 0x07) << 4) | (_mspState & 0x0F));
+                    break;
+            }
+
+            state.RobotFlags |= flags;
+            state.RobotLamp = (byte)Mathf.Clamp(LampStateIndex, 0, 255);
+
+            RobotController controller = RobotCtrl;
+            TrackReplicatedShots(controller != null ? controller.WeaponMount : null,
+                                 controller != null ? controller.SecondaryMount : null);
+            state.RobotEvents = _replicatedEvents;
+        }
+
+        public void ApplyReplicatedExtras(in SimUnitState state)
+        {
+            if (_animator == null) _animator = GetComponentInChildren<UnitAnimator>(true);
+
+            byte changed = _mirroredEventsInitialized
+                ? (byte)(state.RobotEvents ^ _lastMirroredEvents)
+                : (byte)0;
+            _mirroredEventsInitialized = true;
+            _lastMirroredEvents = state.RobotEvents;
+
+            float angleDegrees = SimUnitState.DecodeRobotAngleDegrees(state.RobotAngle);
+
+            switch (_kind)
+            {
+                case RobotKind.Drone:
+                    _droneInitialized = true;
+                    _droneAggressive = (state.RobotFlags & SimUnitState.RobotFlagDroneAggressive) != 0;
+                    _droneAiState = state.RobotState;
+                    if (_animator != null) _animator.SetVisualRotationDegrees(angleDegrees);
+                    break;
+
+                case RobotKind.SpriteBot:
+                    _spriteBotHostile = (state.RobotFlags & SimUnitState.RobotFlagSpriteBotHostile) != 0;
+                    _familyState = _spriteBotHostile ? 1 : 0;
+                    if (_animator != null)
+                    {
+                        int cell = _spriteBotHostile
+                            ? RobotSmallRobotRules.SpriteBotHostileCell
+                            : RobotSmallRobotRules.SpriteBotCalmCell;
+                        if (_animator.SheetCellCount > cell) _animator.SetForcedCell(cell);
+                    }
+                    break;
+
+                case RobotKind.Roller:
+                    int frame = state.RobotState & 0x0F;
+                    if (frame < 1) frame = 1;
+                    _rollerFrame = frame;
+                    _familyState = frame > 1 ? 1 : 0;
+                    _rollerRotationDeg = angleDegrees;
+                    if (_animator != null)
+                    {
+                        if (_animator.SheetCellCount >= frame) _animator.SetForcedCell(frame - 1);
+                        _animator.SetVisualRotationDegrees(angleDegrees);
+                    }
+                    break;
+
+                case RobotKind.Vortex:
+                    _vortexSteerState = state.RobotState;
+                    _familyState = _vortexSteerState;
+                    if (_animator != null) _animator.SetVisualRotationDegrees(angleDegrees);
+                    break;
+
+                case RobotKind.Msp:
+                    _mspInitialized = true;
+                    _mspMountResolved = true;
+                    _mspCep = (state.RobotState >> 4) & 0x07;
+                    _mspState = state.RobotState & 0x0F;
+                    _mspFixed = (state.RobotAux & SimUnitState.RobotAuxMspFixed) != 0;
+                    _isDormant = (state.RobotAux & SimUnitState.RobotAuxMspAwake) == 0;
+                    _familyState = _mspState;
+                    ApplyMspMountVisual();
+                    break;
+            }
+
+            RobotCtrl?.ApplyReplicatedVariantVisual();
+
+            if ((changed & SimUnitState.RobotEventTeleport) != 0) PlayMirroredTeleportCue(in state);
+            if ((changed & SimUnitState.RobotEventMuzzle) != 0) PlayMirroredMuzzleCue();
+            if ((changed & SimUnitState.RobotEventHit) != 0) PlayMirroredHitCue();
+            if ((changed & SimUnitState.RobotEventVortexCut) != 0) PlayMirroredVortexCutCue();
+        }
+
+        public void ApplyMirroredDeath()
+        {
+            if (_controller == null) return;
+
+            RobotController controller = RobotCtrl;
+            controller?.WeaponMount?.SetHeldVisualVisible(false);
+            controller?.SecondaryMount?.SetHeldVisualVisible(false);
+
+            Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+
+            if (_isAirRobotFamily)
+            {
+                bool sentinel = _secondaryKind == RobotSecondaryKind.Rocket;
+                int metalParts = sentinel ? 12 : 4;
+                for (int i = 0; i < metalParts; i++) _controller.EmitParticle("metal", centre);
+                _controller.EmitParticle(sentinel ? "expl" : "miniexpl", centre);
+                return;
+            }
+
+            bool plasmaRoller = _kind == RobotKind.Roller && RobotCtrl != null
+                && RobotCtrl.Definition != null
+                && RobotSmallRobotRules.IsRoller2(RobotCtrl.Definition.id);
+            if (_kind == RobotKind.Msp || plasmaRoller)
+            {
+                for (int i = 0; i < 4; i++) _controller.EmitParticle("metal", centre);
+                _controller.EmitParticle("expl", centre);
+                return;
+            }
+
+            for (int i = 0; i < 4; i++) _controller.EmitParticle("metal", centre);
+            _controller.EmitParticle("miniexpl", centre);
+        }
+
+        private void TrackReplicatedShots(EnemyWeaponMount primary, EnemyWeaponMount secondary)
+        {
+            int shots = (primary != null ? primary.ShotsFired : 0)
+                + (secondary != null ? secondary.ShotsFired : 0);
+            if (shots > _lastReplicatedShots)
+            {
+                _replicatedEvents ^= SimUnitState.RobotEventMuzzle;
+            }
+            _lastReplicatedShots = shots;
+        }
+
+        private void PlayMirroredMuzzleCue()
+        {
+            if (_controller == null) return;
+
+            RobotController controller = RobotCtrl;
+            EnemyWeaponMount mount = controller != null && controller.WeaponMount != null
+                ? controller.WeaponMount
+                : controller != null ? controller.SecondaryMount : null;
+            string flare = mount != null && mount.Definition != null ? mount.Definition.muzzleFlareId : null;
+            if (string.IsNullOrEmpty(flare)) return;
+
+            Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+            _controller.EmitParticle(flare, centre);
+        }
+
+        private void PlayMirroredHitCue()
+        {
+            if (_controller == null) return;
+
+            Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+            _controller.EmitParticle("iskr_bul", centre);
+            RobotCtrl?.Sound?.Play("hit_metal", transform.position);
+        }
+
+        private void PlayMirroredVortexCutCue()
+        {
+            if (_controller == null) return;
+
+            Vector2 feetPx = FeetPixels;
+            int facing = _controller.FacingDirection >= 0 ? 1 : -1;
+            _controller.EmitParticle(
+                RobotSmallRobotRules.VortexCutSparkId,
+                RobotSmallRobotRules.VortexCutSparkPosition(feetPx, facing),
+                new ParticleSpec
+                {
+                    Kol = UnityEngine.Random.Range(
+                        RobotSmallRobotRules.VortexCutSparkMin,
+                        RobotSmallRobotRules.VortexCutSparkMaxExclusive),
+                });
+            RobotCtrl?.Sound?.Play(RobotSmallRobotRules.VortexCutSoundId, transform.position);
+        }
+
+        private void PlayMirroredTeleportCue(in SimUnitState state)
+        {
+            if (_controller == null) return;
+
+            Vector2 size = _controller.SpriteSizePixels;
+            float widthPx = size.x > 0f ? size.x : 40f;
+            float heightPx = size.y > 0f ? size.y : 50f;
+
+            Vector2 oldFeetPx = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+            Vector2 oldCentre = oldFeetPx + new Vector2(0f, heightPx * 0.5f);
+            _controller.EmitParticle("tele", oldCentre, new ParticleSpec
+            {
+                RX = widthPx,
+                RY = heightPx,
+                Kol = RobotTeleportRules.DepartureParticleCount,
+            });
+
+            Vector2 newWorldPx = WorldCoordinates.RoomLocalToWorld(
+                new Vector2(state.Px, state.Py), _controller.Room);
+            Vector2 newCentre = newWorldPx + new Vector2(0f, heightPx * 0.5f);
+            _controller.EmitParticle("teleport", newCentre);
+            RobotCtrl?.Sound?.Play("teleport", newCentre * TileQueryConstants.PixelToUnit);
         }
 
         protected override string ResolveAnimState()

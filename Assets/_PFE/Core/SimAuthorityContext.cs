@@ -92,6 +92,15 @@ namespace PFE.Core
         /// </summary>
         public static bool IsCampaignAuthority => PeerRole == SimPeerRole.Host;
 
+        /// <summary>Whether this process owns host-authoritative simulation (single-player or listen host).</summary>
+        public static bool IsHostPeer => PeerRole == SimPeerRole.Host;
+
+        /// <summary>
+        /// Whether this process is a joined client: it mirrors host truth and must never originate
+        /// spawns, explosions, phase changes or other authoritative world effects.
+        /// </summary>
+        public static bool IsClientPeer => PeerRole == SimPeerRole.Client;
+
         /// <summary>The context a <see cref="HostWriteGuard"/> call sees right now.</summary>
         public static SimWriteContext Current => _current;
 

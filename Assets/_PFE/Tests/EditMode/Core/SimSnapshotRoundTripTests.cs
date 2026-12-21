@@ -36,6 +36,7 @@ namespace PFE.Tests.EditMode.Core
                 SnapshotSequence = 77,
                 WorldRevision = 9001,
                 BaselineHash = 0xABCDEF0123456789,
+                EnemyActivityCode = 4,
                 Rooms = new[]
                 {
                     new SimRoomDelta
@@ -67,6 +68,19 @@ namespace PFE.Tests.EditMode.Core
                                 // v8 avatar extras: non-default weapon + aim so a codec that skips
                                 // the trailing fields cannot pass the round-trip silently.
                                 WeaponIdHash = 0xEEEE00000000000F, AimAngle = 33.5f,
+                                // v21 robot block: non-default every field; 45° is an exact
+                                // 1/64-degree wire value so the round-trip hash stays invariant.
+                                RobotFlags = SimUnitState.RobotFlagStamped
+                                    | SimUnitState.RobotFlagReprogrammed,
+                                RobotAux = SimUnitState.RobotAuxMega
+                                    | SimUnitState.RobotAuxMspFixed,
+                                RobotState = 3,
+                                RobotAngle = SimUnitState.EncodeRobotAngleDegrees(22.5f),
+                                RobotLamp = 2,
+                                RobotEvents = SimUnitState.RobotEventMuzzle
+                                    | SimUnitState.RobotEventHit,
+                                RobotTransmitter = 128,
+                                RobotShieldHp = 125.5f,
                             },
                         },
                         Motors = new[]
@@ -252,6 +266,16 @@ namespace PFE.Tests.EditMode.Core
                 1.0 / 510.0 + 1e-6, "DissolveProgress is a byte on the wire (1/510 tolerance).");
             Assert.AreEqual(expected.AimAngle, actual.AimAngle,
                 1.0 / 128.0 + 1e-6, "AimAngle is 1/64-degree fixed point (1/128 degree tolerance).");
+            Assert.AreEqual(expected.CloakAlpha, actual.CloakAlpha);
+            Assert.AreEqual(expected.DebtProgress, actual.DebtProgress);
+            Assert.AreEqual(expected.RobotFlags, actual.RobotFlags);
+            Assert.AreEqual(expected.RobotAux, actual.RobotAux);
+            Assert.AreEqual(expected.RobotState, actual.RobotState);
+            Assert.AreEqual(expected.RobotAngle, actual.RobotAngle);
+            Assert.AreEqual(expected.RobotLamp, actual.RobotLamp);
+            Assert.AreEqual(expected.RobotEvents, actual.RobotEvents);
+            Assert.AreEqual(expected.RobotTransmitter, actual.RobotTransmitter);
+            Assert.AreEqual(expected.RobotShieldHp, actual.RobotShieldHp);
         }
 
         [Test]
@@ -366,20 +390,21 @@ namespace PFE.Tests.EditMode.Core
         // ── v4 (§10.2 gaps 1 and 2) ───────────────────────────────────────────
 
         [Test]
-        public void V20ProtocolVersion_IsTwenty()
+        public void V21ProtocolVersion_IsTwentyOne()
         {
             // The literal, not the symbol: a test that compares CurrentProtocolVersion against itself
-            // stays green through a silent rollback to v14, which is precisely the change this pins.
+            // stays green through a silent rollback, which is precisely the change this pins.
             // This pin was left at 11 through the v12-v14 bumps, so it had stopped guarding anything;
             // v15 is the bump that restored it (procedural launch on SimLandTransition), v16 is the
             // zebra's `CloakAlpha` — one appended byte — v17 the `ScriptPresentation` kind (snapshot
             // record unchanged: the bump is the guard), v18 the co-op `DebtProgress` byte, v19
             // the new client intents on PlayerCommand (snapshot record unchanged: the bump guards
-            // the command-batch framing), and v20 the campaign sync kinds CampaignState/Flag/Quest
-            // (snapshot record unchanged: the bump guards the envelope kind range).
-            Assert.AreEqual(20u, SimSnapshotSerializer.CurrentProtocolVersion,
-                "The replication handshake shares this constant. Rolling back to 19 would let a v19 " +
-                "peer join and silently drop every campaign sync message as an unknown envelope.");
+            // the command-batch framing), v20 the campaign sync kinds CampaignState/Flag/Quest
+            // (snapshot record unchanged: the bump guards the envelope kind range), and v21 the
+            // appended robot replication block plus SimObjectState.IsOpen and EnemyActivityCode.
+            Assert.AreEqual(21u, SimSnapshotSerializer.CurrentProtocolVersion,
+                "The replication handshake shares this constant. Rolling back to 20 would let a v20 " +
+                "peer join and mis-frame every unit record.");
         }
 
         /// <summary>
@@ -393,13 +418,13 @@ namespace PFE.Tests.EditMode.Core
         public void V10RecordWireSizes_ArePinned()
         {
             var unit = new SimUnitState();
-            Assert.AreEqual(84, WireSize(in unit),
-                "v10 SimUnitState = hash 8 + generation 4 + lifecycle 4 + slot-bias 2 + definition 2 " +
+            Assert.AreEqual(96, WireSize(in unit),
+                "v21 SimUnitState = hash 8 + generation 4 + lifecycle 4 + slot-bias 2 + definition 2 " +
                 "+ flags 1 + pos 8 + facing 1 + vel 8 + overhang 8 + carry 8 + health 8 + dissolve 1 " +
                 "+ faction 1 + digger 1 + pose 1+2+4 + weapon-hash 8 + aim 2 + cloak-alpha 1 + " +
-                "debt-progress 1. A different width means a field changed width without the version " +
-                "bump that must accompany it — `CloakAlpha` is the 83rd byte (protocol 16) and " +
-                "`DebtProgress` the 84th (protocol 18).");
+                "debt-progress 1 + robot block 12 (flags 1 + aux 1 + state 1 + angle 2 + lamp 1 + " +
+                "events 1 + transmitter 1 + shield-hp 4). A different width means a field changed " +
+                "width without the version bump that must accompany it.");
 
             var motor = new SimMotorState();
             Assert.AreEqual(64, WireSize(in motor),

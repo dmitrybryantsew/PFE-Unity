@@ -1755,6 +1755,7 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         public void BuildTurretSwarm(RoomInstance room)
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
             if (room == null || _turrets.Count > 0) return;
 
             for (int i = 0; i < ThunderHeadRules.TurretCount; i++)
@@ -1878,10 +1879,15 @@ namespace PFE.Entities.Enemies.Bosses
     /// <c>MoveWithCollision</c>, <c>CheckRoomBoundaryExit</c> and the ladder probe for 29 bodies is the
     /// side benefit.</para>
     /// </remarks>
-    public class ThunderTurretController : EnemyController
+    public class ThunderTurretController : EnemyController, PFE.Entities.Units.IReplicatedUnitExtras
     {
         public const string ControllerId = "UnitThunderTurret";
         public const string ControllerAlias = "ttur";
+
+        byte _replicatedEvents;
+        int _lastReplicatedShots;
+        byte _lastMirroredEvents;
+        bool _mirroredEventsInitialized;
 
         ThunderHeadController _head;
         Vector2 _as3Position;
@@ -2034,7 +2040,7 @@ namespace PFE.Entities.Enemies.Bosses
             }
 
             _bodyRotationDegrees = ThunderHeadRules.TurretBodyRotationDegrees(_quarterTurns);
-            if (_animator != null && !Mathf.Approximately(_bodyRotationDegrees, 0f))
+            if (_animator != null)
             {
                 _animator.SetVisualRotationDegrees(_bodyRotationDegrees);
             }
@@ -2267,6 +2273,8 @@ namespace PFE.Entities.Enemies.Bosses
             bool headAttacking, UnitController player, float roomWidthPixels, float roomHeightPixels,
             float dt)
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
+
             // The mount is advanced here because this turret has no brain of its own, and a mount whose
             // `Tick` never runs consumes `FireOnce` and produces nothing — the shot would be set and
             // silently dropped. `EnemyBrain.TickWeapons` does exactly this line for every armed brain.
@@ -2338,6 +2346,8 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         protected override void OnDeath()
         {
+            if (IsReplicatedMirror || !PFE.Core.SimAuthorityContext.IsHostPeer) return;
+
             if (!string.IsNullOrEmpty(_weaponId))
             {
                 GetWeaponMount(_weaponId)?.SetHeldVisualVisible(false);
@@ -2364,6 +2374,100 @@ namespace PFE.Entities.Enemies.Bosses
             EmitParticle("expl", worldPixels);
 
             base.OnDeath();
+        }
+
+        // ── IReplicatedUnitExtras (ROBOT-10) ─────────────────────────────────────────────────────────
+
+        public void StampReplicatedExtras(ref PFE.Sim.State.SimUnitState state)
+        {
+            if (_mega) state.RobotAux |= PFE.Sim.State.SimUnitState.RobotAuxMega;
+            state.RobotState = (byte)Mathf.Clamp(_quarterTurns, 0, 255);
+            state.RobotLamp = (byte)Mathf.Clamp(_tier, 0, 255);
+            state.RobotAngle = PFE.Sim.State.SimUnitState.EncodeRobotAngleDegrees(_bodyRotationDegrees);
+
+            EnemyWeaponMount mount = string.IsNullOrEmpty(_weaponId) ? null : GetWeaponMount(_weaponId);
+            int shots = mount != null ? mount.ShotsFired : 0;
+            if (shots > _lastReplicatedShots)
+            {
+                _replicatedEvents ^= PFE.Sim.State.SimUnitState.RobotEventMuzzle;
+            }
+            _lastReplicatedShots = shots;
+            state.RobotEvents = _replicatedEvents;
+        }
+
+        public void ApplyReplicatedExtras(in PFE.Sim.State.SimUnitState state)
+        {
+            if (_animator == null) _animator = GetComponentInChildren<UnitAnimator>(true);
+            if (_bodyRenderer == null) _bodyRenderer = GetComponentInChildren<SpriteRenderer>(true);
+
+            byte changed = _mirroredEventsInitialized
+                ? (byte)(state.RobotEvents ^ _lastMirroredEvents)
+                : (byte)0;
+            _mirroredEventsInitialized = true;
+            _lastMirroredEvents = state.RobotEvents;
+
+            int quarterTurns = state.RobotState;
+            _quarterTurns = quarterTurns;
+            // Re-assert on every mirrored record: ApplyMirroredState writes the host facing sign into
+            // localScale.x, and the Thunder turret never flips its own art (UnitThunderTurret.as:80).
+            ApplyBodyOrientation();
+
+            bool mega = (state.RobotAux & PFE.Sim.State.SimUnitState.RobotAuxMega) != 0;
+            if (mega && !_mega)
+            {
+                _mega = true;
+                ShowMegaPole();
+            }
+            else if (!mega && _mega)
+            {
+                _mega = false;
+                if (_megaPole != null) _megaPole.gameObject.SetActive(false);
+            }
+
+            int tier = state.RobotLamp;
+            if (tier > 0 && string.IsNullOrEmpty(_weaponId))
+            {
+                _tier = tier;
+                _weaponId = "ttweap" + tier;
+                EquipWeapon(_weaponId);
+            }
+
+            if ((changed & PFE.Sim.State.SimUnitState.RobotEventMuzzle) != 0) PlayMirroredMuzzleCue();
+            if ((changed & PFE.Sim.State.SimUnitState.RobotEventHit) != 0)
+            {
+                Vector2 centre = (Vector2)transform.position * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel
+                    + new Vector2(0f, SpriteSizePixels.y * 0.5f);
+                EmitParticle("iskr_bul", centre);
+                Sound?.Play("hit_metal", transform.position);
+            }
+        }
+
+        public void ApplyMirroredDeath()
+        {
+            if (!string.IsNullOrEmpty(_weaponId))
+            {
+                GetWeaponMount(_weaponId)?.SetHeldVisualVisible(false);
+            }
+            if (_megaPole != null) _megaPole.gameObject.SetActive(false);
+
+            Vector2 worldPixels =
+                (Vector2)transform.position * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel;
+            for (int i = 0; i < ThunderHeadRules.TurretMetalPartsOnDeath; i++)
+            {
+                EmitParticle("metal", worldPixels);
+            }
+            EmitParticle("expl", worldPixels);
+        }
+
+        void PlayMirroredMuzzleCue()
+        {
+            EnemyWeaponMount mount = string.IsNullOrEmpty(_weaponId) ? null : GetWeaponMount(_weaponId);
+            string flare = mount != null && mount.Definition != null ? mount.Definition.muzzleFlareId : null;
+            if (string.IsNullOrEmpty(flare)) return;
+
+            Vector2 centre = (Vector2)transform.position * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel
+                + new Vector2(0f, SpriteSizePixels.y * 0.5f);
+            EmitParticle(flare, centre);
         }
     }
 }

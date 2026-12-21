@@ -67,6 +67,15 @@ namespace PFE.Sim.State
         /// instead of RTT-offset present state.</summary>
         [SimReconcile(SimReconcileRule.RejectIfStale)]
         public long AckedCommandTick;
+
+        /// <summary>
+        /// Host's <c>EnemyActivity</c> level + 1, so 0 means "not stamped" and leaves the receiver's
+        /// local level untouched (the fixture default). A host console freeze must reach clients or
+        /// the host's enemies stop while the client's keep simulating.
+        /// </summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public byte EnemyActivityCode;
+
         /// <summary>One delta per interest-filtered active room. Absent rooms are ones this client
         /// does not need.</summary>
         [SimReconcile(SimReconcileRule.Snap)]
@@ -86,7 +95,8 @@ namespace PFE.Sim.State
                 || SnapshotSequence != other.SnapshotSequence
                 || WorldRevision != other.WorldRevision
                 || BaselineHash != other.BaselineHash
-                || AckedCommandTick != other.AckedCommandTick)
+                || AckedCommandTick != other.AckedCommandTick
+                || EnemyActivityCode != other.EnemyActivityCode)
             {
                 return false;
             }
@@ -128,6 +138,7 @@ namespace PFE.Sim.State
                 hash = (hash * 397) ^ WorldRevision.GetHashCode();
                 hash = (hash * 397) ^ BaselineHash.GetHashCode();
                 hash = (hash * 397) ^ AckedCommandTick.GetHashCode();
+                hash = (hash * 397) ^ EnemyActivityCode;
                 if (Rooms != null)
                 {
                     for (int i = 0; i < Rooms.Length; i++)
@@ -170,6 +181,7 @@ namespace PFE.Sim.State
             hash = Mix(hash, prime, unchecked((ulong)WorldRevision));
             hash = Mix(hash, prime, BaselineHash);
             hash = Mix(hash, prime, unchecked((ulong)AckedCommandTick));
+            hash = Mix(hash, prime, EnemyActivityCode);
 
             if (Rooms != null)
             {
@@ -217,6 +229,7 @@ namespace PFE.Sim.State
         {
             hash = Mix(hash, prime, unchecked((ulong)o.ObjectIndex));
             hash = Mix(hash, prime, unchecked((ulong)o.LootState));
+            hash = Mix(hash, prime, o.IsOpen);
             return hash;
         }
 
@@ -251,6 +264,16 @@ namespace PFE.Sim.State
             hash = Mix(hash, prime, u.PoseSequence);
             hash = Mix(hash, prime, u.WeaponIdHash);
             hash = Mix(hash, prime, u.AimAngle);
+            hash = Mix(hash, prime, u.CloakAlpha);
+            hash = Mix(hash, prime, u.DebtProgress);
+            hash = Mix(hash, prime, u.RobotFlags);
+            hash = Mix(hash, prime, u.RobotAux);
+            hash = Mix(hash, prime, u.RobotState);
+            hash = Mix(hash, prime, unchecked((ulong)u.RobotAngle));
+            hash = Mix(hash, prime, u.RobotLamp);
+            hash = Mix(hash, prime, u.RobotEvents);
+            hash = Mix(hash, prime, u.RobotTransmitter);
+            hash = Mix(hash, prime, u.RobotShieldHp);
             return hash;
         }
 

@@ -229,7 +229,7 @@ namespace PFE.Sim.Replication
                 for (int o = 0; o < opened.Length; o++)
                 {
                     if (opened[o].ObjectIndex < 0
-                        || opened[o].LootState <= 0
+                        || (opened[o].LootState <= 0 && !opened[o].IsOpen)
                         || !seenIndices.Add(opened[o].ObjectIndex))
                     {
                         return SimSnapshotReceipt.Reject(SimSnapshotRejectReason.CorruptObjectState);

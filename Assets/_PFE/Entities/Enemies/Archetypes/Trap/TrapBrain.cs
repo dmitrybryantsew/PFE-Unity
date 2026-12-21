@@ -3,12 +3,14 @@ using System.Collections.Generic;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
+using PFE.Sim.State;
 using PFE.Systems.Audio;
 using PFE.Systems.Campaign;
 using PFE.Systems.Combat;
 using PFE.Systems.Particles;
 using PFE.Systems.Security;
 using PFE.Systems.Weapons;
+using PFE.Systems.Weapons.Controllers;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Actions;
 using PFE.Systems.Map.TileQuery;
@@ -39,7 +41,7 @@ namespace PFE.Entities.Enemies.Archetypes
     /// the weapon-advance tail. The unit surface the modules command is
     /// <see cref="ITrapModuleHost"/>, implemented explicitly at the bottom of this file.
     /// </summary>
-    public class TrapBrain : EnemyBrain, ITrapModuleHost
+    public class TrapBrain : EnemyBrain, ITrapModuleHost, IReplicatedUnitExtras
     {
         [SerializeField] protected TrapKind _kind = TrapKind.Turret;
         [SerializeField] protected bool _isArmed = true;
@@ -75,6 +77,15 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>The active family module, resolved from <see cref="Kind"/> by
         /// <see cref="SyncModule"/>.</summary>
         private ITrapKindModule _module;
+
+        // ── Robot replication (ROBOT-10) ──────────────────────────────────────────────────────
+        byte _replicatedEvents;
+        int _lastReplicatedShots;
+        byte _lastMirroredEvents;
+        bool _mirroredEventsInitialized;
+        bool _lastMirroredDisabled;
+        bool _lastMirroredDetached;
+        bool _mirroredFlagsInitialized;
 
         public TrapKind Kind { get => _kind; set { _kind = value; SyncModule(); } }
         public bool IsArmed { get => _isArmed; set => _isArmed = value; }
@@ -150,6 +161,8 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         public virtual void DetachFromMount()
         {
+            if (PFE.Core.SimAuthorityContext.IsClientPeer) return;
+
             SyncModule();
 
             if (_controller == null)
@@ -286,6 +299,11 @@ namespace PFE.Entities.Enemies.Archetypes
 
         public override void SimTick(int tickIndex)
         {
+            // Host-authority gate: a joined client mirrors traps from the snapshot and must never
+            // run the ladder, wake damagers, pulse transmitter damage or self-destruct on a stale
+            // support tile.
+            if (PFE.Core.SimAuthorityContext.IsClientPeer) return;
+
             // ── AS3's freeze gate ───────────────────────────────────────────────────────────────────
             //
             // `UnitTurret.control()` opens with `if(World.w.enemyAct <= 0 || this.sleep) return;`
@@ -508,6 +526,16 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>Whether a trigger trap has been disarmed (<c>UnitTrigger.status == 2</c>).</summary>
         public bool IsTriggerDisarmed => (_module as TriggerTrapModule)?.Status == TriggerTrapModule.StatusDisarmed;
 
+        /// <summary>The turret mount's <c>hidden</c> shutter flag (0 open, 1 shutter, 2 inert).</summary>
+        public int TurretHidden
+        {
+            get
+            {
+                SyncModule();
+                return _module is TurretTrapModule turret ? turret.Hidden : 0;
+            }
+        }
+
         /// <summary>The turret ladder's current <c>aiSpok</c> — 0 for other families.</summary>
         public int TurretSpok
         {
@@ -593,6 +621,8 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             base.OnDamaged(amount, damageSourcePx);
 
+            _replicatedEvents ^= PFE.Sim.State.SimUnitState.RobotEventHit;
+
             SyncModule();
             _module.OnDamaged();
         }
@@ -647,6 +677,8 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         protected virtual void DetonateBomb()
         {
+            if (PFE.Core.SimAuthorityContext.IsClientPeer) return;
+
             Vector3 centre = transform.position
                 + Vector3.up * (DamagerTrapRules.BombCentreOffsetPixels * DamagerTrapRules.PixelToUnit);
             float radius = DamagerTrapRules.BombRadiusPixels * DamagerTrapRules.PixelToUnit;
@@ -753,6 +785,214 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             // Flash vector MovieClips / no blit rows (guide 18 §7)
             return null;
+        }
+
+        // ── IReplicatedUnitExtras (ROBOT-10) ─────────────────────────────────────────────────────────
+
+        public void StampReplicatedExtras(ref SimUnitState state)
+        {
+            SyncModule();
+
+            if (_disabled) state.RobotFlags |= SimUnitState.RobotFlagDisabled;
+
+            switch (_kind)
+            {
+                case TrapKind.Turret:
+                    if (_module is TurretTrapModule turret)
+                    {
+                        state.RobotAux = (byte)((state.RobotAux & ~SimUnitState.RobotAuxHiddenMask)
+                            | (turret.Hidden & SimUnitState.RobotAuxHiddenMask));
+                        state.RobotState = (byte)Mathf.Clamp(turret.AIState.State, 0, 255);
+                    }
+
+                    state.RobotLamp = (byte)Mathf.Clamp(LampStateIndex, 0, 255);
+
+                    EnemyWeaponMount turretMount = (_controller as TurretController)?.TurretWeaponMount;
+                    if (turretMount != null)
+                    {
+                        if (turretMount.Controller is RangedWeaponController ranged)
+                        {
+                            state.RobotAngle = SimUnitState.EncodeRobotAngleDegrees(
+                                ranged.State.Rot * Mathf.Rad2Deg);
+                        }
+
+                        TrackReplicatedShots(turretMount.ShotsFired);
+                    }
+                    break;
+
+                case TrapKind.Transmitter:
+                    if (_module is TransmitterTrapModule transmitter)
+                    {
+                        state.RobotTransmitter = SimUnitState.EncodeUnitByte(transmitter.UpKoef);
+                    }
+
+                    if (_controller is TrapController trap && trap.IsFixed)
+                    {
+                        state.RobotAux |= SimUnitState.RobotAuxTransmitterFixed;
+                    }
+                    break;
+
+                case TrapKind.Damager:
+                    EnemyWeaponMount damagerMount = (_controller as TrapController)?.DamagerWeaponMount;
+                    if (damagerMount != null) TrackReplicatedShots(damagerMount.ShotsFired);
+                    break;
+            }
+
+            state.RobotEvents = _replicatedEvents;
+        }
+
+        public void ApplyReplicatedExtras(in SimUnitState state)
+        {
+            SyncModule();
+
+            bool disabled = (state.RobotFlags & SimUnitState.RobotFlagDisabled) != 0;
+            if (_disabled != disabled)
+            {
+                Disabled = disabled;
+            }
+
+            byte changed = _mirroredEventsInitialized
+                ? (byte)(state.RobotEvents ^ _lastMirroredEvents)
+                : (byte)0;
+            _mirroredEventsInitialized = true;
+            _lastMirroredEvents = state.RobotEvents;
+
+            if (_module is TurretTrapModule turret)
+            {
+                turret.ApplyMirroredState(
+                    state.RobotAux & SimUnitState.RobotAuxHiddenMask,
+                    state.RobotState);
+
+                EnemyWeaponMount mount = (_controller as TurretController)?.TurretWeaponMount;
+                if (mount != null && mount.Controller is RangedWeaponController ranged)
+                {
+                    float radians = SimUnitState.DecodeRobotAngleDegrees(state.RobotAngle) * Mathf.Deg2Rad;
+                    ranged.State.Rot = radians;
+                    ranged.ForceRot = radians;
+                }
+            }
+            else if (_module is TransmitterTrapModule transmitter)
+            {
+                transmitter.ApplyMirroredUpKoef(SimUnitState.DecodeUnitByte(state.RobotTransmitter));
+                if (_controller is TrapController trap)
+                {
+                    trap.Pinned = (state.RobotAux & SimUnitState.RobotAuxTransmitterFixed) != 0;
+                }
+                if (_controller != null && _controller.IsAlive)
+                {
+                    DriveMirroredTransmitter(transmitter, changed);
+                }
+                else
+                {
+                    StopHum();
+                }
+            }
+
+            bool detached = (state.RobotFlags & SimUnitState.RobotFlagDetached) != 0;
+            if (_mirroredFlagsInitialized && detached && !_lastMirroredDetached && _controller != null)
+            {
+                Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                    + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+                _controller.EmitParticle("iskr_bul", centre, new ParticleSpec
+                {
+                    Kol = TurretMountMath.OtryvSparkCount,
+                });
+            }
+            _lastMirroredDetached = detached;
+            _mirroredFlagsInitialized = true;
+
+            if (state.IsDead) return;
+            if ((changed & SimUnitState.RobotEventMuzzle) != 0) PlayMirroredMuzzleCue();
+            if ((changed & SimUnitState.RobotEventHit) != 0) PlayMirroredHitCue();
+        }
+
+        public void ApplyMirroredDeath()
+        {
+            if (_controller == null) return;
+
+            TrapController controller = _controller as TrapController;
+            (controller as TurretController)?.TurretWeaponMount?.SetHeldVisualVisible(false);
+            controller?.DamagerWeaponMount?.SetHeldVisualVisible(false);
+            StopHum();
+
+            Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+
+            int metalParts = _kind == TrapKind.Turret ? 4
+                : (_kind == TrapKind.Transmitter ? TransmitterRules.MetalPartsOnDeath : 0);
+            for (int i = 0; i < metalParts; i++) _controller.EmitParticle("metal", centre);
+            if (_kind == TrapKind.Turret) _controller.EmitParticle("miniexpl", centre);
+
+            TurretPartPresenter parts = GetComponentInChildren<TurretPartPresenter>(true);
+            if (parts != null) parts.SyncFromBody();
+        }
+
+        private void TrackReplicatedShots(int shots)
+        {
+            if (shots > _lastReplicatedShots)
+            {
+                _replicatedEvents ^= SimUnitState.RobotEventMuzzle;
+            }
+            _lastReplicatedShots = shots;
+        }
+
+        private void PlayMirroredMuzzleCue()
+        {
+            if (_controller == null) return;
+
+            EnemyWeaponMount mount = (_controller as TurretController)?.TurretWeaponMount
+                ?? (_controller as TrapController)?.DamagerWeaponMount;
+            string flare = mount != null && mount.Definition != null ? mount.Definition.muzzleFlareId : null;
+            if (string.IsNullOrEmpty(flare)) return;
+
+            Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+            _controller.EmitParticle(flare, centre);
+        }
+
+        private void PlayMirroredHitCue()
+        {
+            if (_controller == null) return;
+
+            Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+            _controller.EmitParticle("iskr_bul", centre);
+            (_controller as EnemyController)?.Sound?.Play("hit_metal", transform.position);
+        }
+
+        private void DriveMirroredTransmitter(TransmitterTrapModule transmitter, byte changedEvents)
+        {
+            float volume = 0f;
+            UnitController player = PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
+            if (player != null && player.IsAlive && _controller != null)
+            {
+                RoomInstance room = _controller.Room;
+                if (room == null || ReferenceEquals(room, player.Room))
+                {
+                    Vector2 selfFeetPixels = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel;
+                    Vector2 selfSize = _controller.SpriteSizePixels;
+                    Vector2 playerFeetPixels = (Vector2)player.transform.position * TileQueryConstants.UnitToPixel;
+                    float distance = TransmitterRules.DistancePixels(
+                        selfFeetPixels, selfSize, playerFeetPixels, player.SpriteSizePixels);
+
+                    if (distance < TransmitterRules.HumRangePixels)
+                    {
+                        float proximity = TransmitterRules.HumFactor(distance);
+                        volume = TransmitterRules.AudibleVolume(proximity, transmitter.UpKoef);
+                        if (room != null && !room.isActive) volume = 0f;
+                    }
+                }
+            }
+
+            ((ITrapModuleHost)this).SetHum(TransmitterRules.SoundId, volume);
+
+            if ((changedEvents & SimUnitState.RobotEventTransmitterPulse) != 0)
+            {
+                ((ITrapModuleHost)this).EmitParticle(
+                    TransmitterRules.ParticleId,
+                    new Vector2(0f, TransmitterRules.NecroNoiseOffsetPixels),
+                    volume);
+            }
         }
 
         // ── ITrapModuleHost ────────────────────────────────────────────────────────────────────────────

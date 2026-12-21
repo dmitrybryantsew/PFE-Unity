@@ -287,6 +287,49 @@ namespace PFE.Entities.Enemies
             }
         }
 
+        /// <summary>How many shots every mount has fired, used by the replicated muzzle cue.</summary>
+        public int TotalShotsFired
+        {
+            get
+            {
+                int total = 0;
+                for (int i = 0; i < _weaponMountOrder.Count; i++)
+                {
+                    EnemyWeaponMount mount = _weaponMountOrder[i];
+                    if (mount != null) total += mount.ShotsFired;
+                }
+                return total;
+            }
+        }
+
+        /// <summary>The first equipped weapon's muzzle-flare particle id, or null.</summary>
+        public string FirstMuzzleFlareId
+        {
+            get
+            {
+                for (int i = 0; i < _weaponMountOrder.Count; i++)
+                {
+                    EnemyWeaponMount mount = _weaponMountOrder[i];
+                    if (mount == null || mount.Definition == null) continue;
+                    if (!string.IsNullOrEmpty(mount.Definition.muzzleFlareId))
+                    {
+                        return mount.Definition.muzzleFlareId;
+                    }
+                }
+                return null;
+            }
+        }
+
+        /// <summary>Hide every held weapon sprite on a mirrored death (the oracle's dropLoot hides
+        /// the gun the unit carried).</summary>
+        public void HideAllHeldWeaponVisuals()
+        {
+            for (int i = 0; i < _weaponMountOrder.Count; i++)
+            {
+                _weaponMountOrder[i]?.SetHeldVisualVisible(false);
+            }
+        }
+
         /// <summary>
         /// Aim every weapon this enemy carries at one world point — AS3's <c>celX</c>/<c>celY</c>
         /// (<c>Unit.as:4703-4735</c>), which every <c>Weapon.actions()</c> reads to compute its barrel

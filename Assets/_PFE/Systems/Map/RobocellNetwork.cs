@@ -1,4 +1,5 @@
 using System;
+using PFE.Core;
 using PFE.Core.Rng;
 using PFE.Systems.Map.Actions;
 using PFE.Systems.Map.Rendering;
@@ -61,6 +62,11 @@ namespace PFE.Systems.Map
         /// <returns>How many robots were spawned.</returns>
         public static int ActivateRoom(RoomInstance room)
         {
+            // Host-authority gate: a joined client must not spawn robots on its own copy. The host
+            // spawns them, spends the cells and replicates both the new unit and the opened cell;
+            // the client's mirror adds the unit from the snapshot and refuses a second trigger.
+            if (!SimAuthorityContext.IsHostPeer) return 0;
+
             if (room?.objects == null) return 0;
 
             int spawned = 0;
@@ -105,6 +111,7 @@ namespace PFE.Systems.Map
         /// <returns>The spawned record, or null when the cell was not armed or no record was appended.</returns>
         public static UnitInstance GenRobot(RoomInstance room, ObjectInstance cell, IRngService rng = null)
         {
+            if (!SimAuthorityContext.IsHostPeer) return null;
             if (room == null || cell == null || !IsArmedRobocell(cell)) return null;
 
             UnitInstance spawned = RoomPopulator.SpawnRobocellRobot(room, cell.position, rng);

@@ -5,6 +5,7 @@ using PFE.Entities.Units;
 using PFE.Sim.Replication;
 using PFE.Sim.State;
 using PFE.Systems.Map;
+using PFE.Systems.Replication;
 using UnityEngine;
 
 // An alias, not `using PFE.Core.Ids;`. UnityEngine ships its own `EntityId`, so importing the
@@ -113,12 +114,30 @@ namespace PFE.Net
             /// <summary>Whether any host sample has been buffered. False snaps on the first one:
             /// there is no origin to ease from.</summary>
             public bool HasTarget;
+
+            /// <summary>The previous accepted record's robot event toggle byte, used to detect a
+            /// replicated teleport pulse and snap instead of easing across the room.</summary>
+            public byte LastRobotEvents;
+            public bool HasRobotEvents;
         }
 
         private readonly UnitViewRegistry _views;
         private readonly Dictionary<ulong, Entry> _byHash = new Dictionary<ulong, Entry>(64);
         private readonly HashSet<ulong> _seen = new HashSet<ulong>(128);
         private readonly HashSet<ulong> _presentRooms = new HashSet<ulong>(8);
+
+        /// <summary>Resolves a room hash to the live room so a host-only dynamic spawn (robocell
+        /// robot, Boss Dron child, Thunder turret swarm) can be built locally from its record.
+        /// Optional: a fixture or host mirror with no resolver keeps the skip-only behaviour.</summary>
+        public System.Func<ulong, RoomInstance> RoomLookup { get; set; }
+
+        /// <summary>Host-spawned units created locally from a record this machine had never seen.</summary>
+        public int SpawnedReplicatedUnits { get; private set; }
+
+        /// <summary>Records naming a unit this machine could neither match nor spawn. Expected on a
+        /// fresh join for units in rooms the client has not built; a persistent count is a world
+        /// divergence or a missing definition.</summary>
+        public int SpawnRefused { get; private set; }
 
         /// <summary>Marks entries seen by the current rebuild so the prune can tell a unit that left
         /// the world from one that is merely hidden.</summary>
@@ -418,17 +437,37 @@ namespace PFE.Net
 
                     if (!_byHash.TryGetValue(hash, out entry))
                     {
-                        SkippedNoUnit++;
-
-                        // Once per distinct hash, never once per record: a hundred NPCs at 15 Hz
-                        // would otherwise fill the event ring in three seconds and evict the very
-                        // events the dump is for.
-                        if (firstSighting)
+                        // The client may never have built this unit: the host spawned it dynamically
+                        // (robocell robot, Boss Dron child, Thunder turret swarm, transmitter). Build
+                        // a local replica keyed on the host's own hash so the mirror resolves it.
+                        UnitController spawned;
+                        if (TrySpawnFromRecord(room.RoomHash, in state, out spawned))
                         {
-                            NetForensics.Mark(NetForensicsLink.UnmatchedUnit, Time.unscaledTime,
-                                hash, room.RoomHash);
+                            entry = new Entry
+                            {
+                                Unit = spawned,
+                                Label = ReplicatedUnitSpawner.ReplicatedIdPrefix + hash.ToString("X16"),
+                                Brain = spawned.GetComponent<EnemyBrain>(),
+                                Stamp = _rebuildStamp,
+                            };
+                            _byHash[hash] = entry;
+                            SpawnedReplicatedUnits++;
+                            NetForensics.NoteLocalUnit(hash, entry.Label);
                         }
-                        continue;
+                        else
+                        {
+                            SkippedNoUnit++;
+
+                            // Once per distinct hash, never once per record: a hundred NPCs at 15 Hz
+                            // would otherwise fill the event ring in three seconds and evict the very
+                            // events the dump is for.
+                            if (firstSighting)
+                            {
+                                NetForensics.Mark(NetForensicsLink.UnmatchedUnit, Time.unscaledTime,
+                                    hash, room.RoomHash);
+                            }
+                            continue;
+                        }
                     }
                 }
 
@@ -667,6 +706,15 @@ namespace PFE.Net
 
             unit.ApplyMirroredState(state);
 
+            // A replicated teleport pulse means the next sample is a discontinuity, not motion:
+            // clear the buffer anchor so PushSample snaps instead of smearing the robot across
+            // the room over the interpolation window.
+            bool teleported = entry.HasRobotEvents
+                && ((state.RobotEvents ^ entry.LastRobotEvents) & SimUnitState.RobotEventTeleport) != 0;
+            entry.LastRobotEvents = state.RobotEvents;
+            entry.HasRobotEvents = true;
+            if (teleported) entry.HasTarget = false;
+
             // The record's position reaches the transform HERE, not inside ApplyMirroredState: the
             // buffer has to ease between samples, and the rules that decide snap-vs-ease live in this
             // assembly (PFE.View cannot reference it). Snaps write immediately, so a freshly mirrored
@@ -682,6 +730,27 @@ namespace PFE.Net
         /// counter and a mirror flag survive; entries that are neither hidden nor present any more
         /// are dropped (the unit was destroyed with its room).
         /// </summary>
+        private bool TrySpawnFromRecord(
+            ulong roomHash, in SimUnitState state, out UnitController spawned)
+        {
+            spawned = null;
+            System.Func<ulong, RoomInstance> lookup = RoomLookup;
+            if (lookup == null)
+            {
+                SpawnRefused++;
+                return false;
+            }
+
+            RoomInstance room = lookup(roomHash);
+            if (!PFE.Systems.Replication.ReplicatedUnitSpawner.TrySpawn(room, in state, out spawned, out _))
+            {
+                SpawnRefused++;
+                return false;
+            }
+
+            return spawned != null;
+        }
+
         private void RebuildIndex()
         {
             _rebuildStamp++;

@@ -1047,7 +1047,7 @@ namespace PFE.Tests.EditMode.Core
         [Test]
         public void ProtocolV20_CommandKindAndVersionArePinnedByLiterals()
         {
-            Assert.AreEqual(20u, SimSnapshotSerializer.CurrentProtocolVersion,
+            Assert.AreEqual(21u, SimSnapshotSerializer.CurrentProtocolVersion,
                 "The literal, not the symbol: a symbol compared against itself cannot see a rollback. " +
                 "v12 added the PeerLoadout kind (17) so the host can simulate a peer's body with the " +
                 "peer's own stats, perks and gear instead of a default UnitStats. v13 added " +

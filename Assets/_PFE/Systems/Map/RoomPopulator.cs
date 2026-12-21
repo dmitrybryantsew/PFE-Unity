@@ -799,7 +799,10 @@ namespace PFE.Systems.Map
                 unitId: RobocellNetwork.RobotUnitId,
                 x: pixelPosition.x,
                 y: pixelPosition.y,
-                entityId: default,
+                // Deterministic room-spawn identity: a host-only dynamic spawn still has to key
+                // the same unit across snapshots/re-entry, and the count is stable for the same
+                // activation order.
+                entityId: EntityId.CreateForRoomSpawn(room.id, "robocell_robot", room.units.Count),
                 unitDefinitions: ResourcesUnitDefinitionProvider.Shared,
                 controllerId: null,
                 attributes: new List<MapObjectAttributeData>(),
@@ -1262,8 +1265,26 @@ namespace PFE.Systems.Map
                 }
             }
 
+            // Deterministic room-spawn identity. Shelf transmitters are built by the deterministic
+            // world population on BOTH machines; a runtime-minted id differed per process and made
+            // the client/host unit-id sets diverge in netcheck. The synthetic spawn type keeps this
+            // separate from any authored `transmitter` placement's id space, and the count is the
+            // number of shelf transmitters already in this room (deterministic build order).
+            int shelfIndex = 0;
+            for (int i = 0; i < room.units.Count; i++)
+            {
+                UnitInstance existing = room.units[i];
+                if (existing != null
+                    && string.Equals(existing.GetAttribute(TransmitterRules.ShelfBoxAttribute, string.Empty),
+                        TransmitterRules.BoxMountMarker, StringComparison.OrdinalIgnoreCase))
+                {
+                    shelfIndex++;
+                }
+            }
+
             var transmitter = new UnitInstance
             {
+                entityId = EntityId.CreateForRoomSpawn(room.id, "shelf_transmitter", shelfIndex).ToString(),
                 unitId = "transmitter",
                 unitType = "transmitter",
                 position = new Vector2(x, feetY),

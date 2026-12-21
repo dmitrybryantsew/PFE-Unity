@@ -177,8 +177,14 @@ namespace PFE.Sim.State
         /// <c>CampaignDivergence</c>. A v19 host would drop the kinds as unknown envelopes, so the
         /// handshake must reject before either side believes it is in one session. The snapshot record
         /// itself is unchanged.</para>
+        /// <para>v21 (robot faction replication): <c>SimUnitState</c> gained the appended robot block
+        /// (flags, aux, state, angle, lamp, events, transmitter, shield HP), <c>SimObjectState</c>
+        /// gained <c>IsOpen</c> (spent robocells), and the snapshot header gained
+        /// <c>EnemyActivityCode</c>. All are appended after the v20 prefix; a v20 peer would read the
+        /// new bytes as trailing record garbage, so the handshake must refuse it before any byte is
+        /// interpreted.</para>
         /// </remarks>
-        public const uint CurrentProtocolVersion = 20;
+        public const uint CurrentProtocolVersion = 21;
 
         /// <summary>"PFES" — PFE Snapshot. Rejects a payload that is not a snapshot at all before the
         /// version is even read.</summary>
@@ -316,6 +322,7 @@ namespace PFE.Sim.State
             writer.Write(snapshot.WorldRevision);
             writer.Write(snapshot.BaselineHash);
             writer.Write(snapshot.AckedCommandTick);
+            writer.Write(snapshot.EnemyActivityCode);
 
             SimRoomDelta[] rooms = snapshot.Rooms;
             writer.Write(rooms?.Length ?? 0);
@@ -351,6 +358,7 @@ namespace PFE.Sim.State
                 WorldRevision = ReadInt64(reader, "world revision"),
                 BaselineHash = ReadUInt64(reader, "baseline hash"),
                 AckedCommandTick = ReadInt64(reader, "acked command tick"),
+                EnemyActivityCode = ReadExact(reader, 1, "enemy activity")[0],
             };
 
             int roomCount = ReadCount(reader, "room count");

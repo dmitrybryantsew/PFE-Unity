@@ -234,6 +234,108 @@ namespace PFE.Sim.State
         [SimReconcile(SimReconcileRule.Snap)]
         public byte DebtProgress;
 
+        // ── Robot faction replication block (protocol v21) ──────────────────────────────────
+        //
+        // Robot/turret/transmitter/boss state is host truth: a client's copy has its brain stopped
+        // by the replicated mirror, so anything the player can see or predict (shutter/lamp,
+        // hacked/disabled, detached mounts, barrel sweep, phase-two gatling, shield pool, teleport
+        // VFX) must ride the unit record. The block is value-only and appended after DebtProgress so
+        // the v10 record prefix stays unchanged; the version bump refuses an older peer before any
+        // byte is interpreted.
+
+        /// <summary>Bit flags for the robot/trap/boss state. <see cref="RobotFlagStamped"/> is set by
+        /// the host on every stamped record so a client can tell a host-authored faction from a
+        /// zeroed fixture.</summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public byte RobotFlags;
+
+        /// <summary>Compact aux bits: turret shutter hidden (bits 0-1), mega turret (bit 2), Msp
+        /// fixed (bit 3), Msp awake (bit 4), transmitter pinned (bit 5).</summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public byte RobotAux;
+
+        /// <summary>Per-kind small state byte: turret AI ladder (0..4), Msp state (low 3 bits) and
+        /// mount side (bits 4-6), roller sheet frame, drone aiState, or boss phase index.</summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public byte RobotState;
+
+        /// <summary>Generic visual rotation in 1/64-degree fixed point: turret barrel rotation
+        /// (ForceRot/Rot), roller/vortex spin degrees, drone lean or Thunder turret body rotation.</summary>
+        [SimReconcile(SimReconcileRule.Interpolate)]
+        public short RobotAngle;
+
+        /// <summary>The state lamp frame source (turret aiState; generic brain lamp otherwise).</summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public byte RobotLamp;
+
+        /// <summary>Toggle bits for transient effects: bit 0 teleport, bit 1 hit cue, bit 2 muzzle
+        /// flash, bit 3 transmitter pulse, bit 4 boss death-throes burst. The client detects a bit
+        /// change against its previous record and plays the cue once.</summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public byte RobotEvents;
+
+        /// <summary>Transmitter warm-up coefficient (<c>upKoef</c>) quantized 0..255 over 0..1; 0 is
+        /// silence. Drives the client's local hum/necronoise cue from replicated truth.</summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public byte RobotTransmitter;
+
+        /// <summary>The live shield pool (<c>UnitStats.ShitHp</c>), 0 when the shield is down. Drives
+        /// the replicated dome overlay and the Boss Ultra HUD/shield gate on clients.</summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public float RobotShieldHp;
+
+        public const byte RobotFlagDisabled = 1 << 0;
+        public const byte RobotFlagReprogrammed = 1 << 1;
+        public const byte RobotFlagDetached = 1 << 2;
+        public const byte RobotFlagBossPhaseTwo = 1 << 3;
+        public const byte RobotFlagDroneAggressive = 1 << 4;
+        public const byte RobotFlagSpriteBotHostile = 1 << 5;
+        public const byte RobotFlagRollerAggro = 1 << 6;
+        public const byte RobotFlagStamped = 1 << 7;
+
+        public const byte RobotAuxHiddenMask = 0x03;
+        public const byte RobotAuxMega = 1 << 2;
+        public const byte RobotAuxMspFixed = 1 << 3;
+        public const byte RobotAuxMspAwake = 1 << 4;
+        public const byte RobotAuxTransmitterFixed = 1 << 5;
+
+        public const byte RobotEventTeleport = 1 << 0;
+        public const byte RobotEventHit = 1 << 1;
+        public const byte RobotEventMuzzle = 1 << 2;
+        public const byte RobotEventTransmitterPulse = 1 << 3;
+        public const byte RobotEventBossBurst = 1 << 4;
+        public const byte RobotEventTelegraph = 1 << 5;
+        public const byte RobotEventVortexCut = 1 << 6;
+
+        /// <summary>Encodes a visual angle in degrees onto the wire's 1/64-degree fixed point.</summary>
+        public static short EncodeRobotAngleDegrees(float degrees)
+        {
+            double scaled = Math.Round(degrees * AimAngleWireScale, MidpointRounding.AwayFromZero);
+            if (scaled > short.MaxValue) scaled = short.MaxValue;
+            if (scaled < short.MinValue) scaled = short.MinValue;
+            return (short)scaled;
+        }
+
+        /// <summary>Decodes <see cref="RobotAngle"/> back to degrees.</summary>
+        public static float DecodeRobotAngleDegrees(short encoded)
+        {
+            return encoded / AimAngleWireScale;
+        }
+
+        /// <summary>Quantizes a 0..1 scalar onto a byte (0 = 0, 255 = 1).</summary>
+        public static byte EncodeUnitByte(float value)
+        {
+            if (float.IsNaN(value) || value <= 0f) return 0;
+            if (value >= 1f) return 255;
+            return (byte)Math.Round(value * 255f, MidpointRounding.AwayFromZero);
+        }
+
+        /// <summary>Decodes <see cref="EncodeUnitByte"/> back to 0..1.</summary>
+        public static float DecodeUnitByte(byte encoded)
+        {
+            return encoded / 255f;
+        }
+
         // ── Avatar view state (animation / aim / weapon; separated from motion per F-12) ──
         /// <summary>The body animation state as a compiled-in id from the view-layer
         /// <c>RemoteAnimStateIds</c> table (the <c>CharacterAnimationDriver</c> state-name vocabulary).
@@ -312,6 +414,8 @@ namespace PFE.Sim.State
         //     max wire error 1/128 degree),
         //   CloakAlpha u8 (v16; 1 + alpha*254, so 0 = "not stamped" = opaque; see the field)
         //   DebtProgress u8 (v18; 0 = no debt, 1..255 = un-paid fraction; see the field)
+        //   RobotFlags u8, RobotAux u8, RobotState u8, RobotAngle i16 (1/64 degree),
+        //   RobotLamp u8, RobotEvents u8, RobotTransmitter u8, RobotShieldHp f32 (v21 robot block)
         //
         // Fields whose gameplay range cannot be proven from code (positions, velocities, health,
         // support carry, overhang) stay f32 — a clamp firing in gameplay would be a desync.
@@ -367,6 +471,14 @@ namespace PFE.Sim.State
             writer.Write(EncodeAimAngle(AimAngle));
             writer.Write(CloakAlpha);
             writer.Write(DebtProgress);
+            writer.Write(RobotFlags);
+            writer.Write(RobotAux);
+            writer.Write(RobotState);
+            writer.Write(RobotAngle);
+            writer.Write(RobotLamp);
+            writer.Write(RobotEvents);
+            writer.Write(RobotTransmitter);
+            writer.Write(RobotShieldHp);
         }
 
         /// <summary>Reads one record from <paramref name="reader"/> in the same order
@@ -409,6 +521,14 @@ namespace PFE.Sim.State
                 AimAngle = reader.ReadInt16() / AimAngleWireScale,
                 CloakAlpha = reader.ReadByte(),
                 DebtProgress = reader.ReadByte(),
+                RobotFlags = reader.ReadByte(),
+                RobotAux = reader.ReadByte(),
+                RobotState = reader.ReadByte(),
+                RobotAngle = reader.ReadInt16(),
+                RobotLamp = reader.ReadByte(),
+                RobotEvents = reader.ReadByte(),
+                RobotTransmitter = reader.ReadByte(),
+                RobotShieldHp = reader.ReadSingle(),
             };
 
             state.IsGrounded = (flags & FlagIsGrounded) != 0;
@@ -508,7 +628,15 @@ namespace PFE.Sim.State
                 && PoseFrame == other.PoseFrame
                 && PoseSequence == other.PoseSequence
                 && WeaponIdHash == other.WeaponIdHash
-                && AimAngle.Equals(other.AimAngle);
+                && AimAngle.Equals(other.AimAngle)
+                && RobotFlags == other.RobotFlags
+                && RobotAux == other.RobotAux
+                && RobotState == other.RobotState
+                && RobotAngle == other.RobotAngle
+                && RobotLamp == other.RobotLamp
+                && RobotEvents == other.RobotEvents
+                && RobotTransmitter == other.RobotTransmitter
+                && RobotShieldHp.Equals(other.RobotShieldHp);
         }
 
         public override readonly bool Equals(object obj) => obj is SimUnitState other && Equals(other);
@@ -551,6 +679,14 @@ namespace PFE.Sim.State
                 hash = (hash * 397) ^ (int)PoseSequence;
                 hash = (hash * 397) ^ WeaponIdHash.GetHashCode();
                 hash = (hash * 397) ^ AimAngle.GetHashCode();
+                hash = (hash * 397) ^ RobotFlags;
+                hash = (hash * 397) ^ RobotAux;
+                hash = (hash * 397) ^ RobotState;
+                hash = (hash * 397) ^ RobotAngle;
+                hash = (hash * 397) ^ RobotLamp;
+                hash = (hash * 397) ^ RobotEvents;
+                hash = (hash * 397) ^ RobotTransmitter;
+                hash = (hash * 397) ^ RobotShieldHp.GetHashCode();
                 return hash;
             }
         }

@@ -213,6 +213,36 @@ namespace PFE.Entities.Units
         {
             ref SimUnitState sim = ref SimData;
 
+            // Host truth the client's HUD, target filters and death presentation read. Before v21
+            // these fields were declared on the wire but never stamped by the projector, so a client
+            // saw every NPC at the neutral faction with a zeroed health pair.
+            sim.Faction = (int)Faction;
+            if (_unitStats != null)
+            {
+                sim.Health = _unitStats.CurrentHp.Value;
+                sim.MaxHealth = _unitStats.MaxHp.Value;
+                sim.HasRuntimeHealth = true;
+                sim.IsDead = !_unitStats.IsAlive;
+                sim.RobotShieldHp = _unitStats.ShitHp;
+            }
+
+            byte robotFlags = SimUnitState.RobotFlagStamped;
+            if (IsReprogrammed) robotFlags |= SimUnitState.RobotFlagReprogrammed;
+            if (IsDetached) robotFlags |= SimUnitState.RobotFlagDetached;
+            sim.RobotFlags = robotFlags;
+            sim.RobotAux = 0;
+            sim.RobotState = 0;
+            sim.RobotAngle = 0;
+            sim.RobotLamp = 0;
+            sim.RobotEvents = 0;
+            sim.RobotTransmitter = 0;
+
+            IReplicatedUnitExtras extras = ReplicatedExtras;
+            if (extras != null)
+            {
+                extras.StampReplicatedExtras(ref sim);
+            }
+
             // Identity and definition are re-asserted on the LIVE record for the same reason
             // CaptureSimState re-asserts them on its copy — and this is the only per-tick writer, so
             // it is the only place that can repair a record whose slot appeared late.
@@ -323,6 +353,34 @@ namespace PFE.Entities.Units
         /// </summary>
         [LocalOnly(Note = "View seam to the rig's animation/weapon components; never replicated itself")]
         private IUnitAvatarViewSource _avatarViewSource;
+
+        [LocalOnly(Note = "View seam to the robot/trap/boss replicated extras source; resolved lazily")]
+        private IReplicatedUnitExtras _replicatedExtras;
+        [LocalOnly(Note = "Derived cache; whether the extras lookup has run, never replicated")]
+        private bool _replicatedExtrasResolved;
+
+        private IReplicatedUnitExtras ReplicatedExtras
+        {
+            get
+            {
+                if (!_replicatedExtrasResolved)
+                {
+                    _replicatedExtrasResolved = true;
+                    _replicatedExtras = GetComponentInChildren<IReplicatedUnitExtras>(true);
+                }
+
+                return _replicatedExtras;
+            }
+        }
+
+        /// <summary>
+        /// Whether this unit's definition vulnerability baseline has been seeded at least once. A
+        /// mirrored unit spawned mid-session can reach <see cref="ApplyMirroredState"/> before (or
+        /// without) the spawner's Initialize pass, and a neutral table would make its EMP/fire/cryo
+        /// predictions disagree with the host.
+        /// </summary>
+        [LocalOnly(Note = "Derived seeding latch for the mirror path; never replicated")]
+        private bool _vulnerabilityBaselineSeeded;
 
         /// <summary>Install (or clear, with null) the avatar view source <see cref="CaptureSimState"/>
         /// stamps from. Called once by the rig owner after the components it reads exist.</summary>
@@ -448,6 +506,7 @@ namespace PFE.Entities.Units
         {
             HostWriteGuard.CheckRestore();
 
+            bool wasDead = SimData.IsDead;
             ApplyUnitState(state);
 
             // The position is deliberately NOT written here — PfeUnitMirror owns it so it can ease
@@ -495,6 +554,52 @@ namespace PFE.Entities.Units
             }
 
             ApplyMirroredVitals(state);
+            EnsureMirroredDefinitionSeeds();
+
+            // v21 robot block: faction/reprogrammed/detached are generic game truth; the extras
+            // component owns the kind-specific visuals and mode state.
+            if ((state.RobotFlags & SimUnitState.RobotFlagStamped) != 0)
+            {
+                int factionValue = state.Faction;
+                if (factionValue >= 0 && factionValue <= 100)
+                {
+                    _instanceFaction = (FactionType)factionValue;
+                }
+
+                IsReprogrammed = (state.RobotFlags & SimUnitState.RobotFlagReprogrammed) != 0;
+                if ((state.RobotFlags & SimUnitState.RobotFlagDetached) != 0)
+                {
+                    SetDetached();
+                }
+            }
+
+            IReplicatedUnitExtras extras = ReplicatedExtras;
+            if (extras != null)
+            {
+                extras.ApplyReplicatedExtras(in state);
+                if (state.IsDead && !wasDead)
+                {
+                    extras.ApplyMirroredDeath();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Seed the definition's non-living flag and vulnerability baseline on a mirrored unit that
+        /// may never have run the spawner's Initialize pass (a host-spawned replica). Once seeded,
+        /// never overwritten — Boss Ultra's live EMP override lives on the same baseline.
+        /// </summary>
+        private void EnsureMirroredDefinitionSeeds()
+        {
+            if (_stats == null || _unitStats == null) return;
+
+            _unitStats.isNonLiving = _stats.isNonLiving;
+            if (_vulnerabilityBaselineSeeded) return;
+
+            _vulnerabilityBaselineSeeded = true;
+            if (_stats.fraction == FactionType.Player) return;
+
+            _unitStats.SetVulnerabilityBaseline(_stats.vulnerabilities);
         }
 
         /// <summary>
@@ -517,6 +622,11 @@ namespace PFE.Entities.Units
             // status, and so the local player's own downed prompt agrees with host truth.
             SimData.IsDown = state.IsDown;
             SimData.DebtProgress = state.DebtProgress;
+
+            if (_unitStats != null && state.RobotShieldHp >= 0f)
+            {
+                _unitStats.ShitHp = state.RobotShieldHp;
+            }
 
             if (_unitStats == null || !state.HasRuntimeHealth) return;
 
@@ -1857,6 +1967,7 @@ namespace PFE.Entities.Units
             }
 
             _unitStats.isNonLiving = _stats.isNonLiving;
+            _vulnerabilityBaselineSeeded = true;
 
             if (_stats.fraction == FactionType.Player)
             {
@@ -6991,6 +7102,7 @@ namespace PFE.Entities.Units
         /// </summary>
         public virtual void Otryv()
         {
+            if (SimAuthorityContext.IsClientPeer) return;
             SetDetached();
         }
 

@@ -472,13 +472,25 @@ namespace PFE.Sim.State
         [SimReconcile(SimReconcileRule.Snap)]
         public int LootState;
 
-        // ── Wire serialization (v7) ──────────────────────────────────────────
+        /// <summary>
+        /// The object's live <c>runtimeState.isOpen</c>, for a non-door stateful box such as a spent
+        /// robocell. Carried beside <see cref="LootState"/> because the robocell network spends the
+        /// cell by opening it rather than by looting it: a client that never learned the cell was
+        /// opened would draw an armed cell and let the player try the interaction again (the host
+        /// would refuse, but the picture and the prompt would disagree). A zero record is still
+        /// refused by the receiver; at least one of the two flags must be set.
+        /// </summary>
+        [SimReconcile(SimReconcileRule.Snap)]
+        public bool IsOpen;
+
+        // ── Wire serialization (v7; v21 adds the robocell open flag) ─────────
 
         /// <summary>Appends this record to <paramref name="writer"/> in declaration order.</summary>
         public readonly void WriteTo(System.IO.BinaryWriter writer)
         {
             writer.Write(ObjectIndex);
             writer.Write(LootState);
+            writer.Write(IsOpen);
         }
 
         /// <summary>Reads one record from <paramref name="reader"/> in the same order
@@ -489,24 +501,26 @@ namespace PFE.Sim.State
             {
                 ObjectIndex = reader.ReadInt32(),
                 LootState = reader.ReadInt32(),
+                IsOpen = reader.ReadBoolean(),
             };
         }
 
         public readonly bool Equals(SimObjectState other)
         {
-            return ObjectIndex == other.ObjectIndex && LootState == other.LootState;
+            return ObjectIndex == other.ObjectIndex && LootState == other.LootState
+                && IsOpen == other.IsOpen;
         }
 
         public override readonly bool Equals(object obj) => obj is SimObjectState other && Equals(other);
 
         public override readonly int GetHashCode()
         {
-            unchecked { return (ObjectIndex * 397) ^ LootState; }
+            unchecked { return ((ObjectIndex * 397) ^ LootState) * 397 ^ IsOpen.GetHashCode(); }
         }
 
         public override readonly string ToString()
         {
-            return $"SimObjectState(index={ObjectIndex} lootState={LootState})";
+            return $"SimObjectState(index={ObjectIndex} lootState={LootState} open={IsOpen})";
         }
     }
 

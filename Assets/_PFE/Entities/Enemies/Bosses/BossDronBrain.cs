@@ -213,6 +213,8 @@ namespace PFE.Entities.Enemies.Bosses
 
         public override void SimTick(int tickIndex)
         {
+            if (PFE.Core.SimAuthorityContext.IsClientPeer) return;
+
             if (_controller == null)
             {
                 return;
@@ -616,6 +618,8 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         bool EmitChild()
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return false;
+
             RoomInstance room = Room;
             if (room == null) return false;
 
@@ -708,6 +712,8 @@ namespace PFE.Entities.Enemies.Bosses
             _controller.EmitParticle("metal", burst);
 
             Enemy?.Sound?.Play("expl_e", transform.position);
+
+            _replicatedEvents ^= PFE.Sim.State.SimUnitState.RobotEventBossBurst;
         }
 
         /// <summary>

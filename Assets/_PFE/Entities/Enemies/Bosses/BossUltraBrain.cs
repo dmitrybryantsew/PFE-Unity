@@ -131,6 +131,10 @@ namespace PFE.Entities.Enemies.Bosses
         /// <summary><c>usil</c> (<c>:31</c>) — the phase-two flag, set once at half HP.</summary>
         [SerializeField] bool _usil;
 
+        byte _lastMirroredUltraEvents;
+        bool _mirroredUltraEventsInitialized;
+        int _mirroredAttState;
+
         /// <summary><c>thWeapon.forceRot</c> — see <see cref="GrenadeRotationPerTick"/>.</summary>
         [SerializeField] float _forceRot;
 
@@ -260,6 +264,8 @@ namespace PFE.Entities.Enemies.Bosses
 
         public override void SimTick(int tickIndex)
         {
+            if (PFE.Core.SimAuthorityContext.IsClientPeer) return;
+
             if (_controller == null)
             {
                 return;
@@ -599,6 +605,7 @@ namespace PFE.Entities.Enemies.Bosses
             }
 
             EmitAtAs3(id, new Vector2(x, y));
+            _replicatedEvents ^= PFE.Sim.State.SimUnitState.RobotEventTelegraph;
         }
 
         // ── facing (:420-436) ────────────────────────────────────────────────────────────────────
@@ -728,6 +735,8 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         void CastShield()
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
+
             if (!BossUltraRules.ShouldCastShield(ShieldHp, _tShit, GlobalDifficulty.Value, CurrentHpFraction))
             {
                 return;
@@ -749,6 +758,8 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         void EnterEnhancedPhase()
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
+
             _usil = true;
             _tShit = BossUltraRules.PhaseShieldTimer;
 
@@ -757,10 +768,15 @@ namespace PFE.Entities.Enemies.Bosses
             // `currentWeapon.vis.visible = false; currentWeapon2.vis.visible = true;` (:443-444). The
             // gatling is replaced, not upgraded in place: both mounts exist from the spawn, and the swap
             // is a visibility flip. `robogatp2` is built hidden — see BossUltraController.EquipBossWeapons.
-            Enemy?.GetWeaponMount(WeaponGatling)?.SetHeldVisualVisible(false);
-            Enemy?.GetWeaponMount(WeaponGatlingEnhanced)?.SetHeldVisualVisible(true);
+            ApplyGatlingVisual(true);
 
             SetPhase(2);
+        }
+
+        void ApplyGatlingVisual(bool enhanced)
+        {
+            Enemy?.GetWeaponMount(WeaponGatling)?.SetHeldVisualVisible(!enhanced);
+            Enemy?.GetWeaponMount(WeaponGatlingEnhanced)?.SetHeldVisualVisible(enhanced);
         }
 
         /// <summary>
@@ -806,8 +822,7 @@ namespace PFE.Entities.Enemies.Bosses
             {
                 _usil = false;
                 SetPhase(1);
-                Enemy?.GetWeaponMount(WeaponGatling)?.SetHeldVisualVisible(true);
-                Enemy?.GetWeaponMount(WeaponGatlingEnhanced)?.SetHeldVisualVisible(false);
+                ApplyGatlingVisual(false);
             }
         }
 
@@ -967,6 +982,7 @@ namespace PFE.Entities.Enemies.Bosses
             _controller.EmitParticle("metal", burst);
 
             Enemy?.Sound?.Play("expl_e", transform.position);
+            _replicatedEvents ^= PFE.Sim.State.SimUnitState.RobotEventBossBurst;
         }
 
         /// <summary>
@@ -977,6 +993,58 @@ namespace PFE.Entities.Enemies.Bosses
         /// <b><c>thWeapon.vis.visible = false</c> is unconditional</b> — the grenade launcher is never
         /// drawn, not even while it fires. It is a hull-mounted pod the sprite sheet has no frame for.
         /// </remarks>
+        public override void StampReplicatedExtras(ref PFE.Sim.State.SimUnitState state)
+        {
+            base.StampReplicatedExtras(ref state);
+            if (_usil) state.RobotFlags |= PFE.Sim.State.SimUnitState.RobotFlagBossPhaseTwo;
+            state.RobotState = (byte)(_usil ? 2 : Mathf.Clamp(PhaseIndex, 1, 255));
+            state.RobotLamp = (byte)(((_attState & 0x0F) << 4) | (_aiState & 0x0F));
+        }
+
+        public override void ApplyReplicatedExtras(in PFE.Sim.State.SimUnitState state)
+        {
+            byte changed = _mirroredUltraEventsInitialized
+                ? (byte)(state.RobotEvents ^ _lastMirroredUltraEvents)
+                : (byte)0;
+            _mirroredUltraEventsInitialized = true;
+            _lastMirroredUltraEvents = state.RobotEvents;
+
+            bool usil = (state.RobotFlags & PFE.Sim.State.SimUnitState.RobotFlagBossPhaseTwo) != 0;
+            if (_usil != usil)
+            {
+                _usil = usil;
+                if (usil) _tShit = BossUltraRules.PhaseShieldTimer;
+                ApplyGatlingVisual(usil);
+            }
+
+            _mirroredAttState = (state.RobotLamp >> 4) & 0x0F;
+
+            base.ApplyReplicatedExtras(in state);
+            SyncEmpVulnerability();
+
+            if ((changed & PFE.Sim.State.SimUnitState.RobotEventTelegraph) != 0)
+            {
+                PlayMirroredTelegraph();
+            }
+        }
+
+        void PlayMirroredTelegraph()
+        {
+            if (_controller == null) return;
+
+            string id = _mirroredAttState == 0 ? "laser"
+                : (_mirroredAttState == 1 ? "plasma"
+                : (_mirroredAttState == 4 ? "spark" : null));
+            if (id == null) return;
+
+            Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+            Vector2 offset = new Vector2(
+                UnityEngine.Random.value * 100f - 50f,
+                UnityEngine.Random.value * 50f);
+            _controller.EmitParticle(id, centre + offset);
+        }
+
         protected override string ResolveAnimState()
         {
             if (_controller == null) return null;

@@ -130,6 +130,10 @@ namespace PFE.Entities.Enemies.Archetypes
             animator.SetVisualScale(new Vector2(scale, scale));
         }
 
+        /// <summary>Re-apply the definition-derived visual (the mega dron's 1.5× scale) after a
+        /// mirrored record lands, so a host-spawned replica draws the same silhouette.</summary>
+        public void ApplyReplicatedVariantVisual() => ApplyMegaDronVisualScale();
+
         private static int ResolveVariantTr(UnitDefinition definition)
         {
             if (definition == null || string.IsNullOrEmpty(definition.id)) return 0;

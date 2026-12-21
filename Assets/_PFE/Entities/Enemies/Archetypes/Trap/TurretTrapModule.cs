@@ -285,6 +285,19 @@ namespace PFE.Entities.Enemies.Archetypes
         }
 
         /// <summary>
+        /// Client mirror: adopt the host's shutter flag and ladder state so the lamp, shutter and
+        /// axis tracking agree without running the host's AI. The barrel angle is written by
+        /// <c>TrapBrain.ApplyReplicatedExtras</c> straight onto the ranged controller's
+        /// <c>State.Rot</c>/<c>ForceRot</c>, which <c>TurretPartPresenter</c> already draws.
+        /// </summary>
+        public void ApplyMirroredState(int hidden, int aiState)
+        {
+            _hidden = hidden < 0 ? 0 : (hidden > 2 ? 2 : hidden);
+            _ai.State = aiState < TurretAIStateMath.Dormant ? TurretAIStateMath.Dormant
+                : (aiState > TurretAIStateMath.Attacking ? TurretAIStateMath.Attacking : aiState);
+        }
+
+        /// <summary>
         /// <c>UnitTurret.hack(mode)</c>'s ladder half (<c>:385-414</c>):
         /// <c>0</c> → <c>aiState = 0</c>; <c>1</c> → <c>aiState = 1; aiSpok = 0; celUnit = null</c>.
         /// </summary>
@@ -357,6 +370,8 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         public override void Tick(int tickIndex)
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
+
             EnemyWeaponMount mount = Host.TurretMount;
 
             if (mount != null)

@@ -62,7 +62,7 @@ namespace PFE.Tests.Editor.Core
             // bumps and could never fail, which is the exact failure mode a stripped-source lint is
             // supposed to prevent. A bump must update this line in the same commit — v20 is the
             // campaign sync kinds (19/20/21) carrying triggers, quests and campaign identity.
-            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 20;",
+            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 21;",
                 "The handshake shares this constant. A rollback to 19 admits a peer that drops " +
                 "CampaignState/CampaignFlag/CampaignQuest as unknown envelopes.");
             AssertContains(Read(EnvelopePath), "PlayerCommandBatch = 8",
