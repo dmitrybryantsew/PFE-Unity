@@ -526,9 +526,6 @@ namespace PFE.Entities.Enemies.Archetypes
             // made a robot's alarm call quieter than its own footsteps.
             _controller.MakeNoise(Mathf.RoundToInt(_controller.NoiseRun * AlarmNoiseMultiplier), true);
 
-            // TODO(ROBOT-06): AS3 `UnitAIRobot.budilo` calls `loc.robocellActivate()` here — the
-            // robot-cell spawn hook is reserved for Task 6.
-
             FactionType faction = _controller.Faction;
             bool shouterIsRobot = _controller.IsMechanical;
             Vector2 selfPx = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel;
@@ -562,6 +559,15 @@ namespace PFE.Entities.Enemies.Archetypes
 
                     other.Alarma(alertPx.x + jitter.X, alertPx.y + jitter.Y);
                 }
+            }
+
+            // AS3 `UnitAIRobot.budilo` (<c>UnitAIRobot.as:128-132</c>): `super.budilo(param1);` then
+            // `loc.robocellActivate();` — every still-armed robocell in the room wakes up and ejects a
+            // robot. Runs after the shout's own same-faction sweep, so the newly created robots do not
+            // receive this shout (the oracle's order: createUnit only calls `emergence(30)` + `step()`).
+            if (_controller.Room != null)
+            {
+                RobocellNetwork.ActivateRoom(_controller.Room);
             }
         }
 

@@ -92,6 +92,23 @@ namespace PFE.Systems.Map
         /// </summary>
         public bool noHolesPlace = false;
 
+        /// <summary>
+        /// AS3 <c>Location.homeStable</c> (<c>Location.as:189, 323-326</c>): a base location, set by
+        /// <c>Land.as:356-373</c>'s conf-10 cells (<c>&lt;options home="1"&gt;</c>). Every unit
+        /// <c>Location.createUnit</c> spawns here is forced to <see cref="FactionType.Player"/> and
+        /// <c>warn = 0</c> (<c>Location.as:1224-1228</c>), and the location raises no XP scatter
+        /// (<c>Location.as:2145-2148</c>, already modelled by <c>LandCellPlan.XpBonuses</c>).
+        /// </summary>
+        public bool homeStable = false;
+
+        /// <summary>
+        /// AS3 <c>Location.homeAtk</c> (<c>Location.as:191, 327-330</c>): an attack-variant base,
+        /// set by <c>Land.as:374-386</c>'s conf-11 cells (<c>stable_pi_atk</c>). Every spawned
+        /// <c>UnitTurret</c> gets <c>hack(2)</c> — <see cref="FactionType.Player"/> and
+        /// <see cref="UnitInstance.reprogrammed"/> (<c>Location.as:1229-1238</c>).
+        /// </summary>
+        public bool homeAtk = false;
+
         // Lists of entities
         [NonSerialized]
         public List<UnitInstance> units = new List<UnitInstance>();
@@ -1451,6 +1468,16 @@ namespace PFE.Systems.Map
         /// silent placement means the unit definition's value, not the player's.</para>
         /// </summary>
         public FactionType? fraction = null;
+
+        /// <summary>
+        /// AS3 <c>UnitTurret.reprog</c> (<c>UnitTurret.as:23</c>) as a placement fact: true when the
+        /// spawn path applies <c>hack(2)</c> (homeAtk, <c>Location.as:1229-1238</c>) or a saved
+        /// reprogrammed turret. <c>UnitController.IsReprogrammed</c> reads this at
+        /// <c>ApplyPlacement</c>; it is what lets a reprogrammed turret scan every room unit
+        /// (<c>UnitTurret.as:525-560</c>) without making an ordinary authored <c>fraction="100"</c>
+        /// camp turret scan the room it is meant to calmly guard.
+        /// </summary>
+        public bool reprogrammed = false;
 
         /// <summary>
         /// The facing this placement resolved to: 1 = right, -1 = left.

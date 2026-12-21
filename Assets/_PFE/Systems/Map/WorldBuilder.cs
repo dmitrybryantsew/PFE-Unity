@@ -1140,6 +1140,15 @@ namespace PFE.Systems.Map
                         noHolesPlace: true,
                         postMusic: landContext.PostMusic));
 
+                    // AS3 Land.as:356-386 / Location.as:323-330: a conf-10 cell sets `home`, which
+                    // turns into `Location.homeStable`, and a conf-11 cell sets `atk` → `homeAtk`.
+                    // The flags have to land before FinalizeRoom → RoomPopulator.PopulateRoom on
+                    // pass 3, because CreateUnit applies both rules to every record it spawns
+                    // (Location.as:1224-1238): homeStable forces F_PLAYER, homeAtk calls hack(2) on
+                    // every turret. `stable_pi_atk` (conf 11) is the shipped consumer.
+                    room.homeStable = cell.Home;
+                    room.homeAtk = cell.Atk;
+
                     landMap.AddRoom(room, pos);
 
                     // The cell's z = 1 interior. AS3 fills `locs[x][y][1]` from the cell's own

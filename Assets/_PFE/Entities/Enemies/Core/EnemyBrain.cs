@@ -2441,21 +2441,41 @@ namespace PFE.Entities.Enemies
         ///     (<c>UnitTurret.as:547-557</c>, <c>Location.as:1231-1233</c>) scan all <c>loc.units</c>
         ///     with <c>candidate.fraction != ownFaction</c>.</item>
         /// </list></para>
+        ///
+        /// <para><b>The turret arm is gated on <c>reprog</c>, not on <c>fraction == F_PLAYER</c>.</b>
+        /// A camp turret authored <c>fraction="100"</c> without being hacked has <c>reprog == false</c>
+        /// in AS3 and behaves calmly (attacks only an attacker through <c>priorUnit</c>); a
+        /// <c>homeAtk</c> turret (hacked with <c>hack(2)</c> at spawn) and a turret captured by a
+        /// <c>hack_robot</c> terminal have <c>IsReprogrammed == true</c> and scan the room.
+        /// <c>UnitNpcBrain</c> and <c>PetBrain</c> override this to <c>true</c> for the other two
+        /// AS3 classes that scan.</para>
+        ///
+        /// <para>Reprogrammed turrets skip <c>IsNonLiving</c> (<c>doop</c>) targets — AS3
+        /// <c>UnitTurret.as:549</c>'s <c>!u.doop</c> term; the candidate sweep below enforces that
+        /// for every brain's <c>entry.NonLiving</c>.</para>
         /// </summary>
         protected virtual bool ScansAllRoomUnits =>
-            _controller != null && _controller.Faction == FactionType.Player;
+            _controller != null && _controller.IsReprogrammed;
 
         /// <summary>
         /// Pure target-pool admission rule matching AS3's <c>Unit.findCel</c> vs
-        /// <c>UnitTurret</c>/<c>UnitNPC</c>/<c>UnitPet.findCel</c> split.
+        /// <c>UnitTurret</c>/<c>UnitNPC</c>/<c>UnitPet.findCel</c> split. <paramref name="candidateIsNonLiving"/>
+        /// carries AS3's <c>doop</c> refusal (<c>UnitTurret.as:549</c>'s <c>!u.doop</c>): a scenery unit
+        /// (a transmitter, a trap, …) is never a candidate, however broadly the brain scans.
         /// </summary>
         public static bool ShouldAdmitTargetCandidate(
             FactionType candidateFaction,
             FactionType ownFaction,
             bool candidateIsPlayer,
             bool scansAllRoomUnits,
-            bool candidateIsRetaliationTarget = false)
+            bool candidateIsRetaliationTarget = false,
+            bool candidateIsNonLiving = false)
         {
+            if (candidateIsNonLiving)
+            {
+                return false;
+            }
+
             if (!FactionPermitsTargeting(candidateFaction, ownFaction))
             {
                 return false;
@@ -2558,7 +2578,8 @@ namespace PFE.Entities.Enemies
                     ownFaction,
                     entry.IsPlayer,
                     scansAllRoomUnits,
-                    candidateIsRetaliationTarget: ReferenceEquals(candidate, _retaliationTarget)))
+                    candidateIsRetaliationTarget: ReferenceEquals(candidate, _retaliationTarget),
+                    candidateIsNonLiving: entry.NonLiving))
                 {
                     _targetCandidates.Add(candidate);
                 }
@@ -2575,7 +2596,8 @@ namespace PFE.Entities.Enemies
                     ownFaction,
                     _blackboard.TargetUnit.IsPlayer,
                     scansAllRoomUnits,
-                    candidateIsRetaliationTarget: ReferenceEquals(_blackboard.TargetUnit, _retaliationTarget)) &&
+                    candidateIsRetaliationTarget: ReferenceEquals(_blackboard.TargetUnit, _retaliationTarget),
+                    candidateIsNonLiving: _blackboard.TargetUnit.IsNonLiving) &&
                 // ...and the same invulnerable-player refusal as the sweep above, for the same reason:
                 // a cutscene that starts while a unit is mid-engagement must break that engagement, not
                 // let the remembered target ride through the new admission test on a technicality.

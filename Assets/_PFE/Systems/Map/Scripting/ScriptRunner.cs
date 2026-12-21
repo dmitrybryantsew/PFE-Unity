@@ -876,6 +876,16 @@ namespace PFE.Systems.Map.Scripting
                     else SecurityRuntime.RaiseAlarm(room, AlarmOrigin(room, owner), owner?.objectId);
                     break;
 
+                // Robocells — `World.w.loc.robocellActivate()` (Script.as:502-505). Every armed
+                // robocell in the room ejects one robot and is spent; `genA1`'s inline script in
+                // rooms_prob/generator and the robocell trigger rooms in rooms_nio/rooms_prob all
+                // author this command. It is `robocellActivate`, not `signal`: a scripted room
+                // chooses robots explicitly rather than piggybacking on the alarm.
+                case "robots":
+                    if (room == null) ReportMissing("robots");
+                    else RobocellNetwork.ActivateRoom(room);
+                    break;
+
                 // ── Prob-room wave ────────────────────────────────────────────────────────────────
                 case "wave":
                     // AS3 `Script.as:523-529` — `World.w.loc.prob.beginWave()`, and the ONLY caller of

@@ -496,9 +496,12 @@ namespace PFE.Systems.Map
 
             // Location.as:1161-1188. Two arms, and the second is a genuine fallback rather than an
             // error path: it fires when randomUnit declines (`""`), and it creates the REQUESTED id.
-            // The oracle's guard is `if(_loc13_ == "" && !this.homeStable || _loc9_ == null)`; the port
-            // has no `homeStable` (the `home` option) and `_loc9_` can never be null here, so the guard
-            // reduces to `family == ""`.
+            // The oracle's guard is `if(_loc13_ == "" && !this.homeStable || _loc9_ == null)`. The port's
+            // `_loc9_` equivalent can never be null when the fallback is reached (it is only created in
+            // the first arm, which runs only when `family != ""`), so the `|| _loc9_ == null` term is
+            // always true here and the guard reduces to `family == ""` whether or not the location is
+            // homeStable. The homeStable flag is still applied to the spawned record at the tail below
+            // (Location.as:1224-1228), which is where it changes gameplay.
             //
             // The oracle does NOT spawn the id the room authored — it spawns a VARIANT of it.
             // Location.createUnit() (Location.as:1169/1185) calls randomCid() and hands the result to
@@ -645,6 +648,11 @@ namespace PFE.Systems.Map
                 digger = digger
             };
 
+            // AS3 Location.as:1224-1238 — the location's homeStable / homeAtk overrides run right
+            // after `createUnit` has built and placed the unit, so every spawn path (authored
+            // placement, random enemy, hidden spawn, prob wave, robocell robot) sees them.
+            ApplyHomeLocationRules(room, unit);
+
             // AS3 UnitZombie.setPos (UnitZombie.as:192-213) — the bury, resolved here because this is
             // the port's `setPos`: the tiles are final (RoomSetup applies the border and carves the
             // doors before it populates) and the room is not active yet, which is the state AS3's own
@@ -743,6 +751,130 @@ namespace PFE.Systems.Map
                 objectDefinitions: ResourcesObjectDefinitionProvider.Shared);
 
             return room.units.Count > before ? room.units[room.units.Count - 1] : null;
+        }
+
+        /// <summary>
+        /// AS3 <c>Interact.genRobot()</c>'s spawn call (<c>Interact.as:1478</c>):
+        /// <c>loc.createUnit("robot", X, Y, true, null, null, 30)</c>. The requested id <c>robot</c>
+        /// resolves through <see cref="UnitVariantResolver"/> to the real <c>robobrain</c> asset
+        /// (<c>UnitRobobrain.as:11</c>), and the room's level/faction come through the same
+        /// <see cref="CreateUnit"/> path every authored spawn uses.
+        ///
+        /// <para><b>Position is verbatim.</b> AS3's <c>param4 = true</c> takes the <c>putLoc(object.X,
+        /// object.Y)</c> arm (<c>Location.as:1205-1207</c>) instead of the sprite-width centring arm, so
+        /// <c>as3PlacementTile</c> stays null and the robocell's own pixel position is used as-is.
+        /// </para>
+        ///
+        /// <para><b>The <c>30</c> is emergence, not an alert state.</b> <c>Location.as:1249-1252</c>
+        /// feeds <c>param7</c> to <c>Unit.emergence</c> (<c>Unit.as:1910-1913</c>), a 30-frame rise/fade
+        /// the port has no seam for — the same recorded gap as <c>BossSummonSpawner</c>. Everything else
+        /// about the spawn (level, hero roll, facing, variant) is applied by <see cref="CreateUnit"/>.
+        /// </para>
+        /// </summary>
+        public static UnitInstance SpawnRobocellRobot(
+            RoomInstance room,
+            Vector2 pixelPosition,
+            IRngService rng = null)
+        {
+            if (room == null) return null;
+
+            int before = room.units.Count;
+
+            CreateUnit(
+                room,
+                unitId: RobocellNetwork.RobotUnitId,
+                x: pixelPosition.x,
+                y: pixelPosition.y,
+                entityId: default,
+                unitDefinitions: ResourcesUnitDefinitionProvider.Shared,
+                controllerId: null,
+                attributes: new List<MapObjectAttributeData>(),
+                turn: null,
+                difficulty: ResolveLocationDifficulty(room.difficulty),
+                // One stream shared across a whole robocell activation (RobocellNetwork.ActivateRoom
+                // derives it once), so multi-cell spawns draw different facings/elite rolls. A caller
+                // with no stream gets a fresh room-derived one.
+                rng: rng ?? ResolveSpawnRng(room, null),
+                definitionCid: null,
+                enemyContext: EnemyContextFor(room),
+                water: false,
+                as3PlacementTile: null,
+                objectDefinitions: ResourcesObjectDefinitionProvider.Shared);
+
+            return room.units.Count > before ? room.units[room.units.Count - 1] : null;
+        }
+
+        /// <summary>
+        /// The RNG a runtime spawn (a robocell robot, an alarm reinforcement) should draw from: the
+        /// room's own spawn sub-stream, the same stream <see cref="PopulateRoom"/> uses. Public because
+        /// <see cref="RobocellNetwork.ActivateRoom"/> derives one stream per activation and shares it
+        /// across the robots it creates.
+        /// </summary>
+        public static IRngService ResolveRuntimeSpawnRng(RoomInstance room)
+        {
+            return ResolveSpawnRng(room, null);
+        }
+
+        /// <summary>
+        /// AS3 <c>Location.createUnit</c>'s trailing home-location overrides
+        /// (<c>Location.as:1224-1238</c>).
+        ///
+        /// <code>
+        /// if(this.homeStable) { _loc9_.fraction = Unit.F_PLAYER; _loc9_.warn = 0; }
+        /// if(this.homeAtk) {
+        ///    if(_loc9_ is UnitTurret) { (_loc9_ as UnitTurret).hack(2); }
+        ///    else if(Math.random() &lt; 0.5) { …blood decal… }
+        /// }
+        /// </code>
+        ///
+        /// <para><b><c>hack(2)</c> is three facts, not one.</b> <c>UnitTurret.as:407-413</c> sets
+        /// <c>reprog = true</c>, <c>fraction = F_PLAYER</c> and <c>xp = 0</c>, then <c>warn = 0</c>. The
+        /// placement record carries the first two; <c>xp</c> is paid only on a kill and the port's
+        /// placement has no xp slot, and <c>warn</c> has no port field (the same gap
+        /// <c>UnitController.Command("fraction")</c> already records). The <c>reprogrammed</c> flag is
+        /// load-bearing: it is what makes the turret scan the whole room (<c>UnitTurret.as:525-560</c>)
+        /// rather than behave like an ordinary calm <c>fraction="100"</c> camp placement. The blood
+        /// decal is visual-only and not modelled.</para>
+        /// </summary>
+        public static void ApplyHomeLocationRules(RoomInstance room, UnitInstance unit)
+        {
+            if (room == null || unit == null) return;
+
+            if (room.homeStable)
+            {
+                unit.fraction = FactionType.Player;
+            }
+
+            if (room.homeAtk && IsTurretUnit(unit))
+            {
+                unit.fraction = FactionType.Player;
+                unit.reprogrammed = true;
+            }
+        }
+
+        /// <summary>
+        /// Whether a spawn record is an AS3 <c>UnitTurret</c> — the class check <c>Location.as:1231</c>
+        /// uses to decide which homeAtk spawns receive <c>hack(2)</c>.
+        ///
+        /// <para><b>By id/controller token, not a class reference.</b> <c>RoomPopulator</c> runs before
+        /// any controller exists; every <c>UnitTurret</c> family member resolves to a <c>turretN</c> id
+        /// (<c>UnitTurret.as:94</c>, through <c>UnitVariantResolver.TurretId</c>), and the placement's
+        /// <c>cl</c> or the definition's <c>cont</c> spells <c>UnitTurret</c>. The other trap classes
+        /// (<c>mtrap</c>, <c>transmitter</c>, <c>mwall</c>, …) contain no <c>turret</c> token, so they
+        /// fall through to the untouched arm.</para>
+        /// </summary>
+        public static bool IsTurretUnit(UnitInstance unit)
+        {
+            if (unit == null) return false;
+
+            if (!string.IsNullOrEmpty(unit.unitId) &&
+                unit.unitId.IndexOf("turret", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            return !string.IsNullOrEmpty(unit.controllerId) &&
+                   unit.controllerId.IndexOf("turret", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         /// <summary>

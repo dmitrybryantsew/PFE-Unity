@@ -81,6 +81,13 @@ namespace PFE.Systems.Map.Scripting
             // RoomsProb/RoomsSerial and a raider's own alarm script both land here.
             "alarm",
 
+            // Robocell network. `robots` is `World.w.loc.robocellActivate()` (Script.as:502-505): the
+            // scripted rooms that author it — rooms_nio/room_2_0 and room_4_0, rooms_prob/director,
+            // data, generator, sentinels — each stand a room's robocells up when their trigger (+
+            // `genA1`'s area in generator) fires. It was reported rather than run until
+            // RobocellNetwork existed, so those cells never spawned a robot.
+            "robots",
+
             // The prob-room wave trigger — `World.w.loc.prob.beginWave()` (Script.as:523-529). The six
             // wave-only prob rooms author it as a button, `<obj id="knop1"><scr><s act="wave"/></scr></obj>`;
             // it was reported rather than run until `ProbRoomSessions` gained a driver, because there was
@@ -118,8 +125,8 @@ namespace PFE.Systems.Map.Scripting
             // `checkall` re-runs every unit's `check`; the port's units have no `check` command.
             "checkall",
 
-            // `robots` activates the location's robocell.
-            "robots",
+            // `robots` is NOT here any more — it runs through `RobocellNetwork.ActivateRoom` from
+            // ScriptRunner (Script.as:502-505), which is the one thing scripted robocell rooms need.
 
             // Presentation with no ported consumer: `speceffect` (a screen shader) and `scene` (the
             // cutscene overlay — `World.showScene`, World.as:1565-1590, which needs the five

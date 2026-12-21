@@ -5366,6 +5366,16 @@ namespace PFE.Entities.Units
                 _instanceFaction = placement.fraction;
             }
 
+            // AS3 `UnitTurret.reprog` (<c>UnitTurret.as:23, 160-163, 396, 409</c>) — the explicit
+            // "this turret was reprogrammed" flag, as distinct from a merely authored
+            // `fraction="100"` placement. The placement record carries it when homeAtk applies
+            // `hack(2)` (<c>Location.as:1229-1238</c>); `TrapController.Hack(1/2)` also sets it at
+            // runtime. Sticky like `_instanceFaction`: a later silent placement must not erase it.
+            if (placement.reprogrammed)
+            {
+                IsReprogrammed = true;
+            }
+
             // AS3 `Unit.as:619-621` — the placement's `ai` attribute, read ONCE on the base unit into
             // `aiTip`, then interpreted by each family's own constructor (`UnitRaider.as:227-241`,
             // `UnitAlicorn.as:206-222`, `UnitAIRobot.as:49-52`, `UnitNecros.as:102`). The port had NO
@@ -6032,6 +6042,27 @@ namespace PFE.Entities.Units
         /// </summary>
         public virtual FactionType Faction =>
             _instanceFaction ?? (_stats != null ? _stats.fraction : FactionType.Neutral);
+
+        /// <summary>
+        /// AS3 <c>UnitTurret.reprog</c> (<c>UnitTurret.as:23</c>) — the explicit "reprogrammed"
+        /// flag, separate from <see cref="Faction"/>.
+        ///
+        /// <para><b>Why a second flag is needed.</b> An authored camp turret is placed with
+        /// <c>fraction="100"</c> (<c>F_PLAYER</c>) but never calls <c>hack()</c>, so AS3 leaves its
+        /// <c>reprog</c> false: <c>UnitTurret.findCel</c> takes the <c>if(!this.reprog) return
+        /// super.findCel()</c> arm (<c>:534-537</c>), which only targets the player (and refused
+        /// because same-faction) or a <c>priorUnit</c> that attacked it. Only a turret whose
+        /// <c>hack(1)</c>/<c>hack(2)</c> ran — or a <c>homeAtk</c> spawn, whose <c>hack(2)</c>
+        /// runs in <c>Location.createUnit</c> (<c>:1229-1238</c>) — sets <c>reprog = true</c> and
+        /// therefore scans every room unit (<c>:547-557</c>). Reading <c>Faction == Player</c>
+        /// instead would make every camp defence shoot across the room at raiders the player has
+        /// not engaged, which is a different game from the oracle's calm base turrets.</para>
+        ///
+        /// <para>Read by <c>EnemyBrain.ScansAllRoomUnits</c>; written by
+        /// <see cref="ApplyPlacement"/> (the placement's <c>reprogrammed</c> fact) and
+        /// <c>TrapController.Hack</c>.</para>
+        /// </summary>
+        public bool IsReprogrammed { get; protected set; }
 
         /// <summary>
         /// Whether a <c>IWeaponHoldPointSource</c> may be attached to <b>this unit's own

@@ -378,11 +378,14 @@ namespace PFE.Systems.Security
                 if (result.Kind == SecurityAttemptKind.Jammed)
                 {
                     // `fiascoRemine` — for `minetip == 6` that is `Interact.alarm()`, which raises the
-                    // room alarm and starts the 240-tick budilo pulse (Interact.as:540-543, :1440-1450).
-                    // Otherwise it is `Interact.explosion()` (:1413-1428): a real blast, not a fizzle.
+                    // room alarm, starts the 240-tick budilo pulse and calls `loc.robocellActivate()`
+                    // (Interact.as:540-543, :1440-1450). An `allact == "alarm"` panel overrides
+                    // `fiascoRemine` to `alarm2()` (:577-580, :1452-1465), which signals only and
+                    // deliberately leaves the robocells asleep. Otherwise it is `Interact.explosion()`
+                    // (:1413-1428): a real blast, not a fizzle.
                     if (profile.MineTip == 6)
                     {
-                        RaiseAlarm(room, obj.position, obj.objectId);
+                        RaiseInteractAlarm(room, obj);
                     }
                     else
                     {
@@ -421,6 +424,17 @@ namespace PFE.Systems.Security
             result = SecurityRules.Resolve(profile, actor, rng, hasPin: actor.Pins > 0, hasKey: hasKey);
             Commit(obj, profile);
             LogResult(obj, result);
+
+            // `fiascoUnlock` (`Interact.as:573-576`) is set only when `allact == "robocell"`, and runs
+            // from every branch that seizes the lock: the pick/repair pool emptying (`Jammed`,
+            // :1085-1094, :1146-1155, :1171-1174) and the terminal attempt counter running out
+            // (`LockedOut`, :1131-1140). `robocellFail()` then wakes every robocell in the room
+            // (:1467-1470). A successful unlock does not — it opens the cell normally instead.
+            if (result.Terminal &&
+                string.Equals(obj.GetAllAct(), RobocellNetwork.RobocellAllAct, StringComparison.OrdinalIgnoreCase))
+            {
+                RobocellNetwork.ActivateRoom(room);
+            }
 
             return result.Succeeded ? SecurityGateOutcome.Opened : SecurityGateOutcome.Handled;
         }
@@ -507,9 +521,11 @@ namespace PFE.Systems.Security
             if (!SecurityRules.NeedBypass(profile, actor)) return false;
 
             // `if(this.mineTip == 6 && this.mine > 0)` — the alarm trap's crack branch (:1513-1526).
+            // It calls `fiascoRemine()` first, which is `Interact.alarm()` (:1440-1450) for a signal
+            // trap — `loc.signal()` plus `loc.robocellActivate()` — and `alarm2()` for an alarm panel.
             if (profile.MineTip == 6 && profile.Mine > 0)
             {
-                RaiseAlarm(room, obj.position, obj.objectId);
+                RaiseInteractAlarm(room, obj);
                 profile.Mine = 0;
                 Commit(obj, profile);
 
@@ -956,6 +972,34 @@ namespace PFE.Systems.Security
             // `Alarm` answers null for a room that is not a prob, which is the overwhelmingly common
             // case here — every ordinary room raises alarms.
             PFE.Systems.Map.Streaming.RoomTransitionManager.Instance?.ProbSessions?.Alarm(room);
+        }
+
+        /// <summary>
+        /// AS3 <c>Interact.alarm()</c> (<c>Interact.as:1440-1450</c>) — the signal-trap disaster:
+        /// <c>this.loc.signal(); this.loc.robocellActivate();</c>.
+        ///
+        /// <para><b>Why this is separate from <see cref="RaiseAlarm"/>.</b> <c>signal()</c> is raised
+        /// from several places that must <i>not</i> wake the robocells: the <c>alarm</c> script command
+        /// (<c>Script.as:480-483</c>), a unit's authored alarm script, and <c>Interact.alarm2()</c>
+        /// (<c>Interact.as:1452-1465</c>), which an <c>allact == "alarm"</c> panel uses for both its
+        /// own signal-mine failure (<c>:577-580</c> overrides <c>fiascoRemine</c>) and an intruder
+        /// stepping on its area. None of those call <c>robocellActivate()</c> in the oracle. Only the
+        /// plain signal trap's <c>alarm()</c> does, and it runs <c>signal()</c> first.</para>
+        ///
+        /// <para>The port's alarm panel is the object whose <c>allact</c> is <c>"alarm"</c>; every
+        /// other <c>minetip == 6</c> object (a mined <c>term3</c>, a signal-mined door, a
+        /// <c>checkpoint5</c>) keeps <c>Interact.alarm()</c>'s full effect.</para>
+        /// </summary>
+        private static void RaiseInteractAlarm(RoomInstance room, ObjectInstance obj)
+        {
+            RaiseAlarm(room, obj != null ? obj.position : Vector2.zero, obj != null ? obj.objectId : null);
+
+            bool isAlarmPanel = obj != null &&
+                string.Equals(obj.GetAllAct(), "alarm", StringComparison.OrdinalIgnoreCase);
+            if (!isAlarmPanel)
+            {
+                RobocellNetwork.ActivateRoom(room);
+            }
         }
 
         /// <summary>Stop a room's alarm — the alarm panel's <c>allAct == "alarm"</c> branch
@@ -1458,6 +1502,10 @@ namespace PFE.Systems.Security
                 // 0 = never buries: a reinforcement must be on screen the moment it arrives.
                 digger = 0,
             };
+
+            // `enemySpawn` reaches `createUnit`, so the location's homeStable / homeAtk rules apply
+            // to the reinforcement as well (`Location.as:1224-1238`).
+            RoomPopulator.ApplyHomeLocationRules(room, instance);
 
             // `GetEnemyUnityPosition`, not `GetUnityPosition`: an `enspawn` marker's anchor uses
             // `addEnSpawn`'s own `size` (1), not the player's 2 — see SpawnPoint.EnemyAnchorSizeTiles.

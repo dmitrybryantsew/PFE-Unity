@@ -411,7 +411,9 @@ namespace PFE.Systems.Map.Rendering
                 // AS3 `this.setAct("open", 1)` (Interact.as:1653-1658) — the robocell and the alarm
                 // panel both end here, and `setAct("open",1)` is also what clears their own `allact`
                 // (Interact.as:869-874). The alarm panel additionally stops the room alarm, which is
-                // the only way to end one early.
+                // the only way to end one early. The durable `savedOpen` projection is written through
+                // the one writer that owns the `autoClose == 0` rule (Interact.as:846-849), so a
+                // disabled robocell reloads disabled instead of re-arming and spawning again.
                 SetOpen = (room, obj) =>
                 {
                     if (obj?.runtimeState != null)
@@ -419,6 +421,7 @@ namespace PFE.Systems.Map.Rendering
                         obj.runtimeState.isOpen = true;
                     }
 
+                    PFE.Systems.Map.Actions.ObjectVerbCommand.WriteSavedOpen(obj, true);
                     PFE.Systems.Map.Scripting.AreaTriggerSystem.UpdateDoorTileCollision(room, obj, true);
                     SecurityRuntime.ClearAlarm(room);
                 },

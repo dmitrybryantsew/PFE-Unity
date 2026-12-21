@@ -466,6 +466,13 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             base.Hack(mode);
 
+            // UnitTurret.as:396 / :409 — hack(1) and hack(2) both write `this.reprog = true`.
+            // hack(0) only sleeps the mount and leaves `reprog` untouched (UnitTurret.as:385-393).
+            if (mode == 1 || mode == 2)
+            {
+                IsReprogrammed = true;
+            }
+
             TrapBrain trap = Brain;
             if (trap != null)
             {

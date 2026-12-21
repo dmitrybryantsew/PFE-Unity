@@ -79,6 +79,15 @@ namespace PFE.Systems.Map.Serialization
         public bool noMap;
 
         /// <summary>
+        /// AS3 <c>Location.homeStable</c> / <c>homeAtk</c> (<c>Location.as:189-191</c>) — round-tripped
+        /// because a reload restores rooms from the snapshot instead of re-planning the land, and a
+        /// runtime spawn on a base landing (alarm reinforcement, robocell robot, prob wave) still has to
+        /// see the same home rules the original build had (<c>Location.as:1224-1238</c>).
+        /// </summary>
+        public bool homeStable;
+        public bool homeAtk;
+
+        /// <summary>
         /// Create snapshot from a RoomInstance.
         /// </summary>
         public static RoomStateSnapshot CreateFromRoom(RoomInstance room)
@@ -102,7 +111,9 @@ namespace PFE.Systems.Map.Serialization
                 environment = RoomEnvironmentSnapshot.CreateFrom(room.environment),
                 hasBackgroundLayer = room.hasBackgroundLayer,
                 roomType = room.roomType,
-                noMap = room.noMap
+                noMap = room.noMap,
+                homeStable = room.homeStable,
+                homeAtk = room.homeAtk
             };
 
             // Serialize tiles
@@ -246,6 +257,8 @@ namespace PFE.Systems.Map.Serialization
             room.hasBackgroundLayer = hasBackgroundLayer;
             room.roomType = roomType;
             room.noMap = noMap;
+            room.homeStable = homeStable;
+            room.homeAtk = homeAtk;
 
             // Restore difficulty
             if (difficulty != null)
