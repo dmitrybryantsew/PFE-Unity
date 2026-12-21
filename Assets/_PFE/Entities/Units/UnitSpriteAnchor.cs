@@ -206,12 +206,6 @@ namespace PFE.Entities.Units
         /// definition, and the mount is a property of what was placed.
         /// </param>
         public static void ApplyResolved(SpriteRenderer visualRenderer, Sprite sprite,
-                                         UnitDefinition definition, string unitId)
-        {
-            ApplyResolved(visualRenderer, sprite, definition, unitId, Vector2.one);
-        }
-
-        public static void ApplyResolved(SpriteRenderer visualRenderer, Sprite sprite,
                                          UnitDefinition definition, string unitId, Vector2 scale)
         {
             if (visualRenderer == null)
@@ -249,6 +243,12 @@ namespace PFE.Entities.Units
                     TurretSpriteOrigin.Resolve(unitId,
                         definition != null ? definition.registrationPoint : new Vector2Int(-1, -1)),
                     scale);
+        }
+
+        public static void ApplyResolved(SpriteRenderer visualRenderer, Sprite sprite,
+                                         UnitDefinition definition, string unitId)
+        {
+            ApplyResolved(visualRenderer, sprite, definition, unitId, Vector2.one);
         }
 
         /// <summary>
