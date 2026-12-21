@@ -34,8 +34,9 @@ MonoBehaviour:
   braking: 0.3
   jumpForce: 12
   knocked: 1
-  levitationMaxHeight: 60
+  levitationMaxHeight: 15
   levitationAcceleration: 1.6
+  levitMax: 15
   canSwim: 1
   canLevitate: 0
   canBeKnockedDown: 1

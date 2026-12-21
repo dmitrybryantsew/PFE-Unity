@@ -34,8 +34,9 @@ MonoBehaviour:
   braking: 0.3
   jumpForce: 15
   knocked: 1
-  levitationMaxHeight: 60
+  levitationMaxHeight: 45
   levitationAcceleration: 1.6
+  levitMax: 45
   canSwim: 1
   canLevitate: 0
   canBeKnockedDown: 1
@@ -55,13 +56,14 @@ MonoBehaviour:
   skill: 1
   armourQuality: 0
   ear: 1
-  damageType: 2
+  damageType: 14
   isStable: 0
   weaponKrep: 1
   bloodType: 3
   leavesCorpse: 1
   isInvulnerable: 0
   canActivateTraps: 1
+  activateTrap: 1
   usesSpecialStats: 0
   isNpc: 0
   canOverlook: 0
@@ -166,11 +168,11 @@ MonoBehaviour:
   animations:
     stay:
       row: 0
-      length: 0
+      length: 1
       firstFrame: 0
       returnFrame: 0
-      frameStep: 0
-      replay: 0
+      frameStep: 1
+      replay: 1
       isStatic: 0
     walk:
       row: 0
@@ -206,10 +208,10 @@ MonoBehaviour:
       isStatic: 0
     die:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
+      length: 20
+      firstFrame: 8
+      returnFrame: 8
+      frameStep: 1
       replay: 0
       isStatic: 0
     death:
@@ -238,11 +240,11 @@ MonoBehaviour:
       isStatic: 0
     fly:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 6
+      firstFrame: 1
+      returnFrame: 1
+      frameStep: 1
+      replay: 1
       isStatic: 0
     dig:
       row: 0
@@ -286,11 +288,11 @@ MonoBehaviour:
       isStatic: 0
     attack:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 1
+      firstFrame: 7
+      returnFrame: 7
+      frameStep: 1
+      replay: 1
       isStatic: 0
     derg:
       row: 0

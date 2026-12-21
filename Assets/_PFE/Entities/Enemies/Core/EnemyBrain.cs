@@ -592,7 +592,7 @@ namespace PFE.Entities.Enemies
         /// second <c>ApplyPlacement</c> cannot compound these — the same trap
         /// <c>RobotController.ApplyVariantTuning</c> documents for <c>DamageScale</c>.</para>
         /// </summary>
-        public void ScaleMovementSpeeds(float walkScale, float runScale)
+        public virtual void ScaleMovementSpeeds(float walkScale, float runScale)
         {
             _patrolSpeed *= walkScale;
             _alertSpeed *= runScale;
@@ -1034,6 +1034,13 @@ namespace PFE.Entities.Enemies
             }
         }
 
+        /// <summary>
+        /// Whether AS3's <c>if(stun) return;</c> lock applies to this brain. Every archetype gates on
+        /// <c>_controller.IsStunned</c>; the flyer family overrides it so <c>UnitBloatEmitter</c> —
+        /// which has no stun check in AS3 — keeps running (<c>UnitBloatEmitter.as:111-146</c>).
+        /// </summary>
+        protected virtual bool IsStunLocked => _controller != null && _controller.IsStunned;
+
         public virtual void SimTick(int tickIndex)
         {
             if (_currentState == EnemyAIState.Dead)
@@ -1141,7 +1148,7 @@ namespace PFE.Entities.Enemies
             // No profiler scope: the region table partitions the brain lane by *decision* work, and a
             // stunned brain is the absence of a decision rather than a new kind of it. A new id here
             // would also widen the eight-region table every perf baseline is keyed on.
-            if (_controller != null && _controller.IsStunned)
+            if (IsStunLocked)
             {
                 SetState(EnemyAIState.Idle);
                 UpdateAnimation();

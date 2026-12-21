@@ -155,15 +155,23 @@ namespace PFE.Entities.Units
         /// </summary>
         public static void ApplyTo(SpriteRenderer visualRenderer, Sprite sprite, Vector2Int registrationPoint)
         {
+            ApplyTo(visualRenderer, sprite, registrationPoint, Vector2.one);
+        }
+
+        public static void ApplyTo(SpriteRenderer visualRenderer, Sprite sprite, Vector2Int registrationPoint,
+                                   Vector2 scale)
+        {
             if (visualRenderer == null)
             {
                 return;
             }
 
             visualRenderer.sprite = sprite;
+            visualRenderer.transform.localScale = new Vector3(scale.x, scale.y, 1f);
 
             Vector2 pixels = PixelOffset(sprite, registrationPoint);
-            visualRenderer.transform.localPosition = WorldCoordinates.PixelToUnity(pixels);
+            visualRenderer.transform.localPosition = WorldCoordinates.PixelToUnity(
+                new Vector2(pixels.x * scale.x, pixels.y * scale.y));
         }
 
         /// <summary>
@@ -198,7 +206,7 @@ namespace PFE.Entities.Units
         /// definition, and the mount is a property of what was placed.
         /// </param>
         public static void ApplyResolved(SpriteRenderer visualRenderer, Sprite sprite,
-                                         UnitDefinition definition, string unitId)
+                                         UnitDefinition definition, string unitId, Vector2 scale)
         {
             if (visualRenderer == null)
             {
@@ -225,7 +233,7 @@ namespace PFE.Entities.Units
                                                           sprite.rect.width, sprite.rect.height,
                                                           out float visualFeetGap))
                     {
-                        ApplyWithFeetGap(visualRenderer, sprite, visualFeetGap, Vector2.one);
+                        ApplyWithFeetGap(visualRenderer, sprite, visualFeetGap, scale);
                         return;
                     }
                 }
@@ -233,7 +241,14 @@ namespace PFE.Entities.Units
 
             ApplyTo(visualRenderer, sprite,
                     TurretSpriteOrigin.Resolve(unitId,
-                        definition != null ? definition.registrationPoint : new Vector2Int(-1, -1)));
+                        definition != null ? definition.registrationPoint : new Vector2Int(-1, -1)),
+                    scale);
+        }
+
+        public static void ApplyResolved(SpriteRenderer visualRenderer, Sprite sprite,
+                                         UnitDefinition definition, string unitId)
+        {
+            ApplyResolved(visualRenderer, sprite, definition, unitId, Vector2.one);
         }
 
         /// <summary>

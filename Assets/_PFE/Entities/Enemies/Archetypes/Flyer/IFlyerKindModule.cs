@@ -36,6 +36,18 @@ namespace PFE.Entities.Enemies.Archetypes
 
         /// <summary>Live spawned children — AS3 <c>kolChild</c>. The nest only; everyone else 0.</summary>
         int ChildCount { get; }
+
+        /// <summary>AS3 <c>otbros</c> — a knockback releases the bloat's <c>gryz</c> latch.</summary>
+        void OnKnockback();
+
+        /// <summary>
+        /// AS3 <c>alarma(sourceX, sourceY)</c> — a disturbance alerts this family (the bat's override
+        /// raises its awareness and shouts within 250 px, <c>UnitBat.as:105-114</c>).
+        /// </summary>
+        void OnAlarm(float sourceX, float sourceY);
+
+        /// <summary>AS3 <c>Unit.setNull(true)</c> — clear per-family transient state on reset.</summary>
+        void OnSetNull(bool full);
     }
 
     /// <summary>
@@ -61,5 +73,11 @@ namespace PFE.Entities.Enemies.Archetypes
         public virtual void ExecuteAttackAction() { }
 
         public virtual int ChildCount => 0;
+
+        public virtual void OnKnockback() { }
+
+        public virtual void OnAlarm(float sourceX, float sourceY) { }
+
+        public virtual void OnSetNull(bool full) { }
     }
 }

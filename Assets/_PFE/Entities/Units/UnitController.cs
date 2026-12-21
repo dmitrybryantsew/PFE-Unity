@@ -629,6 +629,15 @@ namespace PFE.Entities.Units
         [LocalOnly(Note = "View reference; the body sprite, never replicated")]
         protected SpriteRenderer _visualRenderer;
 
+        [LocalOnly(Note = "View/cosmetic hero sprite scale; never replicated")]
+        private float _heroVisualScale = 1f;
+
+        [LocalOnly(Note = "View/cosmetic hero colour tint; never replicated")]
+        private Color _heroTint = Color.white;
+
+        [LocalOnly(Note = "View/cosmetic hero tint-applied latch; never replicated")]
+        private bool _heroTintSet;
+
         /// <summary>
         /// Whether this unit's body is currently drawn — AS3 <c>Unit.isVis</c> (<c>Unit.as:188</c>).
         ///
@@ -1088,21 +1097,19 @@ namespace PFE.Entities.Units
         /// <c>&lt;param hero='…'&gt;</c> at <c>Unit.as:1371-1375</c> and tested first thing in
         /// <c>setHero</c> (<c>:1628</c>).
         ///
-        /// <para><b>Two sources, in order, and the order matters.</b> <see cref="UnitDefinition.heroType"/>
-        /// is the exact one — it <i>is</i> the attribute. The name-list lookup is the pre-reimport
-        /// fallback: every shipped <c>.asset</c> still has an empty <c>heroType</c> until
-        /// <c>UnitDataImporter</c> is run, so without it the whole feature would be off in the current
-        /// build. Using the list as the primary source instead would couple a <i>stat</i> decision to a
-        /// cosmetic asset: a missing <c>text_en.xml</c> would silently stop promoting anyone.</para>
+        /// <para><b>Only <see cref="UnitDefinition.heroType"/> is consulted.</b> That field is the
+        /// imported presence of the attribute, exactly the oracle's <c>mHero</c>. A name-list lookup is
+        /// not a promotion flag: the <c>bloat</c> family has no <c>hero</c> attribute on the base row
+        /// or on <c>bloat0</c>/<c>bloat7..10</c>, so a parent id pointing at <c>bloat</c> must not make
+        /// those rows promotable merely because <c>bloat1..6</c> authored the name list key.</para>
         ///
         /// <para>Both answers are data questions about the row, never about a particular spawn, which is
         /// why this is static and takes the definition rather than reading <c>_stats</c>.</para>
         /// </summary>
         public static bool CanCarryHero(UnitDefinition definition)
         {
-            if (definition == null) return false;
-            if (!string.IsNullOrEmpty(definition.heroType)) return true;
-            return UnitNameTable.Shared.HasList(ResolveEliteNameKey(definition));
+            if (ReferenceEquals(definition, null)) return false;
+            return !string.IsNullOrEmpty(definition.heroType);
         }
 
         /// <summary><see cref="CanCarryHero"/> for this unit's own row.</summary>
@@ -1942,6 +1949,16 @@ namespace PFE.Entities.Units
             // arrives with `color = white` from `UnitView.Configure`, so the stored fade is re-stamped
             // here rather than only when it next changes.
             ApplyStealthAlpha();
+
+            if (_heroVisualScale != 1f)
+            {
+                ApplyVisualScaleToRenderer();
+            }
+
+            if (_heroTintSet)
+            {
+                ApplyVisualTintToRenderer();
+            }
         }
 
         /// <summary>
@@ -2086,6 +2103,77 @@ namespace PFE.Entities.Units
             _isCloaked = false;
             _stealthAlpha = 1f;
             ApplyStealthAlpha();
+        }
+
+        /// <summary>AS3 <c>vis.osn.scaleX = vis.osn.scaleY = … * s</c> — the hero bat's 1.2× sprite.</summary>
+        protected void ApplyVisualScale(float scale)
+        {
+            if (scale <= 0f)
+            {
+                scale = 1f;
+            }
+
+            _heroVisualScale = scale;
+            ApplyVisualScaleToRenderer();
+        }
+
+        /// <summary>AS3 <c>vis.transform.colorTransform = heroTransforms[hero - 1]</c>.</summary>
+        protected void ApplyVisualTint(Color multiplier)
+        {
+            _heroTint = multiplier;
+            _heroTintSet = true;
+            ApplyVisualTintToRenderer();
+        }
+
+        void ApplyVisualScaleToRenderer()
+        {
+            if (_visualRenderer == null)
+            {
+                return;
+            }
+
+            UnitAnimator animator = _animatorForVisibility;
+            if (animator == null)
+            {
+                animator = _visualRenderer.GetComponent<UnitAnimator>();
+            }
+
+            if (animator == null)
+            {
+                animator = GetComponentInChildren<UnitAnimator>(true);
+            }
+
+            if (animator != null)
+            {
+                animator.SetVisualScale(_heroVisualScale);
+                if (animator.HasAnimation)
+                {
+                    return;
+                }
+            }
+
+            if (_visualRenderer.sprite != null && Definition != null)
+            {
+                UnitSpriteAnchor.ApplyResolved(
+                    _visualRenderer, _visualRenderer.sprite, Definition, Definition.id,
+                    new Vector2(_heroVisualScale, _heroVisualScale));
+            }
+            else
+            {
+                _visualRenderer.transform.localScale =
+                    new Vector3(_heroVisualScale, _heroVisualScale, 1f);
+            }
+        }
+
+        void ApplyVisualTintToRenderer()
+        {
+            if (_visualRenderer == null || !_heroTintSet)
+            {
+                return;
+            }
+
+            Color current = _visualRenderer.color;
+            _visualRenderer.color = new Color(_heroTint.r, _heroTint.g, _heroTint.b, current.a);
         }
 
         /// <summary>
@@ -3093,8 +3181,26 @@ namespace PFE.Entities.Units
         /// <para><b>Not <see cref="ObservationPower"/>.</b> <c>vision</c> scales how <i>far</i> this
         /// unit can see; <c>observ</c> scales how <i>fast</i> it becomes suspicious of what it sees.
         /// Two authored rows set it (0.8 and 0.3) and the rest keep the neutral 1.</para>
+        ///
+        /// <para><b>Runtime writes override the row.</b> <c>UnitSpriteBot.setNull(true)</c> sets
+        /// <c>vision = 0.3</c> and <c>zlo()</c> sets <c>vision = 1</c> (<c>UnitSpriteBot.as:60</c>,
+        /// <c>:88</c>), so the mutable <c>vision</c> field needs a per-instance override rather than
+        /// mutating the shared definition.</para>
         /// </summary>
-        public float VisionPower => _stats != null ? _stats.vision : 1f;
+        public float VisionPower => _visionOverride ?? (_stats != null ? _stats.vision : 1f);
+
+        [Authoritative(Note = "AS3 Unit.vision runtime write (UnitSpriteBot setNull/zlo); host-owned Sim truth (F-02)")]
+        private float? _visionOverride;
+
+        /// <summary>
+        /// Set AS3's runtime <c>Unit.vision</c> override — <c>UnitSpriteBot.setNull(true)</c>
+        /// (<c>:60</c>) and <c>zlo()</c> (<c>:88</c>). The caller also refreshes
+        /// <c>EnemySensors.VisionPower</c>, which is the cached copy perception reads.
+        /// </summary>
+        public void SetVisionPowerOverride(float vision)
+        {
+            _visionOverride = vision;
+        }
 
         /// <summary>Whether this unit is mechanical — AS3 <c>opt.robot</c>, the alarm-propagation exception.</summary>
         public bool IsMechanical => _stats != null && _stats.isMechanical;
@@ -3588,6 +3694,28 @@ namespace PFE.Entities.Units
                     _status.Poison = UnitStatusMath.Accumulate(_status.Poison, amount);
                     break;
             }
+        }
+
+        /// <summary>
+        /// AS3 <c>celUnit.cut += dam / 3</c> (<c>UnitBat.as:287</c>) with the bleed immunity guard:
+        /// bloodless and mechanical bodies cannot accumulate the wound.
+        /// </summary>
+        public void AddBleedCut(float amount)
+        {
+            if (amount <= 0f)
+            {
+                return;
+            }
+
+            if (!UnitStatusMath.CanApplyCut(
+                    IsSusceptibleTo(DamageType.Bleed),
+                    IsMechanical,
+                    BloodType != BloodType.None))
+            {
+                return;
+            }
+
+            AccumulateWound(UnitStatusKind.Cut, amount);
         }
 
         /// <summary>
@@ -4482,7 +4610,22 @@ namespace PFE.Entities.Units
             // ground brake to bleed it off, a flyer whose thrust is never capped accelerates for ever.
             if (IsFlying)
             {
-                ApplyFlightBrake();
+                // ── The brake runs exactly once per tick, and the flyer brain already ran it ───────
+                //
+                // AS3's order is `forces() → control() → run()` (Unit.as:1806-1809): the 0.7 cap and
+                // the brake deadzone are applied to the PREVIOUS frame's velocity, then `control()`
+                // adds this frame's thrust. `FlyerBrain.Fly` — the port's `control()` — applies that
+                // brake before it adds thrust and then marks the tick, so repeating it here would
+                // decay the freshly-added thrust a second time (`0.7 * (0.7 * v + thrust)`). That
+                // double brake is the bug this flag removes; a flyer whose brain did NOT brake (a
+                // griffin, a pet, a boss, the fly-to-waypoint NPC verb) still gets the driver's brake,
+                // which is the pre-existing behaviour for every one of them.
+                if (!ConsumeFlightBrakeAppliedByBrain())
+                {
+                    ApplyFlightBrake();
+                }
+
+                ApplyFlyerContactFeedback();
                 return;
             }
 
@@ -4591,6 +4734,171 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
+        /// The number of canonical 30 Hz frames one step covers — the same number the motor scales
+        /// its own damping by.
+        ///
+        /// <para><b>Why the flyer brain needs it.</b> <c>FlyerBrain.Fly</c> now applies the flight
+        /// brake itself, pre-thrust, so it has to use the rate the physics driver would have used.
+        /// The motor's <c>CanonicalRateFramesPerStep</c> is the authority when a motor owns the
+        /// step; without one the unit's step is the sim clock's, i.e. exactly one AS3 frame.</para>
+        /// </summary>
+        public float FlightBrakeRateFrames =>
+            _cachedTilePhysics != null ? _cachedTilePhysics.CanonicalRateFramesPerStep : 1f;
+
+        // ── turnX / turnY — AS3's collision feedback (Unit.as:2064-2082, :2404-2467) ────────────
+        //
+        // The physics driver latches what it hit; the family module consumes the latch on the NEXT
+        // tick. That one-tick latency is the oracle's: `control()` reads the latch `run()` set on the
+        // previous frame. Signs are AS3's, not the port's y-up ones: turnX = 1 is a left-wall hit,
+        // turnX = -1 a right-wall hit, turnY = 1 a ceiling hit and turnY = -1 a floor hit.
+
+        [LocalOnly(Note = "AS3 turnX; transient collision feedback consumed by the flyer brain")]
+        int _turnX;
+
+        [LocalOnly(Note = "AS3 turnY; transient collision feedback consumed by the flyer brain")]
+        int _turnY;
+
+        [LocalOnly(Note = "The brain applied this tick's flight brake pre-thrust; drivers must not repeat it")]
+        bool _brainAppliedFlightBrake;
+
+        /// <summary>Record a wall hit for the next tick's flyer steering.</summary>
+        public void LatchTurnX(int direction)
+        {
+            if (direction != 0)
+            {
+                _turnX = direction > 0 ? 1 : -1;
+            }
+        }
+
+        /// <summary>Record a floor (<c>-1</c>) or ceiling (<c>1</c>) hit for the next tick's steering.</summary>
+        public void LatchTurnY(int direction)
+        {
+            if (direction != 0)
+            {
+                _turnY = direction > 0 ? 1 : -1;
+            }
+        }
+
+        /// <summary>Take the pending wall contact, clearing it — <c>turnX = 0</c> in AS3's <c>control()</c>.</summary>
+        public int ConsumeTurnX()
+        {
+            int turn = _turnX;
+            _turnX = 0;
+            return turn;
+        }
+
+        /// <summary>Take the pending vertical contact, clearing it — <c>turnY = 0</c> in AS3's <c>control()</c>.</summary>
+        public int ConsumeTurnY()
+        {
+            int turn = _turnY;
+            _turnY = 0;
+            return turn;
+        }
+
+        /// <summary>
+        /// <c>FlyerBrain.Fly</c> has applied this tick's <c>forces()</c> brake. The driver consumes
+        /// this and skips its own copy; see <see cref="ApplyGravity"/>.
+        /// </summary>
+        public void MarkFlightBrakeAppliedByBrain() => _brainAppliedFlightBrake = true;
+
+        /// <summary>Whether the flyer brain already braked this tick; consumes the mark.</summary>
+        public bool ConsumeFlightBrakeAppliedByBrain()
+        {
+            bool applied = _brainAppliedFlightBrake;
+            _brainAppliedFlightBrake = false;
+            return applied;
+        }
+
+        /// <summary>
+        /// <c>UnitBat.as:239-240</c>'s <c>dx = aiDx = 0; dy = aiDy = 0</c>, through the velocity seam
+        /// that works on both drivers. Also clears a pending motor command, so a motor cannot ramp the
+        /// body back toward the speed it was just told to forget.
+        /// </summary>
+        public void ClearVelocity()
+        {
+            SetVelocityPixelsPerFrame(Vector2.zero);
+
+            if (_cachedTilePhysics != null)
+            {
+                _cachedTilePhysics.SetDesiredHorizontalSpeed(0f);
+                _cachedTilePhysics.SetDesiredVerticalSpeed(0f);
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.elast</c> (<c>Unit.as:242</c>, zeroed on death at <c>:4371</c>) — the fraction
+        /// of the horizontal speed a wall hit returns. <c>0</c> is the shipped default and a dead
+        /// stop; <see cref="PFE.Entities.Enemies.Archetypes.FlyerController"/> answers <c>0.5</c> for a
+        /// live <c>UnitBat</c> (<c>UnitBat.as:47</c>).
+        /// </summary>
+        protected virtual float WallElasticity => 0f;
+
+        /// <summary>The physics-facing read of <see cref="WallElasticity"/>, for the motor.</summary>
+        public float WallElasticityValue => WallElasticity;
+
+        /// <summary>
+        /// The motor-less half of AS3's floor/ceiling feedback. A flyer never reaches the grounded
+        /// gravity arm above, so the two vertical contacts are latched here: the ground probe already
+        /// answered the floor this step, and the tile directly above the head answers the ceiling.
+        /// The Y velocity is zeroed on contact exactly as <c>Unit.as:2261</c>/<c>:2416</c> does.
+        /// </summary>
+        void ApplyFlyerContactFeedback()
+        {
+            Vector2 velocity = As3VelocityPixelsPerFrame;
+
+            if (velocity.y < 0f && _isGrounded)
+            {
+                LatchTurnY(-1);
+                velocity.y = 0f;
+                As3VelocityPixelsPerFrame = velocity;
+                return;
+            }
+
+            if (velocity.y > 0f && IsSolidAboveHead())
+            {
+                LatchTurnY(1);
+                velocity.y = 0f;
+                As3VelocityPixelsPerFrame = velocity;
+            }
+        }
+
+        /// <summary>
+        /// Whether a solid wall tile sits immediately above this unit's body — the motor-less
+        /// counterpart of <c>TilePhysicsController.CheckCeilingCollisionAt</c>. Sampled at the two
+        /// body edges one pixel above the head, so a unit flush against a ceiling does not read the
+        /// row it is already standing under.
+        /// </summary>
+        bool IsSolidAboveHead()
+        {
+            if (_tileQuery == null || _collider == null)
+            {
+                return false;
+            }
+
+            Bounds bounds = _collider.bounds;
+            Vector2 origin = _tileQuery.OriginPixel;
+            float unitsToPixels = TileQueryConstants.UnitToPixel;
+
+            float topPixelY = bounds.max.y * unitsToPixels + 1f;
+            int tileY = Mathf.FloorToInt((topPixelY - origin.y) / TileQueryConstants.TileSize);
+
+            int firstTileX = Mathf.FloorToInt(
+                (bounds.min.x * unitsToPixels + 1f - origin.x) / TileQueryConstants.TileSize);
+            int lastTileX = Mathf.FloorToInt(
+                (bounds.max.x * unitsToPixels - 1f - origin.x) / TileQueryConstants.TileSize);
+
+            for (int x = firstTileX; x <= lastTileX; x++)
+            {
+                if (_tileQuery.IsSolidAt(new Vector2Int(x, tileY)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// The flyer's damping for one step, as a pure function of an incoming velocity — the single
         /// place <b>both</b> drivers get it from.
         ///
@@ -4611,7 +4919,9 @@ namespace PFE.Entities.Units
         /// </summary>
         public Vector2 ApplyFlightBrakeToPixels(Vector2 velocityPixelsPerFrame, float rateFrames)
         {
-            if (ThrowTicks > 0)
+            // A coaster (spritebot) replaces the `isFly` arm wholesale, including its `t_throw` gate:
+            // `UnitSpriteBot.forces()` (:41-52) is only `dx *= 0.95; dy *= 0.95;` while flying.
+            if (!FlightCoastDamping.HasValue && ThrowTicks > 0)
             {
                 return velocityPixelsPerFrame;
             }
@@ -4634,6 +4944,14 @@ namespace PFE.Entities.Units
         /// </summary>
         protected virtual Vector2 ApplyFlightBrakeCore(Vector2 velocityPixelsPerFrame, float rateFrames)
         {
+            // AS3 `UnitSpriteBot.forces()` (:41-52) replaces the whole `isFly` arm with exponential
+            // coast damping — no `maxSpeed` cap, no `brake` dead-zone, and no `t_throw` test.
+            float? coastDamping = FlightCoastDamping;
+            if (coastDamping.HasValue)
+            {
+                return UnitFlyPhysics.ApplyCoast(velocityPixelsPerFrame, coastDamping.Value, rateFrames);
+            }
+
             // AS3's `maxSpeed` is not a constant: `control()` rewrites it every frame from the unit's
             // own state (`UnitBloat.as:232`/`:237`/`:250` — `runSpeed`/`walkSpeed`/`sitSpeed`;
             // `UnitBat.as:251`/`:269` — `runSpeed`/`walkSpeed`/`runSpeed * 2.5`/`0`). The definition
@@ -4931,7 +5249,15 @@ namespace PFE.Entities.Units
 
             if (resolution.Blocked)
             {
-                SetVelocityX(0f);
+                // AS3 `Unit.as:2069-2080` / `:2225`: a wall writes `turnX` and reflects `dx` by
+                // `elast`. `elast` is 0 for every shipped unit, so the reflection is a dead stop for
+                // everything except a live bat (`UnitBat.as:47`, also pinned in FlyerController).
+                // The position response is unchanged — UnitWallMotion has already clamped the body
+                // flush to the wall face; this only decides what velocity is carried out of it.
+                bool hitLeftWall = deltaXUnits < 0f;
+                LatchTurnX(hitLeftWall ? 1 : -1);
+
+                SetVelocityX(UnitFlyPhysics.WallBounceVelocityX(_velocity.x, hitLeftWall, WallElasticity));
             }
 
             return resolution;
@@ -4941,7 +5267,7 @@ namespace PFE.Entities.Units
         /// Mirror the sprite for <see cref="_facingDirection"/>.
         /// Note: in PFE sprites always face right, so left is the flipped case.
         /// </summary>
-        protected void ApplyFacingToTransform()
+        protected virtual void ApplyFacingToTransform()
         {
             if (_cachedTilePhysics != null && _facingDirection != 0)
             {
@@ -5460,6 +5786,10 @@ namespace PFE.Entities.Units
             // Unit.as:4450-4455). Kept by reference rather than copied: the `UnitInstance` is the room's
             // own record, it outlives the unit, and AS3's `inter` likewise holds the node.
             _placementItems = placement.items;
+
+            // AS3 `Unit.as:637` — `questId = param3.@qid`, the placement's kill-quest key. Split
+            // children inherit it (`UnitBloat.as:172-174`).
+            _questId = placement.GetAttribute("qid", string.Empty) ?? string.Empty;
         }
 
         /// <summary>The placement's own <c>&lt;item&gt;</c> children, or <c>null</c>.</summary>
@@ -5467,6 +5797,12 @@ namespace PFE.Entities.Units
 
         [Authoritative(Note = "Placement item children (drop loot); host-owned Sim truth (F-02)")]
         private List<MapObjectItemData> _placementItems;
+
+        /// <summary>AS3 <c>Unit.questId</c> — the placement's <c>qid</c>, or <c>""</c>.</summary>
+        public string QuestId => _questId;
+
+        [Authoritative(Note = "AS3 Unit.questId from placement qid; host-owned Sim truth (F-02)")]
+        private string _questId = string.Empty;
 
         /// <summary>
         /// Whether this placement authored a <c>weap</c> attribute at all, regardless of its value —
@@ -7659,6 +7995,19 @@ namespace PFE.Entities.Units
             ReportEffectDamage(damage, DamageType.Spark);
             return true;
         }
+
+        /// <summary>
+        /// When non-null, the flyer arm of <c>forces()</c> is a pure per-frame exponential coast damp —
+        /// AS3 <c>UnitSpriteBot.forces()</c> (<c>UnitSpriteBot.as:41-52</c>): <c>dx *= 0.95;
+        /// dy *= 0.95;</c>, with no <c>maxSpeed</c> cap and no <c>brake</c> dead-zone.
+        ///
+        /// <para><b>Why a nullable property and not a flag.</b> The value is the damping factor, so a
+        /// null is the ordinary flyer (<see cref="UnitFlyPhysics.ApplyBrake"/>) and a number is the
+        /// overridden arm. Both drivers reach it through <see cref="ApplyFlightBrakeCore"/>, so the
+        /// motor and the motor-less step cannot disagree.</para>
+        /// </summary>
+        protected virtual float? FlightCoastDamping => null;
+
         /// both arms of <c>Trap.attKorp</c> test.
         ///
         /// <para><b>Two consumers, and they must not be allowed to disagree.</b> The trap rule above asks
@@ -8250,6 +8599,12 @@ namespace PFE.Entities.Units
                 }
             }
 
+            if (ExterminatesImmediatelyOnDeath)
+            {
+                ExterminateCorpse(bloodBurst: false);
+                return;
+            }
+
             // `trup='0'` — AS3's "destroyed outright": no body, no death row. `expl(); exterminate()`
             // (`Unit.as:4366-4367`), which in the port is "burst into blood, then stop being a target
             // and stop being drawn".
@@ -8269,7 +8624,43 @@ namespace PFE.Entities.Units
                 return;
             }
 
+            ApplyCorpseBodyBox();
             CorpseData.State = CorpseState.Corpse;
+        }
+
+        /// <summary>
+        /// Whether this unit's death skips the corpse body entirely once no dissolve preset applies
+        /// (the phoenix's <c>expl(); exterminate();</c>, <c>UnitPhoenix.as:40-58</c>).
+        /// </summary>
+        protected virtual bool ExterminatesImmediatelyOnDeath => false;
+
+        /// <summary>
+        /// AS3 <c>Unit.die()</c>'s <c>trup &amp;&amp; hp &gt; -maxhp*2</c> arm shrinks the corpse box to
+        /// <c>sitX</c>/<c>sitY</c> (<c>Unit.as:4337-4341</c>). The port has one authored crouch size
+        /// (<c>sitHeight</c>), so the width stays the standing width and the height becomes the crouch
+        /// height.
+        /// </summary>
+        private void ApplyCorpseBodyBox()
+        {
+            if (_stats == null)
+            {
+                return;
+            }
+
+            float sitHeight = _stats.sitHeight > 0f ? _stats.sitHeight : _stats.Height * 0.5f;
+
+            if (_collider is BoxCollider2D box)
+            {
+                box.size = new Vector2(_stats.Width, sitHeight);
+                box.offset = new Vector2(0f, sitHeight * 0.5f);
+            }
+
+            if (_cachedTilePhysics != null)
+            {
+                float widthPx = UnitCollisionBoxMath.PixelsFromWorldUnits(_stats.Width);
+                float sitPx = UnitCollisionBoxMath.PixelsFromWorldUnits(sitHeight);
+                _cachedTilePhysics.ConfigureCollisionSize(widthPx, sitPx, sitPx);
+            }
         }
 
         /// <summary>
@@ -8755,7 +9146,7 @@ namespace PFE.Entities.Units
         /// removal is silent and this returns without touching the emitter. The emitter itself is picked
         /// from the blood colour (<c>:4429-4440</c>) — the same three rows the dissolve uses.
         /// </remarks>
-        private void EmitExterminationBurst()
+        protected virtual void EmitExterminationBurst()
         {
             if (_particleEmitter == null)
             {
@@ -8869,6 +9260,7 @@ namespace PFE.Entities.Units
 
             if (_collider != null) _collider.enabled = true;
             if (_rb != null) _rb.simulated = true;
+            ApplyDefinitionToBody();
 
             if (_visualRenderer != null)
             {

@@ -31,11 +31,12 @@ MonoBehaviour:
   runMultiplier: 2
   runSpeed: 10
   acceleration: 2
-  braking: 1
+  braking: 0.3
   jumpForce: 18
   knocked: 1
-  levitationMaxHeight: 60
-  levitationAcceleration: 1.6
+  levitationMaxHeight: 90
+  levitationAcceleration: 1.2
+  levitMax: 90
   canSwim: 1
   canLevitate: 0
   canBeKnockedDown: 1
@@ -58,7 +59,7 @@ MonoBehaviour:
   damageType: 2
   isStable: 0
   weaponKrep: 1
-  bloodType: 0
+  bloodType: 2
   leavesCorpse: 1
   isInvulnerable: 0
   canActivateTraps: 1
@@ -70,7 +71,7 @@ MonoBehaviour:
   isInsect: 0
   isMechanical: 0
   isAlicorn: 0
-  heroType: 
+  heroType: zombie
   hasHeroBonus: 0
   vulnerabilities:
     bullet: 0.75

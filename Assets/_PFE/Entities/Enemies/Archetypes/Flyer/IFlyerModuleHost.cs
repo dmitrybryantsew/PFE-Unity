@@ -1,5 +1,6 @@
 using PFE.Entities.Enemies;
 using PFE.Entities.Units;
+using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
 {
@@ -88,6 +89,27 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         void Fly(float thrustX, float thrustY);
 
+        /// <summary>
+        /// AS3 <c>turnX</c> — the wall side the physics step reported on its last move, consumed
+        /// once: <c>1</c> was a left-wall hit, <c>-1</c> a right-wall hit, <c>0</c> none
+        /// (<c>Unit.as:2064-2082</c>).
+        /// </summary>
+        int ConsumeTurnX();
+
+        /// <summary>
+        /// AS3 <c>turnY</c> — the vertical contact the physics step reported, consumed once:
+        /// <c>1</c> was a ceiling hit, <c>-1</c> a floor hit, <c>0</c> none
+        /// (<c>Unit.as:2404-2467</c>, AS3's down-positive convention).
+        /// </summary>
+        int ConsumeTurnY();
+
+        /// <summary>
+        /// AS3's <c>dx = aiDx = 0; dy = aiDy = 0</c> — the bat's ceiling roost
+        /// (<c>UnitBat.as:239-240</c>). Zeroes the unit's current velocity through the physics seam
+        /// so it works on both the motor and the motor-less driver.
+        /// </summary>
+        void ClearVelocity();
+
         /// <summary>The brain's <c>ApplyFacing</c> — writes both the controller and the blackboard.</summary>
         void ApplyFacing(int direction);
 
@@ -98,17 +120,71 @@ namespace PFE.Entities.Enemies.Archetypes
         void TryContactAttack(UnitController target, float damageScale);
 
         /// <summary>
-        /// The bloat's acid spit — stays on the brain because it is damage-system plumbing
-        /// (<c>PendingDamage.Direct</c>); the module only decides WHEN, exactly as the fused
-        /// <c>BloatControl</c> did.
-        /// </summary>
-        void Spit();
-
-        /// <summary>
-        /// Spawn one <c>bloat0..N</c> child at the nest's own position — <c>UnitBloatEmitter.emit()</c>'s
-        /// Unity-bound half (<c>FlyerSpawner.Spawn</c>, the difficulty variant roll). Stays on the
-        /// brain; the emitter module owns the countdown, the child list and the registration.
+        /// Spawn one child at the nest's own position — <c>UnitBloatEmitter.emit()</c>'s
+        /// Unity-bound half (<c>FlyerSpawner.Spawn</c>). <c>eant</c> emits an ant 40 px above
+        /// (<c>UnitBloatEmitter.as:75-79</c>); <c>ebloat</c> rolls a bloat variant on hard rooms.
+        /// Stays on the brain; the emitter module owns the countdown, the child list and the registration.
         /// </summary>
         UnitController EmitChild();
+
+        /// <summary>AS3 <c>UnitBloat.attRasst</c> from <c>&lt;un attr&gt;</c> (default 400 px).</summary>
+        float BloatAttackRange { get; }
+
+        /// <summary>AS3 <c>UnitBloat.attCh</c> from <c>&lt;un attch&gt;</c> (default 0.4).</summary>
+        float BloatCommitChance { get; }
+
+        /// <summary>AS3 <c>UnitBloat.shootCh</c> from <c>&lt;un shootch&gt;</c>, overridden to 0.3 at hero tier 1.</summary>
+        float ShootChance { get; }
+
+        /// <summary>Whether this bloat actually carries an armed ranged weapon (<c>bloat1/2/5/8/9/10</c>).</summary>
+        bool HasRangedWeapon { get; }
+
+        /// <summary>AS3 <c>UnitBloat.gryz</c> from <c>&lt;un gryz&gt;</c> (<c>bloat6</c>).</summary>
+        bool BloatGryz { get; }
+
+        /// <summary>Fire the bloat's equipped weapon at the target — AS3 <c>currentWeapon.attack()</c>.</summary>
+        bool TryFireBloatWeapon(UnitController target);
+
+        /// <summary>The contact attack with its landed result — AS3 <c>attKorp(celUnit)</c>.</summary>
+        bool TryContactAttackLanded(UnitController target, float damageScale);
+
+        /// <summary>AS3 <c>levit</c> — releases the <c>gryz</c> latch.</summary>
+        bool IsLevitated { get; }
+
+        /// <summary>AS3 <c>t_throw &gt; 0</c> — a thrown flyer releases the <c>gryz</c> latch.</summary>
+        bool IsThrown { get; }
+
+        /// <summary>Overwrite the live velocity (AS3 <c>dx = …; dy = …</c> in the <c>gryz</c> arm).</summary>
+        void SetVelocity(float velocityX, float velocityY);
+
+        /// <summary>This unit's feet in AS3 room pixels — the origin of a last-known-position steer.</summary>
+        Vector2 PositionPixels { get; }
+
+        /// <summary>Whether the blackboard currently holds a target unit.</summary>
+        bool HasTarget { get; }
+
+        /// <summary>AS3 <c>Unit.dam</c> — the contact-damage scale the dive bleed divides by three.</summary>
+        float ContactDamage { get; }
+
+        /// <summary>AS3 <c>budilo(radius)</c> — shout to same-faction neighbours within <paramref name="radius"/> px.</summary>
+        void Budilo(float radius);
+
+        /// <summary>Whether this unit's feet are on ground (the phoenix's <c>stay</c> test).</summary>
+        bool IsGrounded { get; }
+
+        /// <summary>The unit's horizontal velocity in AS3 pixels per frame (the phoenix's slide death).</summary>
+        float VelocityXPixelsPerFrame { get; }
+
+        /// <summary>AS3 <c>UnitPhoenix.die()</c> from the fall rule — kill and remove the parked bird.</summary>
+        void KillPhoenix();
+
+        /// <summary>Whether the player's current interaction target (<c>loc.celObj</c>) is this unit.</summary>
+        bool IsPhoenixInteractTargeted { get; }
+
+        /// <summary>Whether <c>AddQuest("tamePhoenix")</c> has already been issued for this bird.</summary>
+        bool PhoenixQuestShown { get; }
+
+        /// <summary>Latches the quest and clears <c>frag_phoenix</c> (<c>UnitPhoenix.as:155-160</c>).</summary>
+        void BeginPhoenixQuest();
     }
 }

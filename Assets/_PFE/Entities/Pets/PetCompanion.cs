@@ -288,6 +288,23 @@ namespace PFE.Entities.Pets
         }
 
         /// <summary>
+        /// <c>callPet(id)</c> followed by <c>pet.setPos(X, Y); pet.oduplenie = 0;</c>
+        /// (<c>UnitPhoenix.as:88-91</c>) — the taming completion parks the summoned phoenix where the
+        /// wild bird stood.
+        /// </summary>
+        public bool CallPetAt(PetKind kind, Vector3 worldPosition)
+        {
+            bool called = CallPet(kind);
+            PetController pet = LivePet(kind);
+            if (pet != null)
+            {
+                pet.PlaceAt(worldPosition, clearSummonGrace: true);
+            }
+
+            return called;
+        }
+
+        /// <summary>
         /// <c>gg.uncallPet(keepRet)</c> (<c>:3954-3970</c>) — dismiss and forget. With
         /// <paramref name="keepRet"/> the id is remembered so <c>potion_shadow</c>/<c>potion_rat</c> can
         /// restore it when they end.

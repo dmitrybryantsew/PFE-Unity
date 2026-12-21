@@ -25,14 +25,15 @@ namespace PFE.Entities.Enemies.Archetypes
     }
 
     /// <summary>
-    /// The ant nest — AS3 <c>UnitAntEmitter</c>, which <b>extends <c>UnitBloatEmitter</c></b> and is
-    /// driven by <see cref="FlyerBrain"/> in its emitter mode, not by <see cref="ClimberBrain"/>. Kept
-    /// as its own controller because its brain is the flyer's, not the climber's; only the Kind stamp
-    /// remains, and the flyer brain resolves that from the id (<c>eant</c> →
-    /// <see cref="FlyerKind.Emitter"/>) even without this line.
+    /// The ant nest — AS3 routes <c>eant</c> through <see cref="FlyerKind.Emitter"/>; in the oracle
+    /// <c>UnitBloatEmitter</c>'s constructor handles <c>id == "eant"</c> itself (ant art and
+    /// <c>emitId = "ant"</c>, <c>UnitBloatEmitter.as:23-27</c>). This controller derives from
+    /// <see cref="FlyerController"/> so the nest shares the flyer family's death children, death VFX
+    /// and fixed-unit guards; the brain resolves the kind from the unit id (<c>eant</c> →
+    /// <see cref="FlyerKind.Emitter"/>).
     /// </summary>
     [RequireComponent(typeof(FlyerBrain))]
-    public class AntEmitterController : EnemyController
+    public class AntEmitterController : FlyerController
     {
         public const string ControllerId = "UnitAntEmitter";
         public const string ControllerAlias = "eant";

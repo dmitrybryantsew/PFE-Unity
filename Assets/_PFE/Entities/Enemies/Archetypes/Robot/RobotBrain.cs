@@ -104,6 +104,16 @@ namespace PFE.Entities.Enemies.Archetypes
         private float _spriteWalkSpeed, _spriteRunSpeed;
         private bool _spriteSpeedsRolled;
 
+        /// <summary>
+        /// AS3 <c>UnitSpriteBot</c>'s own <c>aiState</c> (<c>:61</c>, <c>:89</c>): <c>0</c> asleep
+        /// until <c>zlo()</c>, <c>1</c> awake and allowed to fire. Kept separate from
+        /// <see cref="_familyState"/> for the same reason <see cref="_steerTimer"/> is separate from
+        /// <c>_aiTCh</c>: only the spritebot subclass reads the 0/1 pair.
+        /// </summary>
+        private int _spriteAiState;
+
+        public int SpriteAiState => _spriteAiState;
+
         private int _vortexTimer;
         private int _vortexSpok;               // AS3 aiSpok (Unit.as:360, declared 0)
         private int _vortexSteerState;         // AS3 aiState, local to control(): 0 idle, 1 chase, 2 spool
@@ -214,6 +224,106 @@ namespace PFE.Entities.Enemies.Archetypes
             _blackboard.LastHeardNoisePosition = noisePos;
             _blackboard.AlertTimerTicks = 60;
             SetState(EnemyAIState.Alert);
+
+            if (_kind == RobotKind.SpriteBot && _controller != null && _controller.IsAlive)
+            {
+                AlarmSpriteBot();
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitSpriteBot.alarma</c> (<c>UnitSpriteBot.as:72-80</c>): the base alarm runs, then —
+        /// only while alive (<c>sost == 1</c>) — <c>zlo()</c> wakes the unit and <c>aiTCh = 3</c>
+        /// shortens the next steering roll. The general robot alarm rules in
+        /// <see cref="EnemyBrain.Alarma"/> still apply; only the spritebot's own wake-up is added here,
+        /// so no other robot kind changes behaviour.
+        /// </summary>
+        public override void Alarma(float sourceX = -1f, float sourceY = -1f)
+        {
+            base.Alarma(sourceX, sourceY);
+
+            if (_kind != RobotKind.SpriteBot || _controller == null || !_controller.IsAlive)
+            {
+                return;
+            }
+
+            AlarmSpriteBot();
+        }
+
+        /// <summary>AS3 <c>UnitSpriteBot.alarma</c>'s post-super body: <c>zlo(); aiTCh = 3;</c>.</summary>
+        void AlarmSpriteBot()
+        {
+            Zlo();
+            _steerTimer = RobotSpriteBotRules.AlarmTimerTicks;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitSpriteBot.zlo()</c> (<c>:86-94</c>) — <c>vision = 1; aiState = 1;</c> and the
+        /// visual parks on frame 2. Reached from <c>alarma()</c> and the <c>findCel()</c> sighting arm
+        /// in <c>control()</c> (<c>:153-160</c>); idempotent while already awake.
+        /// </summary>
+        public void Zlo()
+        {
+            if (_kind != RobotKind.SpriteBot || _spriteAiState == RobotSpriteBotRules.AwakeAiState)
+            {
+                return;
+            }
+
+            _spriteAiState = RobotSpriteBotRules.AwakeAiState;
+            ApplySpriteVision(RobotSpriteBotRules.VisionFor(_spriteAiState));
+            ApplySpriteVisualFrame(RobotSpriteBotRules.VisualFrameFor(_spriteAiState));
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitSpriteBot.setNull(param1)</c> (<c>:54-64</c>) — with <paramref name="full"/> true
+        /// the spritebot drops back to sleep: <c>vision = 0.3</c>, <c>aiState = 0</c>, <c>aiTCh =
+        /// floor(random * 50) + 5</c>, and the visual parks on frame 1. Reached from the script's
+        /// <c>activate</c> verb through <see cref="RobotController.Command"/>, matching the flyer
+        /// family's <c>ResetOnSetNull</c> seam.
+        /// </summary>
+        public virtual void ResetOnSetNull(bool full)
+        {
+            if (!full || _kind != RobotKind.SpriteBot)
+            {
+                return;
+            }
+
+            _spriteAiState = RobotSpriteBotRules.AsleepAiState;
+            _steerTimer = RobotSpriteBotRules.SetNullTimerTicks(
+                Mathf.FloorToInt(UnityEngine.Random.value * RobotSpriteBotRules.SetNullTimerRollRange));
+
+            ApplySpriteVision(RobotSpriteBotRules.VisionFor(_spriteAiState));
+            ApplySpriteVisualFrame(RobotSpriteBotRules.VisualFrameFor(_spriteAiState));
+
+            _familyState = RobotSpriteBotRules.AsleepAiState;
+            _currentState = EnemyAIState.Idle;
+            RobotCtrl?.ClearVelocity();
+        }
+
+        /// <summary>
+        /// Write AS3 <c>Unit.vision</c> for the spritebot — the runtime override on the controller
+        /// plus the sensor's cached copy, which is what perception actually multiplies in.
+        /// </summary>
+        void ApplySpriteVision(float vision)
+        {
+            if (_controller != null)
+            {
+                _controller.SetVisionPowerOverride(vision);
+            }
+
+            _sensors.VisionPower = vision;
+        }
+
+        /// <summary>AS3 <c>vis.osn.gotoAndStop(1|2)</c> on the spritebot's two-frame stay clip.</summary>
+        void ApplySpriteVisualFrame(int frame)
+        {
+            if (_animator == null)
+            {
+                return;
+            }
+
+            _animator.SetState("stay");
+            _animator.HoldFrame(frame);
         }
 
         public override void SimTick(int tickIndex)
@@ -275,14 +385,29 @@ namespace PFE.Entities.Enemies.Archetypes
         /// dead for direction purposes: it runs in the same block that just set <c>aiRasst = 0</c>, so
         /// the random-heading branch always wins there.</para>
         ///
-        /// <para><b>Divergence, recorded.</b> The oracle writes <c>dx</c>/<c>dy</c> once per roll and
-        /// lets <c>forces()</c> damp them by 0.95 per frame, so the unit decelerates between rolls.
-        /// The port commands a <i>desired</i> velocity every step (the motor has no "coast"), so the
-        /// coast-and-damp is not reproduced: speed stays at the rolled value until the next roll.</para>
+        /// <para><b>Order, and the coast.</b> AS3's frame is <c>forces()</c> → <c>control()</c> →
+        /// <c>run()</c> (<c>Unit.as:1806-1809</c>). <see cref="UpdateSpriteBotSteering"/> runs after the
+        /// base state machine for the same tick, so it applies the 0.95 coast damp at the top
+        /// (<see cref="UnitController.ApplyFlightBrakeToPixels"/>), marks the tick so the driver does
+        /// not brake a second time, and then rolls — assigning the velocity outright on a roll tick, as
+        /// <c>dx = aiDx * maxSpeed; dy = aiDy * maxSpeed;</c> does (<c>UnitSpriteBot.as:142-143</c>).
+        /// Between rolls the damped velocity is carried forward instead of being re-commanded.</para>
         /// </summary>
         private void UpdateSpriteBotSteering()
         {
             EnsureSpriteSpeeds();
+
+            if (_controller == null)
+            {
+                return;
+            }
+
+            // `forces()` before `control()`: the live spritebot's coast replaces the flyer cap and
+            // dead-zone (ApplyFlightBrakeCore sees the 0.95 FlightCoastDamping). The mark stops the
+            // physics driver repeating it in the same tick — the same handshake FlyerBrain.Fly uses.
+            Vector2 velocity = _controller.ApplyFlightBrakeToPixels(
+                _controller.VelocityPixelsPerFrame, _controller.FlightBrakeRateFrames);
+            _controller.MarkFlightBrakeAppliedByBrain();
 
             bool hasTarget = _blackboard.TargetUnit != null;
 
@@ -326,13 +451,31 @@ namespace PFE.Entities.Enemies.Archetypes
                     _steerDx = Mathf.Sin(angle);
                     _steerDy = Mathf.Cos(angle);
                 }
+
+                // The roll tick is the oracle's velocity assignment: `dx = aiDx * maxSpeed;
+                // dy = aiDy * maxSpeed` (:142-143). Between rolls `velocity` is the coasted value.
+                velocity = new Vector2(_steerDx * _steerSpeed, -_steerDy * _steerSpeed);
+            }
+
+            // AS3 control()'s sighting arm (:153-160): when the sensor's findCel commits a target,
+            // `zlo()` wakes the spritebot (vision 1, aiState 1, frame 2). The port's sensor pass has
+            // already committed `TargetUnit`, so that is the trigger here.
+            if (hasTarget)
+            {
+                Zlo();
             }
 
             ApplyFacing(_steerDx > 0f ? 1 : -1);
 
-            MoveHorizontal(_steerDx * _steerSpeed);
+            // Assign the velocity as well as commanding it: `MoveHorizontal` is a desired speed whose
+            // motor ramps with `MoveTowards(dx, desired, accel)`, while AS3's `dx`/`dy` are assigned.
+            // Assigning first makes the ramp a no-op; `MoveHorizontal` still has to be called or the
+            // motor would drag `dx` back toward the previous command (the same reason FlyerBrain.Fly
+            // does both).
+            _controller.SetVelocityPixelsPerFrame(velocity);
+            MoveHorizontal(velocity.x);
             // The one place the mirror is undone: AS3's down-positive dy becomes Unity's up-positive Y.
-            SetVerticalSpeed(-_steerDy * _steerSpeed);
+            SetVerticalSpeed(velocity.y);
         }
 
         /// <summary>
@@ -357,7 +500,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
             float baseSpeed = spd + UnityEngine.Random.value * 2f - 1f;
             _spriteWalkSpeed = baseSpeed;
-            _spriteRunSpeed = baseSpeed * 1.5f;
+            _spriteRunSpeed = baseSpeed * RobotSpriteBotRules.RunSpeedMultiplier;
             _spriteSpeedsRolled = true;
         }
 
@@ -830,6 +973,13 @@ namespace PFE.Entities.Enemies.Archetypes
             {
                 // Contact ram attack — `UnitRoller.attack()` is a body hit, not a weapon.
                 _controller.TryContactAttack(_blackboard.TargetUnit, 1.2f);
+                return;
+            }
+
+            // AS3 `UnitSpriteBot.control()` fires only while `aiState == 1` (`:170`), the state
+            // `zlo()` writes; the port keeps that gate on the spritebot's own aiState pair.
+            if (_kind == RobotKind.SpriteBot && _spriteAiState != RobotSpriteBotRules.AwakeAiState)
+            {
                 return;
             }
 

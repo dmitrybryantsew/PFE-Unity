@@ -1,12 +1,14 @@
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Player;
+using PFE.Entities.Pets;
 using PFE.Entities.Units;
 using PFE.Systems.Campaign;
 using PFE.Systems.Interaction;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map.Scripting;
 using PFE.Systems.Pets;
+using PFE.Systems.Weapons;
 using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
@@ -53,7 +55,48 @@ namespace PFE.Entities.Enemies.Archetypes
         /// (<c>UnitPhoenix.as:24</c> sets <c>stay = true</c>, it never sets <c>isFly</c>) and the nest is
         /// <c>fixed='1'</c> (<c>AllData.as:1038</c>), so neither reports flying.</para>
         /// </summary>
-        protected override bool IsFlying => Brain != null && Brain.IsFlying;
+        protected override bool IsFlying =>
+            FlyerControlMath.IsFlying(IsAlive, Brain != null ? Brain.Kind : FlyerKind.Phoenix);
+
+        /// <summary>
+        /// AS3 <c>elast</c> — <c>UnitBat.as:47</c> sets it to <c>0.5</c>, and nothing else in the
+        /// family does: <c>UnitBloat</c> keeps the base <c>0</c>, and <c>Unit.as:4371</c> zeroes it
+        /// on death, so a corpse stops bouncing. The physics drivers read this through
+        /// <see cref="UnitController.WallElasticityValue"/> and reflect a wall hit by it
+        /// (<c>Unit.as:2069-2080</c>); a zero elasticity is the dead stop every other unit gets.
+        /// </summary>
+        protected override float WallElasticity =>
+            IsAlive && Brain != null && Brain.Kind == FlyerKind.Bat ? 0.5f : 0f;
+
+        bool _flyerHeroApplied;
+
+        protected override void ApplyHeroTier()
+        {
+            base.ApplyHeroTier();
+
+            if (_flyerHeroApplied || !CanBePromoted)
+            {
+                return;
+            }
+
+            int tier = HeroTier;
+            if (tier <= 0)
+            {
+                return;
+            }
+
+            _flyerHeroApplied = true;
+
+            FlyerBrain brain = Brain;
+            if (brain != null && brain.Kind == FlyerKind.Bat && tier == 1)
+            {
+                brain.ApplyBatHeroTierOne();
+                ApplyVisualScale(FlyerControlMath.BatHeroVisualScale);
+            }
+
+            Vector3 tint = FlyerControlMath.HeroTintMultiplier(tier);
+            ApplyVisualTint(new Color(tint.x, tint.y, tint.z, 1f));
+        }
 
         // ── UnitBloat death facts (the deleted BloatController) ───────────────────────────────────
 
@@ -71,6 +114,19 @@ namespace PFE.Entities.Enemies.Archetypes
         /// than replaced by a second unreachable derivation.
         /// </summary>
         [SerializeField] private bool _isEmit;
+
+        /// <summary>
+        /// The bloat's imported ranged weapon (<c>bloat</c>, <c>ship</c>, <c>pinkbloat</c>,
+        /// <c>zombivenom</c>, <c>zombiacid</c>). Null for the weaponless rows (<c>bloat0/3/4/6/7</c>)
+        /// and for every non-bloat flyer.
+        /// </summary>
+        EnemyWeaponMount _bloatMount;
+
+        /// <summary>Whether this bloat carries an armed ranged weapon.</summary>
+        public bool HasRangedWeapon => _bloatMount != null && _bloatMount.IsArmed;
+
+        /// <summary>The mounted weapon, exposed for fixtures and the F3 panel.</summary>
+        public EnemyWeaponMount BloatWeaponMount => _bloatMount;
 
         /// <summary>
         /// What the F3 panel and the fixtures read — the count of death children, or <c>0</c> while the
@@ -93,6 +149,119 @@ namespace PFE.Entities.Enemies.Archetypes
 
             string unitId = definition != null ? definition.id : null;
             _variant = ParseTrailingNumber(unitId, _variant);
+            if (definition != null && definition.hasLightBulb)
+            {
+                _isEmit = true;
+            }
+
+            EnsureBloatWeapon();
+        }
+
+        /// <summary>
+        /// Mount the row's first weapon for a bloat, once. Mirrors <c>BeastController.EnsureSpitWeapon</c>:
+        /// index 0 is the row's authored weapon (<c>bloat1</c> <c>bloat</c>, <c>bloat2</c> <c>ship</c>,
+        /// <c>bloat5</c> <c>pinkbloat</c>, <c>bloat8</c> <c>bloat</c>, <c>bloat9</c> <c>zombivenom</c>,
+        /// <c>bloat10</c> <c>zombiacid</c>). Weaponless rows return without a mount.
+        /// </summary>
+        protected void EnsureBloatWeapon()
+        {
+            if (_bloatMount != null) return;
+            if (Brain == null || Brain.Kind != FlyerKind.Bloat) return;
+            if (Stats == null || !HasWeaponServices) return;
+
+            UnitDefinition def = Definition;
+            if (def == null || def.weapons == null || def.weapons.Length == 0) return;
+
+            string weaponId = def.weapons[0].weaponId;
+            if (string.IsNullOrEmpty(weaponId)) return;
+
+            _bloatMount = EquipWeapon(weaponId);
+        }
+
+        protected override void OnWeaponServicesReady()
+        {
+            base.OnWeaponServicesReady();
+            EnsureBloatWeapon();
+        }
+
+        /// <summary>
+        /// AS3 <c>currentWeapon.attack()</c> in the bloat's <c>aiState == 1</c> arm
+        /// (<c>UnitBloat.as:299-305</c>). Fires the imported real weapon — rapid cadence, projectile
+        /// speed, deviation, explosion, poison/acid DoT, knockback, muzzle VFX and report all come from
+        /// the weapon row. Returns false when no weapon is mounted.
+        /// </summary>
+        public bool TryFireBloatWeapon(UnitController target)
+        {
+            if (target == null) return false;
+
+            EnsureBloatWeapon();
+            EnemyWeaponMount mount = _bloatMount;
+            if (mount == null || !mount.IsArmed) return false;
+
+            mount.SetAimTarget(EnemySensors.GetUnitAimWorld(target));
+            mount.FireOnce();
+            return true;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitBloatEmitter.setVisPos()</c> (<c>UnitBloatEmitter.as:36-40</c>) writes only
+        /// <c>vis.x/y</c> and never mirrors by <c>storona</c>: nests are not flipped by placement
+        /// <c>turn</c> or the absent-turn coin flip.
+        /// </summary>
+        protected override void ApplyFacingToTransform()
+        {
+            bool emitter = Brain != null && Brain.Kind == FlyerKind.Emitter;
+            if (!emitter && Definition != null)
+            {
+                emitter = UnitArchetypeRules.FlyerKindFor(Definition.id) == FlyerKind.Emitter;
+            }
+
+            if (emitter) return;
+            base.ApplyFacingToTransform();
+        }
+
+        /// <summary>AS3 <c>UnitBloat.otbros</c> (<c>:145-152</c>) — a real knockback releases <c>gryz</c>.</summary>
+        public override void ApplyKnockback(Vector2 impulse)
+        {
+            base.ApplyKnockback(impulse);
+            if (impulse.sqrMagnitude > 0f)
+            {
+                Brain?.NotifyKnockback();
+            }
+        }
+
+        /// <summary><c>Unit.setNull(true)</c> on the script's <c>activate</c> verb.</summary>
+        public override bool Command(string verb, string value)
+        {
+            if (!string.IsNullOrEmpty(verb)
+                && string.Equals(verb.Trim(), "tame", System.StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsPhoenix)
+                {
+                    return false;
+                }
+
+                Vector3 position = transform.position;
+                KillPhoenix();
+
+                PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+                PetCompanion pets = player != null ? player.Pets : null;
+                if (pets != null)
+                {
+                    pets.CallPetAt(PetKind.Phoenix, position);
+                }
+
+                return true;
+            }
+
+            bool handled = base.Command(verb, value);
+            if (handled && !string.IsNullOrEmpty(verb)
+                && string.Equals(verb.Trim(), "activate", System.StringComparison.OrdinalIgnoreCase))
+            {
+                Brain?.ResetOnSetNull(true);
+            }
+
+            return handled;
         }
 
         /// <summary>The trailing digits of a unit id — <c>bloat5</c> → <c>5</c>, <c>bloat</c> →
@@ -113,6 +282,25 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>Only the parked phoenix dies to a single hit (<c>UnitPhoenix</c> — the AS3 class
         /// kills itself in <c>damage()</c>); the gate keeps every other flyer on the ordinary ladder.</summary>
         bool IsPhoenix => Brain != null && Brain.Kind == FlyerKind.Phoenix;
+
+        /// <summary>AS3 <c>UnitPhoenix.die()</c> — <c>expl(); exterminate();</c>, no lingering body.</summary>
+        protected override bool ExterminatesImmediatelyOnDeath => IsPhoenix;
+
+        /// <summary>
+        /// AS3 <c>UnitPhoenix.die()</c> / <c>command("tame")</c> — kill the wild bird outright with no
+        /// dissolve preset, regardless of its current health.
+        /// </summary>
+        public void KillPhoenix()
+        {
+            if (!IsPhoenix || !IsAlive || _unitStats == null)
+            {
+                return;
+            }
+
+            _unitStats.Damage(_unitStats.CurrentHp.Value);
+            SetLastDamageType(DamageType.PhysicalBullet);
+            RaiseDeath();
+        }
 
         public override void TakeDamage(float damage)
         {
@@ -172,7 +360,12 @@ namespace PFE.Entities.Enemies.Archetypes
         protected override void OnDeath()
         {
             FlyerBrain brain = Brain;
-            if (brain != null && brain.Kind == FlyerKind.Bloat)
+            if (brain != null && brain.Kind == FlyerKind.Phoenix)
+            {
+                EmitPhoenixDeathBurst();
+                CampaignManager.Current?.SetTrigger("frag_phoenix", 0);
+            }
+            else if (brain != null && brain.Kind == FlyerKind.Bloat)
             {
                 bool splits = _variant >= 8;
                 if (splits || _isEmit)
@@ -186,7 +379,7 @@ namespace PFE.Entities.Enemies.Archetypes
                 if (Room != null)
                 {
                     string splitInto = splits ? "bloat" + (_variant - 1) : null;
-                    int emitCount = _isEmit ? (HeroTier > 0 ? 4 : 2) : 0;
+                    int emitCount = FlyerControlMath.BloatDeathEmitCount(_isEmit, HeroTier);
                     brain.SpawnDeathChildren(splitInto, splits ? 2 : 0, emitCount);
                 }
             }
@@ -196,6 +389,69 @@ namespace PFE.Entities.Enemies.Archetypes
             }
 
             base.OnDeath();
+        }
+
+        /// <summary>
+        /// AS3 <c>expl()</c> for the bloat/emitter family:
+        /// <list type="bullet">
+        /// <item><c>UnitBloat.expl()</c> (<c>:159-163</c>): <c>shmatok</c> ×4 (frame 2) and
+        /// <c>bloat_kap</c> ×4..6, replacing the base blood cast;</item>
+        /// <item><c>UnitBloatEmitter.expl()</c> (<c>:87-98</c>): super's blood burst, then
+        /// <c>schep</c> ×16 for the ant nest or <c>shmatok</c> ×16 for the bloat nest.</item>
+        /// </list>
+        /// </summary>
+        protected override void EmitExterminationBurst()
+        {
+            FlyerBrain brain = Brain;
+            if (brain == null)
+            {
+                base.EmitExterminationBurst();
+                return;
+            }
+
+            if (brain.Kind == FlyerKind.Phoenix)
+            {
+                EmitPhoenixDeathBurst();
+                return;
+            }
+
+            if (brain.Kind == FlyerKind.Bloat)
+            {
+                EmitExplosionParticles("shmatok", 4, 2);
+                EmitExplosionParticles("bloat_kap", brain.RollBloatExplosionCapCount(), 0);
+                return;
+            }
+
+            base.EmitExterminationBurst();
+
+            if (brain.Kind == FlyerKind.Emitter)
+            {
+                bool antNest = UnitArchetypeRules.IsAntEmitter(Definition != null ? Definition.id : null);
+                EmitExplosionParticles(antNest ? "schep" : "shmatok", 16, 2);
+            }
+        }
+
+        void EmitExplosionParticles(string particleId, int count, int frame)
+        {
+            if (count <= 0) return;
+            Vector2 size = SpriteSizePixels;
+            // newPart emits at Y - scY/2 in AS3's down-positive space — the body centre.
+            Vector2 centrePixels = new Vector2(
+                transform.position.x * 100f,
+                transform.position.y * 100f + size.y * 0.5f);
+            EmitParticle(particleId, centrePixels, new PFE.Systems.Particles.ParticleSpec
+            {
+                Kol = count,
+                Frame = frame,
+            });
+        }
+
+        void EmitPhoenixDeathBurst()
+        {
+            EmitExplosionParticles(
+                FlyerControlMath.PhoenixDeathParticleId,
+                FlyerControlMath.PhoenixDeathParticleCount,
+                0);
         }
 
         protected override void Awake()
@@ -229,9 +485,26 @@ namespace PFE.Entities.Enemies.Archetypes
             CampaignManager campaign = CampaignManager.Current;
             if (campaign == null) return;
 
-            campaign.AddQuest("tamePhoenix");
+            FlyerBrain brain = Brain;
+            if (brain != null)
+            {
+                if (!brain.PhoenixQuestShown)
+                {
+                    brain.BeginPhoenixQuest();
+                }
+            }
+            else
+            {
+                campaign.AddQuest("tamePhoenix");
+            }
 
             PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+            if (player != null)
+            {
+                SetFacing(FlyerControlMath.PhoenixTameFacing(
+                    transform.position.x, player.transform.position.x));
+            }
+
             PlayerInventory inventory = player != null ? player.GetComponent<PlayerInventory>() : null;
             bool hasCookie = inventory != null && inventory.CountOf("radcookie") > 0;
 
@@ -247,16 +520,17 @@ namespace PFE.Entities.Enemies.Archetypes
                 bool alreadyTamed = campaign.GetTrigger("pet_phoenix").AsInt(0) > 0;
                 if (PetRules.TameCompletes(feeds, alreadyTamed))
                 {
-                    campaign.SetTrigger("pet_phoenix", 1);
                     ScriptSystem.Current?.PlayDialogue("dialTamePhoenix");
+                    Command("tame", null);
+                    campaign.SetTrigger("pet_phoenix", 1);
                     campaign.CloseQuest("tamePhoenix", "2");
                     inventory.Submit(InventoryCommand.AddItem("whistle", 1));
-                    if (player != null && player.Pets != null) player.Pets.CallPet(PetKind.Phoenix);
+                    ScriptSystem.Current?.PlayDialogue("dialTakeWhistle");
                 }
                 else
                 {
                     ScriptSystem.Current?.Presentation?.ShowMessage("phoenixFeed2", false, false);
-                    RaiseDeath();
+                    KillPhoenix();
                 }
             }
             else

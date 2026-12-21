@@ -194,6 +194,13 @@ namespace PFE.Entities.Pets
             SnapFlyPointToSelf();
         }
 
+        /// <summary>AS3 <c>pet.oduplenie = 0</c> (<c>UnitPhoenix.as:90</c>) — clear the summon fade.</summary>
+        public void ClearSummonGrace()
+        {
+            _oduplenie = 0;
+            Pet.ApplySummonAlpha(0);
+        }
+
         /// <summary>Called by <see cref="PetController.Recall"/>.</summary>
         public void OnRecalled()
         {

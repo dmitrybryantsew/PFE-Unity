@@ -1671,6 +1671,15 @@ namespace PFE.Systems.Physics
             // whether a `fly="1"` NPC hovers or falls.
             if (Unit != null && Unit.IsFlyingUnit)
             {
+                // The flyer brain runs its `control()` before this step and applies `forces()`'s cap
+                // and deadzone itself, pre-thrust, in the oracle's order (Unit.as:1806-1809). Running
+                // the brake here as well would decay the thrust a second time — and on this path it
+                // also zeroed `dx` after the brain had assigned the exact value it wanted.
+                if (Unit.ConsumeFlightBrakeAppliedByBrain())
+                {
+                    return;
+                }
+
                 // One seam, not two: the unit owns which maxSpeed/brake to resolve and how to apply
                 // them, and this component only owns the velocity's storage. Writing the arithmetic out
                 // here as well would be a second copy that could disagree with the motor-less path's.
@@ -1946,18 +1955,30 @@ namespace PFE.Systems.Physics
                 // inside `porog` puts its top in the feet cell, not in the torso cell the mantle reads.
                 if (!TryStepUp(newX, hw, hhHorizontalCheck) && !TrySqueezeUp(newX, hw))
                 {
+                    // AS3 `Unit.as:2069-2080` / `:2225` — `turnX = 1` on the left wall, `-1` on the
+                    // right, and `dx = ±Math.abs(dx) * elast`. `elast` is 0 for every unit but a
+                    // live bat, so this is the same dead stop it has always been for everyone else.
+                    float elasticity = Unit != null ? Unit.WallElasticityValue : 0f;
+
                     if (moveX < 0f)
                     {
                         wallLeft = true;
+                        Unit?.LatchTurnX(1);
                         Unit?.ApplyThrowWallImpact(UnitController.WallSideLeft, new Vector2(dx, dy));
+                        dx = PFE.Systems.Physics.UnitFlyPhysics.WallBounceVelocityX(dx, leftWall: true, elasticity);
                     }
                     else if (moveX > 0f)
                     {
                         wallRight = true;
+                        Unit?.LatchTurnX(-1);
                         Unit?.ApplyThrowWallImpact(UnitController.WallSideRight, new Vector2(dx, dy));
+                        dx = PFE.Systems.Physics.UnitFlyPhysics.WallBounceVelocityX(dx, leftWall: false, elasticity);
+                    }
+                    else
+                    {
+                        dx = 0f;
                     }
 
-                    dx = 0;
                     newX = ResolveHorizontal(posX, newX, posY, hw, hhHorizontalCheck);
                     posX = newX;
                 }
@@ -1978,6 +1999,14 @@ namespace PFE.Systems.Physics
                 {
                     Unit?.ApplyThrowWallImpact(UnitController.WallSideFloor, new Vector2(dx, dy));
                     newY = ResolveVerticalDown(posX, posY, newY, hw);
+
+                    // AS3 `Unit.as:2262` / `:2279` — a floor contact is `turnY = -1` in the oracle's
+                    // down-positive space: the flyer's next `control()` turns its aiDy upward.
+                    if (dy < 0f)
+                    {
+                        Unit?.LatchTurnY(-1);
+                    }
+
                     dy = 0;
                     isGrounded = true;
                 }
@@ -2058,6 +2087,15 @@ namespace PFE.Systems.Physics
             else if (CheckCeilingCollisionAt(posX, newY, hw, hh))
             {
                 Unit?.ApplyThrowWallImpact(UnitController.WallSideCeiling, new Vector2(dx, dy));
+
+                // AS3 `Unit.as:2417` / `:2458` — a ceiling contact is `turnY = 1`: downward in the
+                // oracle's space, which the bat reads as "bounce away from the ceiling". A wandering
+                // bat turns that into its roost instead (UnitBat.as:237-242).
+                if (dy > 0f)
+                {
+                    Unit?.LatchTurnY(1);
+                }
+
                 dy = 0;
                 hitCeiling = true;
                 newY = ResolveVerticalUp(posX, posY, newY, hw, hh);

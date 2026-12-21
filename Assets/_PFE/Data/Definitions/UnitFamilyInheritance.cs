@@ -132,7 +132,23 @@ namespace PFE.Data.Definitions
             string ownContent,
             IReadOnlyDictionary<string, string> nodeContents)
         {
-            List<string> chain = BuildNodeChain(unitId, parentId, ownContent, nodeContents);
+            // The chain is resolved through UnitExtrasParser.BuildFamilyFirstChain so the importer and
+            // these helpers agree on one walk: it honours the explicit `parent=` chain AND the implicit
+            // family parents the bloat variants rely on (bloat7..bloat10 -> bloat). BuildNodeChain is
+            // kept for callers that only have an explicit parent id.
+            var explicitParents = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (nodeContents != null)
+            {
+                foreach (KeyValuePair<string, string> entry in nodeContents)
+                {
+                    string declared = ReadParentId(entry.Value);
+                    if (!string.IsNullOrEmpty(declared)) explicitParents[entry.Key] = declared;
+                }
+            }
+            if (!string.IsNullOrEmpty(parentId)) explicitParents[unitId] = parentId;
+
+            List<string> chain = UnitExtrasParser.BuildFamilyFirstChain(
+                unitId, ownContent, nodeContents, explicitParents);
             var builder = new StringBuilder();
             var blocks = new List<string>();
 

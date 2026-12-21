@@ -1088,7 +1088,7 @@ namespace PFE.Systems.Map.Rendering
             if (enemy.GetComponent<UnitCombatMusicEmitter>() != null) return;
             if (_musicService == null) return;
 
-            int priority = enemy is BossController ? 10000 : 1;
+            int priority = EnemyController.CombatMusicPriorityFor(enemy is BossController);
             var emitter = enemy.gameObject.AddComponent<UnitCombatMusicEmitter>();
             emitter.Initialize(_musicService, definition.musicTrack, priority);
             enemy.SetCombatMusicEmitter(emitter);

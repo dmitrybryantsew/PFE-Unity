@@ -4,6 +4,7 @@ using PFE.Entities.Units;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
 using UnityEngine;
+using MapObjectAttributeData = PFE.Systems.Map.MapObjectAttributeData;
 
 namespace PFE.Entities.Enemies.Archetypes
 {
@@ -44,7 +45,8 @@ namespace PFE.Entities.Enemies.Archetypes
         /// way <c>ObjectShineEmitter</c> does for a missing particle emitter.
         /// </remarks>
         public static UnitController Spawn(
-            RoomInstance room, string unitId, Vector3 worldPosition, FactionType? faction = null)
+            RoomInstance room, string unitId, Vector3 worldPosition,
+            FactionType? faction = null, string questId = null, PFE.Core.Rng.IRngService rng = null)
         {
             if (room == null || string.IsNullOrEmpty(unitId))
             {
@@ -74,6 +76,33 @@ namespace PFE.Entities.Enemies.Archetypes
                 return null;
             }
 
+            // `_loc1_.questId = questId` for a bloat's split children (`UnitBloat.as:172-174`). The
+            // placement attribute is the same `qid` unit records carry, so the child's death script
+            // counts toward the parent's kill quest.
+            var attributes = new List<MapObjectAttributeData>();
+            if (!string.IsNullOrEmpty(questId))
+            {
+                attributes.Add(new MapObjectAttributeData { key = "qid", value = questId });
+            }
+
+            // Location.createUnit's last draws: the hero roll (`Location.as:1192-1198`) and the name
+            // pick. Only a room with noHolesPlace and no probId rolls; a row that cannot carry a hero
+            // leaves tier 0 and draws no name. The child inherits its own elite tier, never the parent's.
+            RoomPopulator.RollSpawnedChildElite(room, unitId, attributes, rng, out int eliteTier, out string eliteName);
+            if (eliteTier > 0)
+            {
+                attributes.Add(new MapObjectAttributeData
+                {
+                    key = "hero",
+                    value = eliteTier.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                });
+
+                if (!string.IsNullOrEmpty(eliteName))
+                {
+                    attributes.Add(new MapObjectAttributeData { key = "name", value = eliteName });
+                }
+            }
+
             var instance = new UnitInstance
             {
                 // Phase 3.2 (F-05): host-assigned, tick-stamped id from the one run allocator.
@@ -88,7 +117,7 @@ namespace PFE.Entities.Enemies.Archetypes
                 // Empty, so RoomUnitSpawner falls through to the definition's controllerId — the same
                 // precedence AS3's createUnit gets when it passes no `cl`.
                 controllerId = string.Empty,
-                attributes = new List<MapObjectAttributeData>(),
+                attributes = attributes,
                 facingDirection = 1,
                 // `_loc1_.fraction = fraction` for a boss's child; null keeps the row's own.
                 fraction = faction,

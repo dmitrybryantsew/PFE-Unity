@@ -266,6 +266,25 @@ namespace PFE.Sim.Status
         /// </summary>
         public static float Accumulate(float current, float amount) => current + amount;
 
+        /// <summary><c>celUnit.cut += dam / 3</c> — the bloodwing dive's bleed divisor (<c>UnitBat.as:287</c>).</summary>
+        public const float BatDiveBleedDivisor = 3f;
+
+        /// <summary>The bleed a landed bloodwing dive adds — <c>dam / 3</c> (<c>UnitBat.as:287</c>).</summary>
+        public static float BatDiveBleed(float unitDamage) => unitDamage / BatDiveBleedDivisor;
+
+        /// <summary><c>if(attKorp(celUnit, 2) &amp;&amp; !celUnit.invulner)</c> (<c>UnitBat.as:285</c>).</summary>
+        public static bool BatDiveBleedApplies(bool contactLanded, bool targetInvulnerable)
+            => contactLanded && !targetInvulnerable;
+
+        /// <summary>
+        /// The bleed immunity guard for a non-weapon cut source: AS3's <c>vulner[D_BLEED] &gt; 0.1</c>,
+        /// <c>!mech</c> and <c>blood == 0</c> rules leave a bloodless body with <c>vulner[D_BLEED] = 0</c>
+        /// (<c>Unit.as:1417-1425</c>), so the <c>sqrt(cut)</c> tick multiplies to zero damage
+        /// (<c>:3527-3530</c>).
+        /// </summary>
+        public static bool CanApplyCut(bool susceptible, bool isMechanical, bool hasBlood)
+            => CanReceiveCut(susceptible, isMechanical) && hasBlood;
+
         /// <summary>
         /// <c>this.stun = param3.weap.dopDamage</c> (<c>:3822</c>) — an <b>assignment</b> to an <c>int</c>
         /// field, so a fractional <c>dopDamage</c> truncates toward zero exactly as AS3's implicit

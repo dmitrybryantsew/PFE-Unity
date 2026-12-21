@@ -46,6 +46,33 @@ namespace PFE.Data.Definitions
     }
 
     /// <summary>
+    /// What an attempt to import a <c>vclass</c> unit's DisplayObject clip produced.
+    ///
+    /// <para><b>Why this is not a <c>bool</c>.</b> The importer's caller has two very different
+    /// fallbacks. "This symbol has no clip" (<see cref="NotApplicable"/>) falls through to the
+    /// outer-frame path, which is correct: the outer symbol's own frames <i>are</i> the visual. "The
+    /// clip exists but was refused" (<see cref="RejectedKeepExisting"/>) is a decision about a clip
+    /// that could have animated the unit, and falling through to the outer-frame path there copies
+    /// the symbol's single frame over <c>f001.png</c> — turning a previously baked animation into a
+    /// one-frame still. Collapsing both into <c>false</c> is what made an over-budget clip destructive
+    /// rather than merely skipped.</para>
+    /// </summary>
+    public enum DisplayClipImportResult
+    {
+        /// <summary>There is no clip to import; the outer symbol's own frames are the visual.</summary>
+        NotApplicable,
+
+        /// <summary>The clip was composited, written and wired onto the definition.</summary>
+        Imported,
+
+        /// <summary>
+        /// The clip exists but was refused — over <c>MaxClipPixels</c>, or a labelled timeline that is
+        /// not a state set. The unit's existing art must be left alone.
+        /// </summary>
+        RejectedKeepExisting,
+    }
+
+    /// <summary>
     /// The arithmetic behind importing a unit's DisplayObject clip — the split, the canvas, the pixel
     /// compositing and the downscale — with no asset pipeline in it.
     ///
@@ -172,6 +199,178 @@ namespace PFE.Data.Definitions
             return string.IsNullOrEmpty(label) ? "stay" : label;
         }
 
+        // ── Decisions ────────────────────────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Whether the data importer must keep the <c>animations</c> already on a unit instead of
+        /// writing a fresh <see cref="UnitAnimationParser"/> result over it.
+        /// </summary>
+        /// <param name="hasParsedBlitStates">
+        /// True when the source declared at least one <c>&lt;blit&gt;</c> row — the data's own answer,
+        /// which always wins.
+        /// </param>
+        /// <param name="spriteSheetId">The unit's <c>&lt;vis blit='…'/&gt;</c>, if it has one.</param>
+        /// <param name="spriteSheetLength">How many sprites the definition's sheet holds.</param>
+        /// <param name="spriteSheetColumns">The definition's column count.</param>
+        /// <param name="spriteSheetRows">The definition's row count.</param>
+        /// <param name="existingAnimations">The set already on the definition.</param>
+        /// <remarks>
+        /// <para><b>The bug this answers.</b> A <c>&lt;vis vclass='visualX'/&gt;</c> unit has <b>no</b>
+        /// <c>&lt;blit&gt;</c> rows — its animation is the DisplayObject clip that
+        /// <c>UnitSpriteImporter</c> bakes into <see cref="AnimationSet"/> and into a one-row sheet. The
+        /// importer wrote the parse result unconditionally, so re-running it over an existing asset
+        /// replaced those states with an empty set: the unit kept its frames and lost every way to reach
+        /// them. That is why "the bloat sprites and the bloodwings have no animation" survived one fix —
+        /// the first run built the animation and the second run deleted it.</para>
+        ///
+        /// <para><b>The shape it preserves is exactly the clip's.</b> One row, one sprite per frame, and
+        /// the columns equal the frame count — the layout <c>UnitSpriteImporter</c> writes and nothing
+        /// else does. A unit whose sheet is a grid (64 columns x 9 rows) is a blit sheet, and a blit
+        /// sheet's states come from <c>&lt;blit&gt;</c> rows: preserving there would leave a sheet with
+        /// no states at all, which is worse than the empty set.</para>
+        /// </remarks>
+        public static bool ShouldPreserveExistingAnimations(
+            bool hasParsedBlitStates, string spriteSheetId,
+            int spriteSheetLength, int spriteSheetColumns, int spriteSheetRows,
+            AnimationSet existingAnimations)
+        {
+            if (hasParsedBlitStates)
+            {
+                // The source spoke. Its rows are the unit's states, whatever a previous run baked.
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(spriteSheetId))
+            {
+                // A sheet unit, drawn by blitting. Its states can only come from `<blit>` rows, and
+                // this parse just proved there are none.
+                return false;
+            }
+
+            if (spriteSheetLength <= 1 || spriteSheetRows != 1 || spriteSheetColumns != spriteSheetLength)
+            {
+                // Not the one-row clip layout. Either there is no baked clip (the first run, or a unit
+                // that really is a still) or the sheet belongs to something else and the empty parse
+                // result is the honest answer.
+                return false;
+            }
+
+            // A one-row sheet with a state set is only half a clip: the frames have to be addressable.
+            // An empty set over a multi-frame sheet is the exact state the unconditional write produced,
+            // and preserving it would keep the unit frozen forever.
+            return HasAnyFrames(existingAnimations);
+        }
+
+        /// <summary>
+        /// True when any state a DisplayObject clip can name carries frames.
+        /// </summary>
+        /// <remarks>
+        /// Walks <see cref="AnimationSet.As3Ids"/> <b>and</b> <see cref="AnimationSet.VclassOnlyIds"/>.
+        /// The second list is currently a subset, so the walk is redundant today — deliberately. Those
+        /// two ids (<c>bac</c>, <c>cast</c>) are the only states that exist <i>solely</i> as clip labels,
+        /// so they are precisely the ones a future reshuffle of <c>As3Ids</c> could strand; a check
+        /// that read only <c>As3Ids</c> would then report "no frames" for a bossraider wind-up and
+        /// silently wipe it.
+        /// </remarks>
+        public static bool HasAnyFrames(AnimationSet animations)
+        {
+            if (animations == null)
+            {
+                return false;
+            }
+
+            foreach (string as3Id in AnimationSet.As3Ids)
+            {
+                if (animations.Get(as3Id).HasFrames)
+                {
+                    return true;
+                }
+            }
+
+            foreach (string as3Id in AnimationSet.VclassOnlyIds)
+            {
+                if (animations.Get(as3Id).HasFrames)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// True when a refused clip must leave the definition's existing baked sheet alone.
+        /// </summary>
+        /// <param name="outcome">What the clip import returned.</param>
+        /// <param name="existingFrameCount">How many sprites the definition's sheet holds now.</param>
+        /// <remarks>
+        /// Only a <see cref="DisplayClipImportResult.RejectedKeepExisting"/> clip that has something to
+        /// preserve — more than one frame on disk — stops the outer-frame fallback. A one-frame sheet is
+        /// what the fallback would write anyway, so the fallback is harmless there and still repairs a
+        /// unit whose only art is the outer symbol.
+        /// </remarks>
+        public static bool PreserveExistingSheet(DisplayClipImportResult outcome, int existingFrameCount)
+        {
+            return outcome == DisplayClipImportResult.RejectedKeepExisting && existingFrameCount > 1;
+        }
+
+        /// <summary>
+        /// Whether a state's frames should loop — <c>replay</c> on the row the importer writes.
+        /// </summary>
+        /// <param name="unitId">The unit's id, e.g. <c>bloodwing</c>.</param>
+        /// <param name="as3Id">The state, e.g. <c>die</c>.</param>
+        /// <remarks>
+        /// <para><b>A Flash MovieClip loops unless a frame script stops it</b>, and the importer has no
+        /// way to see those scripts: FFDec compiles <c>stop()</c> into the generated AS3 class
+        /// (<c>addFrameScript</c>) and the SWF itself carries no <c>DoAction</c> tag for them. So the
+        /// answer is transcribed from the decompiled classes instead, and it is not uniform:</para>
+        /// <list type="bullet">
+        /// <item><c>body_die_861</c> (<c>symbol2516</c>, the bloodwing's <c>die</c>) stops on frame 20;
+        /// <c>body_die_876</c> (bloodwing2) likewise; <c>body_die_1186</c> (robobrain, 10 frames) on
+        /// frame 10; <c>body_die_1126</c>/<c>body_die_1162</c> (bossraider/bossraider1) and
+        /// <c>body_die_1089</c> (bossnecr) on their last frame; <c>body_cast_1083</c> on frame 30.</item>
+        /// <item>The fish are the exception: <c>visualFish1..3</c>'s <c>die</c> child (<c>symbol2294</c>
+        /// and its siblings) carries <b>no</b> class and no frame script, so it loops like anything
+        /// else and must keep <c>replay</c>. Camouflaging that with a blanket "death never repeats"
+        /// rule would import a state the oracle plays differently.</item>
+        /// </list>
+        /// <para>A looping <c>die</c> is not harmless: the port's <see cref="AnimationFrame.Step"/>
+        /// wraps to the first cell, so a clipped boss visibly stands back up before the corpse is
+        /// removed.</para>
+        /// </remarks>
+        public static bool ShouldReplayState(string unitId, string as3Id)
+        {
+            if (!IsNonLoopingState(as3Id))
+            {
+                return true;
+            }
+
+            // Only `die` has a looping exception, and only for the three fish.
+            return as3Id == "die" && IsFish(unitId);
+        }
+
+        /// <summary>The states whose AS3 clip ends in <c>stop()</c>.</summary>
+        public static bool IsNonLoopingState(string as3Id)
+        {
+            switch (as3Id)
+            {
+                case "die":
+                case "dieali":
+                case "death":
+                case "fall":
+                case "cast":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>The units whose `die` clip has no <c>stop()</c> script — <c>UnitFish</c> in the oracle.</summary>
+        public static bool IsFish(string unitId)
+        {
+            return unitId == "fish1" || unitId == "fish2" || unitId == "fish3";
+        }
+
         /// <summary>
         /// Where a frame's first ink sits, or <c>(-1,-1)</c> for a frame with no ink at all.
         /// </summary>
@@ -221,13 +420,86 @@ namespace PFE.Data.Definitions
         }
 
         /// <summary>
+        /// The canvas one frame is composited on: a fresh transparent one, or a copy of the frame FFDec
+        /// rendered for it.
+        /// </summary>
+        /// <param name="freshCanvas">True when the frame's render must be ignored — see the remarks.</param>
+        /// <param name="framePixels">The frame render, or null.</param>
+        /// <param name="width">Canvas width.</param>
+        /// <param name="height">Canvas height.</param>
+        /// <remarks>
+        /// <para><b>Why a fresh canvas for a state-selector frame.</b> A <c>visualBloodwing</c>-shaped
+        /// <c>osn</c> has one frame per state, and that frame draws <i>one</i> child clip — so FFDec's
+        /// PNG for the frame is the child's <b>frame 1</b> rendered in place. Compositing child frame 2
+        /// over that picture leaves frame 1's pose behind it: a ghost that is plainly visible when the
+        /// two poses differ, which for a 20-frame death or a 6-frame fly they always do. Starting from
+        /// an empty canvas draws frame 2 alone.</para>
+        ///
+        /// <para><b>And why not always.</b> A frame that carries sibling shapes as well as the child has
+        /// no other source for those siblings — they live in the render and nowhere else. Dropping the
+        /// render there would drop real pixels, so the caller keeps it and says so: a slightly ghosted
+        /// first pose is strictly better than a missing shape.</para>
+        /// </remarks>
+        public static Color32[] StateFrameCanvas(bool freshCanvas, Color32[] framePixels,
+                                                 int width, int height)
+        {
+            if (width <= 0 || height <= 0)
+            {
+                return Array.Empty<Color32>();
+            }
+
+            var canvas = new Color32[width * height];
+            if (!freshCanvas && framePixels != null && framePixels.Length >= width * height)
+            {
+                Array.Copy(framePixels, canvas, width * height);
+            }
+
+            return canvas;
+        }
+
+        /// <summary>
+        /// Where a child symbol's PNG goes inside its parent's PNG, from the placement transform and the
+        /// two symbols' bounds.
+        /// </summary>
+        /// <param name="scale">The placement's scale (its X and Y agree in every clip this is used on).</param>
+        /// <param name="translateX">The placement's translation, in Flash pixels.</param>
+        /// <param name="translateY">The placement's translation, in Flash pixels (Y down).</param>
+        /// <param name="childMinX">The child symbol's left bound, in its own coordinates.</param>
+        /// <param name="childMinY">The child symbol's top bound.</param>
+        /// <param name="parentMinX">The parent symbol's left bound.</param>
+        /// <param name="parentMinY">The parent symbol's top bound.</param>
+        /// <remarks>
+        /// <para><b>The two bounds are what makes this work.</b> An FFDec export is cropped to the
+        /// symbol's <i>bounds</i>, not to its registration point, so a placement's translation is not
+        /// the pixel offset: <c>offset = translate + scale * childMin - parentMin</c>. Checked against
+        /// the bloat emitter, it reproduces FFDec's own render of <c>DefineSprite_2447</c> with a
+        /// matching ink bounding box and a centroid within 0.12 px — as close as a resampled raster can
+        /// come to a re-rendered vector.</para>
+        ///
+        /// <para><b>Axis-aligned only.</b> Scale and translation, no rotation or skew: every one of the
+        /// emitter's 18 nested placements is a pure scale, which is what makes its frames bakeable at
+        /// all. A rotated placement needs a resampler this class does not have, so the caller refuses
+        /// those rather than pasting them in the wrong place.</para>
+        /// </remarks>
+        public static Vector2Int ChildPasteOffset(float scale, float translateX, float translateY,
+                                                  float childMinX, float childMinY,
+                                                  float parentMinX, float parentMinY)
+        {
+            return new Vector2Int(
+                Mathf.RoundToInt(translateX + scale * childMinX - parentMinX),
+                Mathf.RoundToInt(translateY + scale * childMinY - parentMinY));
+        }
+
+        /// <summary>
         /// Draw <paramref name="source"/> over <paramref name="destination"/> at an offset, straight
         /// alpha, clipping at the destination's edges.
         /// </summary>
         /// <remarks>
-        /// A clip's state frame is <b>one</b> child drawn on empty canvas, so "paste" and "composite"
-        /// are the same operation here — there is no second layer to blend against, and no colour
-        /// transform in any of the clips this importer reads.
+        /// A state-selector frame is <b>one</b> child drawn on an empty canvas, so "paste" and
+        /// "composite" are the same operation there — no second layer to blend against, and no colour
+        /// transform in any of the clips this importer reads. The bloat emitter is the exception that
+        /// forced the general form: it stacks two static layers over sixteen animated ones, all at their
+        /// own transforms, so this is an ordered over-blend and the caller layers back to front.
         /// </remarks>
         public static void PasteOver(Color32[] destination, int destinationWidth, int destinationHeight,
                                      Color32[] source, int sourceWidth, int sourceHeight,
@@ -367,6 +639,65 @@ namespace PFE.Data.Definitions
             }
 
             return result;
+        }
+
+        // ── The bloat emitter's nested clip ──────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Frames in one bloat-bulk sub-clip: <c>DefineSprite_2446</c>, 55 of them.
+        /// </summary>
+        /// <remarks>
+        /// <c>bloat_bulk_896.as:12</c> scripts frame 1 (<c>gotoAndPlay(floor(random*50+1))</c>) and
+        /// frame 55 (<c>gotoAndPlay(2)</c>). Frame 1 is therefore a <i>phase selector</i>, never a
+        /// visible pose, and the loop it starts is frames <b>2..55</b> — 54 of them.
+        /// </remarks>
+        public const int BloatBulkFrameCount = 55;
+
+        /// <summary>The length of the loop those 55 frames play: <c>2..55</c>.</summary>
+        public const int BloatBulkLoopFrameCount = 54;
+
+        /// <summary>
+        /// Where <paramref name="placementIndex"/> of <paramref name="placementCount"/> starts its
+        /// sub-clip, as the frame number AS3's <c>gotoAndPlay</c> would jump to.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The oracle randomises this and the port cannot.</b> Every one of the emitter's
+        /// sixteen <c>bloat_bulk</c> instances picks its own <c>random()*50+1</c> start, which is what
+        /// makes the plume look like sixteen independent bubbles instead of one pulsing shape. A baked
+        /// sheet has to pick fixed phases, and an even stagger is the choice that keeps the steady state
+        /// closest to random: spaced 50/16 ≈ 3 frames apart, the sixteen instances cover the whole loop
+        /// at every single frame, so no frame ever shows all sixteen bubbles in step.</para>
+        ///
+        /// <para><b>Deterministic, not seeded.</b> A seeded RNG would also be reproducible, but it would
+        /// make the phases opaque and untestable; this is arithmetic that a test can state, and
+        /// re-importing a unit is byte-identical by construction.</para>
+        /// </remarks>
+        public static int BloatBulkPhase(int placementIndex, int placementCount)
+        {
+            if (placementCount <= 1 || placementIndex <= 0)
+            {
+                return 1;
+            }
+
+            int phase = 1 + placementIndex * 50 / placementCount;
+            return phase < 1 ? 1 : (phase > 50 ? 50 : phase);
+        }
+
+        /// <summary>
+        /// The bloat-bulk frame <paramref name="step"/> ticks after <paramref name="phase"/>, in
+        /// <b>2..55</b>.
+        /// </summary>
+        /// <remarks>
+        /// The wrap is the whole point: <c>frame55 -&gt; gotoAndPlay(2)</c> means 55 is the last pose
+        /// before the clip snaps back to 2, not to 1. Wrapping to 1 instead would re-run the
+        /// <c>random()</c> selector every cycle — a frame of a phase-choosing frame that no visible
+        /// pose ever occupies, and a visible hiccup at the seam.
+        /// </remarks>
+        public static int BloatBulkFrame(int phase, int step)
+        {
+            int start = phase < 2 ? 2 : (phase > BloatBulkFrameCount ? BloatBulkFrameCount : phase);
+            int offset = step < 0 ? 0 : step;
+            return 2 + (start - 2 + offset) % BloatBulkLoopFrameCount;
         }
     }
 }

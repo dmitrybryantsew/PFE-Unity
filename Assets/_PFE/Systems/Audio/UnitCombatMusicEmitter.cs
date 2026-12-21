@@ -11,8 +11,8 @@ namespace PFE.Systems.Audio
     /// Call SetAware(true) when the unit spots the player; SetAware(false) when it
     /// loses sight, dies, or is disabled.
     ///
-    /// Priority values: 0 = ambient (don't use here), 1-49 = generic enemies,
-    /// 50-99 = elite/faction, 100+ = boss.
+    /// Priority values: 0 = ambient (don't use here), 150 = ordinary enemy (<c>Unit.as:4717</c>),
+    /// 10000 = boss.
     /// </summary>
     public class UnitCombatMusicEmitter : MonoBehaviour
     {

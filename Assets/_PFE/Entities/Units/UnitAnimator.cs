@@ -77,6 +77,31 @@ namespace PFE.Entities.Units
         /// </summary>
         bool _visible = true;
 
+        float _visualScale = 1f;
+
+        /// <summary>The uniform sprite scale multiplier applied when drawing (<c>vis.osn.scaleX/Y</c>).</summary>
+        public float VisualScale => _visualScale;
+
+        public void SetVisualScale(float scale)
+        {
+            if (scale <= 0f)
+            {
+                scale = 1f;
+            }
+
+            if (Mathf.Approximately(_visualScale, scale))
+            {
+                return;
+            }
+
+            _visualScale = scale;
+            _drawnCell = -1;
+            if (_renderer != null && _state.HasFrames)
+            {
+                Draw();
+            }
+        }
+
         /// <summary>
         /// The cell currently on the renderer, so an unchanged cell is not reassigned every tick. Reset
         /// whenever the state changes, because the same index in a new state is a different cell.
@@ -186,6 +211,7 @@ namespace PFE.Entities.Units
             _stopped = false;
             _drawnCell = -1;
             _timer = 0f;
+            _visualScale = 1f;
 
             // A different definition has a different sheet, so a surviving override would address the
             // new definition's rows through the old sheet's cells. Cleared here rather than in Rebind
@@ -421,6 +447,39 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
+        /// Park the current state on a 1-based frame and stop advancing — AS3
+        /// <c>vis.osn.gotoAndStop(frame)</c>.
+        ///
+        /// <para><b>Why <see cref="SetStab"/> is not enough.</b> <c>setStab</c> poses a <c>stab</c>
+        /// row from a progress fraction; this is the ordinary stop-on-frame call a MovieClip timeline
+        /// gets — <c>UnitSpriteBot</c> holds frame 1 while asleep and frame 2 after <c>zlo()</c>
+        /// (<c>UnitSpriteBot.as:59</c>, <c>:90-93</c>). <see cref="AnimationFrame.Restart"/> (run by
+        /// <see cref="SetState"/> on a state change) clears the stop, matching Flash's <c>gotoAndPlay</c>.
+        /// </para>
+        /// </summary>
+        /// <param name="frameNumber">1-based cell within the current state, AS3's frame number.</param>
+        /// <returns>True when the current state has frames and the frame was held.</returns>
+        public bool HoldFrame(int frameNumber)
+        {
+            if (!_state.HasFrames)
+            {
+                return false;
+            }
+
+            int offset = Mathf.Clamp(frameNumber - 1, 0, _state.length - 1);
+            _frame = _state.firstFrame + offset;
+            _stopped = true;
+            _timer = 0f;
+            _drawnCell = -1;
+            if (_renderer != null)
+            {
+                Draw();
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Advance exactly one animation frame and draw it — the oracle's whole loop body.
         ///
         /// <para>Public and separate from <see cref="FixedUpdate"/> so a test can drive it
@@ -485,7 +544,8 @@ namespace PFE.Entities.Units
             // `ApplyResolved` is the same single entry point the resting frame used, so a turret's
             // DisplayObject origin — and a DisplayObject unit's measured feet gap — cannot disagree
             // between the spawn and the first animated cell.
-            UnitSpriteAnchor.ApplyResolved(_renderer, cell, _definition, _definition != null ? _definition.id : null);
+            UnitSpriteAnchor.ApplyResolved(_renderer, cell, _definition, _definition != null ? _definition.id : null,
+                new Vector2(_visualScale, _visualScale));
             _renderer.enabled = _visible && cell != null;
         }
 

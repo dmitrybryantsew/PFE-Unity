@@ -1,24 +1,30 @@
+using PFE.Entities.Units;
 using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
 {
     /// <summary>
     /// The bloat family — a port of AS3 <c>UnitBloat</c>, extracted from the fused
-    /// <see cref="FlyerBrain"/> switch (thread K). Behavior is byte-identical to the fused
-    /// <c>BloatControl</c>/<c>BloatDecide</c> methods it replaced; only the unit surface they touched
-    /// moved behind <see cref="IFlyerModuleHost"/>, and the acid spit stayed on the brain as
-    /// damage-system plumbing the module triggers through <see cref="IFlyerModuleHost.Spit"/>.
+    /// <see cref="FlyerBrain"/> switch (thread K). The bloat's ranged attack is its imported weapon
+    /// (<c>bloat</c>, <c>ship</c>, <c>pinkbloat</c>, <c>zombivenom</c>, <c>zombiacid</c>), fired through
+    /// the host's <see cref="IFlyerModuleHost.TryFireBloatWeapon"/>; the module only decides WHEN,
+    /// exactly as the fused <c>BloatControl</c> did.
     ///
-    /// <para><b>The bloat owns no extra state.</b> Everything it steers by (<c>aiTCh</c>,
-    /// <c>aiState</c>, <c>aiDx</c>/<c>aiDy</c>, <c>aiRasst</c>) is the shared ladder the bat reads
-    /// too, so those fields stay on the brain exactly as the oracle shares them between the two
-    /// control() bodies.</para>
+    /// <para><b>The bloat's only per-family state is the <c>gryz</c> latch.</b> Everything it steers
+    /// by (<c>aiTCh</c>, <c>aiState</c>, <c>aiDx</c>/<c>aiDy</c>, <c>aiRasst</c>) is the shared ladder
+    /// the bat reads too, so those fields stay on the brain exactly as the oracle shares them between
+    /// the two control() bodies.</para>
     /// </summary>
     public sealed class BloatFlyerModule : FlyerKindModuleBase
     {
+        readonly FlyerControlMath.BloatGryzLatch _gryz = new FlyerControlMath.BloatGryzLatch();
+
         public BloatFlyerModule(IFlyerModuleHost host) : base(host) { }
 
         public override FlyerKind Kind => FlyerKind.Bloat;
+
+        /// <summary>AS3 <c>isGryz</c>, exposed for fixtures.</summary>
+        public bool IsGryzLatched => _gryz.IsLatched;
 
         // ── UnitBloat.control() (UnitBloat.as:201-312) ────────────────────────────────────────────
 
@@ -31,6 +37,8 @@ namespace PFE.Entities.Enemies.Archetypes
 
             Host.SpeedCap = FlyerControlMath.BloatMaxSpeed(Host.FamilyState, Host.MaxSpeed, Host.RunSpeed);
 
+            ApplyTurnFeedback();
+
             // `dx += this.aiDx * accel + Math.random() * 2 - 1;` and the same for dy (`:276-277`). The
             // jitter is ±1 px/frame against a thrust of `accel * 0.7` = 1.4, which is why a bloat wobbles
             // rather than tracking a line — it is the oracle's own noise, not a decoration.
@@ -38,24 +46,110 @@ namespace PFE.Entities.Enemies.Archetypes
             float jitterY = UnityEngine.Random.value * 2f - 1f;
             Host.Fly(Host.SteerX * Host.Accel + jitterX, -(Host.SteerY * Host.Accel) + jitterY);
 
+            ApplyGryzPull();
+
             if (!Host.IsActive || Host.Blackboard.TargetUnit == null)
             {
                 return;
             }
 
-            // `if(aiState == 1 && currentWeapon) if(isrnd(shootCh)) currentWeapon.attack();` (`:299-305`).
-            // The port's bloat rows import no weapon (`weapons: []` on every `bloat*` asset), so this
-            // falls back to the direct acid spit that stood here before. Recorded as a data gap, not as
-            // the oracle's behaviour: AS3 fires a real projectile from `bloat1`/`ship`/`pinkbloat`.
-            if (Host.FamilyState == FlyerControlMath.BloatStalk
-                && FlyerControlMath.IsRnd(UnityEngine.Random.value, FlyerControlMath.BloatShootChance))
+            // `if(World.w.enemyAct >= 3 && celUnit && shok <= 0)` (`:297`) gates both the weapon and
+            // contact arms. Weaponless rows (bloat0/3/4/6/7) have no mount and never fire.
+            if (!FlyerControlMath.BloatCanAct(true, hasTarget: true, Host.Blackboard.ShockTimerTicks))
             {
-                Host.Spit();
+                return;
             }
 
-            // `var _loc1_ = attKorp(celUnit);` (`:306`) — contact damage, every tick, self-gated on the
-            // AABB overlap and the target's i-frames.
-            Host.TryContactAttack(Host.Blackboard.TargetUnit, 1f);
+            UnitController target = Host.Blackboard.TargetUnit;
+
+            if (FlyerControlMath.BloatWeaponEligible(Host.FamilyState, Host.HasRangedWeapon))
+            {
+                float roll = UnityEngine.Random.value;
+                if (FlyerControlMath.IsRnd(roll, Host.ShootChance))
+                {
+                    Host.TryFireBloatWeapon(target);
+                }
+            }
+
+            // `var _loc1_ = attKorp(celUnit); if(_loc1_ && this.gryz) this.isGryz = true;` (`:306-310`).
+            bool landed = Host.TryContactAttackLanded(target, 1f);
+            if (landed && Host.BloatGryz)
+            {
+                _gryz.Latch(contactLanded: true, gryzEnabled: true);
+            }
+        }
+
+        /// <summary><c>UnitBloat.as:278-296</c> — the <c>gryz</c> latch pull, applied after thrust.</summary>
+        void ApplyGryzPull()
+        {
+            if (!_gryz.IsLatched)
+            {
+                return;
+            }
+
+            UnitController self = Host.Controller;
+            UnitController target = Host.Blackboard.TargetUnit;
+            bool hasTarget = target != null;
+            bool targetAlive = hasTarget && target.IsAlive;
+
+            float selfX = 0f, selfY = 0f, selfHeight = 0f;
+            if (self != null)
+            {
+                Vector3 p = self.transform.position;
+                selfX = p.x * 100f;
+                selfY = p.y * 100f;
+                selfHeight = self.SpriteSizePixels.y;
+            }
+
+            float targetX = 0f, targetY = 0f, targetHeight = 0f;
+            if (hasTarget)
+            {
+                Vector3 p = target.transform.position;
+                targetX = p.x * 100f;
+                targetY = p.y * 100f;
+                targetHeight = target.SpriteSizePixels.y;
+            }
+
+            bool pulling = _gryz.Step(
+                hasTarget, targetAlive, Host.IsLevitated, Host.IsThrown,
+                selfX, selfY, selfHeight, targetX, targetY, targetHeight,
+                out float vx, out float vy);
+            if (pulling)
+            {
+                Host.SetVelocity(vx, vy);
+            }
+        }
+
+        public override void OnKnockback() => _gryz.Release();
+
+        public override void OnSetNull(bool full)
+        {
+            if (full) _gryz.Release();
+        }
+
+        /// <summary>
+        /// <c>UnitBloat.as:265-275</c> — consume the physics step's wall/floor/ceiling contacts,
+        /// turn the drift vector into the surface, and let the facing follow the wall. Runs before
+        /// the thrust, exactly as the oracle's <c>control()</c> does.
+        /// </summary>
+        void ApplyTurnFeedback()
+        {
+            int turnX = Host.ConsumeTurnX();
+            int turnY = Host.ConsumeTurnY();
+            if (turnX == 0 && turnY == 0)
+            {
+                return;
+            }
+
+            FlyerTurnResponse response =
+                FlyerControlMath.BloatTurn(turnX, turnY, Host.SteerX, Host.SteerY);
+
+            Host.SteerX = response.DirX;
+            Host.SteerY = response.DirY;
+            if (response.Facing != 0)
+            {
+                Host.ApplyFacing(response.Facing);
+            }
         }
 
         /// <summary>
@@ -76,15 +170,16 @@ namespace PFE.Entities.Enemies.Archetypes
 
                 // `isrnd(attCh)` is short-circuited behind the range test in the oracle, so the draw only
                 // happens inside the range. Drawing it unconditionally would shift the stream.
+                float attackRange = Host.BloatAttackRange;
                 bool committed = false;
-                if (Host.LastDecisionDistance < FlyerControlMath.BloatAttackRangePixels)
+                if (FlyerControlMath.BloatInAttackRange(Host.LastDecisionDistance, attackRange))
                 {
                     committed = FlyerControlMath.IsRnd(
-                        UnityEngine.Random.value, FlyerControlMath.BloatCommitChance);
+                        UnityEngine.Random.value, Host.BloatCommitChance);
                 }
 
                 Host.ApplyStep(FlyerControlMath.BloatDecideWithTarget(
-                    Host.LastDecisionDistance, celDx, celDy, committed, timerRoll));
+                    Host.LastDecisionDistance, celDx, celDy, committed, timerRoll, attackRange));
                 return;
             }
 
@@ -107,7 +202,7 @@ namespace PFE.Entities.Enemies.Archetypes
         public override bool IsTargetInAttackRange()
         {
             if (Host.Blackboard.TargetUnit == null) return false;
-            return Host.LastDecisionDistance < FlyerControlMath.BloatAttackRangePixels;
+            return FlyerControlMath.BloatInAttackRange(Host.LastDecisionDistance, Host.BloatAttackRange);
         }
 
         public override void ExecuteAttackAction()

@@ -18,7 +18,7 @@ MonoBehaviour:
   parentId: 
   controllerId: 
   lootTableKey: 
-  fraction: 2
+  fraction: 1
   category: 1
   xpReward: 100
   displayName: bloat8
@@ -34,8 +34,9 @@ MonoBehaviour:
   braking: 0.3
   jumpForce: 15
   knocked: 1
-  levitationMaxHeight: 60
+  levitationMaxHeight: 90
   levitationAcceleration: 1.6
+  levitMax: 90
   canSwim: 1
   canLevitate: 0
   canBeKnockedDown: 1
@@ -49,25 +50,27 @@ MonoBehaviour:
   damage: 10
   damagerTip: 1
   observationRange: 0
+  vision: 0.8
   radiationDamage: 0
   skinThickness: 2
   dexterity: 1
   skill: 1
   armourQuality: 0
   ear: 1
-  damageType: 2
+  damageType: 14
   isStable: 0
   weaponKrep: 1
-  bloodType: 0
-  leavesCorpse: 1
+  bloodType: 2
+  leavesCorpse: 0
   isInvulnerable: 0
   canActivateTraps: 1
+  activateTrap: 1
   usesSpecialStats: 0
   isNpc: 0
   canOverlook: 0
   isPony: 0
   isZombie: 0
-  isInsect: 0
+  isInsect: 1
   isMechanical: 0
   isAlicorn: 0
   heroType: 
@@ -112,7 +115,7 @@ MonoBehaviour:
   variantSprites: []
   gender: 2
   musicTrack: boss_2
-  deathSoundId: 
+  deathSoundId: bloat
   fallingSoundId: 
   soundRun: 
   detectionDistance: 400
@@ -122,7 +125,10 @@ MonoBehaviour:
   aiDistance: 1000
   actionPoints: 0
   specialState: 0
-  attractRange: 0
+  attractRange: 400
+  bloatCommitChance: 0.4
+  bloatShootChance: 0.1
+  bloatGryz: 0
   isWalker: 0
   isSniper: 0
   hasGrenades: 0
@@ -144,11 +150,11 @@ MonoBehaviour:
   animations:
     stay:
       row: 0
-      length: 0
+      length: 3
       firstFrame: 0
       returnFrame: 0
-      frameStep: 0
-      replay: 0
+      frameStep: 1
+      replay: 1
       isStatic: 0
     walk:
       row: 0

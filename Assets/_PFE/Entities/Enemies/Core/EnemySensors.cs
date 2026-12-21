@@ -143,6 +143,13 @@ namespace PFE.Entities.Enemies
         public float VisionPower = 1f;
 
         /// <summary>
+        /// Dynamic sight-range scale — AS3 <c>UnitBat</c>'s <c>vision = aiState == 0 ? 0.4 : 1</c>
+        /// (<c>UnitBat.as:227</c>). Multiplied on top of <see cref="VisionPower"/>; neutral 1 for every
+        /// other family.
+        /// </summary>
+        public float VisionScale = 1f;
+
+        /// <summary>
         /// The observer's <b>class-level</b> vision scale — AS3 <c>Unit.visionMult</c>.
         /// </summary>
         /// <remarks>
@@ -217,6 +224,13 @@ namespace PFE.Entities.Enemies
         /// overrides it while buried; see <c>ZombieBrain.Bury</c>.</para>
         /// </summary>
         public float Ear = NoiseMath.DefaultEar;
+
+        /// <summary>
+        /// Dynamic hearing scale — AS3 <c>UnitBat</c>'s <c>ear = aiState == 0 ? 0.6 : 1</c>
+        /// (<c>UnitBat.as:228</c>). Multiplied on top of <see cref="Ear"/>; neutral 1 for every other
+        /// family.
+        /// </summary>
+        public float EarScale = 1f;
 
         /// <summary>
         /// The location's <c>earMult</c> — AS3 <c>Location.earMult</c>, halved on easy difficulty.
@@ -617,7 +631,7 @@ namespace PFE.Entities.Enemies
                 stealth.StealthMult,
                 LocationVisiMult,
                 stealth.Demask,
-                VisionPower * VisionMultiplier);
+                VisionPower * VisionMultiplier * VisionScale);
         }
 
         /// <summary>
@@ -647,7 +661,7 @@ namespace PFE.Entities.Enemies
                 1f,
                 LocationVisiMult,
                 0f,
-                VisionPower);
+                VisionPower * VisionScale);
 
         /// <summary>
         /// The radius this unit can currently hear a source of <paramref name="targetNoise"/> at —
@@ -664,7 +678,7 @@ namespace PFE.Entities.Enemies
         /// </param>
         public float HearingRadiusPixels(int targetNoise)
         {
-            return NoiseMath.HearingRadius(targetNoise, Ear, EarMultiplier);
+            return NoiseMath.HearingRadius(targetNoise, Ear * EarScale, EarMultiplier);
         }
 
         /// <summary>
@@ -688,7 +702,7 @@ namespace PFE.Entities.Enemies
         public float HearIntensity(Vector2 listenerPosPx, Vector2 targetCenterPx, int targetNoise)
         {
             float distSq = (targetCenterPx - listenerPosPx).sqrMagnitude;
-            return NoiseMath.HearingIntensity(targetNoise, Ear, EarMultiplier, distSq);
+            return NoiseMath.HearingIntensity(targetNoise, Ear * EarScale, EarMultiplier, distSq);
         }
 
         public static Vector2 GetUnitCenterPixels(UnitController unit)

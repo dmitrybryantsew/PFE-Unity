@@ -243,6 +243,60 @@ namespace PFE.Tests.EditMode.Sim.Status
         }
 
         [Test]
+        public void BatDiveBleed_DividesUnitDamageByThree_AndRequiresALandedHitOnANonInvulnerableTarget()
+        {
+            // UnitBat.as:285-288 — `if(attKorp(celUnit,2) && !celUnit.invulner) celUnit.cut += dam / 3;`.
+            Assert.That(UnitStatusMath.BatDiveBleed(10f), Is.EqualTo(10f / 3f).Within(1e-5f));
+            Assert.That(UnitStatusMath.BatDiveBleed(9f), Is.EqualTo(3f).Within(1e-5f));
+
+            Assert.That(UnitStatusMath.BatDiveBleedApplies(true, false), Is.True);
+            Assert.That(UnitStatusMath.BatDiveBleedApplies(true, true), Is.False);
+            Assert.That(UnitStatusMath.BatDiveBleedApplies(false, false), Is.False);
+        }
+
+        [Test]
+        public void BatDiveCut_TicksSqrtEveryThirtyFrames_AndDecaysByPointTwoToZero()
+        {
+            // Unit.as:3165-3173 — the accumulated `cut` ticks `sqrt(cut)` D_BLEED every 30 frames and
+            // loses a flat 0.2 per tick, clamping at zero.
+            UnitStatusData state = Wounds(UnitStatusMath.BatDiveBleed(9f), 0f); // 3.0
+            Assert.That(state.Cut, Is.EqualTo(3f).Within(1e-4f));
+
+            int hits = 0;
+            float lastDamage = 0f;
+            for (int frame = 1; frame <= 61; frame++)
+            {
+                UnitStatusMath.TickResult r = UnitStatusMath.Tick(
+                    new UnitStatusMath.TickInput { State = state });
+                state = r.State;
+                if (r.BleedDamage > 0f)
+                {
+                    hits++;
+                    lastDamage = r.BleedDamage;
+                    Assert.That(frame, Is.EqualTo(hits == 1 ? 1 : 1 + 30 * (hits - 1)));
+                }
+            }
+
+            Assert.That(hits, Is.EqualTo(3), "3.0 decays to 2.8, 2.6, 2.4 over three ticks inside 61 frames");
+            Assert.That(lastDamage, Is.EqualTo(System.Math.Sqrt(2.6f)).Within(1e-3f));
+
+            UnitStatusMath.TickResult clamp = UnitStatusMath.Tick(
+                new UnitStatusMath.TickInput { State = Wounds(0.1f, 0f) });
+            Assert.That(clamp.State.Cut, Is.EqualTo(0f), "a wound below critHeal clamps at zero");
+            Assert.That(clamp.BleedDamage, Is.EqualTo(System.Math.Sqrt(0.1f)).Within(1e-4f));
+        }
+
+        [Test]
+        public void CanApplyCut_RespectsMechanicalBloodlessAndVulnerabilityImmunity()
+        {
+            Assert.That(UnitStatusMath.CanApplyCut(susceptible: true, isMechanical: false, hasBlood: true), Is.True);
+            Assert.That(UnitStatusMath.CanApplyCut(susceptible: false, isMechanical: false, hasBlood: true), Is.False);
+            Assert.That(UnitStatusMath.CanApplyCut(susceptible: true, isMechanical: true, hasBlood: true), Is.False);
+            Assert.That(UnitStatusMath.CanApplyCut(susceptible: true, isMechanical: false, hasBlood: false), Is.False,
+                "bloodType == 0 leaves vulner[D_BLEED] = 0 in AS3 (Unit.as:1417-1420)");
+        }
+
+        [Test]
         public void HealCut_FloorsAtZero()
         {
             // UnitPlayer.as:3180-3186 — `cut -= param1; if(cut < 0) cut = 0;`

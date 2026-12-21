@@ -1,3 +1,5 @@
+using PFE.Entities.Enemies;
+using PFE.Entities.Units;
 using UnityEngine;
 
 namespace PFE.Entities.Enemies.Archetypes
@@ -79,6 +81,45 @@ namespace PFE.Entities.Enemies.Archetypes
         /// (<c>UnitBloat.as:19</c>).</summary>
         public const float BloatShootChance = 0.1f;
 
+        /// <summary><c>UnitBloat.as:115-122</c> — <c>setHero(1)</c> overrides <c>shootCh</c> to <c>0.3</c>.</summary>
+        public const float BloatHeroTierShootChance = 0.3f;
+
+        /// <summary><c>UnitBloat.as:282</c> — <c>gryz</c> releases when the squared foot distance exceeds 100 px.</summary>
+        public const float BloatGryzRangePixels = 100f;
+
+        /// <summary><c>UnitBloat.as:282</c> — 10000, the squared release distance.</summary>
+        public const float BloatGryzRangeSquared = 10000f;
+
+        /// <summary><c>Unit.as:358</c> — <c>aiTCh = Math.floor(Math.random() * 10)</c> on construction.</summary>
+        public const int InitialSpawnTimerRollRange = 10;
+
+        /// <summary><c>UnitBloat.as:130</c> / <c>UnitBat.as:68</c> — <c>setNull(true)</c> re-arms <c>aiTCh</c> at 5..14.</summary>
+        public const int SetNullTimerMinTicks = 5;
+
+        /// <summary><c>UnitBloat.as:73-75</c> — initial drift magnitude.</summary>
+        public const float BloatInitialDriftMagnitude = 0.7f;
+
+        /// <summary><c>UnitBloat.as:156</c> — the cid <c>"0"</c> emitted by the bulb bloat, always <c>bloat0</c>.</summary>
+        public const string BloatBulbEmitUnitId = "bloat0";
+
+        /// <summary><c>UnitBloatEmitter.as:26</c> — the ant nest's <c>emitId</c>.</summary>
+        public const string EmitterAntEmitId = "ant";
+
+        /// <summary><c>UnitBloatEmitter.as:8</c> — the bloat nest's <c>emitId</c>.</summary>
+        public const string EmitterBloatEmitId = "bloat";
+
+        /// <summary>
+        /// <c>UnitBloatEmitter.as:78</c> — <c>loc.createUnit("ant", X, Y - 40, …)</c>. AS3's Y grows down,
+        /// so <c>Y - 40</c> pixels is 0.40 Unity units UP in this port's Y-up space.
+        /// </summary>
+        public const float EmitterAntSpawnOffsetUnits = 0.40f;
+
+        /// <summary><c>UnitBloat.as:162</c> — <c>newPart("bloat_kap", floor(random * 3 + 4))</c>.</summary>
+        public const int BloatCapParticleMin = 4;
+
+        /// <summary><c>UnitBloat.as:162</c> — the span of <c>floor(random * 3)</c>.</summary>
+        public const int BloatCapParticleRollRange = 3;
+
         /// <summary>
         /// <c>sitSpeed = maxSpeed * 0.5</c> (<c>UnitBloat.as:65</c>) — the drift's speed cap. State 0 is
         /// a lazy float, not a walk: at the walk cap a drifting bloat crosses a room.
@@ -154,6 +195,152 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </summary>
         public const int BatAwarenessOnSight = BatMaxAwareness + 10;
 
+        /// <summary><c>aiSpok = maxSpok - 1</c> on the bat's <c>alarma()</c> (<c>UnitBat.as:110</c>).</summary>
+        public const int BatAlarmAwareness = BatMaxAwareness - 1;
+
+        /// <summary><c>budilo(250)</c> — the bat alarms its neighbours within 250 px (<c>UnitBat.as:112</c>).</summary>
+        public const float BatAlarmRadiusPixels = 250f;
+
+        /// <summary><c>runSpeed = maxSpeed * 2.5</c> for a tier-1 hero bat (<c>UnitBat.as:58</c>).</summary>
+        public const float BatHeroRunSpeedFactor = 2.5f;
+
+        /// <summary><c>vis.osn.scaleX = vis.osn.scaleY = … * 1.2</c> for a tier-1 hero bat (<c>UnitBat.as:57</c>).</summary>
+        public const float BatHeroVisualScale = 1.2f;
+
+        /// <summary><c>vision = aiState == 0 ? 0.4 : 1</c> (<c>UnitBat.as:227</c>).</summary>
+        public const float BatIdleVisionScale = 0.4f;
+
+        /// <summary><c>ear = aiState == 0 ? 0.6 : 1</c> (<c>UnitBat.as:228</c>).</summary>
+        public const float BatIdleEarScale = 0.6f;
+
+        /// <summary>The alert value both bat sensors restore to (<c>UnitBat.as:227-228</c>).</summary>
+        public const float BatAlertSensorScale = 1f;
+
+        /// <summary>Whether a bat is relaxed enough for <c>alarma()</c> to promote it (<c>aiState &lt;= 1</c>, <c>UnitBat.as:108</c>).</summary>
+        public static bool BatCanBeAlarmed(int familyState) => familyState <= BatWander;
+
+        /// <summary>Whether the 3 Hz <c>findCel()</c> block runs — skipped in the dive (<c>aiState &lt; 6</c>, <c>UnitBat.as:188</c>).</summary>
+        public static bool BatAwarenessRuns(int familyState) => familyState < BatDive;
+
+        /// <summary>The bat's dynamic sight scale (<c>UnitBat.as:227</c>).</summary>
+        public static float BatVisionScale(int familyState)
+            => familyState == BatIdle ? BatIdleVisionScale : BatAlertSensorScale;
+
+        /// <summary>The bat's dynamic hearing scale (<c>UnitBat.as:228</c>).</summary>
+        public static float BatEarScale(int familyState)
+            => familyState == BatIdle ? BatIdleEarScale : BatAlertSensorScale;
+
+        /// <summary><c>runSpeed = maxSpeed * 2.5</c> for a tier-1 hero bat (<c>UnitBat.as:58</c>).</summary>
+        public static float BatHeroRunSpeed(float maxSpeed) => maxSpeed * BatHeroRunSpeedFactor;
+
+        /// <summary>
+        /// One bat thrust step in the port's up-positive convention. The <c>Math.random() * 2 - 1</c>
+        /// jitter applies to states 1..4 only (<c>UnitBat.as:259-260</c>); the state-6 dive adds
+        /// <c>aiDx * accel * 3</c> with no jitter at all (<c>:270-271</c>).
+        /// </summary>
+        public static Vector2 BatThrust(
+            int familyState, float steerX, float steerY, float accel, float jitterX, float jitterY)
+        {
+            if (familyState == BatDive)
+            {
+                return new Vector2(
+                    steerX * accel * BatDiveThrustFactor,
+                    -(steerY * accel * BatDiveThrustFactor));
+            }
+
+            if (!BatThrusts(familyState))
+            {
+                return Vector2.zero;
+            }
+
+            float factor = BatThrustFactor(familyState);
+            return new Vector2(
+                steerX * accel * factor + jitterX,
+                -(steerY * accel * factor) + jitterY);
+        }
+
+        /// <summary>
+        /// Steer from a point to another in AS3's Y-down convention. Used for the bat's state-2
+        /// last-known-position fallback (<c>UnitBat.as:204-220</c>).
+        /// </summary>
+        public static bool TryBatSteerToPoint(
+            Vector2 fromPx, Vector2 toPx, out float steerX, out float steerY, out float distance)
+        {
+            float dx = toPx.x - fromPx.x;
+            float dy = -(toPx.y - fromPx.y);
+            distance = Mathf.Sqrt(dx * dx + dy * dy);
+
+            if (distance <= 0.0001f)
+            {
+                steerX = 0f;
+                steerY = 0f;
+                distance = 0f;
+                return false;
+            }
+
+            steerX = dx / distance;
+            steerY = dy / distance;
+            return true;
+        }
+
+        /// <summary>
+        /// The sprite multiplier for a hero tier, derived from AS3 <c>Unit.heroTransforms</c>
+        /// (<c>Unit.as:88</c>). <c>SpriteRenderer.color</c> multiplies only, so each tier's colour
+        /// transform is folded to the effective multiplier (its additive offset clamped into the same
+        /// channel).
+        /// </summary>
+        public static Vector3 HeroTintMultiplier(int tier)
+        {
+            switch (tier)
+            {
+                case 1: return new Vector3(1f, 0.8f, 0.8f);
+                case 2: return new Vector3(0.8f, 1f, 1f);
+                case 3: return new Vector3(1f, 0.8f, 1f);
+                case 4: return new Vector3(0.8f, 1f, 0.8f);
+                default: return Vector3.one;
+            }
+        }
+
+        /// <summary>
+        /// The death animation id for a flyer: a bloodwing's <c>animate()</c> always selects
+        /// <c>"die"</c> when dead (<c>UnitBat.as:74-81</c>), while the bloat keeps the shared
+        /// <c>fall</c>/<c>die</c> rule.
+        /// </summary>
+        public static string DeadFlyerAnimState(FlyerKind kind, bool grounded)
+            => kind == FlyerKind.Bat ? "die" : (grounded ? "fall" : "die");
+
+        // ── Phoenix (UnitPhoenix.as:95-161) ──────────────────────────────────────────────────────
+
+        /// <summary><c>t_fall &gt;= 3</c> kills a fallen phoenix (<c>UnitPhoenix.as:151</c>).</summary>
+        public const int PhoenixFallTicks = 3;
+
+        /// <summary><c>dx &gt; 1 || dx &lt; -1</c> kills a sliding phoenix (<c>UnitPhoenix.as:151</c>).</summary>
+        public const float PhoenixFallVelocityThresholdPixels = 1f;
+
+        /// <summary><c>newPart("green_spark", 25)</c> (<c>UnitPhoenix.as:57</c>).</summary>
+        public const string PhoenixDeathParticleId = "green_spark";
+
+        /// <summary>The phoenix death particle count (<c>UnitPhoenix.as:57</c>).</summary>
+        public const int PhoenixDeathParticleCount = 25;
+
+        /// <summary>
+        /// Whether a parked phoenix has fallen far enough or slid fast enough to die
+        /// (<c>UnitPhoenix.as:151</c>).
+        /// </summary>
+        public static bool PhoenixHasFallen(int fallTicks, float velocityXPixelsPerFrame)
+            => fallTicks >= PhoenixFallTicks
+               || Mathf.Abs(velocityXPixelsPerFrame) > PhoenixFallVelocityThresholdPixels;
+
+        /// <summary><c>storona = X &gt; gg.X ? -1 : 1</c> (<c>UnitPhoenix.as:109</c>) — face the player on taming.</summary>
+        public static int PhoenixTameFacing(float phoenixX, float playerX)
+            => phoenixX > playerX ? -1 : 1;
+
+        /// <summary><c>setNull</c>: <c>if(game.triggers["tame"] &gt;= 5) this.die();</c> (<c>UnitPhoenix.as:97-100</c>).</summary>
+        public const int PhoenixTameFeedsToDie = 5;
+
+        /// <summary>Whether a phoenix reset removes the bird (<c>UnitPhoenix.as:95-101</c>).</summary>
+        public static bool PhoenixSetNullDies(int tameTrigger) => tameTrigger >= PhoenixTameFeedsToDie;
+
         // ── Emitter (UnitBloatEmitter.as:111-146) ────────────────────────────────────────────────
 
         /// <summary><c>aiTCh = 10</c> — the emitter's find-target cadence (<c>:123</c>).</summary>
@@ -223,6 +410,118 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>The thrust multiplier for a bat state — <c>3</c> in the dive, <c>1</c> otherwise.</summary>
         public static float BatThrustFactor(int state) => state == BatDive ? BatDiveThrustFactor : 1f;
 
+        // ── turnX / turnY collision feedback (Unit.as:2064-2082, :2404-2467) ────────────────────
+
+        /// <summary>
+        /// <c>Unit.as:2064-2082</c> — a flyer that touches a wall turns its steering vector away from
+        /// the wall: <c>storona = turnX</c>, <c>aiDx = Math.abs(aiDx) * turnX</c>, then the latch is
+        /// cleared. The physics driver latches <c>turnX = 1</c> on a left-wall hit and <c>-1</c> on a
+        /// right-wall hit (AS3's convention, which is why the sign flips there), so this is the
+        /// pure expression of <c>UnitBloat.as:265-270</c>.
+        /// </summary>
+        public static FlyerTurnResponse BloatTurn(int turnX, int turnY, float aiDx, float aiDy)
+        {
+            int facing = 0;
+            float dx = aiDx;
+            float dy = aiDy;
+
+            if (turnX != 0)
+            {
+                facing = turnX;
+                dx = Mathf.Abs(dx) * turnX;
+            }
+
+            if (turnY != 0)
+            {
+                dy = Mathf.Abs(dy) * turnY;
+            }
+
+            return new FlyerTurnResponse(facing, dx, dy, clearVelocity: false, roost: false);
+        }
+
+        /// <summary>
+        /// <c>UnitBat.as:229-248</c> — the wall half is the bloat's, but the vertical half has the
+        /// roost: a wandering bat (<c>aiState == 1</c>) that touches the <b>ceiling</b>
+        /// (<c>turnY == 1</c>) stops dead and goes back to state 0, clearing its awareness. Every
+        /// other vertical hit reverses <c>aiDy</c> like the bloat.
+        /// </summary>
+        /// <remarks>
+        /// Y is AS3's down-positive convention throughout: <c>turnY == 1</c> is a ceiling hit and
+        /// <c>turnY == -1</c> a floor hit. The physics drivers latch exactly those signs; the port
+        /// negates the vector only inside <see cref="FlyerBrain"/>'s thrust call.
+        /// </remarks>
+        public static FlyerTurnResponse BatTurn(int turnX, int turnY, float aiDx, float aiDy, int aiState)
+        {
+            int facing = 0;
+            float dx = aiDx;
+            float dy = aiDy;
+
+            if (turnX != 0)
+            {
+                facing = turnX;
+                dx = Mathf.Abs(dx) * turnX;
+            }
+
+            if (turnY != 0)
+            {
+                if (turnY == 1 && aiState == BatWander)
+                {
+                    return new FlyerTurnResponse(0, 0f, 0f, clearVelocity: true, roost: true);
+                }
+
+                dy = Mathf.Abs(dy) * turnY;
+            }
+
+            return new FlyerTurnResponse(facing, dx, dy, clearVelocity: false, roost: false);
+        }
+
+        // ── Construction-time speed tuning (UnitBloat.as:64, UnitBat.as:44) ─────────────────────
+
+        /// <summary>
+        /// The one jitter each family applies in its constructor, before the walk/run split:
+        /// <c>UnitBloat.as:64</c> multiplies by <c>0.9 + random * 0.2</c>; <c>UnitBat.as:44</c> adds
+        /// <c>random * 2 - 1</c>. Pure so the multiplier and the addend can be asserted instead of
+        /// living inside a <c>MonoBehaviour</c> whose <c>Random.value</c> cannot run offline.
+        /// </summary>
+        public static float JitteredMaxSpeed(FlyerKind kind, float definitionMoveSpeed, float roll)
+        {
+            if (kind == FlyerKind.Bloat)
+            {
+                return definitionMoveSpeed * (0.9f + roll * 0.2f);
+            }
+
+            if (kind == FlyerKind.Bat)
+            {
+                return definitionMoveSpeed + roll * 2f - 1f;
+            }
+
+            return definitionMoveSpeed;
+        }
+
+        /// <summary>
+        /// <c>walkSpeed = maxSpeed; runSpeed = maxSpeed * 2</c> — the definition's authored run speed
+        /// wins when it has one, otherwise it is twice the (already jittered) walk speed.
+        /// </summary>
+        public static float ResolveRunSpeed(float definitionRunSpeed, float jitteredMaxSpeed)
+            => definitionRunSpeed > 0f ? definitionRunSpeed : jitteredMaxSpeed * 2f;
+
+        /// <summary>
+        /// Whether <see cref="FlyerBrain.ApplyDefinitionTuning"/> may (re)apply the constructor jitter.
+        ///
+        /// <para><b>The bug this makes unrepeatable.</b> The tuning method runs from <c>Awake</c>,
+        /// <c>Initialize</c> and <c>OnDefinitionAssigned</c>, and the old body wrote
+        /// <c>maxSpeed = definition.moveSpeed</c> <i>above</i> the <c>_speedJittered</c> early return.
+        /// Every repeat call therefore reset the jittered walk speed to the raw definition value while
+        /// leaving the jittered run speed alone — the two drifted apart by up to 10 % and the bat's
+        /// <c>runSpeed = maxSpeed * 2</c> invariant broke silently.</para>
+        ///
+        /// <para>Re-jittering is only correct when the unit's definition actually changed: the
+        /// definition id is the identity this class is composed from, so a matching id is the same
+        /// body and the constructor fact must survive.</para>
+        /// </summary>
+        public static bool ShouldRejitter(bool alreadyJittered, string jitteredDefinitionId, string definitionId)
+            => !alreadyJittered || jitteredDefinitionId != definitionId;
+
         /// <summary>
         /// One expiry of the bloat's <c>aiTCh</c> with a target in sight — the
         /// <c>if(celUnit)</c> arm of <c>UnitBloat.as:223-240</c>.
@@ -240,14 +539,15 @@ namespace PFE.Entities.Enemies.Archetypes
             float targetDeltaX,
             float targetDeltaY,
             bool committed,
-            int timerRoll)
+            int timerRoll,
+            float attackRange = BloatAttackRangePixels)
         {
             int timer = BloatReRollMinTicks + timerRoll;
             int facing = targetDeltaX > 0f ? 1 : -1;
 
             // `if(aiRasst < attRasst && isrnd(attCh))` — the commit needs BOTH, and the range test is
             // strict (`<`, not `<=`).
-            if (distance < BloatAttackRangePixels && committed && distance > 0f)
+            if (BloatInAttackRange(distance, attackRange) && committed && distance > 0f)
             {
                 return new FlyerStep(
                     BloatCharge,
@@ -461,6 +761,213 @@ namespace PFE.Entities.Enemies.Archetypes
         /// accidentally test <c>&lt;=</c>.
         /// </summary>
         public static bool IsRnd(float roll, float chance) => roll < chance;
+
+        // ── Bloat combat, emit, gryz and spawn helpers ───────────────────────────────────────────
+
+        /// <summary><c>UnitBloat.as:115-122</c> — hero tier 1 replaces <c>shootCh</c> with 0.3.</summary>
+        public static float BloatShootChanceFor(float definitionShootChance, int heroTier)
+            => heroTier == 1 ? BloatHeroTierShootChance : definitionShootChance;
+
+        /// <summary><c>UnitBloat.as:73-75</c> — <c>isrnd() ? 0.7 : -0.7</c>.</summary>
+        public static float BloatDriftValue(float roll)
+            => roll < 0.5f ? BloatInitialDriftMagnitude : -BloatInitialDriftMagnitude;
+
+        /// <summary><c>Unit.as:358</c> — the construction roll <c>floor(random * 10)</c>, 0..9.</summary>
+        public static int InitialSpawnTimerTicks(int roll)
+            => Mathf.Clamp(roll, 0, InitialSpawnTimerRollRange - 1);
+
+        /// <summary><c>UnitBloat.as:130</c> / <c>UnitBat.as:68</c> — <c>floor(random * 10) + 5</c>, 5..14.</summary>
+        public static int SetNullTimerTicks(int roll)
+            => SetNullTimerMinTicks + Mathf.Clamp(roll, 0, InitialSpawnTimerRollRange - 1);
+
+        /// <summary><c>UnitBloat.as:226</c> — the strict <c>aiRasst &lt; attRasst</c> range test.</summary>
+        public static bool BloatInAttackRange(float distance, float attackRange)
+            => distance < attackRange;
+
+        /// <summary><c>UnitBloat.as:226</c> — <c>aiRasst &lt; attRasst &amp;&amp; isrnd(attCh)</c>.</summary>
+        public static bool BloatShouldCommit(float distance, float attackRange, float roll, float commitChance)
+            => BloatInAttackRange(distance, attackRange) && IsRnd(roll, commitChance);
+
+        /// <summary>
+        /// <c>UnitBloat.as:297</c> — the attack block opens on <c>enemyAct &gt;= 3 &amp;&amp; celUnit &amp;&amp;
+        /// shok &lt;= 0</c>.
+        /// </summary>
+        public static bool BloatCanAct(bool active, bool hasTarget, int shockTicks)
+            => active && hasTarget && shockTicks <= 0;
+
+        /// <summary><c>UnitBloat.as:299</c> — only a stalking bloat with a real weapon fires.</summary>
+        public static bool BloatWeaponEligible(int familyState, bool hasRangedWeapon)
+            => familyState == BloatStalk && hasRangedWeapon;
+
+        /// <summary>
+        /// <c>UnitBloat.as:297-305</c> — the full fire gate: active, target, no stagger, state 1, a real
+        /// weapon, and the <c>isrnd(shootCh)</c> roll.
+        /// </summary>
+        public static bool BloatShouldFire(
+            int familyState,
+            bool active,
+            bool hasTarget,
+            int shockTicks,
+            bool hasRangedWeapon,
+            float roll,
+            float shootChance)
+            => BloatCanAct(active, hasTarget, shockTicks)
+               && BloatWeaponEligible(familyState, hasRangedWeapon)
+               && IsRnd(roll, shootChance);
+
+        /// <summary>
+        /// <c>UnitBloat.as:176-185</c> — the bulb bloat emits 2 <c>bloat0</c>, or 4 when hero-promoted.
+        /// </summary>
+        public static int BloatDeathEmitCount(bool isEmit, int heroTier)
+            => !isEmit ? 0 : (heroTier > 0 ? BloatHeroDeathEmits : BloatDeathEmits);
+
+        /// <summary><c>UnitBloat.as:162</c> — <c>floor(random * 3 + 4)</c>, 4..6.</summary>
+        public static int BloatCapParticleCount(float roll)
+        {
+            float clamped = Mathf.Clamp01(roll);
+            int offset = Mathf.FloorToInt(clamped * BloatCapParticleRollRange);
+            if (offset >= BloatCapParticleRollRange) offset = BloatCapParticleRollRange - 1;
+            return BloatCapParticleMin + offset;
+        }
+
+        /// <summary><c>UnitBloatEmitter.as:23-31,75-79</c> — <c>eant</c> emits ants, <c>ebloat</c> bloats.</summary>
+        public static string EmitterEmitIdFor(string emitterUnitId)
+            => UnitArchetypeRules.IsAntEmitter(emitterUnitId) ? EmitterAntEmitId : EmitterBloatEmitId;
+
+        /// <summary><c>UnitBloatEmitter.as:78</c> — ants spawn 40 px above the nest; bloats at its origin.</summary>
+        public static float EmitterChildYOffsetUnits(string emitterUnitId)
+            => UnitArchetypeRules.IsAntEmitter(emitterUnitId) ? EmitterAntSpawnOffsetUnits : 0f;
+
+        /// <summary>
+        /// Stun stops Bloat, Bat and Phoenix (<c>UnitBloat.as:212-215</c>, <c>UnitBat.as:126-129</c>);
+        /// <c>UnitBloatEmitter.control()</c> has no <c>if(stun)</c> gate, so the nest keeps emitting.
+        /// </summary>
+        public static bool FlyerStunHaltsTick(FlyerKind kind, bool stunned)
+            => stunned && kind != FlyerKind.Emitter;
+
+        /// <summary>The <c>aiTCh</c> decrement gate: neither frozen nor stunned flyers drain the timer.</summary>
+        public static bool FlyerCadenceAdvances(bool frozen, bool stunHalts)
+            => !frozen && !stunHalts;
+
+        /// <summary>
+        /// AS3 <c>Unit.isFly</c> cleared by <c>Unit.die()</c> (<c>Unit.as:4326</c>, <c>:4336</c>,
+        /// <c>:4354</c>): only a living bloat or bat is airborne.
+        /// </summary>
+        public static bool IsFlying(bool alive, FlyerKind kind)
+            => alive && (kind == FlyerKind.Bloat || kind == FlyerKind.Bat);
+
+        /// <summary>
+        /// The port-state mapping the F3 panel and the music sync share. <c>UnitBloat</c> state 1 is
+        /// Alert (aware but not charging); state 2 is CombatChase; state 0 is Idle.
+        /// </summary>
+        public static EnemyAIState FlyerPortStateFor(FlyerKind kind, int familyState)
+        {
+            switch (kind)
+            {
+                case FlyerKind.Bloat:
+                    if (familyState == BloatCharge) return EnemyAIState.CombatChase;
+                    if (familyState == BloatStalk) return EnemyAIState.Alert;
+                    return EnemyAIState.Idle;
+
+                case FlyerKind.Bat:
+                    if (familyState == BatIdle) return EnemyAIState.Idle;
+                    if (familyState == BatWander) return EnemyAIState.Patrol;
+                    if (familyState == BatMoveToLastKnown) return EnemyAIState.Alert;
+                    return EnemyAIState.CombatChase;
+
+                case FlyerKind.Emitter:
+                    return familyState == 2 ? EnemyAIState.CombatChase : EnemyAIState.Idle;
+
+                default:
+                    return EnemyAIState.Idle;
+            }
+        }
+
+        /// <summary>
+        /// Whether a flyer in this port state is aware of the player and should hold the combat-music
+        /// claim. Alert and CombatChase both mean a target was acquired (<c>Unit.setCel(player)</c>).
+        /// </summary>
+        public static bool IsFlyerCombatMusicAware(EnemyAIState portState)
+            => portState == EnemyAIState.Alert
+               || EnemyAlertLevelMath.FromState(portState) == EnemyAlertLevel.Engaged;
+
+        /// <summary><c>Unit.as:3700-3712</c> — the damage-granted <c>shok</c> roll.</summary>
+        public static int FlyerHitShockTicks(float damage, float maxHealth, float roll01)
+            => StaggerMath.FromDamage(damage, maxHealth, roll01);
+
+        /// <summary><c>Unit.as:3709-3712</c> — <c>if(this.shok &lt; _loc11_) shok = _loc11_</c>.</summary>
+        public static int RaiseHitShockTicks(int current, int candidate)
+            => StaggerMath.Raise(current, candidate);
+
+        /// <summary>
+        /// <c>UnitBloat.as:278-296</c> — the <c>gryz</c> latch. Latch on a landed contact for a bloat
+        /// with <c>&lt;un gryz&gt;</c>, pull toward the target while within 100 px, and release on
+        /// levitation, knockback, distance loss, or target loss.
+        /// </summary>
+        public sealed class BloatGryzLatch
+        {
+            public bool IsLatched { get; private set; }
+
+            public void Release() => IsLatched = false;
+
+            public bool Latch(bool contactLanded, bool gryzEnabled)
+            {
+                if (gryzEnabled && contactLanded)
+                {
+                    IsLatched = true;
+                }
+
+                return IsLatched;
+            }
+
+            /// <summary>
+            /// One <c>control()</c> step of the latch. Returns <c>true</c> and sets the port-convention
+            /// (up-positive) velocity in px/frame when the latch should overwrite <c>dx</c>/<c>dy</c>.
+            /// </summary>
+            public bool Step(
+                bool hasTarget,
+                bool targetAlive,
+                bool levitated,
+                bool knockedBack,
+                float selfFeetX,
+                float selfFeetY,
+                float selfHeightPx,
+                float targetFeetX,
+                float targetFeetY,
+                float targetHeightPx,
+                out float velocityX,
+                out float velocityY)
+            {
+                velocityX = 0f;
+                velocityY = 0f;
+
+                if (!IsLatched)
+                {
+                    return false;
+                }
+
+                if (levitated || knockedBack || !hasTarget || !targetAlive)
+                {
+                    IsLatched = false;
+                    return false;
+                }
+
+                float dx = targetFeetX - selfFeetX;
+                float dyFeet = targetFeetY - selfFeetY;
+                if (dx * dx + dyFeet * dyFeet > BloatGryzRangeSquared)
+                {
+                    IsLatched = false;
+                    return false;
+                }
+
+                // AS3: dx = celUnit.X - X; dy = celUnit.Y - celUnit.scY/2 - Y + scY/2, with Y down.
+                // The port's Y-up velocity is the negation of that dy: target centre minus self centre.
+                velocityX = dx;
+                velocityY = (targetFeetY + targetHeightPx * 0.5f)
+                            - (selfFeetY + selfHeightPx * 0.5f);
+                return true;
+            }
+        }
     }
 
     /// <summary>One decision of a flyer's control ladder: the state, the timer it re-armed, and the
@@ -495,6 +1002,35 @@ namespace PFE.Entities.Enemies.Archetypes
             DirY = dirY;
             Facing = facing;
             RedrawDirection = redrawDirection;
+        }
+    }
+
+    /// <summary>
+    /// One application of AS3's <c>turnX</c>/<c>turnY</c> feedback: the steering vector after the
+    /// reversal, the facing the wall imposes, and the two side effects only the bat has.
+    /// </summary>
+    public readonly struct FlyerTurnResponse
+    {
+        /// <summary>The new <c>storona</c>, or <c>0</c> when no wall was touched.</summary>
+        public readonly int Facing;
+
+        /// <summary>The new <c>aiDx</c>/<c>aiDy</c>, still in AS3's Y-down convention.</summary>
+        public readonly float DirX;
+        public readonly float DirY;
+
+        /// <summary><c>UnitBat.as:239-240</c>'s <c>dx = aiDx = 0; dy = aiDy = 0</c>.</summary>
+        public readonly bool ClearVelocity;
+
+        /// <summary>The bat's ceiling roost: <c>aiSpok = aiState = 0</c> (<c>UnitBat.as:241</c>).</summary>
+        public readonly bool Roost;
+
+        public FlyerTurnResponse(int facing, float dirX, float dirY, bool clearVelocity, bool roost)
+        {
+            Facing = facing;
+            DirX = dirX;
+            DirY = dirY;
+            ClearVelocity = clearVelocity;
+            Roost = roost;
         }
     }
 }

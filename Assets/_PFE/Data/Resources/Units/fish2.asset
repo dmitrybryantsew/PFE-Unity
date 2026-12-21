@@ -55,7 +55,7 @@ MonoBehaviour:
   skill: 1
   armourQuality: 0
   ear: 1
-  damageType: 2
+  damageType: 14
   isStable: 0
   weaponKrep: 1
   bloodType: 1
@@ -262,11 +262,11 @@ MonoBehaviour:
   animations:
     stay:
       row: 0
-      length: 0
+      length: 1
       firstFrame: 0
       returnFrame: 0
-      frameStep: 0
-      replay: 0
+      frameStep: 1
+      replay: 1
       isStatic: 0
     walk:
       row: 0
@@ -286,11 +286,11 @@ MonoBehaviour:
       isStatic: 0
     run:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 13
+      firstFrame: 101
+      returnFrame: 101
+      frameStep: 1
+      replay: 1
       isStatic: 0
     jump:
       row: 0
@@ -302,11 +302,11 @@ MonoBehaviour:
       isStatic: 0
     die:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 1
+      firstFrame: 123
+      returnFrame: 123
+      frameStep: 1
+      replay: 1
       isStatic: 0
     death:
       row: 0
@@ -350,11 +350,11 @@ MonoBehaviour:
       isStatic: 0
     swim:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 100
+      firstFrame: 1
+      returnFrame: 1
+      frameStep: 1
+      replay: 1
       isStatic: 0
     crawl:
       row: 0
@@ -382,11 +382,11 @@ MonoBehaviour:
       isStatic: 0
     attack:
       row: 0
-      length: 0
-      firstFrame: 0
-      returnFrame: 0
-      frameStep: 0
-      replay: 0
+      length: 9
+      firstFrame: 114
+      returnFrame: 114
+      frameStep: 1
+      replay: 1
       isStatic: 0
     derg:
       row: 0

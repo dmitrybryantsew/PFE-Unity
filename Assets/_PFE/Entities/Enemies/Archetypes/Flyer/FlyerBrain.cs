@@ -1,11 +1,12 @@
 using PFE.Core;
+using PFE.Core.Rng;
 using PFE.Data.Definitions;
+using PFE.Entities.Player;
 using PFE.Entities.Units;
 using PFE.Systems.Campaign;
 using PFE.Systems.Combat;
 using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
-using PFE.Systems.Physics;
 using PFE.Systems.Weapons;
 using UnityEngine;
 
@@ -91,9 +92,6 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>AS3 <c>accel</c> — the per-frame thrust added to <c>dx</c>/<c>dy</c>.</summary>
         protected float _accel = 2f;
 
-        /// <summary>AS3 <c>brake</c> — the flyer's deadzone, <c>0.3</c> in the shipped rows.</summary>
-        protected float _brake = 0.3f;
-
         /// <summary>
         /// The live <c>maxSpeed</c> handed to the flight brake. AS3 rewrites <c>maxSpeed</c> every frame
         /// from the state; the physics step has to read the same value or a charge/dive is clamped to a
@@ -108,6 +106,24 @@ namespace PFE.Entities.Enemies.Archetypes
         /// would shrink every bloat by up to 27 % and re-roll it each time.
         /// </summary>
         bool _speedJittered;
+
+        /// <summary>
+        /// The definition id the jitter was applied to. A repeat tuning call with the same id must not
+        /// touch <c>_maxSpeed</c>; a different definition is a genuinely different body and re-jitters
+        /// the whole walk/run pair together (see <see cref="FlyerControlMath.ShouldRejitter"/>).
+        /// </summary>
+        string _jitteredDefinitionId;
+
+        // Imported UnitBloat <un> tuning (UnitBloat.as:92-111). Defaults match the AS3 field
+        // initialisers; the per-unit values come from UnitDefinition in ApplyDefinitionTuning.
+        float _bloatAttackRange = FlyerControlMath.BloatAttackRangePixels;
+        float _bloatCommitChance = FlyerControlMath.BloatCommitChance;
+        float _definitionShootChance = FlyerControlMath.BloatShootChance;
+        bool _bloatGryz;
+
+        bool _deferWeaponTick;
+        bool _phoenixQuestShown;
+        bool _suppressBatPromotion;
 
         // The active family module — resolved from _kind by SyncModule, the same composition seam the
         // trap family uses. Never accessed without going through SyncModule first.
@@ -128,10 +144,12 @@ namespace PFE.Entities.Enemies.Archetypes
 
         /// <summary>
         /// AS3 <c>Unit.isFly</c> for this family — set by the constructor of <c>UnitBloat</c>
-        /// (<c>:71</c>) and <c>UnitBat</c> (<c>:48</c>), never by the phoenix (parked, <c>:24</c> sets
-        /// <c>stay</c>) or the nest (<c>fixed='1'</c>).
+        /// (<c>:71</c>) and <c>UnitBat</c> (<c>:48</c>), cleared by <c>Unit.die()</c>
+        /// (<c>Unit.as:4326</c>), and never set by the phoenix (parked, <c>:24</c> sets <c>stay</c>)
+        /// or the nest (<c>fixed='1'</c>).
         /// </summary>
-        public bool IsFlying => _kind == FlyerKind.Bloat || _kind == FlyerKind.Bat;
+        public bool IsFlying => FlyerControlMath.IsFlying(
+            _controller == null || _controller.IsAlive, _kind);
 
         protected override bool StopsToAttack => false;
 
@@ -162,12 +180,32 @@ namespace PFE.Entities.Enemies.Archetypes
             // unit id the spawner composed, like every other class fact. See UnitArchetypeRules.
             _kind = UnitArchetypeRules.FlyerKindFor(def.id);
             SyncModule();
+            _sensors.VisionScale = 1f;
+            _sensors.EarScale = 1f;
 
-            _maxSpeed = def.moveSpeed > 0f ? def.moveSpeed : 5f;
+            // AS3 Unit.overLook defaults to true and no flyer row authors `overlook='0'`, so every
+            // flyer sees 360° (Unit.as:424, :4671, :1345). The port had the cone on for everyone.
+            _sensors.Omnidirectional = true;
+
+            // Bloat <un> attributes (UnitBloat.as:92-111): attRasst, attCh, shootCh, gryz.
+            _bloatAttackRange = def.attractRange > 0 ? def.attractRange : FlyerControlMath.BloatAttackRangePixels;
+            _bloatCommitChance = def.bloatCommitChance;
+            _definitionShootChance = def.bloatShootChance;
+            _bloatGryz = def.bloatGryz;
+
+            // The brake itself is resolved by the controller seam (`ApplyFlightBrakeToPixels`) from
+            // the same definition's `braking`, so the brain no longer keeps its own copy.
             _accel = def.Acceleration > 0f ? def.Acceleration : 2f;
-            _brake = UnitFlyPhysics.ResolveBrake(def.braking);
 
-            if (_speedJittered)
+            // ── The jitter guard must come BEFORE any write to `_maxSpeed` ──────────────────────────
+            //
+            // `Awake`, `Initialize` and `OnDefinitionAssigned` all reach this method. The old body
+            // assigned `_maxSpeed = def.moveSpeed` above the early return, so every repeat call reset
+            // the walk speed to the raw definition value while `_runSpeed` kept the jitter — the two
+            // diverged by up to 10 %, and the bat's `runSpeed = maxSpeed * 2` invariant with them.
+            // The jitter is the oracle's CONSTRUCTOR fact (`UnitBloat.as:64`, `UnitBat.as:44`), so it
+            // is applied once per definition id and never re-derived from a matching repeat call.
+            if (!FlyerControlMath.ShouldRejitter(_speedJittered, _jitteredDefinitionId, def.id))
             {
                 return;
             }
@@ -176,19 +214,145 @@ namespace PFE.Entities.Enemies.Archetypes
             // `walkSpeed = maxSpeed; runSpeed = maxSpeed * 2` (`:66-70`).
             // `UnitBat.as:44` — `maxSpeed += Math.random() * 2 - 1`, then the same two lines (`:45-46`).
             // Two different jitters, both applied once, both before the walk/run split.
+            float baseSpeed = def.moveSpeed > 0f ? def.moveSpeed : 5f;
+            _maxSpeed = FlyerControlMath.JitteredMaxSpeed(_kind, baseSpeed, UnityEngine.Random.value);
+            _runSpeed = _kind == FlyerKind.Bat
+                ? _maxSpeed * 2f
+                : FlyerControlMath.ResolveRunSpeed(def.runSpeed, _maxSpeed);
+            _speedCap = _maxSpeed;
+
+            // AS3 Unit.as:358 — `aiTCh = Math.floor(Math.random() * 10)` in the base constructor.
+            _aiTCh = FlyerControlMath.InitialSpawnTimerTicks(
+                UnityEngine.Random.Range(0, FlyerControlMath.InitialSpawnTimerRollRange));
+
+            // UnitBloat.as:73-75 — a fresh bloat starts on a ±0.7 drift vector, facing its sign.
             if (_kind == FlyerKind.Bloat)
             {
-                _maxSpeed *= 0.9f + UnityEngine.Random.value * 0.2f;
-            }
-            else if (_kind == FlyerKind.Bat)
-            {
-                _maxSpeed += UnityEngine.Random.value * 2f - 1f;
+                _aiDx = FlyerControlMath.BloatDriftValue(UnityEngine.Random.value);
+                _aiDy = FlyerControlMath.BloatDriftValue(UnityEngine.Random.value);
+                ApplyFacing(_aiDx > 0f ? 1 : -1);
             }
 
-            _runSpeed = def.runSpeed > 0f ? def.runSpeed : _maxSpeed * 2f;
-            _speedCap = _maxSpeed;
             _speedJittered = true;
+            _jitteredDefinitionId = def.id;
         }
+
+        /// <summary>
+        /// AS3's constructor order puts the placement's <c>@turn</c> in <c>Unit</c>, then the
+        /// <c>UnitBloat</c> constructor overwrites <c>storona</c> from its fresh drift vector
+        /// (<c>UnitBloat.as:75</c>). The port receives the placement after Initialize, so the bloat's
+        /// facing is re-applied here to land on the same answer.
+        /// </summary>
+        public override void OnPlacementApplied(UnitInstance placement)
+        {
+            base.OnPlacementApplied(placement);
+            if (_kind == FlyerKind.Bloat)
+            {
+                ApplyFacing(_aiDx > 0f ? 1 : -1);
+            }
+        }
+
+        /// <summary>
+        /// AS3 <c>Unit.damage()</c>'s <c>shok</c> raise (<c>Unit.as:3700-3712</c>), the <c>alarma()</c>
+        /// side already handled by the base, and the bat's <c>alarma()</c> promotion (<c>UnitBat.as:105-114</c>).
+        /// </summary>
+        public override void OnDamaged(float amount, Vector2 damageSourcePx)
+        {
+            base.OnDamaged(amount, damageSourcePx);
+
+            if (_controller == null || !_controller.IsAlive)
+            {
+                return;
+            }
+
+            int stagger = FlyerControlMath.FlyerHitShockTicks(
+                amount, _controller.MaxHealth, UnityEngine.Random.value);
+            if (stagger > 0)
+            {
+                _blackboard.ShockTimerTicks = FlyerControlMath.RaiseHitShockTicks(
+                    _blackboard.ShockTimerTicks, stagger);
+            }
+
+            if (!_suppressBatPromotion && _kind == FlyerKind.Bat)
+            {
+                SyncModule();
+                _module?.OnAlarm(-1f, -1f);
+            }
+        }
+
+        public override void Alarma(float sourceX = -1f, float sourceY = -1f)
+        {
+            _suppressBatPromotion = true;
+            try
+            {
+                base.Alarma(sourceX, sourceY);
+            }
+            finally
+            {
+                _suppressBatPromotion = false;
+            }
+
+            if (_kind == FlyerKind.Bat && _controller != null && _controller.IsAlive)
+            {
+                SyncModule();
+                _module?.OnAlarm(sourceX, sourceY);
+            }
+        }
+
+        public override void ScaleMovementSpeeds(float walkScale, float runScale)
+        {
+            base.ScaleMovementSpeeds(walkScale, runScale);
+            _maxSpeed *= walkScale;
+            _runSpeed *= runScale;
+            _speedCap = _maxSpeed;
+        }
+
+        public void ApplyBatHeroTierOne()
+        {
+            _runSpeed = FlyerControlMath.BatHeroRunSpeed(_maxSpeed);
+            _speedCap = _maxSpeed;
+        }
+
+        public bool PhoenixQuestShown => _phoenixQuestShown;
+
+        public void BeginPhoenixQuest()
+        {
+            if (_phoenixQuestShown)
+            {
+                return;
+            }
+
+            _phoenixQuestShown = true;
+            CampaignManager campaign = CampaignManager.Current;
+            if (campaign == null)
+            {
+                return;
+            }
+
+            campaign.SetTrigger("frag_phoenix", 0);
+            campaign.AddQuest("tamePhoenix");
+        }
+
+        void SyncSensorModulation()
+        {
+            if (_sensors == null)
+            {
+                return;
+            }
+
+            if (_kind == FlyerKind.Bat)
+            {
+                _sensors.VisionScale = FlyerControlMath.BatVisionScale(_familyState);
+                _sensors.EarScale = FlyerControlMath.BatEarScale(_familyState);
+                return;
+            }
+
+            _sensors.VisionScale = 1f;
+            _sensors.EarScale = 1f;
+        }
+
+        protected override bool IsStunLocked =>
+            _controller != null && FlyerControlMath.FlyerStunHaltsTick(_kind, _controller.IsStunned);
 
         /// <summary>
         /// Resolves <see cref="_module"/> from <see cref="_kind"/> — eager in the <see cref="Kind"/>
@@ -208,18 +372,29 @@ namespace PFE.Entities.Enemies.Archetypes
 
         public override void SimTick(int tickIndex)
         {
-            // AS3's cadence decrement sits after the freeze gate in every `control()` in the family
-            // (`UnitBloat.as:216-222`, `UnitBat.as:130`, `UnitBloatEmitter.as:117-121`), so a frozen
-            // flyer's timers stop rather than draining.
-            if (!EnemyActivity.IsFrozen && _aiTCh > 0)
+            SyncSensorModulation();
+
+            bool stunHalted = _controller != null && FlyerControlMath.FlyerStunHaltsTick(_kind, _controller.IsStunned);
+
+            // AS3's cadence decrement sits after the freeze gate and the stun check in every `control()`
+            // that has one (`UnitBloat.as:212-222`, `UnitBat.as:126-130`). `UnitBloatEmitter` has no
+            // stun gate (`:117-121`), so the nest keeps its cadence while the others stop.
+            if (FlyerControlMath.FlyerCadenceAdvances(EnemyActivity.IsFrozen, stunHalted) && _aiTCh > 0)
             {
                 _aiTCh--;
             }
 
+            // The flyer brain fires its weapon from the module tick (its `control()`), and AS3's
+            // `actions()` follows `control()` in the same frame. Defer the base's weapon pass until
+            // after the module runs so a `FireOnce()` pulse is consumed in the deciding tick.
+            bool deferWeapons = !EnemyActivity.IsFrozen && _controller != null && _controller.IsAlive && !stunHalted;
+            _deferWeaponTick = deferWeapons;
+
             // Perception, the (mapped) port state tick, the draw and the weapon mounts.
             base.SimTick(tickIndex);
+            _deferWeaponTick = false;
 
-            if (EnemyActivity.IsFrozen || _controller == null || !_controller.IsAlive)
+            if (EnemyActivity.IsFrozen || _controller == null || !_controller.IsAlive || stunHalted)
             {
                 return;
             }
@@ -227,7 +402,33 @@ namespace PFE.Entities.Enemies.Archetypes
             SyncModule();
             _module.Tick(tickIndex);
 
-            _currentState = MapToPortState(_familyState);
+            EnemyAIState mapped = FlyerControlMath.FlyerPortStateFor(_kind, _familyState);
+            _currentState = mapped;
+
+            // boss_2 etc. — `Unit.setCel(player)` holds the combat-music claim while a flyer is aware.
+            if (_controller is EnemyController enemy)
+            {
+                enemy.SyncCombatMusicAware(FlyerControlMath.IsFlyerCombatMusicAware(mapped));
+            }
+
+            // Draw AFTER the module tick and the state map, matching `control() -> animate()` in the
+            // same AS3 frame (the base draw above saw the previous state).
+            UpdateAnimation();
+
+            if (deferWeapons)
+            {
+                base.TickWeapons();
+            }
+        }
+
+        protected override void TickWeapons()
+        {
+            if (_deferWeaponTick)
+            {
+                return;
+            }
+
+            base.TickWeapons();
         }
 
         /// <summary>
@@ -243,59 +444,64 @@ namespace PFE.Entities.Enemies.Archetypes
         /// the ticks it should be spitting. The oracle's bloat has neither behaviour.</para>
         /// </summary>
         EnemyAIState MapToPortState(int familyState)
-        {
-            switch (_kind)
-            {
-                case FlyerKind.Bloat:
-                    if (familyState == FlyerControlMath.BloatCharge) return EnemyAIState.CombatChase;
-                    if (familyState == FlyerControlMath.BloatStalk) return EnemyAIState.Alert;
-                    return EnemyAIState.Idle;
-
-                case FlyerKind.Bat:
-                    if (familyState == FlyerControlMath.BatIdle) return EnemyAIState.Idle;
-                    if (familyState == FlyerControlMath.BatWander) return EnemyAIState.Patrol;
-                    if (familyState == FlyerControlMath.BatMoveToLastKnown) return EnemyAIState.Alert;
-                    return EnemyAIState.CombatChase;
-
-                case FlyerKind.Emitter:
-                    return familyState == 2 ? EnemyAIState.CombatChase : EnemyAIState.Idle;
-
-                default:
-                    return EnemyAIState.Idle;
-            }
-        }
+            => FlyerControlMath.FlyerPortStateFor(_kind, familyState);
 
         /// <summary>
         /// <c>UnitBloatEmitter.emit()</c> (<c>:63-85</c>) — one child at the nest's own position. The
-        /// Unity-bound spawn stays on the brain (<c>FlyerSpawner.Spawn</c>, the difficulty variant roll);
-        /// the emitter module owns the countdown and the <c>kolChild</c> registration.
+        /// Unity-bound spawn stays on the brain (<c>FlyerSpawner.Spawn</c>); the emitter module owns
+        /// the countdown and the <c>kolChild</c> registration.
         /// </summary>
         /// <remarks>
-        /// <c>emitId</c> is <c>"bloat"</c> for this family (<c>eant</c>'s ant nest is out of scope), and
-        /// the variant is <c>"0"</c> unless the room is above difficulty 3, where the oracle calls
-        /// <c>randomCid("bloat")</c>. That roll is transcribed in
-        /// <see cref="FlyerControlMath.BloatVariantRoll"/>.
+        /// <c>eant</c> has <c>emitId = "ant"</c>: the child id is <c>loc.randomCid("ant")</c> composed
+        /// into <c>ant1..3</c> and spawned 40 px up (<c>:75-79</c>). <c>ebloat</c> keeps <c>"bloat"</c>,
+        /// rolling <c>randomCid("bloat")</c> only above difficulty 3 (<see cref="FlyerControlMath.BloatVariantRoll"/>).
         /// </remarks>
         UnitController EmitOne()
         {
             if (_controller == null) return null;
 
             RoomInstance room = _controller.Room;
-            string unitId = "bloat0";
+            UnitController self = _controller;
+            string definitionId = self.Definition != null ? self.Definition.id : null;
+            string emitId = FlyerControlMath.EmitterEmitIdFor(definitionId);
 
-            if (room != null)
+            string unitId;
+            if (emitId == FlyerControlMath.EmitterAntEmitId)
             {
-                float difficulty = RoomPopulator.EnemyContextFor(room).Difficulty;
-                if (difficulty > 3f)
+                LocationEnemyContext context = room != null
+                    ? RoomPopulator.EnemyContextFor(room)
+                    : LocationEnemyContext.NoContext;
+                unitId = UnitVariantResolver.ResolveSpawnId(
+                    FlyerControlMath.EmitterAntEmitId,
+                    context.Difficulty,
+                    ChildRng,
+                    context.ToVariantContext());
+                if (string.IsNullOrEmpty(unitId))
                 {
-                    int variant = FlyerControlMath.BloatVariantRoll(
-                        room.biome, difficulty, UnityEngine.Random.value);
-                    unitId = "bloat" + variant;
+                    unitId = "ant1";
+                }
+            }
+            else
+            {
+                unitId = "bloat0";
+                if (room != null)
+                {
+                    float difficulty = RoomPopulator.EnemyContextFor(room).Difficulty;
+                    if (difficulty > 3f)
+                    {
+                        int variant = FlyerControlMath.BloatVariantRoll(
+                            room.biome, difficulty, UnityEngine.Random.value);
+                        unitId = "bloat" + variant;
+                    }
                 }
             }
 
-            return FlyerSpawner.Spawn(room, unitId, _controller.transform.position);
+            Vector3 position = self.transform.position;
+            position.y += FlyerControlMath.EmitterChildYOffsetUnits(definitionId);
+            return FlyerSpawner.Spawn(room, unitId, position, rng: ChildRng);
         }
+
+        IRngService ChildRng => (_controller as EnemyController)?.AiRng;
 
         /// <summary>Live children — AS3 <c>kolChild</c>. Exposed for the F3 panel and for fixtures; the
         /// list itself lives on the emitter module.</summary>
@@ -316,11 +522,12 @@ namespace PFE.Entities.Enemies.Archetypes
 
         /// <summary>
         /// <c>dropLoot()</c> for a bloat (<c>UnitBloat.as:165-186</c>) — the <c>tr &gt;= 8</c> split and
-        /// the <c>&lt;un bulb&gt;</c> emit. Called by <c>BloatController.OnDeath</c>, which is where the
+        /// the <c>&lt;un bulb&gt;</c> emit. Called by <c>FlyerController.OnDeath</c>, which is where the
         /// variant is known.
         /// </summary>
         /// <param name="splitInto">
-        /// The unit id each split child becomes (<c>bloat{tr-1}</c>), or <c>null</c> for no split.
+        /// The unit id each split child becomes (<c>bloat{tr-1}</c>), or <c>null</c> for no split. Split
+        /// children inherit the parent's <c>questId</c> (<c>:172</c>, <c>:174</c>).
         /// </param>
         /// <param name="splitCount">How many split children — the oracle's two.</param>
         /// <param name="emitCount">How many <c>bloat0</c> children the <c>bulb</c> flag emits.</param>
@@ -329,41 +536,67 @@ namespace PFE.Entities.Enemies.Archetypes
             if (_controller == null) return;
 
             RoomInstance room = _controller.Room;
-            for (int i = 0; i < splitCount; i++)
+            IRngService rng = ChildRng;
+            string parentQuestId = _controller.QuestId;
+            Vector3 position = _controller.transform.position;
+
+            if (!string.IsNullOrEmpty(splitInto))
             {
-                FlyerSpawner.Spawn(room, splitInto, _controller.transform.position);
+                for (int i = 0; i < splitCount; i++)
+                {
+                    FlyerSpawner.Spawn(room, splitInto, position, questId: parentQuestId, rng: rng);
+                }
             }
 
+            // UnitBloat.emit() (`:154-157`) always creates cid "0" — bloat0, never a rolled variant.
             for (int i = 0; i < emitCount; i++)
             {
-                EmitOne();
+                FlyerSpawner.Spawn(room, FlyerControlMath.BloatBulbEmitUnitId, position, rng: rng);
             }
         }
 
-        /// <summary>
-        /// The bloat's ranged attack. See <see cref="BloatFlyerModule"/> for why this is a direct hit
-        /// rather than the oracle's projectile.
-        /// </summary>
-        void Spit()
+        /// <summary><c>UnitBloat.as:162</c> — the cap-particle roll, on the brain because the
+        /// controller's death burst needs the shared random stream.</summary>
+        public int RollBloatExplosionCapCount()
+            => FlyerControlMath.BloatCapParticleCount(UnityEngine.Random.value);
+
+        /// <summary>AS3 <c>Unit.setNull(true)</c> (<c>UnitBloat.as:124-132</c>, <c>UnitBat.as:62-70</c>,
+        /// <c>UnitPhoenix.as:95-101</c>).</summary>
+        public virtual void ResetOnSetNull(bool full)
         {
-            if (_blackboard.TargetUnit == null || _controller == null) return;
+            if (!full) return;
 
-            float baseDamage = _controller.MeleeDamage;
-            Vector2 targetPos = (Vector2)_blackboard.TargetUnit.transform.position * 100f;
-
-            var pending = PendingDamage.Direct(
-                DamageContext.Contact(baseDamage, DamageType.Acid),
-                _blackboard.TargetUnit,
-                targetPos);
-
-            if (_controller.DamageSystem != null)
+            if (_kind == FlyerKind.Phoenix)
             {
-                _controller.DamageSystem.Report(pending);
+                CampaignManager campaign = CampaignManager.Current;
+                if (campaign != null
+                    && FlyerControlMath.PhoenixSetNullDies(campaign.GetTrigger("tame").AsInt(0)))
+                {
+                    (_controller as FlyerController)?.KillPhoenix();
+                }
+
+                return;
             }
-            else
+
+            if (_kind != FlyerKind.Bloat && _kind != FlyerKind.Bat) return;
+
+            _familyState = 0;
+            _aiTCh = FlyerControlMath.SetNullTimerTicks(
+                UnityEngine.Random.Range(0, FlyerControlMath.InitialSpawnTimerRollRange));
+            _currentState = EnemyAIState.Idle;
+            if (_kind == FlyerKind.Bat)
             {
-                _controller.TryContactAttack(_blackboard.TargetUnit, 1f);
+                _speedCap = _maxSpeed;
             }
+
+            _module?.OnSetNull(true);
+            SyncSensorModulation();
+        }
+
+        /// <summary>AS3 <c>otbros</c> — a knockback releases the bloat's <c>gryz</c> latch.</summary>
+        public void NotifyKnockback()
+        {
+            _module?.OnKnockback();
         }
 
         // ── The shared flight step ───────────────────────────────────────────────────────────────
@@ -381,20 +614,32 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </param>
         protected void Fly(float thrustX, float thrustY)
         {
-            Vector2 velocity = _controller.VelocityPixelsPerFrame;
+            if (_controller == null)
+            {
+                return;
+            }
 
             // `forces()` runs BEFORE `control()` in AS3, so the cap and the deadzone act on the velocity
             // the previous frame left behind and this frame's thrust is added afterwards. Doing it the
             // other way round would zero the thrust itself whenever it was under `brake`, and a bat's
             // state-6 thrust of 6 px/frame would survive while a bloat's 1.4 would not.
-            velocity = UnitFlyPhysics.ApplyBrake(velocity, _speedCap, _brake, 1f);
+            //
+            // The brake goes through the controller's seam, not `UnitFlyPhysics.ApplyBrake` directly,
+            // for three reasons: it resolves the same maxSpeed/brake the driver would (including this
+            // tick's `_speedCap`), it honours AS3's `t_throw` gate (Unit.as:1936), and it uses the
+            // tick's real rate frames instead of a hard-coded 30 Hz frame.
+            _controller.SetFlySpeedCapPixelsPerFrame(_speedCap);
+            Vector2 velocity = _controller.ApplyFlightBrakeToPixels(
+                _controller.VelocityPixelsPerFrame, _controller.FlightBrakeRateFrames);
+
             velocity.x += thrustX;
             velocity.y += thrustY;
 
-            // The physics step applies the same brake again on the value it is handed. Handing it the live
-            // cap is what makes that second pass a no-op instead of a clamp back to the definition's walk
-            // speed.
-            _controller.SetFlySpeedCapPixelsPerFrame(_speedCap);
+            // The driver must not brake a second time on the value it is handed: the thrust above has
+            // already survived this tick's `forces()`. The mark is consumed by whichever gravity arm
+            // runs next (UnitController.ApplyGravity here, TilePhysicsController.ApplyGravity on the
+            // motor path), so the brake executes exactly once per tick in the oracle's order.
+            _controller.MarkFlightBrakeAppliedByBrain();
 
             // ── Why the velocity is ASSIGNED as well as commanded ────────────────────────────────
             //
@@ -496,7 +741,7 @@ namespace PFE.Entities.Enemies.Archetypes
 
             if (!_controller.IsAlive)
             {
-                return _controller.IsGrounded ? "fall" : "die";
+                return FlyerControlMath.DeadFlyerAnimState(_kind, _controller.IsGrounded);
             }
 
             if (_kind == FlyerKind.Bat)
@@ -589,6 +834,9 @@ namespace PFE.Entities.Enemies.Archetypes
 
         void IFlyerModuleHost.ApplyStep(in FlyerStep step) => ApplyStep(step);
         void IFlyerModuleHost.Fly(float thrustX, float thrustY) => Fly(thrustX, thrustY);
+        int IFlyerModuleHost.ConsumeTurnX() => _controller != null ? _controller.ConsumeTurnX() : 0;
+        int IFlyerModuleHost.ConsumeTurnY() => _controller != null ? _controller.ConsumeTurnY() : 0;
+        void IFlyerModuleHost.ClearVelocity() => _controller?.ClearVelocity();
         void IFlyerModuleHost.ApplyFacing(int direction) => ApplyFacing(direction);
         void IFlyerModuleHost.StopMovement() => StopMovement();
 
@@ -600,7 +848,66 @@ namespace PFE.Entities.Enemies.Archetypes
             }
         }
 
-        void IFlyerModuleHost.Spit() => Spit();
         UnitController IFlyerModuleHost.EmitChild() => EmitOne();
+
+        float IFlyerModuleHost.BloatAttackRange => _bloatAttackRange;
+        float IFlyerModuleHost.BloatCommitChance => _bloatCommitChance;
+        float IFlyerModuleHost.ShootChance =>
+            FlyerControlMath.BloatShootChanceFor(
+                _definitionShootChance, _controller != null ? _controller.HeroTier : 0);
+        bool IFlyerModuleHost.HasRangedWeapon =>
+            _controller is FlyerController flyer && flyer.HasRangedWeapon;
+        bool IFlyerModuleHost.BloatGryz => _bloatGryz;
+
+        bool IFlyerModuleHost.TryFireBloatWeapon(UnitController target)
+            => _controller is FlyerController flyer && flyer.TryFireBloatWeapon(target);
+
+        bool IFlyerModuleHost.TryContactAttackLanded(UnitController target, float damageScale)
+            => _controller != null && _controller.TryContactAttack(target, damageScale);
+
+        bool IFlyerModuleHost.IsLevitated => _controller != null && _controller.IsLevitated;
+        bool IFlyerModuleHost.IsThrown => _controller != null && _controller.ThrowTicks > 0;
+
+        void IFlyerModuleHost.SetVelocity(float velocityX, float velocityY)
+        {
+            if (_controller == null) return;
+            _controller.SetVelocityPixelsPerFrame(new Vector2(velocityX, velocityY));
+            MoveHorizontal(velocityX);
+            SetVerticalSpeed(velocityY);
+        }
+
+        Vector2 IFlyerModuleHost.PositionPixels =>
+            _controller != null ? (Vector2)_controller.transform.position * 100f : Vector2.zero;
+
+        bool IFlyerModuleHost.HasTarget => _blackboard.TargetUnit != null;
+
+        float IFlyerModuleHost.ContactDamage => _controller != null ? _controller.MeleeDamage : 0f;
+
+        void IFlyerModuleHost.Budilo(float radius) => Budilo(radius);
+
+        bool IFlyerModuleHost.IsGrounded => _controller != null && _controller.IsGrounded;
+
+        float IFlyerModuleHost.VelocityXPixelsPerFrame =>
+            _controller != null ? _controller.VelocityPixelsPerFrame.x : 0f;
+
+        void IFlyerModuleHost.KillPhoenix() => (_controller as FlyerController)?.KillPhoenix();
+
+        bool IFlyerModuleHost.IsPhoenixInteractTargeted
+        {
+            get
+            {
+                if (_controller == null)
+                {
+                    return false;
+                }
+
+                PlayerController player = SinglePlayerSlotContext.Current.GetPlayer(0);
+                return player != null && ReferenceEquals(player.CurrentInteractTarget, _controller);
+            }
+        }
+
+        bool IFlyerModuleHost.PhoenixQuestShown => _phoenixQuestShown;
+
+        void IFlyerModuleHost.BeginPhoenixQuest() => BeginPhoenixQuest();
     }
 }

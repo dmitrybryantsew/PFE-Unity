@@ -73,6 +73,7 @@ namespace PFE.Editor.Importers
             int animRows = 0;
             int animOverrides = 0;
             int animRowsWithoutId = 0;
+            int animPreserved = 0;
             var animUnmapped = new HashSet<string>();
             var animMissingFamily = new List<string>();
 
@@ -169,7 +170,11 @@ namespace PFE.Editor.Importers
                 for (int depth = 0; depth < 8 && !string.IsNullOrEmpty(current); depth++)
                 {
                     if (explicitFraction.TryGetValue(current, out int value)) return value;
-                    if (!explicitParent.TryGetValue(current, out string next)) return null;
+                    string explicitParentId = explicitParent.TryGetValue(current, out string parent)
+                        ? parent
+                        : null;
+                    string next = UnitExtrasParser.ResolveFamilyParentId(current, explicitParentId);
+                    if (string.IsNullOrEmpty(next)) return null;
                     current = next;
                 }
                 return null;
@@ -306,9 +311,15 @@ namespace PFE.Editor.Importers
                     // source is silent", so it cannot run after the source has spoken.
                     SetUnitDefaults(unit);
 
+                    List<string> inheritanceChain = UnitExtrasParser.BuildFamilyFirstChain(
+                        id, unitContent, nodeText, explicitParent);
+
                     // AS3 `UnitRaider.getXmlParam` calls `super.getXmlParam(this.parentId)` before
                     // `super.getXmlParam()`, so `<move>`, `<comb>`, `<vis>`, `<un>` and `<param>`
                     // inherit down the `parent` chain with the variant's own attributes winning.
+                    // The chain above is the same walk; this merged view exists so the fields that no
+                    // per-tag parser owns (damwall, levitatk, telecolor, hbonus, izvrat, isNpc,
+                    // invulnerable, gren, acttrap) are read from the identical inherited attributes.
                     string mergedParentId = explicitParent.TryGetValue(id, out string parentForMerge)
                         ? parentForMerge
                         : UnitFamilyInheritance.ReadParentId(unitContent);
@@ -316,7 +327,7 @@ namespace PFE.Editor.Importers
                         id, mergedParentId, unitContent, nodeText);
 
                     // Parse physics (<phis> tag)
-                    ParsePhysics(unit, unitContent);
+                    ParsePhysics(unit, inheritanceChain);
 
                     // Parse parameters (<param> tag) — AS3 `node = node0.param[0]` (`Unit.as:1338`)
                     //
@@ -325,38 +336,25 @@ namespace PFE.Editor.Importers
                     // node, so a variant keyed `parent='raider'` inherits the template's `pony='1'`.
                     // Only the six creature-family flags inherit here; the older attributes keep the
                     // own-node-only slice they have always had.
-                    var familyParamBlocks = new List<string>();
-                    {
-                        string walkId = id;
-                        string walkContent = unitContent;
-                        for (int depth = 0; depth < 8 && !string.IsNullOrEmpty(walkId); depth++)
-                        {
-                            var pm = Regex.Match(walkContent ?? string.Empty, @"<param\s+([^>]*)/>");
-                            if (pm.Success) familyParamBlocks.Add(pm.Groups[1].Value);
-                            if (!explicitParent.TryGetValue(walkId, out string nextParent)) break;
-                            if (!nodeText.TryGetValue(nextParent, out walkContent)) break;
-                            walkId = nextParent;
-                        }
-                    }
-                    ParseParams(unit, mergedContent, familyParamBlocks);
-                    UnitFamilyInheritance.ApplyToDefinition(unit, mergedContent);
+                    ParseParams(unit, inheritanceChain);
 
                     // Parse unit extras (<un> tag) — AS3 `node0.un` (`UnitZombie.as:151-165`).
                     // Reads `parentId`, which ParseParams does not touch, so the two are independent.
-                    ParseUnitExtras(unit, mergedContent);
+                    ParseUnitExtras(unit, unitContent, inheritanceChain);
 
                     // Parse movement (<move> tag)
-                    ParseMovement(unit, mergedContent);
+                    ParseMovement(unit, inheritanceChain);
 
                     // Parse combat (<comb> tag)
-                    ParseCombat(unit, mergedContent);
+                    ParseCombat(unit, inheritanceChain);
 
-                    // Parse vulnerabilities (<vulner> tag). MUST run after ParseParams: it reads
-                    // unit.bloodType, and an inherited `blood='1'` is what keeps D_BLEED at 1.
+                    UnitFamilyInheritance.ApplyToDefinition(unit, mergedContent);
+
+                    // Parse vulnerabilities (<vulner> tag)
                     ParseVulnerabilities(unit, unitContent);
 
                     // Parse vision (<vis> tag)
-                    ParseVision(unit, mergedContent);
+                    ParseVision(unit, unitContent);
 
                     // Parse animations (<blit> rows), joined with the unit's family node.
                     //
@@ -365,7 +363,11 @@ namespace PFE.Editor.Importers
                     // every case — see AnimationSet's remarks). `parent` is only read here, never
                     // written, so ordering against ParseVision is not load-bearing — but keeping the
                     // visual tags adjacent is.
-                    string familyId = explicitParent.TryGetValue(id, out string parentId) ? parentId : null;
+                    string familyId = UnitExtrasParser.ResolveFamilyParentId(
+                        id,
+                        explicitParent.TryGetValue(id, out string explicitParentForUnit)
+                            ? explicitParentForUnit
+                            : null);
                     string familyContent = null;
                     if (familyId != null && !nodeText.TryGetValue(familyId, out familyContent))
                     {
@@ -375,7 +377,25 @@ namespace PFE.Editor.Importers
                     }
 
                     var anim = UnitAnimationParser.Parse(unitContent, familyContent);
-                    SetPrivateField(unit, "animations", anim.Animations);
+
+                    // A `vclass` unit has NO <blit> rows: its animation is the DisplayObject clip that
+                    // UnitSpriteImporter bakes into `animations` — one state per `osn` label, one row of
+                    // frames. Writing this parse result unconditionally therefore deleted exactly what
+                    // the sprite pass had just built, so a re-import left the bloat family, both
+                    // bloodwings and the raider bosses standing still while their frames sat on disk
+                    // unreachable. The rule lives in DisplayObjectClipLayout so it is testable without
+                    // Unity; see ShouldPreserveExistingAnimations.
+                    if (!DisplayObjectClipLayout.ShouldPreserveExistingAnimations(
+                            anim.HasAnyState, unit.spriteSheetId,
+                            unit.spriteSheet != null ? unit.spriteSheet.Length : 0,
+                            unit.spriteSheetColumns, unit.spriteSheetRows, unit.animations))
+                    {
+                        SetPrivateField(unit, "animations", anim.Animations);
+                    }
+                    else
+                    {
+                        animPreserved++;
+                    }
 
                     if (anim.HasAnyState) animUnits++;
                     animRows += anim.RowsRead;
@@ -455,6 +475,13 @@ namespace PFE.Editor.Importers
                   $"so no family pass ran: {string.Join(", ", animMissingFamily)}."
                 : string.Empty;
 
+            // The vclass animations this run declined to overwrite. Not a warning: it is the correct
+            // outcome, and printing it is how a reader learns that "0 rows" did not mean "0 states".
+            string preservedNote = animPreserved > 0
+                ? $"  {animPreserved} vclass unit(s) kept the animation their DisplayObject clip baked " +
+                  "(no <blit> rows to replace it with)."
+                : string.Empty;
+
             // Sound coverage. The family merge is what makes these non-zero; if the numbers collapse to
             // near-zero the <snd> parse has broken, not the data.
             string sndNote = deathVoiceUnits == 0
@@ -464,73 +491,37 @@ namespace PFE.Editor.Importers
 
             Debug.Log($"Unit import complete. Imported: {imported}  Updated: {updated}  " +
                       $"Skipped: {skipped}  Faction-unspecified: {unresolved}{note}{factionNote}" +
-                      $"{animNote}{unmappedNote}{noIdNote}{missingFamilyNote}{sndNote}");
+                      $"{animNote}{unmappedNote}{noIdNote}{missingFamilyNote}{preservedNote}{sndNote}");
         }
 
-        private static void ParsePhysics(UnitDefinition unit, string content)
+        private static void ParsePhysics(UnitDefinition unit, IReadOnlyList<string> chainContents)
         {
-            var phisMatch = Regex.Match(content, @"<phis\s+([^>]*)/>");
-            if (!phisMatch.Success) return;
+            UnitExtrasParser.PhysicsOverlay overlay = UnitExtrasParser.ParsePhysicsOverlay(chainContents);
+            if (!overlay.Found) return;
 
-            string attrs = phisMatch.Groups[1].Value;
-
-            // Parse sX (width) - convert from pixels (55px = 0.55 units)
-            var sxMatch = Regex.Match(attrs, @"sX='(\d+)'");
-            if (sxMatch.Success)
+            if (overlay.Width.HasValue)
             {
-                float width = int.Parse(sxMatch.Groups[1].Value) / 100f;
-                SetPrivateField(unit, "width", width);
+                SetPrivateField(unit, "width", overlay.Width.Value);
             }
 
-            // Parse sY (height)
-            var syMatch = Regex.Match(attrs, @"sY='(\d+)'");
-            if (syMatch.Success)
+            if (overlay.Height.HasValue)
             {
-                float height = int.Parse(syMatch.Groups[1].Value) / 100f;
-                SetPrivateField(unit, "height", height);
+                SetPrivateField(unit, "height", overlay.Height.Value);
             }
 
-            // Crouch height — AS3 `sitY`, which defaults to `stayY / 2` (`Unit.as:1039-1043`) and is
-            // swapped in for `scY` while crouching (`:2519-2520`). `SetUnitDefaults` runs first and
-            // writes a flat 0.5, so every imported unit used to crouch to 50 px whatever its size: a
-            // 30-tall bloat crouched TALLER than its standing box, and a 100-tall hellhound crouched to
-            // half its height. Only the height is written: the definition has no `sitWidth`, and the
-            // motor only shrinks `collisionHeight`, so AS3's `sitX = stayX` has nothing to drive here.
-            var sitYMatch = Regex.Match(attrs, @"sitY='(\d+)'");
-            if (sitYMatch.Success)
+            if (overlay.SitHeight.HasValue)
             {
-                SetPrivateField(unit, "sitHeight", int.Parse(sitYMatch.Groups[1].Value) / 100f);
-            }
-            else if (syMatch.Success)
-            {
-                SetPrivateField(unit, "sitHeight", int.Parse(syMatch.Groups[1].Value) / 100f / 2f);
+                SetPrivateField(unit, "sitHeight", overlay.SitHeight.Value);
             }
 
-            // Parse massa (mass) and massafix.
-            //
-            // AS3 reads BOTH off this same <phis> node — `Unit.as:1018` does `node = node0.phis[0]`,
-            // `:1047` reads `massaMove = node.@massa / 50`, `:1051` reads `massaFix = node.@massafix / 50`
-            // — and `:1058` then sets `massa = this.massaFix`. So massafix WINS when present; massa is the
-            // fallback. Only 6 units author massafix (all turrets), but 5 of them author both with very
-            // different values, so importing only `massa` throws them 4.5x-12.5x too far.
-            //
-            // Decimals are real data here too: `massa='2.5'` is in the oracle. An integer-only pattern
-            // does not merely truncate it — the trailing `'` never matches, so the whole attribute is
-            // dropped and the field keeps its default. That is the same silent failure the `knocked`
-            // pattern below was widened to avoid.
-            var massaMatch = Regex.Match(attrs, @"massa='(-?\d+\.?\d*)'");
-            if (massaMatch.Success)
+            if (overlay.Mass.HasValue)
             {
-                float mass = ParseFloat(massaMatch.Groups[1].Value);
-                SetPrivateField(unit, "mass", mass);
+                SetPrivateField(unit, "mass", overlay.Mass.Value);
+                SetPrivateField(unit, "massafix", overlay.Massafix ?? 0f);
             }
-
-            // Left at its 0 sentinel when absent, which `UnitDefinition.Massa` reads as "use `mass`".
-            var massafixMatch = Regex.Match(attrs, @"massafix='(-?\d+\.?\d*)'");
-            if (massafixMatch.Success)
+            else if (overlay.Massafix.HasValue)
             {
-                float massafix = ParseFloat(massafixMatch.Groups[1].Value);
-                SetPrivateField(unit, "massafix", massafix);
+                SetPrivateField(unit, "massafix", overlay.Massafix.Value);
             }
         }
 
@@ -563,10 +554,9 @@ namespace PFE.Editor.Importers
         /// inherits. The same divergence is already recorded for <c>&lt;vulner&gt;</c> on
         /// <c>IDamageable.Vulnerabilities</c>.</para>
         /// </summary>
-        private static void ParseParams(UnitDefinition unit, string content, IReadOnlyList<string> familyParamBlocks = null)
+        private static void ParseParams(UnitDefinition unit, IReadOnlyList<string> chainContents)
         {
-            var paramMatch = Regex.Match(content, @"<param\s+([^>]*)/>");
-            string attrs = paramMatch.Success ? paramMatch.Groups[1].Value : null;
+            string attrs = UnitExtrasParser.MergeElementAttributes(chainContents, "param");
 
             if (attrs != null)
             {
@@ -611,6 +601,13 @@ namespace PFE.Editor.Importers
                     unit.retDamage = int.Parse(retdamMatch.Groups[1].Value) > 0;
                 }
 
+                // AS3 `Unit.as:1353` — `this.activateTrap = node.@acttrap`.
+                var acttrapMatch = Regex.Match(attrs, @"\bacttrap='(\d+)'");
+                if (acttrapMatch.Success)
+                {
+                    SetPrivateField(unit, "activateTrap", int.Parse(acttrapMatch.Groups[1].Value));
+                }
+
                 // AS3 `Unit.as:1371-1375`:
                 //     if(node.@hero.length()) { this.mHero = true; this.id_name = node.@hero; }
                 //
@@ -618,20 +615,6 @@ namespace PFE.Editor.Importers
                 // name from (`Res.namesArr(id_name)`, `:1486`). `mHero` — "this row may be promoted at all" —
                 // is exactly "the attribute is present", so one string carries both facts and there is no
                 // second flag to keep in sync.
-                //
-                // Until this line existed the field was declared and never written, so `heroType` was empty
-                // for all 148 units and the port's promotion path had to fall back to `parentId`/`id` to find
-                // a name list (see UnitController.ResolveEliteNameKey).
-                //
-                // COUNTED, not estimated (`.workbuddy-ai/tmp/hero_rows.py`, 2026-10-29): 34 of the 148 rows
-                // carry `hero` in `<param>`, over 19 distinct values, and every one of those 19 is an id the
-                // localisation document authored a list for. The fallback resolves correctly for 22 of the
-                // 34 — 14 where the row id IS the value (`raider`, `zombie`, `alicorn`, …) and 8 where
-                // `parent` is (`bloat1..6`→`bloat`, `ant2..3`→`ant`). The remaining 12 — `bloodwing2`,
-                // `fish1..3`, `molerat`, `scorp1..3`, `robobrain`, `protect`, `protect1`, `gutsy1` — fall
-                // through to an id with no list, so they cannot be promoted at all until this importer runs.
-                // That is the safe half of the failure: no star, rather than a name borrowed from another
-                // species. Running this importer is what makes those 12 promotable.
                 //
                 // Quoted with either style: `AllData.as` writes single quotes, and a re-export from the
                 // original tooling is as likely to write double.
@@ -641,18 +624,6 @@ namespace PFE.Editor.Importers
                     string hero = heroMatch.Groups[1].Success ? heroMatch.Groups[1].Value : heroMatch.Groups[2].Value;
                     SetPrivateField(unit, "heroType", hero);
                 }
-
-                bool? invulnerable = UnitExtrasParser.ParseInvulnerable(content);
-                if (invulnerable.HasValue) SetPrivateField(unit, "isInvulnerable", invulnerable.Value);
-
-                bool? isNpc = UnitExtrasParser.ParseIsNpc(content);
-                if (isNpc.HasValue) SetPrivateField(unit, "isNpc", isNpc.Value);
-
-                if (UnitExtrasParser.ParseHasHeroBonus(content))
-                    SetPrivateField(unit, "hasHeroBonus", true);
-
-                if (UnitExtrasParser.ParseIzvrat(content))
-                    SetPrivateField(unit, "izvrat", true);
             }
 
             // AS3 `Unit.as:1376-1401` — `setOpts` reads presence of each family flag on the `<param>`
@@ -661,19 +632,18 @@ namespace PFE.Editor.Importers
             // `isMechanical` is the port's `opt.robot` (`UnitStatusMath` already documents that mapping).
             bool HasFamilyFlag(string name)
             {
-                if (familyParamBlocks != null)
+                if (chainContents != null)
                 {
-                    for (int i = 0; i < familyParamBlocks.Count; i++)
+                    for (int i = 0; i < chainContents.Count; i++)
                     {
-                        var match = Regex.Match(familyParamBlocks[i], @"\b" + name + @"='(\d+)'");
+                        Match paramMatch = Regex.Match(chainContents[i] ?? string.Empty, @"<param\s+([^>]*)/>");
+                        if (!paramMatch.Success) continue;
+
+                        var match = Regex.Match(paramMatch.Groups[1].Value, @"\b" + name + @"='(\d+)'");
                         if (match.Success && int.Parse(match.Groups[1].Value) > 0) return true;
                     }
-                    return false;
                 }
-
-                if (attrs == null) return false;
-                var own = Regex.Match(attrs, @"\b" + name + @"='(\d+)'");
-                return own.Success && int.Parse(own.Groups[1].Value) > 0;
+                return false;
             }
 
             if (HasFamilyFlag("pony")) SetPrivateField(unit, "isPony", true);
@@ -711,7 +681,8 @@ namespace PFE.Editor.Importers
         /// <c>dist</c> would collide with the <c>&lt;vis observ&gt;</c> path that already writes
         /// <see cref="UnitDefinition.detectionDistance"/>.</para>
         /// </summary>
-        private static void ParseUnitExtras(UnitDefinition unit, string content)
+        private static void ParseUnitExtras(
+            UnitDefinition unit, string content, IReadOnlyList<string> chainContents)
         {
             if (UnitExtrasParser.ParseCanResurrect(content, unit.parentId))
             {
@@ -735,11 +706,6 @@ namespace PFE.Editor.Importers
             if (UnitExtrasParser.ParseStaysPut(content))
             {
                 SetPrivateField(unit, "willStayInPlace", true);
-            }
-
-            if (UnitExtrasParser.ParseHasGrenades(content))
-            {
-                SetPrivateField(unit, "hasGrenades", true);
             }
 
             // ── The four numeric reads (2026-10-19) ─────────────────────────────────────────────────
@@ -815,11 +781,7 @@ namespace PFE.Editor.Importers
             // one in this method. 48 rows author it (18 at 0, 30 at 1); absent keeps the oracle's own
             // declaration default of 2 (Unit.as:430).
             int? activateTrap = UnitExtrasParser.ParseActivateTrap(content);
-            if (activateTrap.HasValue)
-            {
-                SetPrivateField(unit, "activateTrap", activateTrap.Value);
-                SetPrivateField(unit, "canActivateTraps", activateTrap.Value > 0);
-            }
+            if (activateTrap.HasValue) SetPrivateField(unit, "activateTrap", activateTrap.Value);
 
             // ── The zombie super (2026-10-19) ───────────────────────────────────────────────────────
             //
@@ -838,6 +800,18 @@ namespace PFE.Editor.Importers
                 SetPrivateField(unit, "glows", true);
             }
 
+            // AS3 UnitBloat.getXmlParam (UnitBloat.as:89-113) — bloat <un> combat/AI params,
+            // family-first then own overlay. The mis-spelled `chootch` is ignored, as in the oracle.
+            if (UnitExtrasParser.IsBloatFamily(unit.id, unit.parentId))
+            {
+                UnitExtrasParser.BloatExtras bloat = UnitExtrasParser.ParseBloatExtras(chainContents);
+                SetPrivateField(unit, "attractRange", bloat.AttackRange);
+                SetPrivateField(unit, "bloatCommitChance", bloat.CommitChance);
+                SetPrivateField(unit, "bloatShootChance", bloat.ShootChance);
+                SetPrivateField(unit, "hasLightBulb", bloat.IsEmit);
+                SetPrivateField(unit, "bloatGryz", bloat.Gryz);
+            }
+
             // `sats` lives on `<param>`, not `<un>` — the one read here that is not on the extras node.
             // AS3's field default is true (Unit.as:432) and the only writer in the shipped data is the
             // `sats='0'` on the five friendly NPC rows, so the importer only ever writes false; every
@@ -848,12 +822,10 @@ namespace PFE.Editor.Importers
             }
         }
 
-        private static void ParseMovement(UnitDefinition unit, string content)
+        private static void ParseMovement(UnitDefinition unit, IReadOnlyList<string> chainContents)
         {
-            var moveMatch = Regex.Match(content, @"<move\s+([^>]*)/>");
-            if (!moveMatch.Success) return;
-
-            string attrs = moveMatch.Groups[1].Value;
+            string attrs = UnitExtrasParser.MergeElementAttributes(chainContents, "move");
+            if (attrs == null) return;
 
             // Parse speed
             var speedMatch = Regex.Match(attrs, @"speed='(-?\d+\.?\d*)'");
@@ -958,12 +930,6 @@ namespace PFE.Editor.Importers
                 SetPrivateField(unit, "braking", brake);
             }
 
-            int? wallDamage = UnitFamilyInheritance.ParseIntAttribute(attrs, "damwall");
-            if (wallDamage.HasValue)
-            {
-                SetPrivateField(unit, "wallDamage", Mathf.Max(0, wallDamage.Value));
-            }
-
             // `<move levit='0'>` clears Obj.levitPoss (Unit.as:1094-1097); `levit_max` is the hold
             // budget in ticks (Unit.as:1098-1101). Both default to "liftable / unlimited" in the asset.
             var levitMatch = Regex.Match(attrs, @"\blevit='(-?\d+\.?\d*)'");
@@ -975,16 +941,23 @@ namespace PFE.Editor.Importers
             var levitMaxMatch = Regex.Match(attrs, @"\blevit_max='(-?\d+\.?\d*)'");
             if (levitMaxMatch.Success)
             {
-                SetPrivateField(unit, "levitMax", ParseFloat(levitMaxMatch.Groups[1].Value));
+                float levitMax = ParseFloat(levitMaxMatch.Groups[1].Value);
+                SetPrivateField(unit, "levitMax", levitMax);
+                SetPrivateField(unit, "levitationMaxHeight", levitMax);
+            }
+
+            var levitAccelMatch = Regex.Match(attrs, @"\blevitaccel='(-?\d+\.?\d*)'");
+            if (levitAccelMatch.Success)
+            {
+                SetPrivateField(unit, "levitationAcceleration",
+                    ParseFloat(levitAccelMatch.Groups[1].Value));
             }
         }
 
-        private static void ParseCombat(UnitDefinition unit, string content)
+        private static void ParseCombat(UnitDefinition unit, IReadOnlyList<string> chainContents)
         {
-            var combMatch = Regex.Match(content, @"<comb\s+([^>]*)/>");
-            if (!combMatch.Success) return;
-
-            string attrs = combMatch.Groups[1].Value;
+            string attrs = UnitExtrasParser.MergeElementAttributes(chainContents, "comb");
+            if (attrs == null) return;
 
             // Every read below is name-searched over the whole attribute string, so a bare pattern also
             // matches inside a longer attribute name — `armor='` inside `marmor='5'`, `accel='` inside
@@ -1198,12 +1171,6 @@ namespace PFE.Editor.Importers
                 float ear = ParseFloat(earMatch.Groups[1].Value);
                 SetPrivateField(unit, "ear", ear);
             }
-
-            float? levitAttack = UnitFamilyInheritance.ParseFloatAttribute(attrs, "levitatk");
-            if (levitAttack.HasValue)
-            {
-                SetPrivateField(unit, "levitAttack", levitAttack.Value);
-            }
         }
 
         /// <summary>
@@ -1361,13 +1328,6 @@ namespace PFE.Editor.Importers
                 string sex = sexMatch.Groups[1].Value;
                 Gender gender = sex == "m" ? Gender.Male : (sex == "w" ? Gender.Female : Gender.Other);
                 SetPrivateField(unit, "gender", gender);
-            }
-
-            string telecolor = UnitFamilyInheritance.ParseStringAttribute(attrs, "telecolor");
-            if (!string.IsNullOrEmpty(telecolor) &&
-                UnitFamilyInheritance.TryParseHexColor(telecolor, out Color teleportColor))
-            {
-                SetPrivateField(unit, "teleportColor", teleportColor);
             }
         }
 

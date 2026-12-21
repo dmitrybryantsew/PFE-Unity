@@ -22,10 +22,10 @@ MonoBehaviour:
   category: 3
   xpReward: 40
   displayName: "\u0411\u043B\u043E\u0442\u0441\u043F\u0440\u0430\u0439\u0442"
-  width: 0.55
-  height: 0.7
-  sitHeight: 0.35
-  mass: 50
+  width: 0.3
+  height: 0.3
+  sitHeight: 0.15
+  mass: 10
   massafix: 0
   moveSpeed: 5
   runMultiplier: 2
@@ -34,8 +34,9 @@ MonoBehaviour:
   braking: 0.3
   jumpForce: 15
   knocked: 1
-  levitationMaxHeight: 60
+  levitationMaxHeight: 90
   levitationAcceleration: 1.6
+  levitMax: 90
   canSwim: 1
   canLevitate: 0
   canBeKnockedDown: 1
@@ -49,19 +50,21 @@ MonoBehaviour:
   damage: 3
   damagerTip: 1
   observationRange: 0
+  vision: 0.8
   radiationDamage: 0
   skinThickness: 0
   dexterity: 1.3
   skill: 1
   armourQuality: 0
   ear: 1
-  damageType: 2
+  damageType: 14
   isStable: 0
   weaponKrep: 1
-  bloodType: 0
-  leavesCorpse: 1
+  bloodType: 2
+  leavesCorpse: 0
   isInvulnerable: 0
   canActivateTraps: 1
+  activateTrap: 1
   usesSpecialStats: 0
   isNpc: 0
   canOverlook: 0
@@ -122,7 +125,10 @@ MonoBehaviour:
   aiDistance: 1000
   actionPoints: 0
   specialState: 0
-  attractRange: 0
+  attractRange: 400
+  bloatCommitChance: 0.4
+  bloatShootChance: 0.1
+  bloatGryz: 0
   isWalker: 0
   isSniper: 0
   hasGrenades: 0
@@ -144,11 +150,11 @@ MonoBehaviour:
   animations:
     stay:
       row: 0
-      length: 0
+      length: 3
       firstFrame: 0
       returnFrame: 0
-      frameStep: 0
-      replay: 0
+      frameStep: 1
+      replay: 1
       isStatic: 0
     walk:
       row: 0

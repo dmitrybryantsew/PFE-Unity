@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEngine;
 using PFE.Data.Definitions;
+using PFE.Tests.Editor.Common;
 
 namespace PFE.Tests.Editor.Content
 {
@@ -286,5 +287,402 @@ namespace PFE.Tests.Editor.Content
         /// </summary>
         private static string UnityProjectRoot()
             => Directory.GetParent(Application.dataPath).FullName;
+    }
+
+    [TestFixture]
+    public class UnitBloatExtrasParserTests
+    {
+        [Test]
+        public void ParsesAuthoredBloatUnAttributes()
+        {
+            UnitExtrasParser.BloatExtras bloat0 =
+                UnitExtrasParser.ParseBloatExtras("<unit id='bloat0'><un attch='0.6' attr='600'/></unit>");
+            Assert.AreEqual(600, bloat0.AttackRange);
+            Assert.AreEqual(0.6f, bloat0.CommitChance, 1e-4f);
+            Assert.AreEqual(0.1f, bloat0.ShootChance, 1e-4f);
+            Assert.IsFalse(bloat0.IsEmit);
+            Assert.IsFalse(bloat0.Gryz);
+
+            UnitExtrasParser.BloatExtras bloat3 =
+                UnitExtrasParser.ParseBloatExtras("<unit id='bloat3'><un bulb='1'/></unit>");
+            Assert.AreEqual(400, bloat3.AttackRange);
+            Assert.AreEqual(0.4f, bloat3.CommitChance, 1e-4f);
+            Assert.IsTrue(bloat3.IsEmit);
+
+            UnitExtrasParser.BloatExtras bloat6 =
+                UnitExtrasParser.ParseBloatExtras("<unit id='bloat6'><un attch='1' attr='700' gryz='1'/></unit>");
+            Assert.AreEqual(700, bloat6.AttackRange);
+            Assert.AreEqual(1f, bloat6.CommitChance, 1e-4f);
+            Assert.IsTrue(bloat6.Gryz);
+        }
+
+        [Test]
+        public void ParsesShootch_ButIgnoresTheOraclesChootchTypo()
+        {
+            UnitExtrasParser.BloatExtras shootch =
+                UnitExtrasParser.ParseBloatExtras("<unit id='bloat2'><un shootch='0.05'/></unit>");
+            Assert.AreEqual(0.05f, shootch.ShootChance, 1e-4f);
+
+            UnitExtrasParser.BloatExtras typo =
+                UnitExtrasParser.ParseBloatExtras("<unit id='bloat8'><un chootch='0.05'/></unit>");
+            Assert.AreEqual(0.1f, typo.ShootChance, 1e-4f,
+                "AS3 UnitBloat reads @shootch; the authored chootch typo is ignored.");
+        }
+
+        [Test]
+        public void OverlaysFamilyFirstThenOwnNode()
+        {
+            UnitExtrasParser.BloatExtras parsed = UnitExtrasParser.ParseBloatExtras(new[]
+            {
+                "<unit id='bloat'><un attr='500' attch='0.5'/></unit>",
+                "<unit id='bloat4'><un attr='700' gryz='1'/></unit>"
+            });
+
+            Assert.AreEqual(700, parsed.AttackRange);
+            Assert.AreEqual(0.5f, parsed.CommitChance, 1e-4f);
+            Assert.IsTrue(parsed.Gryz);
+        }
+
+        [Test]
+        public void DefaultsMatchUnitBloatFieldInitialisers()
+        {
+            UnitExtrasParser.BloatExtras empty =
+                UnitExtrasParser.ParseBloatExtras("<unit id='raider1'><un walker='1'/></unit>");
+            Assert.AreEqual(400, empty.AttackRange);
+            Assert.AreEqual(0.4f, empty.CommitChance, 1e-4f);
+            Assert.AreEqual(0.1f, empty.ShootChance, 1e-4f);
+            Assert.IsFalse(empty.IsEmit);
+            Assert.IsFalse(empty.Gryz);
+        }
+    }
+
+    [TestFixture]
+    public class UnitInheritanceOverlayTests
+    {
+        [Test]
+        public void ImplicitBloatParent_ResolvesForBloat7Through9Only()
+        {
+            Assert.AreEqual("bloat", UnitExtrasParser.ResolveFamilyParentId("bloat7", null));
+            Assert.AreEqual("bloat", UnitExtrasParser.ResolveFamilyParentId("bloat8", ""));
+            Assert.AreEqual("bloat", UnitExtrasParser.ResolveFamilyParentId("bloat9", null));
+            Assert.AreEqual("raider", UnitExtrasParser.ResolveFamilyParentId("raider1", "raider"));
+            Assert.IsNull(UnitExtrasParser.ResolveFamilyParentId("raider1", null));
+            Assert.IsNull(UnitExtrasParser.ResolveFamilyParentId("zombie7", null));
+            Assert.IsTrue(UnitExtrasParser.IsBloatFamily("bloat0", "bloat"));
+            Assert.IsTrue(UnitExtrasParser.IsBloatFamily("bloat7", null));
+            Assert.IsFalse(UnitExtrasParser.IsBloatFamily("ebloat", null));
+        }
+
+        [Test]
+        public void BuildsFamilyFirstChain_IncludingImplicitBloatParent()
+        {
+            var nodes = new Dictionary<string, string>
+            {
+                { "bloat", "<unit id='bloat'><phis sX='30' sY='30' massa='10'/></unit>" },
+                { "bloat7", "<unit id='bloat7'><phis massa='10' sX='30' sY='30'/></unit>" },
+                { "ant", "<unit id='ant'><phis sX='40' sY='19' massa='7'/></unit>" },
+                { "ant1", "<unit id='ant1'><phis massa='7'/></unit>" }
+            };
+            var parents = new Dictionary<string, string> { { "ant1", "ant" } };
+
+            List<string> bloatChain = UnitExtrasParser.BuildFamilyFirstChain(
+                "bloat7", nodes["bloat7"], nodes, parents);
+            Assert.AreEqual(2, bloatChain.Count);
+            Assert.That(bloatChain[0], Does.Contain("id='bloat'"));
+            Assert.That(bloatChain[1], Does.Contain("id='bloat7'"));
+
+            List<string> antChain = UnitExtrasParser.BuildFamilyFirstChain(
+                "ant1", nodes["ant1"], nodes, parents);
+            Assert.AreEqual(2, antChain.Count);
+            Assert.That(antChain[0], Does.Contain("id='ant'"));
+            Assert.That(antChain[1], Does.Contain("id='ant1'"));
+        }
+
+        [Test]
+        public void EmptyPhisInheritsGeometryFromTheFamily()
+        {
+            UnitExtrasParser.PhysicsOverlay overlay = UnitExtrasParser.ParsePhysicsOverlay(new[]
+            {
+                "<unit id='bloat'><phis sX='30' sY='30' massa='10'/></unit>",
+                "<unit id='bloat1'><phis/></unit>"
+            });
+
+            Assert.IsTrue(overlay.Found);
+            Assert.AreEqual(0.3f, overlay.Width.Value, 1e-5f);
+            Assert.AreEqual(0.3f, overlay.Height.Value, 1e-5f);
+            Assert.AreEqual(0.15f, overlay.SitHeight.Value, 1e-5f);
+            Assert.AreEqual(10f, overlay.Mass.Value, 1e-5f);
+            Assert.IsFalse(overlay.Massafix.HasValue);
+        }
+
+        [Test]
+        public void ChildWithoutPhisNode_InheritsTheWholeFamilyBox()
+        {
+            var nodes = new Dictionary<string, string>
+            {
+                { "alicorn", "<unit id='alicorn'><phis sX='70' sY='100' sitY='70' massa='110'/></unit>" },
+                { "alicorn1", "<unit id='alicorn1'><comb hp='350'/></unit>" }
+            };
+            var parents = new Dictionary<string, string> { { "alicorn1", "alicorn" } };
+            List<string> chain = UnitExtrasParser.BuildFamilyFirstChain(
+                "alicorn1", nodes["alicorn1"], nodes, parents);
+
+            UnitExtrasParser.PhysicsOverlay overlay = UnitExtrasParser.ParsePhysicsOverlay(chain);
+            Assert.IsTrue(overlay.Found);
+            Assert.AreEqual(0.7f, overlay.Width.Value, 1e-5f);
+            Assert.AreEqual(1f, overlay.Height.Value, 1e-5f);
+            Assert.AreEqual(0.7f, overlay.SitHeight.Value, 1e-5f);
+            Assert.AreEqual(110f, overlay.Mass.Value, 1e-5f);
+
+            var hud = new Dictionary<string, string>
+            {
+                { "hellhound", "<unit id='hellhound'><phis sX='70' sY='100' sitY='70' massa='250'/></unit>" },
+                { "hellhound1", "<unit id='hellhound1'><comb hp='300'/></unit>" }
+            };
+            Assert.AreEqual(250f, UnitExtrasParser.ParsePhysicsOverlay(
+                UnitExtrasParser.BuildFamilyFirstChain("hellhound1", hud["hellhound1"], hud,
+                    new Dictionary<string, string> { { "hellhound1", "hellhound" } })).Mass.Value,
+                1e-5f);
+        }
+
+        [Test]
+        public void OwnPhisOverridesMass_AndDerivesItsOwnSitHeight()
+        {
+            UnitExtrasParser.PhysicsOverlay overlay = UnitExtrasParser.ParsePhysicsOverlay(new[]
+            {
+                "<unit id='ant'><phis sX='40' sY='19' massa='7'/></unit>",
+                "<unit id='ant2'><phis massa='10'/></unit>"
+            });
+
+            Assert.AreEqual(0.4f, overlay.Width.Value, 1e-5f);
+            Assert.AreEqual(0.19f, overlay.Height.Value, 1e-5f);
+            Assert.AreEqual(0.095f, overlay.SitHeight.Value, 1e-5f);
+            Assert.AreEqual(10f, overlay.Mass.Value, 1e-5f);
+
+            UnitExtrasParser.PhysicsOverlay rederived = UnitExtrasParser.ParsePhysicsOverlay(new[]
+            {
+                "<unit id='parent'><phis sY='100' sitY='70'/></unit>",
+                "<unit id='child'><phis sY='50'/></unit>"
+            });
+            Assert.AreEqual(0.5f, rederived.Height.Value, 1e-5f);
+            Assert.AreEqual(0.25f, rederived.SitHeight.Value, 1e-5f,
+                "AS3 recomputes sitY = stayY / 2 on every <phis> node that does not author sitY.");
+        }
+
+        [Test]
+        public void MassafixOnlySurvivesWhenTheLastPhisNodeAuthorsIt()
+        {
+            UnitExtrasParser.PhysicsOverlay cleared = UnitExtrasParser.ParsePhysicsOverlay(new[]
+            {
+                "<unit id='parent'><phis massa='40' massafix='250'/></unit>",
+                "<unit id='child'><phis/></unit>"
+            });
+            Assert.AreEqual(40f, cleared.Mass.Value, 1e-5f);
+            Assert.IsFalse(cleared.Massafix.HasValue);
+
+            UnitExtrasParser.PhysicsOverlay explicitFix = UnitExtrasParser.ParsePhysicsOverlay(new[]
+            {
+                "<unit id='parent'><phis massa='40' massafix='250'/></unit>",
+                "<unit id='child'><phis massafix='500'/></unit>"
+            });
+            Assert.AreEqual(40f, explicitFix.Mass.Value, 1e-5f);
+            Assert.AreEqual(500f, explicitFix.Massafix.Value, 1e-5f);
+        }
+
+        [Test]
+        public void MergeElementAttributes_FamilyFirstThenOwnOverlay()
+        {
+            string[] paramChain =
+            {
+                "<unit id='bloat'><param blood='2' trup='0' acttrap='1' insect='1'/></unit>",
+                "<unit id='bloat5'><param hero='bloat' blood='3'/></unit>"
+            };
+            string param = UnitExtrasParser.MergeElementAttributes(paramChain, "param");
+            Assert.That(param, Does.Contain("blood='3'"));
+            Assert.That(param, Does.Contain("trup='0'"));
+            Assert.That(param, Does.Contain("acttrap='1'"));
+            Assert.That(param, Does.Contain("insect='1'"));
+            Assert.That(param, Does.Contain("hero='bloat'"));
+            Assert.That(param, Does.Not.Contain("blood='2'"));
+
+            string[] moveChain =
+            {
+                "<unit id='alicorn'><move speed='3' run='10' accel='2' brake='0.4' levit_max='90' levitaccel='1.2'/></unit>",
+                "<unit id='alicorn2'><move levit_max='30' levitaccel='1.5'/></unit>"
+            };
+            string move = UnitExtrasParser.MergeElementAttributes(moveChain, "move");
+            Assert.That(move, Does.Contain("speed='3'"));
+            Assert.That(move, Does.Contain("run='10'"));
+            Assert.That(move, Does.Contain("accel='2'"));
+            Assert.That(move, Does.Contain("brake='0.4'"));
+            Assert.That(move, Does.Contain("levit_max='30'"));
+            Assert.That(move, Does.Contain("levitaccel='1.5'"));
+            Assert.That(move, Does.Not.Contain("levit_max='90'"));
+
+            string[] combChain =
+            {
+                "<unit id='entity'><comb hp='200' damage='15' tipdam='14' vision='0.3'/></unit>",
+                "<unit id='variant'><comb hp='350' damage='18'/></unit>"
+            };
+            string comb = UnitExtrasParser.MergeElementAttributes(combChain, "comb");
+            Assert.That(comb, Does.Contain("hp='350'"));
+            Assert.That(comb, Does.Contain("damage='18'"));
+            Assert.That(comb, Does.Contain("tipdam='14'"));
+            Assert.That(comb, Does.Contain("vision='0.3'"));
+            Assert.That(comb, Does.Not.Contain("hp='200'"));
+        }
+
+        [Test]
+        public void MergeElementAttributes_DistinguishesAbsentAndEmptyElements()
+        {
+            Assert.IsNull(UnitExtrasParser.MergeElementAttributes(
+                new[] { "<unit id='x'><comb hp='1'/></unit>" }, "param"));
+            Assert.IsNotNull(UnitExtrasParser.MergeElementAttributes(
+                new[] { "<unit id='x'><param/></unit>" }, "param"));
+        }
+    }
+
+    [TestFixture]
+    public class UnitImportAssetRefreshTests
+    {
+        private static readonly string[] BloatIds =
+        {
+            "bloat", "bloat0", "bloat1", "bloat2", "bloat3", "bloat4",
+            "bloat5", "bloat6", "bloat7", "bloat8", "bloat9", "bloat10"
+        };
+
+        private static string Asset(string id)
+        {
+            string path = Path.Combine(SourceLint.ProjectRoot(), "Assets", "_PFE",
+                "Data", "Resources", "Units", id + ".asset");
+            Assert.IsTrue(File.Exists(path), "Missing unit asset: " + path);
+            return File.ReadAllText(path);
+        }
+
+        private static string Field(string asset, string field)
+        {
+            Match match = Regex.Match(asset,
+                @"^  " + Regex.Escape(field) + @":[ \t]*([^\r\n]*?)[ \t]*\r?$",
+                RegexOptions.Multiline);
+            Assert.IsTrue(match.Success, "Asset has no top-level field '" + field + "'.");
+            return match.Groups[1].Value;
+        }
+
+        private static int AnimationLength(string asset, string state)
+        {
+            Match match = Regex.Match(asset,
+                @"\r?\n    " + Regex.Escape(state) + @":\r?\n      row: \d+\r?\n      length: (\d+)\r?\n");
+            Assert.IsTrue(match.Success, "Asset has no animation state '" + state + "'.");
+            return int.Parse(match.Groups[1].Value);
+        }
+
+        [Test]
+        public void EveryBloatAsset_CarriesTheInheritedOracleData()
+        {
+            foreach (string id in BloatIds)
+            {
+                string asset = Asset(id);
+
+                Assert.AreEqual("14", Field(asset, "damageType"), id + " tipdam is Fang (14).");
+                Assert.AreEqual("0", Field(asset, "leavesCorpse"), id + " inherits trup='0'.");
+                Assert.AreEqual("1", Field(asset, "isInsect"), id + " inherits insect='1'.");
+                Assert.AreEqual("1", Field(asset, "activateTrap"), id + " inherits acttrap='1'.");
+                Assert.AreEqual("0.8", Field(asset, "vision"), id + " inherits vision='0.8'.");
+                Assert.AreEqual("90", Field(asset, "levitationMaxHeight"), id + " inherits levit_max='90'.");
+                Assert.AreEqual("1", Field(asset, "fraction"), id + " is Monster (1).");
+                Assert.AreEqual("bloat", Field(asset, "deathSoundId"), id + " inherits die='bloat'.");
+            }
+        }
+
+        [Test]
+        public void BloatBloodTypes_AndFractionParentStayExplicit()
+        {
+            foreach (string id in BloatIds)
+            {
+                string expected = id == "bloat5" || id == "bloat6" ? "3" : "2";
+                Assert.AreEqual(expected, Field(Asset(id), "bloodType"), id + " blood type.");
+            }
+
+            Assert.AreEqual("", Field(Asset("bloat7"), "parentId"));
+            Assert.AreEqual("", Field(Asset("bloat8"), "parentId"));
+            Assert.AreEqual("", Field(Asset("bloat9"), "parentId"));
+            Assert.AreEqual("", Field(Asset("bloat0"), "heroType"));
+            Assert.AreEqual("", Field(Asset("bloat7"), "heroType"));
+            Assert.AreEqual("", Field(Asset("bloat8"), "heroType"));
+            Assert.AreEqual("", Field(Asset("bloat9"), "heroType"));
+            Assert.AreEqual("", Field(Asset("bloat10"), "heroType"));
+        }
+
+        [Test]
+        public void EmptyPhisBloatVariants_CarryTheFamilyBox()
+        {
+            foreach (string id in new[] { "bloat1", "bloat2", "bloat4", "bloat5", "bloat6" })
+            {
+                string asset = Asset(id);
+                Assert.AreEqual("0.3", Field(asset, "width"), id + " width");
+                Assert.AreEqual("0.3", Field(asset, "height"), id + " height");
+                Assert.AreEqual("0.15", Field(asset, "sitHeight"), id + " sitHeight");
+                Assert.AreEqual("10", Field(asset, "mass"), id + " mass");
+            }
+        }
+
+        [Test]
+        public void BloatUnAttributes_LandOnTheDefinition()
+        {
+            string bloat0 = Asset("bloat0");
+            Assert.AreEqual("600", Field(bloat0, "attractRange"));
+            Assert.AreEqual("0.6", Field(bloat0, "bloatCommitChance"));
+
+            string bloat3 = Asset("bloat3");
+            Assert.AreEqual("1", Field(bloat3, "hasLightBulb"));
+            Assert.AreEqual("400", Field(bloat3, "attractRange"));
+            Assert.AreEqual("0.4", Field(bloat3, "bloatCommitChance"));
+
+            string bloat4 = Asset("bloat4");
+            Assert.AreEqual("700", Field(bloat4, "attractRange"));
+            Assert.AreEqual("0.8", Field(bloat4, "bloatCommitChance"));
+
+            string bloat6 = Asset("bloat6");
+            Assert.AreEqual("700", Field(bloat6, "attractRange"));
+            Assert.AreEqual("1", Field(bloat6, "bloatCommitChance"));
+            Assert.AreEqual("1", Field(bloat6, "bloatGryz"));
+
+            string bloat7 = Asset("bloat7");
+            Assert.AreEqual("700", Field(bloat7, "attractRange"));
+            Assert.AreEqual("0.8", Field(bloat7, "bloatCommitChance"));
+
+            foreach (string id in new[] { "bloat8", "bloat9" })
+            {
+                string asset = Asset(id);
+                Assert.AreEqual("0.1", Field(asset, "bloatShootChance"),
+                    id + " chootch is ignored, so shootCh stays at 0.1.");
+            }
+        }
+
+        [Test]
+        public void EbloatAndEant_CarryAcidContactDamage_AndEbloatKeepsItsNestLoop()
+        {
+            string ebloat = Asset("ebloat");
+            Assert.AreEqual("10", Field(ebloat, "damageType"));
+            Assert.AreEqual("1", Field(ebloat, "retDamage"));
+            Assert.AreEqual(54, AnimationLength(ebloat, "stay"));
+
+            string eant = Asset("eant");
+            Assert.AreEqual("10", Field(eant, "damageType"));
+        }
+
+        [Test]
+        public void Bloodwings_KeepTheirFangDamageAndBakedAnimations()
+        {
+            foreach (string id in new[] { "bloodwing", "bloodwing2" })
+            {
+                string asset = Asset(id);
+                Assert.AreEqual("14", Field(asset, "damageType"));
+                Assert.AreEqual("28", Field(asset, "spriteSheetColumns"));
+                Assert.AreEqual(1, AnimationLength(asset, "stay"));
+                Assert.AreEqual(20, AnimationLength(asset, "die"));
+                Assert.AreEqual(6, AnimationLength(asset, "fly"));
+            }
+        }
     }
 }
