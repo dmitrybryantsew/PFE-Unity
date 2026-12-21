@@ -81,6 +81,58 @@ namespace PFE.Entities.Weapons
         /// </summary>
         private const float GravityPerSec = TileQueryConstants.GravityUnitsPerSecondSquared;
 
+        // ── The live-explosive registry (RAID-12 / SLAV-11) ───────────────────
+        //
+        // `Unit.findGrenades` (`Unit.as:4737-4762`) reads `loc.grenades[0..9]`, a fixed list of the
+        // room's in-flight explosives that `PhisBullet.as:136` maintains (`loc.warning = 10` is the
+        // same fact as a counter). The port has no `loc.grenades`, and a per-brain FindObjectsByType
+        // on every tick would be both slower and non-deterministic in what it returns; a registry the
+        // throwable itself maintains is the closest equivalent to the oracle's own list.
+        //
+        // Static, like `MineObject._allMines` — the query is by definition cross-unit, and there is
+        // one world.
+
+        private static readonly List<ThrownObject> LiveThrown = new List<ThrownObject>();
+
+        /// <summary>
+        /// The in-flight throwables that can still explode — the port's <c>loc.grenades</c>.
+        ///
+        /// <para>Read by <see cref="PFE.Entities.Enemies.Archetypes.EnemyThreatQuery"/>; a caller must
+        /// re-check <see cref="IsLiveExplosive"/> because a detached or returned instance can linger in
+        /// the list for one frame.</para>
+        /// </summary>
+        public static IReadOnlyList<ThrownObject> Live => LiveThrown;
+
+        /// <summary>
+        /// Whether this throw can still explode the world around it: initialised, not detonated, not
+        /// returned to the pool, and carrying a real blast radius.
+        ///
+        /// <para><c>_explRadius &gt; 0</c> is AS3's own filter for <c>loc.warning</c>
+        /// (<c>PhisBullet.as:134-137</c> sets the warning only for a live explosive projectile), so a
+        /// thrown rock — a <c>throwTip</c> row with no blast — does not panic a raider.</para>
+        /// </summary>
+        public bool IsLiveExplosive =>
+            _isInitialized && !_detonated && !_pendingDetonate && !_pendingReturnToPool &&
+            !_simState.Removed && _explRadius > 0f;
+
+        /// <summary>Whether this instance is in the registry — guarded so re-initialisation cannot
+        /// add it twice.</summary>
+        private bool _registeredLive;
+
+        void RegisterLiveExplosive()
+        {
+            if (_registeredLive) return;
+            _registeredLive = true;
+            LiveThrown.Add(this);
+        }
+
+        void UnregisterLiveExplosive()
+        {
+            if (!_registeredLive) return;
+            _registeredLive = false;
+            LiveThrown.Remove(this);
+        }
+
         // ── Physics params (set from ShotPlan at spawn) ───────────────────────
 
         /// <summary>Legacy-path velocity, Unity units/s. Also the source of the flipped path's view.</summary>
@@ -784,6 +836,7 @@ namespace PFE.Entities.Weapons
             _pendingDetonate     = false;
             _pendingReturnToPool = false;
 
+            RegisterLiveExplosive();
             RegisterOnSimLoop();
         }
 
@@ -1250,6 +1303,7 @@ namespace PFE.Entities.Weapons
         private void OnDestroy()
         {
             UnregisterFromSimLoop();
+            UnregisterLiveExplosive();
 
             // A destroyed throwable must leave the identity registry too. Without this the registry
             // would hand a snapshot a destroyed component, and `IEntityRegistry.GetAll()` would grow
@@ -1609,6 +1663,7 @@ namespace PFE.Entities.Weapons
 
         public void ResetThrownObject()
         {
+            UnregisterLiveExplosive();
             _isInitialized    = false;
             _hasDamageContext = false;
             _armed            = false;

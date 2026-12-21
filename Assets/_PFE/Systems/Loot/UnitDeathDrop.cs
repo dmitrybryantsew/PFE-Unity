@@ -98,6 +98,29 @@ namespace PFE.Systems.Loot
             => dropTre > 0f && xp > 0 && rnd < dropTre * xp / GemXpDivisor;
 
         /// <summary>
+        /// <c>if(this.opt &amp;&amp; this.opt.hbonus) loc.createHealBonus(X, Y - scY/2);</c>
+        /// (<c>Unit.as:4404-4407</c>) and the gate inside <c>Location.createHealBonus</c>
+        /// (<c>Location.as:3041-3046</c>): the pickup only exists when the <b>player</b> has a heal
+        /// bonus to receive.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Two conditions, both load-bearing.</b> <c>hbonus</c> is the row's
+        /// <c>&lt;param hbonus='1'&gt;</c> — every raider and slaver family row inherits it, so the
+        /// family drops it; <c>pers.bonusHeal</c> is the player's stat (a black book / medicine perk),
+        /// and at zero the oracle returns before constructing the <c>Bonus</c> at all. A port that
+        /// skipped the second check would place an invisible, value-zero pickup on every raider
+        /// corpse.</para>
+        /// </remarks>
+        public static bool ShouldDropHealBonus(bool hasHeroBonus, float bonusHeal)
+            => hasHeroBonus && bonusHeal > 0f;
+
+        /// <summary>
+        /// AS3 <c>_loc3_.liv = 300;</c> (<c>Location.as:3048</c>) — the heal pickup's lifetime in
+        /// ticks, 10 s at 30 Hz.
+        /// </summary>
+        public const int HealBonusLifetimeTicks = 300;
+
+        /// <summary>
         /// AS3 <c>"gem" + Math.floor(Math.random() * 3 + 1)</c> (<c>Unit.as:4464</c>) — one of
         /// <c>gem1</c>/<c>gem2</c>/<c>gem3</c>. <c>Math.random()</c> is <c>[0,1)</c>, so the floor is
         /// <c>1..3</c> and the id is never <c>gem4</c>.

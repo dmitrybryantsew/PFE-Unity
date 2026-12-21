@@ -9,6 +9,7 @@ using PFE.Entities.Weapons;
 using PFE.Systems.Audio;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map;
+using PFE.Systems.Map.Rendering;
 using PFE.Systems.Map.TileQuery;
 using PFE.Systems.Particles;
 using PFE.Systems.Particles.Adapters;
@@ -242,6 +243,87 @@ namespace PFE.Entities.Player
         /// </summary>
         public bool IsHoldingObject =>
             _heldObject != null || LootHeld || _heldUnit != null || _heldThrown != null;
+
+        /// <summary>
+        /// AS3 <c>loc.gg.teleObj is Mine</c> (<c>UnitRaider.as:890</c>) — whether the player is
+        /// <b>levitating a mine</b>, and where it is in world pixels.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>What the oracle means.</b> <c>findLevit()</c> (<c>Unit.as:4764-4782</c>) tests the
+        /// player's single <c>teleObj</c>; the caller then asks <c>if(teleObj is Mine)</c> because a
+        /// levitated crate is only worth a <c>tele</c> bark, while a levitated mine is a threat the
+        /// raider either runs from or shoots (<c>UnitRaider.as:888-920</c>). A mine is a world object
+        /// in AS3 (<c>Obj</c>), so levitation can pick one up.</para>
+        ///
+        /// <para><b>What this port can answer.</b> A <c>MineObject</c> body is a placed mine and is not
+        /// in the telekinesis candidate scan, so the held objects that <i>can</i> be a mine here are the
+        /// two carryable kinds: a floor loot pickup whose item id is a mine row, and a prop whose
+        /// definition id is one. Both are real paths — mines are dropped as loot and rooms place mine
+        /// props — so the query is live rather than a stub, and it widens automatically if mine bodies
+        /// ever become liftable.</para>
+        /// </remarks>
+        public bool TryGetHeldMinePixels(out Vector2 mineCenterPx)
+        {
+            if (!TryGetHeldObjectPixels(out mineCenterPx, out bool isMine) || !isMine)
+            {
+                mineCenterPx = Vector2.zero;
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// The player's <c>teleObj</c> as a point in world pixels — what AS3's <c>findLevit()</c>
+        /// measures the raider's range and line of sight to (<c>Unit.as:4768-4776</c>).
+        /// </summary>
+        /// <param name="centrePx">The held object's centre, in world pixels.</param>
+        /// <param name="isMine">
+        /// <c>teleObj is Mine</c> — the branch that turns a bark into an alarm
+        /// (<c>UnitRaider.as:890-914</c>).
+        /// </param>
+        /// <returns><c>false</c> when nothing is being levitated.</returns>
+        public bool TryGetHeldObjectPixels(out Vector2 centrePx, out bool isMine)
+        {
+            centrePx = Vector2.zero;
+            isMine = false;
+
+            // A held unit — AS3's `teleObj is Unit`, which `findLevit` accepts and the mine test then
+            // refuses. `GetUnitAimPixels` is not reachable from here, so the feet are used: the oracle's
+            // `_loc2_` is the held object's centre, and a unit's feet differ from it by half a body.
+            if (_heldUnit != null)
+            {
+                centrePx = (Vector2)_heldUnit.transform.position * TileQueryConstants.UnitToPixel;
+                return true;
+            }
+
+            if (_heldThrown != null)
+            {
+                centrePx = _heldThrown.PositionWorldPixels;
+                return true;
+            }
+
+            if (_heldLoot != null)
+            {
+                centrePx = (Vector2)_heldLoot.transform.position * TileQueryConstants.UnitToPixel;
+                isMine = RoomMineFactory.IsMineId(_heldLoot.ItemId);
+                return true;
+            }
+
+            if (_heldObject != null)
+            {
+                // `ObjectInstance.position` is room-local pixels; the oracle's `teleObj.X/Y` are world
+                // pixels. The origin comes from the same tile query every other world-space read in
+                // this class uses.
+                ITileQueryService tileQuery = ResolveTileQuery();
+                Vector2 originPx = tileQuery != null ? tileQuery.OriginPixel : Vector2.zero;
+                centrePx = _heldObject.GetApproximateBounds().center + originPx;
+                isMine = RoomMineFactory.IsMineId(_heldObject.objectId);
+                return true;
+            }
+
+            return false;
+        }
 
         /// <summary>
         /// Feedback seam wired by <see cref="PlayerController"/> from its injected services so a

@@ -853,14 +853,56 @@ namespace PFE.Entities.Enemies.Archetypes
 
             WeaponMount?.SetHeldVisualVisible(false);        // `currentWeapon.vis.visible = false`
 
-            if (!DropsWieldedWeapon) return;                 // `if(isDropArm)`
+            if (DropsWieldedWeapon)                          // `if(isDropArm)`
+            {
+                LootRoller.RollPlacedItem(
+                    EnemyWeaponDropRules.DropId(EquippedWeaponId, HeldWeaponVariant),
+                    ctx,
+                    kol: EnemyWeaponDropRules.DroppedWeaponKol,
+                    nx: transform.position.x,
+                    ny: centreY);
+            }
 
-            LootRoller.RollPlacedItem(
-                EnemyWeaponDropRules.DropId(EquippedWeaponId, HeldWeaponVariant),
-                ctx,
-                kol: EnemyWeaponDropRules.DroppedWeaponKol,
-                nx: transform.position.x,
-                ny: centreY);
+            // ── `if(this.attackerType == 3) { for 3: setCel(...); currentWeapon.attack(); }` ─────────
+            //
+            // `UnitRaider.as:524-533`. A dying grenadier lobs three last explosives at its own feet,
+            // each aimed at a point within ±15 px of the corpse and up to 15 px above it — the oracle's
+            // `X + rand*30 - 15, Y - rand*15`. `raider9` is the shipped unit this reaches (both of its
+            // candidates are `tip 4`), and `raider8` reaches it when it rolls the `molotov`.
+            //
+            // The throws run AFTER the hide and the drop, which is the oracle's order: the visual is
+            // hidden at `:510-513` and the dropped gun is rolled at `:514-522`, both before this block.
+            // The mount is still there — hiding only turns the sprite off — so the throw originates from
+            // the corpse's hold point.
+            if (AttackerType == ArmedShooterStateMath.PartingThrowAttackerType && WeaponMount != null)
+            {
+                Vector2 feetPixels = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+
+                for (int i = 0; i < ArmedShooterStateMath.PartingThrowCount; i++)
+                {
+                    Vector2 offsetPixels = ArmedShooterStateMath.PartingThrowOffsetPixels(
+                        UnityEngine.Random.value, UnityEngine.Random.value);
+
+                    FirePartingThrow(feetPixels + offsetPixels);
+                }
+            }
+        }
+
+        /// <summary>
+        /// One parting throw — <c>setCel(null, x, y); currentWeapon.attack();</c> on the death frame
+        /// (<c>UnitRaider.as:529-530</c>).
+        /// </summary>
+        /// <remarks>
+        /// Split out virtual so a fixture can count the pulses and check their offsets without a live
+        /// weapon prefab; the default forwards to the mount's synchronous corpse pulse, which is the
+        /// only way a thrown plan can reach the spawner after the brain stops ticking mounts.
+        /// </remarks>
+        /// <param name="targetWorldPixels">The aim point, world pixels.</param>
+        protected virtual bool FirePartingThrow(Vector2 targetWorldPixels)
+        {
+            return WeaponMount != null && WeaponMount.FirePartingShot(
+                targetWorldPixels * TileQueryConstants.PixelToUnit,
+                1f / PFE.Core.SimClock.FramesPerSecond);
         }
 
         /// <summary>

@@ -796,6 +796,33 @@ namespace PFE.Systems.Weapons
         public void FireOnce() => _fireOnce = true;
 
         /// <summary>
+        /// One complete attack pulse aimed at <paramref name="worldTarget"/>, run synchronously —
+        /// AS3 <c>setCel(null, x, y); currentWeapon.attack();</c> on a dying thrower
+        /// (<c>UnitRaider.as:524-533</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why it cannot be a queued <see cref="FireOnce"/>.</b> The brain stops ticking its
+        /// mounts when the unit dies (<c>EnemyBrain.SimTick</c>'s corpse branch returns after the
+        /// animation), so a pulse set here would never be consumed. The press, the controller tick and
+        /// the plan flush therefore all happen in this call — the same three steps
+        /// <see cref="Tick(float)"/> performs for a living owner, in the same order.</para>
+        ///
+        /// <para><paramref name="dt"/> is the sim tick the caller is inside; the drop runs on the death
+        /// tick, so passing the loop's own <c>SimDt</c> is the faithful frame length rather than a
+        /// substituted constant.</para>
+        /// </remarks>
+        /// <returns><c>false</c> when there is no initialised weapon to fire.</returns>
+        public bool FirePartingShot(Vector2 worldTarget, float dt)
+        {
+            if (!_initialised || _controller == null) return false;
+
+            SetAimTarget(worldTarget);
+            FireOnce();
+            Tick(dt, allowDeadOwner: true);
+            return true;
+        }
+
+        /// <summary>
         /// The weapon's world hold point — the owner's own <c>setWeaponPos</c>, selected by
         /// <see cref="HoldRule"/>.
         ///
@@ -1006,14 +1033,29 @@ namespace PFE.Systems.Weapons
         /// <c>PlayerWeaponLoadout.FixedUpdate</c>: muzzle point before <c>Tick</c> (because <c>Tick</c>
         /// is what consumes it), flush after <c>Tick</c>, sound before the spawn.</para>
         /// </summary>
-        public void Tick(float dt)
+        public void Tick(float dt) => Tick(dt, allowDeadOwner: false);
+
+        /// <summary>
+        /// Advance the weapon one tick for a <b>corpse</b> — the path AS3's
+        /// <c>UnitRaider.dropLoot</c> needs for its three parting throws
+        /// (<c>UnitRaider.as:524-533</c>: <c>setCel(...); currentWeapon.attack();</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why a parameter instead of just deleting the death gate.</b> A corpse normally
+        /// keeps its weapon frozen in the pose it died in, and the brain stops ticking mounts the moment
+        /// the unit is dead — so this method is never reached by the ordinary path. The parting throws
+        /// are the one oracle behaviour that <i>fires</i> a weapon from a dead owner, and they run
+        /// synchronously inside the death drop rather than from a later tick. Allowing the gate to be
+        /// lifted for that one call keeps the freeze intact for every other caller.</para>
+        /// </remarks>
+        public void Tick(float dt, bool allowDeadOwner)
         {
             if (!_initialised || _controller == null) return;
 
             // A corpse keeps its weapon frozen in the pose it died in; SyncFromBody in LateUpdate
             // carries that frozen sprite through the dissolve and hides it on removal.
             if (_owner == null) _owner = GetComponentInParent<UnitController>();
-            if (_owner != null && !_owner.IsAlive)
+            if (_owner != null && !_owner.IsAlive && !allowDeadOwner)
             {
                 _fireOnce = false;
                 return;

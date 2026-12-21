@@ -48,6 +48,34 @@ namespace PFE.Entities.Enemies.Archetypes
         protected int _aiSpok;
 
         /// <summary>
+        /// AS3 <c>UnitRaider.fearGrenade</c> (<c>UnitRaider.as:33</c>, declared <c>true</c>) — the gate
+        /// on the state-6 dive (<c>:869</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Cleared by <c>&lt;un gren='1'&gt;</c>, not authored true.</b> <c>UnitRaider.as:339-342</c>
+        /// writes <c>fearGrenade = false</c> when the row carries the attribute, and the only raider row
+        /// that does is <c>raider9</c> (<c>AllData.as:186</c>) — the demolisher walks toward a live
+        /// grenade because it is the unit that threw it. The importer folds <c>gren='1'</c> into
+        /// <see cref="UnitDefinition.hasGrenades"/>, so the inverse is the flag.</para>
+        /// </remarks>
+        [SerializeField] protected bool _fearGrenade = true;
+
+        /// <summary>
+        /// AS3 <c>UnitRaider.aiVKurse</c> (<c>UnitRaider.as:65</c>) — <b>"the player personally wronged
+        /// me"</b>, latched the first time this unit's committed <c>celUnit</c> is the player
+        /// (<c>:835-838</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>It is a bark gate and nothing else, which is why it was skipped.</b> The oracle reads
+        /// it in three places, all speech: <c>vse</c> when the chase budget runs out
+        /// (<c>:723-728</c>), <c>find</c> while searching for a player it has already met
+        /// (<c>:855-858</c>), and nothing else. The old port emitted <c>vse</c> unconditionally, so every
+        /// raider — including one that never saw the player — announced "she got away" when its search
+        /// expired. Latched for life, as the oracle latches it: there is no reset site.</para>
+        /// </remarks>
+        protected bool _aiVKurse;
+
+        /// <summary>
         /// AS3 <c>UnitRaider.attackerType</c> (<c>UnitRaider.as:83</c>, declared <c>0</c>) — how this unit
         /// attacks:
         /// <list type="bullet">
@@ -572,6 +600,10 @@ namespace PFE.Entities.Enemies.Archetypes
             _isFlyer = constants.Flyer;
             _maxSpok = constants.MaxSpok;
 
+            // `if(node.@gren.length()) this.fearGrenade = false;` (`UnitRaider.as:339-342`) — read off
+            // the row through the importer's `hasGrenades` (see the field).
+            _fearGrenade = !def.hasGrenades;
+
             // ── The cloak, for the one family that has one ────────────────────────────────────────
             //
             // `UnitZebra` is the only class in the family whose constructor does more than set
@@ -940,6 +972,208 @@ namespace PFE.Entities.Enemies.Archetypes
             _controller.TryReplic(ReplicKind.Levit);
         }
 
+        /// <summary>
+        /// AS3 <c>UnitRaider.control()</c>'s two environmental-threat blocks — the live-grenade dive
+        /// (<c>:869-887</c>) and the levitated-mine reaction (<c>:888-920</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Where this sits, and why it is a perception override.</b> In the oracle both blocks
+        /// run <i>after</i> <c>findCel()</c> and <i>before</i> the state bodies and <c>attack()</c>
+        /// (which start at <c>:1009</c>), so a state-6 assignment is acted on in the same frame it is
+        /// made. <see cref="EnemyBrain.UpdatePerception"/> is the port's <c>findCel</c>, and the base
+        /// tick runs the state machine immediately after it — so overriding the perception pass puts
+        /// this at exactly the oracle's slot instead of one frame late.</para>
+        ///
+        /// <para><b>It is outside the spawn grace.</b> <c>oduplenie</c> short-circuits <c>findCel</c>
+        /// itself (<c>:4648</c>), but both blocks below are siblings of it in <c>control()</c>, and a
+        /// grenade landing next to a just-spawned raider still makes it run.</para>
+        /// </remarks>
+        protected override void UpdatePerception(int tickIndex)
+        {
+            base.UpdatePerception(tickIndex);
+
+            if (_controller == null || !_controller.IsAlive) return;
+
+            if (EnemyActivity.IsFrozen) return;
+
+            StepGrenadeFear();
+            StepLevitMineReaction();
+        }
+
+        /// <summary>
+        /// <c>if(loc.warning &gt; 0 &amp;&amp; aiTCh % 10 == 1 &amp;&amp; this.fearGrenade
+        /// &amp;&amp; isrnd(0.2))</c> (<c>UnitRaider.as:869-887</c>) — the dive away from a live explosive.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The draw order is the oracle's.</b> <c>loc.warning</c> comes first, so with no live
+        /// explosive the 20 % roll is not taken at all; then <c>findGrenades</c> decides, and only a
+        /// found threat pays the state transition. Re-ordering any of the three changes how often the
+        /// shared random stream is consumed, which matters here because AS3's <c>isrnd</c> is a global
+        /// draw.</para>
+        /// </remarks>
+        protected void StepGrenadeFear()
+        {
+            if (_aiTCh % 10 != 1) return;
+            if (!_fearGrenade) return;
+
+            // `loc.warning > 0` — at least one live explosive exists in the room.
+            if (!EnemyThreatQuery.HasLiveExplosive) return;
+
+            if (UnityEngine.Random.value >= ArmedShooterStateMath.GrenadeFearChance) return;
+
+            Vector2 selfCentre = EnemySensors.GetUnitCenterPixels(_controller);
+            if (!EnemyThreatQuery.TryFindGrenade(
+                    _controller, _sensors, _tileQuery, selfCentre, GetSightRayOriginPixels(),
+                    out Vector2 threatPixels))
+            {
+                return;
+            }
+
+            // `t_replic -= 20; this.replic("grenade");` — the bark is cheapened first so a raider that
+            // just spoke can still shout this.
+            _controller.TryReplic(ReplicKind.Grenade);
+
+            EnterGrenadeState();
+            _aiSpok = _maxSpok + 10;
+            _blackboard.AlertTimerTicks = EnemyAwarenessMath.FullAwarenessTicks;
+            _aiTCh = ArmedShooterStateMath.GrenadeFleeTicks(
+                UnityEngine.Random.Range(0, ArmedShooterStateMath.GrenadeFleeRollRange));
+
+            // `if(acelX - X > 30) aiNapr = tstor = -1;` and the mirror. `acelX` is where the throw is;
+            // the state body then runs away at `runSpeed * 1.5` (SpeedFor's state-6 arm).
+            float selfX = transform.position.x * TileQueryConstants.UnitToPixel;
+            int fleeDirection = ArmedShooterStateMath.FleeDirection(threatPixels.x - selfX);
+            if (fleeDirection != 0)
+            {
+                _aiNapr = fleeDirection;
+                ApplyFacing(fleeDirection);
+            }
+        }
+
+        /// <summary>
+        /// <c>if(aiTCh % 30 == 1 &amp;&amp; !levit &amp;&amp; findLevit() &amp;&amp; celUnit != loc.gg)</c>
+        /// (<c>UnitRaider.as:888-920</c>) — the player levitating something.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The two branches, and why the bark is outside both.</b> A levitated <c>Mine</c> is an
+        /// alarm: <c>alarma()</c> always, then either a dive (inside 400 px) or — for a rifleman — a
+        /// committed shot at the mine (<c>attackerType == 2</c>, <c>setCel(mine)</c>, state 4). A
+        /// levitated <i>anything else</i> is only worth <c>aiSpok = 8</c> and a <c>tele</c> bark. In all
+        /// three cases the unit speaks, so <c>replic("tele")</c> sits after the <c>if</c>.</para>
+        ///
+        /// <para><b>Recorded approximation: the mine cannot be a <c>TargetUnit</c>.</b> The oracle's
+        /// <c>celUnit</c> may be a world object; the port's is a <see cref="UnitController"/>. The
+        /// ranged branch therefore writes the mine's position as the committed goal and clears the
+        /// live target, which is what makes the raider aim and fire at the mine through the same
+        /// last-known-<c>cel</c> path a hunt uses.</para>
+        /// </remarks>
+        protected void StepLevitMineReaction()
+        {
+            if (_aiTCh % 30 != 1) return;
+            if (_controller.IsLevitated) return;
+
+            UnitController player = FindPlayerUnit();
+            if (player == null) return;
+
+            // `celUnit != loc.gg` — a unit already fighting the player is not distracted by a floating
+            // object.
+            if (ReferenceEquals(_blackboard.TargetUnit, player)) return;
+
+            float visionPixels = EnemyThreatQuery.LevitVisionPixels(
+                _sensors != null ? _sensors.VisionPower : 1f,
+                _sensors != null ? _sensors.VisionMultiplier : 1f);
+
+            if (!EnemyThreatQuery.TryFindLevit(
+                    _controller, player, _overLook, _controller.FacingDirection, visionPixels,
+                    _sensors, _tileQuery, GetSightRayOriginPixels(),
+                    out Vector2 heldPixels, out bool isMine))
+            {
+                return;
+            }
+
+            if (isMine)
+            {
+                // `this.alarma();` — the same virtual every shout receiver gets, so a calm unit is
+                // promoted with the full shock/awareness treatment.
+                Alarma();
+
+                float selfX = transform.position.x * TileQueryConstants.UnitToPixel;
+                float selfCentreY = transform.position.y * TileQueryConstants.UnitToPixel
+                                    + _controller.SpriteSizePixels.y * 0.5f;
+                Vector2 delta = heldPixels - new Vector2(selfX, selfCentreY);
+
+                if (delta.sqrMagnitude < ArmedShooterStateMath.GrenadeWarningRadiusPixels *
+                    ArmedShooterStateMath.GrenadeWarningRadiusPixels)
+                {
+                    EnterGrenadeState();
+
+                    int fleeDirection = ArmedShooterStateMath.FleeDirection(delta.x);
+                    if (fleeDirection != 0)
+                    {
+                        _aiNapr = fleeDirection;
+                        ApplyFacing(fleeDirection);
+                    }
+                }
+                else if (_attackerType == 2)
+                {
+                    // `setCel(loc.gg.teleObj as Mine); aiState = 4;` — commit to the mine.
+                    _blackboard.TargetUnit = null;
+                    _blackboard.LastKnownTargetPosition = heldPixels;
+                    _blackboard.HasLastKnownTargetPosition = true;
+                    EnsureChaseState();
+                    _familyState = ArmedShooterStateMath.Hold;
+                }
+
+                _aiSpok = _maxSpok + 10;
+                _aiTCh = ArmedShooterStateMath.GrenadeFleeTicks(
+                    UnityEngine.Random.Range(0, ArmedShooterStateMath.GrenadeFleeRollRange));
+            }
+            else
+            {
+                _aiSpok = 8;
+            }
+
+            _controller.TryReplic(ReplicKind.Tele);
+        }
+
+        /// <summary>
+        /// Enter state 6 and make sure the <b>port's</b> state machine will actually run its body.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why <c>_familyState</c> alone is not enough here.</b> AS3 has one <c>aiState</c>
+        /// field: assigning 6 from a calm unit makes the very next switch run the shared 2/3/6/8 body.
+        /// The port has two — <c>_familyState</c> (the oracle's numbering) and
+        /// <c>EnemyBrain._currentState</c> (which picks the tick method) — and <c>TickIdle</c> /
+        /// <c>TickPatrol</c> both open by writing <c>_familyState = 0/1</c>. A grenade that landed on a
+        /// patrolling raider would therefore be forgotten on the next tick if this only wrote the
+        /// family state.</para>
+        ///
+        /// <para>The promotion goes through <c>Alert</c> for the same reason
+        /// <see cref="Alarma"/> does: <c>EnemyBrain.SetState</c>'s Idle/Patrol→<c>CombatChase</c> arm
+        /// shouts, and a dive away from a grenade is not a call for help.</para>
+        /// </remarks>
+        void EnterGrenadeState()
+        {
+            _familyState = ArmedShooterStateMath.Grenade;
+            EnsureChaseState();
+        }
+
+        /// <summary>
+        /// Move <c>_currentState</c> to <c>CombatChase</c> without triggering the acquisition shout —
+        /// the port half of "one <c>aiState</c> field".
+        /// </summary>
+        void EnsureChaseState()
+        {
+            if (_currentState == EnemyAIState.CombatChase) return;
+
+            if (_currentState == EnemyAIState.Idle || _currentState == EnemyAIState.Patrol)
+            {
+                SetState(EnemyAIState.Alert);
+            }
+
+            SetState(EnemyAIState.CombatChase);
+        }
+
         public override void SimTick(int tickIndex)
         {
             SyncModules();
@@ -1071,6 +1305,11 @@ namespace PFE.Entities.Enemies.Archetypes
             {
                 _aiSpok = _maxSpok + 10;
 
+                // `if(celUnit == World.w.gg) this.aiVKurse = true;` (`UnitRaider.as:835-838`) — the
+                // latch every `vse`/`find` bark is gated on. Set from the committed target, so a raider
+                // that only ever fought a pet never "personally" blames the player.
+                if (_blackboard.TargetUnit.IsPlayer) _aiVKurse = true;
+
                 // `findCel()`'s committed-target arm (`UnitRaider.as:821-824`):
                 //     else { this.replic("attack"); aiSpok = maxSpok + 10; … }
                 // i.e. a unit that is ALREADY engaged shouts again while it can still see the player.
@@ -1085,6 +1324,44 @@ namespace PFE.Entities.Enemies.Archetypes
                     // `if(this.kol_emit > 0 && this.emit_t <= 0) this.emit();`. The cooldown makes
                     // this idempotent across ticks and across the state-5 expiry below.
                     TryEmitVortex();
+                }
+            }
+
+            // ── `findCel()`'s MISSING-target arm (`UnitRaider.as:845-867`) ─────────────────────────
+            //
+            // The oracle's else-branch of `if(findCel())`, and the only place these three barks live:
+            //
+            //     if(aiVKurse && aiSpok < maxSpok && aiSpok > 0)                       this.replic("find");
+            //     else if(aiSpok < 15 && aiSpok > 0) {
+            //         aiSpok = 0;
+            //         if(isrnd()) this.replic(hp >= maxhp ? "nope" : "dont");
+            //     }
+            //
+            // `find` is the "where did she go" line of a raider that has actually met the player; the
+            // pair `nope`/`dont` is the give-up line, chosen by whether it is still at full health —
+            // `nope` for an untouched raider ("not her"), `dont` for a bloodied one, which is the same
+            // distinction the oracle makes with one ternary.
+            //
+            // Both are inside the eleven-tick `aiTCh % 10 == 1` gate in the oracle (the draw that
+            // decrements `aiSpok` sits in the same block), so this uses that phase rather than a new
+            // cadence. `TryReplic`'s cooldown is what prevents a line per eligible tick.
+            if (!EnemyActivity.IsFrozen && _blackboard.TargetUnit == null && _aiSpok > 0 &&
+                _aiTCh % 10 == 1)
+            {
+                if (_aiVKurse && _aiSpok < _maxSpok)
+                {
+                    _controller.TryReplic(ReplicKind.Find);
+                }
+                else if (_aiSpok < 15)
+                {
+                    // `aiSpok = 0;` — the search ends here rather than at the next decrement.
+                    _aiSpok = 0;
+
+                    if (UnityEngine.Random.value < 0.5f)
+                    {
+                        bool untouched = _controller.CurrentHealth >= _controller.MaxHealth;
+                        _controller.TryReplic(untouched ? ReplicKind.Nope : ReplicKind.Dont);
+                    }
                 }
             }
 
@@ -1268,6 +1545,12 @@ namespace PFE.Entities.Enemies.Archetypes
             // `sost == 1` — a corpse is not startled. Without this the alarm path could resurrect a
             // brain into a state whose every exit is a movement command.
             if (_controller == null || !_controller.IsAlive) return;
+
+            // `super.alarma()`'s first statement — `oduplenie = 0` (`Unit.as:4264`). A shout provokes
+            // the unit out of its spawn grace, which is what stops the socks disguise from surviving a
+            // room alarm. `EnemyBrain.Alarma` reaches this through `OnDamaged`; this override does not
+            // call it (see below), so the clear has to be repeated here.
+            _blackboard.AggroGraceTicks = 0;
 
             // `aiState <= 1` — Idle or Patrol only. A unit already searching (5), chasing (3), holding
             // (4) or charging (8) keeps the budget it has; re-arming it on every neighbour's shout is
@@ -1704,12 +1987,12 @@ namespace PFE.Entities.Enemies.Archetypes
             if (ChaseBudgetExhausted)
             {
                 // `UnitRaider.as:723-728` — `if(aiSpok == 0) { if(this.aiVKurse && aiState > 1)
-                // this.replic("vse"); … }`. The budget running out is the port's `aiSpok == 0`, and a
-                // chase that reaches it is by definition `aiState > 1`, so this is the "she got away"
-                // line. The oracle's `aiVKurse` guard ("this one personally wronged me") is not modelled
-                // — see the open-work note; without it every raider says it, which is the oracle's
-                // behaviour for a raider that actually saw the player.
-                _controller.TryReplic(ReplicKind.Vse);
+                // this.replic("vse"); … }`. The budget running out is the port's `aiSpok == 0` and a
+                // chase that reaches it is by definition `aiState > 1`, so the guard that matters is
+                // `aiVKurse` — "this one personally wronged me", latched when the committed target was
+                // the player. Without it every raider in the room announced "she got away", including
+                // the ones that had never seen her.
+                if (_aiVKurse) _controller.TryReplic(ReplicKind.Vse);
 
                 SetState(EnemyAIState.Alert);
                 return;
@@ -1828,7 +2111,12 @@ namespace PFE.Entities.Enemies.Archetypes
             // Note the dead zone: a target inside 100 px does not re-assert the direction at all, which
             // is why a raider circling the player does not jitter. The roll is consumed unconditionally
             // so the stream does not shift.
-            if (_aiTCh % 15 == 1)
+            //
+            // **`aiState != 6` is load-bearing**: a fleeing raider's heading was set away from the
+            // threat when it entered the state (`:878-885`), and re-asserting it toward the target every
+            // fifteen ticks would turn the dive into a stutter in place — it would run at the grenade
+            // until the next phase, then away again. The state-6 body therefore never re-latches.
+            if (_familyState != ArmedShooterStateMath.Grenade && _aiTCh % 15 == 1)
             {
                 float directionRoll = UnityEngine.Random.value;
                 if (directionRoll < (_durak ? 0.5f : 0.9f))

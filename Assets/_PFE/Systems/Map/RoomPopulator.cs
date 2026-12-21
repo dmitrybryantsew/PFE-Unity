@@ -742,7 +742,30 @@ namespace PFE.Systems.Map
                 as3PlacementTile: null,
                 objectDefinitions: ResourcesObjectDefinitionProvider.Shared);
 
-            return room.units.Count > before ? room.units[room.units.Count - 1] : null;
+            if (room.units.Count <= before)
+            {
+                return null;
+            }
+
+            // ── `waveSpawn`'s tail (`Location.as:3016-3026`) ────────────────────────────────────────
+            //
+            //   _loc5_.trup = false;        // no corpse: die() takes the expl(); exterminate() arm
+            //   _loc5_.isRes = false;       // not a zombie's buried body (nothing to port: resurrection
+            //                               //   is unmodelled, see UnitController.DropLootOnDeath)
+            //   _loc5_.fraction = 1;        // F_MONSTER, not the row's faction
+            //   _loc5_.wave = 1;            // held by ProbRoomSession.WaveUnits in this port
+            //   _loc5_.alarma();            // ProbWaveSpawner raises it after the body is built
+            //
+            // **`fraction = 1` is the surprising one and it is not a typo in the oracle.** A wave's
+            // raiders are monsters to each other's rules, so the room's authored raiders will fight
+            // them; the flag also keeps them from inheriting F_RAIDER's `budilo` net. Writing the
+            // placement's own `fraction` is what AS3 does, and the placement is where the port applies
+            // it (`UnitController.ApplyPlacement`), so the record is the right writer here.
+            UnitInstance record = room.units[room.units.Count - 1];
+            record.runtimeNoCorpse = true;
+            record.fraction = FactionType.Monster;
+
+            return record;
         }
 
         /// <summary>

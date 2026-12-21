@@ -849,6 +849,40 @@ namespace PFE.Entities.Units
         protected virtual bool DropsLootOnDeath => true;
 
         /// <summary>
+        /// Runtime override of AS3 <c>Unit.trup</c> — <c>false</c> means "this death is destroyed
+        /// outright", i.e. <c>expl(); exterminate()</c> rather than a body (<c>Unit.as:4333-4368</c>).
+        ///
+        /// <para><b>Why the row is not enough.</b> <c>trup</c> is a per-<i>instance</i> field in the
+        /// oracle, and <c>Location.waveSpawn</c> writes it on every wave body:
+        /// <c>_loc5_.trup = false;</c> (<c>Location.as:3019</c>). Every prob wave therefore leaves no
+        /// corpse, while the same raider placed in a room keeps its body. The port read
+        /// <see cref="UnitDefinition.leavesCorpse"/> only, so a wave's raiders died like authored ones
+        /// — bodies, death animation and a second target for the player's fire. This flag is the
+        /// per-spawn half; <see cref="LeavesCorpse"/> is the AND of the two.</para>
+        /// </summary>
+        [Authoritative(Note = "AS3 Unit.trup runtime override (waveSpawn); host-owned Sim truth (F-02)")]
+        bool _runtimeNoCorpse;
+
+        /// <summary>
+        /// AS3 <c>Unit.trup</c> after both writers — the row's
+        /// <see cref="UnitDefinition.leavesCorpse"/> and a runtime clear
+        /// (<see cref="SetRuntimeNoCorpse"/>). Absent definition means a body, which is the oracle's own
+        /// field default (<c>Unit.as:422</c>).
+        /// </summary>
+        public bool LeavesCorpse => _stats == null || (_stats.leavesCorpse && !_runtimeNoCorpse);
+
+        /// <summary>
+        /// <c>_loc5_.trup = false;</c> (<c>Location.as:3019</c>) — clear this instance's corpse.
+        /// Called by the spawn layer for prob-wave bodies; takes effect on the next death because every
+        /// reader goes through <see cref="LeavesCorpse"/>.
+        /// </summary>
+        public void SetRuntimeNoCorpse(bool noCorpse)
+        {
+            HostWriteGuard.Check(SimAuthority.Authoritative);
+            _runtimeNoCorpse = noCorpse;
+        }
+
+        /// <summary>
         /// AS3 <c>Unit.hero</c> — the boss tier, read off the <b>placement</b> (<c>Unit.as:645</c>,
         /// <c>this.hero = param3.@hero</c>). <c>0</c> = an ordinary unit.
         ///
@@ -1025,10 +1059,29 @@ namespace PFE.Entities.Units
         public static string ResolveEliteNameKey(UnitDefinition definition)
         {
             if (definition == null) return null;
-            if (!string.IsNullOrEmpty(definition.heroType)) return definition.heroType;
-            if (!string.IsNullOrEmpty(definition.parentId)) return definition.parentId;
-            return definition.id;
+            string key;
+            if (!string.IsNullOrEmpty(definition.heroType)) key = definition.heroType;
+            else if (!string.IsNullOrEmpty(definition.parentId)) key = definition.parentId;
+            else key = definition.id;
+
+            // AS3 `UnitRaider.as:282-286`: `if(!msex) id_name += "_f";` — a female raider/slaver draws
+            // its hero names from the `_f` list. `msex` is the row's `<vis sex='w'>`
+            // (`Unit.as:1277-1281`), which the importer writes as `gender == Female`.
+            //
+            // Guarded on the list actually existing: not every family authors a female list, and
+            // returning a key with no names would silently stop promotion everywhere (`CanCarryHero`
+            // asks this same function). Data wins over the suffix.
+            string femaleKey = key + FemaleNameSuffix;
+            if (definition.gender == Gender.Female && UnitNameTable.Shared.HasList(femaleKey))
+            {
+                return femaleKey;
+            }
+
+            return key;
         }
+
+        /// <summary><c>id_name += "_f"</c> (<c>UnitRaider.as:285</c>) — the female hero-name list suffix.</summary>
+        public const string FemaleNameSuffix = "_f";
 
         /// <summary>
         /// Whether this row may be promoted at all — AS3 <c>Unit.mHero</c>, set from
@@ -4968,6 +5021,11 @@ namespace PFE.Entities.Units
         [Authoritative(Note = "AS3 param3.@unres presence; host-owned Sim truth (F-02)")]
         bool _placementUnres;
 
+        // AS3 `param3.@noagro.length()` — Unit.as:3071's second term, the placement that never
+        // breaks its spawn patience (`RoomsComm`'s colonel). Presence, not value; see ApplyPlacement.
+        [Authoritative(Note = "AS3 param3.@noagro presence; host-owned Sim truth (F-02)")]
+        bool _placementNoAgro;
+
         /// <summary>
         /// The interpreted placement <c>ai</c> — <see cref="UnitPlacementAi.Interpret"/> of
         /// <see cref="PlacementAiTip"/> for <see cref="AiFamily"/>.
@@ -5332,6 +5390,10 @@ namespace PFE.Entities.Units
                 _instanceFaction = placement.fraction;
             }
 
+            // `_loc5_.trup = false;` on a wave spawn (`Location.as:3019`) — see UnitInstance.runtimeNoCorpse.
+            // Applied unconditionally so a re-applied placement cannot leave a stale latch behind.
+            SetRuntimeNoCorpse(placement.runtimeNoCorpse);
+
             // AS3 `Unit.as:619-621` — the placement's `ai` attribute, read ONCE on the base unit into
             // `aiTip`, then interpreted by each family's own constructor (`UnitRaider.as:227-241`,
             // `UnitAlicorn.as:206-222`, `UnitAIRobot.as:49-52`, `UnitNecros.as:102`). The port had NO
@@ -5388,6 +5450,11 @@ namespace PFE.Entities.Units
             // the field; the gate is inside `EnemyBrain.Budilo`, where the receiver is inspected.
             _placementUnres = MapObjectDataUtility.HasAttribute(placement.attributes, "unres");
 
+            // `noagro` — the placement-level half of AS3's `oduplenie` freeze (`Unit.as:3071`). Only one
+            // shipped placement authors it (`rooms_comm/room_2_0`, the colonel's scripted scene), and
+            // without it that unit would walk out of its own cutscene the moment the player is glimpsed.
+            _placementNoAgro = MapObjectDataUtility.HasAttribute(placement.attributes, "noagro");
+
             // AS3 `Unit.create` -> the base constructor's `inter` — the Interact built from the placed
             // node's own `<item>` children, which `Unit.dropLoot` opens with (`if(inter) inter.loot();`,
             // Unit.as:4450-4455). Kept by reference rather than copied: the `UnitInstance` is the room's
@@ -5438,6 +5505,18 @@ namespace PFE.Entities.Units
         /// and still calls for help. It is deaf to its <i>allies'</i> alarm only.</para>
         /// </remarks>
         public bool IsUnresponsiveToShouts => _placementUnres;
+
+        /// <summary>
+        /// Whether this placement holds its spawn patience indefinitely — AS3 <c>Unit.noAgro</c>,
+        /// read off the placement in <c>actions()</c>'s <c>oduplenie</c> gate (<c>Unit.as:3071</c>).
+        ///
+        /// <para><b>One shipped placement authors it</b> (<c>rooms_comm/room_2_0.asset:248</c>, the
+        /// colonel's scene). Its effect in the oracle is to stop <c>oduplenie</c> from draining at all,
+        /// i.e. <c>findCel()</c> keeps returning <c>false</c> for as long as the flag is set — the unit
+        /// simply never notices the player. The port's reader is
+        /// <c>EnemyBrain.AggroGraceHolds</c>.</para>
+        /// </summary>
+        public bool PlacementNoAgro => _placementNoAgro;
 
         /// <summary>
         /// What <see cref="PlacementWeapPresent"/>/<see cref="PlacementWeapText"/> mean for this unit's
@@ -8160,8 +8239,8 @@ namespace PFE.Entities.Units
                     CorpseData.LastDamageType,
                     _unitStats.Overkill,
                     _unitStats.MaxHp.Value,
-                    // `trup` — absent definition means a body, which is AS3's own default.
-                    _stats == null || _stats.leavesCorpse,
+                    // `trup` — the row's flag AND any runtime clear (waveSpawn).
+                    LeavesCorpse,
                     roll);
 
                 if (damageTip != DesintegrTip.None)
@@ -8175,7 +8254,7 @@ namespace PFE.Entities.Units
             // (`Unit.as:4366-4367`), which in the port is "burst into blood, then stop being a target
             // and stop being drawn".
             // Three units author it (`rat`, `tarakan`, `ant`) and they author no `die` row either.
-            if (_stats != null && !_stats.leavesCorpse)
+            if (!LeavesCorpse)
             {
                 ExterminateCorpse(bloodBurst: true);
                 return;
@@ -8226,7 +8305,7 @@ namespace PFE.Entities.Units
                 damageType,
                 _unitStats.Overkill,
                 _unitStats.MaxHp.Value,
-                _stats == null || _stats.leavesCorpse,
+                LeavesCorpse,
                 roll);
 
             if (damageTip != DesintegrTip.None)
@@ -8956,6 +9035,62 @@ namespace PFE.Entities.Units
             {
                 SpillDrops(ctx, player, centreY);
             }
+
+            // AS3 `Unit.die()`'s last loot statement — `if(this.opt && this.opt.hbonus)
+            // loc.createHealBonus(X, Y - scY/2);` (`Unit.as:4404-4407`), after `dropLoot`, the XP award
+            // and the prob check. `bonusHeal` is the player's stat, and `createHealBonus` returns at
+            // once when it is zero (`Location.as:3043-3046`) — both halves are in
+            // `UnitDeathDrop.ShouldDropHealBonus`.
+            float healBonus = player != null && player.CharacterStats != null
+                ? player.CharacterStats.bonusHeal
+                : 0f;
+
+            if (UnitDeathDrop.ShouldDropHealBonus(_stats.hasHeroBonus, healBonus))
+            {
+                Vector2 centrePixels = new Vector2(
+                    transform.position.x * TileQueryConstants.UnitToPixel,
+                    centreY * TileQueryConstants.UnitToPixel);
+
+                TrySpawnHealBonus(centrePixels, healBonus);
+            }
+        }
+
+        /// <summary>
+        /// Raised when a corpse must leave AS3's heal bonus — <c>Location.createHealBonus</c>
+        /// (<c>Location.as:3041-3055</c>), reached from <c>Unit.die()</c> (<c>:4404-4407</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Handlers receive <c>(source, centrePixels, amount)</c>:</b> the corpse, the body
+        /// centre in <b>world pixels</b> — AS3's <c>(X, Y - scY/2)</c> — and
+        /// <c>pers.bonusHeal * pers.bonusHealMult</c>'s port value, which is the player's
+        /// <c>bonusHeal</c> because <c>bonusHealMult</c> is not imported (see
+        /// <c>DifficultyRules</c>). The pickup's own lifetime is
+        /// <see cref="UnitDeathDrop.HealBonusLifetimeTicks"/>.</para>
+        ///
+        /// <para><b>Why a seam rather than a pickup class.</b> The oracle's <c>Bonus</c> is a generic
+        /// world object with a <c>visualHealBonus</c> sprite and a 300-tick life; the port has the sprite
+        /// origin (<c>VisualSpriteOrigins</c>) but no <c>Bonus</c> type anywhere. Spawning something
+        /// else — a medkit <see cref="PFE.Systems.Inventory.WorldItemPickup"/>, say — would invent a
+        /// reward the oracle does not give. So the death path raises exactly what it knows (position and
+        /// amount) and the presentation layer owns the object.</para>
+        /// </remarks>
+        public event System.Action<UnitController, Vector2, float> HealBonusDropRequested;
+
+        /// <summary>
+        /// The spawn half of <see cref="HealBonusDropRequested"/> — overridable so a room-level spawner
+        /// can build the pickup, and virtual so a fixture can assert the call without one.
+        /// </summary>
+        /// <returns>Whether anything was asked for. <c>false</c> means no listener is attached, which is
+        /// the honest state of a build with no bonus presenter.</returns>
+        protected virtual bool TrySpawnHealBonus(Vector2 centreWorldPixels, float amount)
+        {
+            if (amount <= 0f) return false;
+
+            System.Action<UnitController, Vector2, float> handler = HealBonusDropRequested;
+            if (handler == null) return false;
+
+            handler(this, centreWorldPixels, amount);
+            return true;
         }
 
         /// <summary>

@@ -158,6 +158,18 @@ namespace PFE.Systems.Audio
         // Helpers
         // ---------------------------------------------------------------
 
+        /// <summary>
+        /// Whether this service could actually play <paramref name="id"/> — the catalogue half of
+        /// <see cref="TryResolveClip"/> without the draw or the warning. See <see cref="ISoundService.Has"/>.
+        /// </summary>
+        public bool Has(string id)
+        {
+            if (string.IsNullOrEmpty(id) || _catalog == null) return false;
+            return _catalog.TryGet(id, out var entry)
+                && entry.variants != null
+                && entry.variants.Length > 0;
+        }
+
         private bool TryResolveClip(string id, out AudioClip clip)
         {
             clip = null;

@@ -929,12 +929,92 @@ namespace PFE.Entities.Enemies
         /// </summary>
         public virtual float IncomingDamageScale(in PFE.Systems.Weapons.DamageContext context) => 1f;
 
+        /// <summary>
+        /// AS3 <c>Unit.oduplenie</c> (<c>Unit.as:400</c>) as this brain's authoritative copy — the spawn
+        /// grace that keeps <c>findCel()</c> answering <c>false</c> until it drains
+        /// (<c>:4648-4651</c>).
+        ///
+        /// <para><b>Kept on the blackboard, exposed here.</b> The counter is per-unit state like every
+        /// other timer the perception pass owns, so it lives beside <c>AlertTimerTicks</c>; the property
+        /// exists because <see cref="Alarma"/>/<see cref="OnDamaged"/> zero it and the fixtures assert
+        /// it without knowing the board's layout.</para>
+        /// </summary>
+        public int AggroGraceTicks
+        {
+            get => _blackboard != null ? _blackboard.AggroGraceTicks : 0;
+            set
+            {
+                if (_blackboard != null) _blackboard.AggroGraceTicks = value;
+            }
+        }
+
+        /// <summary>
+        /// <c>(this.opt &amp;&amp; this.opt.izvrat &amp;&amp; World.w.pers.socks) || this.noAgro</c>
+        /// (<c>Unit.as:3071</c>) — the two conditions under which the spawn grace <b>does not drain</b>,
+        /// i.e. the unit stays blind indefinitely.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The socks half is a disguise, not a bug.</b> <c>Pers.socks</c> is set by the
+        /// <c>socks</c> armour (<c>Pers.as:2073</c>, port <c>CharacterStats.socks</c>), and only the
+        /// <c>izvrat</c> families — raiders, slavers, mercs — respect it. The localisation says so
+        /// outright: "raiders, slavers and mercenaries will not attack you unless you provoke them"
+        /// (<c>text_en.xml:1643-1645</c>). <c>noAgro</c> is the single NPC placement
+        /// (<c>RoomsComm</c>'s colonel) that is authored never to aggro.</para>
+        /// </remarks>
+        protected bool AggroGraceHolds
+        {
+            get
+            {
+                if (_controller == null) return false;
+
+                UnitDefinition definition = _controller.Definition;
+                bool izvrat = definition != null && definition.izvrat;
+
+                bool socks = false;
+                if (izvrat)
+                {
+                    // The player lookup runs only for a row that can use the answer — eight of the 149
+                    // rows author `izvrat`, and asking the scene for a player on every brain tick to
+                    // then throw it away is the kind of cost that only shows up in a full room.
+                    PFE.Entities.Player.PlayerController player =
+                        PFE.Core.SinglePlayerSlotContext.Current.GetPlayer(0);
+                    PFE.Systems.RPG.CharacterStats stats = player != null ? player.CharacterStats : null;
+                    socks = stats != null && stats.socks;
+                }
+
+                return EnemyAwarenessMath.AggroGraceHolds(izvrat, socks, _controller.PlacementNoAgro);
+            }
+        }
+
+        /// <summary>
+        /// Drain the spawn grace by one tick — AS3 <c>actions()</c>'s
+        /// <c>if(this.oduplenie &gt; 0) if(!(…)) --this.oduplenie;</c> (<c>Unit.as:3069-3075</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Ticked beside the other timers, not inside the sensor cadence.</b> The oracle's
+        /// decrement lives in <c>actions()</c>, which runs every frame regardless of whether
+        /// <c>findCel()</c> sampled this one — the same reason <c>ShockTimerTicks</c> drains outside the
+        /// ten-tick gate in <see cref="UpdatePerception"/>.</para>
+        /// </remarks>
+        void TickAggroGrace()
+        {
+            if (_blackboard == null || _blackboard.AggroGraceTicks <= 0) return;
+            if (AggroGraceHolds) return;
+
+            _blackboard.AggroGraceTicks--;
+        }
+
         public virtual void OnDamaged(float amount, Vector2 damageSourcePx)
         {
             if (_currentState == EnemyAIState.Dead)
             {
                 return;
             }
+
+            // AS3 `Unit.alarma()` zeroes `oduplenie` (<c>:4264</c>), and `damage()` reaches it on
+            // every hit (<c>:3985-3988</c>). A unit that is shot or shouted at is provoked out of its
+            // spawn grace — which is what stops the socks disguise from surviving a bullet.
+            _blackboard.AggroGraceTicks = 0;
 
             // `alarma()` on taking damage, gated the way `UnitAIRobot.as:134-141` gates it: only a unit
             // that is not already searching or chasing is startled. For a robot this is exact. For the
@@ -1190,6 +1270,9 @@ namespace PFE.Entities.Enemies
                 if (_blackboard.AttackCooldownTicks > 0) _blackboard.AttackCooldownTicks--;
                 if (_blackboard.AlertTimerTicks > 0) _blackboard.AlertTimerTicks--;
 
+                // `oduplenie`'s decrement (`Unit.as:3069-3075`) — see TickAggroGrace.
+                TickAggroGrace();
+
                 // Mirror the unit's `stay` onto the blackboard, which is where the F3 panel reads it from.
                 //
                 // It has to be written rather than read on demand: `EnemyBlackboard.IsGrounded` was a
@@ -1243,6 +1326,18 @@ namespace PFE.Entities.Enemies
             // `UpdatePerception` above it, because a stunned unit's clocks keep draining in the
             // oracle whether or not it looked that tick.
             if (!_sensors.ShouldSampleOn(tickIndex))
+            {
+                return;
+            }
+
+            // ── `if(this.oduplenie > 0) return false;` (`Unit.as:4648-4651`) ───────────────────────
+            //
+            // The spawn grace short-circuits the whole of `findCel()`, and `findCel` is where AS3 does
+            // its candidate scan, its sight and hearing, and the suspicion it feeds the player's meter.
+            // Skipping `Evaluate` is therefore the faithful reading, not an approximation: a unit inside
+            // its grace has no target, hears nothing and reports nothing. Retaliation is untouched —
+            // `_retaliationTarget` is written by damage, which zeroes the grace in `OnDamaged`.
+            if (_blackboard.AggroGraceTicks > 0)
             {
                 return;
             }
@@ -1371,8 +1466,10 @@ namespace PFE.Entities.Enemies
         {
             get
             {
-                UnitDefinition definition = _controller != null ? _controller.Definition : null;
-                return definition == null || definition.leavesCorpse;
+                // `trup` after BOTH writers — the row's flag and a runtime clear. `Location.waveSpawn`
+                // sets `trup = false` on every wave body (`Location.as:3019`), so reading the definition
+                // alone made a wave's raider play a death animation for a body that never exists.
+                return _controller == null || _controller.LeavesCorpse;
             }
         }
 

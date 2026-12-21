@@ -92,6 +92,8 @@ namespace PFE.Tests.EditMode.Systems.Magic
         void ISoundService.Play(string id, Vector2 worldPos, float volumeScale)
             => Played.Add((id, worldPos));
 
+        bool ISoundService.Has(string id) => false;
+
         void ISoundService.PlayLoop(string id, object key, float volume) => throw new NotSupportedException();
         void ISoundService.PlayLoopFromTime(string id, object key, float startTimeSec, float volume) => throw new NotSupportedException();
         float ISoundService.GetLoopTime(object key) => throw new NotSupportedException();

@@ -1518,6 +1518,18 @@ namespace PFE.Systems.Map
         public bool ambushArmed = false;
 
         /// <summary>
+        /// AS3 <c>Unit.trup = false</c> written by the spawner rather than the row — the wave half of
+        /// the corpse flag (<c>Location.waveSpawn</c>, <c>Location.as:3019</c>).
+        ///
+        /// <para><b>Why it cannot be a definition field.</b> <c>trup</c> is per instance: the same
+        /// <c>raider</c> row leaves a body when it is placed in a room and none when it arrives in a
+        /// prob wave. The record is the only thing that differs between those two spawns, so the flag
+        /// lives here and <see cref="PFE.Entities.Units.UnitController.SetRuntimeNoCorpse"/> carries it
+        /// onto the controller at <c>ApplyPlacement</c>.</para>
+        /// </summary>
+        public bool runtimeNoCorpse = false;
+
+        /// <summary>
         /// The <c>&lt;scr&gt;</c> children this placement authored — the unit's death script
         /// (<c>eve="die"</c> or no <c>eve</c> at all) and its alarm script (<c>eve="alarm"</c>).
         ///

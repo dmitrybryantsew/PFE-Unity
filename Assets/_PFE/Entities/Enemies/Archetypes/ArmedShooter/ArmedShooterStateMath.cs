@@ -41,8 +41,82 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary><c>aiState 2</c> — alert: alarmed, closing on a position it has not committed to.</summary>
         public const int Alert = 2;
 
-        /// <summary><c>aiState 6</c> — the grenade throw.</summary>
+        /// <summary><c>aiState 6</c> — the grenade/mine dive (<c>UnitRaider.as:869-920</c>).</summary>
         public const int Grenade = 6;
+
+        // ── State 6: the live-grenade dive and the levitated-mine reaction (:869-920) ─────────────
+
+        /// <summary><c>if(aiState == 6) maxSpeed = runSpeed * 1.5;</c> (<c>:1022-1025</c>).</summary>
+        public const float GrenadeFleeSpeedMultiplier = 1.5f;
+
+        /// <summary>
+        /// <c>_loc2_*_loc2_ + _loc3_*_loc3_ &lt; 400*400</c> — both the <c>findGrenades</c> radius
+        /// (<c>Unit.as:4749</c>) and the mine's flee radius (<c>UnitRaider.as:895</c>). Four hundred
+        /// pixels is the distance a raider believes it can outrun a blast from; outside it, a mine is
+        /// something a rifleman shoots (<c>attackerType == 2</c>) instead of running from.
+        /// </summary>
+        public const float GrenadeWarningRadiusPixels = 400f;
+
+        /// <summary><c>loc.warning &gt; 0 &amp;&amp; aiTCh % 10 == 1 … &amp;&amp; isrnd(0.2)</c> (<c>:869</c>).</summary>
+        public const float GrenadeFearChance = 0.2f;
+
+        /// <summary><c>aiTCh = Math.floor(Math.random() * 65) + 20</c> (<c>:877</c>).</summary>
+        public const int GrenadeFleeMinTicks = 20;
+
+        /// <summary>The <c>Math.random() * 65</c> half of the same line — an int in <c>[0, 65)</c>.</summary>
+        public const int GrenadeFleeRollRange = 65;
+
+        /// <summary>
+        /// <c>aiTCh = Math.floor(Math.random() * 65) + 20</c> — 20..84 ticks of running away, the
+        /// shorter budget the oracle gives a panic than the 100..199 of a chase cycle.
+        /// </summary>
+        public static int GrenadeFleeTicks(int roll)
+            => GrenadeFleeMinTicks + Mathf.Clamp(roll, 0, GrenadeFleeRollRange - 1);
+
+        /// <summary>
+        /// <c>if(acelX - X &gt; 30) aiNapr = this.tstor = -1; if(acelX - X &lt; -30) … = 1;</c>
+        /// (<c>:878-885</c>) — the 30-pixel dead zone inside which the throw is not worth turning for.
+        /// </summary>
+        public const float GrenadeTurnDeadZonePixels = 30f;
+
+        /// <summary>
+        /// The direction the oracle assigns when fleeing a threat at
+        /// <paramref name="threatDeltaX"/>: <c>-1</c> away from something to the right, <c>1</c> away
+        /// from something to the left, <c>0</c> inside the dead zone (keep the current heading).
+        /// </summary>
+        public static int FleeDirection(float threatDeltaX)
+        {
+            if (threatDeltaX > GrenadeTurnDeadZonePixels) return -1;
+            if (threatDeltaX < -GrenadeTurnDeadZonePixels) return 1;
+            return 0;
+        }
+
+        // ── RAID-24: the three parting throws (:524-533) ──────────────────────────────────────────
+
+        /// <summary><c>if(this.attackerType == 3)</c> — the thrown-weapon attacker (<c>:524</c>).</summary>
+        public const int PartingThrowAttackerType = 3;
+
+        /// <summary><c>while(_loc2_ &lt; 3)</c> — three grenades leave the corpse.</summary>
+        public const int PartingThrowCount = 3;
+
+        /// <summary><c>X + Math.random() * 30 - 15</c> — ±15 px horizontally.</summary>
+        public const float PartingThrowSpreadXPixels = 30f;
+
+        /// <summary><c>Y - Math.random() * 15</c> — 0..15 px above the feet (AS3 Y is down-positive).</summary>
+        public const float PartingThrowSpreadYPixels = 15f;
+
+        /// <summary>
+        /// <c>setCel(null, X + Math.random() * 30 - 15, Y - Math.random() * 15)</c> in the port's
+        /// Y-up pixel space: a point within ±15 px horizontally and 0..15 px <i>up</i> from the corpse.
+        /// </summary>
+        /// <param name="rollX01">A <c>[0,1)</c> draw — the x spread.</param>
+        /// <param name="rollY01">A <c>[0,1)</c> draw — the y spread.</param>
+        public static Vector2 PartingThrowOffsetPixels(float rollX01, float rollY01)
+        {
+            return new Vector2(
+                rollX01 * PartingThrowSpreadXPixels - PartingThrowSpreadXPixels * 0.5f,
+                rollY01 * PartingThrowSpreadYPixels);
+        }
 
         /// <summary>
         /// <c>aiState 4</c> — the hold: stand still, face the target, and hop backwards when the target
@@ -598,6 +672,14 @@ namespace PFE.Entities.Enemies.Archetypes
             if (familyState == Charge)
             {
                 return runSpeed * ChargeSpeedMultiplier;
+            }
+
+            // `if(aiState == 6) maxSpeed = runSpeed * 1.5;` (<c>:1022-1025</c>) — the grenade dive.
+            // Read BEFORE the flyer branch because it is an unconditional override in the oracle: a
+            // flying raider fleeing a live grenade still gets the 1.5× burst.
+            if (familyState == Grenade)
+            {
+                return runSpeed * GrenadeFleeSpeedMultiplier;
             }
 
             if (flying)

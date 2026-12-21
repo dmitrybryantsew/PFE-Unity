@@ -82,6 +82,29 @@ namespace PFE.Entities.Enemies
         public static bool IsAware(int awarenessTicks) => awarenessTicks > 0;
 
         /// <summary>
+        /// AS3 <c>Unit.oduplenie</c>'s spawn value — <c>public var oduplenie:int = 100</c>
+        /// (<c>Unit.as:400</c>, and <c>World.oduplenie = 100</c> at <c>World.as:54</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>~3.3 s of deliberate blindness after a spawn.</b> <c>findCel()</c> returns
+        /// <c>false</c> outright while the counter is above zero (<c>Unit.as:4648-4651</c>), so a
+        /// freshly created enemy cannot notice the player on the frame it is built — which is what
+        /// keeps a room's first frame from being a simultaneous ambush. The counter drains once per
+        /// frame in <c>actions()</c> (<c>:3069-3075</c>) unless the player is disguised.</para>
+        /// </remarks>
+        public const int SpawnAggroGraceTicks = 100;
+
+        /// <summary>
+        /// <c>(this.opt &amp;&amp; this.opt.izvrat &amp;&amp; World.w.pers.socks) || this.noAgro</c>
+        /// (<c>Unit.as:3071</c>) — the two conditions under which the spawn grace does not drain.
+        /// </summary>
+        /// <param name="izvrat">The row's <c>&lt;param izvrat='1'&gt;</c> — raider, slaver and merc families.</param>
+        /// <param name="playerWearsSocks">The player's <c>Pers.socks</c>, set by the <c>socks</c> armour.</param>
+        /// <param name="noAgro">The placement's <c>noagro</c> attribute.</param>
+        public static bool AggroGraceHolds(bool izvrat, bool playerWearsSocks, bool noAgro)
+            => noAgro || (izvrat && playerWearsSocks);
+
+        /// <summary>
         /// The same quantity in seconds, for the debug overlay and for anyone reading a symptom like
         /// "it forgets me too quickly" — the unit of the complaint rather than of the counter.
         /// </summary>

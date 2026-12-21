@@ -134,6 +134,24 @@ namespace PFE.Entities.Enemies
         public int AlertTimerTicks;
 
         /// <summary>
+        /// AS3 <c>Unit.oduplenie</c> (<c>Unit.as:400</c>) — the spawn grace, in ticks. While positive
+        /// <c>findCel()</c> returns <c>false</c> (<c>:4648-4651</c>), so the unit perceives nothing at
+        /// all: no sighting, no hearing, no suspicion meter.
+        ///
+        /// <para><b>Why it is worth modelling rather than skipping.</b> Without it every raider in a
+        /// room acquires the player on its first perception pass, which turns a spawn into an instant
+        /// ambush and makes the 100-tick <c>izvrat</c>/<c>socks</c> disguise meaningless — the socks
+        /// armour is documented in the localisation as "raiders, slavers and mercenaries will not attack
+        /// you unless you provoke them" (<c>text_en.xml:1643-1645</c>). Both halves are the same
+        /// counter.</para>
+        ///
+        /// <para>Drains in <see cref="PFE.Entities.Enemies.EnemyBrain"/>'s per-tick timer block unless
+        /// the unit's row authors <c>izvrat</c> and the player is wearing <c>socks</c>, and is zeroed
+        /// by <c>alarma</c>/damage so provoking a unit breaks the disguise.</para>
+        /// </summary>
+        public int AggroGraceTicks = EnemyAwarenessMath.SpawnAggroGraceTicks;
+
+        /// <summary>
         /// Time remaining in current sub-behavior state in simulation ticks (AS3 'aiTCh').
         /// </summary>
         public int StateTimerTicks;

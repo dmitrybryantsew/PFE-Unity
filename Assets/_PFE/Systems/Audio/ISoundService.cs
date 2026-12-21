@@ -13,6 +13,18 @@ namespace PFE.Systems.Audio
         /// <summary>Play a one-shot sound at a world position (handles 2D pan automatically).</summary>
         void Play(string id, Vector2 worldPos, float volumeScale = 1f);
 
+        /// <summary>
+        /// Whether <paramref name="id"/> resolves to at least one clip — a silent probe, not a play.
+        ///
+        /// <para><b>Why the resolve half needs asking.</b> The oracle swaps some ids at runtime and the
+        /// port must only take the swap when the data can honour it: a female raider's death row says
+        /// <c>die='rm'</c> and <c>UnitRaider.as:292-295</c> rewrites it to <c>rw</c>, but <c>rw</c> is a
+        /// sound-bank entry that may not exist in a given install. Handing <see cref="Play"/> an id with
+        /// no clip logs an "unknown sound ID" warning and plays nothing, so a remap that is not checked
+        /// trades a male voice for silence.</para>
+        /// </summary>
+        bool Has(string id);
+
         /// <summary>Start a looping sound. Keyed by caller object so the same caller can stop it later.</summary>
         void PlayLoop(string id, object key, float volume = 1f);
 

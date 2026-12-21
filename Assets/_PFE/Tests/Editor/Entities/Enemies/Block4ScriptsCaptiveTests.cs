@@ -64,6 +64,8 @@ namespace PFE.Tests.Editor.Entities.Enemies
         public void Play(string id, Vector2 worldPos, float volumeScale = 1f)
             => OneShots.Add((id, worldPos));
 
+        public bool Has(string id) => true;
+
         public void PlayLoop(string id, object key, float volume = 1f) { }
         public void PlayLoopFromTime(string id, object key, float startTimeSec, float volume = 1f) { }
         public float GetLoopTime(object key) => -1f;

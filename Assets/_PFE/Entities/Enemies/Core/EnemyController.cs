@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using PFE.Core;
 using PFE.Data.Definitions;
@@ -893,10 +894,45 @@ namespace PFE.Entities.Enemies
             // `BeginDissolve` instead of the row's death rattle.
             if (CorpseTip != DesintegrTip.None) return;
 
-            string id = Stats != null ? Stats.deathSoundId : null;
+            string id = ResolveDeathSoundId(Stats, _soundService.Has);
             if (string.IsNullOrEmpty(id)) return;
 
             _soundService.Play(id, transform.position);
         }
+
+        /// <summary>
+        /// The death sound id after AS3's gender swap — <c>UnitRaider.as:292-295</c>:
+        /// <c>if(sndDie == "rm" &amp;&amp; !msex) sndDie = "rw";</c>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b><c>msex</c> is the row's <c>&lt;vis sex='w'&gt;</c>.</b> <c>Unit.as:1277-1281</c>
+        /// sets <c>msex = false</c> for the female forms, and the raider family's death row is
+        /// <c>die='rm'</c> for all of them — so <c>raider1/2/5/9</c> and <c>slaver1/3</c> are authored to
+        /// die with the female voice <c>rw</c>. The port played <c>rm</c> for every one of them.</para>
+        ///
+        /// <para><b>The remap is conditional on the clip existing.</b> <c>rw</c> is a sound-bank id; a
+        /// catalogue without it would turn the swap into silence. <paramref name="soundExists"/> is the
+        /// service's <see cref="ISoundService.Has"/>, and a missing <c>rw</c> keeps the authored
+        /// <c>rm</c>. A null predicate means "cannot answer" and therefore keeps the authored id —
+        /// the same direction as the rest of the port's resolve-or-keep rules.</para>
+        /// </remarks>
+        public static string ResolveDeathSoundId(UnitDefinition definition, Func<string, bool> soundExists)
+        {
+            string id = definition != null ? definition.deathSoundId : null;
+            if (string.IsNullOrEmpty(id)) return id;
+
+            if (definition.gender != Gender.Female) return id;
+            if (!string.Equals(id, MaleRaiderDeathSoundId, StringComparison.Ordinal)) return id;
+
+            return soundExists != null && soundExists(FemaleRaiderDeathSoundId)
+                ? FemaleRaiderDeathSoundId
+                : id;
+        }
+
+        /// <summary><c>&lt;snd die='rm'&gt;</c> — the raider/slaver family's authored death id.</summary>
+        public const string MaleRaiderDeathSoundId = "rm";
+
+        /// <summary><c>sndDie = "rw"</c> for the female forms (<c>UnitRaider.as:295</c>).</summary>
+        public const string FemaleRaiderDeathSoundId = "rw";
     }
 }
