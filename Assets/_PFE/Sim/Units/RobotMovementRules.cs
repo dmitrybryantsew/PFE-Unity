@@ -253,7 +253,7 @@ namespace PFE.Sim.Units
                     mod = 24; at0 = 4; at1 = 9; at2 = 16; at3 = 21;
                     break;
                 case "trot": // param2 = 1 : frame % 16
-                    mod = 16; at0 = 5; at1 = 7; at2 = 13; at3 = 15;
+                    mod = 16; at0 = 7; at1 = 5; at2 = 13; at3 = 15;
                     break;
                 case "run": // param2 = 2 : frame % 8
                     mod = 8; at0 = 1; at1 = 2; at2 = 5; at3 = 6;

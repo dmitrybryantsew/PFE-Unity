@@ -799,6 +799,7 @@ namespace PFE.Tests.EditMode.Core
                 writer.Write((long)0);      // revision
                 writer.Write((ulong)0);     // baseline hash
                 writer.Write((long)0);      // acked command tick (v11 header field)
+                writer.Write((byte)0);      // enemy activity code (v21 header field)
                 writer.Write(int.MaxValue); // corrupt room count
             }
 

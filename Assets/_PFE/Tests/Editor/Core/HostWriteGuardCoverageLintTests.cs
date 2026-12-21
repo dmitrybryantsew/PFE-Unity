@@ -68,6 +68,7 @@ namespace PFE.Tests.Editor.Core
             UnitController + "::public void SetSubmergedOverride(bool submerged)",
             UnitController + "::public virtual void ApplyKnockback(Vector2 impulse)",
             UnitController + "::public void ReviveFromCorpse()",
+            PlayerController + "::public void ApplyElectroDamage(float damage, Vector2? sourceRoomLocalPx = null)",
             PlayerController + "::public override void TakeDamage(float damage)",
             PlayerController + "::public override bool ApplyDamage(in DamageOutcome outcome)",
             PlayerController + "::public override bool TryReplic(PFE.Sim.Units.ReplicKind kind)",
@@ -181,7 +182,8 @@ namespace PFE.Tests.Editor.Core
             // (the last is ApplyDrownDamage); only this constant was left behind, so the count failed
             // on a set that was fully reviewed. Every guard line in the file maps to an entry.
             // 11 with the co-op revive (`TryRevive`), the only mutator the death model added.
-            AssertCount(PlayerController, 11);
+            // 12 with ApplyElectroDamage (the electric floor / metal prop hazard).
+            AssertCount(PlayerController, 12);
             AssertCount(TilePhysicsController, 1);
         }
 

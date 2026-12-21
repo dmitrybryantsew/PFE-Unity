@@ -541,9 +541,12 @@ namespace PFE.Entities.Enemies.Archetypes
             Brain?.OnControllerDeath();
             DamagerWeaponMount?.SetHeldVisualVisible(false);
 
+            base.OnDeath();
+
             // `UnitTransmitter.expl()` (`UnitTransmitter.as:69-72`) — `newPart("metal", 4)`. The
             // oracle's `Unit.die()` only calls `expl()` on the non-dissolving exterminate arm, so a
-            // transmitter that burns away leaves no debris; `IsCorpseRemoved` is that arm.
+            // transmitter that burns away leaves no debris; `IsCorpseRemoved` is that arm. Read after
+            // `base.OnDeath()`, which is what decides the corpse arm.
             if (Brain != null && Brain.Kind == TrapKind.Transmitter && IsCorpseRemoved)
             {
                 Vector2 centrePixels = (Vector2)transform.position * TileQueryConstants.UnitToPixel
@@ -553,8 +556,6 @@ namespace PFE.Entities.Enemies.Archetypes
                     EmitParticle("metal", centrePixels);
                 }
             }
-
-            base.OnDeath();
         }
     }
 

@@ -287,7 +287,7 @@ namespace PFE.Entities.Enemies.Archetypes
             // when the row offered nothing usable, so a row that does author candidates still wins.
             if (EquippedWeaponId == null && mode != PlacementWeaponMode.Unarmed)
             {
-                EquippedWeaponId = HardCodedPrimaryWeaponId;
+                EquippedWeaponId = HardCodedPrimaryWeaponId(definition);
             }
         }
 
@@ -527,17 +527,14 @@ namespace PFE.Entities.Enemies.Archetypes
         /// the property <see cref="RollWeapon"/> reads once per roll — a caller that read it twice
         /// would get two different answers and a silent double draw.</para>
         /// </summary>
-        private string HardCodedPrimaryWeaponId
+        private string HardCodedPrimaryWeaponId(UnitDefinition definition)
         {
-            get
+            string id = definition != null ? definition.id : RobotDefinitionId;
+            if (id != null && id.StartsWith("spritebot", System.StringComparison.Ordinal))
             {
-                string id = RobotDefinitionId;
-                if (id != null && id.StartsWith("spritebot", System.StringComparison.Ordinal))
-                {
-                    return "robolaser";
-                }
-                return VariantTr >= 100 ? "ttweap" + UnityEngine.Random.Range(1, 7) : null;
+                return "robolaser";
             }
+            return VariantTr >= 100 ? "ttweap" + UnityEngine.Random.Range(1, 7) : null;
         }
 
         /// <summary>

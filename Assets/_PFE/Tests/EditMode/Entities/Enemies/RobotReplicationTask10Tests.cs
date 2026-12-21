@@ -146,24 +146,26 @@ namespace PFE.Tests.EditMode.Entities.Enemies
             Assert.AreEqual(snapshot.ComputeStateHash(), restored.ComputeStateHash(),
                 "A lossless round-trip must keep the deterministic state hash identical.");
 
-            var probes = new (string Name, Action<SimSnapshot> Mutate)[]
+            var probes = new (string Name, Action<SimSnapshot[]> Mutate)[]
             {
-                ("RobotFlags", s => s.Rooms[0].Units[0].RobotFlags ^= SimUnitState.RobotFlagDroneAggressive),
-                ("RobotAux", s => s.Rooms[0].Units[0].RobotAux ^= SimUnitState.RobotAuxMega),
-                ("RobotState", s => s.Rooms[0].Units[0].RobotState++),
-                ("RobotAngle", s => s.Rooms[0].Units[0].RobotAngle += 64),
-                ("RobotLamp", s => s.Rooms[0].Units[0].RobotLamp++),
-                ("RobotEvents", s => s.Rooms[0].Units[0].RobotEvents ^= SimUnitState.RobotEventTelegraph),
-                ("RobotTransmitter", s => s.Rooms[0].Units[0].RobotTransmitter--),
-                ("RobotShieldHp", s => s.Rooms[0].Units[0].RobotShieldHp += 1f),
-                ("EnemyActivityCode", s => s.EnemyActivityCode = 3),
+                ("RobotFlags", b => b[0].Rooms[0].Units[0].RobotFlags ^= SimUnitState.RobotFlagDroneAggressive),
+                ("RobotAux", b => b[0].Rooms[0].Units[0].RobotAux ^= SimUnitState.RobotAuxMega),
+                ("RobotState", b => b[0].Rooms[0].Units[0].RobotState++),
+                ("RobotAngle", b => b[0].Rooms[0].Units[0].RobotAngle += 64),
+                ("RobotLamp", b => b[0].Rooms[0].Units[0].RobotLamp++),
+                ("RobotEvents", b => b[0].Rooms[0].Units[0].RobotEvents ^= SimUnitState.RobotEventTelegraph),
+                ("RobotTransmitter", b => b[0].Rooms[0].Units[0].RobotTransmitter--),
+                ("RobotShieldHp", b => b[0].Rooms[0].Units[0].RobotShieldHp += 1f),
+                ("EnemyActivityCode", b => b[0].EnemyActivityCode = 3),
             };
 
-            foreach ((string name, Action<SimSnapshot> mutate) in probes)
+            foreach ((string name, Action<SimSnapshot[]> mutate) in probes)
             {
                 SimSnapshot fresh = SnapshotWith(in source, enemyActivityCode: 4);
                 ulong baseline = fresh.ComputeStateHash();
-                mutate(fresh);
+                SimSnapshot[] box = { fresh };
+                mutate(box);
+                fresh = box[0];
                 Assert.AreNotEqual(baseline, fresh.ComputeStateHash(),
                     "SimSnapshot." + name + " is not mixed into ComputeStateHash.");
             }
@@ -350,7 +352,7 @@ namespace PFE.Tests.EditMode.Entities.Enemies
             state.RobotFlags |= SimUnitState.RobotFlagReprogrammed
                 | SimUnitState.RobotFlagDetached
                 | SimUnitState.RobotFlagDisabled;
-            state.RobotAux = SimUnitState.RobotAuxHiddenMask;   // hidden == 1 (shutter)
+            state.RobotAux = 1;                                  // hidden == 1 (shutter)
             state.RobotState = 3;                                // ladder Attacking
             state.RobotLamp = 3;
             state.RobotAngle = SimUnitState.EncodeRobotAngleDegrees(45f);

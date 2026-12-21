@@ -271,10 +271,10 @@ namespace PFE.Tests.EditMode.Entities.Enemies
 
             UnitDefinition def = MakeDefinition("vortex", moveSpeed: 4f, damage: 12,
                 height: 0.3f, width: 0.3f);
-            CreateRobot(def, new Vector3(2f, 0f, 0f), out RobotController controller, out RobotBrain brain,
+            CreateRobot(def, new Vector3(2f, 0.4f, 0f), out RobotController controller, out RobotBrain brain,
                 out _, out _, tileQuery: query);
 
-            // Moving down (AS3 dy > 0) into the floor at y = 0.
+            // Moving down (AS3 dy > 0) into the floor whose top edge is at y = 0.4.
             SetPrivate(brain, typeof(RobotBrain), "_vortexTimer", 50);
             SetPrivate(brain, typeof(RobotBrain), "_vortexSteerState", 0);
             SetPrivate(brain, typeof(RobotBrain), "_vortexSpdX", 0f);

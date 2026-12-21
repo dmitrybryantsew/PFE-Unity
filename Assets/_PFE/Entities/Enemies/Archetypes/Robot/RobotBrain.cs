@@ -443,6 +443,13 @@ namespace PFE.Entities.Enemies.Archetypes
                 _isDormant = true;
             }
 
+            if (_kind == RobotKind.SpriteBot && !_spriteBotHostile
+                && _animator != null
+                && _animator.SheetCellCount > RobotSmallRobotRules.SpriteBotCalmCell)
+            {
+                _animator.SetForcedCell(RobotSmallRobotRules.SpriteBotCalmCell);
+            }
+
             if (_kind == RobotKind.Drone)
             {
                 // UnitDron.as:65-66, 72-81 — `walkSpeed = maxSpeed; runSpeed = maxSpeed * 3;` and
@@ -1748,11 +1755,11 @@ namespace PFE.Entities.Enemies.Archetypes
 
                 if (_aiNapr == -1)
                 {
-                    if (_rollerDx > -maxSpeed) _rollerDx -= rate;
+                    if (_rollerDx > -maxSpeed) _rollerDx = Mathf.Max(-maxSpeed, _rollerDx - rate);
                 }
                 else if (_rollerDx < maxSpeed)
                 {
-                    _rollerDx += rate;
+                    _rollerDx = Mathf.Min(maxSpeed, _rollerDx + rate);
                 }
 
                 if (_controller.IsGrounded && UnityEngine.Random.value < 0.5f && _aiVNapr <= 0 &&

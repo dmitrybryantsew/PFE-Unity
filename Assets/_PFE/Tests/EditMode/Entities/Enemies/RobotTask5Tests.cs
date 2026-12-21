@@ -151,7 +151,7 @@ namespace PFE.Tests.EditMode.Entities.Enemies
 
             // Lean (UnitDron.as:154-155).
             Assert.That(DroneRules.StepLean(0f, 4f), Is.EqualTo(1.5f).Within(1e-5f), "(dx * 1.5 - 0) / 4");
-            Assert.That(DroneRules.StepLean(1.5f, 4f), Is.EqualTo(3f).Within(1e-5f));
+            Assert.That(DroneRules.StepLean(1.5f, 4f), Is.EqualTo(2.625f).Within(1e-5f));
             Assert.That(DroneRules.VisualRotationDegrees(2f, 1), Is.EqualTo(2f));
             Assert.That(DroneRules.VisualRotationDegrees(2f, -1), Is.EqualTo(-2f));
 
