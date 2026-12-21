@@ -1354,7 +1354,14 @@ namespace PFE.Entities.Enemies.Archetypes
             // Routed through the CONTROLLER rather than the animator so `IsVisible` stays truthful:
             // the capture path stamps `IsHidden` from that one flag, and writing the animator
             // directly left the record claiming a buried unit was visible.
-            if (!IsReplicatedMirror && _controller != null)
+            //
+            // A REMOVED corpse is exempt. `ExterminateCorpse` hides the body and sets
+            // `CorpseState.Removed`, but the brain is never unregistered on death, so this method
+            // keeps running on the Dead branch (`EnemyBrain.SimTick`) and re-asserting
+            // `Dead != Buried` un-hid the body one tick after a dissolve finished — the reported
+            // "the ghoul disintegrates and then its corpse reappears". Once the body is gone there
+            // is nothing left to show, so the visibility decision stops here.
+            if (!IsReplicatedMirror && _controller != null && !_controller.IsCorpseRemoved)
             {
                 _controller.SetVisible(_currentState != EnemyAIState.Buried);
             }

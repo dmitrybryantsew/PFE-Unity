@@ -793,6 +793,51 @@ namespace PFE.Tests.Editor.Combat
             }
         }
 
+        /// <summary>
+        /// A zombie whose body has been dissolved away must stay gone. The brain is never unregistered
+        /// on death, so `EnemyBrain.SimTick`'s Dead branch keeps calling `UpdateAnimation`, and
+        /// `ZombieBrain.UpdateAnimation` re-asserts `SetVisible(_currentState != Buried)` every tick.
+        /// `Dead` is not `Buried`, so that call un-hid the body one tick after `ExterminateCorpse` hid
+        /// it вЂ” the reported "the ghoul disintegrates and then its corpse reappears".
+        /// </summary>
+        [Test]
+        public void Zombie_RemovedCorpse_StaysHiddenAfterABrainTick()
+        {
+            GameObject go = null;
+            try
+            {
+                ZombieController zombie = CreateZombie(out go, out UnitStats stats, out ZombieBrain brain);
+
+                // A plasma kill picks the dissolve arm, so the body is burned away rather than left
+                // as an ordinary corpse.
+                zombie.TakeDamage(100f, DamageType.Plasma);
+                Assert.That(zombie.IsAlive, Is.False);
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Dissolving),
+                    "precondition: a plasma death starts a dissolve");
+
+                for (int i = 0; i < CorpseDamageMath.DissolveFrames; i++)
+                {
+                    zombie.TickCorpse();
+                }
+
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Removed),
+                    "precondition: the dissolve ran to completion and removed the body");
+                Assert.That(zombie.IsVisible, Is.False,
+                    "precondition: ExterminateCorpse hides the body");
+
+                brain.SimTick(1);
+
+                Assert.That(zombie.IsVisible, Is.False,
+                    "a removed corpse must not be shown again by the brain's visibility re-assert");
+                Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Removed),
+                    "the brain tick must not resurrect the corpse state either");
+            }
+            finally
+            {
+                if (go != null) Object.DestroyImmediate(go);
+            }
+        }
+
         [Test]
         public void Boss_SecondLifeRevive_ClearsStaleOverkill()
         {
