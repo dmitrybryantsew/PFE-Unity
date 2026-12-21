@@ -686,14 +686,14 @@ namespace PFE.Entities.Enemies
         /// AS3 <c>Unit.budilo(param1 = 500)</c> — shout to every unit on the same side, then let each of
         /// them decide whether it heard.
         ///
-        /// <para><b>Three rules, and the port had none of them.</b> The oracle's loop
+        /// <para><b>Four rules, and the port had none of them.</b> The oracle's loop
         /// (<c>actionscript_project_context.txt:126071-126098</c>) walks <c>loc.units</c>, keeps only
-        /// same-faction living units, and reaches a neighbour when
-        /// <c>dist² &lt; radius² × neighbour.ear²</c> — the <b>receiver's</b> ear, not the shouter's. So
-        /// a deaf ally never receives an alarm. Robots are the one exception: the <c>opt.robot</c> branch
-        /// uses a plain <c>dist² &lt; radius²</c> with no ear factor, which is the only thing that makes
-        /// the robot network reachable at all, because every robot authors <c>ear='0'</c>. The position
-        /// handed over is randomised by <c>±125 px</c>, never exact.</para>
+        /// same-faction living units, <b>skips an <c>unres</c> receiver outright</b>, and reaches a
+        /// neighbour when <c>dist² &lt; radius² × neighbour.ear²</c> — the <b>receiver's</b> ear, not
+        /// the shouter's. So a deaf ally never receives an alarm. Robots are the one exception: the
+        /// <c>opt.robot</c> branch uses a plain <c>dist² &lt; radius²</c> with no ear factor, which is
+        /// the only thing that makes the robot network reachable at all, because every robot authors
+        /// <c>ear='0'</c>. The position handed over is randomised by <c>±125 px</c>, never exact.</para>
         ///
         /// <para><b>The shout is itself a sound.</b> <c>makeNoise(noiseRun * 1.2)</c> is the first line of
         /// the oracle's <c>budilo</c>, so shouting makes the shouter louder than running — which is what
@@ -736,6 +736,15 @@ namespace PFE.Entities.Enemies
                     continue;
                 }
 
+                // AS3 `Unit.as:4279` — `!_loc2_.unres`. A named set-piece placement is deaf to its
+                // allies' shout on purpose: the `rubanok` slaver and the `room_5_0` sniper raider are
+                // holding still for their own fight, and clearing the room around them must not start
+                // it. See UnitController.IsUnresponsiveToShouts for the data and the other readers.
+                if (neighbour._controller.IsUnresponsiveToShouts)
+                {
+                    continue;
+                }
+
                 Vector2 otherPx =
                     (Vector2)neighbour._controller.transform.position * TileQueryConstants.UnitToPixel;
                 float distSq = (otherPx - selfPx).sqrMagnitude;
@@ -762,15 +771,16 @@ namespace PFE.Entities.Enemies
                     UnityEngine.Random.value,
                     UnityEngine.Random.value);
 
-                neighbour._sensors.RaiseAlarm(
-                    neighbour._blackboard,
-                    selfPx + new Vector2(jitter.X, jitter.Y),
-                    durationTicks: _patrolDurationTicks,
-                    // The RECEIVER's state decides, not the shouter's: `alarma()` gates on the
-                    // receiving unit's own `aiState`. A neighbour already chasing is not startled
-                    // again. See RaiseAlarm's remarks.
-                    caughtUnawares: neighbour._currentState == EnemyAIState.Idle
-                                    || neighbour._currentState == EnemyAIState.Patrol);
+                // `_loc2_.alarma(X + (Math.random()-0.5)*250, Y + (Math.random()-0.5)*250)` (:4292) —
+                // **the receiver's own virtual `alarma`, not a direct sensor write.** That dispatch is
+                // the whole mechanism: `UnitRaider.alarma` (:486-501) arms `aiSpok = maxSpok + 10`,
+                // promotes `aiState` to 3, staggers the body (`shok`) and stamps
+                // `areaTestTip = "raider"`; a zombie or an alicorn gets its own override. Calling
+                // `RaiseAlarm` here, as this used to, flattened all of that into a 90-tick search and
+                // left every shouted raider in Patrol — the "allies of an alerted guard ignore it"
+                // report. See ArmedShooterBrain.Alarma for the raider body and for why it does not
+                // chain back into this method.
+                neighbour.Alarma(selfPx.x + jitter.X, selfPx.y + jitter.Y);
             }
         }
 

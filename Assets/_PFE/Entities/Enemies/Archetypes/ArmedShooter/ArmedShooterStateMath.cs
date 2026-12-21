@@ -509,6 +509,59 @@ namespace PFE.Entities.Enemies.Archetypes
             return maxSpeed * multiplier;
         }
 
+        // ── The search's arrival tolerance ──────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// How close to its committed sound a searching unit has to get before it stops investigating —
+        /// the <c>Mathf.Abs(diffX) &gt; 20f</c> the shared <see cref="PFE.Entities.Enemies.EnemyBrain.TickAlert"/>
+        /// uses, kept as the ArmedShooter state-2 body's arrival test.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>A port construct with no oracle line, and it is load-bearing.</b> AS3's state-2 body
+        /// has no arrival stop: <c>aiNapr</c> is only re-asserted when <c>|celDX| &gt; 100</c>, so a
+        /// raider walks <i>past</i> the alarm point and keeps going until its <c>aiSpok</c> drains. The
+        /// port's awareness budget can only drain while the unit is in Alert, so a search that never
+        /// notices it has arrived would keep the same 3 s timer running while it runs the width of the
+        /// room. Stopping at 20 px is the closest honest translation, and it is the value the port has
+        /// always used.</para>
+        /// </remarks>
+        public const float AlertArrivalPixels = 20f;
+
+        // ── The awareness vision switch (:999-1008) ──────────────────────────────────────────────────
+
+        /// <summary>
+        /// <c>vision = 1.5 * visionMult</c> once <c>aiSpok</c> is non-zero (<c>UnitRaider.as:1007</c>) —
+        /// an alerted raider sees <b>50 % farther</b> than a calm one.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The oracle writes one field, this port writes two.</b> AS3 recomputes
+        /// <c>vision</c> every frame as <c>(aiSpok == 0 ? 1 : 1.5) * visionMult</c>
+        /// (<c>:999-1008</c>). The port split that product: <see cref="PFE.Entities.Enemies.EnemySensors.VisionMultiplier"/>
+        /// carries <c>visionMult</c> (the class constant: 1, or 1.3 for the zebra) and
+        /// <see cref="PFE.Entities.Enemies.EnemySensors.VisionPower"/> carries the <c>1</c>/<c>1.5</c>
+        /// switch, because <c>VisionPower</c> is also the field the data's own <c>&lt;comb vision&gt;</c>
+        /// writes. Multiplying the switch into <c>VisionMultiplier</c> instead would compound it with
+        /// the class constant on every tick.</para>
+        ///
+        /// <para><b><c>aiSpok &gt; 0</c> is the trigger, not the chase state.</b> A unit that has only
+        /// <i>heard</i> something is already at <c>aiSpok = maxSpok - 1</c>, so it is wide-eyed while it
+        /// searches; a unit whose budget has drained to zero is calm again and drops back to 1×. That
+        /// asymmetry — hearing sharpens the eyes — is what makes a search converge instead of walking
+        /// past the player.</para>
+        /// </remarks>
+        public const float AlertVisionMultiplier = 1.5f;
+
+        /// <summary>
+        /// <c>vision</c> for one tick: the base power times the <c>1</c>/<c>1.5</c> awareness switch.
+        /// </summary>
+        /// <param name="basePower">The unit's own <c>&lt;comb vision&gt;</c> — <b>not</b> a value that
+        /// already carries the switch, or the multiplier compounds every tick.</param>
+        /// <param name="aware"><c>aiSpok &gt; 0</c> (or a live alarm budget) — "this unit is looking".</param>
+        public static float VisionPowerFor(float basePower, bool aware)
+        {
+            return basePower * (aware ? AlertVisionMultiplier : 1f);
+        }
+
         // ── The per-class constants the family's subclasses set in their constructors ───────────────
 
         /// <summary>

@@ -4952,6 +4952,11 @@ namespace PFE.Entities.Units
         [Authoritative(Note = "AS3 param3.@red presence; host-owned Sim truth (F-02)")]
         bool _placementRed;
 
+        // AS3 `param3.@unres.length()` (Unit.as:631-634) — the "this unit does not answer a shout"
+        // placement flag. Presence, not value; see ApplyPlacement.
+        [Authoritative(Note = "AS3 param3.@unres presence; host-owned Sim truth (F-02)")]
+        bool _placementUnres;
+
         /// <summary>
         /// The interpreted placement <c>ai</c> — <see cref="UnitPlacementAi.Interpret"/> of
         /// <see cref="PlacementAiTip"/> for <see cref="AiFamily"/>.
@@ -5370,6 +5375,16 @@ namespace PFE.Entities.Units
             // family in ArmedShooterBrain, where the family id is already resolved.
             _placementRed = MapObjectDataUtility.HasAttribute(placement.attributes, "red");
 
+            // AS3 `if(param3.@unres.length()) this.unres = true;` (Unit.as:631-634) — the one-shot
+            // deafness to a neighbour's `budilo` shout (`:4279`). Presence, not value, for the same
+            // reason as `red`: `.length()` counts matching attributes. Ten shipped placements author
+            // it — the `rubanok` slaver and the `room_5_0` sniper raider among them — and every one
+            // of them is a set-piece the original game does not let the room wake.
+            //
+            // Read unconditionally here (like `weap` and `red`), because `Unit` is the class that owns
+            // the field; the gate is inside `EnemyBrain.Budilo`, where the receiver is inspected.
+            _placementUnres = MapObjectDataUtility.HasAttribute(placement.attributes, "unres");
+
             // AS3 `Unit.create` -> the base constructor's `inter` — the Interact built from the placed
             // node's own `<item>` children, which `Unit.dropLoot` opens with (`if(inter) inter.loot();`,
             // Unit.as:4450-4455). Kept by reference rather than copied: the `UnitInstance` is the room's
@@ -5402,6 +5417,24 @@ namespace PFE.Entities.Units
         /// the oracle does.
         /// </summary>
         public bool PlacementIsRed => _placementRed;
+
+        /// <summary>
+        /// Whether this unit ignores a neighbour's shout — AS3 <c>Unit.unres</c>
+        /// (<c>Unit.as:488</c>, written from the placement's <c>unres</c> attribute at <c>:631-634</c>
+        /// and read by <c>budilo()</c> at <c>:4279</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why a set-piece placement needs it.</b> The named fights — <c>rubanok</c> the
+        /// slaver, the <c>room_5_0</c> sniper raider, the Madfox hero raider, the <c>davilka</c>
+        /// <c>eqd</c> — are authored <c>unres="1"</c> so that clearing the room around them does not
+        /// also start the fight they are holding still for. Without the flag, every one of those
+        /// encounters could be triggered by a random ally dying two tiles away.</para>
+        ///
+        /// <para><b>It gates the shout, not perception.</b> AS3's <c>budilo</c> is the only reader;
+        /// an <c>unres</c> unit still sees, still hears the player's own noise, still panics when shot
+        /// and still calls for help. It is deaf to its <i>allies'</i> alarm only.</para>
+        /// </remarks>
+        public bool IsUnresponsiveToShouts => _placementUnres;
 
         /// <summary>
         /// What <see cref="PlacementWeapPresent"/>/<see cref="PlacementWeapText"/> mean for this unit's

@@ -277,6 +277,19 @@ namespace PFE.Entities.Enemies.Archetypes
         protected float _walkSpeed = 2f;
         protected float _runSpeed = 4f;
 
+        /// <summary>
+        /// This unit's own sight-range scale — AS3 <c>&lt;comb vision&gt;</c>, the field
+        /// <see cref="PFE.Entities.Units.UnitController.VisionPower"/> answers for.
+        ///
+        /// <para><b>Cached so the per-tick awareness switch cannot compound.</b> AS3 rewrites
+        /// <c>vision</c> every frame as <c>(aiSpok == 0 ? 1 : 1.5) * visionMult</c>
+        /// (<c>UnitRaider.as:999-1008</c>). The port's <see cref="EnemySensors.VisionPower"/> is both
+        /// the data value <i>and</i> the switch, so multiplying it in place would give
+        /// <c>1.5ⁿ</c> after n alerted ticks. The base is kept here, straight from the unit, and
+        /// <see cref="ApplyAwarenessVision"/> recomputes the product from it each tick.</para>
+        /// </summary>
+        float _baseVisionPower = 1f;
+
         // The two collaborators — resolved by SyncModules, never accessed without going through it
         // first. The weapon module owns AS3 attack(); the locomotion module owns flight/jump/ground
         // reactions. See the class remarks for the split.
@@ -432,7 +445,25 @@ namespace PFE.Entities.Enemies.Archetypes
 
             _patrolSpeed = _walkSpeed;
             _chaseSpeed = _runSpeed;
-            _alertSpeed = _runSpeed * 0.6f;
+
+            // ── `maxSpeed` for `aiState == 2` (`UnitRaider.as:1013-1021`) ───────────────────────────
+            //
+            //     maxSpeed = walkSpeed;
+            //     if(!flyer && (durak || attackerType == 0 && aiSpok >= maxSpok) && (aiState == 2 || aiState == 3))
+            //        maxSpeed = runSpeed;
+            //
+            // **This was `_runSpeed * 0.6f`, and that number is the zombie's, not the raider's.** It
+            // came from `UnitZombie.as:711-718`, where `aiState 2` really is a shuffle, and it was
+            // copied here with `EnemyAwarenessMath`'s doc as the citation. A raider's state 2 is the
+            // same body as its state 3 (`:1176`), so a `durak` raider — which is the whole family
+            // except zebra, ranger and encl — searched at the *run* speed, 40 % faster than the port
+            // let it: 4.8 px/frame against the oracle's 8 for `raider1..9`. That is the "alerted
+            // raiders dawdle toward the noise" half of RAID-16.
+            //
+            // The `attackerType == 0 && aiSpok >= maxSpok` arm — a non-`durak` *contact* attacker
+            // running while fully aware — is not modelled; see `TickCombatChase`'s speed ladder and
+            // RAID-15. For every `durak` family this assignment is the whole oracle rule.
+            _alertSpeed = constants.Durak ? _runSpeed : _walkSpeed;
 
             // AS3 `aiDist` (`UnitRaider.as:323-326`, declared 1000). This used to read
             // `detectionDistance` — AS3's *observation* power, which the importer leaves at 400 for every
@@ -488,6 +519,7 @@ namespace PFE.Entities.Enemies.Archetypes
             if (_sensors != null)
             {
                 _sensors.VisionMultiplier = constants.VisionMultiplier;
+                _baseVisionPower = _controller.VisionPower;
             }
 
             // `flyer` used to be derived here from the family id, and it now comes from the constants
@@ -557,6 +589,50 @@ namespace PFE.Entities.Enemies.Archetypes
         /// so no separate partial-update path can drift from the full one.</para>
         /// </summary>
         public void OnWeaponEquipped() => ApplyDefinitionTuning();
+
+        // ── The awareness vision switch (RAID-05, SLAV-07) ───────────────────────────────────────
+
+        /// <summary>
+        /// <c>aiSpok &gt; 0</c> — "this unit is looking". AS3's own trigger for the 1.5× sight range
+        /// (<c>UnitRaider.as:999</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Two fields, because the port has two clocks for one oracle counter.</b>
+        /// <c>aiSpok</c> is the family ladder (decremented once per ten ticks, re-armed on every
+        /// sighting) and <c>AlertTimerTicks</c> is the shared awareness budget the sensors arm. A
+        /// raised-by-shout unit sits at 400 budget with a fresh <c>aiSpok</c>; a unit whose
+        /// <c>aiSpok</c> has run out but whose budget is still above the chase band is still
+        /// searching. Either one non-zero means the oracle's <c>aiSpok != 0</c>, so either one opens
+        /// the 1.5× range — being strict about which one wrote last would make the eyes flicker for a
+        /// tick whenever the two disagree.</para>
+        /// </remarks>
+        public bool IsAware => _aiSpok > 0 || _blackboard.AlertTimerTicks > 0;
+
+        /// <summary>
+        /// Push this tick's sight-range switch onto the sensors — AS3
+        /// <c>vision = (aiSpok == 0 ? 1 : 1.5) * visionMult</c> (<c>UnitRaider.as:999-1008</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why this is recomputed from a cached base rather than scaled in place.</b> The
+        /// port's <c>VisionPower</c> is the product of the data's <c>&lt;comb vision&gt;</c> and the
+        /// switch, so a multiplicative update (<c>*= 1.5f</c>) would climb by 1.5× every alerted tick
+        /// and never come down. <see cref="_baseVisionPower"/> is re-read from the controller on every
+        /// tuning pass and this writes <c>base × switch</c>, which is idempotent: the value for a
+        /// given awareness is always the same number.</para>
+        ///
+        /// <para><b>Called every tick, before <c>base.SimTick</c> runs the sensors.</b> AS3 computes
+        /// it inside <c>control()</c>, which runs <i>after</i> that frame's <c>findCel()</c> — so the
+        /// oracle's sighting uses the previous frame's value. Setting it first is one tick earlier
+        /// than the oracle and cannot produce a different outcome (the switch only changes a range,
+        /// never a state), while setting it later would let the sensors evaluate with a value that
+        /// belongs to the previous awareness — a stale 1× on the tick a unit is alarmed.</para>
+        /// </remarks>
+        public void ApplyAwarenessVision()
+        {
+            if (_sensors == null) return;
+
+            _sensors.VisionPower = ArmedShooterStateMath.VisionPowerFor(_baseVisionPower, IsAware);
+        }
 
         /// <summary>
         /// Advance the invisibility cloak by one tick — AS3 <c>UnitZebra.control()</c> and
@@ -824,6 +900,15 @@ namespace PFE.Entities.Enemies.Archetypes
 
             _sensors.Omnidirectional = _overLook;
 
+            // ── The 1× / 1.5× sight-range switch, BEFORE the sensors run ──────────────────────────
+            //
+            // `vision = (aiSpok == 0 ? 1 : 1.5) * visionMult` (`UnitRaider.as:999-1008`). It sits here
+            // for the same reason `overLook` does: the value the sensor reads must be this tick's
+            // awareness, and the sighting it may produce must use the sharpened range — an alerted
+            // raider is supposed to see 50 % farther *while looking*, not from the following frame.
+            // See ApplyAwarenessVision for why it is a recompute rather than a multiply.
+            ApplyAwarenessVision();
+
             base.SimTick(tickIndex);
 
             // ── AS3 `findCel()`'s re-arm: `if(celUnit) { this.replic("attack"); aiSpok = maxSpok + 10; }` ──
@@ -971,20 +1056,176 @@ namespace PFE.Entities.Enemies.Archetypes
             return false;
         }
 
+        /// <summary>
+        /// <c>areaTestTip = "raider"</c> (<c>UnitRaider.as:494</c>, <c>:709</c>) — the tag an
+        /// <c>Area</c> created with <c>tip = "raider"</c> tests for (<c>Area.as:322</c>,
+        /// <c>Interact.as:584</c>). Set when an alarm or a state-5 expiry commits this unit to the
+        /// chase, cleared again when its awareness drains (<c>:737</c>).
+        /// </summary>
+        public const string RaiderAreaTip = "raider";
+
+        /// <summary>
+        /// <c>budilo(2000)</c> — the radius used instead of the default 500 when the family sets
+        /// <c>allLink</c> (<c>UnitRaider.as:747-755</c>). Only <c>UnitEncl.as:24</c> and
+        /// <c>UnitRanger.as:23</c> set it, in their constructors; every other ArmedShooter shouts at
+        /// <see cref="NoiseMath.DefaultAlarmRadius"/>.
+        /// </summary>
+        const float AllLinkShoutRadius = 2000f;
+
+        /// <summary>
+        /// The radius this unit's periodic in-combat shout carries — <c>this.allLink ? 2000 : 500</c>
+        /// (<c>UnitRaider.as:747-755</c>).
+        /// </summary>
+        protected float ShoutRadius =>
+            string.Equals(_familyId, "encl", StringComparison.Ordinal) ||
+            string.Equals(_familyId, "ranger", StringComparison.Ordinal)
+                ? AllLinkShoutRadius
+                : NoiseMath.DefaultAlarmRadius;
+
+        /// <summary>
+        /// AS3 <c>UnitRaider.alarma(param1, param2)</c> (<c>UnitRaider.as:486-501</c>) — the raider's
+        /// alarm: a full-awareness promotion straight into the chase, with a stagger and an area tag.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The oracle, verbatim:</b></para>
+        /// <code>
+        /// if(sost == 1 &amp;&amp; aiState &lt;= 1) {
+        ///    super.alarma(param1, param2);          // oduplenie = 0; setCel(null, x, y) if given
+        ///    aiSpok = maxSpok + 10;
+        ///    aiState = 3;
+        ///    shok = Math.floor(Math.random() * 15 + 5);
+        ///    areaTestTip = "raider";
+        ///    if(!plusObservOk) { observ += plusObserv; plusObservOk = true; }
+        /// }
+        /// </code>
+        ///
+        /// <para><b>What the port was missing, and what each omission did.</b> (1) <c>aiSpok</c> was
+        /// armed but <c>AlertTimerTicks</c> — the field <c>ChaseBudgetExhausted</c> actually reads —
+        /// was not, so an alarmed or wave-spawned raider entered <c>CombatChase</c> and bailed out to
+        /// <c>Alert</c> on its very first tick: exactly the "the alarm didn't wake him up" report.
+        /// (2) There was no <c>sost == 1</c> guard, so a corpse could be promoted. (3) No
+        /// <c>areaTestTip</c>, so no <c>tip = "raider"</c> Area ever fired (RAID-27). (4) The
+        /// <c>aiState &lt;= 1</c> gate was absent, so every repeat shout re-armed the budget and a
+        /// shouted room could never settle.</para>
+        ///
+        /// <para><b>Why <c>base.Alarma</c> is deliberately NOT called.</b> The base implementation
+        /// routes through <see cref="EnemyBrain.OnDamaged"/>, and this class overrides that to shout
+        /// (<c>UnitRaider.damage():1457-1464</c>). Calling it here would mean "a neighbour shouted, so
+        /// I shout", and because the promotion below has not run yet the receiver's
+        /// <c>_familyState</c> would still be 0 — so two raiders would bounce <c>Alarma</c> between
+        /// them until the stack overflowed. The oracle's <c>super.alarma()</c> does far less than the
+        /// port's base method anyway: it resets <c>oduplenie</c> (not modelled) and sets
+        /// <c>celX/celY</c>, which is the goal write below.</para>
+        /// </remarks>
         public override void Alarma(float sourceX = -1f, float sourceY = -1f)
         {
-            base.Alarma(sourceX, sourceY);
-            if (_familyState <= 1)
+            // `sost == 1` — a corpse is not startled. Without this the alarm path could resurrect a
+            // brain into a state whose every exit is a movement command.
+            if (_controller == null || !_controller.IsAlive) return;
+
+            // `aiState <= 1` — Idle or Patrol only. A unit already searching (5), chasing (3), holding
+            // (4) or charging (8) keeps the budget it has; re-arming it on every neighbour's shout is
+            // how a room stays permanently awake.
+            if (_familyState > 1) return;
+
+            // `super.alarma`'s `if(param1 > 0 && param2 > 0 && celUnit == null) setCel(null,x,y)`.
+            // The port's `celX`/`celY` are `LastKnownTargetPosition`, and the heard latch is the goal
+            // `TickAlert` reads first — so both are written, together, which is the invariant
+            // `EnemyBrain.ShareTarget` documents for the same pair of fields.
+            if (sourceX > 0f && sourceY > 0f && _blackboard.TargetUnit == null)
             {
-                _aiSpok = _maxSpok + 10;
-                _familyState = 3;
-                SetState(EnemyAIState.CombatChase);
+                Vector2 sourcePx = new Vector2(sourceX, sourceY);
+                _blackboard.LastKnownTargetPosition = sourcePx;
+                _blackboard.HasLastKnownTargetPosition = true;
+                _blackboard.LastHeardNoisePosition = sourcePx;
+                _blackboard.HasHeardNoise = true;
             }
+
+            _aiSpok = _maxSpok + 10;
+
+            // The arming that makes the promotion stick: `aiSpok = maxSpok + 10` is 400 ticks, one
+            // step above `ChaseThresholdTicks` (300), so `ChaseBudgetExhausted` stays false for 100
+            // ticks of full-speed pursuit even with the target out of sight.
+            _blackboard.AlertTimerTicks = EnemyAwarenessMath.FullAwarenessTicks;
+
+            // Step OFF Idle/Patrol first, and the step is load-bearing. `EnemyBrain.SetState`'s
+            // `CombatChase` arm shouts (`Budilo`) whenever it is entered from Idle/Patrol — the port's
+            // "acquired a target" convention, which the oracle expresses with an explicit
+            // `budilo()` in `control()` rather than inside `alarma()`. Entering the chase directly
+            // from here would make a shout re-shout, and two idle raiders would keep waking each
+            // other; going through Alert first is the same one-line suppression
+            // `ZombieBrain.Alarma`/`AlicornBrain.Alarma` get for free from `base.Alarma`'s
+            // Alert transition, without this class's `OnDamaged` detour (which would itself shout).
+            SetState(EnemyAIState.Alert);
+
+            _familyState = 3;
+            SetState(EnemyAIState.CombatChase);
+
+            // `shok = Math.floor(Math.random() * 15 + 5)` — 5..19, ASSIGNED (the stagger is a fresh
+            // draw, not a raise). This has to be written here rather than left to `SetState`, because
+            // the Idle/Patrol arm inside it is the only writer and the transition above deliberately
+            // goes through Alert. Same trap, same reason, as `ZombieBrain.Alarma`.
+            _blackboard.ShockTimerTicks =
+                StaggerMath.AlarmTicks(UnityEngine.Random.Range(0, StaggerMath.AlarmRollRange));
+
+            // `areaTestTip = "raider"` — RAID-27. Cleared by TickIdle/TickPatrol once the awareness
+            // budget is back to zero (`UnitRaider.as:737`), so a calm raider no longer satisfies a
+            // raider-typed Area.
+            _controller.AreaTestTip = RaiderAreaTip;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitRaider.damage()</c> (<c>UnitRaider.as:1455-1466</c>) — <b>the first hit wakes the
+        /// neighbourhood.</b>
+        /// </summary>
+        /// <remarks>
+        /// <para>The oracle, verbatim:</para>
+        /// <code>
+        /// this.scrAlarmOn = false;
+        /// if(sost == 1)            // alive
+        ///    if(aiState &lt;= 1)     // idle or patrolling — not yet searching or fighting
+        ///       budilo();         // 500 px, ear-gated, ±125 px smear
+        /// </code>
+        ///
+        /// <para><b>Why this is the important half of RAID-08.</b> A player could previously shoot a
+        /// patrolling raider and its three friends would keep walking their patrol routes; the room
+        /// only reacted if the noise of the shot itself happened to be audible, which
+        /// <c>makeNoise</c> spreads widely but which every wall attenuates. The oracle's answer is a
+        /// deliberate shout on the <i>first</i> damage, before it knows where the shot came from.</para>
+        ///
+        /// <para><b>Gated on the family ladder, not the AI state enum.</b> <c>aiState &lt;= 1</c> is
+        /// Idle/Patrol; the port's <c>_familyState</c> is the field that carries the oracle's
+        /// numbering, while <c>_currentState == Alert</c> also covers the state-5 hesitation — a
+        /// raider that has already spotted the player and is deciding does not need a second wake-up.
+        /// It is the same gate <see cref="Alarma"/> uses, so a shot and a shout cannot disagree about
+        /// who is unaware.</para>
+        ///
+        /// <para><b>Before <c>base.OnDamaged</c>, in the oracle's order</b> — <c>budilo()</c> is the
+        /// first statement of the override, ahead of <c>super.damage()</c>. The base then raises the
+        /// 90-tick local alarm and, for an idle/patrolling unit, moves it to <c>Alert</c>, which is
+        /// the port's shared "something hurt me" response; the shout is the family's addition.</para>
+        /// </remarks>
+        public override void OnDamaged(float amount, Vector2 damageSourcePx)
+        {
+            // `if(sost == 1) if(aiState <= 1) budilo();`
+            if (_controller != null && _controller.IsAlive && _familyState <= 1)
+            {
+                Budilo(ShoutRadius);
+            }
+
+            base.OnDamaged(amount, damageSourcePx);
         }
 
         protected override void TickIdle(int tickIndex)
         {
             _familyState = 0;
+
+            // `if(aiSpok == 0) { … areaTestTip = ""; }` (`UnitRaider.as:723-738`) — the calm re-roll
+            // clears the raider Area tag. Gated on the awareness counter rather than cleared
+            // unconditionally, because this tick also runs for a unit that still has a budget and has
+            // merely wandered back into Idle: the oracle only drops the tag on the branch that zeroes
+            // `aiSpok`. See RaiderAreaTip.
+            if (_aiSpok <= 0) _controller.AreaTestTip = string.Empty;
 
             // `UnitRaider.as:1060` / `:1079` — `if(!this.quiet && isrnd(0.001)) this.replic("neutral");`
             // The `quiet` test belongs here and not inside `TryReplic`: it mutes the idle roll only, so
@@ -1048,6 +1289,10 @@ namespace PFE.Entities.Enemies.Archetypes
         {
             _familyState = 1;
 
+            // The same `aiSpok == 0` clear as TickIdle — AS3 has one branch for both calm states
+            // (`:729-737` picks `aiState` 0 or 1 and then clears the tag). See RaiderAreaTip.
+            if (_aiSpok <= 0) _controller.AreaTestTip = string.Empty;
+
             // `UnitRaider.as:1079` — the same 0.1 % idle roll in the walk state. Two call sites, one
             // condition: the oracle duplicates the line in both state bodies rather than sharing it.
             if (!_controller.PlacementIsQuiet && UnityEngine.Random.value < 0.001f)
@@ -1083,18 +1328,47 @@ namespace PFE.Entities.Enemies.Archetypes
             MoveHorizontal((_controller != null && _controller.FacingDirection < 0 ? -1f : 1f) * speed);
         }
 
+        /// <summary>
+        /// AS3 <c>UnitRaider.control()</c>'s <c>aiState == 2</c> arm — <b>the same body as the chase</b>
+        /// (<c>:1176-1416</c>), plus the spotted-delay state 5 (<c>:698-715</c>) that lives in this port
+        /// on the Alert state.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Why this is an override rather than a call to the base.</b> The oracle's state 2
+        /// and state 3 share one branch: the 15-tick direction latch, the jump request, the wall turn,
+        /// the lip hop and the speed ladder are one body for both. The base
+        /// <see cref="EnemyBrain.TickAlert"/> is the zombie's search — it re-derives the direction from
+        /// the goal every tick, has no obstacle reaction at all, and moves at
+        /// <c>_alertSpeed</c>, which for a raider used to be <c>0.6 × run</c>. That is RAID-16: an
+        /// alerted raider searched 40 % slower than the oracle, walked into every wall between itself
+        /// and the noise, and — because the base clears the noise latch on arrival — forgot the sound
+        /// it was investigating.</para>
+        ///
+        /// <para><b>What is shared with <see cref="TickCombatChase"/> and what is not.</b> Shared: the
+        /// latch discipline (<c>if (_aiTCh % 15 == 1)</c> re-assert from <c>celDX</c>, 100 px dead zone,
+        /// the <c>durak</c> odds) and <see cref="ArmedShooterLocomotionModule.HandleChaseObstacles"/>.
+        /// Not shared: the re-roll (state 2 never chooses a new state), the attack, and the ranged
+        /// facing rule — <c>tstor = celDX &gt; 0 ? 1 : -1</c> is gated on <c>aiState == 3</c>
+        /// (<c>:1038-1040</c>), so in state 2 every class faces where it walks.</para>
+        ///
+        /// <para><b><c>TickJump</c> is not called here.</b> It already runs every tick from
+        /// <see cref="SimTick"/>, and its own gate lists <c>FamilyState == 2</c> — so the oracle's
+        /// <c>aiTCh % 2 == 1</c> overhead jump (which lives at the top of the shared 2/3/6/8 body,
+        /// <c>:1179-1182</c>) is reached while searching without a second draw per tick.</para>
+        /// </remarks>
         protected override void TickAlert(int tickIndex)
         {
-            // Drop the movement commit. AS3 seeds `aiNapr` from `storona` in the constructor and never
-            // clears it, so it survives a whole patrol — but the port has no constructor to seed from and
-            // a stale commit from a chase that ended forty seconds ago would send a freshly alarmed
-            // raider the wrong way until its first `aiTCh % 15` re-assert. Clearing it here makes the
-            // chase's own `if (_aiNapr == 0)` arm point the unit at the target on the tick it commits,
-            // which is the same observable answer the oracle reaches on its next re-assert.
-            _aiNapr = 0;
-
+            // ── The spotted decision (`aiState == 5`, :698-715) ───────────────────────────────────
             if (_familyState == 5)
             {
+                // Drop the movement commit. AS3 seeds `aiNapr` from `storona` in the constructor and never
+                // clears it, so it survives a whole patrol — but the port has no constructor to seed from and
+                // a stale commit from a chase that ended forty seconds ago would send a freshly alarmed
+                // raider the wrong way until its first `aiTCh % 15` re-assert. Clearing it here makes the
+                // chase's own `if (_aiNapr == 0)` arm point the unit at the target on the tick it commits,
+                // which is the same observable answer the oracle reaches on its next re-assert.
+                _aiNapr = 0;
+
                 StopMovement();
                 if (_aiTCh <= 0)
                 {
@@ -1111,6 +1385,17 @@ namespace PFE.Entities.Enemies.Archetypes
 
                         _familyState = 3;
                         SetState(EnemyAIState.CombatChase);
+
+                        // `areaTestTip = "raider"` (:709) — the state-5 expiry is the second of the
+                        // oracle's two writers, and the one that matters for a raider that spotted the
+                        // player without ever hearing an alarm. See RaiderAreaTip.
+                        _controller.AreaTestTip = RaiderAreaTip;
+
+                        // `budilo()` (:747-755) — the shout the shooting starts with. The oracle fires it
+                        // on the re-roll one tick after this promotion; the port's re-roll only runs
+                        // from `TickCombatChase`, so calling it here is the same moment, one tick
+                        // earlier, and does not depend on `_aiTCh` being re-armed correctly.
+                        Budilo(ShoutRadius);
                     }
                     else
                     {
@@ -1121,8 +1406,99 @@ namespace PFE.Entities.Enemies.Archetypes
                 return;
             }
 
+            // ── `aiState == 2 || 3` — the shared search/approach body ─────────────────────────────
             _familyState = 2;
-            base.TickAlert(tickIndex);
+
+            // The same promotion gate the base uses: `TargetUnit` (a committed target), line of sight,
+            // and a budget that can actually carry a chase. Without the budget half a unit with a
+            // stale target would ping-pong Alert↔CombatChase forever — see EnemyBrain.TickAlert.
+            if (_blackboard.TargetUnit != null && _blackboard.HasLineOfSight && !ChaseBudgetExhausted)
+            {
+                SetState(EnemyAIState.CombatChase);
+                return;
+            }
+
+            // The goal: the committed sound first, then the last sighting — the oracle's `celX/celY`,
+            // which is what an alarm set through `alarma`/`setCel` writes. Both latches are read through
+            // their `Has…` flags because (0, 0) is a real place on the map.
+            Vector2 goalPx;
+            bool hasGoal;
+
+            if (_blackboard.HasHeardNoise)
+            {
+                goalPx = _blackboard.LastHeardNoisePosition;
+                hasGoal = true;
+            }
+            else if (_blackboard.HasLastKnownTargetPosition)
+            {
+                goalPx = _blackboard.LastKnownTargetPosition;
+                hasGoal = true;
+            }
+            else
+            {
+                goalPx = Vector2.zero;
+                hasGoal = false;
+            }
+
+            float dx = goalPx.x - transform.position.x * 100f;
+            bool approaching = hasGoal && Mathf.Abs(dx) > ArmedShooterStateMath.AlertArrivalPixels;
+
+            // `if(aiTCh % 15 == 1) if(isrnd(durak ? 0.5 : 0.9)) { if(celDX > 100) aiNapr = 1;
+            // if(celDX < -100) aiNapr = -1; }` (:1183-1196) — the same latch the chase uses, so a turn
+            // taken at a wall survives the next tick instead of being undone by the live delta. The
+            // roll is consumed unconditionally, even without a goal, so this tick's draw cannot shift
+            // the shared stream relative to a chase tick.
+            if (_aiTCh % 15 == 1)
+            {
+                float directionRoll = UnityEngine.Random.value;
+                if (directionRoll < (_durak ? 0.5f : 0.9f))
+                {
+                    if (dx > 100f) _aiNapr = 1;
+                    else if (dx < -100f) _aiNapr = -1;
+                }
+            }
+
+            if (approaching)
+            {
+                if (_aiNapr == 0)
+                {
+                    // Nothing latched yet (a freshly spawned unit): point it at the goal once, exactly
+                    // as the chase does.
+                    _aiNapr = dx >= 0f ? 1 : -1;
+                }
+
+                // `tstor` aliases `aiNapr` in state 2 — the ranged class's face-the-target rule is
+                // gated on `aiState == 3` (:1038-1040), so a searching rifleman walks and looks the
+                // same way until it commits.
+                ApplyFacing(_aiNapr);
+
+                int moveDir = _aiNapr;
+
+                // The oracle's `stay` gate: no ledge hop and no wall reaction in the air. A flyer has
+                // no platform to turn at and no wall it cannot cross.
+                if (!_locomotion.IsFlying)
+                {
+                    moveDir = _locomotion.HandleChaseObstacles(moveDir);
+                }
+
+                MoveHorizontal(moveDir * _alertSpeed);
+            }
+            else
+            {
+                // Arrived (or nothing to walk to): the search is over. Dropping the heard latch here is
+                // the port's half of `celUnit = null` on leaving state 2/3 — without it a unit that
+                // cannot reach the position (a noise across an unjumpable gap) stays Alert forever.
+                _blackboard.HasHeardNoise = false;
+                StopMovement();
+            }
+
+            // `aiSpok`'s drain is what ends a search, and the state timer is the backstop for a sound
+            // that has already been cleared. Same order as the base: the budget must be at zero before
+            // the timer is even decremented.
+            if (_blackboard.AlertTimerTicks <= 0 && --_blackboard.StateTimerTicks <= 0)
+            {
+                SetState(EnemyAIState.Idle);
+            }
         }
 
         /// <summary>
@@ -1336,6 +1712,29 @@ namespace PFE.Entities.Enemies.Archetypes
         /// </remarks>
         protected virtual void ReRollFamilyState(float distSq)
         {
+            // ── The periodic in-combat shout (`:743-755`) ──────────────────────────────────────────
+            //
+            //     if(aiSpok >= maxSpok) {
+            //        if(aiState != 3 && aiState != 4) { if(allLink) budilo(2000); else budilo(); }
+            //        … choose 3/4 …
+            //     }
+            //
+            // **The `aiState != 3 && != 4` test can never fail in the oracle**, and the reason is two
+            // lines above it: the same block wrote `if(aiSpok > 0) aiState = 2;` before it, so the
+            // state being tested is always 2. The port's `_familyState` still holds the PREVIOUS
+            // cycle's answer at this point, so transcribing the test literally would silence every
+            // raider that was already chasing — i.e. all of them. The equivalent gate is the
+            // awareness counter that the oracle branch is keyed on, which is what `_aiSpok >=
+            // _maxSpok` already is.
+            //
+            // Fires once per chase cycle (100..199 ticks) while fully aware, which is the "he keeps
+            // calling his friends" behaviour the fight is supposed to have. It sits before the state
+            // choice because the oracle shouts before it re-decides.
+            if (_aiSpok >= _maxSpok)
+            {
+                Budilo(ShoutRadius);
+            }
+
             bool mayHold = ArmedShooterStateMath.MayHold(
                 _attackerType == 2, _aiSpok, _maxSpok, distSq, _aiDist * _aiDist);
 
