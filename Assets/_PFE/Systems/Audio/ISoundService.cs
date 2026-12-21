@@ -29,6 +29,17 @@ namespace PFE.Systems.Audio
         void PlayLoop(string id, object key, float volume = 1f);
 
         /// <summary>
+        /// Re-set an already-running loop's volume. No-op when <paramref name="key"/> has no loop —
+        /// <see cref="PlayLoop"/> is the only way to start one.
+        /// </summary>
+        /// <remarks>
+        /// The transmitter's proximity hum is the reason this exists: it is a single loop whose
+        /// volume tracks distance, so restarting it every few ticks would retrigger a 14-second clip
+        /// from the top and sound like static.
+        /// </remarks>
+        void SetLoopVolume(object key, float volume);
+
+        /// <summary>
         /// Start (or restart) a looping sound from a given time offset.
         /// If a loop is already active for this key it is stopped first.
         /// Used for prep-sound weapons (minigun, flamer, etc.) that seek within

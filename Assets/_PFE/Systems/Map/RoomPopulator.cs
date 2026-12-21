@@ -496,9 +496,12 @@ namespace PFE.Systems.Map
 
             // Location.as:1161-1188. Two arms, and the second is a genuine fallback rather than an
             // error path: it fires when randomUnit declines (`""`), and it creates the REQUESTED id.
-            // The oracle's guard is `if(_loc13_ == "" && !this.homeStable || _loc9_ == null)`; the port
-            // has no `homeStable` (the `home` option) and `_loc9_` can never be null here, so the guard
-            // reduces to `family == ""`.
+            // The oracle's guard is `if(_loc13_ == "" && !this.homeStable || _loc9_ == null)`. The port's
+            // `_loc9_` equivalent can never be null when the fallback is reached (it is only created in
+            // the first arm, which runs only when `family != ""`), so the `|| _loc9_ == null` term is
+            // always true here and the guard reduces to `family == ""` whether or not the location is
+            // homeStable. The homeStable flag is still applied to the spawned record at the tail below
+            // (Location.as:1224-1228), which is where it changes gameplay.
             //
             // The oracle does NOT spawn the id the room authored — it spawns a VARIANT of it.
             // Location.createUnit() (Location.as:1169/1185) calls randomCid() and hands the result to
@@ -592,6 +595,20 @@ namespace PFE.Systems.Map
             // it exactly like an authored id (`Res.txt("u", …)` with a raw fallback), so no second code
             // path is needed to tell a literal from a localisation key.
             List<MapObjectAttributeData> placementAttributes = MapObjectDataUtility.CloneAttributes(attributes);
+
+            // AS3 UnitTurret.as:78-85 + :144-147 — the hidden flag rides on the *definition cid*
+            // (`hidden` / `hidden2`) but the spawned id collapses to `turret0`. Carry it onto the
+            // placement as `hidden=1|2` so TurretTrapModule.ResolveHidden sees it after resolution.
+            int turretHidden = UnitVariantResolver.TurretHidden(requestedId, effectiveCid);
+            if (turretHidden > 0 && !MapObjectDataUtility.HasAttribute(placementAttributes, "hidden"))
+            {
+                placementAttributes.Add(new MapObjectAttributeData
+                {
+                    key = "hidden",
+                    value = turretHidden.ToString(CultureInfo.InvariantCulture)
+                });
+            }
+
             if (eliteTier > 0)
             {
                 // An AUTHORED `hero="3"` is already in the clone; adding a second entry for the same key
@@ -644,6 +661,11 @@ namespace PFE.Systems.Map
                 facingDirection = facing,
                 digger = digger
             };
+
+            // AS3 Location.as:1224-1238 — the location's homeStable / homeAtk overrides run right
+            // after `createUnit` has built and placed the unit, so every spawn path (authored
+            // placement, random enemy, hidden spawn, prob wave, robocell robot) sees them.
+            ApplyHomeLocationRules(room, unit);
 
             // AS3 UnitZombie.setPos (UnitZombie.as:192-213) — the bury, resolved here because this is
             // the port's `setPos`: the tiles are final (RoomSetup applies the border and carves the
@@ -766,6 +788,133 @@ namespace PFE.Systems.Map
             record.fraction = FactionType.Monster;
 
             return record;
+        }
+
+        /// <summary>
+        /// AS3 <c>Interact.genRobot()</c>'s spawn call (<c>Interact.as:1478</c>):
+        /// <c>loc.createUnit("robot", X, Y, true, null, null, 30)</c>. The requested id <c>robot</c>
+        /// resolves through <see cref="UnitVariantResolver"/> to the real <c>robobrain</c> asset
+        /// (<c>UnitRobobrain.as:11</c>), and the room's level/faction come through the same
+        /// <see cref="CreateUnit"/> path every authored spawn uses.
+        ///
+        /// <para><b>Position is verbatim.</b> AS3's <c>param4 = true</c> takes the <c>putLoc(object.X,
+        /// object.Y)</c> arm (<c>Location.as:1205-1207</c>) instead of the sprite-width centring arm, so
+        /// <c>as3PlacementTile</c> stays null and the robocell's own pixel position is used as-is.
+        /// </para>
+        ///
+        /// <para><b>The <c>30</c> is emergence, not an alert state.</b> <c>Location.as:1249-1252</c>
+        /// feeds <c>param7</c> to <c>Unit.emergence</c> (<c>Unit.as:1910-1913</c>), a 30-frame rise/fade
+        /// the port has no seam for — the same recorded gap as <c>BossSummonSpawner</c>. Everything else
+        /// about the spawn (level, hero roll, facing, variant) is applied by <see cref="CreateUnit"/>.
+        /// </para>
+        /// </summary>
+        public static UnitInstance SpawnRobocellRobot(
+            RoomInstance room,
+            Vector2 pixelPosition,
+            IRngService rng = null)
+        {
+            if (room == null) return null;
+
+            int before = room.units.Count;
+
+            CreateUnit(
+                room,
+                unitId: RobocellNetwork.RobotUnitId,
+                x: pixelPosition.x,
+                y: pixelPosition.y,
+                // Deterministic room-spawn identity: a host-only dynamic spawn still has to key
+                // the same unit across snapshots/re-entry, and the count is stable for the same
+                // activation order.
+                entityId: EntityId.CreateForRoomSpawn(room.id, "robocell_robot", room.units.Count),
+                unitDefinitions: ResourcesUnitDefinitionProvider.Shared,
+                controllerId: null,
+                attributes: new List<MapObjectAttributeData>(),
+                turn: null,
+                difficulty: ResolveLocationDifficulty(room.difficulty),
+                // One stream shared across a whole robocell activation (RobocellNetwork.ActivateRoom
+                // derives it once), so multi-cell spawns draw different facings/elite rolls. A caller
+                // with no stream gets a fresh room-derived one.
+                rng: rng ?? ResolveSpawnRng(room, null),
+                definitionCid: null,
+                enemyContext: EnemyContextFor(room),
+                water: false,
+                as3PlacementTile: null,
+                objectDefinitions: ResourcesObjectDefinitionProvider.Shared);
+
+            return room.units.Count > before ? room.units[room.units.Count - 1] : null;
+        }
+
+        /// <summary>
+        /// The RNG a runtime spawn (a robocell robot, an alarm reinforcement) should draw from: the
+        /// room's own spawn sub-stream, the same stream <see cref="PopulateRoom"/> uses. Public because
+        /// <see cref="RobocellNetwork.ActivateRoom"/> derives one stream per activation and shares it
+        /// across the robots it creates.
+        /// </summary>
+        public static IRngService ResolveRuntimeSpawnRng(RoomInstance room)
+        {
+            return ResolveSpawnRng(room, null);
+        }
+
+        /// <summary>
+        /// AS3 <c>Location.createUnit</c>'s trailing home-location overrides
+        /// (<c>Location.as:1224-1238</c>).
+        ///
+        /// <code>
+        /// if(this.homeStable) { _loc9_.fraction = Unit.F_PLAYER; _loc9_.warn = 0; }
+        /// if(this.homeAtk) {
+        ///    if(_loc9_ is UnitTurret) { (_loc9_ as UnitTurret).hack(2); }
+        ///    else if(Math.random() &lt; 0.5) { …blood decal… }
+        /// }
+        /// </code>
+        ///
+        /// <para><b><c>hack(2)</c> is three facts, not one.</b> <c>UnitTurret.as:407-413</c> sets
+        /// <c>reprog = true</c>, <c>fraction = F_PLAYER</c> and <c>xp = 0</c>, then <c>warn = 0</c>. The
+        /// placement record carries the first two; <c>xp</c> is paid only on a kill and the port's
+        /// placement has no xp slot, and <c>warn</c> has no port field (the same gap
+        /// <c>UnitController.Command("fraction")</c> already records). The <c>reprogrammed</c> flag is
+        /// load-bearing: it is what makes the turret scan the whole room (<c>UnitTurret.as:525-560</c>)
+        /// rather than behave like an ordinary calm <c>fraction="100"</c> camp placement. The blood
+        /// decal is visual-only and not modelled.</para>
+        /// </summary>
+        public static void ApplyHomeLocationRules(RoomInstance room, UnitInstance unit)
+        {
+            if (room == null || unit == null) return;
+
+            if (room.homeStable)
+            {
+                unit.fraction = FactionType.Player;
+            }
+
+            if (room.homeAtk && IsTurretUnit(unit))
+            {
+                unit.fraction = FactionType.Player;
+                unit.reprogrammed = true;
+            }
+        }
+
+        /// <summary>
+        /// Whether a spawn record is an AS3 <c>UnitTurret</c> — the class check <c>Location.as:1231</c>
+        /// uses to decide which homeAtk spawns receive <c>hack(2)</c>.
+        ///
+        /// <para><b>By id/controller token, not a class reference.</b> <c>RoomPopulator</c> runs before
+        /// any controller exists; every <c>UnitTurret</c> family member resolves to a <c>turretN</c> id
+        /// (<c>UnitTurret.as:94</c>, through <c>UnitVariantResolver.TurretId</c>), and the placement's
+        /// <c>cl</c> or the definition's <c>cont</c> spells <c>UnitTurret</c>. The other trap classes
+        /// (<c>mtrap</c>, <c>transmitter</c>, <c>mwall</c>, …) contain no <c>turret</c> token, so they
+        /// fall through to the untouched arm.</para>
+        /// </summary>
+        public static bool IsTurretUnit(UnitInstance unit)
+        {
+            if (unit == null) return false;
+
+            if (!string.IsNullOrEmpty(unit.unitId) &&
+                unit.unitId.IndexOf("turret", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            return !string.IsNullOrEmpty(unit.controllerId) &&
+                   unit.controllerId.IndexOf("turret", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         /// <summary>
@@ -1074,6 +1223,110 @@ namespace PFE.Systems.Map
             obj.InitializeDynamicRuntimeState();
             obj.RefreshLegacyParameters();
             room.AddObject(obj);
+
+            // `Location.as:2015-2018` — `if(Boolean(xml) && xml.@transm == "1") createTransmitter(obj)`.
+            // The check is deliberately after the object is in the room: the transmitter's own
+            // collision test (`Location.as:1289`) walks the room's units and must see everything that
+            // has already been placed this pass.
+            PlaceShelfTransmitter(room, obj, x, y);
+        }
+
+        /// <summary>
+        /// <c>Location.createTransmitter</c> (<c>Location.as:1277-1297</c>) — a transmitter bolted to
+        /// a <b>shelf box</b>, spawned by the box's own <c>transm="1"</c> attribute rather than by an
+        /// authored unit row.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>15 shipped placements carry this attribute</b> and all of them are in
+        /// <c>rooms_canter</c> (the ventilation closets); before this, none of them produced a
+        /// transmitter. The oracle's gate is <c>!Box.wall &amp;&amp; Box.shelf</c>; the port's
+        /// <c>ObjectInstance.IsShelf</c> folds in the same two rules, and
+        /// <see cref="TransmitterRules.SpawnsShelfTransmitter"/> owns the three-term predicate so it
+        /// can be pinned offline.</para>
+        ///
+        /// <para><b>Position is <c>Box.Y1 - 1</c>.</b> The placement's <c>y</c> is the box's bottom
+        /// edge, so the shelf top is <c>y + pixelHeight</c> and the transmitter's feet sit one pixel
+        /// above it — the same <c>param1.Y1 - 1</c> the oracle passes to <c>putLoc</c>.</para>
+        ///
+        /// <para><b>The record, not a live spawn.</b> Appending a <c>UnitInstance</c> is what makes
+        /// the transmitter part of the room's own roster: the spawner builds it, the room's save and
+        /// re-entry rebuild see it, and its death is written back like every other unit's. Spawning
+        /// a GameObject directly from the populator would bypass all three.</para>
+        /// </remarks>
+        private static void PlaceShelfTransmitter(RoomInstance room, ObjectInstance box, float x, float y)
+        {
+            if (room == null || box == null) return;
+
+            if (!TransmitterRules.SpawnsShelfTransmitter(
+                    box.IsBoxPlacement,
+                    box.GetAttribute(TransmitterRules.ShelfBoxAttribute, string.Empty),
+                    box.IsShelf()))
+            {
+                return;
+            }
+
+            Vector2 boxSize = box.GetApproximatePixelSize();
+            float feetY = TransmitterRules.ShelfTransmitterFeetY(y, boxSize.y);
+
+            // `if(this.collisionUnit(param1.X, param1.Y1 - 1, 30, 20)) return false;`
+            // (Location.as:1289). The port has no unit-vs-rectangle helper on this layer, so the
+            // same 30x20 band is tested against each record's feet: a transmitter is never stacked
+            // on top of whatever else the author put on the crate.
+            const float footprintWidth = 30f;
+            const float footprintHeight = 20f;
+            for (int i = 0; i < room.units.Count; i++)
+            {
+                UnitInstance existing = room.units[i];
+                if (existing == null || existing.IsDead) continue;
+
+                Vector2 other = existing.position;
+                if (Mathf.Abs(other.x - x) <= footprintWidth * 0.5f &&
+                    other.y >= feetY - footprintHeight &&
+                    other.y <= feetY + footprintHeight)
+                {
+                    return;
+                }
+            }
+
+            // Deterministic room-spawn identity. Shelf transmitters are built by the deterministic
+            // world population on BOTH machines; a runtime-minted id differed per process and made
+            // the client/host unit-id sets diverge in netcheck. The synthetic spawn type keeps this
+            // separate from any authored `transmitter` placement's id space, and the count is the
+            // number of shelf transmitters already in this room (deterministic build order).
+            int shelfIndex = 0;
+            for (int i = 0; i < room.units.Count; i++)
+            {
+                UnitInstance existing = room.units[i];
+                if (existing != null
+                    && string.Equals(existing.GetAttribute(TransmitterRules.ShelfBoxAttribute, string.Empty),
+                        TransmitterRules.BoxMountMarker, StringComparison.OrdinalIgnoreCase))
+                {
+                    shelfIndex++;
+                }
+            }
+
+            var transmitter = new UnitInstance
+            {
+                entityId = EntityId.CreateForRoomSpawn(room.id, "shelf_transmitter", shelfIndex).ToString(),
+                unitId = "transmitter",
+                unitType = "transmitter",
+                position = new Vector2(x, feetY),
+                facingDirection = 1,
+                isDead = false,
+                attributes = new List<MapObjectAttributeData>
+                {
+                    // The constructor argument: `new UnitTransmitter("box")` ⇒ cep 0, frame 1,
+                    // `fixed = true` at the spawn seam. It rides the placement because that is the
+                    // only per-instance channel a UnitInstance has.
+                    new MapObjectAttributeData
+                    {
+                        key = TransmitterRules.ShelfBoxAttribute,
+                        value = TransmitterRules.BoxMountMarker,
+                    },
+                },
+            };
+
+            room.units.Add(transmitter);
         }
 
         /// <summary>

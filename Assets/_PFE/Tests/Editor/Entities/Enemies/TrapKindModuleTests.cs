@@ -433,14 +433,93 @@ namespace PFE.Tests.Editor.Entities.Enemies
 
         // ── Transmitter ────────────────────────────────────────────────────────────
 
+        /// <summary>
+        /// <b>The plateau is the oracle, not a straight line.</b> <c>UnitTransmitter.as:120-127</c>
+        /// doubles the raw falloff below 0.5 and snaps it to 1 above, so 200 px is still full damage —
+        /// the old module's <c>1 - d/400</c> dealt half there and half again everywhere closer.
+        /// </summary>
+        [Test]
+        public void Transmitter_DamageHasTheInnerPlateau()
+        {
+            foreach ((float distance, float expected) in new[]
+                     {
+                         (0f, 1f), (100f, 1f), (200f, 1f), (300f, 0.5f), (400f, 0f),
+                     })
+            {
+                var host = new FakeHost();
+                var module = new TransmitterTrapModule(host);
+                host.Player = BareTarget();
+                host.Damage = 40f;
+
+                PlacePlayerAtDistance(host, distance);
+                module.Tick(1);
+
+                if (expected <= 0f)
+                {
+                    Assert.AreEqual(0, host.Reported.Count, "no pulse at or past distdam");
+                    continue;
+                }
+
+                Assert.AreEqual(1, host.Reported.Count, $"one pulse at {distance} px");
+                Assert.AreEqual(40f * expected, host.Reported[0].Context.BaseDamage, 0.05f,
+                    $"UnitTransmitter.as:120-127 — d={distance} must deal {expected} of the damage");
+            }
+        }
+
+        /// <summary>
+        /// <c>tipdam='16'</c> is <see cref="DamageType.Necrotic"/>; the fused module used
+        /// <see cref="DamageType.Acid"/> (10), which the armour and vulnerability tables treat
+        /// differently.
+        /// </summary>
+        [Test]
+        public void Transmitter_DamageIsNecrotic()
+        {
+            var host = new FakeHost();
+            var module = new TransmitterTrapModule(host);
+            host.Player = BareTarget();
+            host.Damage = 20f;
+
+            PlacePlayerAtDistance(host, 100f);
+            module.Tick(1);
+
+            Assert.AreEqual(1, host.Reported.Count);
+            Assert.AreEqual(DamageType.Necrotic, host.Reported[0].Context.DamageType,
+                "AllData.as:1948 — <comb … tipdam='16'/>");
+        }
+
+        /// <summary>
+        /// <c>if(loc == World.w.gg.loc)</c> — pure proximity, with no line of sight and no sensor
+        /// target. The old module required <c>blackboard.TargetUnit</c>, so a transmitter behind a
+        /// wall could not hurt the player at all.
+        /// </summary>
+        [Test]
+        public void Transmitter_DamagesThroughWalls_WithoutSensorLineOfSight()
+        {
+            var host = new FakeHost();
+            var module = new TransmitterTrapModule(host);
+            host.Player = BareTarget();
+            host.Damage = 20f;
+
+            host.Blackboard.TargetUnit = null;
+            host.Blackboard.HasLineOfSight = false;
+            host.Blackboard.TargetDistance = 9999f;
+
+            PlacePlayerAtDistance(host, 50f);
+            module.Tick(1);
+
+            Assert.AreEqual(1, host.Reported.Count,
+                "UnitTransmitter.control() never reads celUnit or a raycast");
+            Assert.AreEqual(DamageType.Necrotic, host.Reported[0].Context.DamageType);
+        }
+
         [Test]
         public void Transmitter_PulsesOnlyOnItsCadence()
         {
             var host = new FakeHost();
             var module = new TransmitterTrapModule(host);
-            host.Blackboard.TargetUnit = BareTarget();
-            host.Blackboard.TargetDistance = 400f;
+            host.Player = BareTarget();
             host.Damage = 40f;
+            PlacePlayerAtDistance(host, 100f);
 
             module.Tick(1);
             Assert.AreEqual(1, host.Reported.Count);
@@ -457,11 +536,107 @@ namespace PFE.Tests.Editor.Entities.Enemies
         {
             var host = new FakeHost();
             var module = new TransmitterTrapModule(host);
-            host.Blackboard.TargetUnit = BareTarget();
-            host.Blackboard.TargetDistance = 401f;
+            host.Player = BareTarget();
+            PlacePlayerAtDistance(host, 401f);
+            host.Damage = 40f;
 
             module.Tick(1);
             Assert.AreEqual(0, host.Reported.Count);
+        }
+
+        /// <summary>
+        /// <c>upKoef</c> ramps 0.05 every third tick, caps the hum, resets when the player leaves the
+        /// room (<c>locout():77-81</c>), and never inflates the damage factor.
+        /// </summary>
+        [Test]
+        public void Transmitter_UpKoefRampsAndResetsOnRoomExit()
+        {
+            var host = new FakeHost();
+            var module = new TransmitterTrapModule(host);
+            host.Player = BareTarget();
+            PlacePlayerAtDistance(host, 500f);
+
+            Assert.AreEqual(0f, module.UpKoef, 1e-4f);
+
+            module.Tick(1);
+            module.Tick(2);
+            module.Tick(4);
+            module.Tick(7);
+            Assert.AreEqual(0.15f, module.UpKoef, 1e-4f, ":95 three ramps at 0.05");
+
+            // 500 px is the edge of the inner plateau, so the hum coefficient is 1 — capped by the
+            // warm-up to 0.15. The sound is still gated on the room being active.
+            Assert.IsTrue(host.SoundVolumes.Count >= 3);
+            Assert.AreEqual(0.15f, host.SoundVolumes[host.SoundVolumes.Count - 1], 1e-4f,
+                ":100-103 — `if(_loc1_ > upKoef) _loc1_ = upKoef;`");
+
+            host.PlayerInSameRoom = false;
+            module.Tick(10);
+            Assert.AreEqual(0f, module.UpKoef, 1e-4f, ":77-81 locout() zeroes it");
+            Assert.Greater(host.HumStops, 0, "leaving the room stops the keyed hum loop");
+
+            host.PlayerInSameRoom = true;
+            module.Tick(13);
+            Assert.AreEqual(0.05f, module.UpKoef, 1e-4f, "the ramp restarts from silence");
+        }
+
+        /// <summary>
+        /// <c>necronoise</c> every 15 ticks, 10 px above the feet, with the same capped proximity
+        /// alpha as the hum; the sound itself is the <c>sndRun</c> row.
+        /// </summary>
+        [Test]
+        public void Transmitter_EmitsNecronoiseAndHumsOnTheSameClock()
+        {
+            var host = new FakeHost();
+            var module = new TransmitterTrapModule(host);
+            host.Player = BareTarget();
+            PlacePlayerAtDistance(host, 100f);
+
+            module.Tick(1);
+            Assert.AreEqual(1, host.Particles.Count);
+            Assert.AreEqual("necronoise", host.Particles[0].Id);
+            Assert.AreEqual(10f, host.Particles[0].Offset.y, 1e-3f, "AS3 `Y - 10` is 10 px up");
+            Assert.AreEqual("transmitter", host.Sounds[0]);
+
+            for (int tick = 2; tick <= 15; tick++) module.Tick(tick);
+            Assert.AreEqual(1, host.Particles.Count, "no particle off the 15-tick cadence");
+
+            module.Tick(16);
+            Assert.AreEqual(2, host.Particles.Count);
+        }
+
+        /// <summary>
+        /// The sound is gated by <c>loc.active</c> (<c>:104</c>) but the particle and the damage are
+        /// not, so an inactive-but-loaded room still radiates.
+        /// </summary>
+        [Test]
+        public void Transmitter_InactiveRoom_HumsNothingButStillPulses()
+        {
+            var host = new FakeHost { RoomActive = false };
+            var module = new TransmitterTrapModule(host);
+            host.Player = BareTarget();
+            PlacePlayerAtDistance(host, 100f);
+
+            module.Tick(1);
+
+            Assert.AreEqual(0, host.Sounds.Count);
+            Assert.AreEqual(1, host.HumStops, "`if(loc.active)` — the hum is stopped, not played");
+            Assert.AreEqual(1, host.Particles.Count);
+            Assert.AreEqual(1, host.Reported.Count);
+        }
+
+        /// <summary>
+        /// Place the fake player at an exact <c>Obj.getRasst2()</c> distance from the transmitter.
+        /// The y offset cancels the rule's own three-quarter-height term, so the horizontal
+        /// coordinate <i>is</i> the distance — the alternative is a fixture whose 300 px case quietly
+        /// measures 304.
+        /// </summary>
+        private static void PlacePlayerAtDistance(FakeHost host, float distancePixels)
+        {
+            float playerAimHeightPixels =
+                host.Player.SpriteSizePixels.y * TransmitterRules.PlayerAimHeightFraction;
+            host.Player.transform.position =
+                new Vector3(distancePixels / 100f, -playerAimHeightPixels / 100f, 0f);
         }
 
         // ── Magic wall ─────────────────────────────────────────────────────────────
@@ -668,6 +843,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
         private sealed class FakeHost : ITrapModuleHost
         {
             public UnitController Controller { get; set; }
+            public UnitController Player { get; set; }
             public EnemyBlackboard Blackboard { get; } = new EnemyBlackboard();
             public EnemySensors Sensors { get; } = new EnemySensors();
             public EnemyWeaponMount TurretMount => null;
@@ -676,6 +852,9 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public string UnitName => "fake";
             public bool LookedThisTick { get; set; }
             public bool Disabled { get; set; }
+            public bool PlayerInSameRoom { get; set; } = true;
+            public bool IsPlayerInSameRoom(UnitController player) => PlayerInSameRoom;
+            public bool RoomActive { get; set; } = true;
             public float Range { get; set; } = 400f;
             public float Damage { get; set; } = 35f;
             public bool Armed { get; set; } = true;
@@ -688,6 +867,9 @@ namespace PFE.Tests.Editor.Entities.Enemies
             public readonly List<string> WokenDamagerTags = new List<string>();
             public readonly List<(string Verb, string AllId)> Broadcasts = new List<(string, string)>();
             public readonly List<string> Sounds = new List<string>();
+            public readonly List<float> SoundVolumes = new List<float>();
+            public readonly List<(string Id, Vector2 Offset, float Alpha)> Particles =
+                new List<(string, Vector2, float)>();
             public readonly List<int> VisualFrames = new List<int>();
             public int AttackActions { get; private set; }
             public int ContactAttacks { get; private set; }
@@ -759,6 +941,23 @@ namespace PFE.Tests.Editor.Entities.Enemies
             }
 
             public void PlaySound(string soundId) => Sounds.Add(soundId);
+
+            public int HumStops { get; private set; }
+
+            public void SetHum(string soundId, float volumeScale)
+            {
+                if (volumeScale <= 0f)
+                {
+                    HumStops++;
+                    return;
+                }
+
+                Sounds.Add(soundId);
+                SoundVolumes.Add(volumeScale);
+            }
+
+            public void EmitParticle(string particleId, Vector2 offsetPixels, float alpha)
+                => Particles.Add((particleId, offsetPixels, alpha));
         }
     }
 }

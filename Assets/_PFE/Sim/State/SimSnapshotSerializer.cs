@@ -1,40 +1,40 @@
-using System;
+﻿using System;
 using System.IO;
 
 namespace PFE.Sim.State
 {
     /// <summary>
-    /// The versioned wire codec for <see cref="SimSnapshot"/> — Phase 1.4 of the multiplayer readiness
+    /// The versioned wire codec for <see cref="SimSnapshot"/> вЂ” Phase 1.4 of the multiplayer readiness
     /// plan (F-01/F-02/F-06). Turns a snapshot into a self-describing byte payload and back, with the
-    /// staleness guards the readiness doc's round-trip acceptance (§8 row 1.4, §11 item 1) requires.
+    /// staleness guards the readiness doc's round-trip acceptance (В§8 row 1.4, В§11 item 1) requires.
     ///
     /// <para><b>Wire layout.</b> A fixed-size magic, then the protocol version, then the body:
     /// <code>
-    ///   [0..3]  magic "PFES"                  — not a snapshot at all if absent
-    ///   [4..7]  uint   ProtocolVersion        — reject if != CurrentProtocolVersion
-    ///   [8..]   SimSnapshot body              — header scalars, per-room deltas (each ending with its
+    ///   [0..3]  magic "PFES"                  вЂ” not a snapshot at all if absent
+    ///   [4..7]  uint   ProtocolVersion        вЂ” reject if != CurrentProtocolVersion
+    ///   [8..]   SimSnapshot body              вЂ” header scalars, per-room deltas (each ending with its
     ///                                          opened-container set, v7), then the reliable
     ///                                          tile-mutation journal (v4)
     /// </code>
     ///
     /// The version is read <i>before</i> any body field, so an incompatible peer is rejected before a
     /// single record is interpreted (Remains <c>ProtocolAdmission</c>). The body is written by the
-    /// records' own <c>WriteTo</c>/<c>ReadFrom</c> in declaration order — both ends must agree, which
+    /// records' own <c>WriteTo</c>/<c>ReadFrom</c> in declaration order вЂ” both ends must agree, which
     /// is exactly what the version number exists to flag when the layout changes.</para>
     ///
     /// <para><b>Determinism and endianness.</b> <see cref="BinaryWriter"/>/<see cref="BinaryReader"/>
     /// are little-endian on every platform PFE targets, and the field order is fixed by the records, so
     /// the same snapshot always serializes to the same bytes on host and client. This is what makes the
-    /// §8 acceptance — <c>serialize → deserialize → state hash</c> — meaningful.</para>
+    /// В§8 acceptance вЂ” <c>serialize в†’ deserialize в†’ state hash</c> вЂ” meaningful.</para>
     ///
     /// <para><b>Strict reads.</b> Every read is bounds-checked: a truncated payload throws
     /// <see cref="EndOfStreamException"/> rather than silently fabricating state, and a payload with
     /// trailing bytes after the last record is rejected as corrupt. A negative or absurd length prefix
-    /// is rejected as corrupt rather than trusted to allocate. These are the corruption cases §11 item
+    /// is rejected as corrupt rather than trusted to allocate. These are the corruption cases В§11 item
     /// 1 names (truncated delta, plus the wrong-version case the header handles); each gets its own
     /// failing assertion in the round-trip tests.</para>
     ///
-    /// <para><b>Pure C#.</b> No <c>UnityEngine</c> — the codec lives in <c>PFE.Sim</c> beside the
+    /// <para><b>Pure C#.</b> No <c>UnityEngine</c> вЂ” the codec lives in <c>PFE.Sim</c> beside the
     /// records so it can be exercised headless and so the snapshot never depends on the view layer.</para>
     /// </summary>
     public static class SimSnapshotSerializer
@@ -48,42 +48,42 @@ namespace PFE.Sim.State
         /// body field is interpreted.
         ///
         /// <para>v3 (2026-11-08, Phase 3.3): <c>SimProjectileState</c> gained <c>Kind</c>, written
-        /// immediately after <c>DefinitionId</c>. The array is now the <i>transient entity</i> list —
-        /// fired rounds, thrown objects and placed mines — so a v2 reader would take a grenade's
+        /// immediately after <c>DefinitionId</c>. The array is now the <i>transient entity</i> list вЂ”
+        /// fired rounds, thrown objects and placed mines вЂ” so a v2 reader would take a grenade's
         /// position bytes as its velocity, and the record would be garbage rather than merely
         /// incomplete.
         ///
-        /// <para>v4 (2026-11-09, §10.2): both gaps landed as incompatible layout changes.
+        /// <para>v4 (2026-11-09, В§10.2): both gaps landed as incompatible layout changes.
         /// <c>SimDroppedItem</c> gained a host-assigned <c>EntityHash</c> written <b>before</b>
         /// <c>ItemIdHash</c>, and <c>SimSnapshot</c> gained a trailing reliable
         /// <c>SimTileMutation[] TileMutations</c> journal written after <c>Rooms</c>. A v3 reader
         /// would read the first loot id as the content id and then interpret the journal's count as
-        /// trailing bytes — so the version guard must reject before a single record is read.</para>
+        /// trailing bytes вЂ” so the version guard must reject before a single record is read.</para>
         ///
         /// <para>v5 (2026-11-10, Phase 5): no snapshot field changed. The version is bumped because
         /// the <b>handshake shares this number</b> (<c>SimReplicationProtocolRules</c>), and the
-        /// replication protocol gained a mandatory client → host message kind,
-        /// <c>PlayerCommandBatch</c>, plus peer→slot admission. A v4 peer would join, receive state,
+        /// replication protocol gained a mandatory client в†’ host message kind,
+        /// <c>PlayerCommandBatch</c>, plus peerв†’slot admission. A v4 peer would join, receive state,
         /// and never send intent; worse, the host would have no way to tell "old build" from "idle
         /// player". Refusing the peer at the handshake is the only honest answer. The snapshot byte
         /// layout is deliberately unchanged, so no record codec was touched.</para>
         ///
         /// <para>v6 (2026-11-15): no snapshot field changed. The replication protocol gained the
-        /// client → host <c>PeerRoomTransition</c> kind: a peer's room change is a discontinuous
+        /// client в†’ host <c>PeerRoomTransition</c> kind: a peer's room change is a discontinuous
         /// teleport that intent-carrying command batches cannot express, and without it the host
         /// simulates the peer's body against the room it already left. A v5 host would count the
         /// envelope as refused forever, so the handshake must reject before either side believes
         /// it is in one session. The snapshot byte layout is deliberately unchanged.</para>
         ///
         /// <para>v7 (2026-11-15, containers): <c>SimRoomDelta</c> gained a trailing
-        /// <c>SimObjectState[] LootedObjects</c> — the authoritative opened-container set. A v6 reader
+        /// <c>SimObjectState[] LootedObjects</c> вЂ” the authoritative opened-container set. A v6 reader
         /// would finish <c>RemovedEntityHashes</c> and then read this set's length prefix as the
         /// <b>next room's <c>RoomHash</c></b>, silently misaligning every following room and the tile
         /// journal, so the version guard must reject before a single room is read. The command batch
         /// payload also grew (an interact edge plus a <c>(roomHash, spawnIndex)</c> target), which is
         /// another reason the handshake cannot admit a v6 peer.</para>
-        /// <para>v8 (2026-11-15, avatar): <c>SimUnitState</c> gained two trailing fields —
-        /// <c>WeaponIdHash</c> and <c>AimAngle</c> — so a v7 reader would finish
+        /// <para>v8 (2026-11-15, avatar): <c>SimUnitState</c> gained two trailing fields вЂ”
+        /// <c>WeaponIdHash</c> and <c>AimAngle</c> вЂ” so a v7 reader would finish
         /// <c>PoseSequence</c> and read the <b>next unit's <c>EntityHash</c></b> (or the room
         /// trailer) as avatar bytes, silently misaligning every following record. The command batch
         /// payload grew the same commit (<c>PlayerCommand.WeaponIdHash</c>), which a v7 host would
@@ -91,12 +91,12 @@ namespace PFE.Sim.State
         /// side believes it is in one session.</para>
         ///
         /// <para>v9 (2026-11-16, doors): <c>SimRoomDelta</c> gained a trailing
-        /// <c>SimDoorState[] DoorStates</c> — the authoritative open/closed set for every door box
+        /// <c>SimDoorState[] DoorStates</c> вЂ” the authoritative open/closed set for every door box
         /// in the room. A v8 reader would finish <c>LootedObjects</c> and read this set's length
         /// prefix as the <b>next room's <c>RoomHash</c></b>, silently misaligning every following
         /// room and the tile journal, so the version guard must reject before a single room is
-        /// read. Door state has no command-payload half — the interact edge that toggles a door
-        /// rides the v7 target fields verbatim — but the delta layout change alone forces the
+        /// read. Door state has no command-payload half вЂ” the interact edge that toggles a door
+        /// rides the v7 target fields verbatim вЂ” but the delta layout change alone forces the
         /// bump.</para>
         ///
         /// <para>v10 (2026-11-21, wire-format pass): the record codecs changed shape in place.
@@ -108,7 +108,7 @@ namespace PFE.Sim.State
         /// <c>PlayerCommand</c> replaces the 8-byte <c>WeaponIdHash</c> with a 2-byte interned
         /// weapon key and writes the interact target and the teleport cursor only when the
         /// corresponding button bit is set. Every one of those changes re-frames the byte stream,
-        /// so a v9 peer would misread the very first record it touched — the version guard must
+        /// so a v9 peer would misread the very first record it touched вЂ” the version guard must
         /// reject before a single field is interpreted. The public struct fields are unchanged;
         /// only the encoding did.</para>
         /// <para>v11 (2026-12-03, MP sync + loot + world coordination): <c>SimSnapshot</c> gained
@@ -117,13 +117,13 @@ namespace PFE.Sim.State
         /// procedural land expansion, coordinated land transitions, peer departure, and heartbeats.</para>
         /// <para>v12 (2026-12-06, peer loadout): the envelope gained <c>PeerLoadout</c> (kind 17), the
         /// client's character as the host must simulate it. It is admitted on the reliable uplink, so a
-        /// v11 host would refuse it as an unknown kind while still believing the session is healthy —
+        /// v11 host would refuse it as an unknown kind while still believing the session is healthy вЂ”
         /// exactly the "silently ignores the kind" case the version guard exists for. The snapshot
         /// record itself is unchanged; the bump is the kind's, and the two numbers must move together
         /// or a v12 peer would pass the handshake and then have its loadout dropped.</para>
         /// <para>v13 (2026-12-06, host-owned land difficulty): <c>SimLandTransition</c> gained
         /// <c>RunDifficulty</c>, the host's resolved <c>param3</c>. It is an <c>int</c> in the middle of
-        /// the record, so a v12 reader would take the following field's bytes as part of it — not a
+        /// the record, so a v12 reader would take the following field's bytes as part of it вЂ” not a
         /// dropped message but a silently different world. The client now builds at the host's
         /// difficulty instead of deriving one from its own level.</para>
         /// <para>v14 (2026-12-06, peer appearance): <c>SimPeerLoadout</c> gained <c>DisplayName</c> and
@@ -131,14 +131,14 @@ namespace PFE.Sim.State
         /// local rig, so both machines drew two copies of the host's pony and the character picker was
         /// invisible to the other side. The fields are appended rather than inserted, so the bump is
         /// about the guard and not about reframing: a v13 host would have read a complete v13 record
-        /// and then found trailing bytes, which the strict decoder refuses — a counted malformed
+        /// and then found trailing bytes, which the strict decoder refuses вЂ” a counted malformed
         /// loadout rather than a silently default-coloured peer.</para>
         /// <para>v15 (2026-12-08, procedural launch): <c>SimLandTransition</c> gained
         /// <c>HasProceduralLaunch</c>, <c>ProceduralSeed</c>, <c>ProceduralBiome</c> and
         /// <c>ProceduralSettings</c>. A mod procedural land is a pure function of (seed, biome,
         /// settings) and only the land id used to travel, so every machine rolled its own seed and
         /// read its own Mods tab: host and client both stood in "Random Rooms" and in two unrelated
-        /// dungeons. The fields are appended, so the bump is again about the guard — a v14 peer would
+        /// dungeons. The fields are appended, so the bump is again about the guard вЂ” a v14 peer would
         /// read a complete v14 record and be refused for trailing bytes rather than build a
         /// plausible world that is not the host's.</para>
         /// <para>v16 (2026-12-11, zebra cloak): <c>SimUnitState</c> gained <c>CloakAlpha</c>, one byte
@@ -146,19 +146,19 @@ namespace PFE.Sim.State
         /// it is a per-tick <i>fade</i> the client cannot derive: a mirrored zebra's brain is stopped,
         /// so nothing on that machine advances it. Left local, the host drew a vanishing assassin and
         /// every client drew a solid one. Appended, so a v15 peer reads a complete v15 record and is
-        /// then refused for trailing bytes — the strict decoder turns a missing field into a counted
+        /// then refused for trailing bytes вЂ” the strict decoder turns a missing field into a counted
         /// malformed snapshot instead of an enemy that is always visible.</para>
         /// <para>v17 (2026-12-12, script presentation): a new message kind,
         /// <c>SimReplicationMessageKind.ScriptPresentation</c> (18). Scripts became host-only so that
         /// two peers could not author the same quest flag, which also took the cutscene's dialogue, its
         /// control lock and its blackout away from the client. The kind carries them back as
         /// presentation only. A v16 peer would refuse kind 18 at the admission ceiling and count it as
-        /// an unknown envelope, so the handshake must refuse the pairing outright — hence the bump.
+        /// an unknown envelope, so the handshake must refuse the pairing outright вЂ” hence the bump.
         /// The snapshot record itself is unchanged, which is exactly why the guard, not the layout, is
         /// the reason.</para>
         /// <para>v18 (2026-12-12, co-op Debt): <c>SimUnitState</c> gained <c>DebtProgress</c>, one byte
         /// appended after <c>CloakAlpha</c>. A permadeath revive leaves a Debt on the player, and while
-        /// it is there the host refuses to let a teammate revive them again — so a client that could not
+        /// it is there the host refuses to let a teammate revive them again вЂ” so a client that could not
         /// see it would draw a live "hold E" prompt over a body the host will not accept. Appended, so a
         /// v17 peer reads a complete v17 record and is then refused for trailing bytes, which turns a
         /// missing field into a counted malformed snapshot rather than a revive prompt that never
@@ -170,8 +170,8 @@ namespace PFE.Sim.State
         /// part of the fixed head and then mis-frame every following command in the batch, so the
         /// handshake must reject before interpreting a payload. The snapshot record itself is
         /// unchanged.</para>
-        /// <para>v20 (2026-12-15, campaign sync): the envelope gained three reliable host → client
-        /// kinds — <c>CampaignState</c> (19), <c>CampaignFlag</c> (20) and <c>CampaignQuest</c> (21).
+        /// <para>v20 (2026-12-15, campaign sync): the envelope gained three reliable host в†’ client
+        /// kinds вЂ” <c>CampaignState</c> (19), <c>CampaignFlag</c> (20) and <c>CampaignQuest</c> (21).
         /// They carry the host's trigger table, quest progress and land/mission/checkpoint state to a
         /// joining or live client so it stops sitting on its own new-game defaults and reporting
         /// <c>CampaignDivergence</c>. A v19 host would drop the kinds as unknown envelopes, so the
@@ -181,19 +181,25 @@ namespace PFE.Sim.State
         /// byte appended after <c>DebtProgress</c>. <c>IsDissolving</c> and <c>DissolveProgress</c>
         /// already carried the countdown, but a client that could not name the preset drew every
         /// enemy's dissolve with the wrong colour ramp and glow. Appended, so a v20 peer reads a
-        /// complete v20 record and is then refused for trailing bytes — the strict decoder turns a
+        /// complete v20 record and is then refused for trailing bytes вЂ” the strict decoder turns a
         /// missing field into a counted malformed snapshot rather than a wrong-coloured corpse.</para>
+        /// <para>v22 (robot faction replication): <c>SimUnitState</c> gained the appended robot block
+        /// (flags, aux, state, angle, lamp, events, transmitter, shield HP), <c>SimObjectState</c>
+        /// gained <c>IsOpen</c> (spent robocells), and the snapshot header gained
+        /// <c>EnemyActivityCode</c>. All are appended after the v20 prefix; a v20 peer would read the
+        /// new bytes as trailing record garbage, so the handshake must refuse it before any byte is
+        /// interpreted.</para>
         /// </remarks>
-        public const uint CurrentProtocolVersion = 21;
+        public const uint CurrentProtocolVersion = 22;
 
-        /// <summary>"PFES" — PFE Snapshot. Rejects a payload that is not a snapshot at all before the
+        /// <summary>"PFES" вЂ” PFE Snapshot. Rejects a payload that is not a snapshot at all before the
         /// version is even read.</summary>
         private static readonly byte[] Magic = { (byte)'P', (byte)'F', (byte)'E', (byte)'S' };
 
         // Per-thread reusable writer state: the host serializes one snapshot per tick per peer, and
         // a fresh MemoryStream + BinaryWriter per call was a steady source of GC pressure on that
         // path. [ThreadStatic] keeps the pooled instances thread-confined without any lock; the
-        // streams are never disposed, only rewound — the same pattern as
+        // streams are never disposed, only rewound вЂ” the same pattern as
         // SimReplicationEnvelopeSerializer. The one allocation that remains in Serialize is the
         // returned byte[] itself, which the envelope contract owns (a payload array of exactly
         // Length bytes); WriteTo(buffer) avoids even that for callers who pool their own buffers.
@@ -231,7 +237,7 @@ namespace PFE.Sim.State
         /// <summary>Serialize <paramref name="snapshot"/> to a self-describing byte payload.</summary>
         public static byte[] Serialize(in SimSnapshot snapshot)
         {
-            // The thin wrapper over the pooled path — the returned array is the one allocation the
+            // The thin wrapper over the pooled path вЂ” the returned array is the one allocation the
             // byte[] contract requires (the envelope hands it to the transport verbatim).
             MemoryStream stream = RentPooledStream(out BinaryWriter writer);
             WritePayload(writer, in snapshot);
@@ -313,7 +319,7 @@ namespace PFE.Sim.State
             return Deserialize(Serialize(in snapshot)).ComputeStateHash();
         }
 
-        // ── Body ──────────────────────────────────────────────────────────────
+        // в”Ђв”Ђ Body в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         private static void WriteBody(BinaryWriter writer, in SimSnapshot snapshot)
         {
@@ -322,6 +328,7 @@ namespace PFE.Sim.State
             writer.Write(snapshot.WorldRevision);
             writer.Write(snapshot.BaselineHash);
             writer.Write(snapshot.AckedCommandTick);
+            writer.Write(snapshot.EnemyActivityCode);
 
             SimRoomDelta[] rooms = snapshot.Rooms;
             writer.Write(rooms?.Length ?? 0);
@@ -357,6 +364,7 @@ namespace PFE.Sim.State
                 WorldRevision = ReadInt64(reader, "world revision"),
                 BaselineHash = ReadUInt64(reader, "baseline hash"),
                 AckedCommandTick = ReadInt64(reader, "acked command tick"),
+                EnemyActivityCode = ReadExact(reader, 1, "enemy activity")[0],
             };
 
             int roomCount = ReadCount(reader, "room count");
@@ -377,7 +385,7 @@ namespace PFE.Sim.State
             return snapshot;
         }
 
-        // ── Strict primitives ─────────────────────────────────────────────────
+        // в”Ђв”Ђ Strict primitives в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         /// <summary>Reads a length/count prefix and rejects a negative or absurd value, so a corrupt
         /// count cannot drive a huge allocation or a nonsense loop.</summary>

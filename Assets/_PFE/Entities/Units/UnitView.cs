@@ -105,12 +105,25 @@ namespace PFE.Entities.Units
             _renderer.sortingLayerName = MapSortingLayers.BackgroundPhysicalObjects;
             _renderer.sortingOrder = sortingOrder;
 
-            RestingSpriteMissing = ApplySprite(_renderer, unit, definition);
+            // `UnitDron.as:72-77` — `tr == 100` (`dront`) draws its body at 1.5×. The rule is read
+            // from the definition before the sprite is anchored, because the feet gap scales with it.
+            float visualScale = UnitVisualNaming.VisualScaleFor(
+                unit.unitId, definition != null ? definition.visualClassName : null);
+            var scaleVector = new Vector2(visualScale, visualScale);
+
+            RestingSpriteMissing = ApplySprite(_renderer, unit, definition, scaleVector);
 
             // The reader the importers were writing animation data for. Re-initialised on every
             // configure: UnitAnimator.Initialize resets its state, sheet override and visibility
             // flag itself, so a recycled view cannot inherit the previous unit's clip.
             _animator.Initialize(definition, _renderer);
+
+            // `UnitDron.as:72-77` — the mega drone (`dront`) enlarges its body 1.5×. Re-applied after
+            // Initialize because that resets the animator's scale to the identity for pool reuse.
+            if (scaleVector != Vector2.one)
+            {
+                _animator.SetVisualScale(scaleVector);
+            }
         }
 
         void EnsureComponents()
@@ -145,7 +158,8 @@ namespace PFE.Entities.Units
         /// </summary>
         /// <returns>True when the resting sprite was missing (and the placement was not a villager
         /// variant, which resolves its own art).</returns>
-        bool ApplySprite(SpriteRenderer renderer, UnitInstance unit, UnitDefinition definition)
+        bool ApplySprite(SpriteRenderer renderer, UnitInstance unit, UnitDefinition definition,
+                         Vector2 visualScale)
         {
             Sprite sprite = definition != null ? definition.sprite : null;
 
@@ -168,7 +182,7 @@ namespace PFE.Entities.Units
             // The registration point comes from the ART, not only from the definition — see
             // UnitSpriteAnchor.ApplyResolved for the DisplayObject units whose origin is neither the
             // frame's centre nor a 10 px feet gap (the turrets, `bossnecr`, `bloat*`, `dron*` …).
-            UnitSpriteAnchor.ApplyResolved(renderer, sprite, definition, unit.unitId);
+            UnitSpriteAnchor.ApplyResolved(renderer, sprite, definition, unit.unitId, visualScale);
             renderer.enabled = sprite != null;
 
             // A turret is not one sprite: UnitTurret animates a gun and a lamp inside the mount's own

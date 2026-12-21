@@ -32,7 +32,7 @@ MonoBehaviour:
   runSpeed: 0
   acceleration: 3
   braking: 2
-  jumpForce: 15
+  jumpForce: 0
   knocked: 1
   levitationMaxHeight: 45
   levitationAcceleration: 1.6
@@ -41,7 +41,8 @@ MonoBehaviour:
   canLevitate: 0
   canBeKnockedDown: 1
   isFixed: 0
-  wallDamage: 0
+  wallDamage: 35
+  levitMax: 45
   stepThreshold: 0
   health: 80
   armor: 10
@@ -71,6 +72,8 @@ MonoBehaviour:
   isZombie: 0
   isInsect: 0
   isMechanical: 1
+  isMech: 0
+  isNonLiving: 0
   isAlicorn: 0
   heroType: 
   hasHeroBonus: 0

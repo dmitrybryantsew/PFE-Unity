@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace PFE.Data.Definitions
@@ -47,7 +48,35 @@ namespace PFE.Data.Definitions
             new Dictionary<string, string[]>
             {
                 { "training", new[] { "visualTrain", "visualTrainArmor" } },
+                // `UnitDron.as:59-64` — `tr == 100` (id `dront`) builds `new visualMegaDron()`
+                // directly instead of `Res.getClass("visualDron" + tr)`. The row authors the same
+                // name as `vclass`, so this entry only matters when `vclass` is missing
+                // (a code-composed id with no definition row).
+                { "dront", new[] { "visualMegaDron" } },
             };
+
+        /// <summary>
+        /// <c>vis.osn.scaleX = vis.osn.scaleY = 1.5;</c> (<c>UnitDron.as:74</c>) — the mega drone's
+        /// body is drawn at one and a half scale in every state.
+        /// </summary>
+        public const float MegaDronVisualScale = 1.5f;
+
+        /// <summary>
+        /// The body scale a unit's visual is drawn at. Only the mega drone (<c>dront</c>, or any
+        /// row whose visual class is <c>visualMegaDron</c>) is not 1 — <c>UnitDron.as:72-77</c> sets
+        /// <c>vis.osn.scaleX = vis.osn.scaleY = 1.5</c> when <c>tr == 100</c>. Everyone else is
+        /// unscaled and the value is the identity.
+        /// </summary>
+        public static float VisualScaleFor(string unitId, string visualClassName = null)
+        {
+            if (string.Equals(unitId, "dront", StringComparison.Ordinal)
+                || string.Equals(visualClassName, "visualMegaDron", StringComparison.Ordinal))
+            {
+                return MegaDronVisualScale;
+            }
+
+            return 1f;
+        }
 
         /// <summary>
         /// <c>"visual" + PascalCase(id)</c>, or null when there is no id to derive from.

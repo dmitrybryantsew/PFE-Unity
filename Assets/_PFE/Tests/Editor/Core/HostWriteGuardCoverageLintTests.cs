@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
@@ -20,7 +20,7 @@ namespace PFE.Tests.Editor.Core
     /// <c>ClientPredictionSeamTests</c> names the tick-path RNG allow-list. It does <b>not</b>
     /// auto-detect a brand-new public mutator: adding one is a reviewed change that must add an entry
     /// here (and a guard line) in the same commit. Private writes from non-tick paths inside the
-    /// declaring class are likewise out of scope. Readiness §8 row 2.4 says so plainly.</para>
+    /// declaring class are likewise out of scope. Readiness В§8 row 2.4 says so plainly.</para>
     ///
     /// <para><b>Mutation control.</b> The predicate is run over a body with its guard line removed and
     /// must go false; a green result that cannot go red is worth nothing.</para>
@@ -59,12 +59,17 @@ namespace PFE.Tests.Editor.Core
             UnitController + "::public void ApplySlow(int frames)",
             UnitController + "::public virtual void SetDropThroughPlatforms(bool shouldDropThrough)",
             UnitController + "::public void SetRuntimeIsNpc(bool isNpc)",
-            // Block 6 (RAID-26): the wave-spawn `trup = false` clear — a per-instance write to the
+            // Block 6 (RAID-26): the wave-spawn `trup = false` clear вЂ” a per-instance write to the
             // corpse flag, same class as the faction and NPC overrides around it.
             UnitController + "::public void SetRuntimeNoCorpse(bool noCorpse)",
             UnitController + "::public void SetGrounded(bool grounded)",
             UnitController + "::public void SetThrowState(int throwTicks, float wallDamage)",
             UnitController + "::public void SetRuntimeFaction(FactionType faction)",
+            UnitController + "::public void SetXpReward(int value)",
+            UnitController + "::public void SetDetached()",
+            UnitController + "::public void SetTelekineticHoldState(int levitationTicks, FactionType holderFaction, bool showAura)",
+            UnitController + "::public void ClearTelekineticHoldState()",
+            UnitController + "::public void SetThrowState(int throwTicks, float wallDamage)",
             UnitController + "::public virtual void TakeDamage(float damage)",
             UnitController + "::public void TakeDamage(float damage, DamageType damageType)",
             UnitController + "::protected void SetLastDamageType(DamageType damageType)",
@@ -72,6 +77,7 @@ namespace PFE.Tests.Editor.Core
             UnitController + "::public void SetSubmergedOverride(bool submerged)",
             UnitController + "::public virtual void ApplyKnockback(Vector2 impulse)",
             UnitController + "::public void ReviveFromCorpse()",
+            PlayerController + "::public void ApplyElectroDamage(float damage, Vector2? sourceRoomLocalPx = null)",
             PlayerController + "::public override void TakeDamage(float damage)",
             PlayerController + "::public override bool ApplyDamage(in DamageOutcome outcome)",
             PlayerController + "::public override bool TryReplic(PFE.Sim.Units.ReplicKind kind)",
@@ -145,8 +151,8 @@ namespace PFE.Tests.Editor.Core
         public void UnitSpawn_DeterministicBuild_IsScopedAsHostClassConstruction()
         {
             // The 2026-11-15 two-process play-test: a client boot died inside MapBridge's boot
-            // coroutine at the first ApplyPlacement ([Authoritative] write) — a client process's
-            // ambient context is ClientPrediction, which HostWriteGuard reads as "originating" —
+            // coroutine at the first ApplyPlacement ([Authoritative] write) вЂ” a client process's
+            // ambient context is ClientPrediction, which HostWriteGuard reads as "originating" вЂ”
             // leaving the peer's player unplaced, no RoomStreamingManager and zero NPCs while every
             // wire counter stayed green. Phase D makes the build a pure function of the shared
             // seed, so the spawn path must declare itself host-class deterministic construction
@@ -178,19 +184,21 @@ namespace PFE.Tests.Editor.Core
             //
             // UnitController = 24 originating + 2 restore. The two spell mutators arrived with the
             // last four cast-from-inventory spells: ApplySpellDash is `sp_kdash`'s impulse (writes the
-            // motor velocity, which this file classifies as originating — same as AddForce/SetVelocity),
+            // motor velocity, which this file classifies as originating вЂ” same as AddForce/SetVelocity),
             // and ApplySlow is `inhibitor`'s cross-unit slow write. SetTelekineticHoldState,
             // ClearTelekineticHoldState and SetThrowState carried guard lines without list entries, so
             // they are registered here. The typed TakeDamage overload and SetLastDamageType joined with
             // the corpse damage-type fix. SetRuntimeIsNpc joined with the captive's cage-open
             // transition (`UnitCaptive.as:124`). SetRuntimeNoCorpse joined with the prob-wave
             // `trup = false` clear (`Location.as:3019`, RAID-26).
-            AssertCount(UnitController, 28);
+            // 30 with the robot-faction merge: SetXpReward and SetDetached joined the reviewed set.
+            AssertCount(UnitController, 30);
             // 10, not 9: the reviewed list above already names all ten PlayerController mutators
             // (the last is ApplyDrownDamage); only this constant was left behind, so the count failed
             // on a set that was fully reviewed. Every guard line in the file maps to an entry.
             // 11 with the co-op revive (`TryRevive`), the only mutator the death model added.
-            AssertCount(PlayerController, 11);
+            // 12 with ApplyElectroDamage (the electric floor / metal prop hazard).
+            AssertCount(PlayerController, 12);
             AssertCount(TilePhysicsController, 1);
         }
 
@@ -227,7 +235,7 @@ namespace PFE.Tests.Editor.Core
             Assert.That(guard, Does.Contain("EnterSnapshotApplication"),
                 "The three-state context must expose the snapshot-mirroring scope.");
 
-            // The predicate can go false — otherwise the conditional assertion proves nothing.
+            // The predicate can go false вЂ” otherwise the conditional assertion proves nothing.
             Assert.IsFalse(guard.Replace("[System.Diagnostics.Conditional(\"UNITY_ASSERTIONS\")]", "")
                 .Contains("[System.Diagnostics.Conditional(\"UNITY_ASSERTIONS\")]"));
         }
@@ -291,7 +299,7 @@ namespace PFE.Tests.Editor.Core
         {
             // The 2026-12-11 netcheck run (`20261211_200658`): the CLIENT threw HostWriteGuard out of
             // the MIDDLE of `MapBridge.SpawnPlayer` at `PlayerController.SetHardcoreRun`, so the whole
-            // seed block below it never ran — the client reported `localProj=0 ... baseline FAILED`
+            // seed block below it never ran вЂ” the client reported `localProj=0 ... baseline FAILED`
             // and 16 assertions went red behind it, none of them about hardcore mode.
             //
             // `Pers.hardcore` is [Authoritative] (`PlayerController:1832`), so only the host process
@@ -320,7 +328,7 @@ namespace PFE.Tests.Editor.Core
                 "Mutation control failed: the gate predicate cannot go false.");
         }
 
-        // ── Helpers ───────────────────────────────────────────────────────────
+        // в”Ђв”Ђ Helpers в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         private static IEnumerable<string> AllEntries()
         {
@@ -362,7 +370,7 @@ namespace PFE.Tests.Editor.Core
         }
 
         /// <summary>
-        /// Comments removed, string literals kept — the inverse of <c>ReadStripped</c>, because the
+        /// Comments removed, string literals kept вЂ” the inverse of <c>ReadStripped</c>, because the
         /// conditional attribute's symbol <em>is</em> a string and is the thing under test.
         /// </summary>
         private static string ReadKeepStrings(string relativePath)

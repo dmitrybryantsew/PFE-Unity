@@ -200,6 +200,8 @@ namespace PFE.Entities.Enemies.Bosses
 
         public override void SimTick(int tickIndex)
         {
+            if (PFE.Core.SimAuthorityContext.IsClientPeer) return;
+
             if (_controller == null)
             {
                 return;
@@ -497,6 +499,8 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         void EmitDrone()
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
+
             RoomInstance room = Room;
             if (room == null) return;
 

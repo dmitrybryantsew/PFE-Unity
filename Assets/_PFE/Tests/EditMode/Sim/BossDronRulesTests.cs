@@ -40,6 +40,21 @@ namespace PFE.Tests.EditMode.Sim
             Assert.AreEqual(0.5f, BossDronRules.RocketChance, Eps, ":294 isrnd()");
             Assert.AreEqual(150, BossDronRules.DeathTimerTicks, ":66 timerDie = 150");
             Assert.AreEqual(22, BossDronRules.MetalPartsOnDeath, ":103 newPart(metal, 22)");
+            Assert.AreEqual(100000, BossDronRules.GrenadeThrowAmmo, ":63 kolAmmo = 100000");
+            Assert.AreEqual(0.2f, BossDronRules.PetAimChance, Eps, ":219 isrnd(0.2)");
+        }
+
+        /// <summary>
+        /// <c>isrnd(0.2)</c> — the pet-aim roll is the low 20 % of the draw, taken only when a live
+        /// pet exists (<c>:216-223</c>).
+        /// </summary>
+        [Test]
+        public void PetAimRoll_IsTheLowFifth()
+        {
+            Assert.IsTrue(BossDronRules.RollsPetAim(0f), ":219 isrnd(0.2) true");
+            Assert.IsTrue(BossDronRules.RollsPetAim(0.199f), ":219 below 0.2");
+            Assert.IsFalse(BossDronRules.RollsPetAim(0.2f), ":219 the comparison is strict");
+            Assert.IsFalse(BossDronRules.RollsPetAim(0.99f), ":219 above 0.2");
         }
 
         /// <summary>
@@ -207,7 +222,20 @@ namespace PFE.Tests.EditMode.Sim
             Assert.IsTrue(BossDronRules.ShouldEmitChild(-30, 4), ":264 the timer stays negative at the cap");
             Assert.IsFalse(BossDronRules.ShouldEmitChild(1, 0), ":264 the timer has not expired");
             Assert.IsFalse(BossDronRules.ShouldEmitChild(0, 5), ":166 kolChild >= kol_emit returns early");
-            Assert.IsFalse(BossDronRules.ShouldEmitChild(0, 6), ":166 the cap is permanent");
+            Assert.IsFalse(BossDronRules.ShouldEmitChild(0, 6), ":166 more than five living children still refuses");
+        }
+
+        /// <summary>
+        /// <c>--this.mother.kolChild</c> (<c>Unit.as:4384-4387</c>) — a dead child frees a slot, so
+        /// the same expired timer that was refused at five succeeds again at four.
+        /// </summary>
+        [Test]
+        public void LivingChildCap_FreesASlotAfterADeath()
+        {
+            Assert.IsFalse(BossDronRules.ShouldEmitChild(0, BossDronRules.MaxChildren),
+                "five living children: emit() returns early");
+            Assert.IsTrue(BossDronRules.ShouldEmitChild(0, BossDronRules.MaxChildren - 1),
+                "one child died: kolChild = 4 < 5, the next expiry spawns a replacement");
         }
 
         // ── death (:136-144) ─────────────────────────────────────────────────────────────────────

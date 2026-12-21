@@ -1,4 +1,4 @@
-%YAML 1.1
+﻿%YAML 1.1
 %TAG !u! tag:unity3d.com,2011:
 --- !u!114 &11400000
 MonoBehaviour:
@@ -37,11 +37,11 @@ MonoBehaviour:
   levitationMaxHeight: 90
   levitationAcceleration: 1.2
   levitMax: 90
-  canSwim: 1
+  canSwim: 0
   canLevitate: 0
   canBeKnockedDown: 1
   isFixed: 0
-  wallDamage: 0
+  wallDamage: 30
   stepThreshold: 0
   health: 60
   armor: 5
@@ -70,6 +70,8 @@ MonoBehaviour:
   isZombie: 0
   isInsect: 0
   isMechanical: 1
+  isMech: 0
+  isNonLiving: 0
   isAlicorn: 0
   heroType: robot
   hasHeroBonus: 0

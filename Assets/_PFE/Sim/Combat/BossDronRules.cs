@@ -40,17 +40,27 @@ namespace PFE.Systems.Combat
         /// <summary><c>:177</c> — <c>emit_t = 500</c>, written only when a drone actually spawns.</summary>
         public const int EmitResetTicks = 500;
 
-        /// <summary><c>:13</c> — <c>kol_emit = 5</c>: the cap on children, and it only ever counts up.</summary>
+        /// <summary><c>:13</c> — <c>kol_emit = 5</c>: the cap on living children.</summary>
         /// <remarks>
-        /// <b><c>kolChild</c> is never decremented anywhere in the oracle</b> — not when a drone dies, not
-        /// on a respawn. So the cap is permanent for the life of the boss: after five spawns the
-        /// <c>emit_t</c> countdown keeps expiring and <c>emit()</c> keeps returning early, which is
-        /// harmless but is why a fight that runs long does not fill the room.
+        /// <b><c>kolChild</c> counts the living.</b> Every spawned drone is given
+        /// <c>_loc1_.mother = this</c> (<c>:172</c>), and <c>Unit.as:4384-4387</c> decrements
+        /// <c>--this.mother.kolChild</c> when that child dies, so a kill frees a slot and the next
+        /// <c>emit_t</c> expiry spawns a replacement. The previous comment here claimed the counter
+        /// was never decremented; it is, in the base <c>Unit.die()</c> tail.
         /// </remarks>
         public const int MaxChildren = 5;
 
         /// <summary><c>:31</c> — <c>t_atk = 100</c>: ticks before the first shot.</summary>
         public const int InitialAttackTimer = 100;
+
+        /// <summary><c>:63</c> — <c>(this.thWeapon as WThrow).kolAmmo = 100000</c>: the grenade
+        /// launcher never runs dry.</summary>
+        public const int GrenadeThrowAmmo = 100000;
+
+        /// <summary><c>:216-223</c> — <c>isrnd(0.2)</c>: one aim refresh in five targets a live
+        /// companion instead of the player (<c>if(loc.gg.pet &amp;&amp; loc.gg.pet.sost == 1 &amp;&amp;
+        /// isrnd(0.2)) setCel(loc.gg.pet)</c>).</summary>
+        public const float PetAimChance = 0.2f;
 
         /// <summary><c>:293</c> — <c>t_atk = floor(random * 60 + 40)</c>, the constant term.</summary>
         public const int AttackTimerBase = 40;
@@ -240,18 +250,26 @@ namespace PFE.Systems.Combat
         public static bool RollsRocket(float roll) => roll < RocketChance;
 
         /// <summary>
-        /// <c>:263-267</c> — whether this tick spawns a drone: the timer has run out <i>and</i> the cap
-        /// has not been reached.
+        /// <c>:263-267</c> — whether this tick spawns a drone: the timer has run out <i>and</i> fewer
+        /// than <see cref="MaxChildren"/> children are alive.
         /// </summary>
+        /// <param name="childrenSpawned">AS3 <c>kolChild</c>, the number of <b>living</b> children
+        /// (decremented by <c>--this.mother.kolChild</c>, <c>Unit.as:4384-4387</c>).</param>
         /// <remarks>
         /// <b>Both terms are needed.</b> The timer alone would spawn past the cap (the oracle's
         /// <c>emit()</c> returns early but the caller has already decided to call it); the cap alone
         /// would spawn five drones on the first tick. And note what the oracle does <i>not</i> do: it does
         /// not reset <c>emit_t</c> when the cap refuses, so the counter stays negative and the check
         /// re-fires every tick — the same observable result as this predicate, one comparison cheaper.
+        /// The cap is not permanent: a dead child decrements the counter, so the next expiry spawns a
+        /// replacement.
         /// </remarks>
         public static bool ShouldEmitChild(int emitTimer, int childrenSpawned)
             => emitTimer <= 0 && childrenSpawned < MaxChildren;
+
+        /// <summary><c>:216-223</c> — <c>isrnd(0.2)</c>: the pet-aim roll, taken only when a live pet
+        /// exists (<c>&amp;&amp;</c> short-circuits in the oracle).</summary>
+        public static bool RollsPetAim(float roll) => roll < PetAimChance;
 
         /// <summary><c>:138</c> — <c>0.3 - timerDie / 500</c>, with <c>timerDie</c> counting down.</summary>
         /// <param name="remainingTicks">AS3 <c>timerDie</c>, 150 → 0.</param>

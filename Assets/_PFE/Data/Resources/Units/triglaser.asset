@@ -41,6 +41,7 @@ MonoBehaviour:
   canBeKnockedDown: 1
   isFixed: 1
   wallDamage: 0
+  levitMax: 0
   stepThreshold: 0
   health: 100
   armor: 0
@@ -70,6 +71,8 @@ MonoBehaviour:
   isZombie: 0
   isInsect: 0
   isMechanical: 1
+  isMech: 1
+  isNonLiving: 1
   isAlicorn: 0
   heroType: 
   hasHeroBonus: 0

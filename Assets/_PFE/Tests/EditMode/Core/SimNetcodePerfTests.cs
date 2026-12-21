@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using NUnit.Framework;
@@ -12,7 +12,7 @@ namespace PFE.Tests.EditMode.Core
     /// Measurement (not contract) tests for the steady-state replication loop: what one host tick and
     /// one client receive cost at realistic room populations, how many bytes leave the host per tick,
     /// and what the allocation pressure looks like. Drives the same transport-neutral wall the
-    /// contract tests use — real snapshot serializer, real envelope codec, real receiver — so the
+    /// contract tests use вЂ” real snapshot serializer, real envelope codec, real receiver вЂ” so the
     /// numbers name production code, not stand-ins. Numbers are reported through the test log; the
     /// only assertions are loop-integrity guards (a refused snapshot would silently skew every mean).
     /// </summary>
@@ -28,7 +28,7 @@ namespace PFE.Tests.EditMode.Core
             0xAAAA000000000001UL, 0xBBBB000000000001UL, 0xCCCC000000000001UL,
         };
 
-        // ── Payload builders (plausible values; nothing reads them on this path) ──
+        // в”Ђв”Ђ Payload builders (plausible values; nothing reads them on this path) в”Ђв”Ђ
 
         private static SimUnitState Unit(ulong hash, float px)
         {
@@ -169,7 +169,7 @@ namespace PFE.Tests.EditMode.Core
             return new SimPeerInterest(RoomHashes[0], adjacent);
         }
 
-        // ── Harness pieces mirroring SimReplicationLoopTests ──────────────────────
+        // в”Ђв”Ђ Harness pieces mirroring SimReplicationLoopTests в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         private sealed class FakeSource : ISimReplicationSnapshotSource
         {
@@ -267,7 +267,7 @@ namespace PFE.Tests.EditMode.Core
             public override string ToString() => $"avg={Avg:F3}ms max={MaxMs:F3}ms n={Ticks}";
         }
 
-        // ── The benchmark ─────────────────────────────────────────────────────────
+        // в”Ђв”Ђ The benchmark в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         [Category("Performance")]
@@ -378,23 +378,23 @@ namespace PFE.Tests.EditMode.Core
             double clientMsPerSnapshot = codecDecode.Avg + clientReceive.Avg + secondDeserialize.Avg;
             double bandwidthPerPeer = perPeerBytes * TicksPerSecond;
 
-            // v11 wire-size expectation, computed from the fixture so a packing regression is caught
-            // by name at the perf seam too: unit 85 B (v21: the dissolve-tip byte; v18 added the
-            // debt-progress byte) + motor 64 B (v10 record widths; see
-            // SimSnapshotRoundTripTests.V10RecordWireSizes_ArePinned), projectile
-            // 69 B, drop 37 B, one looted object 8 B, two doors 10 B, room hash+lifecycle 12 B, seven
-            // count prefixes 28 B; snapshot header 52 B (magic 4 + version 4 + tick 8 + seq 4 +
-            // revision 8 + baseline 8 + acked command tick 8 + room count 4 + journal count 4),
-            // envelope framing 29 B.
+            // v22 wire-size expectation, computed from the fixture so a packing regression is caught
+            // by name at the perf seam too: unit 97 B (v21 dissolve-tip byte + v22 robot block 12 B)
+            // + motor 64 B (v10 record widths; see
+            // SimSnapshotRoundTripTests.V10RecordWireSizes_ArePinned), projectile 69 B, drop 37 B,
+            // one looted object 9 B (v22 IsOpen bool appended), two doors 10 B, room hash+lifecycle
+            // 12 B, seven count prefixes 28 B; snapshot header 53 B (magic 4 + version 4 + tick 8 +
+            // seq 4 + revision 8 + baseline 8 + acked command tick 8 + enemy-activity code 1 + room
+            // count 4 + journal count 4), envelope framing 29 B.
             //
-            // The header grew by 8 in v11 (`AckedCommandTick`) and this literal was not carried
-            // along, so the benchmark failed at HEAD for a real reason: the number below is the
-            // wire's, not the codec's. Keep it in step with SimSnapshotSerializer.WriteTo — the
-            // room records are unchanged from v10.
-            const int snapshotHeaderBytes = 52;
+            // The header grew by 8 in v11 (`AckedCommandTick`) and by 1 in v21 (`EnemyActivityCode`),
+            // and this literal was not carried along, so the benchmark failed at HEAD for a real
+            // reason: the number below is the wire's, not the codec's. Keep it in step with
+            // SimSnapshotSerializer.WriteTo вЂ” the room records are unchanged from v10.
+            const int snapshotHeaderBytes = 53;
             const int envelopeFramingBytes = 29;
-            int expectedRoomBytes = unitsPerRoom * (85 + 64) + projectiles * 69 + dropped * 37
-                                    + 8 + 10 + 12 + 28;
+            int expectedRoomBytes = unitsPerRoom * (97 + 64) + projectiles * 69 + dropped * 37
+                                    + 9 + 10 + 12 + 28;
             int expectedPerPeerBytes = expectedRoomBytes * rooms + snapshotHeaderBytes + envelopeFramingBytes;
             Assert.AreEqual(expectedPerPeerBytes, (int)perPeerBytes,
                 "The v11 envelope size changed. Either a record codec regressed (see " +
@@ -430,7 +430,7 @@ namespace PFE.Tests.EditMode.Core
         /// names <see cref="SimReplicationHost.Receive"/>'s allocation, not the test's. Snapshots are
         /// dropped rather than applied: the client's deserialize builds a fresh world by design, and
         /// including it would bury the host-side signal. The snapshot payload itself is still
-        /// serialized inside <c>Tick</c> — that byte[] is the envelope contract and is expected.</para>
+        /// serialized inside <c>Tick</c> вЂ” that byte[] is the envelope contract and is expected.</para>
         ///
         /// <para><b>Why a bound and not a byte-for-byte pin.</b> Determinism guarantees identical wire
         /// bytes, not identical runtime allocation accounting across CLR versions. The bound is chosen
@@ -573,7 +573,7 @@ namespace PFE.Tests.EditMode.Core
         /// Heterogeneous-AOI allocation guard. Two peers with <b>different</b> room counts in their
         /// interest (peer 1: 1 room x 30 units, peer 2: 3 rooms x 90 units) both run on the same
         /// 30-unit-per-room projection. When the room/unit filter scratch lived on the host, the two
-        /// peers reallocated the shared arrays against each other on every tick — the arrays were
+        /// peers reallocated the shared arrays against each other on every tick вЂ” the arrays were
         /// sized for whichever peer ran last, so the next peer always saw a length mismatch and
         /// allocated again. Moving the sized scratch onto <see cref="SimReplicationHost.PeerState"/>
         /// makes each peer stabilize at its own AOI shape, so the only per-tick allocation left is the
@@ -602,7 +602,7 @@ namespace PFE.Tests.EditMode.Core
                 roomDeltas[i] = Room(i, unitsPerRoom, projectiles, dropped);
             }
 
-            // Peer 0 sees one room, peer 1 sees all three — the heterogeneous shape that used to
+            // Peer 0 sees one room, peer 1 sees all three вЂ” the heterogeneous shape that used to
             // thrash the host-level scratch arrays back and forth every tick.
             var bench = new Bench(Source(roomDeltas), peers,
                 peerIndex => InterestAll(peerIndex == 0 ? 1 : rooms));

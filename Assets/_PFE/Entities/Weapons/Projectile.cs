@@ -2686,6 +2686,30 @@ namespace PFE.Entities.Weapons
             // body ate infinite rounds and a penetrator stopped dead on it.
             if (damageable != null && damageable.CanBeHit)
             {
+                // AS3 `UnitDron.udarBullet()`'s override (UnitDron.as:319-354): a `dron3` can refuse
+                // the shot and slip sideways off it, returning -1 without ever calling
+                // `super.udarBullet()`. Asked BEFORE the damage report so no avoidance roll or damage
+                // spread is spent, and treated as a miss for the round's own fate (`evaded` below):
+                // no material impact sound, no sparks, no penetration spend, the round flies on (its
+                // `_struckUnits` entry stops it being tested against the same drone again).
+                if (damageable is IProjectileDeflector deflector)
+                {
+                    DamageContext directContext = EffectiveDamageContext();
+                    if (deflector.TryDeflectProjectile(in directContext, _velocity))
+                    {
+                        PlayImpactSound(other, impactPos, surfaceSound: false);
+
+                        // `if(sost < 3 && isVis && !invulner && param1.flame == 0) numbEmit(… txtMiss …)`
+                        // (`UnitDron.as:339-347`).
+                        if ((directContext.Weapon?.bulletFlame ?? 0) == 0)
+                        {
+                            _damageSystem?.PublishDeflectedMiss(damageable, other.transform.position);
+                        }
+
+                        return false;
+                    }
+                }
+
                 // `impactPos`, not `other.transform.position`, is the bullet's own contact point — and
                 // the two are deliberately different arguments. The second is the TARGET's position and
                 // becomes the floating number's anchor; the first is AS3's `param3.X/Y`, which is what
@@ -2703,6 +2727,11 @@ namespace PFE.Entities.Weapons
                 // announce a hit the game just decided did not happen.
                 PlayImpactSound(other, impactPos, surfaceSound: !evaded);
                 soundPlayed = true;
+
+                if (!evaded)
+                {
+                    EmitUnitImpactSparks(other, impactPos);
+                }
 
                 if (_penetration > 0f)
                 {
@@ -2818,6 +2847,37 @@ namespace PFE.Entities.Weapons
         {
             ImpactSoundResolver.Resolve(material, _hasDamageContext, _damageContext,
                 impactPos, _soundService, _impactSoundTable, surfaceSound);
+        }
+
+        /// <summary>
+        /// AS3 <c>Bullet.popadalo(mat)</c>'s spark arm (<c>weapon/Bullet.as:339-365</c>) for a round
+        /// stopping on a <b>mechanical</b> unit. <c>Unit.udarBullet</c> returns <c>1</c> for
+        /// <c>mat == 1</c> (<c>Unit.as:4096</c>), and <c>Bullet.popadalo(1)</c> emits <c>iskr_bul</c>
+        /// with a count from the round's damage and the decal gate <c>1..6</c>. Non-mechanical unit
+        /// hits return <c>10</c> (flesh) and throw blood, not sparks.
+        /// </summary>
+        private void EmitUnitImpactSparks(Collider2D other, Vector3 impactPos)
+        {
+            if (_particles == null || !_hasDamageContext) return;
+            if (ImpactSoundResolver.DetectMaterial(other) != SurfaceMaterial.Metal) return;
+
+            PFE.Core.Rng.IRngService rng = PresentationRng();
+            float roll = rng != null ? rng.NextFloat() : 0f;
+
+            PFE.Systems.Particles.ParticleEmit? plan = PFE.Systems.Particles.BulletImpactRules.PlanSparks(
+                (int)_decalType,
+                material: 1,
+                damage: _remainingDamage,
+                roll: roll,
+                alicorn: false,
+                // AS3's dx/dy are pixels/frame, Y down. The magnitude cancels inside the rule; only
+                // the direction is read, so the Unity velocity's scale is irrelevant and Y is mirrored.
+                as3DeltaX: _velocity.x,
+                as3DeltaY: -_velocity.y);
+
+            if (plan == null) return;
+
+            _particles.Emit(plan.Value.Id, impactPos, plan.Value.Spec);
         }
 
         // The tile seam of the room holding a world-space point — what a blast sweeps. Null when the

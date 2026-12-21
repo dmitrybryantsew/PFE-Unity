@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Reflection;
 using Type = System.Type;
 using NUnit.Framework;
@@ -18,20 +18,20 @@ using PFE.Systems.Map.Rendering;
 namespace PFE.Tests.Editor.Combat
 {
     /// <summary>
-    /// Pins AS3's <c>sost == 3</c> — a dead unit is a <b>body in the world</b>, not a no-op.
+    /// Pins AS3's <c>sost == 3</c> вЂ” a dead unit is a <b>body in the world</b>, not a no-op.
     ///
     /// <para><b>What was broken, so a future reader knows what these assertions are defending.</b>
     /// The port had no <c>sost</c> at all and used <c>IsAlive</c> as the stand-in for two different
     /// oracle states: <c>sost &gt;= 3</c> ("not a valid target") and <c>sost == 4</c> ("removed from
     /// the world"). Every damage source gated on it, so a corpse could not be damaged, could not be
-    /// penetrated, and — because the projectile's stop path is unconditional — ate an unlimited
+    /// penetrated, and вЂ” because the projectile's stop path is unconditional вЂ” ate an unlimited
     /// number of rounds. The single predicate is now two: <see cref="UnitController.IsAlive"/> for
     /// behaviour and <see cref="UnitController.CanBeHit"/> for "may a round interact with this".
     /// See <c>docs/AUDIT_corpse_damage_and_piercing_2026-10-18.md</c>.</para>
     ///
     /// <para><b>Why these are EditMode tests and not pure math.</b> The overkill arithmetic is pinned
     /// separately in <see cref="CorpseDamageMathTests"/>; what is left here is the <i>state machine</i>
-    /// — who leaves a body, what a body answers to a damage source, and when it stops answering. That
+    /// вЂ” who leaves a body, what a body answers to a damage source, and when it stops answering. That
     /// lives on <c>UnitController</c>, so the fixture has to build one. <c>Awake</c>/<c>OnEnable</c> do
     /// not run for <c>AddComponent</c> in EditMode, which is why <see cref="UnitController.Initialize"/>
     /// is called explicitly and why the rigidbody and collider are added by hand: <c>Initialize</c>
@@ -105,7 +105,7 @@ namespace PFE.Tests.Editor.Combat
         private void KillUnit() => _unit.TakeDamage(_stats.MaxHp.Value);
 
         /// <summary>
-        /// The corpse record this no-world fixture writes — the unit's local fallback slot, read the
+        /// The corpse record this no-world fixture writes вЂ” the unit's local fallback slot, read the
         /// same way <c>UnitWorldCorpseTests</c> reads it.
         /// </summary>
         private static UnitCorpseData CorpseOf(UnitController unit)
@@ -118,7 +118,7 @@ namespace PFE.Tests.Editor.Combat
 
         /// <summary>
         /// The raw overkill accumulator, bypassing the <see cref="UnitStats.Overkill"/> getter's
-        /// positive-HP self-clear — the only way to prove a revive actually reset it.
+        /// positive-HP self-clear вЂ” the only way to prove a revive actually reset it.
         /// </summary>
         private static float RawOverkill(UnitStats stats)
         {
@@ -155,13 +155,13 @@ namespace PFE.Tests.Editor.Combat
             }
         }
 
-        // ── What a death leaves behind (Unit.as:4302-4368) ──────────────────────
+        // в”Ђв”Ђ What a death leaves behind (Unit.as:4302-4368) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         /// <summary>
         /// <see cref="UnitController.Died"/> is the seam a room's death-script latch listens on
         /// (<c>AreaTriggerSystem.OnUnitDestroyed</c>, which is AS3 <c>die()</c>'s <c>runScript()</c> at
-        /// <c>Unit.as:4392</c>). It has to be <b>once per death</b>: a death script is a cutscene —
-        /// <c>megabossDie</c> fades the screen and <c>goto</c>s to another room — so a second raise
+        /// <c>Unit.as:4392</c>). It has to be <b>once per death</b>: a death script is a cutscene вЂ”
+        /// <c>megabossDie</c> fades the screen and <c>goto</c>s to another room вЂ” so a second raise
         /// replays it over the player.
         ///
         /// <para>The corpse hit is the case that would break it. AS3 re-enters <c>die()</c> on every hit
@@ -181,7 +181,7 @@ namespace PFE.Tests.Editor.Combat
 
             KillUnit();
             Assert.That(fired, Is.EqualTo(1),
-                "the killing blow must raise Died exactly once — this is what starts `scrDie`");
+                "the killing blow must raise Died exactly once вЂ” this is what starts `scrDie`");
 
             _unit.TakeDamage(10f);
             Assert.That(fired, Is.EqualTo(1),
@@ -201,10 +201,10 @@ namespace PFE.Tests.Editor.Combat
             // else (Bullet.as:513); `sost == 3` passes it. While CanBeHit was IsAlive, every damage
             // source skipped the body entirely.
             Assert.That(_unit.CanBeHit, Is.True,
-                "a corpse is sost == 3, which is inside the oracle's sost == 4 filter — a round must " +
+                "a corpse is sost == 3, which is inside the oracle's sost == 4 filter вЂ” a round must " +
                 "still be able to hit it.");
 
-            Assert.That(_unit.IsInWorld, Is.True, "sost < 4 — still in loc.units and still drawn");
+            Assert.That(_unit.IsInWorld, Is.True, "sost < 4 вЂ” still in loc.units and still drawn");
         }
 
         [Test]
@@ -214,7 +214,7 @@ namespace PFE.Tests.Editor.Combat
             _unit.TakeDamage(60f);
 
             // AS3's hp is unclamped, so this would read -60 there. The port keeps the bar at 0 and
-            // banks the part below the line separately — the two are equivalent for the only question
+            // banks the part below the line separately вЂ” the two are equivalent for the only question
             // the code asks (`hp > -maxhp * 2`).
             Assert.That(_stats.CurrentHp.Value, Is.EqualTo(0f).Within(1e-3f),
                 "the bar itself must not go negative; nothing in the port renders a negative HP");
@@ -233,7 +233,7 @@ namespace PFE.Tests.Editor.Combat
 
             Assert.That(_stats.CorpseDestroyed, Is.True, "exactly 2 x maxhp reaches the threshold");
 
-            // BloodType.Red, so die() takes `initBurn(4 + blood)` — a 40-frame burn, not an instant
+            // BloodType.Red, so die() takes `initBurn(4 + blood)` вЂ” a 40-frame burn, not an instant
             // removal. It is still a corpse on this frame, which is the part that looks like a bug
             // until you read Unit.as:4347-4353.
             Assert.That(_unit.IsCorpse, Is.True);
@@ -256,7 +256,7 @@ namespace PFE.Tests.Editor.Combat
 
             for (int i = half; i < CorpseDamageMath.DissolveFrames; i++) _unit.TickCorpse();
 
-            // Unit.as:1839-1843 — `burn.vse` true -> exterminate().
+            // Unit.as:1839-1843 вЂ” `burn.vse` true -> exterminate().
             Assert.That(_unit.IsCorpseRemoved, Is.True);
             Assert.That(_unit.CanBeHit, Is.False, "sost == 4 is the state every damage filter excludes");
             Assert.That(_unit.IsInWorld, Is.False);
@@ -273,7 +273,7 @@ namespace PFE.Tests.Editor.Combat
             KillUnit();
             _unit.TakeDamage(200f);
 
-            // `trup && blood > 0` fails, so die() falls through to `expl(); exterminate()` — no burn,
+            // `trup && blood > 0` fails, so die() falls through to `expl(); exterminate()` вЂ” no burn,
             // no 40 frames, gone on the spot.
             Assert.That(_unit.IsCorpseRemoved, Is.True);
             Assert.That(_unit.CanBeHit, Is.False);
@@ -282,7 +282,7 @@ namespace PFE.Tests.Editor.Combat
         [Test]
         public void UnitThatLeavesNoCorpse_IsRemovedAtDeath()
         {
-            // `trup='0'` — rat, tarakan, ant (AllData.as). AS3: expl(); exterminate() on the death
+            // `trup='0'` вЂ” rat, tarakan, ant (AllData.as). AS3: expl(); exterminate() on the death
             // blow itself, with no body and no death row.
             _definition.leavesCorpse = false;
 
@@ -309,7 +309,7 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(_collider.enabled, Is.True);
         }
 
-        // ── The once-only death reaction (latent bug the fix would have activated) ──
+        // в”Ђв”Ђ The once-only death reaction (latent bug the fix would have activated) в”Ђв”Ђ
 
         [Test]
         public void OnDeath_IsRaisedOnce_AcrossManyCorpseHits()
@@ -318,8 +318,8 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(_unit.DeathCalls, Is.EqualTo(1));
 
             // AS3 re-enters die() on every hit that lands on a corpse (Unit.as:3713-3745). The port's
-            // OnDeath awards XP with no guard of its own — loot was guarded by `_lootDropped`, the XP
-            // award was not — so enabling corpse damage without this latch would have paid the player
+            // OnDeath awards XP with no guard of its own вЂ” loot was guarded by `_lootDropped`, the XP
+            // award was not вЂ” so enabling corpse damage without this latch would have paid the player
             // again for every round that hit a body.
             for (int i = 0; i < 10; i++) _unit.TakeDamage(5f);
 
@@ -328,7 +328,7 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(_unit.IsCorpse, Is.True, "50 overkill is well under the 200 threshold");
         }
 
-        // ── The resolved-outcome path (what DamageSystem actually calls) ──────────
+        // в”Ђв”Ђ The resolved-outcome path (what DamageSystem actually calls) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void ApplyDamage_OnACorpse_SpendsOnlyTheHpHalf()
@@ -346,7 +346,7 @@ namespace PFE.Tests.Editor.Combat
                 "an item the body is no longer holding");
         }
 
-        // ── Post-death hits re-enter die() with the hit's own damage type (Unit.as:3713-3745) ──
+        // в”Ђв”Ђ Post-death hits re-enter die() with the hit's own damage type (Unit.as:3713-3745) в”Ђв”Ђ
 
         [TestCase(DamageType.Plasma)]
         [TestCase(DamageType.Acid)]
@@ -360,7 +360,7 @@ namespace PFE.Tests.Editor.Combat
 
             UnitCorpseData record = CorpseOf(_unit);
             Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving),
-                "plasma/acid dissolves unconditionally — no 2x maxhp overkill is needed");
+                "plasma/acid dissolves unconditionally вЂ” no 2x maxhp overkill is needed");
             Assert.That(record.Tip, Is.EqualTo(DesintegrTip.Plasma));
             Assert.That(record.LastDamageType, Is.EqualTo(type));
             Assert.That(_unit.IsCorpse, Is.True);
@@ -405,7 +405,7 @@ namespace PFE.Tests.Editor.Combat
 
             UnitCorpseData record = CorpseOf(_unit);
             Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving),
-                "the damage-type arm outranks the bloodless destroy arm — a plasma/acid/cryo hit " +
+                "the damage-type arm outranks the bloodless destroy arm вЂ” a plasma/acid/cryo hit " +
                 "starts the dissolve instead of exterminating the body");
             Assert.That(record.Tip, Is.EqualTo(expectedTip));
             Assert.That(_unit.IsCorpseRemoved, Is.False);
@@ -482,7 +482,7 @@ namespace PFE.Tests.Editor.Combat
             UnitCorpseData record = CorpseOf(_unit);
             Assert.That(record.State, Is.EqualTo(CorpseState.Dissolving));
             Assert.That(record.Tip, Is.EqualTo(DesintegrTip.Plasma),
-                "the already-running dissolve keeps its preset — a later weapon type cannot switch it");
+                "the already-running dissolve keeps its preset вЂ” a later weapon type cannot switch it");
             Assert.That(record.DissolveFrames, Is.EqualTo(2f).Within(1e-3f),
                 "the dissolve must not restart");
             Assert.That(record.LastDamageType, Is.EqualTo(DamageType.Plasma),
@@ -550,7 +550,7 @@ namespace PFE.Tests.Editor.Combat
             }
         }
 
-        // ── Getting back up (boss second life, zombie resurrect) ─────────────────
+        // в”Ђв”Ђ Getting back up (boss second life, zombie resurrect) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void ReviveFromCorpse_UndoesTheRemoval()
@@ -574,7 +574,7 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(_unit.IsAlive, Is.True);
             Assert.That(_unit.CanBeHit, Is.True,
                 "a revive that only wrote HP would leave an invisible, intangible unit that every " +
-                "damage source skips — the same bug as the corpse, one state over");
+                "damage source skips вЂ” the same bug as the corpse, one state over");
             Assert.That(_collider.enabled, Is.True);
             Assert.That(_unit.IsInWorld, Is.True);
         }
@@ -591,7 +591,7 @@ namespace PFE.Tests.Editor.Combat
             Assert.That(_collider.enabled, Is.True);
         }
 
-        // ── Fix 3: revive resets, no mid-dissolve resurrection, shader-less tip reset ──
+        // в”Ђв”Ђ Fix 3: revive resets, no mid-dissolve resurrection, shader-less tip reset в”Ђв”Ђ
 
         [Test]
         public void ReviveFromCorpse_ClearsDeathLatchAndOverkill_SoASecondDeathRaisesAndLeavesABody()
@@ -621,7 +621,7 @@ namespace PFE.Tests.Editor.Combat
             _unit.TakeDamage(160f);
 
             Assert.That(died, Is.EqualTo(2),
-                "the second lethal blow must raise Died — a stale death latch hides it");
+                "the second lethal blow must raise Died вЂ” a stale death latch hides it");
             Assert.That(CorpseOf(_unit).State, Is.EqualTo(CorpseState.Corpse),
                 "the second death must leave an ordinary corpse, not inherit the first body's overkill");
             Assert.That(RawOverkill(_stats), Is.EqualTo(60f).Within(1e-3f),
@@ -697,7 +697,7 @@ namespace PFE.Tests.Editor.Combat
                 zombie.TakeDamage(100f);
                 Assert.That(zombie.IsAlive, Is.False);
                 Assert.That(died, Is.EqualTo(2),
-                    "the second death must raise Died — ReviveFromCorpse must clear the death latch");
+                    "the second death must raise Died вЂ” ReviveFromCorpse must clear the death latch");
                 Assert.That(CorpseOf(zombie).State, Is.EqualTo(CorpseState.Corpse),
                     "the second death must enter a fresh corpse");
                 Assert.That(zombie.CanBeHit, Is.True);
@@ -1063,7 +1063,7 @@ namespace PFE.Tests.Editor.Combat
         {
             var definition = Track(ScriptableObject.CreateInstance<UnitDefinition>());
             definition.id = id;
-            definition.health = 100f;
+            definition.health = 100;
             definition.leavesCorpse = true;
             definition.bloodType = bloodType;
             return definition;
@@ -1439,7 +1439,7 @@ namespace PFE.Tests.Editor.Combat
     /// <summary>
     /// Pins Fix 6 (dissolve replication): the host stamps the corpse dissolve onto
     /// <see cref="SimUnitState"/> and a mirrored client turns those fields back into the same
-    /// view-only dissolve — without ever entering the authoritative corpse state machine, raising a
+    /// view-only dissolve вЂ” without ever entering the authoritative corpse state machine, raising a
     /// second death, or mutating its own <c>CorpseData</c>.
     /// </summary>
     [TestFixture]
@@ -1550,7 +1550,7 @@ namespace PFE.Tests.Editor.Combat
             }
         }
 
-        // ── Host half: the record carries the corpse lifecycle ─────────────────
+        // в”Ђв”Ђ Host half: the record carries the corpse lifecycle в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void HostProjection_StampsDeadAndDissolveFields_AndClearsWhenRemoved()
@@ -1596,7 +1596,7 @@ namespace PFE.Tests.Editor.Combat
                 "the host hides the body on removal, so the client hides it once the dissolve finishes");
         }
 
-        // ── Client half: the record drives a view-only dissolve ────────────────
+        // в”Ђв”Ђ Client half: the record drives a view-only dissolve в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void MirroredClient_RendersHostDissolve_WithoutStartingItsOwnCorpse()
@@ -1720,3 +1720,4 @@ namespace PFE.Tests.Editor.Combat
         }
     }
 }
+

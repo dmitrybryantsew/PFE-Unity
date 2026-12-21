@@ -144,7 +144,16 @@ namespace PFE.Systems.Audio
         }
 
         // ── Surface detection ─────────────────────────────────────────────────
-        private static SurfaceMaterial DetectMaterial(UnityEngine.Collider2D col)
+
+        /// <summary>
+        /// The surface material a collider answers — AS3's <c>mat</c> returned by
+        /// <c>Unit.udarBullet</c> (<c>Unit.as:4095-4104</c>) or read off a tile. Public because the
+        /// projectile's spark path asks the same question the sound path does: a mechanical unit is
+        /// <c>mat = 1</c>, which is both <c>hit_metal</c> and the <c>iskr_bul</c> burst
+        /// (<c>Bullet.as:341-365, 618-621</c>), and two independent predicates would be two chances
+        /// to disagree.
+        /// </summary>
+        public static SurfaceMaterial DetectMaterial(UnityEngine.Collider2D col)
         {
             if (col == null) return SurfaceMaterial.Default;
 
@@ -152,9 +161,19 @@ namespace PFE.Systems.Audio
             var surf = col.GetComponent<IHasSurfaceMaterial>();
             if (surf != null) return surf.SurfaceMaterial;
 
-            // 2. Living entity → Flesh (sound further qualified by DamageType in table).
+            // 2. Living entity → Flesh (sound further qualified by DamageType in table), except a
+            //    mechanical unit: `UnitAIRobot` sets `mat = 1` (`UnitAIRobot.as:54`) and `UnitPon`
+            //    authors its footstep from the same bit, so a robot hit is metal.
             var damageable = col.GetComponent<PFE.Systems.Combat.IDamageable>();
-            if (damageable != null) return SurfaceMaterial.Flesh;
+            if (damageable != null)
+            {
+                if (damageable is PFE.Entities.Units.UnitController unit && unit.IsMechanical)
+                {
+                    return SurfaceMaterial.Metal;
+                }
+
+                return SurfaceMaterial.Flesh;
+            }
 
             // 3. No material information available.
             return SurfaceMaterial.Default;

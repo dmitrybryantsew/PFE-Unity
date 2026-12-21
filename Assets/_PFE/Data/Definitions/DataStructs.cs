@@ -283,6 +283,12 @@ namespace PFE.Data.Definitions
     public class AnimationSet
     {
         public AnimationFrame stay;
+        /// <summary>
+        /// AS3 <c>wake</c> — a <b><c>vclass</c> label</b> selected by <c>UnitMsp.animate()</c>
+        /// (<c>UnitMsp.as:126-130</c>: <c>vis.osn.gotoAndStop("wake")</c> for aiState 2/4). The only
+        /// author is <c>visualMsp</c>'s <c>osn</c> selector; no <c>&lt;blit&gt;</c> row declares it.
+        /// </summary>
+        public AnimationFrame wake;
         public AnimationFrame walk;
         public AnimationFrame trot;
         public AnimationFrame run;
@@ -412,6 +418,7 @@ namespace PFE.Data.Definitions
             switch (as3Id)
             {
                 case "stay": stay = frame; break;
+                case "wake": wake = frame; break;
                 case "walk": walk = frame; break;
                 case "trot": trot = frame; break;
                 case "run": run = frame; break;
@@ -437,7 +444,7 @@ namespace PFE.Data.Definitions
         /// <summary>Every AS3 id this set can hold.</summary>
         public static readonly string[] As3Ids =
         {
-            "stay", "walk", "trot", "run", "jump", "die", "death", "fall", "sit", "fly", "dig",
+            "stay", "wake", "walk", "trot", "run", "jump", "die", "death", "fall", "sit", "fly", "dig",
             "plav", "polz", "laz", "pre", "attack", "derg", "super", "bac", "cast"
         };
 
@@ -459,13 +466,14 @@ namespace PFE.Data.Definitions
         /// <c>gotoAndStop</c>. <c>grep "blit id='bac'"</c> and <c>grep "blit id='cast'"</c> are both 0 —
         /// that is the check, not the comment.</para>
         /// </remarks>
-        public static readonly string[] VclassOnlyIds = { "bac", "cast" };
+        public static readonly string[] VclassOnlyIds = { "wake", "bac", "cast" };
 
         AnimationFrame GetMapped(string as3Id)
         {
             switch (as3Id)
             {
                 case "stay": return stay;
+                case "wake": return wake;
                 case "walk": return walk;
                 case "trot": return trot;
                 case "run": return run;

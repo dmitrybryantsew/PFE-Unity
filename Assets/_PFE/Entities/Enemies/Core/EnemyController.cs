@@ -20,7 +20,8 @@ namespace PFE.Entities.Enemies
     /// </summary>
     public class EnemyController : UnitController,
         PFE.Systems.Combat.IDamageContextSink,
-        PFE.Systems.Combat.IIncomingDamageScaler
+        PFE.Systems.Combat.IIncomingDamageScaler,
+        PFE.Systems.Combat.IProjectileDeflector
     {
         protected EnemyBrain _brain;
 
@@ -296,6 +297,62 @@ namespace PFE.Entities.Enemies
         }
 
         /// <summary>
+        /// Release (or hold) the trigger on every weapon mount this enemy carries. Used by the
+        /// frozen / stunned gates, which skip the family tick that would otherwise clear it — a
+        /// mount latched on at the moment of a freeze would keep firing forever.
+        /// </summary>
+        public void SetAllWeaponMountsFiring(bool firing)
+        {
+            for (int i = 0; i < _weaponMountOrder.Count; i++)
+            {
+                _weaponMountOrder[i]?.SetFiring(firing);
+            }
+        }
+
+        /// <summary>How many shots every mount has fired, used by the replicated muzzle cue.</summary>
+        public int TotalShotsFired
+        {
+            get
+            {
+                int total = 0;
+                for (int i = 0; i < _weaponMountOrder.Count; i++)
+                {
+                    EnemyWeaponMount mount = _weaponMountOrder[i];
+                    if (mount != null) total += mount.ShotsFired;
+                }
+                return total;
+            }
+        }
+
+        /// <summary>The first equipped weapon's muzzle-flare particle id, or null.</summary>
+        public string FirstMuzzleFlareId
+        {
+            get
+            {
+                for (int i = 0; i < _weaponMountOrder.Count; i++)
+                {
+                    EnemyWeaponMount mount = _weaponMountOrder[i];
+                    if (mount == null || mount.Definition == null) continue;
+                    if (!string.IsNullOrEmpty(mount.Definition.muzzleFlareId))
+                    {
+                        return mount.Definition.muzzleFlareId;
+                    }
+                }
+                return null;
+            }
+        }
+
+        /// <summary>Hide every held weapon sprite on a mirrored death (the oracle's dropLoot hides
+        /// the gun the unit carried).</summary>
+        public void HideAllHeldWeaponVisuals()
+        {
+            for (int i = 0; i < _weaponMountOrder.Count; i++)
+            {
+                _weaponMountOrder[i]?.SetHeldVisualVisible(false);
+            }
+        }
+
+        /// <summary>
         /// Aim every weapon this enemy carries at one world point — AS3's <c>celX</c>/<c>celY</c>
         /// (<c>Unit.as:4703-4735</c>), which every <c>Weapon.actions()</c> reads to compute its barrel
         /// angle (<c>Weapon.as:1074-1086</c>).
@@ -413,6 +470,18 @@ namespace PFE.Entities.Enemies
 
             return UnitLevelRules.WeaponDamageScale(UnitLevel);
         }
+
+        /// <summary>
+        /// The full per-mount damage multiplier a fresh mount for <paramref name="def"/> must carry:
+        /// the held elite factor times the archetype's level scale. One accessor so
+        /// <see cref="EquipWeapon"/> and an archetype's own post-equip tuning (the Gutsy variant's
+        /// <c>*= 2</c>) compose the same three factors rather than one overwriting another.
+        /// </summary>
+        protected float WeaponDamageMultiplier(WeaponDefinition def)
+            => _eliteWeaponDamageMultiplier * LevelWeaponDamageScale(def);
+
+        /// <summary>The held elite factor alone, for an archetype composing it with its own factors.</summary>
+        protected float EliteWeaponDamageMultiplier => _eliteWeaponDamageMultiplier;
 
         /// <summary>
         /// AS3 <c>UnitBossNecr.spawn()</c>'s damage scaling (<c>:669-674</c>) — a summon fights at
@@ -654,7 +723,7 @@ namespace PFE.Entities.Enemies
             // Two per-instance factors stamp every mount this unit ever builds — the starred enemy's
             // and the room level's — including one built by a re-roll long after both were known. See
             // _eliteWeaponDamageMultiplier for why the factors are held rather than applied once.
-            float damageScale = _eliteWeaponDamageMultiplier * LevelWeaponDamageScale(def);
+            float damageScale = WeaponDamageMultiplier(def);
             if (!Mathf.Approximately(damageScale, 1f) && mount.Controller != null)
             {
                 mount.Controller.State.DamageScale *= damageScale;
@@ -858,6 +927,18 @@ namespace PFE.Entities.Enemies
         float PFE.Systems.Combat.IIncomingDamageScaler.IncomingDamageScale(in PFE.Systems.Weapons.DamageContext context)
         {
             return _brain != null ? _brain.IncomingDamageScale(in context) : 1f;
+        }
+
+        /// <summary>
+        /// Pre-report deflection hook — see <see cref="PFE.Systems.Combat.IProjectileDeflector"/>.
+        /// Forwarded to the brain like the two interfaces above: the rule is the archetype's
+        /// (<c>UnitDron.udarBullet</c> for <c>dron3</c>) and the controller is only the object the
+        /// projectile and melee volume hold.
+        /// </summary>
+        bool PFE.Systems.Combat.IProjectileDeflector.TryDeflectProjectile(
+            in PFE.Systems.Weapons.DamageContext context, Vector2 projectileVelocityUnitsPerSecond)
+        {
+            return _brain != null && _brain.TryDeflectProjectile(in context, projectileVelocityUnitsPerSecond);
         }
 
         protected override void OnDeath()

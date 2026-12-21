@@ -210,10 +210,12 @@ namespace PFE.Tests.EditMode.Sim.Status
         [Test]
         public void Guards_TheElectricalArmRequiresAMachineAndTheWeaponArmRefusesOne()
         {
-            // Unit.as:3751 vs :3810 — opposite class gates, deliberately.
-            Assert.That(UnitStatusMath.CanReceiveElectricalStun(isMechanical: true, isAlive: true), Is.True);
-            Assert.That(UnitStatusMath.CanReceiveElectricalStun(isMechanical: false, isAlive: true), Is.False);
-            Assert.That(UnitStatusMath.CanReceiveElectricalStun(isMechanical: true, isAlive: false), Is.False);
+            // Unit.as:3751 vs :3810 — opposite class gates, deliberately. The electrical arm's first
+            // argument is `opt.robot`, NOT the broader `mech || opt.robot` that the weapon-stun arm
+            // refuses; a mech-only unit is not Robot-family in the data.
+            Assert.That(UnitStatusMath.CanReceiveElectricalStun(isRobot: true, isAlive: true), Is.True);
+            Assert.That(UnitStatusMath.CanReceiveElectricalStun(isRobot: false, isAlive: true), Is.False);
+            Assert.That(UnitStatusMath.CanReceiveElectricalStun(isRobot: true, isAlive: false), Is.False);
             Assert.That(UnitStatusMath.CanReceiveStun(isMechanical: true, isAlive: true), Is.False);
 
             Assert.That(UnitStatusMath.IsElectrical(PFE.Data.Definitions.DamageType.Spark), Is.True);

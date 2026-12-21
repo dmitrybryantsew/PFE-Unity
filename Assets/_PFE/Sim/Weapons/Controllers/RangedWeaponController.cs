@@ -821,6 +821,14 @@ namespace PFE.Systems.Weapons.Controllers
             damCtx = damCtx.WithScaledDamage(
                 WeaponWearMath.BaseDamageMultiplier(breaking) * State.DamageScale, 1f);
 
+            // `damageExpl *= …` — the explosion half has its own per-instance factor so a boss's
+            // setLevel can scale `robomlau2`/`robogas` blast damage without scaling the direct-only
+            // `dronmlau` rule (see WeaponRuntimeState.ExplosionDamageScale).
+            if (!Mathf.Approximately(State.ExplosionDamageScale, 1f))
+            {
+                damCtx = damCtx.WithScaledExplosionDamage(State.ExplosionDamageScale);
+            }
+
             // ── Cues (same for all pellets) ───────────────────────────────────
             bool playSound = State.KolShoot % Mathf.Max(1, _def.magazineSize > 0 ? 1 : 1) == 0;
             // sndShoot_n is not currently a field on WeaponDefinition — default to 1.

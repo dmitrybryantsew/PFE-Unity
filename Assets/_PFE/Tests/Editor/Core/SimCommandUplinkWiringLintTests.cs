@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using NUnit.Framework;
 using PFE.Tests.Editor.Common;
 
@@ -60,12 +60,12 @@ namespace PFE.Tests.Editor.Core
         {
             // Pinned to the current number, not to 11: the v11 form of this assertion outlived three
             // bumps and could never fail, which is the exact failure mode a stripped-source lint is
-            // supposed to prevent. A bump must update this line in the same commit — v21 appends
-            // SimUnitState.DissolveTip so a mirrored client draws the host's dissolve preset.
-            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 21;",
-                "The handshake shares this constant. A rollback to 20 admits a peer that would " +
+            // supposed to prevent. A bump must update this line in the same commit — v22 appends
+            // the robot replication block on top of v21's SimUnitState.DissolveTip.
+            AssertContains(Read(SerializerPath), "CurrentProtocolVersion = 22;",
+                "The handshake shares this constant. A rollback to 21 admits a peer that would " +
                 "misread every unit record one byte short — and a mirrored client would have no " +
-                "dissolve preset to draw.");
+                "dissolve preset to draw or robot state to mirror.");
             AssertContains(Read(EnvelopePath), "PlayerCommandBatch = 8",
                 "The first intent-carrying kind must keep a stable wire value.");
             AssertContains(Read(EnvelopePath), "PeerRoomTransition = 9",
@@ -98,7 +98,7 @@ namespace PFE.Tests.Editor.Core
             AssertContains(body, "writer.Write((ushort)Buttons);",
                 "Buttons is the branch key for both conditional blocks and must be on the wire first.");
             AssertBefore(body, "writer.Write((ushort)Buttons);", "writer.Write(TargetRoomHash);",
-                "The interact target must come after Buttons, inside the InteractPressed branch — " +
+                "The interact target must come after Buttons, inside the InteractPressed branch вЂ” " +
                 "a v9-style unconditional write would re-frame every command in the batch.");
             AssertBefore(body, "writer.Write((ushort)Buttons);", "writer.Write(CursorWorldX);",
                 "The teleport cursor must come after Buttons, inside the TeleportHeld branch.");
@@ -117,7 +117,7 @@ namespace PFE.Tests.Editor.Core
                 "private void HandlePeerRoomTransition(SimReplicationEnvelope envelope)");
             AssertContains(body, "AcceptEnvelope(",
                 "Room transitions must share the per-peer reliable high-water mark with acks and " +
-                "interest — command batches keep their own watermark, so this stream stays ordered.");
+                "interest вЂ” command batches keep their own watermark, so this stream stays ordered.");
             AssertContains(body, "_roomTransitions.Apply(",
                 "The admitted declaration must reach the consumer that moves the peer's body.");
             AssertContains(body, "AcceptedRoomTransitionCount++",
@@ -166,7 +166,7 @@ namespace PFE.Tests.Editor.Core
             AssertContains(body, "AcceptEnvelope(",
                 "Command batches must be gated by a per-peer high-water mark against replays.");
             AssertContains(body, "peer.ClientCommandEnvelopeSequence",
-                "Wave 1A: batches ride their own unreliable channel and watermark — the host must " +
+                "Wave 1A: batches ride their own unreliable channel and watermark вЂ” the host must " +
                 "NOT consult the reliable mark here, or a fast batch would age out a slower ack.");
             Assert.That(body, Does.Not.Contain("peer.ClientEnvelopeSequence"),
                 "Absent control: touching the reliable watermark in the command handler reintroduces " +
@@ -219,7 +219,7 @@ namespace PFE.Tests.Editor.Core
                 + "it: a container open must not be observable before the intent that asked for it.");
             AssertContains(source, "commands, firstNew, envelope.PeerId, slot, _interacts",
                 "Dispatch must receive the fresh index. Passing 0 would re-open the chest once per "
-                + "redundant batch — the double-loot bug reintroduced by the transport.");
+                + "redundant batch вЂ” the double-loot bug reintroduced by the transport.");
             AssertContains(source, "OverlapWasRewritten",
                 "Re-delivered commands must be byte-identical to what was applied under that tick.");
             AssertBefore(source, "for (int i = 0; i < firstNew; i++)", "peer.Applied.Enqueue",

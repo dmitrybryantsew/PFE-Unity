@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
@@ -11,7 +11,7 @@ using PFE.Sim.State;
 namespace PFE.Tests.EditMode.Core
 {
     /// <summary>
-    /// Phase 5: the executable contract for the client → host command uplink.
+    /// Phase 5: the executable contract for the client в†’ host command uplink.
     ///
     /// <para><b>End to end still means bytes.</b> Every envelope in the session tests crosses the
     /// real <c>SimReplicationEnvelopeSerializer</c>, and every batch crosses the real payload codec.
@@ -20,8 +20,8 @@ namespace PFE.Tests.EditMode.Core
     /// <para><b>The folded-tape fact is deliberately pinned.</b> <c>PlayerController</c> increments
     /// its sequence once per render frame while <c>PlayerCommandTape</c> folds several frames into
     /// one sim-tick command that keeps the first frame's sequence. The fixtures therefore use gapped
-    /// sequences (1, 4, 7, …). A guard demanding +1 would be green in a synthetic fixture and would
-    /// refuse every honest batch in the game — so the test asserts the gap is <i>accepted</i> and
+    /// sequences (1, 4, 7, вЂ¦). A guard demanding +1 would be green in a synthetic fixture and would
+    /// refuse every honest batch in the game вЂ” so the test asserts the gap is <i>accepted</i> and
     /// only a rewind is refused.</para>
     /// </summary>
     [TestFixture]
@@ -33,7 +33,7 @@ namespace PFE.Tests.EditMode.Core
         private const int ChunkSize = 16;
         private const ulong RoomA = 0xAAAA000000000001UL;
 
-        // ── Harness ───────────────────────────────────────────────────────────
+        // в”Ђв”Ђ Harness в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         private sealed class FakeSource : ISimReplicationSnapshotSource
         {
@@ -170,7 +170,7 @@ namespace PFE.Tests.EditMode.Core
             }
 
             /// <summary>Publish the newest window of the persistent tape. The returned envelope is
-            /// recorded but not delivered — the fixture chooses when and how many times to deliver.</summary>
+            /// recorded but not delivered вЂ” the fixture chooses when and how many times to deliver.</summary>
             public SimReplicationEnvelope[] Send(int windowSize, params int[] ticks)
             {
                 Append(ticks);
@@ -305,7 +305,7 @@ namespace PFE.Tests.EditMode.Core
             return kept.ToArray();
         }
 
-        // ── Controls ──────────────────────────────────────────────────────────
+        // в”Ђв”Ђ Controls в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void Control_TheFixturesOwnGuardsCanFail()
@@ -316,7 +316,7 @@ namespace PFE.Tests.EditMode.Core
                 "The helper must return real arrays, not a stub that always satisfies an assertion.");
         }
 
-        // ── Codec ─────────────────────────────────────────────────────────────
+        // в”Ђв”Ђ Codec в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void PlayerCommand_WireRoundTrip_PreservesEveryField()
@@ -354,7 +354,7 @@ namespace PFE.Tests.EditMode.Core
             }, "A truncated command must throw rather than fabricate a button or an aim angle.");
         }
 
-        // ── v10 conditional encoding + interned weapon key ──────────────────────
+        // в”Ђв”Ђ v10 conditional encoding + interned weapon key в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void PlayerCommand_Codec_ConditionalEncoding_RoundTripsEveryBranch()
@@ -411,8 +411,8 @@ namespace PFE.Tests.EditMode.Core
             byte[] full = SerializeCommand(both);
             Assert.AreEqual(39, full.Length, "Both flags set is the 39-byte v10 maximum.");
 
-            // Every cut — inside the head, inside the target block, between the blocks, inside the
-            // cursor block — must throw, not fabricate: the reader branches on Buttons and reads
+            // Every cut вЂ” inside the head, inside the target block, between the blocks, inside the
+            // cursor block вЂ” must throw, not fabricate: the reader branches on Buttons and reads
             // exactly what the writer wrote.
             foreach (int cut in new[] { 0, 1, 18, 20, 25, 30, 32, 35, 38 })
             {
@@ -447,7 +447,7 @@ namespace PFE.Tests.EditMode.Core
         public void WeaponKey_HostBoundary_KeyResolvesBackToTheContentHash()
         {
             // The identity the whole conversion must preserve: for every weapon the table knows,
-            // key → hash at the host boundary is the same hash the producer sent pre-v10
+            // key в†’ hash at the host boundary is the same hash the producer sent pre-v10
             // (SimUnitState.WeaponIdHash keeps speaking LootItemKey(id, true)).
             ContentInternTable table = ContentInternTable.Build(
                 new[] { "pistol", "plasma_rifle", "rusty_knife" });
@@ -458,7 +458,7 @@ namespace PFE.Tests.EditMode.Core
                 Assert.AreNotEqual(ContentInternTable.Uninterned, key, id + " must intern.");
                 Assert.AreEqual(SimSnapshotProjectionRules.LootItemKey(id, true),
                     SimWeaponKeyRules.ResolveWeaponHash(table, key),
-                    "key → content id → LootItemKey(id, true) must reproduce the pre-v10 hash for " + id);
+                    "key в†’ content id в†’ LootItemKey(id, true) must reproduce the pre-v10 hash for " + id);
             }
         }
 
@@ -551,7 +551,7 @@ namespace PFE.Tests.EditMode.Core
                 Ingress().Receive(Envelope(restored)).Reason);
         }
 
-        // ── Admission rules ───────────────────────────────────────────────────
+        // в”Ђв”Ђ Admission rules в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void SlotForPeer_HostSlotZeroIsNeverClaimableByARemotePeer()
@@ -629,7 +629,7 @@ namespace PFE.Tests.EditMode.Core
             Assert.IsFalse(SimCommandAdmissionRules.IsSingleSlot(commands, 1));
         }
 
-        // ── Client publication ───────────────────────────────────────────────
+        // в”Ђв”Ђ Client publication в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void Client_RefusesToSendBeforeJoin()
@@ -720,7 +720,7 @@ namespace PFE.Tests.EditMode.Core
             Assert.AreEqual(2, session.Client.CommandsSent);
         }
 
-        // ── Host admission, through the loop ─────────────────────────────────
+        // в”Ђв”Ђ Host admission, through the loop в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void EndToEnd_FirstWindow_AppliesEveryCommandToTheSink()
@@ -749,7 +749,7 @@ namespace PFE.Tests.EditMode.Core
             session.Deliver(session.Send(Window, 2, 3, 4));
 
             Assert.AreEqual(4, session.Sink.Applied.Count,
-                "Ticks 1–3 are duplicates of the first window; only tick 4 is new intent.");
+                "Ticks 1вЂ“3 are duplicates of the first window; only tick 4 is new intent.");
             Assert.AreEqual(2, session.Sink.Calls);
             Assert.AreEqual(3, session.Sink.LastFirstNewIndex);
             Assert.AreEqual(3, session.Host.Commands.DuplicateCommandCount);
@@ -890,7 +890,7 @@ namespace PFE.Tests.EditMode.Core
             Assert.AreEqual(1, session.Host.AcceptedRoomTransitionCount,
                 "The transition is equally older on the reliable stream and must survive too.");
             Assert.AreEqual(1, session.Host.RejectedEnvelopeCount,
-                "Only the overtaken first batch is refused — and refused on the command watermark, " +
+                "Only the overtaken first batch is refused вЂ” and refused on the command watermark, " +
                 "not by anything the reliable stream committed.");
         }
 
@@ -937,7 +937,7 @@ namespace PFE.Tests.EditMode.Core
             Assert.AreEqual(SimCommandRejectReason.NoConsumer, session.Host.Commands.LastRejectReason);
         }
 
-        // ── Ingress, direct ──────────────────────────────────────────────────
+        // в”Ђв”Ђ Ingress, direct в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void Ingress_ReAttributedPayload_IsRefused()
@@ -1042,12 +1042,12 @@ namespace PFE.Tests.EditMode.Core
             Assert.AreEqual(2, ingress.BufferedCommandCount(1u));
         }
 
-        // ── Protocol v5 / v6 / v7 / v8 / v9 ─────────────────────────────────────
+        // в”Ђв”Ђ Protocol v5 / v6 / v7 / v8 / v9 в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void ProtocolV21_CommandKindAndVersionArePinnedByLiterals()
         {
-            Assert.AreEqual(21u, SimSnapshotSerializer.CurrentProtocolVersion,
+            Assert.AreEqual(22u, SimSnapshotSerializer.CurrentProtocolVersion,
                 "The literal, not the symbol: a symbol compared against itself cannot see a rollback. " +
                 "v12 added the PeerLoadout kind (17) so the host can simulate a peer's body with the " +
                 "peer's own stats, perks and gear instead of a default UnitStats. v13 added " +
@@ -1066,7 +1066,9 @@ namespace PFE.Tests.EditMode.Core
                 "campaign sync kinds (19/20/21) so live flags/quests leave the host and the client " +
                 "stops reporting CampaignDivergence. v21 added SimUnitState.DissolveTip so a mirrored " +
                 "client draws the host's dissolve preset (colour ramp, erosion and glow) rather than " +
-                "whatever its own dormant corpse store would leave at zero.");
+                "whatever its own dormant corpse store would leave at zero. v22 added the robot " +
+                "replication block (flags, aux, state, angle, lamp, events, transmitter, shield HP), " +
+                "SimObjectState.IsOpen and the snapshot header's EnemyActivityCode.");
             Assert.AreEqual(SimSnapshotSerializer.CurrentProtocolVersion,
                 SimReplicationProtocolRules.CurrentProtocolVersion,
                 "The handshake must share the codec version, not maintain a second number.");
@@ -1129,7 +1131,7 @@ namespace PFE.Tests.EditMode.Core
                 "Both flags set is the 39-byte maximum.");
 
             // Absent controls: a non-interact command must NOT carry the 12-byte target even when
-            // the struct's target fields are populated — the encoder branches on the button bit.
+            // the struct's target fields are populated вЂ” the encoder branches on the button bit.
             var carriedButNotPressed = PlayerCommand.FromIntent(1, 0, 1u, 0f, 0f, false, false,
                 false, false, false, 0f, targetRoomHash: 1UL, targetObjectIndex: 2);
             Assert.AreEqual(19, WireSize(in carriedButNotPressed),
@@ -1181,7 +1183,7 @@ namespace PFE.Tests.EditMode.Core
                 "Admitting a peer that can never send intent is indistinguishable from an idle player.");
         }
 
-        // ── Peer room transitions (v6) ────────────────────────────────────────
+        // в”Ђв”Ђ Peer room transitions (v6) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void RoomTransitionPayload_RoundTripsThroughTheCodec()
@@ -1343,7 +1345,7 @@ namespace PFE.Tests.EditMode.Core
 
             // ...and committing the reliable watermark first must not age the batch out: the batch
             // is stamped from the command counter, not the reliable one. (The pre-1A shared
-            // watermark refused it as stale here — the exact mixing failure SendCommands used to
+            // watermark refused it as stale here вЂ” the exact mixing failure SendCommands used to
             // document.)
             session.Deliver(transition[0]);
             session.Deliver(commands[0]);
@@ -1440,3 +1442,4 @@ namespace PFE.Tests.EditMode.Core
         }
     }
 }
+

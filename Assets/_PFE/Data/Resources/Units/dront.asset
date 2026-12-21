@@ -21,7 +21,7 @@ MonoBehaviour:
   fraction: 4
   category: 1
   xpReward: 0
-  displayName: dront
+  displayName: 
   width: 1.2
   height: 1.2
   sitHeight: 0.6
@@ -32,7 +32,7 @@ MonoBehaviour:
   runSpeed: 0
   acceleration: 6
   braking: 3
-  jumpForce: 15
+  jumpForce: 0
   knocked: 1
   levitationMaxHeight: 60
   levitationAcceleration: 1.6
@@ -41,6 +41,7 @@ MonoBehaviour:
   canBeKnockedDown: 1
   isFixed: 0
   wallDamage: 0
+  levitMax: 0
   stepThreshold: 0
   health: 7000
   armor: 0
@@ -69,6 +70,8 @@ MonoBehaviour:
   isZombie: 0
   isInsect: 0
   isMechanical: 1
+  isMech: 0
+  isNonLiving: 0
   isAlicorn: 0
   heroType: 
   hasHeroBonus: 0
@@ -96,13 +99,14 @@ MonoBehaviour:
   tripDamage: 0
   dialogueSet: 
   teleportColor: {r: 1, g: 1, b: 1, a: 1}
-  sprite: {fileID: 0}
+  sprite: {fileID: 21300000, guid: 5931903f046af384685c5d85416f20fb, type: 3}
   spriteSheetId: 
-  visualClassName: 
-  spriteSheet: []
+  visualClassName: visualMegaDron
+  spriteSheet:
+  - {fileID: 21300000, guid: 5931903f046af384685c5d85416f20fb, type: 3}
   spriteDimensions: {x: 120, y: 120}
-  spriteSheetColumns: 0
-  spriteSheetRows: 0
+  spriteSheetColumns: 1
+  spriteSheetRows: 1
   registrationPoint: {x: -1, y: -1}
   iconCell: {x: -1, y: -1}
   armSprite: {fileID: 0}

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using NUnit.Framework;
 using PFE.Sim.State;
@@ -7,8 +7,8 @@ using PFE.Systems.Combat;
 namespace PFE.Tests.EditMode.Core
 {
     /// <summary>
-    /// Phase 1.4 acceptance (F-01/F-02/F-06, §8 row 1.4, §11 item 1): a <see cref="SimSnapshot"/>
-    /// must survive <c>serialize → deserialize → state hash</c> unchanged, and each corruption the
+    /// Phase 1.4 acceptance (F-01/F-02/F-06, В§8 row 1.4, В§11 item 1): a <see cref="SimSnapshot"/>
+    /// must survive <c>serialize в†’ deserialize в†’ state hash</c> unchanged, and each corruption the
     /// readiness doc names must be rejected with its own failing assertion.
     ///
     /// <para><b>Why a behavioural test, not a lint.</b> Unlike the record-purity invariant (1.3),
@@ -16,9 +16,9 @@ namespace PFE.Tests.EditMode.Core
     /// harness. This is the first Phase-1 guard that actually <i>runs</i> the round-trip rather than
     /// reading source.</para>
     ///
-    /// <para><b>The corruptions are the point.</b> §11 item 1 lists them: wrong version, truncated
+    /// <para><b>The corruptions are the point.</b> В§11 item 1 lists them: wrong version, truncated
     /// delta, trailing garbage, bad magic, absurd count. A round-trip test that only proves "good
-    /// bytes round-trip" is half the contract — the other half is that <i>bad</i> bytes are rejected
+    /// bytes round-trip" is half the contract вЂ” the other half is that <i>bad</i> bytes are rejected
     /// loudly rather than silently fabricated into state. Each corruption below is a separate test so
     /// a regression names exactly which guard broke.</para>
     /// </summary>
@@ -37,6 +37,7 @@ namespace PFE.Tests.EditMode.Core
                 SnapshotSequence = 77,
                 WorldRevision = 9001,
                 BaselineHash = 0xABCDEF0123456789,
+                EnemyActivityCode = 4,
                 Rooms = new[]
                 {
                     new SimRoomDelta
@@ -65,13 +66,26 @@ namespace PFE.Tests.EditMode.Core
                                 DissolveTip = (byte)DesintegrTip.Plasma,
                                 Faction = 100, Digger = 0, AmbushArmed = false,
                                 // The last free bit of the v10 flags byte. Set here, not left false,
-                                // because a codec that writes the bit but forgets to read it — or
-                                // the reverse — passes a round-trip of `false` perfectly.
+                                // because a codec that writes the bit but forgets to read it вЂ” or
+                                // the reverse вЂ” passes a round-trip of `false` perfectly.
                                 IsHidden = true,
                                 PoseId = 3, PoseFrame = 12, PoseSequence = 9,
                                 // v8 avatar extras: non-default weapon + aim so a codec that skips
                                 // the trailing fields cannot pass the round-trip silently.
                                 WeaponIdHash = 0xEEEE00000000000F, AimAngle = 33.5f,
+                                // v21 robot block: non-default every field; 45В° is an exact
+                                // 1/64-degree wire value so the round-trip hash stays invariant.
+                                RobotFlags = SimUnitState.RobotFlagStamped
+                                    | SimUnitState.RobotFlagReprogrammed,
+                                RobotAux = SimUnitState.RobotAuxMega
+                                    | SimUnitState.RobotAuxMspFixed,
+                                RobotState = 3,
+                                RobotAngle = SimUnitState.EncodeRobotAngleDegrees(22.5f),
+                                RobotLamp = 2,
+                                RobotEvents = SimUnitState.RobotEventMuzzle
+                                    | SimUnitState.RobotEventHit,
+                                RobotTransmitter = 128,
+                                RobotShieldHp = 125.5f,
                             },
                         },
                         Motors = new[]
@@ -114,7 +128,7 @@ namespace PFE.Tests.EditMode.Core
                                 HasDetonated = false, IsImpacting = false,
                             },
                         },
-                        // v4 §10.2 gap 2: two stacks with identical content AND identical position,
+                        // v4 В§10.2 gap 2: two stacks with identical content AND identical position,
                         // distinguishable only by the host-assigned EntityHash. Before v4 these two
                         // records were the same record, which is exactly the pickup/despawn hole.
                         DroppedItems = new[]
@@ -134,7 +148,7 @@ namespace PFE.Tests.EditMode.Core
                         },
                         RemovedEntityHashes = new ulong[] { 0xDEAD000000000001, 0xDEAD000000000002 },
                         // v9 doors: every door box in the room with its current state, both
-                        // directions — a closed door is state, not the absence of state.
+                        // directions вЂ” a closed door is state, not the absence of state.
                         DoorStates = new[]
                         {
                             new SimDoorState { ObjectIndex = 4, IsOpen = true },
@@ -152,7 +166,7 @@ namespace PFE.Tests.EditMode.Core
                         RemovedEntityHashes = new ulong[0],
                     },
                 },
-                // v4 §10.2 gap 1: the reliable journal lives on the snapshot, after the room deltas.
+                // v4 В§10.2 gap 1: the reliable journal lives on the snapshot, after the room deltas.
                 // Every field is non-default so a codec that skips the journal cannot pass on zeroes.
                 TileMutations = new[]
                 {
@@ -170,7 +184,7 @@ namespace PFE.Tests.EditMode.Core
             };
         }
 
-        // ── The acceptance: round-trip preserves the state hash ───────────────
+        // в”Ђв”Ђ The acceptance: round-trip preserves the state hash в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void RoundTrip_PreservesStateHash()
@@ -179,7 +193,7 @@ namespace PFE.Tests.EditMode.Core
             // fields (DissolveProgress 0.2 = 51/255, AimAngle 33.5 = 2144/64), so the state hash stays
             // exactly invariant here; the lossy fields themselves are pinned by tolerance in
             // RoundTrip_PreservesValueEquality. Both peers deserialize the same bytes, so the hash
-            // both would compute on the wire form agrees — determinism is what the codec must keep.
+            // both would compute on the wire form agrees вЂ” determinism is what the codec must keep.
             SimSnapshot snapshot = BuildRepresentativeSnapshot();
             ulong before = snapshot.ComputeStateHash();
 
@@ -188,7 +202,7 @@ namespace PFE.Tests.EditMode.Core
             ulong after = restored.ComputeStateHash();
 
             Assert.AreEqual(before, after,
-                "serialize → deserialize → ComputeStateHash must be invariant (§8 row 1.4) for " +
+                "serialize в†’ deserialize в†’ ComputeStateHash must be invariant (В§8 row 1.4) for " +
                 "wire-representable values. The codec lost or altered state in the round-trip.");
         }
 
@@ -198,8 +212,8 @@ namespace PFE.Tests.EditMode.Core
             SimSnapshot snapshot = BuildRepresentativeSnapshot();
             SimSnapshot restored = SimSnapshotSerializer.Deserialize(SimSnapshotSerializer.Serialize(in snapshot));
 
-            // v10: identity/key/exact-width fields must still compare field-for-field — a hash
-            // collision would pass AreEqual on the hash while losing a field — while the two
+            // v10: identity/key/exact-width fields must still compare field-for-field вЂ” a hash
+            // collision would pass AreEqual on the hash while losing a field вЂ” while the two
             // quantized fields (DissolveProgress as a byte, AimAngle as 1/64-degree fixed point)
             // are asserted with their wire tolerances. The struct fields are unchanged; the codec
             // is what narrowed.
@@ -259,12 +273,22 @@ namespace PFE.Tests.EditMode.Core
                 "DissolveTip is a single byte and must survive the wire exactly.");
             Assert.AreEqual(expected.AimAngle, actual.AimAngle,
                 1.0 / 128.0 + 1e-6, "AimAngle is 1/64-degree fixed point (1/128 degree tolerance).");
+            Assert.AreEqual(expected.CloakAlpha, actual.CloakAlpha);
+            Assert.AreEqual(expected.DebtProgress, actual.DebtProgress);
+            Assert.AreEqual(expected.RobotFlags, actual.RobotFlags);
+            Assert.AreEqual(expected.RobotAux, actual.RobotAux);
+            Assert.AreEqual(expected.RobotState, actual.RobotState);
+            Assert.AreEqual(expected.RobotAngle, actual.RobotAngle);
+            Assert.AreEqual(expected.RobotLamp, actual.RobotLamp);
+            Assert.AreEqual(expected.RobotEvents, actual.RobotEvents);
+            Assert.AreEqual(expected.RobotTransmitter, actual.RobotTransmitter);
+            Assert.AreEqual(expected.RobotShieldHp, actual.RobotShieldHp);
         }
 
         [Test]
         public void RoundTrip_IsByteDeterministic()
         {
-            // The same snapshot must serialize to the same bytes twice — the property that lets a host
+            // The same snapshot must serialize to the same bytes twice вЂ” the property that lets a host
             // and a client agree a state hash without sending the bytes.
             SimSnapshot snapshot = BuildRepresentativeSnapshot();
             byte[] a = SimSnapshotSerializer.Serialize(in snapshot);
@@ -276,7 +300,7 @@ namespace PFE.Tests.EditMode.Core
         public void StateHash_DistinguishesFieldChanges()
         {
             // Absent control: the hash must actually see a field. Flip one field and confirm the hash
-            // moves — a hash that ignored a field would let a corrupted snapshot pass.
+            // moves вЂ” a hash that ignored a field would let a corrupted snapshot pass.
             SimSnapshot snapshot = BuildRepresentativeSnapshot();
             ulong baseline = snapshot.ComputeStateHash();
 
@@ -370,25 +394,27 @@ namespace PFE.Tests.EditMode.Core
                 "SimProjectileState.Kind is not mixed into ComputeStateHash.");
         }
 
-        // ── v4 (§10.2 gaps 1 and 2) ───────────────────────────────────────────
+        // в”Ђв”Ђ v4 (В§10.2 gaps 1 and 2) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void V21ProtocolVersion_IsTwentyOne()
         {
             // The literal, not the symbol: a test that compares CurrentProtocolVersion against itself
-            // stays green through a silent rollback to v14, which is precisely the change this pins.
+            // stays green through a silent rollback, which is precisely the change this pins.
             // This pin was left at 11 through the v12-v14 bumps, so it had stopped guarding anything;
             // v15 is the bump that restored it (procedural launch on SimLandTransition), v16 is the
-            // zebra's `CloakAlpha` — one appended byte — v17 the `ScriptPresentation` kind (snapshot
+            // zebra's `CloakAlpha` вЂ” one appended byte вЂ” v17 the `ScriptPresentation` kind (snapshot
             // record unchanged: the bump is the guard), v18 the co-op `DebtProgress` byte, v19
             // the new client intents on PlayerCommand (snapshot record unchanged: the bump guards
             // the command-batch framing), v20 the campaign sync kinds CampaignState/Flag/Quest
             // (snapshot record unchanged: the bump guards the envelope kind range), and v21 the
-            // mirrored-dissolve `DissolveTip` byte.
-            Assert.AreEqual(21u, SimSnapshotSerializer.CurrentProtocolVersion,
+            // mirrored-dissolve `DissolveTip` byte (v21) and the appended robot replication block
+            // plus SimObjectState.IsOpen and EnemyActivityCode (v22).
+            Assert.AreEqual(22u, SimSnapshotSerializer.CurrentProtocolVersion,
                 "The replication handshake shares this constant. Rolling back to 20 would let a v20 " +
                 "peer join and then read the dissolve-tip byte as the next unit's EntityHash (or the " +
-                "room trailer) — misaligning every record after it.");
+                "room trailer) — misaligning every record after it; a v21 peer would mis-frame the " +
+                "robot block the same way.");
         }
 
         /// <summary>
@@ -402,15 +428,13 @@ namespace PFE.Tests.EditMode.Core
         public void V10RecordWireSizes_ArePinned()
         {
             var unit = new SimUnitState();
-            Assert.AreEqual(85, WireSize(in unit),
-                "v10 SimUnitState = hash 8 + generation 4 + lifecycle 4 + slot-bias 2 + definition 2 " +
+            Assert.AreEqual(97, WireSize(in unit),
+                "v22 SimUnitState = hash 8 + generation 4 + lifecycle 4 + slot-bias 2 + definition 2 " +
                 "+ flags 1 + pos 8 + facing 1 + vel 8 + overhang 8 + carry 8 + health 8 + dissolve 1 " +
                 "+ faction 1 + digger 1 + pose 1+2+4 + weapon-hash 8 + aim 2 + cloak-alpha 1 + " +
-                "debt-progress 1 + dissolve-tip 1. A different width means a field changed width " +
-                "without the version bump that must accompany it — `CloakAlpha` is the 83rd byte " +
-                "(protocol 16), `DebtProgress` the 84th (protocol 18) and `DissolveTip` the 85th " +
-                "(protocol 21).");
-
+                "debt-progress 1 + dissolve-tip 1 (v21) + robot block 12 (flags 1 + aux 1 + state 1 + " +
+                "angle 2 + lamp 1 + events 1 + transmitter 1 + shield-hp 4) (v22). A different width " +
+                "means a field changed width without the version bump that must accompany it.");
             var motor = new SimMotorState();
             Assert.AreEqual(64, WireSize(in motor),
                 "v10 SimMotorState = hash 8 + pos 8 + vel 8 + flags 2 + facing 1 + impulse 4 + dash 4 " +
@@ -432,17 +456,24 @@ namespace PFE.Tests.EditMode.Core
             return (int)stream.Length;
         }
 
-        // ── v10 quantization behaviour ─────────────────────────────────────────
+        // в”Ђв”Ђ v10 quantization behaviour в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void V10FlagsByte_PacksLsbFirstInDocumentedOrder()
         {
-            // Every bool set → its own bit, and each bit set alone → exactly its own bool. This is
+            // Every bool set в†’ its own bit, and each bit set alone в†’ exactly its own bool. This is
             // the mutation control for the packing: a swapped bit order passes a round-trip of
             // all-true but fails here.
             for (int bit = 0; bit < 7; bit++)
             {
                 var unit = new SimUnitState();
+            Assert.AreEqual(97, WireSize(in unit),
+                "v22 SimUnitState = hash 8 + generation 4 + lifecycle 4 + slot-bias 2 + definition 2 " +
+                "+ flags 1 + pos 8 + facing 1 + vel 8 + overhang 8 + carry 8 + health 8 + dissolve 1 " +
+                "+ faction 1 + digger 1 + pose 1+2+4 + weapon-hash 8 + aim 2 + cloak-alpha 1 + " +
+                "debt-progress 1 + dissolve-tip 1 (v21) + robot block 12 (flags 1 + aux 1 + state 1 + " +
+                "angle 2 + lamp 1 + events 1 + transmitter 1 + shield-hp 4) (v22). A different width " +
+                "means a field changed width without the version bump that must accompany it.");
                 switch (bit)
                 {
                     case 0: unit.IsGrounded = true; break;
@@ -469,7 +500,7 @@ namespace PFE.Tests.EditMode.Core
         public void V10ControllerSlot_SpanningTheAdmittedRange_RoundTripsExactly()
         {
             // The admission rule admits peer ids 1..255 as slots (TrySlotForPeer), plus -1 for host
-            // AI — the biased ushort must carry all 257 values losslessly.
+            // AI вЂ” the biased ushort must carry all 257 values losslessly.
             foreach (int slot in new[] { -1, 0, 1, 7, 127, 128, 255 })
             {
                 var unit = new SimUnitState { ControllerSlot = slot };
@@ -521,7 +552,7 @@ namespace PFE.Tests.EditMode.Core
         {
             // v21: IsDead / IsDissolving / DissolveProgress already rode the record, and DissolveTip is
             // the appended preset byte. All four must round-trip and all four must be visible to the
-            // state hash — otherwise a host and client could disagree about a dissolving corpse.
+            // state hash вЂ” otherwise a host and client could disagree about a dissolving corpse.
             foreach (DesintegrTip tip in new[]
                      {
                          DesintegrTip.None, DesintegrTip.Burn, DesintegrTip.Plasma,
@@ -617,7 +648,7 @@ namespace PFE.Tests.EditMode.Core
 
         private static SimSnapshot CloneWithDoorFlip(SimSnapshot source)
         {
-            // A hand copy of the one field under test — the records are structs, so a memberwise
+            // A hand copy of the one field under test вЂ” the records are structs, so a memberwise
             // clone of the first room's door array is enough; nothing else may move.
             SimSnapshot changed = source;
             SimRoomDelta room = source.Rooms[0];
@@ -738,7 +769,7 @@ namespace PFE.Tests.EditMode.Core
         {
             // A v3 payload ends immediately after the rooms. A v4 reader must not silently accept it
             // as "zero tile events": the missing count is a layout mismatch, not an empty journal.
-            // Serialize with no journal first, so the last four bytes really are the v4-only count —
+            // Serialize with no journal first, so the last four bytes really are the v4-only count вЂ”
             // trimming those reproduces the v3 layout exactly.
             SimSnapshot snapshot = BuildRepresentativeSnapshot();
             snapshot.TileMutations = null;
@@ -754,7 +785,7 @@ namespace PFE.Tests.EditMode.Core
             StringAssert.Contains("tile mutation count", ex.Message);
         }
 
-        // ── Corruptions: each must be rejected, loudly ────────────────────────
+        // в”Ђв”Ђ Corruptions: each must be rejected, loudly в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void WrongVersion_IsRejected()
@@ -839,6 +870,7 @@ namespace PFE.Tests.EditMode.Core
                 writer.Write((long)0);      // revision
                 writer.Write((ulong)0);     // baseline hash
                 writer.Write((long)0);      // acked command tick (v11 header field)
+                writer.Write((byte)0);      // enemy activity code (v21 header field)
                 writer.Write(int.MaxValue); // corrupt room count
             }
 

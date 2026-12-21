@@ -419,13 +419,13 @@ namespace PFE.Systems.Map
         static string VerbatimCid(string selector, string cid) => string.IsNullOrEmpty(cid) ? null : cid;
 
         /// <summary>
-        /// UnitTurret.as:56-95 — the cid names a mount, and the id is <c>"turret" + turrettip</c>:
+        /// UnitTurret.as:78-85, :94 — the cid names a mount, and the id is <c>"turret" + turrettip</c>:
         /// land=1, wall=2, arm=3, combat=4, boss=5, everything else (floor, hidden, hidden2, an
         /// unknown cid) 0, exactly as the oracle's chain of ifs with no else leaves it.
         ///
         /// <para><c>hidden</c> and <c>hidden2</c> set <c>this.hidden</c>, not <c>turrettip</c>
-        /// (`:78-85</c>), so <c>hturret</c>/<c>hturret2</c> keep tip 0 and still resolve to
-        /// <c>turret0</c> — the same row, with the port not yet modelling the hidden flag.</para>
+        /// (`:78-85`), so <c>hturret</c>/<c>hturret2</c> keep tip 0 and still resolve to
+        /// <c>turret0</c>; <see cref="TurretHidden"/> preserves that flag for the placement record.</para>
         /// </summary>
         static string TurretId(string selector, string cid)
         {
@@ -452,6 +452,30 @@ namespace PFE.Systems.Map
             }
 
             return "turret" + tip;
+        }
+
+        /// <summary>
+        /// AS3 <c>UnitTurret</c>'s <c>hidden</c> field from the placed id and definition <c>cid</c>
+        /// (<c>UnitTurret.as:78-85</c>): <c>hturret</c>/<c>cid='hidden'</c> → 1,
+        /// <c>hturret2</c>/<c>cid='hidden2'</c> → 2, everything else → 0. The spawned id collapses both
+        /// to <c>turret0</c>, so the placement must carry the flag forward as its <c>hidden</c>
+        /// attribute (the same channel the oracle's <c>param3.@hidden</c> reads at <c>:144-147</c>).
+        /// </summary>
+        public static int TurretHidden(string requestedId, string definitionCid)
+        {
+            if (string.Equals(definitionCid, "hidden2", System.StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(requestedId, "hturret2", System.StringComparison.OrdinalIgnoreCase))
+            {
+                return 2;
+            }
+
+            if (string.Equals(definitionCid, "hidden", System.StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(requestedId, "hturret", System.StringComparison.OrdinalIgnoreCase))
+            {
+                return 1;
+            }
+
+            return 0;
         }
 
         /// <summary>

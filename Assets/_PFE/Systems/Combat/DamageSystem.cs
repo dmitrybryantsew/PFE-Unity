@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using UnityEngine;
 using VContainer.Unity;
 using MessagePipe;
@@ -21,7 +21,7 @@ namespace PFE.Systems.Combat
     /// The one place final damage numbers are computed, and the one place they are applied.
     ///
     /// <para><b>Shape.</b> A damage source <i>reports</i> a hit (<see cref="Report"/>); this system
-    /// resolves it against the target's armour at <see cref="SimTickOrder.Damage"/> — after every
+    /// resolves it against the target's armour at <see cref="SimTickOrder.Damage"/> вЂ” after every
     /// source has finished moving for the tick. It replaces the static
     /// <c>DamageResolver</c>, which had three faults worth recording: it hardcoded
     /// <c>armour = 0f</c> so armour never applied, it treated <c>Piercing</c> as a 0..1 fraction
@@ -30,21 +30,21 @@ namespace PFE.Systems.Combat
     /// lockstep peer cannot reproduce.</para>
     ///
     /// <para><b>It also owns whether a hit happens at all, and how hard.</b> Before any damage term runs,
-    /// <see cref="HitAvoidance.RollsHit"/> ports AS3's four-term <c>udarBullet</c> conjunction —
+    /// <see cref="HitAvoidance.RollsHit"/> ports AS3's four-term <c>udarBullet</c> conjunction вЂ”
     /// the attacker's under-skill <c>miss</c>, then the target's evasion, which is
     /// <i>accuracy vs dexterity</i> for a projectile and a <i>dodge</i> probability for a melee swing.
     /// A miss resolves to nothing (no wear, no crit) and is published as
     /// <c>DamageDealtMessage.isMiss</c>. A hit that lands is then spread by
-    /// <see cref="DamageVariance"/>, AS3's <c>× (0.7 .. 1.3)</c> (<c>Unit.as:4085</c>). Blasts skip both,
+    /// <see cref="DamageVariance"/>, AS3's <c>Г— (0.7 .. 1.3)</c> (<c>Unit.as:4085</c>). Blasts skip both,
     /// as they do in AS3.</para>
     ///
     /// <para><b>Timing is a flag; the decision is not.</b> <c>PfeDebugSettings.SimTickDamage</c>
-    /// chooses <i>when</i> a reported hit is <i>applied</i> — at the drain, or immediately at report
+    /// chooses <i>when</i> a reported hit is <i>applied</i> вЂ” at the drain, or immediately at report
     /// time. It does not choose the formula, and it does not choose when the hit is <i>decided</i>:
     /// the <see cref="HitAvoidance"/> roll is taken at report time in both modes, because its answer is
     /// the bit a projectile needs to know whether to keep flying. Deferring only the application is
     /// what makes tick mode safe for a projectile; deferring the decision is what made an evaded round
-    /// stop dead. The two modes are therefore <b>not</b> numerically identical — they draw from
+    /// stop dead. The two modes are therefore <b>not</b> numerically identical вЂ” they draw from
     /// different streams, so a tick-mode burst and an immediate-mode burst assign different numbers to
     /// the same rolls. That is a property of batching, not a defect, and it is why the flag is a
     /// determinism switch rather than a free toggle.</para>
@@ -54,19 +54,19 @@ namespace PFE.Systems.Combat
     /// <c>Unit.damage():3527-3530</c>) and defaults <b>off</b>. It is not a timing choice like the flag
     /// above: switching it on applies AS3's baseline, which carries <c>emp = 0</c>, so every unit becomes
     /// EMP-immune until a <c>&lt;vulner&gt;</c> element grants it back (25 of 94 do). That is a real
-    /// gameplay change, so it follows step 4's precedent — land behind a flag, default off, play-test
+    /// gameplay change, so it follows step 4's precedent вЂ” land behind a flag, default off, play-test
     /// before it becomes the default.</para>
     ///
     /// <para><b>Never queues when nothing will drain it.</b> If the sim is not dispatching
     /// (<c>SimTickEnabled</c> off) or this system never made it onto <see cref="SimLoop"/>, a queued hit
-    /// would never resolve — so <see cref="Report"/> resolves immediately instead. A queue that only
+    /// would never resolve вЂ” so <see cref="Report"/> resolves immediately instead. A queue that only
     /// exists when a drainer exists is the difference between "damage lands a tick late" and "damage
     /// silently stops working".</para>
     ///
     /// <para><b>RNG.</b> In tick mode the stream is salted with the tick index
     /// (<c>GetStream(RngStream.Combat, tickIndex)</c>), so a tick's rolls are a pure function of the
     /// tick and its inputs. It is created <b>once per tick</b> and shared by every roll in it, because
-    /// <c>PcgRngService.GetStream(stream, salt)</c> constructs a fresh generator per call — fetching
+    /// <c>PcgRngService.GetStream(stream, salt)</c> constructs a fresh generator per call вЂ” fetching
     /// per roll would hand every roll in the tick an identical stream, and therefore identical crit
     /// rolls. Since the avoidance roll now runs at report time and the damage rolls at the drain, that
     /// one generator is memoized across both halves of the tick rather than fetched at the drain. See
@@ -84,20 +84,20 @@ namespace PFE.Systems.Combat
         /// <summary>
         /// The Unity-side "emit a particle here" seam, for the blood spray. Optional: a host without the
         /// particle registrations still resolves damage and simply draws no blood, which is the honest
-        /// failure — the alternative would be a null check at every emit or a hard dependency from the
+        /// failure вЂ” the alternative would be a null check at every emit or a hard dependency from the
         /// damage pipeline to the view.
         /// </summary>
         private readonly RoomParticleEmitter _particleEmitter;
 
         /// <summary>
-        /// Scratch list for <see cref="EmitBloodSpray"/> — filled by <see cref="BloodSprayRules.Plan"/>
+        /// Scratch list for <see cref="EmitBloodSpray"/> вЂ” filled by <see cref="BloodSprayRules.Plan"/>
         /// and drained immediately, so it is reused rather than reallocated on every hit.
         /// </summary>
         private readonly List<ParticleEmit> _bloodEmits = new(4);
 
         /// <summary>
         /// The <b>presentation</b> stream, resolved once. Not the combat stream, and that is a decision
-        /// rather than a detail — see <see cref="EmitBloodSpray"/>.
+        /// rather than a detail вЂ” see <see cref="EmitBloodSpray"/>.
         /// </summary>
         private IRngService _presentationRng;
 
@@ -153,14 +153,14 @@ namespace PFE.Systems.Combat
         public int ResolvedCount { get; private set; }
 
         /// <summary>
-        /// Hits dropped because the target died or was destroyed before the drain. Not an error — a
+        /// Hits dropped because the target died or was destroyed before the drain. Not an error вЂ” a
         /// bullet that lands on a corpse and one that lands on an already-despawned unit are both
-        /// normal — but a number that should be small, so it is worth being able to see.
+        /// normal вЂ” but a number that should be small, so it is worth being able to see.
         /// </summary>
         public int SkippedCount { get; private set; }
 
         /// <summary>
-        /// Hits that reached a live target and were <b>evaded</b> — the
+        /// Hits that reached a live target and were <b>evaded</b> вЂ” the
         /// <see cref="HitAvoidance.RollsHit"/> conjunction returned false.
         ///
         /// <para>Distinct from <see cref="SkippedCount"/>, which counts hits that found nothing to land
@@ -171,7 +171,7 @@ namespace PFE.Systems.Combat
         public int MissedCount { get; private set; }
 
         /// <summary>
-        /// Hits a target <b>refused</b> through <see cref="IDamageContextSink"/> — today only the
+        /// Hits a target <b>refused</b> through <see cref="IDamageContextSink"/> вЂ” today only the
         /// <c>tr2</c> alicorn's <c>osob</c> escape (<c>UnitAlicorn.as:422-427</c>, whose branch ends in
         /// <c>return 0</c>).
         ///
@@ -210,13 +210,13 @@ namespace PFE.Systems.Combat
         ///
         /// <para><b>The avoidance decision is made here, in both modes; only the application is ever
         /// deferred.</b> In immediate mode the two are the same instant, which is AS3's shape. In tick
-        /// mode the damage terms wait for the drain but the <see cref="HitAvoidance"/> roll does not —
+        /// mode the damage terms wait for the drain but the <see cref="HitAvoidance"/> roll does not вЂ”
         /// because its answer is not only a damage input, it is the bit that tells a projectile whether
         /// to keep flying (AS3 <c>weapon/Bullet.as:535</c>). A round that only learned it had missed a
         /// tick after the contact would have travelled up to a full tick past the target by then, and
         /// straight through whatever stood behind it.</para>
         ///
-        /// <para><b>The caller does not learn the damage</b> — a source reports, it does not read back a
+        /// <para><b>The caller does not learn the damage</b> вЂ” a source reports, it does not read back a
         /// number. The verdict is not the damage. It is the single bit a projectile needs to decide
         /// whether to stop, and it is produced <i>here</i> rather than by the caller precisely so that
         /// the avoidance roll is not duplicated: AS3's bullet reads that bit straight off
@@ -227,7 +227,7 @@ namespace PFE.Systems.Combat
         {
             IDamageable target = hit.Target;
 
-            // A null target is a caller fault, not a skipped hit — see SkippedCount.
+            // A null target is a caller fault, not a skipped hit вЂ” see SkippedCount.
             if (target == null)
                 return DamageVerdict.Ignored;
 
@@ -237,7 +237,7 @@ namespace PFE.Systems.Combat
             // (`weapon/Bullet.as:513`). The drain-time check catches a target that an earlier hit in
             // the same drain killed.
             //
-            // `CanBeHit`, NOT `IsAlive`. The oracle's gate is `sost == 4` — "removed" — and a corpse
+            // `CanBeHit`, NOT `IsAlive`. The oracle's gate is `sost == 4` вЂ” "removed" вЂ” and a corpse
             // is `sost == 3`, which passes it and DOES get `udarBullet` called on it, avoidance roll
             // and all. This used to read `!IsAlive`, which is `sost >= 3`; that one-word difference is
             // why a body absorbed infinite rounds and could never be shot apart. See
@@ -251,7 +251,7 @@ namespace PFE.Systems.Combat
             bool tickAligned = IsTickAligned;
 
             // The stream has to be picked BEFORE the roll, and the tick index is only knowable from the
-            // loop — a report arrives from inside the tick being dispatched, so `TickIndex` is already
+            // loop вЂ” a report arrives from inside the tick being dispatched, so `TickIndex` is already
             // this tick's. In immediate mode there is no tick to salt with.
             IRngService rng = tickAligned ? TickRng(_simLoop.TickIndex) : ImmediateRng();
 
@@ -268,23 +268,23 @@ namespace PFE.Systems.Combat
         }
 
         /// <summary>
-        /// Draw the <b>contact-attack damage spread</b> — AS3 <c>Unit.udarUnit()</c>'s
-        /// <c>_loc3_ = Math.random() * 0.4 + 0.8</c> (<c>Unit.as:4149</c>), i.e. <c>×0.8..1.2</c>.
+        /// Draw the <b>contact-attack damage spread</b> вЂ” AS3 <c>Unit.udarUnit()</c>'s
+        /// <c>_loc3_ = Math.random() * 0.4 + 0.8</c> (<c>Unit.as:4149</c>), i.e. <c>Г—0.8..1.2</c>.
         ///
         /// <para><b>Why the caller cannot just roll its own.</b> The stream's owner is here. A roll taken
-        /// off <c>UnityEngine.Random</c> — which is what the enemy code currently does for its reaction
-        /// timers — would make a melee's damage depend on frame pacing and be unreproducible across
+        /// off <c>UnityEngine.Random</c> вЂ” which is what the enemy code currently does for its reaction
+        /// timers вЂ” would make a melee's damage depend on frame pacing and be unreproducible across
         /// peers, and the whole point of <see cref="RngStream.Combat"/> is that it is not.</para>
         ///
         /// <para><b>Why it is not folded into the resolver.</b> It is the one combat roll the oracle takes
-        /// <i>before</i> it calls <c>damage()</c>, so it belongs to the caller — and the resolver's own
-        /// spread is a different one: <c>udarBullet</c>'s <c>×0.7..1.3</c> (<c>:4085</c>), which a
+        /// <i>before</i> it calls <c>damage()</c>, so it belongs to the caller вЂ” and the resolver's own
+        /// spread is a different one: <c>udarBullet</c>'s <c>Г—0.7..1.3</c> (<c>:4085</c>), which a
         /// contact hit does not take at all (<see cref="PendingDamage.SkipsDamageVariance"/>). Folding
         /// this in would silently apply it to prop impacts and explosions too, since they share the
         /// <c>Contact</c> shape.</para>
         ///
         /// <para>Returns <c>1</c> when there is no RNG service, which leaves the hit unspread rather than
-        /// zeroing it — a wrong-but-finite damage is easier to notice than a hit that does nothing.</para>
+        /// zeroing it вЂ” a wrong-but-finite damage is easier to notice than a hit that does nothing.</para>
         /// </summary>
         public float RollContactAttackVariance()
         {
@@ -301,7 +301,7 @@ namespace PFE.Systems.Combat
             // 69.6 ms of the run into `sim.tick` self time with nothing to attribute it to, and this
             // drain is where a burst of simultaneous hits goes: every Apply below can kill a unit,
             // which cascades into loot, ragdoll and messages. The early-out stays OUTSIDE the scope
-            // on purpose — an idle tick reports no call at all rather than a cheap one, so the
+            // on purpose вЂ” an idle tick reports no call at all rather than a cheap one, so the
             // per-call figure is the cost of a draining tick and never gets diluted by quiet ones.
             using (PfeProfiler.Region("combat.damage.tick",
                 "sim: drain the tick's reported hits (armour, crit, kill cascade) -- was hiding in sim.tick self"))
@@ -325,7 +325,7 @@ namespace PFE.Systems.Combat
             }
         }
 
-        // ── Resolution ───────────────────────────────────────────────────────
+        // в”Ђв”Ђ Resolution в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         /// <summary>
         /// The hit-avoidance decision, and the miss report that goes with a failed one. Returns
@@ -335,7 +335,7 @@ namespace PFE.Systems.Combat
         /// Two exclusions, both the oracle's:
         /// <list type="bullet">
         ///   <item><description>anything that reaches <c>Unit.damage()</c> without a bullet never rolls
-        ///     — a blast (<c>Bullet.explRun</c> calls <c>unit.damage()</c> directly) and a prop impact
+        ///     вЂ” a blast (<c>Bullet.explRun</c> calls <c>unit.damage()</c> directly) and a prop impact
         ///     (<c>Unit.udarBox</c>, <c>Unit.as:4237</c>, likewise), so
         ///     <c>miss</c>/<c>precision</c>/<c>dodge</c> do not apply to either. That is
         ///     <see cref="PendingDamage.ReachedDamageWithoutUdarBullet"/>, which is a fact about the call
@@ -369,7 +369,7 @@ namespace PFE.Systems.Combat
 
             // The floating-damage overlay's feed. Written unconditionally and gated at the view, so
             // the overlay can be switched on mid-burst without having missed the hits that led up to
-            // it — a diagnostic that only records from the moment you enable it cannot show you the
+            // it вЂ” a diagnostic that only records from the moment you enable it cannot show you the
             // shot you enabled it to catch.
             //
             // The target key is what makes a burst ADD UP instead of printing a column of figures:
@@ -385,8 +385,36 @@ namespace PFE.Systems.Combat
         }
 
         /// <summary>
+        /// Publish the <b>miss</b> feedback for a shot a target <i>deflected</i> before it was ever
+        /// reported вЂ” AS3 <c>UnitDron.udarBullet()</c>'s <c>numbEmit.cast(вЂ¦ txtMiss вЂ¦)</c>
+        /// (<c>UnitDron.as:336-346</c>): the shot was on target, the drone slipped off it, and the
+        /// oracle returns <c>-1</c> (no damage, no avoidance roll вЂ” see
+        /// <see cref="PFE.Systems.Combat.IProjectileDeflector"/>).
+        ///
+        /// <para><b>Same two presentation feeds as an avoided hit</b> (<see cref="RollsHit"/>): the
+        /// <see cref="DamageDealtMessage"/> the floating text subscribes to, and the overlay's
+        /// <see cref="DamageEventFeed"/>. Both are written unconditionally and gated at the view,
+        /// exactly like the miss path above вЂ” a caller only checks the oracle's own
+        /// <c>param1.flame == 0</c> gate before calling.</para>
+        /// </summary>
+        public void PublishDeflectedMiss(IDamageable target, Vector3 impactPosition)
+        {
+            _publisher?.Publish(new DamageDealtMessage
+            {
+                damage     = 0f,
+                position   = impactPosition,
+                isCritical = false,
+                isMiss     = true,
+            });
+
+            DamageEventFeed.Default.Report(
+                impactPosition, amount: 0f, isCritical: false, isMiss: true,
+                targetKey: TargetKeyOf(target), frame: HitNumberFrame.Miss);
+        }
+
+        /// <summary>
         /// Applies a hit whose avoidance decision has already been made, and reports what became of it.
-        /// The verdict is the <b>only</b> thing a caller gets back — not the damage, which stays here.
+        /// The verdict is the <b>only</b> thing a caller gets back вЂ” not the damage, which stays here.
         /// </summary>
         private DamageVerdict Apply(in PendingDamage hit, IRngService rng)
         {
@@ -394,7 +422,7 @@ namespace PFE.Systems.Combat
 
             // Re-checked at drain time, not just at report time: an earlier hit in this same drain may
             // have killed it, and the GameObject may be gone entirely. `CanBeHit`, for the same reason
-            // as the report-time check above — a body killed by the previous hit in this drain is still
+            // as the report-time check above вЂ” a body killed by the previous hit in this drain is still
             // a legal target, and the oracle keeps damaging it.
             if (IsGone(target) || !target.CanBeHit)
             {
@@ -409,12 +437,12 @@ namespace PFE.Systems.Combat
                 : ctx.BaseDamage;
 
             // AS3 `if(param1.damage > 0)` wraps the whole hit block and falls through to `return 0` when
-            // it does not hold — and 0 is >= 0, so the round still stops. A bullet that carries no
+            // it does not hold вЂ” and 0 is >= 0, so the round still stops. A bullet that carries no
             // damage is absorbed, not passed through.
             if (incoming <= 0f)
                 return DamageVerdict.Landed;
 
-            // ── Contact retaliation — AS3 `Unit.as:4079-4085` ────────────────────────────────────
+            // в”Ђв”Ђ Contact retaliation вЂ” AS3 `Unit.as:4079-4085` в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
             // Inside `udarBullet`, AFTER the hit-avoidance roll passed and `param1.damage > 0`, and
             // BEFORE the damage-spread roll:
             //     if(this.retDamage && param1.retDam && Boolean(param1.owner))
@@ -445,27 +473,27 @@ namespace PFE.Systems.Combat
                 }
             }
 
-            // ── Damage spread ───────────────────────────────────────────────────────────────────
-            // AS3 `Unit.as:4085` — `_loc4_ = param1.damage * (Math.random() * 0.6 + 0.7)`, inside the
+            // в”Ђв”Ђ Damage spread в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+            // AS3 `Unit.as:4085` вЂ” `_loc4_ = param1.damage * (Math.random() * 0.6 + 0.7)`, inside the
             // `if (param1.damage > 0)` block, so it sits AFTER that gate (hence below, not above) and
             // BEFORE `this.damage()`, whose body applies vulnerability then armour then crit. So the
-            // spread lands on the pre-armour number, and crit amplifies the spread value — the
+            // spread lands on the pre-armour number, and crit amplifies the spread value вЂ” the
             // oracle's order.
             //
             // AS3 has the spread at TWO sites with this same shape: `udarBullet():4085` and
             // `explGas():763`. A blast reaches `unit.damage()` without `udarBullet`, so it skips the
-            // first — and takes the second. An `explTip 1` blast takes a `udarBullet` spread anyway,
+            // first вЂ” and takes the second. An `explTip 1` blast takes a `udarBullet` spread anyway,
             // through the child bullet `explBullet()` spawns. So the ONLY path in the oracle with no
             // spread anywhere is a prop impact (`udarBox`), and that is what SkipsDamageVariance
             // encodes.
             //
             // This used to read the call-path flag, on the reading that "no udarBullet" meant "no
-            // spread" — which made every blast do its falloff value exactly, when the oracle gives it
-            // the same ×0.7..1.3 a bullet gets. See PendingDamage.SkipsDamageVariance for the
+            // spread" вЂ” which made every blast do its falloff value exactly, when the oracle gives it
+            // the same Г—0.7..1.3 a bullet gets. See PendingDamage.SkipsDamageVariance for the
             // citations.
             //
-            // The draw happens even under the testDam debug toggle — `DamageVariance.Roll` takes the
-            // roll first and only then decides whether to report it — because the combat stream is
+            // The draw happens even under the testDam debug toggle вЂ” `DamageVariance.Roll` takes the
+            // roll first and only then decides whether to report it вЂ” because the combat stream is
             // shared with the armour-reliability and crit rolls below. Skipping the draw would shift
             // every later roll in the same tick, which is a replication bug, not a debug convenience.
             if (!hit.SkipsDamageVariance)
@@ -473,10 +501,10 @@ namespace PFE.Systems.Combat
                 incoming *= DamageVariance.Roll(rng, _debugSettings != null && _debugSettings.TestDamage);
             }
 
-            // ── The target's last look at the SHOT ───────────────────────────────────────────────
+            // в”Ђв”Ђ The target's last look at the SHOT в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
             // AS3 `UnitAlicorn.damage():415-429` and `UnitPlayer.damage():3253-3268` are overrides that
-            // run at the TOP of `damage()` — after `udarBullet` has spread the hit, before the base
-            // body's vulnerability, armour and crit — and they can `return 0`, which refuses the hit
+            // run at the TOP of `damage()` вЂ” after `udarBullet` has spread the hit, before the base
+            // body's vulnerability, armour and crit вЂ” and they can `return 0`, which refuses the hit
             // outright. Two of their behaviours are gated on facts that exist only on the shot (the
             // weapon's tip, the owner being the player, the weapon's `dopEffect`), so they cannot be
             // expressed through `DamageOutcome`. This is the seam: an optional interface, asked only
@@ -484,7 +512,7 @@ namespace PFE.Systems.Combat
             //
             // **It must be asked BEFORE the vulnerability multiply, and that is not a stylistic
             // ordering.** `super.damage()` applies `param1 *= vulner[param2]` and then returns 0 at
-            // `:3563` when the result is zero — but the override has already run by then. The case
+            // `:3563` when the result is zero вЂ” but the override has already run by then. The case
             // this decides is the alicorn's psy bolt: `alipsy2` carries `tipdam='8'` (`D_EMP`) and the
             // player's table is AS3's baseline, which is 0 for EMP, so the hit is nullified and its
             // status effect is the *only* thing it was ever going to deliver. Asked after the
@@ -492,7 +520,7 @@ namespace PFE.Systems.Combat
             // horror/vote/disorient (wrong).
             //
             // `Refused` is deliberately not `Landed`: nothing is subtracted, worn, critted or thrown.
-            // The round still stops, which is the one thing it shares with a landed hit — AS3's `return
+            // The round still stops, which is the one thing it shares with a landed hit вЂ” AS3's `return
             // 0` is `>= 0` to `udarBullet`'s caller.
             if (target is IDamageContextSink contextSink && contextSink.OnDamageContext(in ctx))
             {
@@ -500,9 +528,9 @@ namespace PFE.Systems.Combat
                 return DamageVerdict.Refused;
             }
 
-            // ── The target's own multiplier on the shot ──────────────────────────────────────────
-            // AS3 `UnitZebra.damage():114-120` — `if(param3 && param3.owner && param3.owner.fraction
-            // == 4) return super.damage(param1 * 0.3, …)`. Today that is the only implementation, and
+            // в”Ђв”Ђ The target's own multiplier on the shot в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+            // AS3 `UnitZebra.damage():114-120` вЂ” `if(param3 && param3.owner && param3.owner.fraction
+            // == 4) return super.damage(param1 * 0.3, вЂ¦)`. Today that is the only implementation, and
             // it is why a zebra shrugs off four fifths of a robot's fire.
             //
             // **Here, and not folded into `AllVulnerabilityMultiplier`, because of the flat armour
@@ -514,21 +542,21 @@ namespace PFE.Systems.Combat
             // It also has to sit AFTER the spread draw for the same reason the sink does: the
             // oracle's `param1` here is already the spread value (`udarBullet():4085`), and moving
             // the call above `DamageVariance.Roll` would consume the tick's rolls in a different
-            // order — a replication bug, not a rounding one.
+            // order вЂ” a replication bug, not a rounding one.
             if (target is IIncomingDamageScaler scaler)
             {
                 incoming *= scaler.IncomingDamageScale(in ctx);
             }
 
-            // ── Vulnerability ───────────────────────────────────────────────────────────────────
-            // AS3 `Unit.damage():3527-3530` — `if(param2 < kolVulners) param1 *= this.vulner[param2]`.
+            // в”Ђв”Ђ Vulnerability в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+            // AS3 `Unit.damage():3527-3530` вЂ” `if(param2 < kolVulners) param1 *= this.vulner[param2]`.
             // It is the FIRST term applied, and that ordering is load-bearing: the armour pool block
             // reads param1 at `:3580` (`_loc9_ = param1`), so the wear is computed from the
             // post-vulnerability damage, not the raw hit. Applying this after the wear would give a
             // resistant target armour that lasts longer than the oracle's.
             incoming *= VulnerabilitiesFor(target).GetVulnerability(ctx.DamageType);
 
-            // ── Creature-family multiplier — AS3 `Unit.damage():3533-3562` ──────────────────────
+            // в”Ђв”Ђ Creature-family multiplier вЂ” AS3 `Unit.damage():3533-3562` в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
             //     if(param3)
             //        if(param3.owner && param3.owner.player && Boolean(this.opt)) {
             //           if(this.opt.pony)    param1 *= owner.pers.damPony;
@@ -536,7 +564,7 @@ namespace PFE.Systems.Combat
             //           ... robot / insect / monster / alicorn ...
             //        }
             // Gated on `param3` (a bullet): melee (`udarUnit`) and blasts reach `damage()` with no
-            // bullet and never take it. The owner-side player check is carried by the values — an
+            // bullet and never take it. The owner-side player check is carried by the values вЂ” an
             // enemy source answers 1 for every family, so only the player's Pers perks move the hit.
             // Sits after vulnerability and before the zero gate, exactly where the oracle puts it.
             if (hit.HasBullet && target.Family != UnitFamily.None)
@@ -544,8 +572,8 @@ namespace PFE.Systems.Combat
                 incoming *= ctx.FamilyDamage.For(target.Family);
             }
 
-            // AS3 `:3563-3566` — `if(param1 == 0) return 0`. A zeroed hit is not "0 damage applied":
-            // it does nothing at all. No wear, no floating number, no event — so the resolver must not
+            // AS3 `:3563-3566` вЂ” `if(param1 == 0) return 0`. A zeroed hit is not "0 damage applied":
+            // it does nothing at all. No wear, no floating number, no event вЂ” so the resolver must not
             // fall through and hand `DamageOutcome.None` to a target that would still record a hit.
             //
             // It still STOPS the round, though: `Unit.damage()` returns 0 and `udarBullet` returns that
@@ -561,16 +589,16 @@ namespace PFE.Systems.Combat
             }
 
             ArmourState armour = target.Armour;
-            // ── The spell/boss shield's two target-side reads ──────────────────────────────────────
+            // в”Ђв”Ђ The spell/boss shield's two target-side reads в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
             // AS3 `Unit.shithp` / `Unit.shitArmor` (`Unit.as:134/160`). Read once, here, because both
             // are consumed by two *different* statements in `Unit.damage()` and reading them twice
             // would be two chances to see two different values:
             //
-            //   * `:3578` — the armour-pool gate refuses to wear the plate at all while a shield is up
+            //   * `:3578` вЂ” the armour-pool gate refuses to wear the plate at all while a shield is up
             //     and the hit is no larger than the rating (`shithp <= 0 || param1 > shitArmor`). The
             //     oracle writes the whole condition inline; `SpellShield.PermitsArmourPoolWear` is that
             //     term on its own, tested against the oracle's numbers.
-            //   * `:3629-3637` — the reduction block spends the pool and adds `shitArmor` to the
+            //   * `:3629-3637` вЂ” the reduction block spends the pool and adds `shitArmor` to the
             //     reduction. `SpellShield.ArmourRating` is the rating, zero when no shield is up.
             //
             // Both are live per-tick reads, like `Armour` and `SkinResistance` above. A target with no
@@ -589,7 +617,7 @@ namespace PFE.Systems.Combat
 
             DamageOutcome outcome = _calculator.ResolveDamage(
                 incomingDamage: incoming,
-                // AS3 `:3578-3584` — the pool wears only when the shield permits it, and it wears the
+                // AS3 `:3578-3584` вЂ” the pool wears only when the shield permits it, and it wears the
                 // hit *minus* the shield's rating (`_loc9_ = param1; if(shithp > 0) _loc9_ -= shitArmor`).
                 // Both halves used to be missing here: the gate was absent, and
                 // `ArmourWear.PoolIntegrityDamage`'s `spellShieldAbsorb` argument was written, tested
@@ -597,7 +625,7 @@ namespace PFE.Systems.Combat
                 armourIntegrityDamage: SpellShield.PermitsArmourPoolWear(shieldHp, shieldArmor, incoming)
                     ? armour.WearFrom(
                         ctx.DamageType,
-                        // AS3 `UnitPlayer.as:3297` — `this.currentArmor.damage(param1 * this.pers.armorVulner, param2)`.
+                        // AS3 `UnitPlayer.as:3297` вЂ” `this.currentArmor.damage(param1 * this.pers.armorVulner, param2)`.
                         // The wear multiplier is applied to the INCOMING hit before the plate's own resist
                         // and channel maths, exactly where the oracle multiplies it: on the way in, not on
                         // the result. The `durable` perk sets 0.8, so armour lasts 25% longer; a unit with
@@ -613,18 +641,18 @@ namespace PFE.Systems.Combat
                 armourMultiplier: ctx.ArmorMultiplier,
                 critChance: ctx.CritChance,
                 critMultiplier: ctx.CritMultiplier,
-                // AS3 `Unit.damage():3611-3632` — the target's natural resistance, assigned as the
+                // AS3 `Unit.damage():3611-3632` вЂ” the target's natural resistance, assigned as the
                 // floor of whichever reduction branch the damage type reaches, before the
                 // probabilistic armour roll adds to it. Read from the target, because it is not a
                 // constant: UnitTrain raises it to 20 for the armoured variant and Unit.setLevel()
-                // scales it by level (:1611). This used to be a literal 0f — the calculator applied
+                // scales it by level (:1611). This used to be a literal 0f вЂ” the calculator applied
                 // a term no caller could ever supply, so the armoured training dummy resolved
                 // identically to the plain one. A target with no stats answers 0, which is AS3's
                 // default and leaves every unarmoured unit's numbers unchanged.
                 skinResistance: target.SkinResistance,
-                // ── The two attacker-side crit channels, and the target-side gate ────────────────
+                // в”Ђв”Ђ The two attacker-side crit channels, and the target-side gate в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
                 // AS3 `Unit.damage():3659-3666` (stealth crit) and `:3671-3677` (disintegration).
-                // Both values ride on the shot — the context carried them from fire time — while the
+                // Both values ride on the shot вЂ” the context carried them from fire time вЂ” while the
                 // two target reads are live: `this.doop` and `this.hp`.
                 //
                 // `target.CurrentHealth` is the health BEFORE this hit, which is what the oracle's
@@ -635,25 +663,25 @@ namespace PFE.Systems.Combat
                 desintegrChance: ctx.Desintegr,
                 targetCurrentHp: target.CurrentHealth,
                 targetIsNonLiving: target.IsNonLiving,
-                // ── The two target-side position reads, for the D_SPARK rule ──────────────────────
+                // в”Ђв”Ђ The two target-side position reads, for the D_SPARK rule в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
                 // AS3 `Unit.damage():3567-3573` halves an electrical hit on a target that is off the
                 // ground and not in water. Both reads are live off the target, like `Armour` and
                 // `SkinResistance` above, because they change every tick.
                 //
                 // This is what makes `alilight` (`<char tipdam='9'>` = D_SPARK) hurt for its full 50 on
-                // the ground and for 25 in the air — the reported "it hit harder when I was on the
+                // the ground and for 25 in the air вЂ” the reported "it hit harder when I was on the
                 // ground".
                 targetIsGrounded: target.IsGrounded,
                 targetIsInWater: target.IsInWater,
-                // ── The global vulnerability multiplier ───────────────────────────────────────────
+                // в”Ђв”Ђ The global vulnerability multiplier в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
                 // AS3 `Unit.damage():3681`. Today this carries the spell/boss shield (0.6, or 0.4 on
-                // tr3 — `UnitAlicorn.as:586-593`); it is also the seam the player's
+                // tr3 вЂ” `UnitAlicorn.as:586-593`); it is also the seam the player's
                 // `CharacterStats.allVulnerMult` (defense/survival/consumables) will reach, which
                 // `BloodSprayRules.cs:46` recorded as computed-and-dropped.
                 allVulnerabilityMultiplier: target.AllVulnerabilityMultiplier,
-                // ── The shield pool and its rating, for the reduction block ───────────────────────
+                // в”Ђв”Ђ The shield pool and its rating, for the reduction block в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
                 // AS3 `Unit.damage():3629-3637`. `shieldHp` is worn by the whole hit and `shieldArmor`
-                // is added to the reduction — the shield absorbs *and* blunts, which is why a shielded
+                // is added to the reduction вЂ” the shield absorbs *and* blunts, which is why a shielded
                 // alicorn is a genuinely different target rather than just one with more HP. The
                 // resolver hands the post-hit pool back on `DamageOutcome.ShieldHpAfter`, and
                 // `UnitStats.ApplyDamage` writes it down; this call never touches the field.
@@ -676,27 +704,27 @@ namespace PFE.Systems.Combat
             target.ApplyDamage(outcome);
             ResolvedCount++;
 
-            // ── On-hit status effects — AS3 `Unit.damage():3763-3834` ────────────────────────────
+            // в”Ђв”Ђ On-hit status effects вЂ” AS3 `Unit.damage():3763-3834` в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
             //
             // The oracle runs this block inside damage(), AFTER the hp subtraction (`:3705`) and BEFORE
-            // the `otbros` throw (`:4090-4091`). So it belongs here — after ApplyDamage, before
-            // ApplyKnockback — and the three producers run in source order.
+            // the `otbros` throw (`:4090-4091`). So it belongs here вЂ” after ApplyDamage, before
+            // ApplyKnockback вЂ” and the three producers run in source order.
             //
             // Two of the three need a roll, and the oracle's order is fixed: the contusion draw comes
             // first (`:3763`), then the dopEffect draw (`:3771`), then the unconditional ammoFire
             // (`:3830`). Taking them out of order would shift every later draw in the tick, which is a
-            // replication divergence rather than a gameplay bug — see the RNG notes on this class.
+            // replication divergence rather than a gameplay bug вЂ” see the RNG notes on this class.
             //
             // Short-circuiting matters as much as order: `dopCh >= 1` (62 of the 80 data rows) spends
             // NO draw, and a contusion roll happens only for an explosive hit on a living, non-robot
             // target. Both are expressed by only drawing when the guard passes.
             ApplyOnHitEffects(hit, target, outcome, rng);
 
-            // ── The blood spray — AS3 `Unit.damage():3844-3901` ────────────────────────────────────
+            // в”Ђв”Ђ The blood spray вЂ” AS3 `Unit.damage():3844-3901` в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
             //
             // Position in the sequence is the oracle's: the blood block sits AFTER the on-hit status
             // effects (`:3763-3834`) and BEFORE the impact-feedback block (`:3906`), and `otbros` is
-            // called from `udarBullet` only after `damage()` has returned — so it is after this too.
+            // called from `udarBullet` only after `damage()` has returned вЂ” so it is after this too.
             //
             // It draws from the PRESENTATION stream, so it consumes no combat draw and cannot shift the
             // knockback roll below. That is a deliberate divergence from the oracle's single global
@@ -706,8 +734,8 @@ namespace PFE.Systems.Combat
             // AS3 gates the floating number on `showNumbs`, and that gate includes the unit's state:
             // `_loc6_ = (this.sost == 1 || this.sost == 2) && this.showNumbs && param1 > 0.5`
             // (`Unit.as:3683`). A corpse is `sost == 3`, so it takes the damage and throws the blood
-            // but prints no number. Both feeds below are number feeds — `FloatingTextManager`
-            // subscribes to the message and `DamageEventFeed` is read by the overlay — so both are
+            // but prints no number. Both feeds below are number feeds вЂ” `FloatingTextManager`
+            // subscribes to the message and `DamageEventFeed` is read by the overlay вЂ” so both are
             // gated together rather than leaving one of them printing on a body.
             bool showsDamageNumber = target.IsAlive;
 
@@ -737,21 +765,21 @@ namespace PFE.Systems.Combat
         }
 
         /// <summary>
-        /// The <c>visualNumb</c> frame for a landed hit — which is to say, the colour of the number
+        /// The <c>visualNumb</c> frame for a landed hit вЂ” which is to say, the colour of the number
         /// (<c>Unit.as:3908-3927</c>).
         /// </summary>
         /// <remarks>
         /// <para><b>Only two of the oracle's four assignments can fire here, and that is correct.</b>
         /// AS3's sequence is <c>1</c>; then <c>2</c> if the target is the player <i>or</i> the hit was a
         /// stealth crit (<c>_loc5_ &gt;= 2</c>); then <c>3</c> if <c>param4</c>; then <c>11</c> if the
-        /// player took <c>D_PINK</c>. <c>param4</c> is the <b>ambient</b> flag — the path bleed, poison,
+        /// player took <c>D_PINK</c>. <c>param4</c> is the <b>ambient</b> flag вЂ” the path bleed, poison,
         /// burning, acid and <c>D_INSIDE</c> take (<c>Unit.as:3167</c>, <c>:3176</c>,
-        /// <c>Effect.as:417-438</c>) — and that path does not reach this system at all in the port, so
+        /// <c>Effect.as:417-438</c>) вЂ” and that path does not reach this system at all in the port, so
         /// there is no <c>3</c> to assign yet.</para>
         ///
         /// <para><b>It is deliberately NOT keyed on <see cref="PendingDamage.ReachedDamageWithoutUdarBullet"/>.</b>
         /// That flag means "a blast or a crate impact", and AS3 gives those frame <c>1</c>/<c>2</c> like
-        /// any other hit — <c>Bullet.explGas():788</c> and <c>Unit.udarBox():4237</c> both call
+        /// any other hit вЂ” <c>Bullet.explGas():788</c> and <c>Unit.udarBox():4237</c> both call
         /// <c>damage()</c> with three arguments, leaving <c>param4</c> at its <c>false</c> default. Painting
         /// blast damage purple would be a plausible-looking invention that no line of the oracle
         /// supports.</para>
@@ -769,7 +797,7 @@ namespace PFE.Systems.Combat
         }
 
         /// <summary>
-        /// The identity the hit-number feed accumulates against — AS3's per-unit <c>hitPart</c>
+        /// The identity the hit-number feed accumulates against вЂ” AS3's per-unit <c>hitPart</c>
         /// (<c>Unit.as:540</c>). <c>0</c> for a target that is not a Unity object, which switches the
         /// feed to one figure per hit for it rather than silently pooling every such hit together.
         /// </summary>
@@ -777,7 +805,7 @@ namespace PFE.Systems.Combat
             => target is Object unityTarget ? unityTarget.GetInstanceID() : 0;
 
         /// <summary>
-        /// The blood a landed hit throws — the port of AS3 <c>Unit.damage()</c>'s blood block
+        /// The blood a landed hit throws вЂ” the port of AS3 <c>Unit.damage()</c>'s blood block
         /// (<c>fe/unit/Unit.as:3844-3901</c>). This is the <i>thin</i> half: it converts two Unity
         /// world positions into AS3 room-local pixels, mirrors the direction, and forwards what
         /// <see cref="BloodSprayRules"/> decides. The gate, both anchors and the gib arithmetic live
@@ -786,7 +814,7 @@ namespace PFE.Systems.Combat
         /// </summary>
         /// <remarks>
         /// <para><b>Why the damage system and not the projectile.</b> AS3's blood block is inside
-        /// <c>Unit.damage()</c> — the <i>target's</i> method, not the bullet's — so it runs for every
+        /// <c>Unit.damage()</c> вЂ” the <i>target's</i> method, not the bullet's вЂ” so it runs for every
         /// damage source, melee and blasts included. <see cref="Apply"/> is the port's one place with
         /// the same position in the sequence.</para>
         ///
@@ -801,7 +829,7 @@ namespace PFE.Systems.Combat
         /// point (<c>param3.X/Y</c>); anything else drops it from the target's mid-height
         /// (<c>X</c>, <c>Y - scY/2</c>) where <c>X</c>/<c>Y</c> is the target's own origin. The rules
         /// express every emission as an offset from that origin, which is why the anchor is the unit and
-        /// not the sprite's centre — see <see cref="IBloodSpraySource.WorldPosition"/>.</para>
+        /// not the sprite's centre вЂ” see <see cref="IBloodSpraySource.WorldPosition"/>.</para>
         ///
         /// <para><b>Refusing is the point.</b> With no room pushed there is no origin and no room
         /// height, so there is no correct position. The adapter answers false, this returns, and the
@@ -812,11 +840,11 @@ namespace PFE.Systems.Combat
         {
             if (_particleEmitter == null) return;
 
-            // A damageable that is not a unit — a crate, a mine — does not implement this, and the
+            // A damageable that is not a unit вЂ” a crate, a mine вЂ” does not implement this, and the
             // oracle agrees: its blood block is a Unit behaviour, so those targets draw no blood.
             if (!(target is IBloodSpraySource bloodSource)) return;
 
-            // AS3 `if(!(this.player && World.w.alicorn))` (`Unit.as:3861`) — the whole blood block,
+            // AS3 `if(!(this.player && World.w.alicorn))` (`Unit.as:3861`) вЂ” the whole blood block,
             // including the gib, sits inside that test. The unit answers it because only the unit can:
             // see `IBloodSpraySource.SuppressesBloodSpray` for why a world-level flag here would
             // suppress every enemy's spray too.
@@ -827,7 +855,7 @@ namespace PFE.Systems.Combat
 
             // The bullet branch anchors on the round's contact point. Same room, so if the target
             // converted the bullet will too; if it somehow does not, the emit still happens from the
-            // target — a spray at the right place in the wrong room is a smaller error than no spray.
+            // target вЂ” a spray at the right place in the wrong room is a smaller error than no spray.
             float impactX = unitLocal.x;
             float impactY = unitLocal.y;
             if (hit.HasBullet &&
@@ -839,14 +867,14 @@ namespace PFE.Systems.Combat
 
             // AS3's `param3.dx / param3.vel`. The port's direction is Unity space (Y up) and the
             // oracle's is not (Y down), so the Y component is mirrored here. This is the one conversion
-            // the rules cannot do themselves — they never see a Unity vector. X needs no mirror, and
+            // the rules cannot do themselves вЂ” they never see a Unity vector. X needs no mirror, and
             // `mirr` reads the sign of X, so it needs none either.
             Vector2 direction = hit.Context.KnockbackDir;
 
             var ctx = new BloodSprayContext(
                 blood:        bloodSource.BloodType,
                 damageType:   hit.Context.DamageType,
-                // AS3's `param1` as it stands at :3844 — after vulnerability, armour and crit, which is
+                // AS3's `param1` as it stands at :3844 вЂ” after vulnerability, armour and crit, which is
                 // the number the target's hp was actually reduced by. The port's post-armour figure,
                 // not the pre-armour `incoming` local.
                 damage:       outcome.HpDamage,
@@ -877,7 +905,7 @@ namespace PFE.Systems.Combat
 
         /// <summary>
         /// The unseeded presentation stream, resolved once. <c>GetStream</c> builds a fresh generator per
-        /// call, so fetching per hit would hand every hit an identical sequence — the same trap the
+        /// call, so fetching per hit would hand every hit an identical sequence вЂ” the same trap the
         /// combat stream's memoization exists to avoid.
         /// </summary>
         private IRngService PresentationRng()
@@ -888,26 +916,26 @@ namespace PFE.Systems.Combat
         }
 
         /// <summary>
-        /// Applies AS3's <c>Unit.otbros()</c> — the throw a landed hit gives its target.
+        /// Applies AS3's <c>Unit.otbros()</c> вЂ” the throw a landed hit gives its target.
         /// </summary>
         /// <remarks>
         /// <para><b>Direct hits only, and the predicate is the call path.</b> <c>otbros</c> has exactly
-        /// <b>one</b> call site in the oracle — <c>Unit.as:4091</c>, inside <c>udarBullet</c>, one line
+        /// <b>one</b> call site in the oracle вЂ” <c>Unit.as:4091</c>, inside <c>udarBullet</c>, one line
         /// after <c>this.damage()</c> at <c>:4090</c>. So "this hit did not go through
         /// <c>udarBullet</c>" is also the predicate for "this hit gets no throw", which is exactly
         /// <see cref="PendingDamage.ReachedDamageWithoutUdarBullet"/>. That is why the guard below reads
         /// the flag rather than <c>IsExplosion</c>: a blast damages through <c>Bullet.explRun</c>, which
         /// calls
         /// <c>unit.damage()</c> directly, and a prop impact through <c>Unit.udarBox</c>
-        /// (<c>:4237</c>), which does the same — neither reaches <c>:4091</c>. AS3's blast-shaped blasts
-        /// <i>do</i> push, but by a separate mechanism — <c>explBlast</c> spawns a radial child bullet
-        /// per unit, aimed away from the centre with <c>knockx = dx / vel</c> — and that is
+        /// (<c>:4237</c>), which does the same вЂ” neither reaches <c>:4091</c>. AS3's blast-shaped blasts
+        /// <i>do</i> push, but by a separate mechanism вЂ” <c>explBlast</c> spawns a radial child bullet
+        /// per unit, aimed away from the centre with <c>knockx = dx / vel</c> вЂ” and that is
         /// <see cref="ApplyBlastKnockback"/>'s job, not this one's. Folding it in here would give a gas
         /// cloud (`explGas` never calls `otbros`) and a crate impact the throw they must not have.</para>
         ///
         /// <para><b>Why the <c>IsExplosion</c> form was wrong even though it looked right.</b> It produced
         /// the correct answer for the one non-<c>udarBullet</c> caller that existed when it was written,
-        /// and it kept producing it for blasts after <see cref="PendingDamage.Contact"/> was added — but a
+        /// and it kept producing it for blasts after <see cref="PendingDamage.Contact"/> was added вЂ” but a
         /// crate impact fell through to the draw below and consumed a knockback roll the oracle never
         /// takes. The impulse it then produced was zero (<c>DamageContext.Contact</c> stamps no knock and
         /// no direction), so nothing visible would have exposed it: a silent extra draw on the shared
@@ -915,22 +943,22 @@ namespace PFE.Systems.Combat
         /// shows up as "the same seed gives different numbers on the second peer".</para>
         ///
         /// <para><b>The draw happens even for a zero-knock weapon.</b> AS3 draws before multiplying by
-        /// <c>otbros</c>, so short-circuiting on <c>Knockback == 0</c> — which most weapons carry — would
+        /// <c>otbros</c>, so short-circuiting on <c>Knockback == 0</c> вЂ” which most weapons carry вЂ” would
         /// skip a draw the oracle takes and desynchronise every later roll in the tick. Only
         /// <see cref="IDamageable.IsInvulnerable"/> skips the draw, because AS3 returns before it in that
         /// one case.</para>
         ///
         /// <para><b>The impulse is converted here, and this is the only place that may do it.</b>
-        /// <see cref="DamageContext.Knockback"/> is AS3's <c>otbros</c> — a per-<i>frame</i> velocity in
+        /// <see cref="DamageContext.Knockback"/> is AS3's <c>otbros</c> вЂ” a per-<i>frame</i> velocity in
         /// pixels, because <c>Unit.otbros()</c> adds it straight to <c>dx</c>/<c>dy</c>
         /// (<c>Unit.as:4254-4255</c>), which <c>Unit.run()</c> then adds to <c>X</c> once per frame. The
         /// port's <see cref="IDamageable.ApplyKnockback"/> feeds <c>UnitController._velocity</c>, which is
-        /// Unity units per <b>second</b> — it is multiplied by <c>Time.fixedDeltaTime</c> in
+        /// Unity units per <b>second</b> вЂ” it is multiplied by <c>Time.fixedDeltaTime</c> in
         /// <c>UnitController.Move</c>. Those are different quantities, and
         /// <see cref="TileQueryConstants.PerFrameVelocityToUnitsPerSecond"/> is the conversion. Omitting
-        /// it made every shot throw 1/0.3 = <b>3.33×</b> too hard, which is exactly what the minigun
+        /// it made every shot throw 1/0.3 = <b>3.33Г—</b> too hard, which is exactly what the minigun
         /// play-test reported; for a high-<c>knock</c> weapon it is the difference between a stagger and
-        /// a launch. <see cref="KnockbackMath"/> stays unit-free on purpose — it models the oracle's
+        /// a launch. <see cref="KnockbackMath"/> stays unit-free on purpose вЂ” it models the oracle's
         /// <c>random * 0.4 + 0.8</c> and the <c>knocked / massa</c> ratio, and knows nothing about frames
         /// or seconds.</para>
         /// </remarks>
@@ -939,7 +967,7 @@ namespace PFE.Systems.Combat
         {
             // The oracle's single `otbros` call site is inside `udarBullet` (`Unit.as:4091`), so the
             // flag that means "reached `damage()` without `udarBullet`" is the one that means "no
-            // throw" — see the remarks. Returning on `IsExplosion` instead would let a crate impact
+            // throw" вЂ” see the remarks. Returning on `IsExplosion` instead would let a crate impact
             // (`udarBox`) take this draw.
             if (hit.ReachedDamageWithoutUdarBullet)
             {
@@ -954,13 +982,13 @@ namespace PFE.Systems.Combat
 
             float scale = KnockbackMath.Roll(rng, target.Knocked, target.Mass);
 
-            // px/frame → units/s, at the boundary where the oracle's units stop and Unity's begin.
+            // px/frame в†’ units/s, at the boundary where the oracle's units stop and Unity's begin.
             float speedUnitsPerSecond = ctx.Knockback * scale
                                       * TileQueryConstants.PerFrameVelocityToUnitsPerSecond;
 
             Vector2 impulse = ctx.KnockbackDir * speedUnitsPerSecond;
 
-            // The draw above is unconditional — see the remarks. Only the WRITE is skippable, and it is
+            // The draw above is unconditional вЂ” see the remarks. Only the WRITE is skippable, and it is
             // skipped when it would be a no-op anyway: most weapons carry `@knock = 0`, and a context
             // whose direction was never stamped (DamageContext.FromWeapon's zero) means "no knockback",
             // deliberately, rather than an invented one.
@@ -970,7 +998,7 @@ namespace PFE.Systems.Combat
         }
 
         /// <summary>
-        /// Applies AS3's <b>blast</b> throw — the push an <c>explBlast()</c> pulse gives every target it
+        /// Applies AS3's <b>blast</b> throw вЂ” the push an <c>explBlast()</c> pulse gives every target it
         /// catches, through the radial child bullet it spawns (<c>weapon/Bullet.as:796-838</c>).
         /// </summary>
         /// <remarks>
@@ -984,7 +1012,7 @@ namespace PFE.Systems.Combat
         /// knockx = dx / vel;                        // :851-852
         /// </code>
         /// <para>so the direction is the unit vector away from the centre and its magnitude is
-        /// <c>1 / (1 + 4d/r)</c> — <see cref="ExplosionBlastRules.KnockScale"/>. The child then reaches
+        /// <c>1 / (1 + 4d/r)</c> вЂ” <see cref="ExplosionBlastRules.KnockScale"/>. The child then reaches
         /// <c>udarBullet</c>, which calls <c>this.otbros(param1)</c> (<c>Unit.as:4091</c>) and adds
         /// <c>knockx * otbros * (0.8..1.2) * knocked / massa</c> to the target's velocity
         /// (<c>:4249-4256</c>). This method performs exactly that composition.</para>
@@ -995,20 +1023,20 @@ namespace PFE.Systems.Combat
         ///     <c>unit.damage()</c> and never spawns a child bullet, so a gas pulse does not push. The
         ///     flag is <see cref="PendingDamage.IsBlastShape"/>.</description></item>
         ///   <item><description><b>Inside the per-target radius.</b> A target <c>explBlast</c> did not
-        ///     catch has no child bullet, and therefore takes <b>no draw</b> — so the radius test comes
+        ///     catch has no child bullet, and therefore takes <b>no draw</b> вЂ” so the radius test comes
         ///     before the roll, exactly as the oracle's loop does.</description></item>
         ///   <item><description><b>Not invulnerable.</b> Both blast loops skip <c>_loc1_.invulner</c>
         ///     before they build anything (<c>:809</c>), which is stricter than <c>otbros</c>'s own
-        ///     early return — here it means no draw either.</description></item>
+        ///     early return вЂ” here it means no draw either.</description></item>
         /// </list>
         ///
         /// <para><b>The roll is taken even when <c>otbros</c> is zero.</b> A blast weapon authored with
-        /// no <c>@knock</c> still spawns its child bullet, so the oracle still spends this draw — the
+        /// no <c>@knock</c> still spawns its child bullet, so the oracle still spends this draw вЂ” the
         /// zero only arrives at the final multiply. Short-circuiting on <c>BlastKnockback == 0</c> would
         /// desynchronise the shared combat stream for every later hit in the same tick, which is
         /// invisible in gameplay and fatal to replication.</para>
         ///
-        /// <para><b>The player's <c>norma(…, 10)</c> is not needed.</b> <c>explBlast():827-834</c>
+        /// <para><b>The player's <c>norma(вЂ¦, 10)</c> is not needed.</b> <c>explBlast():827-834</c>
         /// re-normalises the vector to magnitude 10 for the player, but <c>norma</c> only ever
         /// <i>shrinks</i> (<c>Obj.as:251</c>) and this magnitude is at most 1. See
         /// <see cref="ExplosionBlastRules"/>'s remarks.</para>
@@ -1023,7 +1051,7 @@ namespace PFE.Systems.Combat
 
             float radius = EffectiveBlastRadius(hit, target);
 
-            // `explBlast` skips an airborne-only read and measures to the target's mid-height — the
+            // `explBlast` skips an airborne-only read and measures to the target's mid-height вЂ” the
             // same anchor the falloff uses, so a target cannot be damaged by a blast that did not
             // catch it.
             Vector3 offset = BlastAnchorFor(target, hit.ImpactPosition) - hit.ExplosionCentre;
@@ -1058,7 +1086,7 @@ namespace PFE.Systems.Combat
         /// <para><b>The rolls belong here and not in <see cref="OnHitEffectProducers"/>.</b> AS3's
         /// producers are a sequence of <c>Math.random()</c> calls interleaved with the applications,
         /// on the same stream as the armour, crit and knockback rolls. A producer that rolled its own
-        /// would take its draw at a different point in the sequence — which is exactly the reason
+        /// would take its draw at a different point in the sequence вЂ” which is exactly the reason
         /// <c>PendingDamage</c> threads the avoidance roll through instead of rolling internally.</para>
         ///
         /// <para><b>The draws are taken only when the guard passes.</b> <c>dopCh &gt;= 1</c> is the
@@ -1077,27 +1105,32 @@ namespace PFE.Systems.Combat
             DamageContext ctx = hit.Context;
 
             // AS3's stun / contusion rolls test `param1 / this.maxhp` AFTER `Unit.damage()` has already
-            // reduced `param1` in place — vulnerability, family multipliers, spark airborne halving,
+            // reduced `param1` in place вЂ” vulnerability, family multipliers, spark airborne halving,
             // flat armour, skin, shield rating, crit, stealth crit, disintegration and allVulnerMult
             // (`Unit.as:3527-3700`). The port's equivalent is `outcome.HpDamage` (the same post-armour
             // figure `EmitBloodSpray` reads), not the raw pre-mitigation `ctx.BaseDamage` / blast value.
             float appliedDamage = outcome.HpDamage;
 
-            // The electrical stun draw — AS3 `:3751`, and it is the FIRST of the three rolls this
-            // method takes. Gated on the electrical pair, the target being a machine, alive, and a draw
-            // against `param1 / maxhp`. It is the producer that makes `stun` reachable at all: no weapon
-            // in AllData authors `dopEffect="stun"`, so a tesla round is the only path that fires the
-            // counter, the tick and the AI lock.
+            // The electrical stun draw вЂ” AS3 `:3751`, and it is the FIRST of the three rolls this
+            // method takes. Gated on the electrical pair, the target being a **robot** (not merely a
+            // mech), alive, and a draw against `param1 / maxhp`. It is the producer that makes `stun`
+            // reachable at all: no weapon in AllData authors `dopEffect="stun"`, so a tesla round is
+            // the only path that fires the counter, the tick and the AI lock.
+            //
+            // `Family` and not `receiver.IsMechanical`, deliberately: `IsMechanical` answers
+            // `mech || opt.robot`, while the oracle's gate is `this.opt.robot` alone вЂ” so a
+            // `mech`-only thunderhead, wall or trap must NOT be knockable by an EMP. See
+            // `UnitStatusMath.CanReceiveElectricalStun`.
             bool robotStunRolled = false;
             if (UnitStatusMath.IsElectrical(ctx.DamageType)
-                && receiver.IsMechanical
+                && (target.Family & UnitFamily.Robot) != 0
                 && target.IsAlive
                 && MaxHealthOf(target) > 0f)
             {
                 robotStunRolled = rng.NextFloat() < appliedDamage / MaxHealthOf(target);
             }
 
-            // The contusion draw — AS3 `:3763`. Gated on an explosive hit, the target being alive and
+            // The contusion draw вЂ” AS3 `:3763`. Gated on an explosive hit, the target being alive and
             // susceptible, and a draw against `param1 / maxhp`. A blast does reach this: `Bullet.explRun`
             // calls `unit.damage()` directly and so does take it, which is why the gate is on the
             // damage type rather than on the call path. `appliedDamage` is already the resolved blast
@@ -1112,15 +1145,15 @@ namespace PFE.Systems.Combat
                 contusionRolled = rng.NextFloat() < chance;
             }
 
-            // The dopEffect draw — AS3 `:3771`. `dopCh >= 1` is CERTAIN and spends no draw.
+            // The dopEffect draw вЂ” AS3 `:3771`. `dopCh >= 1` is CERTAIN and spends no draw.
             bool dopChancePassed = ctx.DopChance >= 1f
                 ? false   // ignored by the producer, which short-circuits the certain case
                 : rng.NextFloat() < ctx.DopChance;
 
-            // The stun draw — AS3 `:3812`. It is a SECOND draw inside the same block, taken only when
+            // The stun draw вЂ” AS3 `:3812`. It is a SECOND draw inside the same block, taken only when
             // the block was entered and the class guard passed: `!mech && opt && !opt.robot` comes
             // before `Math.random() < param1 / maxhp`. The `sost == 1` term comes AFTER the draw in
-            // the oracle's `&&` chain, so it is reported separately and must not gate this call — a
+            // the oracle's `&&` chain, so it is reported separately and must not gate this call вЂ” a
             // corpse consumes the random number and then fails the branch.
             //
             // `maxhp` is not guarded against zero: AS3 divides by it unconditionally and a 0 ceiling
@@ -1152,17 +1185,26 @@ namespace PFE.Systems.Combat
         }
 
         /// <summary>
-        /// AS3's <c>!this.opt.robot &amp;&amp; !this.mech &amp;&amp; !this.doop</c> — a robot, mech or
-        /// non-living target cannot be concussed. The port has only the <c>doop</c> flag on
-        /// <see cref="IDamageable"/>; robot and mech are the same class-driven data gap as
-        /// <c>isNonLiving</c>, so a machine currently reads as concussible. Recorded, not invented.
+        /// AS3's <c>!this.opt.robot &amp;&amp; !this.mech &amp;&amp; !this.doop</c> вЂ” a robot, mech or
+        /// non-living target cannot be concussed (<c>Unit.as:3763-3766</c>).
+        ///
+        /// <para><b>Two data channels, and both are now live.</b> <see cref="IDamageable.IsNonLiving"/>
+        /// is the <c>doop</c> flag; <see cref="IEffectReceiver.IsMechanical"/> answers
+        /// <c>mech || opt.robot</c>. A target that implements neither is a plain object with no
+        /// effects, which cannot carry <c>contusion</c> anyway вЂ” the producer short-circuits on the
+        /// missing receiver вЂ” so <c>false</c> is the honest answer rather than a permissive one.</para>
+        ///
+        /// <para><b>Public because the rule is worth testing without a live <c>DamageSystem</c>.</b>
+        /// It is pure (two interface reads), and the arm it gates is one of the three probabilistic
+        /// producers whose draws belong to the combat stream.</para>
         /// </summary>
-        private static bool ContusionImmune(IDamageable target) => target.IsNonLiving;
+        public static bool ContusionImmune(IDamageable target)
+            => target.IsNonLiving || (target is IEffectReceiver receiver && receiver.IsMechanical);
 
         private static float MaxHealthOf(IDamageable target) => target.MaxHealth;
 
         /// <summary>
-        /// Blast damage for one target — the oracle's <b>plateau</b> falloff, scaled by the caller's
+        /// Blast damage for one target вЂ” the oracle's <b>plateau</b> falloff, scaled by the caller's
         /// per-target faction multiplier.
         ///
         /// <para><b>Full strength through the inner half, then a linear ramp to zero at the rim.</b>
@@ -1172,22 +1214,22 @@ namespace PFE.Systems.Combat
         /// {
         ///    if(_loc4_ &gt; this.explRadius * 0.5)
         ///       _loc5_ *= 2 - _loc4_ * 2 / this.explRadius;
-        ///    …
+        ///    вЂ¦
         /// }
         /// </code>
         /// <para>and the identical pair sits inside <c>explBullet():844-861</c>, which is how the
         /// <c>explTip 1</c> shape scales its child bullets. So the multiplier is <b>1 for
-        /// <c>d ≤ r/2</c></b>, then <c>2 − 2d/r</c> down to 0 at <c>d = r</c>; and the
-        /// <c>d &lt; r</c> gate means a target <i>at or beyond</i> the rim is not hit at all — not hit
+        /// <c>d в‰¤ r/2</c></b>, then <c>2 в€’ 2d/r</c> down to 0 at <c>d = r</c>; and the
+        /// <c>d &lt; r</c> gate means a target <i>at or beyond</i> the rim is not hit at all вЂ” not hit
         /// for zero.</para>
         ///
-        /// <para><b>The port used <c>Clamp01(1 − d/r)</c>, which halves the whole near field.</b> At
+        /// <para><b>The port used <c>Clamp01(1 в€’ d/r)</c>, which halves the whole near field.</b> At
         /// <c>d = r/2</c> the oracle does full damage and that curve did half. The two agree only at
-        /// <c>d = 0</c> and <c>d = r</c> — which is precisely why every existing fixture passed while
+        /// <c>d = 0</c> and <c>d = r</c> вЂ” which is precisely why every existing fixture passed while
         /// the middle of every blast was wrong, and why the fix needed a test at <c>d = r/2</c> rather
         /// than more tests at the ends.</para>
         ///
-        /// <para><b><c>r</c> is per target for a blast-shaped pulse</b> — see
+        /// <para><b><c>r</c> is per target for a blast-shaped pulse</b> вЂ” see
         /// <see cref="EffectiveBlastRadius"/>. AS3's <c>explBlast()</c> hands
         /// <c>explRadius + _loc3_.scX</c> to the child bullet it spawns (<c>:813</c>), and the child's
         /// <c>explBullet()</c> then applies the identical plateau against that sum
@@ -1203,7 +1245,7 @@ namespace PFE.Systems.Combat
             float radius = EffectiveBlastRadius(hit, target);
 
             // AS3's `if(_loc4_ < this.explRadius)` gate. A non-positive radius therefore matches
-            // nothing — the oracle's answer for a blast with no radius, rather than a full-strength
+            // nothing вЂ” the oracle's answer for a blast with no radius, rather than a full-strength
             // point hit.
             if (radius <= 0f) return 0f;
 
@@ -1219,7 +1261,7 @@ namespace PFE.Systems.Combat
         }
 
         /// <summary>
-        /// The radius a blast is resolved against <b>for this target</b> — AS3
+        /// The radius a blast is resolved against <b>for this target</b> вЂ” AS3
         /// <c>explRadius + _loc3_.scX</c> (<c>weapon/Bullet.as:813</c>) for a blast-shaped pulse, and
         /// the bare radius for a gas one (<c>explGas():768</c>).
         /// </summary>
@@ -1240,14 +1282,14 @@ namespace PFE.Systems.Combat
                 : hit.ExplosionRadius;
 
         /// <summary>
-        /// The target's collision-box width in Unity units — AS3 <c>Unit.scX</c>, from
+        /// The target's collision-box width in Unity units вЂ” AS3 <c>Unit.scX</c>, from
         /// <c>&lt;phis sX&gt;</c>.
         /// </summary>
         /// <remarks>
         /// <para><b><see cref="IBloodSpraySource"/> is the right read, not the collider.</b> It already
         /// exposes the oracle's own <c>scX</c>/<c>scY</c> in AS3 pixels (see its remarks), which is
         /// exactly the quantity <c>explBlast()</c> adds to the radius. The collider fallback exists for
-        /// a damageable that is not a unit — a mine or a prop — where "how wide is the thing the blast
+        /// a damageable that is not a unit вЂ” a mine or a prop вЂ” where "how wide is the thing the blast
         /// sees" is the only question that has an answer.</para>
         /// </remarks>
         private static float TargetWidthUnits(IDamageable target)
@@ -1268,7 +1310,7 @@ namespace PFE.Systems.Combat
         }
 
         /// <summary>
-        /// The point a blast measures from and throws toward — AS3
+        /// The point a blast measures from and throws toward вЂ” AS3
         /// <c>(_loc3_.X, _loc3_.Y - _loc3_.scY / 2)</c>, the target's <i>mid-height</i>
         /// (<c>weapon/Bullet.as:760-762</c>, <c>:811-812</c>).
         /// </summary>
@@ -1279,7 +1321,7 @@ namespace PFE.Systems.Combat
         /// above the target look further away than the oracle says. Half the sprite height is the
         /// oracle's own correction.</para>
         ///
-        /// <para><paramref name="fallback"/> — the reported impact position — is used for a target with
+        /// <para><paramref name="fallback"/> вЂ” the reported impact position вЂ” is used for a target with
         /// no sprite box (mines, crates, test doubles), where the origin <i>is</i> the whole body.</para>
         /// </remarks>
         private static Vector3 BlastAnchorFor(IDamageable target, Vector3 fallback)
@@ -1302,10 +1344,10 @@ namespace PFE.Systems.Combat
         /// </summary>
         /// <remarks>
         /// <para><b>The two fallbacks differ on purpose, and choosing the wrong one is silent.</b> With
-        /// the term <i>off</i> the answer is <see cref="VulnerabilityData.Unmodified"/> — all ones, which
+        /// the term <i>off</i> the answer is <see cref="VulnerabilityData.Unmodified"/> вЂ” all ones, which
         /// is what "this term does not exist" means, and it keeps the numbers byte-identical to the
         /// pre-A7 path. With the term <i>on</i> but no table on the target, the answer is
-        /// <see cref="VulnerabilityData.Neutral"/> — AS3's baseline, which carries <c>emp = 0</c>.
+        /// <see cref="VulnerabilityData.Neutral"/> вЂ” AS3's baseline, which carries <c>emp = 0</c>.
         /// Substituting the identity for the neutral case would hand out EMP damage the oracle denies;
         /// substituting the neutral for the off case would make every unit EMP-immune the moment the
         /// flag was switched <i>off</i>, which is backwards.</para>
@@ -1346,7 +1388,7 @@ namespace PFE.Systems.Combat
 
         /// <summary>
         /// The combat stream for one tick: salted with the tick index, created on first use and reused
-        /// by every later roll in the same tick — the report-time avoidance rolls and the drain-time
+        /// by every later roll in the same tick вЂ” the report-time avoidance rolls and the drain-time
         /// damage rolls alike.
         /// </summary>
         /// <remarks>
@@ -1354,7 +1396,7 @@ namespace PFE.Systems.Combat
         /// <c>PcgRngService.GetStream(stream, salt)</c> constructs a fresh generator on every call, so
         /// two calls with the same salt return two generators that emit <i>the same sequence</i>. That
         /// is harmless when there is one call per tick, which is what the drain used to do; it stops
-        /// being harmless now that a report and the drain that follows it must continue one sequence —
+        /// being harmless now that a report and the drain that follows it must continue one sequence вЂ”
         /// without the memo, the armour and crit rolls would be handed the very numbers the avoidance
         /// rolls had just used.</para>
         ///
@@ -1364,8 +1406,8 @@ namespace PFE.Systems.Combat
         /// reproduce.</para>
         ///
         /// <para><b>The index comes from the loop.</b> <c>SimLoop.StepOnce</c> increments its index
-        /// before it dispatches, so a report arriving from inside a tick — which is where every
-        /// projectile reports from, at <c>SimTickOrder.Projectiles</c> — already sees that tick's index.
+        /// before it dispatches, so a report arriving from inside a tick вЂ” which is where every
+        /// projectile reports from, at <c>SimTickOrder.Projectiles</c> вЂ” already sees that tick's index.
         /// A report that arrives from outside the loop entirely (a legacy physics callback) is
         /// attributed to the tick that last ran, which is deterministic but frame-paced; the probe path
         /// that replaced those callbacks reports from inside the tick and does not have that

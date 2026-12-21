@@ -3023,6 +3023,14 @@ namespace PFE.Entities.Player
             // `levit_r` accumulates every held tick (Unit.as:3102-3109); the drop compares it to
             // `levit_max * pers.unitLevitMult` (UnitPlayer.as:1265-1269).
             _heldUnitLevitR++;
+
+            // `if(this.fixed) { if(this.levit_r > 75) this.otryv(); }` (Unit.as:3124-3136) — a fixed
+            // turret tears off its mount after 75 held ticks.
+            if (TelekinesisMath.ShouldTearOffFixedUnit(_heldUnitLevitR, unit.IsFixed))
+            {
+                unit.Otryv();
+            }
+
             float levitMax = unit.LevitMax;
             if (levitMax > 0f && _heldUnitLevitR > levitMax * stats.unitLevitMult)
             {

@@ -55,10 +55,14 @@ namespace PFE.Systems.Weapons
         /// <c>UnitRaider</c>, <c>UnitMerc</c>, <c>UnitAlicorn</c>, <c>UnitEncl</c>, <c>UnitRanger</c>
         /// and <c>UnitZebra</c> use.
         ///
-        /// <para><b>Not ported as a rule, and that is now the honest state.</b> The table is 250+ frames
-        /// of <c>{x, y, r}</c> per animation, so this member deliberately falls back to
-        /// <see cref="Base"/> rather than inventing a constant. It exists so the gap is a named value
-        /// at the call site instead of an accidental omission.</para>
+        /// <para><b>The table is transcribed as <see cref="WeaponHoldPointMath.WPosGutsyRows"/></b>
+        /// (<c>fe/serv/BlitAnim.as:1162-1402</c>, 40 <c>stay</c> frames + 20 <c>die</c> frames, each an
+        /// <c>{x, y, r}</c> entry) and is resolved per frame through
+        /// <see cref="WeaponHoldPointMath.TryResolveGutsyHold"/>. This rule member is what tells the
+        /// mount to take that route instead of a body constant. A body-only call to
+        /// <see cref="WeaponHoldPointMath.ResolveHold"/> has no row, frame or cell geometry to index
+        /// the table with and still falls back to <see cref="Base"/> — the honest answer for a
+        /// signature that cannot see the animation.</para>
         ///
         /// <para><b>The griffin is the one exception and it does not go through this rule.</b> Its table
         /// (<c>BlitAnim.wPosGriffon1</c>) <i>is</i> imported — <c>GriffinArmMath.WPosGriffon1</c> — but
@@ -251,6 +255,130 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public const float BossUltraHoldLiftPixels = 110f;
 
+        // ── Gutsy — BlitAnim.wPosGutsy ────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// One cell of <c>BlitAnim.wPosGutsy</c>: cell-pixel position (y <b>down</b>) and the
+        /// companion <c>weaponR</c> angle in degrees.
+        /// </summary>
+        public readonly struct WPosFrame
+        {
+            public readonly int X;
+            public readonly int Y;
+            public readonly float R;
+
+            public WPosFrame(int x, int y, float r)
+            {
+                X = x;
+                Y = y;
+                R = r;
+            }
+        }
+
+        /// <summary>
+        /// <c>BlitAnim.wPosGutsy</c> (<c>fe/serv/BlitAnim.as:1162-1402</c>), transcribed verbatim.
+        /// Indexed <c>[sheet row][frame]</c>: row 0 is the 40-frame <c>stay</c> loop, row 1 the
+        /// 20-frame <c>die</c> clip. Values are cell pixels with y down.
+        /// </summary>
+        public static readonly WPosFrame[][] WPosGutsyRows =
+        {
+            // row 0 — stay (40 frames)
+            new[]
+            {
+                new WPosFrame(101, 94, 160), new WPosFrame(101, 93, 160), new WPosFrame(100, 92, 160), new WPosFrame(100, 92, 160),
+                new WPosFrame(100, 91, 160), new WPosFrame(100, 91, 160), new WPosFrame(99, 90, 160), new WPosFrame(99, 90, 160),
+                new WPosFrame(99, 89, 160), new WPosFrame(99, 89, 160), new WPosFrame(98, 88, 160), new WPosFrame(98, 88, 160),
+                new WPosFrame(98, 87, 160), new WPosFrame(98, 86, 160), new WPosFrame(97, 86, 160), new WPosFrame(97, 85, 160),
+                new WPosFrame(97, 85, 160), new WPosFrame(96, 84, 160), new WPosFrame(96, 84, 160), new WPosFrame(96, 83, 160),
+                new WPosFrame(96, 84, 160), new WPosFrame(96, 84, 160), new WPosFrame(97, 85, 160), new WPosFrame(97, 85, 160),
+                new WPosFrame(97, 86, 160), new WPosFrame(97, 86, 160), new WPosFrame(98, 87, 160), new WPosFrame(98, 87, 160),
+                new WPosFrame(98, 88, 160), new WPosFrame(98, 88, 160), new WPosFrame(99, 89, 160), new WPosFrame(99, 89, 160),
+                new WPosFrame(99, 90, 160), new WPosFrame(99, 90, 160), new WPosFrame(100, 91, 160), new WPosFrame(100, 91, 160),
+                new WPosFrame(100, 92, 160), new WPosFrame(100, 92, 160), new WPosFrame(100, 93, 160), new WPosFrame(101, 93, 160),
+            },
+
+            // row 1 — die (20 frames)
+            new[]
+            {
+                new WPosFrame(101, 94, 160), new WPosFrame(100, 95, 158), new WPosFrame(99, 96, 157), new WPosFrame(98, 97, 155),
+                new WPosFrame(97, 98, 154), new WPosFrame(96, 98, 152), new WPosFrame(95, 99, 151), new WPosFrame(95, 100, 151),
+                new WPosFrame(94, 100, 150), new WPosFrame(92, 101, 143), new WPosFrame(90, 101, 136), new WPosFrame(88, 102, 129),
+                new WPosFrame(87, 102, 123), new WPosFrame(85, 103, 116), new WPosFrame(83, 104, 109), new WPosFrame(81, 104, 102),
+                new WPosFrame(79, 105, 95), new WPosFrame(77, 105, 88), new WPosFrame(76, 106, 82), new WPosFrame(74, 106, 75),
+            },
+        };
+
+        /// <summary>
+        /// Resolve a row/frame pair into <see cref="WPosGutsyRows"/>. The frame is clamped to the
+        /// row's own length, the same tolerance
+        /// <c>AlicornBossWPosRules.TryResolveCell</c> and <c>GriffinArmMath.TryResolveWPos</c> use.
+        /// </summary>
+        public static bool TryResolveWPosGutsy(int row, int frame, out WPosFrame entry)
+        {
+            entry = default;
+            if (row < 0 || row >= WPosGutsyRows.Length) return false;
+
+            WPosFrame[] frames = WPosGutsyRows[row];
+            if (frames == null || frames.Length == 0) return false;
+
+            int clamped = frame < 0 ? 0 : (frame >= frames.Length ? frames.Length - 1 : frame);
+            entry = frames[clamped];
+            return true;
+        }
+
+        /// <summary>
+        /// <c>UnitGutsy.setWeaponPos</c> (<c>UnitGutsy.as:104-111</c>), the row/frame arm:
+        /// <code>
+        /// obj = this.wPos[anims[animState].id][Math.floor(anims[animState].f)];
+        /// weaponX = X + (obj.x + visBmp.x) * storona;
+        /// weaponY = Y + obj.y + visBmp.y;
+        /// weaponR = obj.r;
+        /// </code>
+        /// <para><c>visBmp</c> is <c>Unit.as:2844-2859</c>'s bitmap offset, and the y pair is flipped
+        /// once from AS3's y-down cell space into the port's y-up room pixels.</para>
+        /// </summary>
+        public static Vector2 ResolveWPosGutsyHold(
+            float ownerX,
+            float feetY,
+            float facingSign,
+            Vector2Int cellSize,
+            Vector2Int registrationPoint,
+            in WPosFrame entry,
+            out float rotationDeg)
+        {
+            float visBmpX = registrationPoint.x >= 0 ? -registrationPoint.x : -cellSize.x * 0.5f;
+            float visBmpY = registrationPoint.y >= 0 ? -registrationPoint.y : -cellSize.y + 10f;
+            float storona = facingSign >= 0f ? 1f : -1f;
+
+            rotationDeg = entry.R;
+
+            return new Vector2(
+                ownerX + (entry.X + visBmpX) * storona / FlashPixelsPerUnit,
+                feetY - (entry.Y + visBmpY) / FlashPixelsPerUnit);
+        }
+
+        /// <summary>Resolve the row/frame hold point and rotation in one call.</summary>
+        public static bool TryResolveWPosGutsyHold(
+            float ownerX,
+            float feetY,
+            float facingSign,
+            Vector2Int cellSize,
+            Vector2Int registrationPoint,
+            int row,
+            int frame,
+            out Vector2 holdPoint,
+            out float rotationDeg)
+        {
+            holdPoint = new Vector2(ownerX, feetY);
+            rotationDeg = 0f;
+
+            if (!TryResolveWPosGutsy(row, frame, out WPosFrame entry)) return false;
+
+            holdPoint = ResolveWPosGutsyHold(
+                ownerX, feetY, facingSign, cellSize, registrationPoint, in entry, out rotationDeg);
+            return true;
+        }
+
         /// <summary>
         /// AS3 base <c>Unit.setWeaponPos</c> (<c>Unit.as:3288-3294</c>) — the hold point for a unit that
         /// overrides nothing.
@@ -292,10 +420,12 @@ namespace PFE.Systems.Weapons
         /// <para>Every arm is a transcription, then flipped once: AS3 writes <c>Y - n</c> with y running
         /// <i>down</i>, the port's y runs up, so each becomes <c>feetY + n/100</c>.</para>
         ///
-        /// <para><see cref="WeaponHoldRule.WPosTable"/> deliberately resolves as
-        /// <see cref="WeaponHoldRule.Base"/>: the bone table is not imported, and a fabricated constant
-        /// would be a worse lie than an approximate height. The call site is where that gap is visible,
-        /// so it is named there rather than hidden here.</para>
+        /// <para><see cref="WeaponHoldRule.WPosTable"/> — the Gutsy's per-frame bone table — has no
+        /// frame index, cell geometry or registration point in this signature, so it resolves as
+        /// <see cref="WeaponHoldRule.Base"/> here. Its real resolution is
+        /// <see cref="TryResolveWPosGutsyHold"/>, which <c>EnemyWeaponMount</c> calls per tick with the
+        /// owner's animator row/frame. Keeping the body-only fallback for this overload means a
+        /// caller with no animation still gets a sane hold rather than a fabricated frame-0 pose.</para>
         /// </remarks>
         /// <param name="rule">The AS3 class's override. See <see cref="WeaponHoldRule"/>.</param>
         /// <param name="ownerX">Owner's world X — AS3 <c>X</c>.</param>

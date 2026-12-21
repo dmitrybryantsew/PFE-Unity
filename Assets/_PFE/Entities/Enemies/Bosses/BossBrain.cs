@@ -2,6 +2,7 @@ using System;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Units;
+using PFE.Sim.State;
 using PFE.Systems.Combat;
 using PFE.Systems.Map;
 using PFE.Systems.Map.TileQuery;
@@ -13,11 +14,18 @@ namespace PFE.Entities.Enemies.Bosses
     /// Base brain for boss encounters.
     /// Manages phase transitions, HP threshold events, arena bounds, and custom encounter state machines.
     /// </summary>
-    public abstract class BossBrain : EnemyBrain
+    public abstract class BossBrain : EnemyBrain, IReplicatedUnitExtras
     {
         [SerializeField] protected int _phaseIndex = 1;
         [SerializeField] protected Rect _arenaBounds;
         [SerializeField] protected bool _hasArenaBounds;
+
+        // ── Boss replication (ROBOT-10) ───────────────────────────────────────────────────────
+        protected byte _replicatedEvents;
+        int _lastReplicatedBossShots;
+        byte _lastMirroredBossEvents;
+        bool _mirroredBossEventsInitialized;
+        int _mirroredBossPhase = -1;
 
         protected float _maxHp;
         protected int _quarterHpEventsTriggered;
@@ -35,7 +43,21 @@ namespace PFE.Entities.Enemies.Bosses
         {
             get
             {
-                if (_controller != null && _maxHp > 0f)
+                if (_controller == null) return 1f;
+
+                // AS3's `hp / maxhp` is the LIVE pair. `_maxHp` is only the authored definition
+                // value, while every boss's `setLevel` multiplies the live maximum by the room level
+                // and its own difficulty term (`UnitBossUltra.as:126` `hp < maxhp / 2` and
+                // `UnitBossUltra.as:449` `hp < maxhp / 2` both read the scaled ceiling). Dividing by
+                // `_maxHp` made the 50 % phase and the Hard-mode shield gate fire at ~20 % on a
+                // level-10 Hard room (live max 9072 against a stale 3600).
+                UnitStats stats = _controller.UnitStats;
+                if (stats != null && stats.MaxHp.Value > 0f)
+                {
+                    return Mathf.Clamp01(stats.CurrentHp.Value / stats.MaxHp.Value);
+                }
+
+                if (_maxHp > 0f)
                 {
                     return Mathf.Clamp01(_controller.CurrentHealth / _maxHp);
                 }
@@ -116,8 +138,20 @@ namespace PFE.Entities.Enemies.Bosses
             }
         }
 
+        public override void OnDamaged(float amount, Vector2 damageSourcePx)
+        {
+            if (PFE.Core.SimAuthorityContext.IsHostPeer)
+            {
+                _replicatedEvents ^= SimUnitState.RobotEventHit;
+            }
+
+            base.OnDamaged(amount, damageSourcePx);
+        }
+
         public override void SimTick(int tickIndex)
         {
+            if (PFE.Core.SimAuthorityContext.IsClientPeer) return;
+
             CheckQuarterHpThresholds();
             base.SimTick(tickIndex);
             ClampToArenaBounds();
@@ -182,6 +216,103 @@ namespace PFE.Entities.Enemies.Bosses
             if (_controller == null) return null;
             if (!_controller.IsAlive) return "die";
             return "stay";
+        }
+
+        // ── IReplicatedUnitExtras (ROBOT-10) ─────────────────────────────────────────────────────────
+
+        public virtual void StampReplicatedExtras(ref SimUnitState state)
+        {
+            if (_phaseIndex >= 2) state.RobotFlags |= SimUnitState.RobotFlagBossPhaseTwo;
+            state.RobotState = (byte)Mathf.Clamp(_phaseIndex, 0, 255);
+            state.RobotLamp = state.RobotState;
+
+            EnemyController enemy = _controller as EnemyController;
+            int shots = enemy != null ? enemy.TotalShotsFired : 0;
+            if (shots > _lastReplicatedBossShots)
+            {
+                _replicatedEvents ^= SimUnitState.RobotEventMuzzle;
+            }
+            _lastReplicatedBossShots = shots;
+
+            state.RobotEvents = _replicatedEvents;
+        }
+
+        public virtual void ApplyReplicatedExtras(in SimUnitState state)
+        {
+            byte changed = _mirroredBossEventsInitialized
+                ? (byte)(state.RobotEvents ^ _lastMirroredBossEvents)
+                : (byte)0;
+            _mirroredBossEventsInitialized = true;
+            _lastMirroredBossEvents = state.RobotEvents;
+
+            int phase = Mathf.Clamp(state.RobotState, 1, 255);
+            if (_mirroredBossPhase != phase)
+            {
+                _mirroredBossPhase = phase;
+                SetPhase((state.RobotFlags & SimUnitState.RobotFlagBossPhaseTwo) != 0 ? 2 : phase);
+            }
+
+            if ((changed & SimUnitState.RobotEventMuzzle) != 0) PlayMirroredBossMuzzleCue();
+            if ((changed & SimUnitState.RobotEventBossBurst) != 0) PlayMirroredBossBurst();
+            if ((changed & SimUnitState.RobotEventHit) != 0) PlayMirroredBossHitCue();
+        }
+
+        public virtual void ApplyMirroredDeath()
+        {
+            if (_controller == null) return;
+
+            (_controller as EnemyController)?.HideAllHeldWeaponVisuals();
+
+            Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+
+            if (this is BossUltraBrain || this is BossDronBrain)
+            {
+                for (int i = 0; i < 22; i++) _controller.EmitParticle("metal", centre);
+                _controller.EmitParticle("baleblast", centre);
+                (_controller as EnemyController)?.Sound?.Play("bale_e", transform.position);
+            }
+            else if (this is ThunderHeadBrain)
+            {
+                for (int i = 0; i < 4; i++) _controller.EmitParticle("metal", centre);
+                _controller.EmitParticle("expl", centre);
+            }
+        }
+
+        protected void PlayMirroredBossMuzzleCue()
+        {
+            if (_controller == null) return;
+
+            string flare = (_controller as EnemyController)?.FirstMuzzleFlareId;
+            if (string.IsNullOrEmpty(flare)) return;
+
+            Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+            _controller.EmitParticle(flare, centre);
+        }
+
+        protected void PlayMirroredBossBurst()
+        {
+            if (_controller == null) return;
+
+            Vector2 centrePixels = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+            Vector2 burst = centrePixels + new Vector2(
+                UnityEngine.Random.value * 120f - 60f,
+                UnityEngine.Random.value * 120f);
+            _controller.EmitParticle("expl", burst);
+            _controller.EmitParticle("metal", burst);
+            (_controller as EnemyController)?.Sound?.Play("expl_e", transform.position);
+        }
+
+        protected void PlayMirroredBossHitCue()
+        {
+            if (_controller == null) return;
+
+            Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+            _controller.EmitParticle("iskr_bul", centre);
+            (_controller as EnemyController)?.Sound?.Play("hit_metal", transform.position);
         }
     }
 }

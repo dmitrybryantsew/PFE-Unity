@@ -722,6 +722,7 @@ namespace PFE.Net
                 if (!scope.Container.TryResolve(out unitViews)) unitViews = null;
                 _unitViews = unitViews;
                 _unitMirror = new PfeUnitMirror(unitViews);
+                _unitMirror.RoomLookup = FindRoomByHash;
                 _applier.Units = _unitMirror;
             }
 

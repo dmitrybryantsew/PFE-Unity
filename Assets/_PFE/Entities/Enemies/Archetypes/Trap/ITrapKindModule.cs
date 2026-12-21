@@ -34,6 +34,12 @@ namespace PFE.Entities.Enemies.Archetypes
         /// <summary>The fused <c>Disabled</c>-setter half (the turret ladder's dark-lamp reset).</summary>
         void OnDisabled();
 
+        /// <summary>
+        /// <c>UnitTurret.hack(mode)</c>'s ladder half — <c>:385-414</c>: mode 0 resets to dormant,
+        /// mode 1 resets to Watch with the target dropped. Other families ignore it.
+        /// </summary>
+        void OnHacked(int mode);
+
         /// <summary>The fused <c>OnDamaged</c> half (the turret's straight-to-alarm promotion).</summary>
         void OnDamaged();
 
@@ -104,6 +110,8 @@ namespace PFE.Entities.Enemies.Archetypes
         public virtual void OnPlacementApplied(UnitInstance placement) { }
 
         public virtual void OnDisabled() { }
+
+        public virtual void OnHacked(int mode) { }
 
         public virtual void OnDamaged() { }
 

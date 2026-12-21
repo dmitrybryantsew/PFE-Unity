@@ -236,6 +236,18 @@ namespace PFE.Systems.Replication
             public SimDoorState[][] DoorStates = Array.Empty<SimDoorState[]>();
         }
 
+        /// <summary>
+        /// The host's <c>enemyAct</c> level as the fail-open wire code (<c>level + 1</c>): 0 means
+        /// "not stamped" so a fixture snapshot leaves the receiver's local level alone.
+        /// </summary>
+        private static byte EncodeEnemyActivity()
+        {
+            int level = PFE.Systems.Campaign.EnemyActivity.Value;
+            if (level < 0) level = 0;
+            if (level > 254) level = 254;
+            return (byte)(level + 1);
+        }
+
         /// <summary>Reuses <paramref name="current"/> when its length already matches the count;
         /// otherwise allocates an exact-size array. Zero counts use the shared empty array, which is
         /// also what keeps an empty slot allocation-free.</summary>
@@ -957,6 +969,7 @@ namespace PFE.Systems.Replication
                 // A full baseline, not a delta against an acked one: delta compression is Phase 3.6 and
                 // the field's contract is 0 for "no baseline".
                 BaselineHash = 0UL,
+                EnemyActivityCode = EncodeEnemyActivity(),
                 Rooms = frame.Deltas,
                 // The whole reliable journal for this lifetime. Repeated in every snapshot until an ack
                 // exists (Phase 4 owns the ack), which is why it is cached by journal version rather than
@@ -1177,7 +1190,14 @@ namespace PFE.Systems.Replication
             for (int i = 0; i < objects.Count; i++)
             {
                 ObjectInstance obj = objects[i];
-                if (obj?.runtimeState == null || obj.runtimeState.lootState <= 0)
+                if (obj?.runtimeState == null) continue;
+
+                // Opened containers carry lootState; stateful boxes that are not door boxes (the
+                // robocell network spends a cell by opening it) carry isOpen instead. Door boxes are
+                // excluded here because SimRoomDelta.DoorStates already carries their open state.
+                bool isLooted = obj.runtimeState.lootState > 0;
+                bool isNonDoorOpen = obj.runtimeState.isOpen && !obj.IsDoorBox();
+                if (!isLooted && !isNonDoorOpen)
                 {
                     continue;
                 }
@@ -1214,6 +1234,7 @@ namespace PFE.Systems.Replication
                 {
                     ObjectIndex = obj.spawnIndex,
                     LootState = obj.runtimeState.lootState,
+                    IsOpen = obj.runtimeState.isOpen && !obj.IsDoorBox(),
                 };
             }
 

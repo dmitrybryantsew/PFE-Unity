@@ -51,14 +51,15 @@ namespace PFE.Systems.Combat
         UnitStatusData Status { get; }
 
         /// <summary>
-        /// AS3 <c>this.mech</c> / <c>this.opt.robot</c> — the class flag that refuses a wound and a stun
-        /// but <b>not</b> poison (<c>Unit.as:3794-3820</c>).
+        /// AS3 <c>this.mech || this.opt.robot</c> — the class answer for "is this a machine", used by
+        /// the guards that refuse a wound and a stun but <b>not</b> poison (<c>Unit.as:3780-3827</c>).
         ///
-        /// <para><b>One flag for two oracle flags, and that is a data gap rather than a simplification.</b>
-        /// AS3 tests <c>mech</c> and <c>opt.robot</c> separately; the port's definition carries a single
-        /// <c>isMechanical</c>, which its own damage path already reads as <c>opt.robot</c>. A unit that
-        /// is one and not the other cannot be expressed, and inventing a second bool would be inventing
-        /// data no importer fills.</para>
+        /// <para><b>The two oracle flags are now both modelled, and this property deliberately folds
+        /// them.</b> Every status arm that reads <c>mech</c> must also refuse an ordinary robot, whose
+        /// data authors only <c>robot='1'</c>; every arm that reads <c>opt.robot</c> must not be
+        /// widened to a <c>mech</c>-only unit. The second group is exactly one rule — the electrical
+        /// robot-stun (<c>:3751</c>) — and its caller reads the narrower
+        /// <see cref="IDamageable.Family"/> flag instead. Do not use this property for that rule.</para>
         /// </summary>
         bool IsMechanical { get; }
 

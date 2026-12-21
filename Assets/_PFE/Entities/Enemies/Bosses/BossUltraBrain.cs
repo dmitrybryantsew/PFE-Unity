@@ -131,6 +131,10 @@ namespace PFE.Entities.Enemies.Bosses
         /// <summary><c>usil</c> (<c>:31</c>) — the phase-two flag, set once at half HP.</summary>
         [SerializeField] bool _usil;
 
+        byte _lastMirroredUltraEvents;
+        bool _mirroredUltraEventsInitialized;
+        int _mirroredAttState;
+
         /// <summary><c>thWeapon.forceRot</c> — see <see cref="GrenadeRotationPerTick"/>.</summary>
         [SerializeField] float _forceRot;
 
@@ -210,6 +214,29 @@ namespace PFE.Entities.Enemies.Bosses
         }
 
         /// <summary>
+        /// <c>putLoc()</c>'s aim line (<c>:156-160</c>): <c>setCel(null, param2 + 200 * storona,
+        /// param3 - 50)</c>. Runs once the placement's facing is applied.
+        /// </summary>
+        public override void OnPlacementApplied(UnitInstance placement)
+        {
+            base.OnPlacementApplied(placement);
+            ApplyPutLocAim();
+        }
+
+        /// <summary>
+        /// Initialise <see cref="_celAs3"/> to the <c>putLoc</c> point — 200 px ahead along the
+        /// facing and 50 px above the feet, in AS3's y-down space.
+        /// </summary>
+        void ApplyPutLocAim()
+        {
+            Vector2 selfAs3 = ToAs3(_controller.transform.position);
+            _celAs3 = new Vector2(
+                selfAs3.x + BossUltraRules.PutLocAimForwardPixels * _controller.FacingDirection,
+                selfAs3.y - BossUltraRules.PutLocAimUpPixels);
+            _hasCel = true;
+        }
+
+        /// <summary>
         /// The oracle's constructor speeds — <c>walkSpeed = plavSpeed = maxSpeed = 4.5</c>
         /// (<c>&lt;move speed='4.5'&gt;</c>). The base's three speed fields are all the same number
         /// because the boss has no run, no walk and no patrol; its locomotion is
@@ -237,6 +264,8 @@ namespace PFE.Entities.Enemies.Bosses
 
         public override void SimTick(int tickIndex)
         {
+            if (PFE.Core.SimAuthorityContext.IsClientPeer) return;
+
             if (_controller == null)
             {
                 return;
@@ -252,6 +281,14 @@ namespace PFE.Entities.Enemies.Bosses
                 return;
             }
 
+            // `putLoc():156-160` — `setCel(null, param2 + 200 * storona, param3 - 50)`. The oracle
+            // writes it at placement; `OnPlacementApplied` does the same, and this lazy arm covers a
+            // fixture that never called ApplyPlacement before its first tick.
+            if (!_hasCel)
+            {
+                ApplyPutLocAim();
+            }
+
             // `if(World.w.enemyAct <= 0) { celY = Y - scY; celX = X + scX*storona*2; return; }`
             // (:273-277). Note what it does NOT do: it writes the aim and returns, so the boss keeps
             // hovering on the velocity it had and its weapons keep stepping. Only the decision half
@@ -263,6 +300,18 @@ namespace PFE.Entities.Enemies.Bosses
                                       -_controller.SpriteSizePixels.y);
                 _hasCel = true;
                 PublishAim();
+                UpdateAnimation();
+                TickWeapons();
+                return;
+            }
+
+            // `if(loc.gg.invulner) return;` (:271-274). The whole decision half is skipped — timers,
+            // attacks and the half-HP phase change included — while the drawing and weapon steps keep
+            // running, matching BossDronBrain's guard at :235-241. AS3 reads a player global; the port
+            // reads the current target, exact while the player is the target (the locked boss room).
+            UnitController target = _blackboard.TargetUnit;
+            if (target != null && target.IsInvulnerable)
+            {
                 UpdateAnimation();
                 TickWeapons();
                 return;
@@ -556,6 +605,7 @@ namespace PFE.Entities.Enemies.Bosses
             }
 
             EmitAtAs3(id, new Vector2(x, y));
+            _replicatedEvents ^= PFE.Sim.State.SimUnitState.RobotEventTelegraph;
         }
 
         // ── facing (:420-436) ────────────────────────────────────────────────────────────────────
@@ -685,6 +735,8 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         void CastShield()
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
+
             if (!BossUltraRules.ShouldCastShield(ShieldHp, _tShit, GlobalDifficulty.Value, CurrentHpFraction))
             {
                 return;
@@ -706,6 +758,8 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         void EnterEnhancedPhase()
         {
+            if (!PFE.Core.SimAuthorityContext.IsHostPeer) return;
+
             _usil = true;
             _tShit = BossUltraRules.PhaseShieldTimer;
 
@@ -714,10 +768,62 @@ namespace PFE.Entities.Enemies.Bosses
             // `currentWeapon.vis.visible = false; currentWeapon2.vis.visible = true;` (:443-444). The
             // gatling is replaced, not upgraded in place: both mounts exist from the spawn, and the swap
             // is a visibility flip. `robogatp2` is built hidden — see BossUltraController.EquipBossWeapons.
-            Enemy?.GetWeaponMount(WeaponGatling)?.SetHeldVisualVisible(false);
-            Enemy?.GetWeaponMount(WeaponGatlingEnhanced)?.SetHeldVisualVisible(true);
+            ApplyGatlingVisual(true);
 
             SetPhase(2);
+        }
+
+        void ApplyGatlingVisual(bool enhanced)
+        {
+            Enemy?.GetWeaponMount(WeaponGatling)?.SetHeldVisualVisible(!enhanced);
+            Enemy?.GetWeaponMount(WeaponGatlingEnhanced)?.SetHeldVisualVisible(enhanced);
+        }
+
+        /// <summary>
+        /// <c>UnitBossUltra.setNull</c> (<c>:162-179</c>), invoked by the port's <c>activate</c> verb
+        /// (<c>Unit.command("activate")</c> calls <c>setNull(true)</c>, <c>Unit.as:4787-4798</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The three statements the oracle makes, in order:</b></para>
+        /// <list type="number">
+        /// <item><description><c>if(this.dopWeapon) this.dopWeapon.setNull();</c> — only
+        /// <c>t_attack</c>/<c>t_reload</c> have a port destination (<c>Weapon.as:952-961</c>); the
+        /// hold point is re-posed every tick by <c>EnemyWeaponMount.Tick</c> anyway.</description></item>
+        /// <item><description><c>aiState = aiSpok = 0;</c> — the rotation state and the awareness
+        /// budget (<c>_aiState</c> and <see cref="EnemyBlackboard.AlertTimerTicks"/>).</description></item>
+        /// <item><description><c>if(hp &gt; maxhp / 2) { usil = false; currentWeapon.vis.visible =
+        /// true; currentWeapon2.vis.visible = false; }</c> — a boss above half health comes back out
+        /// of the enhanced phase with the first gatling drawn and the second hidden. Below half it
+        /// stays enhanced: that is the oracle's own gate.</description></item>
+        /// </list>
+        /// <para>The base <c>Unit.setNull</c>'s full-health/armour restore is the port's <c>activate</c>
+        /// verb's own business and is not repeated here — <c>BossUltraController.Command</c> is the
+        /// single caller.</para>
+        /// </remarks>
+        public void SetNull()
+        {
+            if (_controller == null) return;
+
+            // `if(sost == 1) { if(this.dopWeapon) this.dopWeapon.setNull(); }`.
+            EnemyWeaponMount rockets = Enemy?.GetWeaponMount(WeaponRockets);
+            if (rockets?.Controller != null && _controller.IsAlive)
+            {
+                rockets.Controller.State.TAttack = 0;
+                rockets.Controller.State.TReload = 0;
+            }
+
+            // `super.setNull(param1)`'s state half — `aiState = aiSpok = 0`.
+            _aiState = 0;
+            _blackboard.AlertTimerTicks = 0;
+
+            // `if(hp > maxhp / 2) { … }` — the live pair, so a level/difficulty-scaled ceiling is
+            // what the half-HP gate is measured against.
+            if (CurrentHpFraction > 0.5f)
+            {
+                _usil = false;
+                SetPhase(1);
+                ApplyGatlingVisual(false);
+            }
         }
 
         /// <summary>
@@ -876,6 +982,7 @@ namespace PFE.Entities.Enemies.Bosses
             _controller.EmitParticle("metal", burst);
 
             Enemy?.Sound?.Play("expl_e", transform.position);
+            _replicatedEvents ^= PFE.Sim.State.SimUnitState.RobotEventBossBurst;
         }
 
         /// <summary>
@@ -886,6 +993,58 @@ namespace PFE.Entities.Enemies.Bosses
         /// <b><c>thWeapon.vis.visible = false</c> is unconditional</b> — the grenade launcher is never
         /// drawn, not even while it fires. It is a hull-mounted pod the sprite sheet has no frame for.
         /// </remarks>
+        public override void StampReplicatedExtras(ref PFE.Sim.State.SimUnitState state)
+        {
+            base.StampReplicatedExtras(ref state);
+            if (_usil) state.RobotFlags |= PFE.Sim.State.SimUnitState.RobotFlagBossPhaseTwo;
+            state.RobotState = (byte)(_usil ? 2 : Mathf.Clamp(PhaseIndex, 1, 255));
+            state.RobotLamp = (byte)(((_attState & 0x0F) << 4) | (_aiState & 0x0F));
+        }
+
+        public override void ApplyReplicatedExtras(in PFE.Sim.State.SimUnitState state)
+        {
+            byte changed = _mirroredUltraEventsInitialized
+                ? (byte)(state.RobotEvents ^ _lastMirroredUltraEvents)
+                : (byte)0;
+            _mirroredUltraEventsInitialized = true;
+            _lastMirroredUltraEvents = state.RobotEvents;
+
+            bool usil = (state.RobotFlags & PFE.Sim.State.SimUnitState.RobotFlagBossPhaseTwo) != 0;
+            if (_usil != usil)
+            {
+                _usil = usil;
+                if (usil) _tShit = BossUltraRules.PhaseShieldTimer;
+                ApplyGatlingVisual(usil);
+            }
+
+            _mirroredAttState = (state.RobotLamp >> 4) & 0x0F;
+
+            base.ApplyReplicatedExtras(in state);
+            SyncEmpVulnerability();
+
+            if ((changed & PFE.Sim.State.SimUnitState.RobotEventTelegraph) != 0)
+            {
+                PlayMirroredTelegraph();
+            }
+        }
+
+        void PlayMirroredTelegraph()
+        {
+            if (_controller == null) return;
+
+            string id = _mirroredAttState == 0 ? "laser"
+                : (_mirroredAttState == 1 ? "plasma"
+                : (_mirroredAttState == 4 ? "spark" : null));
+            if (id == null) return;
+
+            Vector2 centre = (Vector2)_controller.transform.position * TileQueryConstants.UnitToPixel
+                + new Vector2(0f, _controller.SpriteSizePixels.y * 0.5f);
+            Vector2 offset = new Vector2(
+                UnityEngine.Random.value * 100f - 50f,
+                UnityEngine.Random.value * 50f);
+            _controller.EmitParticle(id, centre + offset);
+        }
+
         protected override string ResolveAnimState()
         {
             if (_controller == null) return null;

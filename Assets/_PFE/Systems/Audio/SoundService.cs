@@ -101,6 +101,14 @@ namespace PFE.Systems.Audio
             _loops[key] = src;
         }
 
+        public void SetLoopVolume(object key, float volume)
+        {
+            if (key == null) return;
+            if (!_loops.TryGetValue(key, out var src) || src == null) return;
+
+            src.volume = _globalVolume * Mathf.Clamp01(volume);
+        }
+
         public void PlayLoopFromTime(string id, object key, float startTimeSec, float volume = 1f)
         {
             if (key == null) return;

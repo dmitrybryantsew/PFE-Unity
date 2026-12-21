@@ -148,9 +148,10 @@ namespace PFE.Systems.Weapons
         public int KolShoot;     // increments each shot — used for sndShoot_n gating
 
         /// <summary>
-        /// Per-<b>instance</b> damage multiplier, applied to the shot's damage on top of everything the
-        /// definition and the ammo say. <c>1</c> is the identity and the value every weapon has unless
-        /// something explicitly stamps it.
+        /// Per-<b>instance</b> damage multiplier, applied to the shot's direct damage
+        /// (<see cref="DamageContext.BaseDamage"/>) on top of everything the definition and the ammo
+        /// say. <c>1</c> is the identity and the value every weapon has unless something explicitly
+        /// stamps it.
         /// </summary>
         /// <remarks>
         /// <para><b>Why this has to live on the state and not on the definition.</b>
@@ -161,13 +162,32 @@ namespace PFE.Systems.Weapons
         /// (<c>UnitGutsy.as:30-33</c>: <c>this.dopWeapon.damage *= 2</c>), which is exactly the
         /// per-instance semantics this field reproduces.</para>
         ///
-        /// <para><b>Consumed by <c>RangedWeaponController</c> only.</b> That is the controller
-        /// <c>robofire</c> resolves to (<c>tip='0'</c>, <c>AllData.txt:1438</c>), and it is the only
-        /// weapon in the game whose damage an AS3 variant class doubles. Folding it into melee, thrown
-        /// and magic as well would be inventing behaviour nobody asked for; a controller that ignores
-        /// the field is honest, and the doc says so.</para>
+        /// <para><b>Consumed by <c>RangedWeaponController</c> and <c>ThrownWeaponController</c>.</b>
+        /// The latter is reached by boss thrown weapons (<c>drongr</c>, <c>roboplagr</c>) whose AS3
+        /// <c>setLevel</c> scales <c>damage</c>; without it the boss's difficulty/level multiplier on
+        /// the thrown mount had no effect on the shot. <c>DamageContext.BaseDamage</c> only — the
+        /// explosion half is <see cref="ExplosionDamageScale"/>, because AS3 scales the two fields
+        /// independently (<c>UnitBossUltra.setLevel</c> writes <c>damage</c> and <c>damageExpl</c>
+        /// separately, and <c>UnitBossDron.setLevel</c> scales only the grenade's pair).</para>
         /// </remarks>
         public float DamageScale = 1f;
+
+        /// <summary>
+        /// Per-<b>instance</b> multiplier on <see cref="DamageContext.ExplosionDamage"/> — AS3's
+        /// <c>damageExpl *= …</c>.
+        /// </summary>
+        /// <remarks>
+        /// <para><b>Separate from <see cref="DamageScale"/> on purpose.</b> Only some oracle callers
+        /// scale both halves: <c>UnitBossDron.setLevel</c> scales <c>thWeapon.damageExpl</c> and
+        /// <c>thWeapon.damage</c> (<c>:96-97</c>), and <c>UnitBossUltra.setLevel</c> does the same for
+        /// <c>robomlau2</c>, <c>robogas</c> and <c>roboplagr</c> (<c>:130-142</c>) but not the
+        /// gatlings. <c>Unit.as:1606</c>'s <c>dam *= …</c> and <c>Unit.as:1614-1617</c>'s
+        /// <c>currentWeapon.damage *= …</c> touch direct damage only, and <c>BossEnclController</c>
+        /// deliberately does not scale <c>damageExpl</c>. A single combined field would have to
+        /// over-scale one family or under-scale the other; two fields let each caller stamp exactly
+        /// what its oracle line says.</para>
+        /// </remarks>
+        public float ExplosionDamageScale = 1f;
 
         // ── Input edge-detection (set by controller from BeginAttack/EndAttack) ──
         public bool IsAttack;    // attack is held this tick
@@ -223,6 +243,19 @@ namespace PFE.Systems.Weapons
         /// runs the spring that produces it.</para>
         /// </summary>
         public float BlumRDeg;
+
+        /// <summary>
+        /// AS3 <c>owner.weaponR</c> — the per-animation-frame hold angle written by the <c>wPos</c>
+        /// bone-table <c>setWeaponPos</c> overrides (<c>UnitGutsy.as:110</c>, <c>UnitAlicorn.as:242</c>,
+        /// <c>UnitBossAlicorn.as:183</c>, <c>UnitRaider.as:395</c>), in degrees.
+        ///
+        /// <para>The oracle's one reader of ranged/melee <c>owner.weaponR</c> is
+        /// <c>WClub.as:757</c> (<c>vis.rotation = 90*storona - 90 + owner.weaponR*storona</c>), which
+        /// <see cref="WeaponVisMath.MeleeFixedVisRotationDeg"/> already models. It is stored here so a
+        /// fixed melee weapon on a <c>wPos</c> unit — a Gutsy placed with a club — receives its authored
+        /// angle; <c>Weapon.animate</c>'s ranged branches ignore it, exactly as the oracle does.</para>
+        /// </summary>
+        public float WeaponRDeg;
 
         /// <summary>
         /// Faction of the unit that owns this weapon — the attacker side of

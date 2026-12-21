@@ -234,6 +234,15 @@ namespace PFE.Entities.Units
         public static int LampFrame(int aiState)
             => PFE.Entities.Enemies.Archetypes.TurretAIStateMath.LampFrame(aiState);
 
+        /// <summary>
+        /// Whether the shutter is closed for an AI state — <c>aiState == 0</c> is the dormant hidden
+        /// mount (<c>UnitTurret.as:319-327</c>: <c>if(aiState == 0 &amp;&amp; this.hidden &amp;&amp; fixed)
+        /// vis.osn.gotoAndPlay(2)</c>). The shutter art frames are not baked; the presenter retracts
+        /// the barrel instead so a closed mount still reads as closed.
+        /// </summary>
+        public static bool IsShutterClosed(int aiState)
+            => aiState == PFE.Entities.Enemies.Archetypes.TurretAIStateMath.Dormant;
+
         /// <summary><c>Resources</c> path of a mount's body, which is the composite frame minus the gun.</summary>
         public static string BodyResourcePath(string unitId) => "TurretParts/" + unitId + "/body";
 

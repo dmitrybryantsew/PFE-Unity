@@ -677,6 +677,7 @@ namespace PFE.Systems.Weapons
         /// </summary>
         public DamageContext WithRetDam(bool retDam = true)
         {
+            if (retDam == RetDam) return this;
             return new DamageContext(
                 ownerId:           OwnerId,
                 weapon:            Weapon,
@@ -865,7 +866,8 @@ namespace PFE.Systems.Weapons
             float? ownerCritMultiplier = null,
             IWeaponStatSource ownerStats = null,
             string perkFamily = null,
-            float thrownSkillConf = 1f)
+            float thrownSkillConf = 1f,
+            bool retDam = false)
         {
             // ── Ammo fire-time fold (AS3 Weapon.setAmmo, Weapon.as:1746-1809) ───────────────────
             //
@@ -1180,7 +1182,8 @@ namespace PFE.Systems.Weapons
                         monster: ownerStats.DamMonster,
                         alicorn: ownerStats.DamAlicorn)
                     : FamilyDamageMultipliers.Identity,
-                ammo:              ammo
+                ammo:              ammo,
+                retDam:            retDam
             );
         }
     }

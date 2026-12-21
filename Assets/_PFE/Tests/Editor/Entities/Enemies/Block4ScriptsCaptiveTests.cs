@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
@@ -67,6 +67,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
         public bool Has(string id) => true;
 
         public void PlayLoop(string id, object key, float volume = 1f) { }
+            public void SetLoopVolume(object key, float volume) { }
         public void PlayLoopFromTime(string id, object key, float startTimeSec, float volume = 1f) { }
         public float GetLoopTime(object key) => -1f;
         public void StopLoop(object key) { }
@@ -145,7 +146,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
     }
 
     /// <summary>
-    /// Block 4 of the raider/slaver parity pass — authored unit alarm scripts (SLAV-01 / RAID-18), the
+    /// Block 4 of the raider/slaver parity pass вЂ” authored unit alarm scripts (SLAV-01 / RAID-18), the
     /// raider-family <c>off</c>/<c>on</c>/<c>turn</c> commands and <c>show</c> camera focus (SLAV-03 /
     /// RAID-18), and <c>UnitCaptive</c> parity (SLAV-04).
     /// </summary>
@@ -173,7 +174,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             return obj;
         }
 
-        // ── Shared fixtures ──────────────────────────────────────────────────────────────────────
+        // в”Ђв”Ђ Shared fixtures в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         private UnitController NewTarget(string name, FactionType faction = FactionType.Player)
         {
@@ -288,7 +289,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             string name, Action<UnitInstance> configure = null, string qid = null)
             => NewCaptive(name, configure, qid, out _);
 
-        // ── SLAV-01 / RAID-18: authored unit alarm scripts ──────────────────────────────────────
+        // в”Ђв”Ђ SLAV-01 / RAID-18: authored unit alarm scripts в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void AuthoredAlarmScript_RunsOnceOnFirstSighting_AndDoesNotReRun()
@@ -325,11 +326,11 @@ namespace PFE.Tests.Editor.Entities.Enemies
                 Assert.AreEqual(1, brain.AlarmScriptStarts);
                 Assert.IsFalse(brain.ScrAlarmOn, "`scrAlarmOn = false` (UnitRaider.as:805)");
                 Assert.AreEqual(2, host.Verbs.Count,
-                    "both actions ran — inline scripts with no @t are synchronous");
+                    "both actions ran вЂ” inline scripts with no @t are synchronous");
                 Assert.AreEqual("fraction", host.Verbs[0]);
                 Assert.AreEqual("fraction", host.Verbs[1]);
                 Assert.AreEqual(FactionType.Neutral, controller.Faction,
-                    "the script's second action ran after the first (100 → 0)");
+                    "the script's second action ran after the first (100 в†’ 0)");
 
                 Assert.IsFalse(brain.TryStartAlarmNow(), "a second sighting must not re-run the script");
                 Assert.AreEqual(1, brain.AlarmScriptStarts);
@@ -365,10 +366,10 @@ namespace PFE.Tests.Editor.Entities.Enemies
             controller.TakeDamage(1f);
 
             Assert.IsFalse(brain.ScrAlarmOn,
-                "`this.scrAlarmOn = false;` (`UnitRaider.as:1457`) — damage spends the one-shot script");
+                "`this.scrAlarmOn = false;` (`UnitRaider.as:1457`) вЂ” damage spends the one-shot script");
         }
 
-        // ── RAID-18 / SLAV-03: off / on / turn and show ─────────────────────────────────────────
+        // в”Ђв”Ђ RAID-18 / SLAV-03: off / on / turn and show в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void OffAndOn_ToggleControlOn_StopMovement_ReleaseTrigger_AndSkipTheStateMachine()
@@ -387,7 +388,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             Assert.IsTrue(controller.Command("off", null));
             Assert.IsFalse(controller.ControlOn, "`controlOn = false` (UnitRaider.as:1582)");
             Assert.AreEqual(0f, controller.Velocity.x, 1e-4f,
-                "`walk = 0;` — horizontal movement stops immediately");
+                "`walk = 0;` вЂ” horizontal movement stops immediately");
             Assert.IsFalse(controller.WeaponMount.IsFiring, "the held trigger is released");
 
             UnitController target = NewTarget("OffTarget");
@@ -399,7 +400,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             brain.SimTick(0);
 
             Assert.AreEqual(EnemyAIState.Idle, brain.CurrentState,
-                "with controlOn false the state machine is skipped — sighting does not promote to Alert");
+                "with controlOn false the state machine is skipped вЂ” sighting does not promote to Alert");
             Assert.AreEqual(10, brain.Blackboard.ShockTimerTicks,
                 "perception/timers in base.SimTick are skipped while off");
 
@@ -488,7 +489,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             }
         }
 
-        // ── SLAV-04: UnitCaptiveController ───────────────────────────────────────────────────────
+        // в”Ђв”Ђ SLAV-04: UnitCaptiveController в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
         [Test]
         public void CaptiveDefaults_UseLockOneRandomTrAndMaleMapping()
@@ -501,7 +502,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             Assert.That(captive.Tr, Is.InRange(1, 11), "default `tr = floor(random*11 + 1)`");
             Assert.AreEqual(0, captive.CageFrame);
             Assert.IsFalse(captive.IsNovoi);
-            Assert.AreEqual(captive.Tr >= 9, captive.IsMale, "`tr >= 9 → msex = true`");
+            Assert.AreEqual(captive.Tr >= 9, captive.IsMale, "`tr >= 9 в†’ msex = true`");
             Assert.AreEqual(captive.IsMale, captive.ReplicUsesMaleForms);
             Assert.AreEqual(0, captive.StatusCapt);
             Assert.IsFalse(captive.IsFreed);
@@ -509,7 +510,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             Assert.IsTrue(captive.IsInvulnerable, "captive.asset carries isInvulnerable=1 (Block 1)");
             Assert.IsTrue(captive.CanInteract(null));
             Assert.AreEqual(30, captive.HoldFramesFor(null),
-                "a locked captive holds for getLockPickTime(1, 1) — 30 ticks with no stats");
+                "a locked captive holds for getLockPickTime(1, 1) вЂ” 30 ticks with no stats");
             Assert.IsFalse(placement.isDead);
         }
 
@@ -641,7 +642,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             Assert.AreEqual(500, xpAmount, "novoi only suppresses barks, not the reward");
             CollectionAssert.AreEqual(new[] { "silentQuest" }, questIncrements);
             Assert.AreEqual(1, sound.OneShots.Count, "the door sound still plays");
-            Assert.AreEqual(0, captive.Replicated.Count, "`novoi` is silent — no `vse`");
+            Assert.AreEqual(0, captive.Replicated.Count, "`novoi` is silent вЂ” no `vse`");
             Assert.IsTrue(captive.IsFreed);
             Assert.IsFalse(captive.IsNpc);
             Assert.AreEqual(FactionType.Neutral, captive.Faction);
@@ -709,7 +710,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
                 Assert.AreEqual(-1, xpAmount);
                 Assert.AreEqual(0, sound.OneShots.Count);
 
-                // Second press: unlocked cage → free().
+                // Second press: unlocked cage в†’ free().
                 captive.Interact(userGo);
                 Assert.IsTrue(captive.IsFreed);
                 Assert.AreEqual(500, xpAmount);
@@ -784,7 +785,7 @@ namespace PFE.Tests.Editor.Entities.Enemies
             freed.SetReplicCooldown(0);
             for (int i = 0; i < 5; i++) freed.TickControl();
             Assert.AreEqual(1, freed.Replicated.Count,
-                "after Free only the vse bark is present — the opened cage stops chattering");
+                "after Free only the vse bark is present вЂ” the opened cage stops chattering");
             CollectionAssert.AreEqual(new[] { ReplicKind.Vse }, freed.Replicated);
         }
     }

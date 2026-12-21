@@ -375,7 +375,9 @@ namespace PFE.Systems.Weapons.Controllers
                 // (AllData.as:25), so there is no family to lose. Passing one would ADD a phantom
                 // `Det` to a kick.
                 ownerCritChance:     _statSource != null ? _statSource.CritCh : 0f,
-                ownerCritMultiplier: _statSource != null ? _statSource.CritDamMult : (float?)null);
+                ownerCritMultiplier: _statSource != null ? _statSource.CritDamMult : (float?)null,
+                // WKick.as:39 / WPunch.as:63 — the bare-hoof bullet is the one that carries retDam.
+                retDam:              true);
 
             // `punchDamMult` scales BOTH damage and knockback (unlike melee, where the knock has no
             // stat term at all — WClub.as:594).

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using PFE.Sim.Replication;
 using PFE.Sim.State;
+using PFE.Systems.Campaign;
 using PFE.Systems.Inventory;
 using PFE.Systems.Map;
 using PFE.Systems.Map.Rendering;
@@ -117,6 +118,12 @@ namespace PFE.Net
 
         /// <summary>How many opened-container records were written into the local world.</summary>
         public int AppliedLootedObjects { get; private set; }
+
+        /// <summary>How many host enemy-activity level changes were adopted from the snapshot header.</summary>
+        public int AppliedEnemyActivityChanges { get; private set; }
+
+        /// <summary>How many open-state records were written into the local world (spent robocells).</summary>
+        public int AppliedOpenObjects { get; private set; }
 
         /// <summary>How many containers this machine had marked looted that the host no longer
         /// reports — closed again by the full-replace pass. Non-zero after a room regenerates is the
@@ -260,6 +267,18 @@ namespace PFE.Net
                 _hasRevision = true;
                 _revision = snapshot.WorldRevision;
                 _appliedSequences.Clear();
+            }
+
+            // The host console's enemyAct freeze rides the header as level+1 (0 = not stamped), so a
+            // fixture/default snapshot never clobbers the receiver's local level.
+            if (snapshot.EnemyActivityCode != 0)
+            {
+                int level = snapshot.EnemyActivityCode - 1;
+                if (EnemyActivity.Value != level)
+                {
+                    EnemyActivity.Set(level);
+                    AppliedEnemyActivityChanges++;
+                }
             }
 
             // Room-scoped sets are full replaces and must be applied even on a tick with an empty
@@ -562,10 +581,35 @@ namespace PFE.Net
                             continue;
                         }
 
-                        if (obj.runtimeState.lootState == opened[o].LootState) continue;
+                        bool changed = false;
 
-                        obj.runtimeState.lootState = opened[o].LootState;
-                        AppliedLootedObjects++;
+                        if (opened[o].LootState > 0 && obj.runtimeState.lootState != opened[o].LootState)
+                        {
+                            obj.runtimeState.lootState = opened[o].LootState;
+                            changed = true;
+                        }
+
+                        // Non-door stateful boxes (a spent robocell) carry isOpen instead of lootState.
+                        // The presenter is updated through the same network-state path doors use: the
+                        // record, collider and sprite all move together, and a co-located client sees
+                        // the open cell and cannot re-trigger it.
+                        bool openedNow = false;
+                        if (opened[o].IsOpen && !obj.runtimeState.isOpen)
+                        {
+                            obj.runtimeState.isOpen = true;
+                            openedNow = true;
+                            changed = true;
+                        }
+
+                        if (openedNow
+                            && DoorPropPresenter.TryGetPresenter(obj, out DoorPropPresenter openPresenter)
+                            && openPresenter != null
+                            && openPresenter.ApplyNetworkState(true))
+                        {
+                            AppliedOpenObjects++;
+                        }
+
+                        if (changed) AppliedLootedObjects++;
                     }
                 }
 

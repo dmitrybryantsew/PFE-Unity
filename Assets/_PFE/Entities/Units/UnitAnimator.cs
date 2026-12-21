@@ -1,11 +1,12 @@
-using System;
+﻿using System;
 using PFE.Data.Definitions;
+using PFE.Systems.Map;
 using UnityEngine;
 
 namespace PFE.Entities.Units
 {
     /// <summary>
-    /// Plays a unit's sheet animation — the port of the oracle's per-frame draw loop,
+    /// Plays a unit's sheet animation вЂ” the port of the oracle's per-frame draw loop,
     /// <c>UnitAlicorn.as:315-340</c>:
     ///
     /// <code>
@@ -16,13 +17,13 @@ namespace PFE.Entities.Units
     ///
     /// <para><b>Why this exists.</b> <c>UnitDefinition.spriteSheet</c>, <c>.animations</c>,
     /// <c>.spriteSheetColumns</c> and <c>.spriteSheetRows</c> were written by the importers and read by
-    /// <b>nobody</b> — every reference in the repo was an importer <i>writing</i> them. So a spawned unit
+    /// <b>nobody</b> вЂ” every reference in the repo was an importer <i>writing</i> them. So a spawned unit
     /// stood frozen on its resting frame however much animation data its asset carried. This is the
     /// missing reader.</para>
     ///
     /// <para><b>The data was ready before the code was.</b> 75 of the 148 unit assets carry animation
-    /// data; four have a genuinely multi-frame <c>stay</c> — <c>gutsy</c> and <c>gutsy1</c> (40 cells,
-    /// looping), <c>necros</c> (24), <c>bossalicorn</c> (20) — and the sheets behind them are complete
+    /// data; four have a genuinely multi-frame <c>stay</c> вЂ” <c>gutsy</c> and <c>gutsy1</c> (40 cells,
+    /// looping), <c>necros</c> (24), <c>bossalicorn</c> (20) вЂ” and the sheets behind them are complete
     /// (<c>gutsy1</c> is <c>sprGutsy1</c>, 40 columns x 2 rows, all 80 cells imported). The other 22
     /// <c>stay</c> rows in <c>AllData.as</c> are single-cell, so for those the resting frame <i>is</i> the
     /// animation and this component changes nothing visible.</para>
@@ -30,11 +31,11 @@ namespace PFE.Entities.Units
     /// <para><b>Cadence, and the one place this is deliberately not the oracle's shape.</b> The oracle's
     /// loop runs on <c>ENTER_FRAME</c>, the SWF's display frame. This runs in <c>FixedUpdate</c> behind a
     /// <c>1/30</c> accumulator, mirroring <see cref="PFE.Character.Animation.CharacterAnimationDriver"/>
-    /// — the port's existing animation cadence, recorded in
+    /// вЂ” the port's existing animation cadence, recorded in
     /// <c>docs/CharacterAnimation_PortGapAudit.md</c> row 44 as "cadence matches, but the driver is
     /// Unity's 50 Hz step, outside the P1 Sim/View split". Animation is view-only and must not consume
-    /// sim ticks, so the alternative — driving it from <c>SimLoop</c> at <c>SimTickOrder.ViewAligned</c>
-    /// — would be architecturally tidier but would need <c>SimClock</c>/<c>SimLoop</c> plumbed through
+    /// sim ticks, so the alternative вЂ” driving it from <c>SimLoop</c> at <c>SimTickOrder.ViewAligned</c>
+    /// вЂ” would be architecturally tidier but would need <c>SimClock</c>/<c>SimLoop</c> plumbed through
     /// <c>MapBridge</c> into <c>RoomVisualController</c>, and would stop animating entirely whenever
     /// <c>PfeDebugSettings.SimTickEnabled</c> is off. That trade is the caller's to make; this class
     /// needs nothing but a renderer.</para>
@@ -48,7 +49,7 @@ namespace PFE.Entities.Units
     public sealed class UnitAnimator : MonoBehaviour
     {
         /// <summary>
-        /// The game's frame rate — AS3 <c>World.as:44</c>, <c>public static const fps:* = 30;</c>. It is
+        /// The game's frame rate вЂ” AS3 <c>World.as:44</c>, <c>public static const fps:* = 30;</c>. It is
         /// not in the unit data: <c>AllData.as</c> carries no frame rate at all, and the oracle's own
         /// <c>BlitAnim</c> is driven by the stage's rate rather than by anything it owns.
         /// </summary>
@@ -63,44 +64,43 @@ namespace PFE.Entities.Units
         bool _stopped;
 
         /// <summary>
-        /// Whether the sprite is allowed on screen — AS3 <c>vis.visible</c>, which
+        /// Direct sheet-cell override for the bespoke robots whose AS3 <c>animate()</c> calls
+        /// <c>vis.osn.gotoAndStop(frameNumber)</c> (<c>UnitRoller</c>, <c>UnitSpriteBot</c>) rather than
+        /// naming a labelled clip state. <c>-1</c> = normal state-driven drawing.
+        /// </summary>
+        int _forcedCell = -1;
+
+        /// <summary>Visual-only rotation, in Unity's z degrees. Applied after anchoring.</summary>
+        float _visualRotationDegrees;
+
+        /// <summary>Visual-only local offset in room pixels (y-up). Applied after anchoring.</summary>
+        Vector2 _visualOffsetPixels;
+
+        /// <summary>
+        /// Visual-only scale, <c>(1, 1)</c> by default вЂ” the mega drone's
+        /// <c>vis.osn.scaleX = vis.osn.scaleY = 1.5</c> (<c>UnitDron.as:74</c>). Re-applied on every
+        /// cell so <see cref="UnitSpriteAnchor.ApplyResolved"/> cannot reset it when the sheet is
+        /// redrawn.
+        /// </summary>
+        Vector2 _visualScale = Vector2.one;
+
+        /// <summary>The scale the body sprite is currently drawn at.</summary>
+        public Vector2 VisualScale => _visualScale;
+
+        /// <summary>
+        /// Whether the sprite is allowed on screen вЂ” AS3 <c>vis.visible</c>, which
         /// <c>UnitZombie.animate()</c> clears while a unit is buried in the floor
         /// (<c>UnitZombie.as:265-268</c>) and restores when it digs out or dies.
         ///
         /// <para><b>Why the flag lives here and not on the renderer.</b> <see cref="Draw"/> is the only
         /// thing that writes <c>renderer.enabled</c>, and it runs every animation frame. A caller that
         /// simply set <c>renderer.enabled = false</c> would be undone by the very next <see cref="Draw"/>
-        /// — and only for units whose current state has frames, which is the shape of bug that looks
+        /// вЂ” and only for units whose current state has frames, which is the shape of bug that looks
         /// like "hiding works for some enemies". The hidden unit keeps stepping its animation, exactly as
         /// the oracle does: <c>animate()</c>'s <c>aiState == 5</c> branch sets <c>vis.visible = false</c>
         /// and then falls through to the same <c>blit</c>/<c>step</c> tail as every other branch.</para>
         /// </summary>
         bool _visible = true;
-
-        float _visualScale = 1f;
-
-        /// <summary>The uniform sprite scale multiplier applied when drawing (<c>vis.osn.scaleX/Y</c>).</summary>
-        public float VisualScale => _visualScale;
-
-        public void SetVisualScale(float scale)
-        {
-            if (scale <= 0f)
-            {
-                scale = 1f;
-            }
-
-            if (Mathf.Approximately(_visualScale, scale))
-            {
-                return;
-            }
-
-            _visualScale = scale;
-            _drawnCell = -1;
-            if (_renderer != null && _state.HasFrames)
-            {
-                Draw();
-            }
-        }
 
         /// <summary>
         /// The cell currently on the renderer, so an unchanged cell is not reassigned every tick. Reset
@@ -110,12 +110,12 @@ namespace PFE.Entities.Units
 
         /// <summary>
         /// The <b>alternative</b> sheet this instance is drawn from, or <c>null</c> to use the
-        /// definition's own — AS3 <c>blitId = "sprEnclboss2"</c> (<c>UnitBossEncl.as:61</c>), where the
+        /// definition's own вЂ” AS3 <c>blitId = "sprEnclboss2"</c> (<c>UnitBossEncl.as:61</c>), where the
         /// <c>BitmapData</c> is swapped and every <c>BlitAnim</c> row keeps addressing it unchanged.
         ///
         /// <para><b>Why it lives on the animator and not on the definition.</b> The sheet is chosen per
-        /// <i>instance</i> — three commanders share one <c>bossencl</c> row and differ only by
-        /// <c>tr</c> — so writing it onto the shared <c>ScriptableObject</c> would redraw all three.
+        /// <i>instance</i> вЂ” three commanders share one <c>bossencl</c> row and differ only by
+        /// <c>tr</c> вЂ” so writing it onto the shared <c>ScriptableObject</c> would redraw all three.
         /// The override is the port's equivalent of the oracle's per-object <c>blitId</c> field, and
         /// it is deliberately the same shape as the definition's grid so
         /// <see cref="CellIndexFor"/> does not need to know which one it is reading.</para>
@@ -142,11 +142,19 @@ namespace PFE.Entities.Units
             _renderer != null && _definition != null && _state.HasFrames;
 
         /// <summary>
-        /// Whether this unit's sheet carries frames for <paramref name="as3Id"/> — AS3's
+        /// True once the current state has reached its last cell and does not replay вЂ” AS3
+        /// <c>BlitAnim.st</c>. A row authored <c>replay=false</c> (the death rows) holds its final
+        /// frame here; the robot family uses this to step from <c>die</c> to <c>fall</c> when the
+        /// corpse clip has finished.
+        /// </summary>
+        public bool IsStopped => _stopped;
+
+        /// <summary>
+        /// Whether this unit's sheet carries frames for <paramref name="as3Id"/> вЂ” AS3's
         /// <c>Boolean(anims["pre"])</c> (<c>UnitZombie.as:256, 261</c>).
         ///
         /// <para><b>Why a brain needs to ask before returning a state.</b> The oracle's super branches
-        /// are <c>if(aiState == 4 &amp;&amp; anims["pre"])</c> — when the row is missing it <i>falls
+        /// are <c>if(aiState == 4 &amp;&amp; anims["pre"])</c> вЂ” when the row is missing it <i>falls
         /// through</i> to the movement ladder and the zombie keeps walking. <see cref="SetState"/>
         /// instead switches to an empty state and holds the last drawn cell, which is a different
         /// picture: a variant with no <c>pre</c> row would freeze for the whole wind-up instead of
@@ -166,12 +174,112 @@ namespace PFE.Entities.Units
         /// The index into <see cref="UnitDefinition.spriteSheet"/> that should be on screen, or
         /// <c>-1</c> when the state has no frames or its cell lies outside the sheet.
         /// </summary>
-        public int CurrentCellIndex => CellIndexFor(_state, _frame);
+        public int CurrentCellIndex => _forcedCell >= 0 ? _forcedCell : CellIndexFor(_state, _frame);
+
+        /// <summary>Number of cells in the bound sprite sheet, or 0 when none is bound.</summary>
+        public int SheetCellCount => _definition != null && _definition.spriteSheet != null
+            ? _definition.spriteSheet.Length
+            : 0;
+
+        /// <summary>
+        /// Show a specific sheet cell directly, bypassing the labelled state rows. Used by
+        /// <c>UnitRoller</c>/<c>UnitSpriteBot</c>, whose AS3 <c>animate()</c> selects frames by number.
+        /// </summary>
+        public void SetForcedCell(int cellIndex)
+        {
+            if (_forcedCell == cellIndex)
+            {
+                return;
+            }
+
+            _forcedCell = cellIndex;
+            _drawnCell = -1;
+
+            if (cellIndex >= 0)
+            {
+                DrawCell(cellIndex);
+            }
+            else if (_state.HasFrames)
+            {
+                Draw();
+            }
+        }
+
+        /// <summary>Return to state-driven drawing вЂ” AS3 <c>gotoAndStop</c> handing control back to the state clip.</summary>
+        public void ClearForcedCell() => SetForcedCell(-1);
+
+        /// <summary>Rotate the visual child, in Unity's z-degree convention. Does not touch the anchor.</summary>
+        public void SetVisualRotationDegrees(float degrees)
+        {
+            _visualRotationDegrees = degrees;
+            transform.localRotation = Quaternion.Euler(0f, 0f, degrees);
+        }
+
+        /// <summary>
+        /// Offset the visual child by a room-pixel delta (y-up). Re-applies the sprite anchor first so
+        /// repeated calls do not compound the offset.
+        /// </summary>
+        public void SetVisualOffsetPixels(Vector2 offsetPixels)
+        {
+            _visualOffsetPixels = offsetPixels;
+            if (_renderer != null && _renderer.sprite != null)
+            {
+                UnitSpriteAnchor.ApplyResolved(
+                    _renderer, _renderer.sprite, _definition, _definition != null ? _definition.id : null,
+                    _visualScale);
+                ApplyPose();
+                return;
+            }
+
+            transform.localPosition = WorldCoordinates.PixelToUnity(offsetPixels);
+            transform.localRotation = Quaternion.Euler(0f, 0f, _visualRotationDegrees);
+        }
+
+        /// <summary>
+        /// Set the body sprite's scale вЂ” AS3 <c>vis.osn.scaleX = vis.osn.scaleY = 1.5</c>
+        /// (<c>UnitDron.as:74</c>) on the mega drone. The anchor is re-applied through
+        /// <see cref="UnitSpriteAnchor.ApplyResolved(SpriteRenderer, Sprite, UnitDefinition, string, Vector2)"/>
+        /// so the feet stay on the unit's origin: the scale shrinks the gap between the origin and
+        /// the sprite's bottom edge, and the offset has to be scaled with it.
+        /// </summary>
+        public void SetVisualScale(Vector2 scale)
+        {
+            if (scale.x <= 0f || scale.y <= 0f)
+            {
+                scale = Vector2.one;
+            }
+
+            _visualScale = scale;
+
+            if (_renderer != null && _renderer.sprite != null)
+            {
+                UnitSpriteAnchor.ApplyResolved(
+                    _renderer, _renderer.sprite, _definition, _definition != null ? _definition.id : null,
+                    _visualScale);
+                ApplyPose();
+                return;
+            }
+
+            transform.localScale = new Vector3(scale.x, scale.y, 1f);
+        }
+
+        /// <summary>Uniform scale overload — <c>vis.osn.scaleX = scaleY</c> for callers that
+        /// only ever set one number. Delegates to the Vector2 form so the anchor is re-applied
+        /// the same way.</summary>
+        public void SetVisualScale(float scale)
+        {
+            if (scale <= 0f)
+            {
+                scale = 1f;
+            }
+
+            SetVisualScale(new Vector2(scale, scale));
+        }
 
         /// <summary>
         /// The frame cursor inside the current state's clip, truncated to a whole frame. Exposed for
         /// the replication seam: a unit that replicates its animation needs the frame as well as the
-        /// state name, and <see cref="CurrentCellIndex"/> is the packed sheet cell — a different
+        /// state name, and <see cref="CurrentCellIndex"/> is the packed sheet cell вЂ” a different
         /// number that happens to coincide only on a single-row sheet. The cursor itself is a float
         /// (it carries the sub-frame progress the clip's own step advances), so this is a read-only
         /// truncation rather than the raw field.
@@ -192,7 +300,7 @@ namespace PFE.Entities.Units
         public SpriteRenderer Renderer => _renderer;
 
         /// <summary>
-        /// Bind this animator to a unit and start it in <paramref name="initialState"/> — AS3's
+        /// Bind this animator to a unit and start it in <paramref name="initialState"/> вЂ” AS3's
         /// <c>animState = "stay"</c> at the end of the <c>Unit</c> constructor (<c>Unit.as:2860</c>).
         ///
         /// <para><b>Call it after the renderer already shows the resting frame.</b>
@@ -211,7 +319,12 @@ namespace PFE.Entities.Units
             _stopped = false;
             _drawnCell = -1;
             _timer = 0f;
-            _visualScale = 1f;
+            _forcedCell = -1;
+            _visualRotationDegrees = 0f;
+            _visualOffsetPixels = Vector2.zero;
+            _visualScale = Vector2.one;
+            transform.localRotation = Quaternion.identity;
+            transform.localScale = Vector3.one;
 
             // A different definition has a different sheet, so a surviving override would address the
             // new definition's rows through the old sheet's cells. Cleared here rather than in Rebind
@@ -231,7 +344,7 @@ namespace PFE.Entities.Units
 
         /// <summary>
         /// Point an already-bound animator at a <b>different</b> definition and draw its first cell at
-        /// once — the seam for a unit whose body is chosen after spawn.
+        /// once вЂ” the seam for a unit whose body is chosen after spawn.
         ///
         /// <para><b>Why it is not just <see cref="Initialize"/>.</b> <c>Initialize</c> deliberately
         /// leaves the renderer alone, because <c>RoomUnitSpawner.ApplySprite</c> has already drawn the
@@ -240,8 +353,8 @@ namespace PFE.Entities.Units
         /// animation step would show the wrong body for up to a frame. <see cref="Draw"/> runs here so
         /// the swap is complete before the caller returns.</para>
         ///
-        /// <para>The one unit that needs it is the raider leader, whose <c>tr</c> attribute — and
-        /// therefore its body — is only read once the placement is applied
+        /// <para>The one unit that needs it is the raider leader, whose <c>tr</c> attribute вЂ” and
+        /// therefore its body вЂ” is only read once the placement is applied
         /// (<see cref="PFE.Entities.Enemies.Bosses.BossRaiderVariants"/>).</para>
         /// </summary>
         /// <returns>True when the new definition's <c>stay</c> row has frames to play.</returns>
@@ -261,15 +374,15 @@ namespace PFE.Entities.Units
 
         /// <summary>
         /// Draw this instance from a <b>different</b> sheet with the same grid, keeping every state and
-        /// frame — the port of <c>blitId = "sprEnclboss2"</c> (<c>UnitBossEncl.as:61</c>, <c>:72</c>).
+        /// frame вЂ” the port of <c>blitId = "sprEnclboss2"</c> (<c>UnitBossEncl.as:61</c>, <c>:72</c>).
         ///
         /// <para><b>Not <see cref="Rebind"/>.</b> That one takes a different <see cref="UnitDefinition"/>
         /// and with it a different animation set; the three enclave commanders share one row and one set
         /// of <c>BlitAnim</c> rows and differ only in which bitmap the rows are cut from. Swapping the
-        /// cells keeps <see cref="_state"/> — and therefore the cursor — exactly where it was.</para>
+        /// cells keeps <see cref="_state"/> вЂ” and therefore the cursor вЂ” exactly where it was.</para>
         ///
         /// <para><b>Draws immediately.</b> The cell on the renderer still belongs to the previous sheet,
-        /// so waiting for the next animation step would show the wrong body for up to a frame — the same
+        /// so waiting for the next animation step would show the wrong body for up to a frame вЂ” the same
         /// reason <see cref="Rebind"/> draws early.</para>
         ///
         /// <para><b>A malformed variant is refused, not partially applied.</b> A grid whose array is
@@ -308,7 +421,7 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
-        /// Return to the definition's own sheet — the resting body. Idempotent, and a no-op when no
+        /// Return to the definition's own sheet вЂ” the resting body. Idempotent, and a no-op when no
         /// override is set, so a caller can assert "draw the row's sheet" without knowing the history.
         /// </summary>
         public void ClearSheetOverride()
@@ -331,7 +444,7 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
-        /// Show or hide the unit's sprite — AS3 <c>vis.visible</c>.
+        /// Show or hide the unit's sprite вЂ” AS3 <c>vis.visible</c>.
         ///
         /// <para>Not "disable the renderer": see <see cref="_visible"/> for why the flag has to be read
         /// by <see cref="Draw"/> rather than written onto the renderer. A null renderer is legal and is
@@ -350,19 +463,19 @@ namespace PFE.Entities.Units
         /// <summary>
         /// Select the AS3 animation state by id (<c>stay</c>, <c>walk</c>, <c>trot</c>, <c>run</c>,
         /// <c>jump</c>, <c>die</c>, <c>death</c>, <c>fall</c>, <c>sit</c>, <c>fly</c>, <c>dig</c>,
-        /// <c>plav</c>, <c>polz</c>, <c>laz</c>, <c>pre</c>, <c>attack</c>, <c>derg</c>, <c>super</c> — see
+        /// <c>plav</c>, <c>polz</c>, <c>laz</c>, <c>pre</c>, <c>attack</c>, <c>derg</c>, <c>super</c> вЂ” see
         /// <see cref="AnimationSet.As3Ids"/>).
         ///
         /// <para><b>"Exists" means the unit's own sheet authors it, and the two ways it can fail are
         /// different.</b> An id with no field in <see cref="AnimationSet"/> is a port gap; an id that has
         /// a field but no row on <i>this</i> definition is a data/behaviour mismatch. Both return
-        /// <c>false</c> and both leave <see cref="HasAnimation"/> false, which is the honest answer —
+        /// <c>false</c> and both leave <see cref="HasAnimation"/> false, which is the honest answer вЂ”
         /// <c>Draw</c> then leaves the sprite alone rather than showing a blank cell. The second case is
         /// the one that shipped a bug: the alicorn brain returned <c>pre</c> for a sheet with no
         /// <c>pre</c> row, so the alicorn vanished for up to 40 ticks after every spell.</para>
         ///
         /// <para><b>Re-selecting the current state is a no-op, on purpose.</b> The oracle restarts only
-        /// when the state <i>changes</i> — <c>if(animState != animState2)</c> — so a caller that asserts
+        /// when the state <i>changes</i> вЂ” <c>if(animState != animState2)</c> вЂ” so a caller that asserts
         /// its state every tick, which is what an AI will do, must not rewind the animation each time.
         /// Returning the current state's <c>HasFrames</c> rather than <c>true</c> keeps the return value
         /// meaning "this state is playable" in both branches.</para>
@@ -382,7 +495,7 @@ namespace PFE.Entities.Units
 
             // Get() is the read-only accessor: an id with no field in the set yields `default`, whose
             // HasFrames is false. An earlier accessor used TrySet as a predicate and blanked the state it
-            // read — see the note on AnimationSet.Get.
+            // read вЂ” see the note on AnimationSet.Get.
             AnimationFrame state = _definition != null && _definition.animations != null
                 ? _definition.animations.Get(as3Id)
                 : default;
@@ -397,23 +510,23 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
-        /// Pose a <c>stab</c> row from outside — AS3 <c>BlitAnim.setStab(progress)</c>
+        /// Pose a <c>stab</c> row from outside вЂ” AS3 <c>BlitAnim.setStab(progress)</c>
         /// (<c>BlitAnim.as:3741-3751</c>): <c>this.f = this.maxf * clamp(progress, 0, 0.999)</c>.
         ///
         /// <para><b>Why a state needs this at all.</b> A row declared <c>stab='1'</c> is
         /// <see cref="AnimationFrame.isStatic"/>, and <see cref="AnimationFrame.Step"/> returns
-        /// immediately for it — so it never advances by itself and, without a caller here, it can only
+        /// immediately for it вЂ” so it never advances by itself and, without a caller here, it can only
         /// ever show its first cell. That is not hypothetical: the zombie's <c>jump</c> row is
         /// <c>stab='1'</c> (<c>AllData.as:80</c>, <c>&lt;blit id='jump' y='3' len='16' stab='1'/&gt;</c>)
         /// and the oracle drives it every airborne frame from
         /// <c>UnitZombie.as:308</c>, so a port that plays it as an ordinary self-advancing row shows a
-        /// <b>frozen launch pose</b> for the whole arc — which reads as "the jump animation is wrong"
+        /// <b>frozen launch pose</b> for the whole arc вЂ” which reads as "the jump animation is wrong"
         /// rather than as "the row is not being driven".</para>
         ///
         /// <para><b>Call it before <see cref="SetState"/>, not after.</b> That is the oracle's order and
         /// it is load-bearing on exactly one frame: <c>setStab</c> is called at <c>:308</c> and the
         /// restart at <c>:318</c> (<c>if(animState != animState2) { anims[animState].restart(); }</c>),
-        /// and <c>restart()</c> sets <c>f = firstf</c> — so on the frame the state <i>changes</i> into
+        /// and <c>restart()</c> sets <c>f = firstf</c> вЂ” so on the frame the state <i>changes</i> into
         /// <c>jump</c> the pose is discarded and cell 0 is drawn. Posing after <see cref="SetState"/>
         /// would draw the velocity-derived cell one frame early and the launch pose would never be seen.
         /// </para>
@@ -421,13 +534,13 @@ namespace PFE.Entities.Units
         /// <para><b>Consequence, stated because it looks like a bug:</b> on that one change frame
         /// <c>_state</c> is still the <i>previous</i> row, so <see cref="AnimationFrame.FrameAtProgress"/>
         /// is asked for a cell of the row the unit is leaving. The result is harmless <i>only</i> because
-        /// <see cref="SetState"/> discards it — which is the behaviour above, not an accident to be
+        /// <see cref="SetState"/> discards it вЂ” which is the behaviour above, not an accident to be
         /// repaired. Do not move this call after <see cref="SetState"/> to "get the right row": that
         /// makes the pose survive the change frame and diverges from the oracle.
         /// </para>
         ///
         /// <para><b>The cursor is written unconditionally, like AS3's.</b> <c>setStab</c> does not test
-        /// <c>stab</c>, so neither does this — the caller owns "only pose a row that is <c>stab</c>",
+        /// <c>stab</c>, so neither does this вЂ” the caller owns "only pose a row that is <c>stab</c>",
         /// which mirrors the oracle having exactly one call site. The last-drawn cell is invalidated
         /// because the cell <i>is</i> the cursor here: without that, <see cref="Draw"/>'s
         /// unchanged-cell guard would skip the redraw and the row would hold its previous pose.</para>
@@ -447,12 +560,12 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
-        /// Park the current state on a 1-based frame and stop advancing — AS3
+        /// Park the current state on a 1-based frame and stop advancing вЂ” AS3
         /// <c>vis.osn.gotoAndStop(frame)</c>.
         ///
         /// <para><b>Why <see cref="SetStab"/> is not enough.</b> <c>setStab</c> poses a <c>stab</c>
         /// row from a progress fraction; this is the ordinary stop-on-frame call a MovieClip timeline
-        /// gets — <c>UnitSpriteBot</c> holds frame 1 while asleep and frame 2 after <c>zlo()</c>
+        /// gets вЂ” <c>UnitSpriteBot</c> holds frame 1 while asleep and frame 2 after <c>zlo()</c>
         /// (<c>UnitSpriteBot.as:59</c>, <c>:90-93</c>). <see cref="AnimationFrame.Restart"/> (run by
         /// <see cref="SetState"/> on a state change) clears the stop, matching Flash's <c>gotoAndPlay</c>.
         /// </para>
@@ -480,13 +593,13 @@ namespace PFE.Entities.Units
         }
 
         /// <summary>
-        /// Advance exactly one animation frame and draw it — the oracle's whole loop body.
+        /// Advance exactly one animation frame and draw it вЂ” the oracle's whole loop body.
         ///
         /// <para>Public and separate from <see cref="FixedUpdate"/> so a test can drive it
         /// deterministically: <c>FixedUpdate</c> does not run in EditMode, and asserting on a 30 Hz
         /// accumulator would make every animation test a timing test.</para>
         ///
-        /// <para>The draw happens <b>before</b> the step, and only while the state is not stopped — AS3
+        /// <para>The draw happens <b>before</b> the step, and only while the state is not stopped вЂ” AS3
         /// <c>if(!anims[animState].st) { blit(...); } anims[animState].step();</c>. So the final cell of a
         /// non-replaying row is drawn once and then held, rather than being skipped.</para>
         /// </summary>
@@ -522,14 +635,30 @@ namespace PFE.Entities.Units
 
         void Draw()
         {
+            if (_forcedCell >= 0)
+            {
+                DrawCell(_forcedCell);
+                return;
+            }
+
             int index = CellIndexFor(_state, _frame);
             if (index < 0 || index == _drawnCell)
             {
                 return;
             }
 
+            DrawCell(index);
+        }
+
+        void DrawCell(int index)
+        {
+            if (_definition == null)
+            {
+                return;
+            }
+
             Sprite[] sheet = _sheetOverride ?? _definition.spriteSheet;
-            if (sheet == null || index >= sheet.Length)
+            if (sheet == null || index < 0 || index >= sheet.Length)
             {
                 return;
             }
@@ -542,18 +671,29 @@ namespace PFE.Entities.Units
             // the difference. UnitSpriteAnchor derives the offset from the sprite actually drawn, so a
             // correctly-pivoted cell yields zero and a centre-pivoted one yields the correction.
             // `ApplyResolved` is the same single entry point the resting frame used, so a turret's
-            // DisplayObject origin — and a DisplayObject unit's measured feet gap — cannot disagree
+            // DisplayObject origin вЂ” and a DisplayObject unit's measured feet gap вЂ” cannot disagree
             // between the spawn and the first animated cell.
-            UnitSpriteAnchor.ApplyResolved(_renderer, cell, _definition, _definition != null ? _definition.id : null,
-                new Vector2(_visualScale, _visualScale));
+            UnitSpriteAnchor.ApplyResolved(
+                _renderer, cell, _definition, _definition != null ? _definition.id : null, _visualScale);
+            ApplyPose();
             _renderer.enabled = _visible && cell != null;
+        }
+
+        void ApplyPose()
+        {
+            if (_visualOffsetPixels != Vector2.zero)
+            {
+                transform.localPosition += WorldCoordinates.PixelToUnity(_visualOffsetPixels);
+            }
+
+            transform.localRotation = Quaternion.Euler(0f, 0f, _visualRotationDegrees);
         }
 
         /// <summary>
         /// Row-major index into the sliced sheet for a state and cursor, or <c>-1</c> when it cannot be
         /// addressed.
         ///
-        /// <para><b>The bounds check is not defensive padding — it prevents a plausible wrong answer.</b>
+        /// <para><b>The bounds check is not defensive padding вЂ” it prevents a plausible wrong answer.</b>
         /// <see cref="UnitSheetLayout.CellIndex"/> is plain <c>row * columns + column</c>, so a row one
         /// past the last does not fail: it wraps onto the following row and draws a cell belonging to a
         /// different animation. The importer already reports those states as <c>OutOfRange</c> (11 of

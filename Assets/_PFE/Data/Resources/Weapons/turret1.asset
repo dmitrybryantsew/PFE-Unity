@@ -84,7 +84,7 @@ MonoBehaviour:
   spell: 0
   weaponVisual: {fileID: 11400000, guid: eddc57f161d348f499135fe192350848, type: 2}
   visualOverrideId: viswturret
-  muzzleFlareId: 
+  muzzleFlareId: spark
   weaponSprite: 
   soundShoot: lmg_s
   soundReload: 
