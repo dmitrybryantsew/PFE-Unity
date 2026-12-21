@@ -65,7 +65,7 @@ MonoBehaviour:
   canActivateTraps: 1
   usesSpecialStats: 0
   isNpc: 0
-  canOverlook: 0
+  canOverlook: 1
   isPony: 0
   isZombie: 0
   isInsect: 0
@@ -117,7 +117,7 @@ MonoBehaviour:
   fallingSoundId: 
   soundRun: 
   detectionDistance: 400
-  grenadeCount: 0
+  grenadeCount: 100000
   stalkDistance: 0
   aiAttackOch: 0
   aiDistance: 1000

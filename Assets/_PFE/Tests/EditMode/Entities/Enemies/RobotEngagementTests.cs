@@ -340,28 +340,36 @@ namespace PFE.Tests.EditMode.Entities.Enemies
         [Test]
         public void Budilo_SkipsSelf_EnforcesFaction_ReachesEverySameFactionKind_AndUsesCel()
         {
+            // Placed away from the world origin on purpose: AS3 `Unit.alarma` (and this port's
+            // `EnemyBrain.Alarma`) treats a negative source coordinate as "no source" and falls back
+            // to the listener's own position (`param1 > 0 && param2 > 0`, Unit.as:4265). At world
+            // (0,0) the shouter's body-centre Y is only +35 px, so a ±125 px jitter would regularly
+            // make one axis negative and trigger that fallback nondeterministically. (10,3) keeps the
+            // whole jitter square strictly positive.
+            var shoutPos = new Vector3(10f, 3f, 0f);
+
             UnitDefinition shouterDef = MakeDefinition("robobrain", fraction: FactionType.Robot);
-            CreateRobot(shouterDef, Vector3.zero,
+            CreateRobot(shouterDef, shoutPos,
                 out RobotController shouterCtrl, out RobotBrain shouter, out _);
 
             // Same-faction mechanical robot, ear = 0, inside 500 px — must hear via the robot branch.
             UnitDefinition deafRobotDef = MakeDefinition("sentinel", ear: 0f, fraction: FactionType.Robot);
-            CreateRobot(deafRobotDef, new Vector3(3f, 0f, 0f), out _, out RobotBrain deafAlly, out _);
+            CreateRobot(deafRobotDef, shoutPos + new Vector3(3f, 0f, 0f), out _, out RobotBrain deafAlly, out _);
 
             // Same-faction mechanical robot outside 500 px — must not.
             UnitDefinition farRobotDef = MakeDefinition("sentinel", ear: 0f, fraction: FactionType.Robot);
-            CreateRobot(farRobotDef, new Vector3(6f, 0f, 0f), out _, out RobotBrain farAlly, out _);
+            CreateRobot(farRobotDef, shoutPos + new Vector3(6f, 0f, 0f), out _, out RobotBrain farAlly, out _);
 
             // Enemy-faction robot inside radius — must not.
             UnitDefinition enemyDef = MakeDefinition("robobrain", ear: 1f, fraction: FactionType.Raider);
-            CreateRobot(enemyDef, new Vector3(2f, 0f, 0f), out _, out RobotBrain enemyRobot, out _);
+            CreateRobot(enemyDef, shoutPos + new Vector3(2f, 0f, 0f), out _, out RobotBrain enemyRobot, out _);
 
             // Same-faction non-robot enemies: ear = 0 is deaf; ear = 1 hears via the ear-scaled arm.
             UnitDefinition deafPeopleDef = MakeDefinition("dummy", ear: 0f, fraction: FactionType.Robot, mechanical: false);
-            CreateNonRobotEnemy(deafPeopleDef, new Vector3(2f, 0f, 0f), out _, out DummyEnemyBrain deafEnemy);
+            CreateNonRobotEnemy(deafPeopleDef, shoutPos + new Vector3(2f, 0f, 0f), out _, out DummyEnemyBrain deafEnemy);
 
             UnitDefinition hearingPeopleDef = MakeDefinition("dummy", ear: 1f, fraction: FactionType.Robot, mechanical: false);
-            CreateNonRobotEnemy(hearingPeopleDef, new Vector3(4f, 0f, 0f), out _, out DummyEnemyBrain hearingEnemy);
+            CreateNonRobotEnemy(hearingPeopleDef, shoutPos + new Vector3(4f, 0f, 0f), out _, out DummyEnemyBrain hearingEnemy);
 
             Shout(shouter);
 
@@ -381,8 +389,13 @@ namespace PFE.Tests.EditMode.Entities.Enemies
             Assert.That(hearingEnemy.Blackboard.AlertTimerTicks, Is.EqualTo(90),
                 "the base alarm path arms its searching budget");
 
-            float jitterX = hearingEnemy.Blackboard.LastHeardNoisePosition.x;
-            float jitterY = hearingEnemy.Blackboard.LastHeardNoisePosition.y;
+            // The ear-scaled arm carries the shouter's cel (its own body centre when it has no
+            // target) with ±125 px of noise (Unit.as:4292). Compare the offset, not the absolute
+            // coordinate — the fixture sits at (10, 3) now.
+            Vector2 shouterCelPx = (Vector2)shouter.transform.position * TileQueryConstants.UnitToPixel
+                                   + new Vector2(0f, shouterCtrl.SpriteSizePixels.y * 0.5f);
+            float jitterX = hearingEnemy.Blackboard.LastHeardNoisePosition.x - shouterCelPx.x;
+            float jitterY = hearingEnemy.Blackboard.LastHeardNoisePosition.y - shouterCelPx.y;
             Assert.That(Mathf.Abs(jitterX), Is.LessThanOrEqualTo(NoiseMath.UnitAlarmSpreadPixels * 0.5f + 0.01f),
                 "the ear-scaled arm passes the shouter's position ±125 px (Unit.as:4292)");
             Assert.That(Mathf.Abs(jitterY), Is.LessThanOrEqualTo(NoiseMath.UnitAlarmSpreadPixels * 0.5f + 0.01f));

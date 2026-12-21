@@ -36,6 +36,17 @@ namespace PFE.Systems.Combat
         /// <summary><c>:67</c> — <c>t_turn = 15</c>, the ticks the boss waits before turning around.</summary>
         public const int TurnDelayTicks = 15;
 
+        /// <summary><c>:98</c> — <c>(this.thWeapon as WThrow).kolAmmo = 100000</c>: <c>roboplagr</c>
+        /// never runs dry, so a full 120-tick state-2 barrage is possible.</summary>
+        public const int GrenadeThrowAmmo = 100000;
+
+        /// <summary><c>:159</c> — <c>setCel(null, param2 + 200 * storona, param3 - 50)</c>: the
+        /// <c>putLoc</c> aim point sits 200 px ahead of the boss and 50 px above its feet.</summary>
+        public const float PutLocAimForwardPixels = 200f;
+
+        /// <summary>The same line's vertical offset (AS3 y-down, so 50 px up).</summary>
+        public const float PutLocAimUpPixels = 50f;
+
         /// <summary><c>:34</c> — <c>shitMaxHp = 500</c>.</summary>
         public const float ShieldMaxHpBase = 500f;
 
@@ -150,6 +161,10 @@ namespace PFE.Systems.Combat
 
         /// <summary><c>:127</c> — <c>shitMaxHp *= 1 + level * 0.12</c> in <c>setLevel</c>.</summary>
         public const float LevelShieldScale = 0.12f;
+
+        /// <summary><c>:118</c> — <c>_loc2_ = 1 + level * 0.07</c>, the boss's own weapon level factor
+        /// (on top of the base <c>Unit.setLevel</c> level term).</summary>
+        public const float LevelWeaponDamageScale = 0.07f;
 
         // ─────────────────────────────────────────────────────────────────────────────────────────
         //  Move points
@@ -484,6 +499,54 @@ namespace PFE.Systems.Combat
             if (globalDifficulty == 4) return 1.5f;
             return 1f;
         }
+
+        /// <summary><c>:118</c> — <c>1 + level * 0.07</c>; level is clamped at zero like <c>Unit.setLevel</c>.</summary>
+        public static float LevelWeaponDamageFactor(int level)
+        {
+            if (level < 0) level = 0;
+            return 1f + level * LevelWeaponDamageScale;
+        }
+
+        /// <summary>
+        /// <c>UnitBossUltra.setLevel</c>'s per-weapon factor (<c>:113-149</c>), for the weapon in
+        /// <paramref name="slot"/>'s position in the oracle's constructor order:
+        /// <c>[robogatp, robogatp2, robomlau2, robogas, roboplagr]</c> (<c>:75-79</c>).
+        /// </summary>
+        /// <remarks>
+        /// <para><b>The asymmetry is the oracle's, line for line.</b></para>
+        /// <list type="bullet">
+        /// <item><description><c>robogatp</c> (slot 0, <c>currentWeapon</c>): the base
+        /// <c>Unit.setLevel</c> gives it <c>1 + level*0.07</c> because its <c>tip == 0</c>
+        /// (<c>Unit.as:1614-1617</c>), and the boss override then multiplies by the difficulty
+        /// (<c>:143-146</c>). Total <c>(1 + 0.07 L) * diff</c>.</description></item>
+        /// <item><description><c>robogatp2</c> (slot 1, <c>currentWeapon2</c>): never the base
+        /// <c>currentWeapon</c>, so it receives <b>only</b> <c>_loc3_</c> (difficulty) —
+        /// <b>not</b> the level term (<c>:143-147</c>).</description></item>
+        /// <item><description><c>robomlau2</c>, <c>robogas</c>, <c>roboplagr</c> (slots 2-4):
+        /// <c>damage</c> and <c>damageExpl</c> both get <c>_loc2_ * _loc3_</c>
+        /// (<c>:130-142</c>). Note <c>roboplagr</c> is a thrown weapon (<c>tip == 4</c>) and so the
+        /// generic <c>tip == 0</c> rule would skip it — the boss's own block is what scales it.
+        /// </description></item>
+        /// </list>
+        /// </remarks>
+        public static float WeaponDamageScale(int slot, int level, float difficultyMultiplier)
+        {
+            if (slot < 0 || slot >= 5) return 1f;
+            if (slot == 1) return difficultyMultiplier; // robogatp2 — difficulty only
+            return LevelWeaponDamageFactor(level) * difficultyMultiplier;
+        }
+
+        /// <summary>
+        /// Whether <c>setLevel</c> scales the <b>explosion</b> damage of the weapon in
+        /// <paramref name="slot"/> as well as its direct damage.
+        /// </summary>
+        /// <remarks>
+        /// Only the three explosive weapons carry a <c>damageExpl</c> factor in the oracle
+        /// (<c>:130-142</c>); the two gatlings have no explosion. Matches
+        /// <see cref="WeaponDamageScale"/>'s slots: <c>robomlau2</c>, <c>robogas</c>,
+        /// <c>roboplagr</c>.
+        /// </remarks>
+        public static bool WeaponScalesExplosion(int slot) => slot >= 2 && slot <= 4;
 
         /// <summary>
         /// <c>shitMaxHp</c> after <c>setLevel</c> — <c>500 * (1 + level*0.12) * difficultyMultiplier</c>

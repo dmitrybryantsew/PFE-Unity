@@ -436,6 +436,19 @@ namespace PFE.Systems.Weapons.Controllers
                 perkFamily: isMinePlacement ? null : State.PerkFamily,
                 thrownSkillConf: skillConf);
 
+            // Per-instance `setLevel` factors — AS3 scales the thrown weapon's `damage` and
+            // `damageExpl` (`UnitBossDron.as:96-97`, `UnitBossUltra.as:142`). The two fields are
+            // separate because some callers scale both and some only one.
+            if (!Mathf.Approximately(State.DamageScale, 1f))
+            {
+                damCtx = damCtx.WithScaledDamage(State.DamageScale, 1f);
+            }
+
+            if (!Mathf.Approximately(State.ExplosionDamageScale, 1f))
+            {
+                damCtx = damCtx.WithScaledExplosionDamage(State.ExplosionDamageScale);
+            }
+
             ShotCues cues = new ShotCues(
                 playShootSound:   !string.IsNullOrEmpty(_def.soundShoot),
                 spawnShellCasing: false,

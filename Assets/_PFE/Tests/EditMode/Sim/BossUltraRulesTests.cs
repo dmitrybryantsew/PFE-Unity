@@ -55,6 +55,9 @@ namespace PFE.Tests.EditMode.Sim
             Assert.AreEqual(150, BossUltraRules.DeathTimerTicks, ":102 timerDie = 150");
 
             Assert.AreEqual(5, BossUltraRules.MovePointCount, ":42-57 movePoints.length");
+            Assert.AreEqual(100000, BossUltraRules.GrenadeThrowAmmo, ":98 kolAmmo = 100000");
+            Assert.AreEqual(200f, BossUltraRules.PutLocAimForwardPixels, Eps, ":159 200 * storona");
+            Assert.AreEqual(50f, BossUltraRules.PutLocAimUpPixels, Eps, ":159 param3 - 50");
         }
 
         [Test]
@@ -403,6 +406,47 @@ namespace PFE.Tests.EditMode.Sim
             float expected, string source)
         {
             Assert.AreEqual(expected, BossUltraRules.ShieldMaxHp(level, difficultyMultiplier), ShieldEps, source);
+        }
+
+        /// <summary>
+        /// <c>_loc2_ = 1 + level * 0.07</c> (<c>:118</c>) — the boss's own level factor, separate from
+        /// the base <c>Unit.setLevel</c> term.
+        /// </summary>
+        [Test]
+        public void LevelWeaponDamageFactor_IsOnePlusSevenPercentPerLevel()
+        {
+            Assert.AreEqual(0.07f, BossUltraRules.LevelWeaponDamageScale, Eps, ":118 0.07");
+            Assert.AreEqual(1f, BossUltraRules.LevelWeaponDamageFactor(0), Eps, "level 0 is the identity");
+            Assert.AreEqual(1.7f, BossUltraRules.LevelWeaponDamageFactor(10), Eps, "1 + 10 * 0.07");
+            Assert.AreEqual(1f, BossUltraRules.LevelWeaponDamageFactor(-4), Eps, "negative level clamped");
+        }
+
+        /// <summary>
+        /// The per-slot asymmetry of <c>UnitBossUltra.setLevel</c> (<c>:113-149</c>), slots in the
+        /// constructor's order <c>[robogatp, robogatp2, robomlau2, robogas, roboplagr]</c>.
+        /// </summary>
+        [TestCase(0, 10, 1.5f, 2.55f, "robogatp: base tip==0 level term × difficulty")]
+        [TestCase(1, 10, 1.5f, 1.5f, "robogatp2: difficulty ONLY — never level-scaled")]
+        [TestCase(2, 10, 1.5f, 2.55f, "robomlau2: damage/damageExpl × (1+0.07L)*diff")]
+        [TestCase(3, 10, 1.5f, 2.55f, "robogas: damage/damageExpl × (1+0.07L)*diff")]
+        [TestCase(4, 10, 1.5f, 2.55f, "roboplagr: thrown, boss block scales damage/damageExpl")]
+        [TestCase(1, 10, 1f, 1f, "robogatp2 on Normal: identity")]
+        [TestCase(4, 0, 1.5f, 1.5f, "roboplagr level 0 Very Hard: difficulty only")]
+        [TestCase(99, 10, 1.5f, 1f, "unknown slot: identity")]
+        public void WeaponDamageScale_MatchesTheOraclePerSlot(int slot, int level, float difficulty,
+            float expected, string source)
+        {
+            Assert.AreEqual(expected, BossUltraRules.WeaponDamageScale(slot, level, difficulty), Eps, source);
+        }
+
+        [TestCase(0, false, "robogatp has no explosion")]
+        [TestCase(1, false, "robogatp2 has no explosion")]
+        [TestCase(2, true, "robomlau2 damageExpl is scaled")]
+        [TestCase(3, true, "robogas damageExpl is scaled")]
+        [TestCase(4, true, "roboplagr damageExpl is scaled")]
+        public void WeaponScalesExplosion_IsOnlyTheThreeExplosiveSlots(int slot, bool expected, string source)
+        {
+            Assert.AreEqual(expected, BossUltraRules.WeaponScalesExplosion(slot), source);
         }
 
         // ── the wiring the brain depends on ─────────────────────────────────────────────────────

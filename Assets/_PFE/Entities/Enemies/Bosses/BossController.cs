@@ -1175,11 +1175,17 @@ namespace PFE.Entities.Enemies.Bosses
         /// Build both mounts — the constructor half of <c>UnitBossDron</c> (<c>:61-64</c>).
         /// </summary>
         /// <remarks>
-        /// <b>Both guards are load-bearing.</b> <c>RoomUnitSpawner</c> hands the weapon services over
+        /// <para><b>Both guards are load-bearing.</b> <c>RoomUnitSpawner</c> hands the weapon services over
         /// <i>before</i> <c>Initialize</c>, and <c>Faction</c> derives from <c>Stats</c>, so the early call
         /// must be a no-op and <c>Initialize</c> must be the one that works; a late
         /// <c>OnWeaponServicesReady</c> covers the reverse order. <c>EquipWeapon</c> is idempotent per id,
-        /// so neither order double-equips.
+        /// so neither order double-equips.</para>
+        ///
+        /// <para><b>The grenade launcher never runs dry.</b> <c>(this.thWeapon as WThrow).kolAmmo =
+        /// 100000</c> (<c>UnitBossDron.as:63</c>). <c>bossdron.asset</c> carries
+        /// <c>grenadeCount: 100000</c>, and the seed is repeated here so a row with a stale zero
+        /// cannot silently fall back to <c>WThrow</c>'s constructor default of four — which stopped
+        /// the three-shot burst after four throws and stalled <c>kolth</c> in <c>TickGrenadeBurst</c>.</para>
         /// </remarks>
         void EquipBossWeapons()
         {
@@ -1187,7 +1193,11 @@ namespace PFE.Entities.Enemies.Bosses
 
             for (int i = 0; i < BossDronBrain.WeaponIds.Length; i++)
             {
-                EquipWeapon(BossDronBrain.WeaponIds[i]);
+                EnemyWeaponMount mount = EquipWeapon(BossDronBrain.WeaponIds[i]);
+                if (mount?.Controller is ThrownWeaponController thrown)
+                {
+                    thrown.SetThrowCount(BossDronRules.GrenadeThrowAmmo);
+                }
             }
         }
 
@@ -1227,7 +1237,10 @@ namespace PFE.Entities.Enemies.Bosses
             EnemyWeaponMount grenades = GetWeaponMount(BossDronBrain.WeaponGrenade);
             if (grenades?.Controller != null && !Mathf.Approximately(grenadeScale, 1f))
             {
+                // `thWeapon.damageExpl *= _loc2_ * _loc3_; thWeapon.damage *= _loc2_ * _loc3_;`
+                // (:96-97) — both halves of the grenade scale together.
                 grenades.Controller.State.DamageScale *= grenadeScale;
+                grenades.Controller.State.ExplosionDamageScale *= grenadeScale;
             }
 
             // `dam *= _loc3_;` (:93) — the body's own contact damage takes the difficulty term alone.
@@ -1263,14 +1276,23 @@ namespace PFE.Entities.Enemies.Bosses
         /// (<c>:69-74</c>, <c>:101-104</c>).
         /// </summary>
         /// <remarks>
-        /// <c>Unit.die()</c> calls <c>expl()</c> at <c>Unit.as:4366</c> and <c>dropLoot()</c> after it, so
+        /// <para><c>Unit.die()</c> calls <c>expl()</c> at <c>Unit.as:4366</c> and <c>dropLoot()</c> after it, so
         /// the hull comes apart and <i>then</i> the loot burst plays. Both gatling-style held sprites are
-        /// hidden by the base's corpse handling, so there is nothing to do about the mounts here.
+        /// hidden by the base's corpse handling, so there is nothing to do about the mounts here.</para>
+        ///
+        /// <para><b>The burst is at the body's centre, not its feet.</b> <c>newPart(id)</c> is
+        /// <c>Emitter.emit(id, loc, X, Y - scY/2)</c> (<c>Unit.as:2961-2967</c>) — the same half-body
+        /// offset <c>BossNecrController</c> uses.</para>
         /// </remarks>
         protected override void OnFinalDeath()
         {
-            Vector2 worldPixels =
-                (Vector2)transform.position * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel;
+            Vector2 feet = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+            float scY = SpriteSizePixels.y;
+            if (scY <= 0f && Definition != null)
+            {
+                scY = Definition.Height * TileQueryConstants.UnitToPixel;
+            }
+            Vector2 worldPixels = feet + new Vector2(0f, scY * 0.5f);
 
             for (int i = 0; i < MetalPartsOnDeath; i++)
             {
@@ -1338,7 +1360,13 @@ namespace PFE.Entities.Enemies.Bosses
         public float ShieldMaxHp => _shieldMaxHp;
 
         /// <summary>The live pool — AS3 <c>shithp</c>, read from <see cref="UnitStats.ShitHp"/>.</summary>
-        public float ShieldHp => UnitStats != null ? UnitStats.ShitHp : 0f;
+        /// <remarks>
+        /// <b>Overrides <see cref="UnitController.ShieldHp"/>.</b> The base property reads the very
+        /// same field, so this is the same answer; declaring it an override rather than a shadow
+        /// removes CS0114 and keeps one virtual slot so a caller holding a <c>UnitController</c> still
+        /// sees the boss's pool.
+        /// </remarks>
+        public override float ShieldHp => UnitStats != null ? UnitStats.ShitHp : 0f;
 
         /// <summary>Write the pool. The only setter; the brain never touches the field directly.</summary>
         public void SetShieldHp(float value)
@@ -1405,20 +1433,102 @@ namespace PFE.Entities.Enemies.Bosses
         /// early call must be a no-op and <c>Initialize</c> must be the one that works; a late
         /// <c>OnWeaponServicesReady</c> covers the reverse order. <c>EquipWeapon</c> is idempotent per
         /// id, so neither order double-equips.</para>
+        ///
+        /// <para><b>Per-slot <c>setLevel</c> scaling (<c>:113-149</c>).</b> The five slots scale
+        /// asymmetrically (see <see cref="BossUltraRules.WeaponDamageScale"/>), and <c>roboplagr</c>
+        /// is a thrown weapon the generic <c>tip == 0</c> rule would skip — so this class owns the
+        /// scaling instead of <see cref="PFE.Entities.Enemies.EnemyController.LevelWeaponDamageScale"/>.
+        /// The factor is composed by ratio against what was last stamped, which makes a second call
+        /// (the early <c>OnWeaponServicesReady</c> then <c>Initialize</c>, or a re-placed unit)
+        /// idempotent even though the level may only be known on the second pass.</para>
+        ///
+        /// <para><b>The grenade launcher never runs dry.</b> <c>(this.thWeapon as WThrow).kolAmmo =
+        /// 100000</c> (<c>UnitBossUltra.as:98</c>); <c>bossultra.asset</c> carries
+        /// <c>grenadeCount: 100000</c> and the seed is repeated here so a stale zero cannot fall back
+        /// to <c>WThrow</c>'s default of four and break the 120-tick state-2 barrage.</para>
         /// </remarks>
         void EquipBossWeapons()
         {
             if (Stats == null || !HasWeaponServices) return;
 
+            int level = ScalingLevel;
+            float difficultyMultiplier = BossUltraRules.DifficultyHpMultiplier(GlobalDifficulty.Value);
+
             for (int i = 0; i < BossUltraBrain.WeaponIds.Length; i++)
             {
-                EquipWeapon(BossUltraBrain.WeaponIds[i]);
+                EnemyWeaponMount mount = EquipWeapon(BossUltraBrain.WeaponIds[i]);
+                if (mount?.Controller == null) continue;
+
+                if (mount.Controller is ThrownWeaponController thrown)
+                {
+                    thrown.SetThrowCount(BossUltraRules.GrenadeThrowAmmo);
+                }
+
+                float scale = BossUltraRules.WeaponDamageScale(i, level, difficultyMultiplier);
+                float previous = _weaponScaleApplied[i] > 0f ? _weaponScaleApplied[i] : 1f;
+                if (Mathf.Approximately(previous, scale)) continue;
+
+                float delta = scale / previous;
+                mount.Controller.State.DamageScale *= delta;
+                if (BossUltraRules.WeaponScalesExplosion(i))
+                {
+                    mount.Controller.State.ExplosionDamageScale *= delta;
+                }
+
+                _weaponScaleApplied[i] = scale;
             }
 
             GetWeaponMount(BossUltraBrain.WeaponGatlingEnhanced)?.SetHeldVisualVisible(false);
         }
 
+        /// <summary>One stamped <c>setLevel</c> factor per slot of <see cref="BossUltraBrain.WeaponIds"/>.</summary>
+        readonly float[] _weaponScaleApplied = new float[BossUltraBrain.WeaponIds.Length];
+
+        /// <summary>
+        /// AS3 <c>setLevel(param1)</c>'s level argument. <c>LocationDifficulty</c> is the room's
+        /// <c>enemyLevel</c>; <see cref="PFE.Entities.Units.UnitController.SpawnLevelValue"/> is the
+        /// resolved spawn level pushed before <c>SetWeaponServices</c>, so the early equip pass sees
+        /// it too. Bosses are never jittered (<see cref="PFE.Systems.Combat.UnitLevelRules.LevelFor"/>),
+        /// so the two agree in a real room; the fallback only covers a bare fixture.
+        /// </summary>
+        int ScalingLevel
+        {
+            get
+            {
+                int level = Mathf.RoundToInt(LocationDifficulty);
+                if (level <= 0) level = SpawnLevelValue;
+                if (level <= 0) level = UnitLevel;
+                return level;
+            }
+        }
+
+        /// <summary>
+        /// Bosses own their weapon-level scaling per slot — see <see cref="BossUltraRules.WeaponDamageScale"/>.
+        /// The generic <c>tip == 0</c> rule would level-scale <c>robogatp2</c> (which the oracle does
+        /// not) and skip thrown <c>roboplagr</c> (which it does). Answered here as 1 so
+        /// <c>EquipWeapon</c> stamps only the elite factor and this class applies the exact slot table.
+        /// </summary>
+        protected override float LevelWeaponDamageScale(WeaponDefinition def) => 1f;
+
         protected override void OnWeaponServicesReady() => EquipBossWeapons();
+
+        /// <summary>
+        /// <c>UnitBossUltra.setNull</c> (<c>:162-179</c>) on the port's resurrection verb: AS3
+        /// <c>Unit.command("activate")</c> calls <c>setNull(true)</c> (<c>Unit.as:4787-4798</c>), and
+        /// this forwards the boss's own half (rocket cooldown reset, <c>aiState = aiSpok = 0</c>, and
+        /// the above-half-HP <c>usil</c>/gatling-visual reset) to <see cref="BossUltraBrain.SetNull"/>.
+        /// </summary>
+        public override bool Command(string verb, string value)
+        {
+            bool handled = base.Command(verb, value);
+            if (handled && !string.IsNullOrEmpty(verb) &&
+                string.Equals(verb.Trim(), "activate", StringComparison.OrdinalIgnoreCase))
+            {
+                (BossBrain as BossUltraBrain)?.SetNull();
+            }
+
+            return handled;
+        }
 
         /// <summary>
         /// <c>setLevel()</c> (<c>:113-149</c>) plus the constructor's constants (<c>:71-103</c>).
@@ -1446,6 +1556,12 @@ namespace PFE.Entities.Enemies.Bosses
         /// the constructor never assigns it; the first shield arrives through <c>castShit()</c> on the
         /// first reposition, which is at least <c>aiTCh = 80</c> ticks away. Handing it a full shield at
         /// spawn would absorb the player's opening shot with a shield the oracle would not have had.</para>
+        ///
+        /// <para><b><c>dam *= _loc3_</c> (<c>:129</c>) scales the contact attack too.</b>
+        /// <c>ScaleMeleeDamage(difficultyMultiplier)</c> composes with the base level term
+        /// <c>ApplySpawnLevel</c> already applied, giving baked <c>dam</c> =
+        /// <c>definition.damage * (1 + 0.07 L) * difficulty</c>. The per-slot weapon factors are
+        /// stamped in <see cref="EquipBossWeapons"/>.</para>
         /// </remarks>
         public override void Initialize(UnitDefinition definition, UnitStats stats)
         {
@@ -1454,8 +1570,7 @@ namespace PFE.Entities.Enemies.Bosses
             int globalDifficulty = GlobalDifficulty.Value;
             float difficultyMultiplier = BossUltraRules.DifficultyHpMultiplier(globalDifficulty);
 
-            _shieldMaxHp = BossUltraRules.ShieldMaxHp(
-                Mathf.RoundToInt(LocationDifficulty), difficultyMultiplier);
+            _shieldMaxHp = BossUltraRules.ShieldMaxHp(ScalingLevel, difficultyMultiplier);
 
             if (stats != null)
             {
@@ -1467,6 +1582,13 @@ namespace PFE.Entities.Enemies.Bosses
                     stats.MaxHp.Value *= difficultyMultiplier;
                     stats.CurrentHp.Value = stats.MaxHp.Value;
                 }
+            }
+
+            // `dam *= _loc3_;` (:129) — the body's contact damage takes the difficulty term, on top of
+            // the level factor ApplySpawnLevel already folded in (`Unit.as:1606`).
+            if (!Mathf.Approximately(difficultyMultiplier, 1f))
+            {
+                ScaleMeleeDamage(difficultyMultiplier);
             }
 
             EquipBossWeapons();
@@ -1504,11 +1626,19 @@ namespace PFE.Entities.Enemies.Bosses
         /// swap. A boss killed <i>before</i> half HP has <c>robogatp2</c> hidden too, so the two arms
         /// never both show — but hiding both explicitly is what keeps a corpse from carrying a gun into
         /// the floor whichever arm ran.</para>
+        ///
+        /// <para><b>The burst is at the body's centre.</b> <c>newPart(id)</c> is
+        /// <c>Emitter.emit(id, loc, X, Y - scY/2)</c> (<c>Unit.as:2961-2967</c>).</para>
         /// </remarks>
         protected override void OnFinalDeath()
         {
-            Vector2 worldPixels =
-                (Vector2)transform.position * PFE.Systems.Map.TileQuery.TileQueryConstants.UnitToPixel;
+            Vector2 feet = (Vector2)transform.position * TileQueryConstants.UnitToPixel;
+            float scY = SpriteSizePixels.y;
+            if (scY <= 0f && Definition != null)
+            {
+                scY = Definition.Height * TileQueryConstants.UnitToPixel;
+            }
+            Vector2 worldPixels = feet + new Vector2(0f, scY * 0.5f);
 
             for (int i = 0; i < MetalPartsOnDeath; i++)
             {

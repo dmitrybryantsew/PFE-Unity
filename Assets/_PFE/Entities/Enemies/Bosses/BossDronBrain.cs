@@ -1,6 +1,8 @@
+using System.Collections.Generic;
 using PFE.Core;
 using PFE.Data.Definitions;
 using PFE.Entities.Enemies.Archetypes;
+using PFE.Entities.Pets;
 using PFE.Entities.Units;
 using PFE.Systems.Campaign;
 using PFE.Systems.Combat;
@@ -34,8 +36,9 @@ namespace PFE.Entities.Enemies.Bosses
     ///     three-shot grenade burst (<c>:290-311</c>). Both are real mounts, so the damage comes from
     ///     projectiles rather than from a fabricated <c>PendingDamage</c>.</description></item>
     ///   <item><description><b>A drone spawner.</b> <c>emit_t</c> counts down from 120, and each expiry
-    ///     creates a <c>dron</c> child at the hull and resets to 500 — up to five, for ever
-    ///     (<c>:164-178</c>, <c>:263-267</c>).</description></item>
+    ///     creates a <c>dron</c> child at the hull and resets to 500 — up to five <i>alive</i> at once
+    ///     (<c>:164-178</c>, <c>:263-267</c>). The child's death decrements the count
+    ///     (<c>Unit.as:4384-4387</c>), so a kill frees a slot.</description></item>
     ///   <item><description><b>A 150-tick death.</b> <c>sost == 2</c> explodes at a ramping
     ///     <c>isrnd(0.3 - timerDie/500)</c> before the body goes (<c>:136-144</c>).</description></item>
     /// </list>
@@ -86,8 +89,12 @@ namespace PFE.Entities.Enemies.Bosses
         /// <summary><c>kolth</c> (<c>:35</c>) — grenade shots still owed in this burst.</summary>
         [SerializeField] int _grenadeBurst;
 
-        /// <summary><c>kolChild</c> — drones spawned so far. <b>Never decremented</b> (<c>:176</c>).</summary>
+        /// <summary><c>kolChild</c> — <b>living</b> children. Decremented on a child's death
+        /// (<c>Unit.as:4384-4387</c>), so a kill frees one of the five slots.</summary>
         [SerializeField] int _childrenSpawned;
+
+        /// <summary>The spawned drones still alive, for unsubscribing their <c>Died</c> handlers.</summary>
+        readonly List<UnitController> _children = new List<UnitController>();
 
         /// <summary><c>speedBonus</c> (<c>:37</c>) — 1.6 while the player is flying, else 1.</summary>
         [SerializeField] float _speedBonus = 1f;
@@ -193,6 +200,13 @@ namespace PFE.Entities.Enemies.Bosses
             _patrolSpeed = speed;
             _alertSpeed = speed;
             _chaseSpeed = speed;
+
+            // `<param overlook='1'>` (AllData.as:1612) — like the Ultra Sentinel, the megadrone
+            // overlooks: `findCel` passes `overLook || param1` to `look()`, skipping the facing cone
+            // and the vertical-angle penalty. Supplied here rather than read from the asset because
+            // the importer never reads `<param overlook>`; `bossdron.asset` carries `canOverlook: 1`
+            // for data clarity, and this is the runtime truth.
+            _sensors.Omnidirectional = true;
         }
 
         // ── the tick ─────────────────────────────────────────────────────────────────────────────
@@ -264,6 +278,12 @@ namespace PFE.Entities.Enemies.Bosses
             {
                 Aim();
             }
+
+            // `celDX = celX - X; celDY = celY - Y; storona = celDX > 0 ? 1 : -1;` (:232-235). Every
+            // tick, from the aim point rather than the movement target — the two differ by half a
+            // body, and the strict `>` means a tie faces left exactly as in the oracle.
+            Vector2 selfAs3 = ToAs3(_controller.transform.position);
+            ApplyFacing(_celAs3.x > selfAs3.x ? 1 : -1);
 
             // `speedBonus = World.w.gg.isFly ? 1.6 : 1;` (:225-232).
             _speedBonus = TargetIsFlying(_blackboard.TargetUnit)
@@ -372,14 +392,10 @@ namespace PFE.Entities.Enemies.Bosses
         /// <c>setCel(...)</c> — the aim point, at the target's torso.
         /// </summary>
         /// <remarks>
-        /// <para><b>The oracle rolls for the pet, and the port does not.</b>
-        /// <c>if(loc.gg.pet &amp;&amp; loc.gg.pet.sost == 1 &amp;&amp; isrnd(0.2)) setCel(loc.gg.pet); else
-        /// setCel(loc.gg);</c> — one tick in five the boss aims at the player's companion instead. The
-        /// port aims at whatever the blackboard targeted, which in a locked boss room is the player.
-        /// <b>Deviation, recorded:</b> a fight with a live pet sees slightly less of the boss's fire on
-        /// the pet than the original. Reproducing the roll would mean aiming at a unit the boss is not
-        /// tracking, and the weapons would then fire at a point the movement code is not steering
-        /// toward.</para>
+        /// <para><b>The pet roll is real.</b> <c>if(loc.gg.pet &amp;&amp; loc.gg.pet.sost == 1 &amp;&amp;
+        /// isrnd(0.2)) setCel(loc.gg.pet); else setCel(loc.gg);</c> (<c>:216-223</c>) — one aim
+        /// refresh in five targets the player's live companion instead. Both <c>&amp;&amp;</c> terms
+        /// short-circuit before the roll, so a room with no live pet never consumes a random draw.</para>
         ///
         /// <para><b>The point is the torso, not the feet.</b> <c>setCel</c> writes
         /// <c>celX = X + scX/4 * storona</c> and <c>celY = Y - scY/2</c> (<c>Unit.as:4707-4708</c>) — a
@@ -387,16 +403,17 @@ namespace PFE.Entities.Enemies.Bosses
         /// </remarks>
         void Aim()
         {
+            UnitController pet = LivePet();
+            if (pet != null && BossDronRules.RollsPetAim(UnityEngine.Random.value))
+            {
+                AimAt(pet);
+                return;
+            }
+
             UnitController target = _blackboard.TargetUnit;
             if (target != null)
             {
-                Vector2 feetAs3 = ToAs3(target.transform.position);
-                Vector2 size = target.SpriteSizePixels;
-
-                _celAs3 = new Vector2(
-                    feetAs3.x + size.x * 0.25f * target.FacingDirection,
-                    feetAs3.y - size.y * 0.5f);
-                _hasCel = true;
+                AimAt(target);
                 return;
             }
 
@@ -405,6 +422,41 @@ namespace PFE.Entities.Enemies.Bosses
                 _celAs3 = ToAs3(_blackboard.LastKnownTargetPosition);
                 _hasCel = true;
             }
+        }
+
+        /// <summary><c>setCel(unit)</c> — the target's torso, half a body up (<c>Unit.as:4707-4708</c>).</summary>
+        void AimAt(UnitController target)
+        {
+            Vector2 feetAs3 = ToAs3(target.transform.position);
+            Vector2 size = target.SpriteSizePixels;
+
+            _celAs3 = new Vector2(
+                feetAs3.x + size.x * 0.25f * target.FacingDirection,
+                feetAs3.y - size.y * 0.5f);
+            _hasCel = true;
+        }
+
+        /// <summary>
+        /// The player's live pet — AS3 <c>loc.gg.pet</c> with <c>sost == 1</c> (<c>:218</c>).
+        /// </summary>
+        /// <remarks>
+        /// <b>Deviation, recorded: the oracle reads a player global.</b> The port has none, so this
+        /// scans the live units for an out-of-body <see cref="PetController"/> in the same room. In a
+        /// locked boss room that is the same companion the player global holds; a lone fight with no
+        /// pet answers <c>null</c>, which is the oracle's own <c>loc.gg.pet == null</c> arm.
+        /// </remarks>
+        UnitController LivePet()
+        {
+            IReadOnlyList<UnitController> units = LiveUnits();
+            for (int i = 0; i < units.Count; i++)
+            {
+                if (!(units[i] is PetController pet)) continue;
+                if (!pet.IsAlive || pet.Sost != PetController.SostAlive) continue;
+                if (Room != null && pet.Room != null && pet.Room != Room) continue;
+                return pet;
+            }
+
+            return null;
         }
 
         /// <summary>The point locomotion flies at — AS3 <c>loc.gg.X/Y</c>.</summary>
@@ -580,8 +632,40 @@ namespace PFE.Entities.Enemies.Bosses
             UnitController child = FlyerSpawner.Spawn(room, unitId, ToWorld(spawnAs3), _controller.Faction);
             if (child == null) return false;
 
-            _childrenSpawned++;
+            TrackChild(child);
             return true;
+        }
+
+        /// <summary>
+        /// <c>_loc1_.mother = this; … ++kolChild;</c> (<c>:172</c>, <c>:176</c>) — register a spawned
+        /// drone so its death decrements the living count.
+        /// </summary>
+        void TrackChild(UnitController child)
+        {
+            if (child == null) return;
+
+            _children.Add(child);
+            child.Died += OnChildDied;
+            _childrenSpawned++;
+        }
+
+        /// <summary>
+        /// <c>--this.mother.kolChild</c> (<c>Unit.as:4384-4387</c>) — a dead child frees a slot.
+        /// </summary>
+        /// <remarks>
+        /// Unsubscribed on the way out for the same reason <c>BossNecrBrain.OnSummonDied</c> does:
+        /// <c>Died</c> is an event on the child's controller and nothing else drops the subscription
+        /// when a child is destroyed without dying, so the brain would hold a dangling handler.
+        /// </remarks>
+        void OnChildDied(UnitController child)
+        {
+            if (child != null)
+            {
+                child.Died -= OnChildDied;
+                _children.Remove(child);
+            }
+
+            if (_childrenSpawned > 0) _childrenSpawned--;
         }
 
         // ── death (:101-104, :118-145) ───────────────────────────────────────────────────────────

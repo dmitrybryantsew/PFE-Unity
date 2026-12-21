@@ -35,7 +35,21 @@ namespace PFE.Entities.Enemies.Bosses
         {
             get
             {
-                if (_controller != null && _maxHp > 0f)
+                if (_controller == null) return 1f;
+
+                // AS3's `hp / maxhp` is the LIVE pair. `_maxHp` is only the authored definition
+                // value, while every boss's `setLevel` multiplies the live maximum by the room level
+                // and its own difficulty term (`UnitBossUltra.as:126` `hp < maxhp / 2` and
+                // `UnitBossUltra.as:449` `hp < maxhp / 2` both read the scaled ceiling). Dividing by
+                // `_maxHp` made the 50 % phase and the Hard-mode shield gate fire at ~20 % on a
+                // level-10 Hard room (live max 9072 against a stale 3600).
+                UnitStats stats = _controller.UnitStats;
+                if (stats != null && stats.MaxHp.Value > 0f)
+                {
+                    return Mathf.Clamp01(stats.CurrentHp.Value / stats.MaxHp.Value);
+                }
+
+                if (_maxHp > 0f)
                 {
                     return Mathf.Clamp01(_controller.CurrentHealth / _maxHp);
                 }
